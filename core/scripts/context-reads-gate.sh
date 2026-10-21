@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
+# Entry sentinel for hook-fire-audit () — FIRST executable line,
+# bash-builtin only, fail-open. mtime of core/logs/hook-fires/context-reads-gate
+# = last fire of this hook.
+{ _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/context-reads-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+
+# PreToolUse[Read] hook — gate duplicate file reads.
+# Reads JSON from stdin (tool_input.file_path), checks context-reads tracker.
+# Exit 0 = allow read, Exit 2 = block (already in context).
+# Partial reads (offset/limit/pages) always pass — only full reads are gated.
+set -euo pipefail
+
+# NECESSARY-CONDITION scope filter (pure bash). It may admit too much and MUST NEVER turn away a path context-reads.py gates:
+# cmd_gate returns 0 for any path outside is_in_scope (core/config, .claude/skills, <world>/knowledge/tree, <world>/conventions and
+# the two aspirations-compact files). Keep it a superset of that list; test_hook_payload_fast_path.py checks it against the live
+# TRACKED_PREFIXES/TRACKED_FILES. The tracker clean-up cmd_gate does first for a stale session is done by the SAME read's record
+# hook, which has no filter (its scope is the widest), so no decision here waits on it.
+_in_scope_hint() {
+    local _fp_norm="${1//\\//}"
+    case "$_fp_norm" in
+        *core/config*|*.claude/skills*|*knowledge/tree*|*conventions*|*aspirations-compact*) return 0 ;;
+    esac
+    return 1
+}
+
+# Payload front-end ( u10): _hook_payload.sh reads the common payload in bash, so the interpreter that json.load-s stdin
+# below starts only for a payload it does not recognise (stdin is then put back and that line runs exactly as it always did).
+# Sourced BEFORE _paths.sh, so a ranged read, an empty path or a path nothing gates leaves here having paid for neither. The
+# exits repeat the ones below, taken early; an unrecognised payload skips them and behaves exactly as before.
+_hp_ok=0
+if source "${BASH_SOURCE[0]%/*}/_hook_payload.sh" 2>/dev/null && hook_payload_try partial_sid_fp; then
+    _hp_ok=1
+    if [ -z "$HP_FP" ] || [ "$HP_PARTIAL" = "1" ]; then
+        exit 0
+    fi
+    _in_scope_hint "$HP_FP" || exit 0
+fi
+source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
+
+# Extract file_path, session_id, and detect partial read parameters
+if [ "$_hp_ok" = 1 ]; then
+    read_info=$HP_INFO
+else
+    read_info=$(python3 -c "
+import sys,json
+d = json.load(sys.stdin)
+ti = d.get('tool_input',{})
+fp = ti.get('file_path','')
+partial = '1' if (ti.get('offset') is not None or ti.get('limit') is not None or ti.get('pages') is not None) else '0'
+sid = d.get('session_id','')
+print(f'{partial}|{sid}|{fp}')
+" 2>/dev/null)
+fi
+
+partial="${read_info%%|*}"
+rest="${read_info#*|}"
+session_id="${rest%%|*}"
+file_path="${rest#*|}"
+
+if [ -z "$file_path" ] || [ "$partial" = "1" ]; then
+    exit 0  # No file_path or partial read — always allow
+fi
+
+sid_arg=""
+if [ -n "$session_id" ]; then
+    sid_arg="--session-id $session_id"
+fi
+
+# Resolve agent from session_id — MIND_AGENT is not injected in Read hooks.
+# ORDER-CRITICAL: must stay BEFORE `source _platform.sh`; MSYS_NO_PATHCONV
+# (set by _platform.sh) breaks session-binding-read.sh on Git Bash ().
+AGENT_NAME="${MIND_AGENT:-}"
+if [ -z "$AGENT_NAME" ] && [ -n "$session_id" ]; then
+    AGENT_NAME="$(bash "$CORE_ROOT/scripts/session-binding-read.sh" "$session_id" 2>/dev/null || true)"
+fi
+
+source "$CORE_ROOT/scripts/_platform.sh"
+# `exec env VAR=... cmd` — NOT `exec VAR=... cmd`. Prefix assignments are only
+# parsed at the start of a simple command; after the word `exec` they become
+# exec's FIRST ARGUMENT, so bash tries to run a program literally named
+# "MIND_AGENT=..." and dies rc=127 ("not found"). Because hooks fail open on
+# non-{0,2} exits, the old form silently disabled read-gating on EVERY Read
+# (found 2026-07-07 during the bravo dual-runner investigation).
+exec env MIND_AGENT="${AGENT_NAME:-}" python3 "$CORE_ROOT/scripts/context-reads.py" gate $sid_arg "$file_path"

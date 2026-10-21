@@ -1,0 +1,377 @@
+
+# Environment / secrets
+# Glob (.env.local*) not bare .env.local, so rollback backups such as
+# .env.local.pre-<recipe>.bak — which hold the same secrets — are ignored too.
+# Added 2026-06-06: the N4 migration recipe writes .env.local.pre-v2.0.0-n4.bak,
+# which the bare .env.local rule left untracked-but-stageable (a git add -A hazard).
+.env.local*
+.env
+*.env
+# Roblox auth cookies — never commit; transient, tied to per-session needs
+*.roblosecurity
+.roblosecurity
+
+# Per-agent path configuration (points to external world/ and meta/ directories).
+# Pattern uses ** to match at any depth — agent dirs may live at PROJECT_ROOT/
+# (legacy) or PROJECT_ROOT/agents/ (Phase 2.5.D layout).
+**/local-paths.conf
+
+# Temporary / scratch files
+tmp_*
+*.tmp
+# Repo-root debug dump patterns (anchored with leading / to avoid matching
+# legitimately-named files in subdirectories). Added 2026-05-07 after a
+# wave of leftovers from past sessions: bitnet_*.txt, before_*.json,
+# *_tmp.json, goal-selector-raw.txt, and a corrupted Windows-temp-path
+# filename (fullwidth colon U+FF1A) appearing at repo root.
+# 2026-05-12 extension: /tmp-* catches hyphen-prefix ad-hoc scratch files
+# (tmp-rb1.json, tmp-maintain-goal.json) that LLM sessions write at repo
+# root when piping JSON into reasoning-bank-add.sh / guardrails-add.sh and
+# forget to delete. The unanchored tmp_* rule above (line 14) only catches
+# underscore-prefix; the hyphen-prefix variant slipped through.
+/before_*.json
+/*_tmp.json
+/*_tmp.txt
+/bitnet_*.txt
+/goal-selector-raw.txt
+# goal-selector debug dumps (gsel_iter.json / gsel_err.txt) from manual
+# `goal-selector.py >gsel_iter.json 2>gsel_err.txt` runs at repo-root CWD.
+# No code creator (a debugging convenience); defensive net like
+# goal-selector-raw.txt above. Added 2026-06-03 cruft cleanup.
+/gsel_*
+/tmp-*
+# The audit ledger belongs at $WORLD_PATH/blocker-gate-overrides.jsonl. A test
+# stub whose `paths.world` was cwd-relative made `pytest mind_api/tests` write a
+# real one at repo ROOT on every run; it was then committed (989031be4) and
+# shipped on origin/main, so every box that ran the suite recreated the file and
+# armed a merge wedge on it (g-115-6814). The writing test is fixed and the
+# tracked copy removed — this anchor is the net that stops any future root-level
+# stray from being `git add -A`'d back in. Anchored so it can never mask a
+# legitimate ledger elsewhere in the tree.
+/blocker-gate-overrides.jsonl
+# Corrupted-path artifacts: a Windows drive-letter path (e.g. C:/Users/...)
+# treated as RELATIVE by POSIX/MSYS Python or bash creates a literal top-
+# level entry whose ':' is filesystem-mangled. TWO manglings occur in this
+# repo and BOTH must be ignored:
+#   - U+F03A : Cygwin/MSYS Private-Use mapping of ':' (git-bash mkdir -p,
+#     mv, redirection). This is the one actually observed on disk
+#     (dir "C" + U+F03A, octal ïº). The pre-2026-05-15 rule
+#     used U+FF1A and silently never matched it.
+#   - U+FF1A : fullwidth colon, produced by some Python string-mangling
+#     paths. Kept for defense-in-depth.
+/C*
+/C：*
+# 2026-05-15: two more repo-root artifacts observed after an 8h multi-agent
+# run, both wrong-CWD / unexpanded-path bugs (root cause is upstream; these
+# nets only stop the cruft entering git, they do NOT fix the creator):
+#   - /sessions/ : state-replay `cli.py download --dest ./sessions` uses a
+#     RELATIVE dest (.claude/skills/state-replay/SKILL.md). Run with
+#     CWD=repo-root instead of `cd .../Ayoai-State-Replay`, ~5MB of
+#     game-session archives land at repo root.
+#   - /SPAWN_LOG : literal 0-byte file (not "$RT_SPAWN_LOG"); in-repo code
+#     only uses the $-prefixed form, so the creator is an external-repo or
+#     runtime invocation with the wrong CWD/var.
+/sessions/
+/SPAWN_LOG
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.stackdump
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Python artifacts
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+# Centralized bytecode cache (PYTHONPYCACHEPREFIX set in _paths.sh, 2026-05-19)
+# All __pycache__ contents route here instead of scattering across the tree.
+core/.pycache/
+# pytest cache (pinned via pytest.ini `cache_dir = core/.pytest_cache`, 2026-05-19)
+core/.pytest_cache/
+# Legacy unpinned pytest cache at repo root (pre-2026-05-19 pytest invocations)
+.pytest_cache/
+# Test tempdirs under core/scripts/tests/ (project-local tempdirs because
+# OS-tempdir under C:\Users\... is unreachable from Git-Bash subprocess
+# invocations — see test_iteration_commit_untracked_filter.py PROJECT_TMP)
+core/scripts/tests/_tmp_*/
+# Python interpreter shim (auto-created by _paths.sh on Windows; may land at repo root or in core/scripts/ depending on cwd when the shim bootstraps)
+.python-shim/
+core/scripts/.python-shim/
+core/scripts/.platform-memo.sh
+# (same cwd-dependent bootstrap as the shim above: the memo can land at the repo root too)
+/.platform-memo.sh
+
+# Node artifacts
+node_modules/
+
+# File history (auto-generated by write scripts).
+# ** matches both PROJECT_ROOT/<agent>/.history/ (legacy) and
+# PROJECT_ROOT/agents/<agent>/.history/ (Phase 2.5.D layout).
+**/.history/
+
+# File locks (transient)
+*.lock
+# Directory-based locks (mkdir-atomic). The .autocompact-serialize-lock/
+# dir is acquired by core/scripts/precompact-serialize.sh as a project-root
+# global mutex during PreCompact; it gets stranded if a crash occurs between
+# acquire and release, and prior to this rule the stranded entries were
+# repeatedly committed and deleted by sibling agents (g-280-08 origin).
+/.autocompact-serialize-lock/
+# .autocompact-serialize-poison is the timeout-marker SIBLING of the lock dir
+# above: precompact-serialize.sh writes it at PROJECT_ROOT on a 60s
+# lock-acquisition timeout (consumed+deleted by session-save-id.sh, stale-cleaned
+# after 5min). Overlooked when the lock dir was gitignored (g-280-08).
+# Untracked-but-stageable, it gets scanned into an iteration-commit drop list,
+# then vanishes before `git add`, failing the commit on a phantom pathspec
+# (observed 2026-06-27, zeta g-115-1670 close). Same transient-sentinel class.
+/.autocompact-serialize-poison
+# .iteration-commit-lock/ is acquired by core/scripts/iteration-commit.sh
+# as a per-repo mutex serializing the status→add→commit critical section
+# (g-280-11). Sibling-agent ping-pong risk is identical to the autocompact
+# lock above — the .gitignore root rule prevents recurrence regardless of
+# stale-lock crashes between acquire and trap release.
+/.iteration-commit-lock/
+
+# Ephemeral session state (recreated each session per agent).
+# Pattern **/session/ matches any agent's session dir at any depth —
+# PROJECT_ROOT/<agent>/session/ (legacy) or PROJECT_ROOT/agents/<agent>/session/
+# (Phase 2.5.D layout).
+**/session/
+# Phase 2.6 per-session dirs (one per Claude Code session, dir name IS the SID).
+# Contains binding.yaml + session-summary.yaml + per-session scratch.
+# Recreated each session by /start; cleaned up by cleanup-stale-bindings.sh.
+**/sessions/
+# Agent binding files (managed by /start)
+.active-agent
+.active-agent-*
+# Hook coordination files (one-shot breadcrumbs, consumed after reading)
+.stop-hook-stdin.json
+# Stop hook audit log + timing (relocated 2026-05-19 to core/logs/; legacy
+# patterns kept for stragglers until Phase 1.5 cleanup). New writes go to
+# core/logs/stop-hook.log and core/logs/stop-hook-timing.jsonl (already
+# covered by `core/logs/` rule below).
+.stop-hook-log
+.stop-hook-timing.jsonl
+# Hook entry-sentinel files (mtime markers for cancellation telemetry — g-115-636).
+# Relocated 2026-05-19 to core/logs/hook-fires/ (already covered below).
+# Legacy root path kept for stragglers.
+/.hook-fires/
+# Bash agent-inject hook diagnostic surface (per-SID sentinels + JSONL log).
+# Relocated 2026-05-19 to core/logs/bash-inject-sentinels/ and
+# core/logs/bash-inject-misses.jsonl (already covered below). Legacy patterns
+# kept for stragglers.
+.bash-inject-misses.jsonl
+.bash-inject-no-binding-*
+# SID collision diagnostic — relocated 2026-05-19 to
+# core/logs/sid-collisions.jsonl. Legacy root path kept for stragglers.
+.sid-collisions.jsonl
+# LLM ad-hoc scratch dirs (NEVER intended at repo root — created by
+# autonomous agents writing JSON dumps during goal execution). Phase 0.21
+# closes the staging-allowlist gap; Phase 1 will git-rm and delete.
+/.migration-tmp/
+/.runtime-tmp/
+# Crash recovery markers (written by StopFailure hook, consumed by /boot).
+# Pattern uses ** for both legacy and Phase 2.5.D layouts.
+**/session/crash-marker
+
+# Forged skills are GIT-TRACKED as of 2026-07-16 (g-115-2373): the registry
+# (world/forged-skills.yaml) advertised triggers fleet-wide while gitignored
+# bodies stayed birth-box-only — 6 skills un-invokable on 4/5 boxes. Bodies now
+# ride the fleet git channel. Promotion-seed purity is enforced by
+# _seed_engine.py auto-deriving exclusions from the registry (g-306-88), NOT by
+# gitignore. Do NOT re-add .claude/skills/<name>/ ignore lines here or as
+# nested per-skill .gitignore files.
+
+# Runtime logs — per-agent watchdog logs, stderr captures, dated investigation
+# artifacts. Regenerated per session; should never ship in a packaged framework.
+# Un-tracked 2026-05-17 (Phase 1.6 packaging cleanup) after audit found 15
+# files including dated investigation artifacts had been committed.
+core/logs/
+
+# Claude Code agent-worktree markers — ephemeral runtime entries per spawned
+# subagent. Un-tracked 2026-05-17; never shipped in packaging.
+.claude/worktrees/
+
+# Safety net: world/ and meta/ should never exist at repo root
+# (they live at external paths configured in local-paths.conf)
+/world/
+/meta/
+
+# .mind-data/ — local storage root (asp-330 ".mind-data/ Universal Storage
+# Architecture", M3 init convention). When PROJECT_ROOT/.mind-data/ exists it is
+# the storage root by convention (world -> .mind-data/world, meta -> .mind-data/meta;
+# resolved by _paths.py/_paths.sh/agent_paths.py `_resolve_tier`, M1 g-330-01).
+# It mirrors the external world/meta storage — local, machine-specific, never
+# committed (publishing it would ship one machine's full knowledge tree + meta
+# strategies). The whole subtree is ignored, including the optional
+# .mind-data/.env.local override and any .mind-data/agents/ migrated via the M4
+# `--agent-dirs` migration (migrate-to-mind-data.sh).
+/.mind-data/
+
+# framework-runtime — transient PID/port/log files (one per repo)
+# Relocated 2026-05-19 (Phase 2 daemon consolidation): .runtime/ → mind_api/state/
+/mind_api/state/
+
+# Benchmark results (per-run JSON dumps)
+# Relocated 2026-05-19 (Phase 2 daemon consolidation): bench/ → mind_api/bench/
+/mind_api/bench/results/
+
+# Seed transplant backup directories — created by core/scripts/seed-transplant.sh
+# at destination before overwrite. Timestamped, one per transplant invocation.
+# Must never be committed: each backup contains the FULL UNTRANSFORMED source
+# tree (publishing them would defeat the seed transformation entirely).
+# Discovered in Phase 6 fresh-eyes review 2026-05-20.
+.seed-backup-*/
+
+# Transient transplant staging/unpack dirs — created by core/scripts/_transplant_pack.py
+# during offline pack (stage under PROJECT_ROOT) and land (unpack under dest.parent).
+# Normally removed in the engine's finally block; ignored for crash safety, same as
+# the seed-backup pattern above.
+.transplant-stage-*/
+.transplant-unpack-*/
+
+# Machine-local Claude Code settings (per-machine permissions + hardcoded
+# user-path allowlists). Per CLAUDE.md, this is the constitutional anchor —
+# agent MUST NOT edit, and the file's per-machine paths (C:/.../Ayoai-Mind etc.)
+# would actively break any other user's deployment if shipped.
+# Discovered in Phase 6 fresh-eyes review 2026-05-20.
+.claude/settings.local.json
+
+# Agent temp store (g-115-1765): temp/ is a STAGING area for working docs that
+# DRAIN to the knowledge tree — nothing is meant to live there permanently.
+# Durability across a cross-machine agent move is provided by own-cloud S3 sync
+# (the owncloud sweep pushes temp/ to S3; pull_temp restores it at /start), NOT
+# by git. So git-ignore ALL of temp/ — working docs, the drained/ audit trail,
+# pure ephemera (.log/.txt), and any ad-hoc scripts/subdirs agents stage there.
+# WHY ALL, not a slush whitelist: temp/ accumulates many non-durable file types
+# (.py probes, .html, .jsonl, .exit markers, backup files, goal-scratch subdirs)
+# a whitelist can't keep pace with. The machine-local .git/info/exclude rule
+# that used to ignore temp/ did exactly this but did NOT travel to fresh boxes,
+# so temp/ committed there every iteration (the g-115-1765 bug). Moving the
+# ignore into this shared .gitignore makes it portable. .gitkeep stays tracked
+# to preserve the temp/ dir on a fresh clone.
+agents/*/temp/*
+!agents/*/temp/.gitkeep
+# 2026-07-13: /environment_files/ — the ARC-AGI-3 arcengine (arc_agi.Arcade)
+# writes per-game cache dirs (environment_files/<game>/<hash>/{<game>.py,
+# metadata.json}) RELATIVE TO CWD. echo's solver A/B harnesses live in
+# /opt/ARC-AGI-3-Kaggle-Starter/experiments/ but were launched with
+# CWD=/opt/ayoai-mind (the mind repo), so 4.2M / 25 game dirs / 50 files landed
+# here and got swept into an iteration-commit (0489bd4a, g-315-350). The real
+# cache belongs in the ARC repo. This net only STOPS the cruft entering git; the
+# actual fix is CWD discipline — run ARC harnesses with cwd=/opt/ARC-AGI-3-Kaggle-Starter
+# (guard-1026). Anchored with leading / (repo-root only; the arcengine never
+# writes this deeper in the mind tree).
+/environment_files/
+# (Former forged-skills LEGACY-FROZEN section removed 2026-07-16, g-115-2373 —
+# forged bodies are git-tracked now; see the note at the .claude/skills marker
+# above. The g-115-2272 parallel-forge collision class stays dead: forges add
+# disjoint NEW dirs and no longer touch any shared ignore file.)
+
+# MACHINE-LOCAL stores under .mind-data/ — mirror of own-cloud's sync-exclusion
+# policy onto the git transport (g-115-3863).
+#
+# WHY: own-cloud already classifies a set of per-machine stores as never-synced
+# (owncloud_sync._EXCLUDE_DIRS + _EXCLUDE_NAMES + the world/*-log.jsonl rule,
+# honored per-operation by OwnCloudBackend._machine_local). For those paths the
+# LOCAL file IS the source of truth — they are disposable per-box telemetry, and
+# jsonl_hygiene caps them with mode=cap precisely because "old entries carry no
+# recoverable value". The git transport had NO equivalent exclusion, so when
+# .mind-data/ became git-tracked (2026-07-28) these per-machine files were swept
+# into git as if they were shared state.
+#
+# MEASURED CONSEQUENCE (2026-07-29, first real cross-box reconcile): three files
+# conflicted, and ALL THREE were machine-local by the policy above —
+# world/presence/omni.jsonl and world/presence/.seq-omni (presence/ is in
+# _EXCLUDE_DIRS) and meta/history-save-telemetry.jsonl (in _EXCLUDE_NAMES). The
+# correlation is total, not coincidental: two boxes each writing their OWN
+# per-machine telemetry to ONE shared git path conflict on every single merge,
+# and since a live agent pushes every few minutes the other box can never
+# converge. Merge handlers are the WRONG fix for this class — there is no
+# meaningful union of two machines' private heartbeat logs. The right fix is the
+# one own-cloud already made: don't share them.
+#
+# DELIBERATE DEVIATION — changelog.jsonl (world + meta) stays TRACKED even though
+# it is in _EXCLUDE_NAMES. It routes to the registered merge_append_only_jsonl
+# handler and auto-merged cleanly in that same reconcile (0 unique records lost),
+# so it never wedges the lane, and it is the write audit trail this repo tracks
+# .mind-data/ in order to back up. Dropping ~86k audit records from the backup to
+# gain nothing operationally would be a loss, not a win.
+#
+# NOTE ON UNTRACKING: `git rm --cached` records a DELETION, so each other box
+# drops its local copy on the next pull. That is safe for this set by definition
+# (disposable, regenerated on the next tick) — presence-tick.py recreates both the
+# log and its .seq-<agent> counter. The counter restarts, which is correct rather
+# than merely tolerable: under this policy every box owns an INDEPENDENT presence
+# sequence, exactly as it already does under own-cloud.
+.mind-data/**/presence/
+.mind-data/**/sessions/
+.mind-data/**/file-contention-telemetry.jsonl
+.mind-data/**/write-queue-telemetry.jsonl
+.mind-data/**/history-save-telemetry.jsonl
+.mind-data/**/.fallback-stats.jsonl
+.mind-data/**/daemon.port
+.mind-data/**/daemon.pid
+.mind-data/**/daemon.lock
+.mind-data/**/local-paths.conf
+.mind-data/world/*-log.jsonl
+.mind-data/world/**/*-log.jsonl
+
+# stray 0-byte artifact re-created by tooling in the repo root (g-315-537)
+logs.log
+
+# Zak-Code harness files at the workspace root: the per-turn busy lock
+# (`say_inbox.py` BUSY_FILENAME) and its session/config dir. Both were being
+# committed by a `git add -A` on a Body-run deployment (2026-08-30, coach).
+/.busy
+# Everything under .zakcode/ stays ignored except settings.json, which declares the
+# framework's Zak-Code-only hooks (ObservationReceived). The pattern names the dir's
+# CONTENTS, not the dir: git cannot re-include a file whose parent dir is excluded.
+/.zakcode/*
+!/.zakcode/settings.json
+
+# Same memo as core/scripts/.platform-memo.sh (line 110), but SCRIPT_DIR can
+# resolve to the repo root for some callers, dropping a second copy here that the
+# path-anchored entry does not cover. Regenerable cache; blocks iteration-commit
+# via check-repo-root-entries when it appears (g-350-350 close, 2026-09-07).
+/.platform-memo.sh
+
+# experience-stats counter spool (g-358-216; relocated 2026-09-27, g-306-523).
+# Machine-local per-agent increment queue, drained back into
+# agents/<agent>/experience.jsonl by _experience_stats_spool.flush. The
+# LEGACY FLAT paths were git-tracked, so every Body's churn commit carried its
+# own box's spool and nearly every worker-tip merge conflicted on it (4 of 6 in
+# g-306-284 occ228). The spool now lives in the dot-dir; the flat names stay
+# ignored too — migrate_legacy() leaves them on disk until a box's first
+# new-code use relocates them, and a flat file re-created by old code (or
+# resurrected from git after a delete-by-merge) must not become stageable
+# again by `git add -A` (g-306-523 progress_note, occ230 correction). The
+# .flush.lock rides the *.lock rule above and is deliberately KEPT at the flat
+# path by both code generations (one lock across old/new drains).
+**/.experience-stats/
+**/experience-stats.spool.jsonl
+**/experience-stats.spool.flushing.jsonl
+**/experience-stats.spool.last-flush
+
+# git's own merge temp copies. `git merge` writes `.merge_file_XXXXXX` at the
+# repo root when it materialises a side of a conflict for a large file — here
+# the ~2 MB agents/*/experience.jsonl stores (first record of each is an
+# `exp-*` row). They are regenerable byproducts, never authored data, but a
+# `git add -A` stages them and check-repo-root-entries then REFUSES the commit,
+# leaving the index staged so every later iteration-push DEFERs under guard-741
+# (measured 2026-09-13, g-326-863 close: 6 of them wedged the committer).
+# Same failure and same remedy as /.platform-memo.sh above.
+# NOTE: three older copies (.merge_file_fcD2ZJ, oNQ5XW, xpL0Rb, 2026-08-29) are
+# ALREADY TRACKED in HEAD, so this pattern does not untrack them — that removal
+# is owned by g-115-9594. Being in HEAD, they do not trip the new-entry gate.
+/.merge_file_*

@@ -1,0 +1,124 @@
+# Work-class taxonomy and category mapping (CORE — framework-universal).
+#
+# Consumed by _work_class.py → resolve(category) → work_class string.
+# Writers: aspirations.py cmd_add_goal (new goals), backfill-work-class.py
+# (one-shot historical fill). Reader: goal-selector.py criterion 7e and
+# self-drift-gate.py (both index on session_completions[].work_class).
+#
+# Four classes balance portfolio effort:
+#   product   — end-user-facing work (domain-specific; lives in WORLD overlay)
+#   framework — the cognitive engine itself (skills, scripts, conventions)
+#   hygiene   — ops plumbing (infra, pipelines, monitoring, data integrity)
+#   research  — investigation, landscape, analysis
+#
+# Unmapped / "uncategorized" / "UNSET" categories resolve to "unclassified"
+# and are excluded from both the denominator (class distribution) and the
+# bonus computation in goal-selector criterion 7e. Keep the default fail-open:
+# adding a new category without a mapping entry does NOT break scoring — it
+# just produces unclassified goals until the mapping is extended.
+#
+# DOMAIN-SPECIFIC ENTRIES live in `world/config/work-class-mapping.yaml`
+# (per packaging plan Phase 2.6). The reader merges them: this file is the
+# fallback, world overrides per-key. A fresh deployment with no world overlay
+# still gets full framework-universal coverage from this file alone.
+
+version: 1
+
+default: unclassified
+
+mapping:
+  # ---- framework (cognitive engine) ----
+  framework: framework
+  framework-maintenance: framework
+  framework-architecture: framework
+  framework-patterns: framework
+  framework-engineering: framework
+  framework-coordination: framework
+  framework-meta: framework
+  framework-design: framework
+  framework-instrumentation: framework
+  framework-tuning: framework
+  framework-reliability: framework
+  framework-audit: framework
+  framework-hardening: framework
+  framework-skill-authoring: framework
+  framework-self-improvement: framework
+  code: framework
+  code-patterns: framework
+  testing: framework
+  test: framework
+  documentation: framework
+  system-behavior: framework
+  agent-health: framework
+  tree-maintenance-patterns: framework
+  prose-filter-pattern: framework
+  agent-config-override-layer: framework
+  strategic-planning: framework
+  dri-protocol-and-mechanics: framework
+  digest-extraction: framework
+  aspirations: framework
+  coordination: framework
+  cross-agent-coordination: framework
+  fleet-management: framework  # g-353-132 (bravo, cc-05, 2026-09-21): was unmapped -> 'unclassified'
+                               # -> role_affinity 0.30 vs 1.00 for classified peers. Surfaced by
+                               #  (the closing-lanes fleet-manager check-in, HIGH,
+                               # user_directive, 36h cadence) having NEVER fired since 2026-09-17:
+                               # present in the candidate pool at noise-free rank 80/2325, not
+                               # blocked, not deferred, not routed — purely out-ranked by the
+                               # missing-field penalty. Same class as `coordination` above.
+  session-identity-contract: framework
+  signal-taxonomy-and-schema: framework
+  failure-to-aspiration-pipeline: framework
+  audit-2026-04-scanners: framework
+  self-program-evolution-historical-audit: framework  # g-115-1241: was unmapped -> unclassified -> role_affinity 0.0 -> 82.8h streak-break (g-115-760)
+  framework-guardrails-and-gates: framework  # g-115-2438: was unmapped -> stamped unclassified -> consult-streak reset never fired on g-115-2416's consulted close
+  framework-testing: framework               # g-115-2438 audit: sibling gap, same class as line above
+  #  (alpha worker, cc-07, 2026-09-03): framework-* near-synonyms still
+  # unmapped while 15 siblings above were mapped. framework-infrastructure alone
+  # was 21 of 603 closes in the 14d window — the largest MAPPABLE family.
+  framework-infrastructure: framework
+  framework-verification: framework
+  framework-retrieval: framework
+  framework-recovery: framework
+  self-evolution: framework          # sibling of framework-self-improvement above
+  deployment-lifecycle: framework    # measured: these are Mind promotion/release-tag
+                                     # discipline (staging tags, cut+push), NOT product
+                                     # deploy — see deployment-infrastructure in the
+                                     # WORLD overlay, which stays product.
+  #  batch 2 — sibling families, gated the same way (tight aspiration
+  # spread and/or an unambiguous existing sibling row).
+  skill-quality: framework           # skill evaluation IS the cognitive engine
+  framework-tooling: framework
+  framework-decomposition: framework
+  knowledge-tree: framework          # the tree is engine state, not domain data
+  test-coverage: framework           # sibling of `testing` / `framework-testing`
+
+  # ---- hygiene (ops plumbing — universal patterns) ----
+  infrastructure: hygiene
+  own-cloud-infrastructure: hygiene  # g-115-2438 audit: storage-layer ops plumbing, was unmapped
+  infrastructure-monitoring: hygiene
+  observability: hygiene
+  data-integrity: hygiene
+  data-quality: hygiene
+  framework-hygiene: hygiene
+  health-and-operations: hygiene
+  # : the two categories the goal asked to DECIDE EXPLICITLY, with reasoning.
+  # security -> hygiene: the measured closes are IAM condition fencing, anonymous-role
+  #   scoping and API-gateway throttles — ops plumbing on the deployment surface, the
+  #   same family as `infrastructure: hygiene`. Two goals carried a `product` stamp
+  #   because the flaw SURFACED in a product feature, but the WORK is infra hardening.
+  # deployment -> hygiene: deploy machinery is ops plumbing. The domain's
+  #   `deployment-infrastructure: product` override in the WORLD overlay is
+  #   deliberately NOT changed — that names the product runtime's own deploy path.
+  security: hygiene
+  deployment: hygiene
+  infrastructure-cost: hygiene       # S3 churn / storage-version cost work
+
+  # ---- research (investigation/analysis — universal) ----
+  research: research
+  analysis: research
+  hypothesis-accuracy: research
+  meta-learning: research
+
+  # ---- explicit unclassified (keeps the intent visible) ----
+  uncategorized: unclassified

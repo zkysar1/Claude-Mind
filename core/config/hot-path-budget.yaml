@@ -1,0 +1,142 @@
+# core/config/hot-path-budget.yaml — the hot-path SET and its new-file caps
+# (, 2026-08-18).
+#
+# "Hot path" = prose that loads on EVERY turn (CLAUDE.md, every unscoped
+# .claude/rules/*.md) or on EVERY loop iteration (the aspirations* skills,
+# worker-loop, boot / prime / respond, the loop digest). A byte added here is
+# paid on every compaction cycle of every agent, forever — so growth here is
+# refused at commit time and has to be routed to an on-demand home instead
+# (core/config/rationale/, core/config/conventions/, the tree, the reasoning
+# bank). Convention: core/config/conventions/hot-path-size-budget.md.
+#
+# Enforced by core/githooks/commit-msg -> core/scripts/hot-path-size-gate.py:
+#   * a TRACKED member may not be larger in the commit than it is at HEAD.
+#     The cap IS the size at HEAD, so every shrink tightens the cap on its own
+#     and a diet commit needs no registry edit to lock in its gain;
+#   * a NEW member (untracked at HEAD) may not exceed its set's `new_file_cap`;
+#   * a commit-message trailer `size-budget-override: <why>` bypasses either
+#     rule for that one commit and is written to
+#     world/override-bypass-ledger.jsonl (gate `hot-path-size-gate`) — the
+#     count of those rows is the metric to watch;
+#   * merge commits are not gated (MERGE_HEAD present): a merge combines
+#     already-gated commits, and gating it would wedge every box's pull.
+#
+# There are deliberately NO per-file byte numbers in this file — HEAD is the
+# ratchet. `bash core/scripts/hot-path-size-gate.sh --check` prints the current
+# sizes and ratchets the corpus total in meta/audit-baselines.yaml
+# (`hot_path_total_bytes`, lower_is_better).
+#
+# Globs: `*` and `?` never cross a `/`; `**` does. A path with no wildcard is a
+# literal member. To budget a new surface, add a set (or a path to a set) —
+# never edit the gate script for a new file.
+version: 1
+override_trailer: "size-budget-override:"
+
+# ── ALWAYS-LOADED INSTRUCTION CEILING () ────────────────────────────
+# A CORPUS rule, not a set. Claude Code (2.1.281+) flags a session once
+# CLAUDE.md plus every .claude/rules/*.md WITHOUT `paths:` front matter pass
+# 150,000 chars. The ratchet below cannot see that total grow — a NEW rule, or a
+# rule losing its `paths:` front matter, adds to it with no file growing — so a
+# commit touching any of these paths is judged on the WHOLE set: refused when
+# the staged total is over `chars` AND larger than at HEAD (a shrink is never
+# blocked). `paths:`-scoped rules are excluded, as the notice excludes them.
+# `.claude/CLAUDE.md` and nested rules load like their siblings, so they count.
+# Not visible here: ~/.claude/CLAUDE.md, CLAUDE.local.md (machine-local) and
+# @-imports (none today) — leave headroom for them. Counting method and its
+# calibration against the notice: instruction_chars() in the gate.
+instruction_ceiling:
+  chars: 150000
+  paths: ["CLAUDE.md", ".claude/CLAUDE.md", ".claude/rules/*.md", ".claude/rules/**/*.md"]
+
+sets:
+  - name: claude-md
+    paths: ["CLAUDE.md"]
+    new_file_cap: 65536
+  - name: rules
+    paths: [".claude/rules/*.md"]
+    # A NEW always-loaded rule is ~two screens; anything larger belongs partly
+    # in a convention, or should be `paths:`-scoped in its front matter so it
+    # loads only when a matching file is touched.
+    new_file_cap: 8192
+  - name: loop-skills
+    paths: [".claude/skills/aspirations*/SKILL.md", ".claude/skills/worker-loop/SKILL.md"]
+    new_file_cap: 16384
+  - name: session-skills
+    paths: [".claude/skills/boot/SKILL.md", ".claude/skills/prime/SKILL.md", ".claude/skills/respond/SKILL.md"]
+    new_file_cap: 16384
+  - name: loop-digest
+    paths: ["core/config/aspirations-loop-digest.md"]
+    new_file_cap: 40960
+  # The precheck digest () holds the PROSE of aspirations-precheck's
+  # 19 deferrable-tier phases; the chain skeleton (## Phase headings, meter
+  # checks, drop branches) stayed inline in SKILL.md. Registered here so the
+  # extraction does not create an UNRATCHETED surface that can silently regrow
+  # the 57KB it just removed. Cap is above loop-digest's because this file is
+  # deduped by load-precheck-digest.sh (context-reads check-file), so it is not
+  # re-paid per iteration the way the loop digest is.
+  - name: precheck-digest
+    paths: ["core/config/aspirations-precheck-digest.md"]
+    new_file_cap: 73728
+
+  # ── IDENTITY FILES () ───────────────────────────────────────────
+  # agents/<agent>/self.md is re-read WHOLE at every post-compaction identity
+  # restoration (Session Start Protocol Phase -0.5d, aspirations Phase -0.5d),
+  # so the binding constraint is the ~25,000-TOKEN Read cap, not per-turn cost.
+  # A ceiling, never a ratchet: identity legitimately evolves, and the second
+  # tier's rule is what this needs — below the line it grows freely, above it
+  # only GROWTH is refused, so the trim that fixes an over-ceiling file is
+  # never blocked.
+  #
+  # WHY 58000: measured, not chosen. foxtrot's self.md ACTUALLY TRUNCATED at
+  # 65,535 B returning 25,082 tokens (, 2026-08-22) — which pins the
+  # density at 2.613 B/tok for id-dense identity prose, so the cap is
+  # 25,000 x 2.613 = ~65,320 B. guard-4854 REQUIRES citing that byte threshold
+  # rather than the unitless "~25k", which has twice been misread as BYTES and
+  # nearly triggered trims of healthy files. 58,000 B is ~22,197 tok = 88.8% of
+  # cap — deliberately just under the ~90% line guard-4854 names as the point
+  # where cap urgency begins, leaving ~7 KB so the gate fires BEFORE truncation
+  # rather than reporting it afterwards.
+  #
+  # Blast radius when introduced (2026-08-27, live, all five agents): alpha
+  # 44,582 · bravo 46,943 · echo 45,123 · zeta 46,459 all sit 68-72% of cap and
+  # are unconstrained by this line. foxtrot 62,766 (96.2% of cap, ~3 KB from
+  # truncating a SECOND time) is over it, so its self.md may shrink or stay
+  # flat but not grow — which is the intended signal, not a side effect.
+  # Trimming an identity file is destructive: read .claude/rules/self.md
+  # "Do NOT trim a self.md on byte count alone" before acting on a firing.
+  - name: identity-files
+    paths: ["agents/*/self.md"]
+    ceiling: 58000
+
+  # ── SECOND TIER: on-demand skills () ────────────────────────────
+  # MUST STAY LAST. `set_for` is first-match, so the hot-path sets above claim
+  # the aspirations*/worker-loop/boot/prime/respond skills and keep their
+  # stricter RATCHET rule; this set picks up everything else under
+  # .claude/skills/, base and forged alike.
+  #
+  # DIFFERENT RULE, DELIBERATELY: `ceiling` (not a ratchet). A skill is paid
+  # only when INJECTED, so the binding constraint is "must fit in one
+  # injection", not "never grow". Below the ceiling a skill grows freely — a
+  # ratchet across 120 skills would generate constant override noise for
+  # changes that cost nothing. Above it, only GROWTH is refused: an
+  # over-ceiling file may shrink or stay flat, so the extraction that fixes it
+  # is never blocked.
+  #
+  # WHY 65536: measured, not chosen. On 2026-08-18 four skill injections
+  # averaged 63,515 B, and an 88,887 B skill (start/SKILL.md) arrived in
+  # context explicitly truncated. A skill over this line reaches the model with
+  # its later content silently absent — for verify-learning/SKILL.md at
+  # 1,208,426 B that is most of the file, which is why a VERIFICATION skill
+  # could not see most of its own checks ().
+  #
+  # Blast radius when introduced: 16 of 120 skills were over the line, holding
+  # 62% of all skill bytes; 104 already complied. Nine of the sixteen were
+  # already governed by the hot-path sets above, so this tier newly constrains
+  # seven files totalling 1,850,572 B that nothing governed before.
+  # No `new_file_cap` here on purpose: a ceiling set bounds NEW files by its
+  # ceiling too, so a second number would be accepted, validated, and then never
+  # consulted. The loader refuses a ceiling set that declares a DIFFERENT
+  # new_file_cap rather than silently preferring one ( review).
+  - name: on-demand-skills
+    paths: [".claude/skills/*/SKILL.md"]
+    ceiling: 65536

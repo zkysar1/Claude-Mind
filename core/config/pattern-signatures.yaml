@@ -1,0 +1,66 @@
+# Pattern Signatures Configuration — Framework Definition
+# Dentate Gyrus (separation) + CA3 (completion)
+# Immutable config. Agent state lives in world/pattern-signatures.jsonl (script-accessed)
+# Boot reads initial_state to seed state file on first run.
+
+# --- FRAMEWORK ---
+
+config:
+  max_signatures: 50
+  validation_states: [unvalidated, calibrating, validated]
+  min_triggers_for_calibrating: 3
+  min_triggers_for_validated: 10
+
+calibration_protocol:
+  description: "Track each signature's hit rate vs false positive rate over time"
+  review_interval: 10
+
+# --- SIGNATURE TEMPLATES ---
+# Reference template for creating pattern signatures. Used by /reflect when
+# extracting new patterns from hypothesis outcomes. Adapt fields to actual patterns.
+
+signature_templates:
+  # Complete pattern signature structure
+  pattern_signature:
+    id: "sig-NNN"                          # zero-padded 3-digit
+    name: "Human-readable pattern name"
+    category: "{domain-slug}"              # which knowledge domain this applies to
+    status: active                         # active | retired | contradicted
+    validation_status: unvalidated         # unvalidated → calibrating → validated
+
+    # Dentate Gyrus: pattern separation
+    # "This looks like X but is actually Y because of Z"
+    separation:
+      looks_like: "Surface-level pattern that triggers false recognition"
+      actually_is: "Correct classification after deeper analysis"
+      distinguishing_features:
+        - "Key feature that differentiates the two"
+        - "Second distinguishing feature"
+      confused_with: []                    # sig-IDs of patterns this gets confused with
+
+    # CA3: pattern completion
+    # "Given these partial cues, retrieve this full strategy context"
+    completion:
+      partial_cues:
+        - "Observable signal or indicator 1"
+        - "Observable signal or indicator 2"
+      full_context: "Complete strategy or understanding to retrieve when cues match"
+      confidence_boost: 0.0                # how much to adjust confidence when pattern matches
+
+    # Tracking fields — updated by /reflect and /replay
+    outcome_stats:                         # replaces prior times_triggered/true_positives/false_positives/hit_rate/false_positive_rate
+      confirmed: 0                         # confirmed matches (analogous to true_positives)
+      total: 0                             # total times matched (analogous to times_triggered)
+      accuracy: 0.0                        # confirmed / max(total, 1)
+    created_session: null
+    last_matched: null                     # replaces last_triggered (live field name)
+
+    # Utilization tracking — updated by retrieve.sh (increments counter on each retrieval)
+    utilization:
+      retrieval_count: 0                   # total retrievals (replaces times_retrieved)
+      last_retrieved: null                 # ISO date of last retrieval (new; no utility_ratio — use outcome_stats.accuracy instead)
+
+# --- INITIAL STATE ---
+
+initial_state:
+  signatures: []

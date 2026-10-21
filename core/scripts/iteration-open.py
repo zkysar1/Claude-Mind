@@ -1,0 +1,1225 @@
+"""iteration-open — the bash-driven loop ENTRY, twin of iteration-close ().
+
+WHY THIS EXISTS. The framework already solved this shape for the BACK half of an
+iteration: `iteration-close.sh --phase verify|state-update|learning-gate|
+productivity-check` is bash-driven with a small LLM contribution, and
+Skill(aspirations-verify/state-update/learning-gate) were invoked 0 times in 25h
+without harm. The FRONT half is the outlier -- 41 lanes still driven by a
+174 KB SKILL.md, invoked in 12 of 52 iterations over 25h. Measured on the cc-04
+reducer transcript (session ed59f154, 6 days, 203 autocompacts): what survives
+compaction is what a SCRIPT enumerates (orchestrator-entry-battery 95%,
+precheck-sentinel-battery 80%), what dies is what the LLM must remember to READ
+(loop digest 28%, Skill(aspirations-select) 12%). So the fix is not more prose
+telling the LLM to run the lanes; it is one command that runs them and prints
+what needs judgment.
+
+COMPOSE, NEVER RE-IMPLEMENT -- there is exactly ONE lane registry per lane set.
+This script runs NO lane directly. It dispatches the existing batteries, each of
+which owns its own lanes:
+
+    orchestrator-entry-battery.sh   entry checks (READ-ONLY by contract)
+    precheck-sentinel-battery.sh    the 4 always-run lanes with no standalone script
+    precheck-always-run-battery.sh  the 5 always-run lanes that do have one
+
+Folding those registries in here would create a second definition of the same
+lane set, which drifts the first time one side is edited and nothing fails when
+it does (guard-2676, the no-transcription contract). The surface boundary was
+worked out on the coordination board before this file existed
+(msg-20260817-162235-alpha-5364 / ...-164703-alpha-5373).
+
+THE TIER TABLE IS THE LANE SSOT, AND IT IS PARSED, NOT COPIED. `--dry-run` reads
+the `| Phase | Sweep name | Tier | Invocation |` table out of
+aspirations-precheck/SKILL.md and prints every row it finds. A lane added to that
+table therefore shows up here immediately, and a lane this script does not yet
+dispatch is printed as `not-yet-wired` rather than silently omitted -- that is the
+loud diff the goal's check asks for. Copying the 41 rows into a Python tuple would
+have made the diff silent, which is the failure this check exists to catch.
+
+A ZERO-ROW PARSE IS AN ERROR, NEVER AN EMPTY TABLE (guard-1641/2421). If the
+SKILL.md moves or its table is reformatted, `parse_tier_table` raises and the
+report carries the reason. A registry that silently reads as empty would render
+as "0 lanes, all clean" -- the exact unreachable-vs-empty collapse guard-4093
+names, and the reason `status` and `completeness` stay orthogonal here as they do
+in the always-run battery.
+
+STAGE 1 IS THE ALWAYS-RUN 9, DELIBERATELY. The goal prescribes a strangler, not a
+rewrite: ship the always-run tier first, confirm precheck-gap-check reads 0 across
+3 compactions, then bring the 7 medium and 25 deferrable lanes under the meter.
+So `coverage` in the report names wired vs unwired counts explicitly. Reporting
+only what ran is guard-1760's blind spot; this script reports what it declined to
+look at too.
+
+STEP 3 (g-115-8001) IS THE `deferrable-battery` STAGE, the same move one tier
+further. precheck-deferrable-battery.sh owns the deferrable lane registry and runs it
+INSIDE this script's meter window (the stage sits before the `end --keep-state`
+below, which is the "move the meter boundary to enclose them" half of that goal --
+the old precheck-SKILL.md load flipped the zone to tight between this script's close
+and the first deferrable `meter check`, so the tier dropped wholesale 10 times in 14
+on one box). It bounds itself with its own wall-clock budget, so a slow box reports
+a PARTIAL stage rather than a killed one (g-115-7844), and it is reducer-side only:
+a worker Body gets a SKIPPED row, never a clean one.
+
+WHY THE METER STAMPS MATTER MORE THAN THEY LOOK. `precheck-gap-check` reads
+exactly the meter's `start` and `end` stamps. Measured on the reducer: `start`
+fired ~105% of closes and `end` 82% -- start-without-end is the abbreviated-
+precheck signature. A battery that runs the lanes but skips the stamps leaves the
+banner firing forever; one that writes them clears it by construction.
+
+THE `end` HERE IS `--keep-state`, AND THE FLAG IS THE WHOLE POINT (g-115-9009).
+Writing the stamp and CLOSING the metering window are two different acts, and
+this script must do only the first. The meter `start` above opens the window;
+the 23 deferrable `meter check` calls that consult it live in
+aspirations-precheck-digest.md and execute in the LLM's own turns, AFTER this
+function has returned. A bare `end` unlinks the state file, so before this flag
+existed every one of those checks hit the no-state-file fail-open and returned
+`run` regardless of zone -- the meter's only remaining drop path, inert.
+guard-2832 measured the signature independently: 92 precheck-end records, zone
+`fresh` on all 92, sweeps_ran averaging 3.3 against ~27 metered-tier sweeps.
+Deleting this call instead would fix the window and REGRESS the stamp back to
+82%; `--keep-state` keeps both. The real unlink is the precheck SKILL.md's own
+closing `end` (bare, no flag).
+
+STEP 4 (g-374-504) IS THE `precheck_skill` VERDICT. Every table lane runs here, so
+the only reason left to load Skill(aspirations-precheck) -- ~34k tokens a load, on
+a served resident whose window compacts every few minutes -- is the residue the
+table does not hold. A clean, complete entry whose skill last reached its Phase 0.5
+within _PRECHECK_SKILL_MAX_AGE_MIN says `skip`; anything else, and every doubt,
+says `required` (what the digest did unconditionally before). The stamp is the
+skill's OWN output (the consolidation_health slot, one writer), never a step
+anyone has to remember. Reducer-side only: a worker Body runs no precheck.
+Configuration can also decline the load: ITERATION_OPEN_PRECHECK_SKILL=skip says
+`skip` whatever the entry found and names the doubts it overrode. It is a policy and
+never an identity, so every tree reads it alike (rb-11257); unset, it changes nothing.
+
+Output (guard-424 fail-loud-on-stderr; guard-614 structured on every exit path):
+  default -- a per-STAGE rc table first (so a stage that did not run is visible),
+             then FINDINGS ONLY, then selection candidates, then the verdict
+             line `[iteration-open] PRECHECK-SKILL: skip|required -- <reasons>`,
+             then the imperative:
+      [iteration-open] NEXT ACTION REQUIRED: ...
+  --json  -- {checked_at, mode, status, completeness, stages, findings, blind,
+              coverage, candidates, precheck_skill?, error?}
+
+Fail-open throughout: every stage is independently timed and trapped, a timeout
+renders as rc=124 in the table, and the script exits 0 even when a stage dies. It
+must never block the loop entry -- an entry gate that can refuse entry is worse
+than the drift it corrects.
+
+Invocation: `bash core/scripts/iteration-open.sh [--apply] [--json] [--dry-run]`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = SCRIPT_DIR.parent.parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+TIER_TABLE_MD = (
+    PROJECT_ROOT / ".claude" / "skills" / "aspirations-precheck" / "SKILL.md"
+)
+
+# The always-run battery's own slowest lane scanned 2,616 records in 7.9s; the
+# sentinel battery and selector are comparable. 180s per STAGE leaves headroom
+# for a cold daemon without letting one wedged stage hold loop entry open.
+_STAGE_TIMEOUT_S = 180
+
+
+def _crumb(msg):
+    """One live progress breadcrumb on STDERR. The ONE thing that survives a kill.
+
+    g-115-7844. This wrapper's whole report — the STAGE rc table included — is
+    printed by _emit() at the END, and iteration-open.sh CAPTURES stdout to a temp
+    file so it can count the bytes. So when the caller's bound expires mid-run
+    (`timeout 110 ... ` -> rc=124, or the harness backgrounding the command at its
+    120s default), the process is killed before a single byte of that report is
+    written, and BOTH of the wrapper's own alarms — `wrapper_failed` and `SILENT
+    RUN — ZERO bytes` — are downstream of the kill and never execute. Measured on
+    cc-08 2026-08-31: a clean run emitted stdout 2,648 bytes / stderr 0 bytes, so
+    there was nothing whatsoever to distinguish "killed at 68s" from "ran clean".
+    Zero bytes on both streams is exactly what a quiet clean pass looks like.
+
+    STDERR specifically, and that is the load-bearing detail: iteration-open.sh
+    redirects only stdout (`> "$_OUT"`), so stderr is already un-captured and
+    reaches the caller LIVE. A breadcrumb here needs no change to the wrapper's
+    capture design and cannot be swallowed by it. flush=True because Python
+    block-buffers to a pipe, and an unflushed breadcrumb dies with the process it
+    was meant to outlive.
+
+    Cost is ~10 short lines per run. It does not touch stdout, so --json consumers
+    are unaffected.
+    """
+    print(f"[iteration-open] {msg}", file=sys.stderr, flush=True)
+
+
+# THE UNFINISHED-STAGE MARKER (). iteration-open.sh passes a temp-file
+# path in this env var and reads it back after this process exits. A stage key is
+# written immediately before the stage is dispatched and cleared only after its
+# `done` crumb, so a process that dies mid-stage leaves the key behind and the
+# wrapper exits 4 naming it, instead of passing a half-run off as rc=0 success.
+# Deliberately a file THIS PROCESS writes from its own stage returns, never a scan
+# of captured output: a severed caller capture looks exactly like a death on the
+# output side, so an output-side check would fire on runs that completed
+# (guard-6058, guard-6060). Unset (a direct python run, the unit tests) = off.
+_STAGE_MARKER_ENV = "ITERATION_OPEN_STAGE_MARKER"
+
+
+def _mark_in_flight(stage_key):
+    """Record `stage_key` as the stage in flight ("" = none). Never raises."""
+    import os
+    path = os.environ.get(_STAGE_MARKER_ENV)
+    if not path:
+        return
+    try:
+        Path(path).write_text(stage_key, encoding="utf-8")
+    except OSError as exc:
+        # An unwritable marker is a BLIND check, not a clean one (guard-1091): say
+        # so, rather than let a later death read as "nothing was in flight".
+        if stage_key:
+            _crumb(f"stage marker unwritable ({exc}) -- the unfinished-stage check is BLIND this run")
+
+_METER = "aspirations-precheck-budget-meter.sh"
+
+
+# --- the stage registry ------------------------------------------------------
+# Stages, NOT lanes. Each entry names a battery that owns its own lane registry;
+# `covers` lists the tier-table sweep names that battery dispatches, and is used
+# ONLY to compute coverage in the report -- never to run anything. Keeping it
+# declarative means a newly-wired battery is a data edit here and a registry edit
+# there, with the coverage arithmetic catching any disagreement between the two.
+STAGES = (
+    {
+        "key": "entry-checks",
+        "script": "orchestrator-entry-battery.sh",
+        "args": ("--json",),
+        "apply_flag": False,
+        "covers": (),
+        "note": "read-only by contract",
+    },
+    {
+        "key": "sentinel-battery",
+        "script": "precheck-sentinel-battery.sh",
+        "args": ("--json",),
+        "apply_flag": False,
+        "covers": (
+            "tree-debt-gate",
+            "experience-archival-gate",
+            "evolution-finalize-gate",
+            "fresh-eyes-code-gate",
+        ),
+        "note": "the 4 always-run lanes with no standalone script",
+    },
+    {
+        "key": "always-run-battery",
+        "script": "precheck-always-run-battery.sh",
+        "args": ("--json",),
+        "apply_flag": True,
+        "covers": (
+            "inbox-alert-age-check",
+            "user-blocker-escalation-check",
+            "dependency-timeout-check",
+            "handoff-aging-check",
+            "completed-not-closed-drain",
+            # Registered by the battery since  but absent from this
+            # tuple until . The STAGES header promises "the coverage
+            # arithmetic catching any disagreement between the two" — nothing
+            # actually compared them, so the lane RAN every iteration while
+            # `--dry-run` printed it unwired and not_yet_wired_count was inflated
+            # by one. Now pinned by test_iteration_open_stage_registry_parity.
+            "world-script-crlf-check",
+            # . Added HERE in the same change that registered it in
+            # precheck-always-run-battery.LANES -- the two must not drift, and
+            # test_iteration_open_stage_registry_parity fails if they do.
+            "close-phase-skip-check",
+            # Same pairing, third occurrence. Registered in
+            # precheck-always-run-battery.LANES and named in the
+            # aspirations-precheck tier table as Phase 0.5b.1d, but absent from
+            # this tuple -- so the lane RAN while COVERAGE reported it unwired,
+            # exactly the under-report world-script-crlf-check produced. Caught
+            # by test_iteration_open_stage_registry_parity rather than by a
+            # reader, which is the arithmetic doing its job.
+            "directive-mix-check",
+            # FOURTH occurrence of the identical drift, and the pattern is now
+            # the finding: registering a lane in precheck-always-run-battery.LANES
+            # is TWO edits, and the second one has been forgotten every single
+            # time. inbound-drain (Phase 0.5b.1e, the Pattern B executable hook
+            # slot) was wired 2026-09-07 and ran from that moment, while COVERAGE
+            # reported it unwired and `--dry-run` printed it as not-yet-wired —
+            # an under-report of the always-run tier, which is the one tier that
+            # may never be silently short. Caught by
+            # test_iteration_open_stage_registry_parity, which is the only reason
+            # any of the four were caught at all; no reader has ever spotted one.
+            "inbound-drain",
+        ),
+        # Count re-derived from the tuple, never re-typed: the sibling battery's
+        # own docstring records seven stale "five lanes" claims from doing that.
+        "note": "the always-run lanes that have a standalone script",
+    },
+    {
+        # Strangler step 2 (). The medium tier ran nowhere between
+        # 2026-08-17 (the day this script landed and took over loop entry) and
+        # this stage: 208h dark on cc-04, 94.3h on cc-02, with sweeps_ran ==
+        # always_run_count on every row of the final 24h. The cause was NOT that
+        # anyone disagreed the tail should run -- SKILL.md Step 0-open says to
+        # resume at it in prose. The cause is that prose and a `Bash:` line are
+        # the same enforcement class (guard-399 amendment 2): both need a model to
+        # elect them, and the imperative below elects SELECTION instead. Moving
+        # the call into a script the flow already runs is the only remedy that
+        # changes WHO executes it. ~16.1 s for all 7 lanes, measured.
+        "key": "medium-battery",
+        "script": "precheck-medium-battery.sh",
+        "args": ("--json",),
+        "apply_flag": True,
+        "covers": (
+            "aspirations-recover-recurring",
+            "monitor-stale-check",
+            "precheck-eval",
+            "blocker-recheck",
+            "defer-recheck",
+            "precondition-defer-recheck",
+            "recurring-starvation-check",
+            # FIFTH occurrence of the drift the four comments above narrate, and
+            # the FIRST in the medium battery -- so it is not an always-run-battery
+            # quirk, it is a property of registering a lane anywhere ().
+            # Registered in precheck-medium-battery.LANES by  and absent
+            # here, so the lane RAN while COVERAGE reported it unwired. Caught by
+            # test_iteration_open_stage_registry_parity during an UNRELATED scoped
+            # suite run on 2026-09-21 (zeta, cc-02), which is the cost worth naming:
+            # this red sits in the scoped selection for broad changes, so every
+            # agent closing deep code reads VERDICT: FAIL and must hand-attribute
+            # it before claiming anything.
+            #
+            # IT IS ALSO ABSENT FROM THE TIER TABLE, which parse_tier_table calls
+            # the lane SSOT -- so this drift is THREE edits, not the two the
+            # comments above describe, and the third has been silently missing for
+            # this lane since it was wired. Consequence: the COVERAGE denominator
+            # counts tier-table rows, so a lane that RUNS is not in the total at
+            # all and every "N of 72 dispatched / 52 unwired" figure quoted from
+            # this script is off by one.
+            #
+            # CLOSED 2026-09-22 (echo, cc-03, ). The third edit was made:
+            # the row now exists in the tier table, under an audited
+            # `size-budget-override` trailer, alongside the row for the lane below
+            # -- one override for both, because paying the audited cost twice for
+            # two rows of the same table is the reason the half-fix looked
+            # rational. The COVERAGE denominator is correct again.
+            "defer-citation-parity-check",
+            # The consumer of precondition-defer-recheck's OTHER skipped
+            # population (`skipped_free_form`). Built 2026-08-09 under 
+            # and wired 2026-09-22 under  -- it had zero call sites for
+            # the whole interval, which is the same "built and never elected"
+            # class the strangler note above describes, one layer down.
+            "defer-scope-coverage",
+        ),
+        # NO SPELLED-OUT COUNT: this said "the 8 medium-tier lanes" and went
+        # stale the moment a 9th was registered -- the identical defect the
+        # always-run battery's docstring records seven times over, and which
+        # precheck-medium-battery._NOT_COVERED explicitly refuses to repeat.
+        # `iteration-open.sh --dry-run` prints the live number.
+        "note": "the medium-tier lanes",
+    },
+    {
+        # Strangler step 3 (). The deferrable tier ran only when a model
+        # remembered to hand-run it: 4 of 14 iterations on one box, ~25k tokens of
+        # reducer context to read 44 raw outputs. Moving the call into a stage is the
+        # same remedy as the medium tier's (guard-399 amendment 2: change WHO runs it).
+        # `covers` is the tier-table sweep names the battery accounts for -- 1:1 with
+        # its lanes except the cadence battery, which stands for the seven cadence rows
+        # -- and test_iteration_open_stage_registry_parity pins it to the battery.
+        "key": "deferrable-battery",
+        "script": "precheck-deferrable-battery.sh",
+        "args": ("--json",),
+        "apply_flag": True,
+        "covers": (
+            "pending-questions-sweep", "parent-supersession-sweep", "unblock-parent-status-sweep",
+            "routing-audit-target-status-sweep", "credential-defer-recheck",
+            "defer-drift-check", "reason-less-blocked-check", "fresh-eyes-cadence",
+            "fresh-eyes-program-cadence", "fresh-eyes-tree-cadence", "strategic-scan-cadence",
+            "felt-sense-cadence", "curriculum-cadence", "evolution-cadence",
+            "l1-skew-cadence", "scar-tissue-cadence", "completed-not-closed-cadence",
+            "blocked-signal-resolution-check", "reclaim-defer-audit", "reclaim-user-participant-audit",
+            "human-blocked-defer-join", "dependency-cycle-check", "hypothesis-terminal-goal-check",
+            "locus-sweep", "self-blocked-defer-sweep", "phantom-goal-audit",
+            "hardcoded-scope-audit", "closed-against-own-note-check", "abandoned-claim-check",
+            "recurring-precondition-sweep", "health-regression-cadence", "check-stderr-json-merge",
+            "check-uncommitted-edits-log-freshness", "role-multiplier-coverage-audit",
+            "verify-rb-type-parity", "hand-command-audit", "check-agents-parent-dir-sync",
+            "fromisoformat-idiom-guard", "hook-slot-contract-check", "narrative-clobber-audit",
+            "guardrail-pair-audit", "dropped-field-audit", "unchecked-write-ratchet",
+            "tree-last-updated-drift-check", "goal-field-census-ratchet", "check-tests-no-live-agent-wm",
+            "embedded-python-audit", "tree-adjudication-scan", "displaced-id-audit",
+            "repo-hygiene-sweep", "stalled-goal-ratchet", "domain-term-ratchet",
+        ),
+        # No spelled-out count, for the reason the medium note above gives.
+        "note": "the deferrable-tier lanes (reducer-side, self-bounded)",
+    },
+)
+
+
+def _now_iso() -> str:
+    return _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def parse_tier_table(md_path=None):
+    """Return the tier table's rows as dicts: {phase, sweep, tier, invocation}.
+
+    The table is the lane SSOT. Raises on a zero-row parse rather than returning
+    [] -- an empty registry that renders as "all clean" is the unreachable-vs-empty
+    collapse this whole script is built to avoid (guard-1641/2421/4093).
+    """
+    p = Path(md_path) if md_path else TIER_TABLE_MD
+    if not p.exists():
+        raise FileNotFoundError(f"tier table source not found: {p}")
+
+    rows = []
+    # Header is `| Phase | Sweep name (for `meter check`) | Tier | Invocation ...`
+    # Rows are matched on the TIER cell, which is a closed vocabulary -- far more
+    # stable than counting pipes, since the invocation column contains pipes of
+    # its own inside backticked commands.
+    tier_re = re.compile(r"^\|([^|]+)\|([^|]+)\|\s*(always-run|medium|deferrable)\s*\|(.*)$")
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = tier_re.match(line.strip())
+        if not m:
+            continue
+        rows.append({
+            "phase": m.group(1).strip(),
+            "sweep": m.group(2).strip(),
+            "tier": m.group(3).strip(),
+            "invocation": m.group(4).strip().rstrip("|").strip(),
+        })
+    if not rows:
+        raise ValueError(
+            f"tier table parsed to ZERO rows from {p} — the table moved or was "
+            f"reformatted. Refusing to report an empty registry as a clean one."
+        )
+    return rows
+
+
+def _run_bash(argv, timeout):
+    """Run a core/scripts bash script.
+    Return (rc, stdout, elapsed_ms, err_or_None, stage_stderr).
+
+    err set == the stage could not be RUN at all (timeout / spawn failure). That is
+    a BLIND stage, not a clean one -- the caller must never fold it into a zero.
+
+    The 5th slot is the STAGE's OWN stderr, the same fix in the same shape as
+    precheck-medium-battery._run_bash (guard-2586). This runner captured stderr
+    and then discarded it, so a selector that RAN and FAILED reached the model as
+    "unparseable selector output: Expecting value: line 1 column 1 (char 0)" -- a
+    string that names the JSON parser and never the cause. Measured 2026-09-19 on
+    a served loop in a never-initialized world: the selector failed 9 of 9 and its
+    reason never crossed this boundary.
+
+    Injected runners (tests, runner=) still return the historical 4 slots; every
+    caller unpacks defensively, so this stays backward-compatible. Never index
+    [4] unconditionally.
+    """
+    from _runtime_bash import bash_cmd  # guard-580 + guard-581
+
+    full = bash_cmd(SCRIPT_DIR / argv[0], *argv[1:])
+    t0 = time.time()
+    try:
+        r = subprocess.run(
+            full, cwd=str(PROJECT_ROOT),
+            capture_output=True, text=True, timeout=timeout,
+        )
+        return r.returncode, r.stdout, int((time.time() - t0) * 1000), None, r.stderr
+    except subprocess.TimeoutExpired:
+        # rc=124 is the shell's timeout convention; printing it in the table is
+        # the goal's explicit requirement that a lane rc != 0 is never swallowed.
+        return 124, "", int((time.time() - t0) * 1000), f"{argv[0]}: timeout after {timeout}s", ""
+    except Exception as exc:
+        return None, "", int((time.time() - t0) * 1000), f"{argv[0]}: {exc}", ""
+
+
+def _is_worker_body(env=None):
+    """True when this process is a worker Body rather than the reducer.
+
+    Same predicate and same signal as agent-watchdog.is_worker_body -- BODY_ROLE,
+    injected by the PreToolUse bash hook and already consumed by six scripts. Read
+    directly rather than imported because agent-watchdog is a 3k-line module whose
+    import is not free; this is a one-line env read of an established signal, not a
+    second definition of the role.
+    """
+    import os
+    e = env if env is not None else os.environ
+    return (e.get("BODY_ROLE") or "").strip().lower() == "worker"
+
+
+def _meter(action, runner, sweep=None):
+    """Call the budget meter. Telemetry only -- precheck-gap-check reads these
+    stamps, so skipping them leaves its banner firing forever. Fail-open.
+
+    REFUSED ON A WORKER BODY, and this is not a courtesy. The state file is
+    `agents/<agent>/session/precheck-budget-state.json` -- agent-wide, and MEASURED
+    SYNCABLE (owncloud_sync._is_machine_local returns False for it, checked
+    2026-08-17 on cc-07). `end` UNLINKS that file. So a worker Body running this
+    battery would destroy the REDUCER's in-flight meter session cross-box, and the
+    damage lands on precheck-gap-check's stamps -- the very signal outcome 2 of
+    this goal measures. Same family as the standing rule that a worker Body must
+    never write the agent-wide working memory.
+
+    This is the answer to the goal's design input (g), "check whether iteration-open
+    applies to worker Bodies too; do not assume": the LANES are safe to run from
+    either role, the agent-wide METER WRITE is not. A worker gets the findings and
+    the selection candidates; the reducer additionally gets the stamps.
+    """
+    if _is_worker_body():
+        return "skipped-worker-body"
+    argv = [_METER, action] + ([sweep] if sweep else [])
+    rc, out, _ms, err = runner(argv, 30)[:4]  # 5th slot (stderr) unused here
+    return None if err is not None else (out or "").strip() or None
+
+
+def _findings_from(stage_key, payload):
+    """Lift the findings a composed battery already computed. This script does not
+    re-derive them: each battery owns the semantics of its own lanes, and a second
+    interpretation here would be the duplicate-registry defect in another costume."""
+    out = []
+    if not isinstance(payload, dict):
+        return out
+    for f in payload.get("findings", []) or []:
+        if isinstance(f, dict):
+            name = f.get("name") or f.get("sentinel") or f.get("lane") or stage_key
+            detail = f.get("detail") or f.get("reason") or f.get("message") or ""
+            if isinstance(detail, list):
+                detail = ", ".join(str(d) for d in detail)
+            out.append({"stage": stage_key, "name": name, "detail": str(detail)})
+        else:
+            out.append({"stage": stage_key, "name": stage_key, "detail": str(f)})
+    return out
+
+
+def _blind_from(stage_key, payload):
+    """Lift a battery's blind lanes -- AND its dropped ones.
+
+    A budget-dropped lane did not run, so this script did not see what it would
+    have found. The drop was deliberate; the resulting ignorance is not, and
+    folding it into a `complete` report is precisely the guard-4093 collapse
+    ("found nothing" rendering identically to "could not look"). Only the medium
+    battery emits `dropped` today, so this is a no-op for every other stage.
+    """
+    out = []
+    if not isinstance(payload, dict):
+        return out
+    for d in payload.get("dropped", []) or []:
+        if isinstance(d, dict):
+            out.append({
+                "stage": stage_key,
+                "name": d.get("name", stage_key),
+                "reason": "dropped: " + str(d.get("reason", "budget meter")),
+            })
+        else:
+            out.append({
+                "stage": stage_key, "name": stage_key, "reason": f"dropped: {d}",
+            })
+    for b in payload.get("blind", []) or []:
+        if isinstance(b, dict):
+            out.append({
+                "stage": stage_key,
+                "name": b.get("name", stage_key),
+                "reason": str(b.get("reason", "")),
+            })
+        else:
+            out.append({"stage": stage_key, "name": stage_key, "reason": str(b)})
+    # A lane that RAN but has no finding spec was not READ, and a lane held by a run
+    # MODE (not a standing registry decision) did not run: neither may read as clean.
+    for u in payload.get("uninterpreted", []) or []:
+        if isinstance(u, dict):
+            out.append({"stage": stage_key, "name": u.get("name", stage_key),
+                        "reason": "ran but has no finding spec (sig: %s)" % u.get("sig", "")})
+    for h in payload.get("held", []) or []:
+        if isinstance(h, dict) and not h.get("standing"):
+            out.append({"stage": stage_key, "name": h.get("name", stage_key),
+                        "reason": "held: " + str(h.get("reason", ""))})
+    return out
+
+
+def _held_from(stage_key, payload):
+    """Lanes a battery registered but deliberately did not run, as HELD rows."""
+    out = []
+    if isinstance(payload, dict):
+        for h in payload.get("held", []) or []:
+            if isinstance(h, dict):
+                out.append({"stage": stage_key, "name": h.get("name", stage_key),
+                            "reason": str(h.get("reason", ""))})
+    return out
+
+
+def _coverage(rows):
+    """Which tier-table lanes this script currently dispatches, and which it does
+    not. Reporting only what ran is guard-1760's blind spot -- name the rest."""
+    wired = set()
+    for s in STAGES:
+        wired.update(s["covers"])
+    by_tier = {}
+    for r in rows:
+        by_tier.setdefault(r["tier"], []).append(r["sweep"])
+    unwired = [r["sweep"] for r in rows if r["sweep"] not in wired]
+    return {
+        "table_rows": len(rows),
+        "wired": sorted(wired),
+        "wired_count": len(wired),
+        "not_yet_wired_count": len(unwired),
+        "by_tier": {k: len(v) for k, v in sorted(by_tier.items())},
+        "stage": "always-run + medium + deferrable (strangler steps 1-3)",
+    }
+
+
+# --- when the precheck SKILL still has to load () --------------------
+# Every tier-table lane runs in the stages above, so Skill(aspirations-precheck)
+# carries only what the table does not: the partner snapshot, the partner-belief
+# contradiction counter, the stash/branch/boredom surfaces, the Phase 0 hygiene
+# checks, the aspiration-health write, the self-drift and signal-refresh hooks
+# and the Phase 0.5a guardrail pass. The skill is ~34k tokens a load; a served
+# resident (163,840-token window, compaction at 139,264) loaded it on 19 of 27
+# and 13 of 29 passes, and skill text is ~70% of what it appends.
+#
+# The verdict says WHEN that load is due, from evidence the skill itself leaves:
+# the `consolidation_health` slot, whose single writer is the skill's Phase 0.5
+# (the consolidation-health snapshot write). No stage here writes it, so its
+# `computed_at` is the last time the skill REACHED that phase -- not a stamp this
+# script, or a step somebody must remember, could set by running. Every doubt
+# falls toward LOADING: a missing, unreadable, future-dated or stale stamp, a
+# skill that died before Phase 0.5, a dead daemon. `skip` is the one state that
+# must be earned, `required` is the digest's old unconditional behaviour.
+#
+# THE BOUND IS A CAP ON DARKNESS, NOT A MEASUREMENT: nothing measured picks 30
+# minutes, it limits how long the residue may go unrun on an entry that is
+# otherwise clean. The skip RATE is unmeasured too -- it depends on how often a
+# real entry is clean, which no run saved before the all-lanes entry can say.
+#
+# Phase 0.5a (the pre-selection guardrail pass) is deliberately NOT a due-reason:
+# its predicate matched 976 guardrails (2.1 MB, ~10 s; cc-10, 2026-10-06), so it
+# discriminates nothing and would pin the verdict to `required` forever.
+_PRECHECK_SKILL_MAX_AGE_MIN = 30
+_PRECHECK_SKILL_STAMP_SLOT = "consolidation_health"
+
+# CONFIGURATION CAN DECLINE THE LOAD (). A deployment whose window cannot
+# afford ~34k tokens for residue it never runs sets this to `skip`; the verdict then
+# says so and prints the doubts it overrode. It is a POLICY, never an identity: no
+# value says which harness or deployment is running, so every tree reads it the same
+# way (rb-11257). The name carries no MIND_/MIND_ prefix, so the seed export's G2
+# rename leaves it alone and dev, staging and production spell it identically
+# (guard-5584) -- a pin holds that. Unset, the verdict above is unchanged byte for
+# byte; a value other than `skip` is named as a doubt and the skill loads.
+_PRECHECK_SKILL_POLICY_ENV = "ITERATION_OPEN_PRECHECK_SKILL"
+
+
+def _precheck_skill_stamp_age(runner, now=None):
+    """Minutes since the skill last reached its Phase 0.5, as (age, None). A stamp
+    that cannot be read as a plain past timestamp is (None, why), never an age."""
+    rc, out, _ms, err = runner(
+        ["wm-read.sh", _PRECHECK_SKILL_STAMP_SLOT, "--json"], 30)[:4]
+    if err is not None:
+        return None, "stamp unreadable (%s)" % err
+    if rc not in (0, None):
+        return None, "stamp unreadable (wm-read.sh rc=%s)" % rc
+    try:
+        slot = json.loads(out)
+    except Exception:
+        return None, "stamp unparseable (reader output is not JSON)"
+    if not isinstance(slot, dict) or "computed_at" not in slot:
+        # An absent slot prints `null` at rc 0 (measured 2026-10-06, cc-10).
+        return None, "stamp slot is empty or carries no computed_at"
+    try:
+        stamped = _dt.datetime.fromisoformat(str(slot["computed_at"]))
+        age = ((now or _dt.datetime.now()) - stamped).total_seconds() / 60.0
+    except Exception as exc:
+        return None, "stamp unparseable (%s)" % type(exc).__name__
+    if age < 0:
+        return None, "stamp is %.0f min in the future (clock skew)" % -age
+    return age, None
+
+
+def _precheck_skill_verdict(report, runner, now=None, env=None):
+    """Is Skill(aspirations-precheck) due this iteration? `skip` only when nothing
+    in this entry needs the skill AND the skill's own last run is recent -- or when
+    configuration declines the load (_PRECHECK_SKILL_POLICY_ENV)."""
+    due = []
+    cov = report.get("coverage")
+    if not cov:
+        due.append("the tier table was not read")
+    elif cov.get("not_yet_wired_count"):
+        due.append("%d tier-table lane(s) are not dispatched by this entry"
+                   % cov["not_yet_wired_count"])
+    if report.get("findings"):
+        due.append("%d finding(s) to dispose" % len(report["findings"]))
+    if report.get("completeness") != "complete":
+        due.append("%d stage(s)/lane(s) were not read" % len(report.get("blind") or []))
+    if (report.get("candidates") or {}).get("all_blocked"):
+        due.append("every goal is blocked")
+    age, no_stamp = _precheck_skill_stamp_age(runner, now)
+    ran = ("the skill last ran %.0f min ago (bound %d)"
+           % (age, _PRECHECK_SKILL_MAX_AGE_MIN)) if age is not None else None
+    if no_stamp:
+        due.append(no_stamp)
+    elif age > _PRECHECK_SKILL_MAX_AGE_MIN:
+        due.append(ran)
+    import os
+    policy = ((env if env is not None else os.environ).get(_PRECHECK_SKILL_POLICY_ENV)
+              or "").strip()
+    if policy and policy.lower() != "skip":
+        due.append("%s=%r is not a defined policy (only 'skip' is)"
+                   % (_PRECHECK_SKILL_POLICY_ENV, policy))
+    out = {
+        "verdict": "required" if due else "skip",
+        "reasons": due or ["entry clean and complete; " + ran],
+        "stamp_age_min": None if age is None else round(age, 1),
+        "max_age_min": _PRECHECK_SKILL_MAX_AGE_MIN,
+    }
+    if policy.lower() == "skip":
+        out.update(verdict="skip", policy="skip", reasons=[
+            "%s=skip: the load is declined by configuration" % _PRECHECK_SKILL_POLICY_ENV
+        ] + (["doubts it overrides (%d): %s" % (len(due), "; ".join(due[:3]))] if due else []))
+    return out
+
+
+def _emit(report, as_json):
+    if report.get("error"):
+        print(f"[iteration-open] {report['error']}", file=sys.stderr)
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False))
+        return
+
+    # (1) Per-stage rc table FIRST. A stage that did not run must be visible
+    # before any findings are read (guard-1760).
+    print("STAGE                 rc   elapsed   note")
+    for s in report.get("stages", []):
+        rc = "-" if s.get("rc") is None else str(s["rc"])
+        print("%-20s %4s %7sms   %s" % (
+            s["key"], rc, s.get("elapsed_ms", "?"), s.get("note", "")))
+
+    cov = report.get("coverage") or {}
+    if cov:
+        print("\nCOVERAGE: %d/%d tier-table lanes dispatched (%s); %d not yet wired"
+              % (cov.get("wired_count", 0), cov.get("table_rows", 0),
+                 cov.get("stage", ""), cov.get("not_yet_wired_count", 0)))
+
+    met = report.get("meter") or {}
+    if met.get("start") == "skipped-worker-body":
+        print("METER: stamps SKIPPED — worker Body. The state file is agent-wide "
+              "and syncable, and `end` unlinks it, so writing it here would "
+              "destroy the reducer's in-flight meter session cross-box. "
+              "precheck-gap-check is a REDUCER-side measurement.")
+
+    # (2) FINDINGS ONLY — silent for clean lanes.
+    findings = report.get("findings", [])
+    blind = report.get("blind", [])
+    if findings or blind:
+        print("\nFINDINGS")
+        for f in findings:
+            print("  ▸ %s/%s: %s" % (f["stage"], f["name"], f["detail"]))
+        for b in blind:
+            print("  ▸ BLIND %s/%s: %s" % (b["stage"], b["name"], b["reason"]))
+
+    # HELD lanes are registered, named and deliberately not run (a standing decision
+    # with its reason); they stay out of `blind` so one held lane does not make every
+    # run read "UNREACHABLE", but they are printed every time (guard-1760).
+    held = report.get("held", [])
+    if held:
+        print("\nHELD BY DECISION (registered, named, did not run)")
+        for h in held:
+            print("  ▸ %s/%s: %s" % (h["stage"], h["name"], h["reason"]))
+
+    # (3) Selection candidates.
+    cands = report.get("candidates")
+    if cands is not None:
+        if cands.get("all_blocked"):
+            # Every goal is blocked. Surface the routing information the
+            # all-blocked handler needs (blocked_count / by_reason) instead of
+            # printing "0 candidate(s); top: (none)", which reads as a quiet
+            # nothing-to-do and hides the fact that the queue is wedged.
+            by_reason = cands.get("by_reason") or {}
+
+            def _n(v):
+                return v.get("count", 0) if isinstance(v, dict) else (v or 0)
+
+            # Sort by count so the 5 shown are the LARGEST reasons, not the
+            # first 5 in dict order -- and say so when the rest are elided. A
+            # silently-truncated list reads as the complete picture, which is
+            # exactly wrong when the operator is deciding how a wedged queue
+            # got that way.
+            ordered = sorted(by_reason.items(), key=lambda kv: -_n(kv[1]))
+            shown, rest = ordered[:5], ordered[5:]
+            top_reasons = ", ".join("%s=%s" % (k, _n(v)) for k, v in shown) \
+                or "(none reported)"
+            if rest:
+                top_reasons += " (+%d more reason(s) not shown)" % len(rest)
+            print("\nSELECTION: ALL BLOCKED — %s blocked goal(s); by_reason: %s"
+                  % (cands.get("blocked_count", "?"), top_reasons))
+            print("[iteration-open] every goal is blocked — route to the "
+                  "all-blocked handler (Skill(aspirations-all-blocked)), not to "
+                  "a claim.")
+        elif cands.get("error"):
+            # NEVER RENDER AN UNREAD STAGE AS A CANDIDATE COUNT ().
+            # `count` is None on every _selection() error path -- deliberately,
+            # so a failed measurement stays distinguishable from a measured
+            # zero -- but `.get("count", "?")` returns that None rather than
+            # the "?" default (the key is PRESENT), so the format string
+            # rendered it as `SELECTION: None candidate(s); top: (none)`: a
+            # line whose shape says "the selector ran and there is no work".
+            # The MEASURED zero still prints its `0 candidate(s)` in the
+            # branch below and MUST keep doing so -- that is the positive
+            # control this branch is defined against (guard-4166), not a case
+            # to fold in here.
+            print("\nSELECTION: BLIND -- the selector stage did not return: %s"
+                  % cands["error"])
+            print("[iteration-open] the candidate list is UNMEASURED, not "
+                  "empty. Do NOT read it as 'no work' and do NOT route to the "
+                  "all-blocked handler. Re-run goal-selector.sh directly -- "
+                  "raising the bound if it timed out (it is O(queue size)) -- "
+                  "before disposing anything.")
+        else:
+            top = cands.get("top") or "(none)"
+            print("\nSELECTION: %s candidate(s); top: %s"
+                  % (cands.get("count", "?"), top))
+            # PREMISE-SUPERSESSION CHECK on the top candidate (gap-142, satisfied
+            # by extension rather than by SKILL.md #130 against a 100-skill cap).
+            # Placed HERE for the reason the medium-battery comment above gives:
+            # prose and a `Bash:` line are the same enforcement class, so the only
+            # remedy that changes WHO executes it is a call inside a script the
+            # flow already runs. A goal's cited measurement is a premise with an
+            # expiry; this surfaces the citations and their age at the one moment
+            # the reader is deciding whether to claim.
+            # FAIL-OPEN by contract: loop entry must never break on this.
+            m = re.match(r'\s*(g-\d+-\d+)', str(top))
+            if m:
+                try:
+                    r = subprocess.run(
+                        [sys.executable,
+                         str(SCRIPT_DIR / "premise_supersession_check.py"),
+                         m.group(1), "--json", "--root", str(PROJECT_ROOT)],
+                        capture_output=True, text=True, timeout=45)
+                    # A NON-ZERO CHILD IS A FAILURE THE PARENT MUST VOICE
+                    # ( fresh-eyes F-001). The child is LOUD BY
+                    # CONTRACT — on any load failure it writes its diagnostic to
+                    # STDERR and exits 2 with stdout EMPTY. Gating only on
+                    # `stdout.strip()` therefore printed NOTHING on every such
+                    # failure, and the `except` below never fires because
+                    # subprocess.run itself succeeded. That is byte-identical to
+                    # a dead call site — the precise failure this whole advisory
+                    # exists to prevent, reproduced in its own caller. It is not
+                    # hypothetical: the child's bare-`.sh` argv[0] (F-002, fixed
+                    # alongside) makes rc=2 the PERMANENT state on any box where
+                    # Windows CreateProcess cannot exec a shell script.
+                    if r.returncode not in (0, 1) or not r.stdout.strip():
+                        why = (r.stderr or "").strip().splitlines()
+                        print("[premise-supersession] check FAILED (rc=%s) — the top "
+                              "candidate's premise is UNVERIFIED, not clean.%s"
+                              % (r.returncode,
+                                 ("  " + why[0]) if why else ""))
+                    else:
+                        d = json.loads(r.stdout)
+                        if d.get("verdict") == "RE-MEASURE-BEFORE-EXECUTING":
+                            print("[premise-supersession] %s: filed %s (%sd ago) with "
+                                  "%d cited measurement(s) — RE-MEASURE BEFORE EXECUTING."
+                                  % (d["goal_id"], d.get("filed") or "?",
+                                     d.get("age_days"), d["cited_measurement_count"]))
+                            for c in d["cited_measurements"][:6]:
+                                print("    cites: %s" % c)
+                            if d.get("commits_touching_named_paths_since_filing"):
+                                print("    %d commit(s) touched its named paths since "
+                                      "filing — may already be remediated."
+                                      % len(d["commits_touching_named_paths_since_filing"]))
+                        elif d.get("own_record_fields_present"):
+                            print("[premise-supersession] %s carries %s — read it before "
+                                  "any scope reasoning (guard-2803)."
+                                  % (d["goal_id"],
+                                     ", ".join(d["own_record_fields_present"])))
+                        else:
+                            # THE QUIET BRANCH IS PRINTED ON PURPOSE ().
+                            # Without this line the clean case emits nothing, which is
+                            # byte-identical to the block never executing — and the
+                            # handler below is fail-open, so a dead call site produces
+                            # no error either. Measured: on the first live --apply entry
+                            # after wiring, the top candidate was 0d old with no
+                            # outcome_note, both branches above were correctly silent,
+                            # and there was no way to tell working from dead. An
+                            # advisory built to fight "green is its only observable
+                            # state" must not itself have only one observable state.
+                            print("[premise-supersession] %s: %dd old, %d cited "
+                                  "measurement(s), no prior execution note — nothing to "
+                                  "re-measure." % (d["goal_id"], d.get("age_days") or 0,
+                                                   d.get("cited_measurement_count", 0)))
+                except Exception as e:
+                    # FAIL-OPEN, NOT SILENT. A bare `pass` here already hid one
+                    # real defect during authoring (a missing import raised
+                    # NameError and the check simply never fired, with green as
+                    # its only observable state — guard-1977). Behaviour stays
+                    # fail-open: loop entry is never blocked. But say so.
+                    print("[premise-supersession] check did not run (%s: %s) — "
+                          "the top candidate's premise is UNVERIFIED, not clean."
+                          % (type(e).__name__, str(e)[:120]))
+
+    # (4) The imperative, mirroring iteration-close's ═══ ITERATION COMPLETE ═══.
+    n_find = len(findings)
+    comp = report.get("completeness")
+    if n_find == 0 and comp == "complete":
+        verdict = "no findings; all dispatched lanes clean"
+    elif n_find == 0:
+        # guard-4093: this sentence must NOT read like an all-clear.
+        verdict = ("NO FINDINGS REACHED — %d stage(s)/lane(s) blind, so this is "
+                   "UNREACHABLE, not clean" % len(blind))
+    else:
+        verdict = "%d finding(s) need disposition" % n_find
+
+    print("\n[iteration-open] ═══ ITERATION OPEN ═══ (%s)" % verdict)
+    # Name the residue, ABOVE the imperative. The imperative must remain the
+    # LAST line (test_terminal_line_is_the_next_action_imperative pins it as
+    # the line that survives summarization), so this states what did not run
+    # without displacing what to do next.
+    #
+    # It does not ASK for anything. This line does not ASK for anything -- asking is what
+    # failed for 208h (guard-399 amendment 2: re-wording an instruction does not
+    # change who executes it), and the tiers above now run without being asked.
+    # What it prevents is the reader concluding, from an imperative that mentions
+    # only SELECTION, that loop entry is COMPLETE. It is not whenever a tier-table
+    # lane is still unwired: a reader who wants those lanes must invoke them
+    # deliberately (guard-1760 -- report what did NOT run).
+    unwired = (cov or {}).get("not_yet_wired_count")
+    if unwired:
+        print("[iteration-open] NOT COVERED BY THIS ENTRY: %d tier-table lane(s) "
+              "remain unwired. They did not run and nothing "
+              "above reflects them — `--dry-run` lists them by name." % unwired)
+    # Whether the precheck SKILL is in the chain at all is the verdict's call
+    # (), and the loop digest says so: two surfaces that name one chain
+    # must name the SAME chain (rb-10068; the digest side is pinned by
+    # test_the_digest_defers_the_precheck_skill_to_the_printed_verdict). A worker
+    # Body has no verdict and no precheck leg.
+    ps = report.get("precheck_skill")
+    if ps:
+        print("[iteration-open] PRECHECK-SKILL: %s — %s"
+              % (ps["verdict"], "; ".join(ps["reasons"])))
+    if ps and ps["verdict"] == "required":
+        precheck_leg = ("PRECHECK-SKILL is required (reasons above): run Phase "
+                        "0-1: Skill(aspirations-precheck) for the residue the "
+                        "tier table does not hold — it does NOT re-run the "
+                        "lanes this entry ran. THEN ")
+    elif ps:
+        precheck_leg = ("PRECHECK-SKILL says skip: do NOT load "
+                        "Skill(aspirations-precheck) this iteration. THEN ")
+    else:
+        precheck_leg = "THEN "
+    # The chain below MUST name Skill(aspirations-select) between the precheck
+    # tail and Skill(aspirations-execute). Until 2026-09-03 it read "claim from
+    # SELECTION and enter execution — Skill(aspirations-execute)", and a reducer
+    # read SELECTION as the candidates printed above: measured on a downstream
+    # deployment, 6 consecutive precheck-led iterations with 0 select
+    # invocations, while 5 findings tagged insight_trigger +
+    # requires_action_by:<it> sat unread — the directive ack/honor, the
+    # insight-trigger scan, self-abstention and the deviation check live ONLY in
+    # aspirations-select (Phase 2.07 / 2.55 / 2.94), so skipping the Skill
+    # skips all four, silently. test_iteration_open pins the order.
+    print("[iteration-open] NEXT ACTION REQUIRED: dispose the findings above "
+          "(each becomes a goal, a defer, or an explicit no-op). This entry ran "
+          "the always-run, medium AND deferrable tiers, so there is no table-lane "
+          "tail to resume; a BLIND or DROPPED lane above falls back to its "
+          "tier-table Invocation (g-115-8001). " + precheck_leg +
+          "Phase 2: Skill(aspirations-select) — the candidates printed above "
+          "are its INPUT, not a substitute: directive ack/honor, the "
+          "insight-trigger scan of the findings board, self-abstention and the "
+          "deviation check run ONLY inside that Skill, and claiming the top "
+          "candidate here skips all four. Only after select returns a goal, "
+          "enter execution — Skill(aspirations-execute). A worker Body runs NO "
+          "precheck tail and NO select: dispose, then worker-loop Phase 2 CLAIM.")
+
+
+def _selection(runner):
+    """goal-selector.sh candidates. Its wrapper already fails LOUD on the
+    g-115-6146 silent-empty signature, so an empty stdout here is its error, not
+    a legitimate 'no candidates' -- do not paper over it."""
+    # Defensive unpack: _run_bash yields 5 slots (the 5th is the selector's own
+    # stderr, see its docstring), injected runners in tests the historical 4.
+    _res = runner(["goal-selector.sh"], _STAGE_TIMEOUT_S)
+    rc, out, _ms, err = _res[:4]
+    sel_stderr = _res[4] if len(_res) > 4 else ""
+    if err is not None:
+        return {"count": None, "top": None, "error": err}
+    # RAN AND FAILED is its own case, checked BEFORE the parse. A non-zero selector
+    # prints nothing on stdout, so falling through to json.loads reported every
+    # failure as "unparseable selector output" -- true of the bytes, silent on the
+    # cause. The selector's stderr carries the cause and, for a world that was
+    # never initialized (rc=10), the remedy; 800 chars keeps both its state line
+    # and its remedy line, where the sibling battery's 300 would keep only one.
+    if rc not in (0, None):
+        tail = (sel_stderr or "").strip()[-800:]
+        reason = f"goal-selector.sh exited rc={rc}"
+        if tail:
+            reason += f" | selector stderr: {tail}"
+        return {"count": None, "top": None, "error": reason}
+    try:
+        d = json.loads(out)
+    except Exception as exc:
+        return {"count": None, "top": None, "error": f"unparseable selector output: {exc}"}
+    # goal-selector cmd_select emits TWO legitimate top-level shapes. Normal case:
+    # a bare LIST of ranked candidates. ALL-BLOCKED case: a DICT carrying
+    # all_blocked/blocked_count/by_reason (goal-selector.py cmd_select, the
+    # collect_blocked branch). Rejecting the dict made this stage report an ERROR
+    # in exactly the state whose signal the iteration most needs -- every goal
+    # blocked -- and the all-blocked routing information was discarded with it
+    # (; settled as a legitimate branch, NOT producer drift, by
+    # ). Shape check precedes any type-specific .get() call (guard-3075).
+    #
+    # count 0 here is a MEASURED zero (the selector ran and found no eligible
+    # candidates), and it must stay distinguishable from the count None returned
+    # on every error path above and below -- a failed measurement is not a
+    # measurement of zero (guard-1091). That is why this branch sets count and
+    # never sets "error".
+    if isinstance(d, dict) and d.get("all_blocked"):
+        cands = d.get("candidates") or []
+        return {
+            "count": len(cands),
+            "top": None,
+            "all_blocked": True,
+            "blocked_count": d.get("blocked_count"),
+            "by_reason": d.get("by_reason"),
+        }
+    if not isinstance(d, list):
+        # Still an error for genuinely unexpected shapes -- a dict WITHOUT
+        # all_blocked is not a shape either producer branch emits.
+        return {"count": None, "top": None, "error": f"expected a list, got {type(d).__name__}"}
+    top = d[0] if d else None
+    # Index 0 may be a deliberate HOIST rather than the argmax: three lanes in
+    # goal-selector.py promote one goal to the head, each stamping its own marker
+    # key on it (guard-5135; core/config/rationale/selector-index-0-is-a-hoist.md).
+    # Rendering only goal_id/score made a hoist and a true argmax BYTE-IDENTICAL on
+    # this line, so a reader who noticed the divergence could only tell them apart
+    # by sampling across iterations -- and the drain lane is rate-limited by a
+    # counter that EVERY goal-selector.sh invocation mutates (guard-2331,
+    # invocations_since_pick vs k in drain-lane-state.json), so that sampling
+    # perturbs the very thing it measures. The marker answers it in ONE draw; an
+    # absent marker is equally a reading (index 0 IS the argmax). .
+    hoist = next((m for m in ("drain_lane_pick", "strategic_focus_pick",
+                              "reducer_only_pick") if top and top.get(m)), None)
+    return {
+        "count": len(d),
+        "top": ("%s (%.2f)%s %s" % (top.get("goal_id"), top.get("score", 0.0),
+                                    (" [HOIST: %s]" % hoist) if hoist else "",
+                                    str(top.get("title", ""))[:70])) if top else None,
+    }
+
+
+def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
+    """Run every wired stage under the meter; report rc table, findings, candidates."""
+    runner = runner or _run_bash
+    report = {
+        "checked_at": _now_iso(),
+        "mode": "apply" if apply else "dry_run",
+        "stages": [],
+        "findings": [],
+        "blind": [],
+        "held": [],
+    }
+    errors = []
+
+    try:
+        rows = parse_tier_table(md_path)
+        report["coverage"] = _coverage(rows)
+    except Exception as exc:
+        # A registry we cannot read is BLIND, never empty.
+        report["coverage"] = None
+        errors.append(f"tier_table: {exc}")
+        report["blind"].append({
+            "stage": "tier-table", "name": "lane-registry", "reason": str(exc),
+        })
+
+    # Recorded, not discarded: a skipped meter must be VISIBLE in the report, or
+    # a reader cannot tell "stamps written" from "stamps deliberately not written"
+    # (guard-1760 — a battery that reports only what it did is the blind spot).
+    report["meter"] = {"start": _meter("start", runner)}
+
+    for stage in STAGES:
+        argv = [stage["script"], *stage["args"]]
+        if apply and stage["apply_flag"]:
+            argv.append("--apply")
+        _crumb(f"-> {stage['key']}")
+        _mark_in_flight(stage["key"])
+        rc, out, ms, err = runner(argv, _STAGE_TIMEOUT_S)[:4]  # 5th slot unused here
+        _crumb(f"   {stage['key']} done rc={rc} {ms}ms")
+        _mark_in_flight("")
+        row = {"key": stage["key"], "rc": rc, "elapsed_ms": ms, "note": stage["note"]}
+
+        if err is not None:
+            row["note"] = err
+            report["blind"].append({
+                "stage": stage["key"], "name": stage["script"], "reason": err,
+            })
+            errors.append(err)
+            report["stages"].append(row)
+            continue
+
+        try:
+            payload = json.loads(out)
+        except Exception as exc:
+            # Unparseable output is BLIND, never clean — the battery broke or
+            # changed shape, and either way its findings were not seen.
+            reason = f"unparseable output (rc={rc}): {exc}"
+            row["note"] = reason
+            report["blind"].append({
+                "stage": stage["key"], "name": stage["script"], "reason": reason,
+            })
+            errors.append(f"{stage['key']}: {reason}")
+            report["stages"].append(row)
+            continue
+
+        report["findings"].extend(_findings_from(stage["key"], payload))
+        report["blind"].extend(_blind_from(stage["key"], payload))
+        report["held"].extend(_held_from(stage["key"], payload))
+        if isinstance(payload, dict) and payload.get("skipped"):
+            # A battery that REFUSED to run (a worker Body) says so in its stage row.
+            row["note"] = "SKIPPED — " + str(payload["skipped"])[:120]
+        report["stages"].append(row)
+
+    # SELECTION IS A STAGE AND WAS NEVER IN THE STAGE TABLE (). It runs
+    # here, outside the STAGES loop, and _selection() takes the runner's elapsed_ms
+    # only to discard it — so the table a reader consults to judge headroom omitted
+    # the single most expensive thing the run does. Measured on cc-08 2026-08-31:
+    # 68,205 ms wall against a 42,190 ms table sum, i.e. 26,015 ms — 38% of the run
+    # — invisible; goal-selector.sh alone timed 23,442 ms as the positive control.
+    # Anyone sizing a timeout off the table therefore under-shoots by more than a
+    # third, which is precisely how a 110s bound was chosen for a run that cannot
+    # fit in it on a slower box. Timed here rather than inside _selection so its
+    # five return paths stay untouched.
+    _sel_t0 = time.perf_counter()
+    _crumb("-> selection (goal-selector.sh)")
+    _mark_in_flight("selection")
+    report["candidates"] = _selection(runner)
+    _sel_ms = int((time.perf_counter() - _sel_t0) * 1000)
+    report["candidates"]["elapsed_ms"] = _sel_ms
+    report["stages"].append({
+        "key": "selection",
+        "rc": 1 if report["candidates"].get("error") else 0,
+        "elapsed_ms": _sel_ms,
+        "note": "goal-selector.sh candidates (outside the STAGES registry)",
+    })
+    _crumb(f"   selection done {_sel_ms}ms")
+    _mark_in_flight("")
+    if report["candidates"].get("error"):
+        errors.append("selector: " + report["candidates"]["error"])
+        # A SELECTOR THAT COULD NOT BE READ IS A BLIND STAGE, NOT A QUIET
+        # QUEUE (). Selection runs OUTSIDE the STAGES loop, so
+        # nothing routes it through _blind_from() and report["blind"] stayed
+        # empty on every selector failure -- which meant the guard-4093 line
+        # below read completeness=complete off that empty list while the
+        # single most decisive stage of the run never returned. Measured
+        # 2026-09-09 (foxtrot, laptop-host): a 180s rc=124 printed
+        # `SELECTION: None candidate(s); top: (none)` beside
+        # completeness=complete and status=clean, with the whole explanation
+        # on a stderr line no caller parses. guard-1091: a FAILED
+        # measurement is not a measurement of zero.
+        report["blind"].append({
+            "stage": "selection",
+            "name": "goal-selector",
+            "reason": report["candidates"]["error"],
+        })
+
+    # --keep-state (): write the precheck-end SUMMARY stamp here --
+    # precheck-gap-check reads it and start-without-end is the abbreviated-
+    # precheck signature -- but do NOT unlink the state file. The 23 deferrable
+    # `meter check` calls in aspirations-precheck-digest.md run AFTER this
+    # function returns, in the LLM's own turns; closing the window here made
+    # every one of them hit the no-state-file fail-open, so no sweep could ever
+    # drop no matter what the zone was (guard-2832: zone=fresh on 92/92
+    # precheck-end records). The precheck SKILL.md's closing `end` (Phase 2,
+    # bare, no flag) does the real unlink.
+    report["meter"]["end"] = _meter("end", runner, "--keep-state")
+
+    # guard-4093: two ORTHOGONAL fields, never collapsed. ANY blind -> partial.
+    report["completeness"] = "partial" if report["blind"] else "complete"
+    report["status"] = "findings" if report["findings"] else "clean"
+    # The skill-load verdict (). A worker Body runs no precheck, so it gets
+    # no verdict. Fail-open AND loud: a verdict that raised is `required` with the
+    # exception named -- never a skip (guard-1977: a silent `pass` hides the defect).
+    if not _is_worker_body():
+        try:
+            report["precheck_skill"] = _precheck_skill_verdict(report, runner)
+        except Exception as exc:
+            report["precheck_skill"] = {
+                "verdict": "required",
+                "reasons": ["verdict raised %s: %s"
+                            % (type(exc).__name__, str(exc)[:80])],
+                "stamp_age_min": None,
+                "max_age_min": _PRECHECK_SKILL_MAX_AGE_MIN,
+            }
+    if errors:
+        report["error"] = "stage_errors: " + "; ".join(errors)
+
+    _emit(report, as_json)
+    return 0
+
+
+def dry_run(as_json=False, md_path=None) -> int:
+    """List every lane in the tier table with its wiring status, and the count.
+
+    The count is what makes a missing lane a loud diff: it is derived from the
+    table on every call, never from a copy kept here.
+    """
+    try:
+        rows = parse_tier_table(md_path)
+    except Exception as exc:
+        print(f"[iteration-open] tier table unreadable: {exc}", file=sys.stderr)
+        if as_json:
+            print(json.dumps({"error": str(exc), "lanes": [], "lane_count": 0}))
+        return 1  # a registry we cannot read is a hard error in dry-run
+
+    wired = set()
+    for s in STAGES:
+        wired.update(s["covers"])
+    lanes = [{**r, "wired": r["sweep"] in wired} for r in rows]
+
+    if as_json:
+        print(json.dumps({
+            "lane_count": len(lanes),
+            "wired_count": sum(1 for l in lanes if l["wired"]),
+            "lanes": lanes,
+        }, ensure_ascii=False))
+        return 0
+
+    print("PHASE            TIER         WIRED  SWEEP")
+    for l in lanes:
+        print("%-16s %-12s %-6s %s" % (
+            l["phase"][:16], l["tier"], "yes" if l["wired"] else "-", l["sweep"]))
+    print("\n[iteration-open] %d lanes in the tier table; %d dispatched by this "
+          "battery (always-run + medium + deferrable)"
+          % (len(lanes), sum(1 for l in lanes if l["wired"])))
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--json", action="store_true", help="emit one JSON object")
+    p.add_argument("--apply", action="store_true",
+                   help="pass --apply to the batteries whose lanes escalate "
+                        "(default: dry-run). The loop entry path uses this.")
+    p.add_argument("--dry-run", action="store_true",
+                   help="list every tier-table lane and its wiring status; run nothing")
+    p.add_argument("--tier-table", default=None,
+                   help="override the tier-table source path (tests only)")
+    args = p.parse_args()
+
+    if args.dry_run:
+        return dry_run(as_json=args.json, md_path=args.tier_table)
+    try:
+        return run(as_json=args.json, apply=args.apply, md_path=args.tier_table)
+    except Exception as exc:  # fail-open: loop entry must never be blocked
+        rep = {
+            "checked_at": _now_iso(), "mode": "apply" if args.apply else "dry_run",
+            "stages": [], "findings": [], "blind": [], "coverage": None,
+            "candidates": None, "completeness": "partial", "status": "clean",
+            "error": f"iteration_open_failed: {exc}",
+        }
+        _emit(rep, args.json)
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

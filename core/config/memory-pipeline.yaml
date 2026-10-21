@@ -1,0 +1,498 @@
+# Memory Pipeline Configuration — Framework Definition
+# Hippocampal encoding: sensory buffer -> working memory -> consolidation -> long-term
+# Immutable pipeline config. Agent state for category_overrides/weight_log in world/memory-pipeline.yaml
+# Boot reads initial_state to seed state file on first run.
+#
+# This file routes observations through the sensory->encoding-gate->tree pathway.
+# The cross-store routing question ("RB vs guardrail vs pipeline vs experience?")
+# lives in the prose companion: core/config/conventions/learning-routing.md
+
+# --- FRAMEWORK ---
+
+sensory_buffer:
+  max_items: 20
+  encoding_filters:
+    novelty_threshold: 0.4
+    outcome_significance: 0.7
+    goal_relevance: true
+    surprise_threshold: 5
+    repetition_boost: 0.1
+
+working_memory:
+  max_slots: 16
+  slot_types:
+    - active_constraints
+    - active_context
+    - active_hypothesis
+    - active_strategy
+    - archived_context
+    - cross_domain_transfer
+    - domain_data
+    - ephemeral_observation
+    - episode_chain          # MR-Search: accumulated episodes + reflections for retry chaining
+    - knowledge_debt
+    - known_blockers
+    - micro_hypotheses
+    - pending_resolutions
+    - recent_violations
+    - sensory_buffer
+    - session_goal
+    - conclusions
+
+encoding_gate:
+  score_formula: >
+    (novelty * 0.30) + (outcome_impact * 0.25) + (surprise * 0.20) +
+    (goal_relevance * 0.15) + (repetition_strength * 0.10)
+  encode_threshold: 0.40
+  skip_threshold: 0.15
+  review_range: [0.15, 0.40]
+  # Category-class multiplier — applied to encoding_score AFTER precision bonus,
+  # BEFORE threshold comparison. Class lookup: goal.category → _tree.yaml node
+  # → node.domain_class. Unknown category → 1.00 (neutral).
+  #
+  # SPLIT: core holds framework-scoped entries and neutral defaults only.
+  # Domain-specific entries live in world/memory-pipeline.yaml under the same key.
+  # Readers must MERGE: effective_map = {**core, **world} (world wins on conflict).
+  # Rationale: core is domain-free per .claude/rules/domain-free-examples.md;
+  # non-1.0 multipliers for domain classes are data, not framework.
+  category_class_multiplier:
+    framework-meta: 0.60   # framework learning must clear encode_threshold/0.60 ≈ 0.67
+    mixed:          1.00
+    other:          1.00
+    "":             1.00   # missing/unknown tag
+
+consolidation:
+  replay_trigger: "session_end"
+  replay_priority_order:
+    - violations
+    - context_gap_corrections
+    - high_surprise
+    - standard_deferred          # Standard-tier deferred encodings (full fidelity, unwritten to tree)
+    - high_outcome_impact
+    - goal_completions
+    - routine_observations
+  max_replay_items: 10
+  compression_ratio: 5
+
+consolidation_budget:
+  formula: "min(15, max(5, base + violations*violation_weight + new_domains*domain_weight + surprise_gt7_count))"
+  base: 10
+  violation_weight: 2
+  domain_weight: 3
+  min: 5
+  max: 15
+  ranking_mode: top_k
+
+deferred_encoding:
+  description: >
+    Standard-tier goals compute encoding content inline but defer the tree write
+    to consolidation. The encoding_queue item contains full-fidelity data:
+    precision_manifest, narrative, decision_rules, metadata_updates.
+    Consolidation processes these identically to deep-tier inline encoding.
+  source_type_tag: "standard_tier_deferred"
+  priority_in_replay: "standard_deferred"
+
+long_term:
+  tree_structure: "K=4, D=4"
+  levels:
+    L0: "world/knowledge/tree/_tree.yaml root node"
+    L1: "world/knowledge/tree/{domain}.md"
+    L2: "world/knowledge/tree/{domain}/{topic}.md"
+    L3: "world/knowledge/{category}/*.md"
+    L4: "world/pipeline.jsonl, <agent>/journal/, config/"
+
+forgetting:
+  prune_trigger: "evolution_check"
+  staleness_thresholds:
+    fresh: 7
+    aging: 30
+    stale: 90
+    deprecated: 180
+  retrieval_strengthening: true
+  interference_detection: true
+  decay_model:
+    formula: "retention = e^(-days / (lambda * importance * type_decay))"
+    lambda: 30
+    type_decay_factors:
+      validated_strategy: 3.0
+      strategy: 2.0
+      pattern: 1.5
+      violation: 1.0
+      analysis: 0.7
+      refuted: 0.3
+  reconsolidation:
+    window: "1 session"
+    description: >
+      When an article is retrieved for use in a hypothesis, it enters a
+      reconsolidation window. During that session, new evidence can UPDATE
+      the article (not just append) — beliefs become temporarily labile.
+      After session end (consolidation pass): reset reconsolidation_window: false.
+
+# C.3: utilization-feedback unknown-counter accumulator + auto-flag.
+# When --infer leaves a supplementary item in the unknown bucket OR --all-unknown
+# fires for a backstop, utilization-feedback.py increments
+# utilization.times_inferred_unknown for that item. After unknown_threshold
+# consecutive unknowns, it sets the top-level `auto_flagged_for_review=true`
+# field, forcing inclusion in B.1's candidate list regardless of evidence.
+# Distinguishes "we tried hard and couldn't classify" from "never retrieved"
+# (retrieval_count=0) — both look identical in evidence terms otherwise.
+curation:
+  unknown_threshold: 5  # consecutive --infer-unknowns before auto-flag
+
+working_memory_pruning:
+  stale_threshold_minutes: 30       # Flag for refresh in Phase 11
+  evict_threshold_minutes: 120      # Auto-null untouched scalar slots after 2 hours
+  array_limits:
+    encoding_queue: 40              # Increased for standard-tier deferred items (was 20)
+    sensory_buffer: 20
+    micro_hypotheses: 30
+    knowledge_debt: 15
+    known_blockers: 10
+    recent_violations: 5
+    spark_capture: 50               # g-306-176: bounded because this slot is
+                                    # reset-surviving — if a reducer's Phase 6.5
+                                    # never consumes it (routine-only window),
+                                    # entries would otherwise accumulate forever.
+    exp_capture: 20                 # g-306-199: same reset-surviving reason as
+                                    # spark_capture, lower cap on purpose — an
+                                    # exp_capture entry carries an execution
+                                    # narrative plus verbatim_anchors, so it is
+                                    # several times the size of a spark, and one
+                                    # is written per EXECUTED goal rather than
+                                    # per spark-worthy insight (which is often
+                                    # zero).
+                                    #
+                                    #  — THE ORIGINAL RATIONALE HERE WAS
+                                    # FALSIFIED BY MEASUREMENT AND IS RECORDED SO
+                                    # IT IS NOT RE-DERIVED. It read "20 covers a
+                                    # long worker run between consolidations".
+                                    # That was an estimate of worker run length
+                                    # made before any real one existed. The first
+                                    # measured one (alpha, cc-07, SID c4d40b86)
+                                    # did 135 appends against this cap of 20:
+                                    #   exp_capture   135 appends,  20 kept -> 115 destroyed
+                                    #   spark_capture 136 appends,  50 kept ->  86 destroyed
+                                    #   hyp_capture    24 appends,  10 kept ->  14 destroyed
+                                    #   encoding_capture (UNCAPPED) 52 -> 52, 0 lost
+                                    # The uncapped lane is the positive control:
+                                    # appends == surviving exactly, so appends are
+                                    # 1:1 with entries and the subtraction above is
+                                    # arithmetic, not inference. 215 entries lost.
+                                    #
+                                    # THE CAPS ARE DELIBERATELY NOT RAISED. Raising
+                                    # them trades a silent data loss for a silent
+                                    # unbounded growth (the reset-surviving reason
+                                    # above is real). Eviction is now COUNTED
+                                    # instead — see capture_evictions in
+                                    # wm_write.py::append_slot — so the cost of any
+                                    # future cap choice is measurable rather than
+                                    # estimated. Size from that counter, not from a
+                                    # guess about run length; that guess is what
+                                    # failed here.
+    hyp_capture: 10                 # g-306-200: same reset-surviving reason again,
+                                    # lowest cap of the three on purpose — an entry
+                                    # is written only when execution surfaces
+                                    # evidence bearing on a REAL pipeline.jsonl
+                                    # hypothesis, which is rarer than one-per-goal.
+                                    # A low cap is also the safer direction here:
+                                    # overflow drops the OLDEST evidence, and stale
+                                    # evidence for an already-resolved hypothesis is
+                                    # the entry you most want dropped first.
+    #
+    # encoding_capture IS DELIBERATELY ABSENT FROM
+    # THIS MAP — ratified, not overlooked ().
+    # It is the fourth capture lane and the only one
+    # with no cap; that started as an omission and is
+    # now a decision, so nobody "completes the set".
+    #
+    # WHY. The three caps above are survivable because
+    # a load_bearing entry has a SECOND durable copy:
+    # wm_write.py mirrors flagged captures into the
+    # Body's session/-rooted carrier, which is uncapped
+    # and lives in the store, and capture_fast_lane
+    # delivers from THERE. An UNFLAGGED entry has no
+    # such copy — the WM slot is its only existence, so
+    # its eviction is unrecoverable.
+    # Measured on one 12-day worker Body (alpha, cc-08,
+    # 2026-08-22): encoding_capture held 469 entries,
+    # 281 of them UNFLAGGED. Capping at the sibling
+    # scale would destroy ~419 in a single config edit,
+    # 281 irreversibly — before any consumer exists to
+    # read them. That is the most destructive available
+    # action on this lane, not a tidy-up.
+    # The same Body's capture_evictions read
+    # spark 582 / exp 345 / hyp 24 — and its unflagged
+    # counts sat EXACTLY at the reserved floor (10 of
+    # 50, 4 of 20), i.e. the floor is the only thing
+    # keeping undelivered mail alive and it is
+    # saturated. The capped lanes are the leak; the
+    # uncapped one is the only lane losing nothing.
+    #
+    # THE SATURATION IS STRUCTURAL, NOT ONE BODY'S
+    # AUTHORING HABIT — it reproduced EXACTLY on a
+    # second box. alpha/cc-07, same day, different SID,
+    # different Body: spark 40/50 flagged, exp 16/20,
+    # hyp 8/10 — unflagged 10/50, 4/20, 2/10, matching
+    # cc-08 in all three lanes. Three lanes at EXACTLY
+    # 80.0% is the tell, because UNFLAGGED_FLOOR_RATIO
+    # is 0.2 (wm_write.py:228, `_unflagged_floor(limit)
+    # = min(limit-1, max(1, int(limit*0.2)))`), so 80%
+    # IS the maximum attainable flagged occupancy. All
+    # three capped lanes are pinned at their ceiling.
+    # Two consequences follow, and they are stronger
+    # than "flag saturation": flagged entries now evict
+    # OTHER FLAGGED entries, and the load_bearing flag
+    # has lost its triage value because nearly
+    # everything carries it.
+    #
+    # Decide a cap WITH its consumer, so the bound
+    # bounds a slot something actually reads. Until
+    # then, unbounded growth is the CHEAPER failure.
+    #
+    # A key here is NOT a free way to document this:
+    # body-merge.py iterates array_limits.items(), so
+    # `encoding_capture: null` would enter that loop.
+    # It happens to no-op (enforce_slot_limit returns 0
+    # on a falsy limit — probed, not assumed), but the
+    # comment form depends on no such behaviour.
+    #
+    # REVISIT WHEN: the  drain has run for a real window and someone
+    # measures this lane's STEADY-STATE size with the consumer operating. If it
+    # plateaus, no cap is needed. If it still grows monotonically, cap it WITH
+    # its consumer per the paragraph above — and size it from the post-drain
+    # number, never from the 132 measured while this lane was write-only.
+    # Two post-drain magnitudes exist so far, and BOTH land near ~500: cc-08 469
+    # (above) and cc-07 525 entries / 1,020,696 bytes (2026-08-22). Use ~500 as
+    # the sizing input in place of the 132. These are NOT a time series — two
+    # Bodies, two SIDs, one day — so 469 -> 525 is NOT growth and must not be
+    # read as a trend (guard-3146: re-derive, never inherit). What two
+    # independent magnitudes DO establish is a plausible steady state; the
+    # monotonic-growth question still needs one lane measured twice.
+  item_stale_minutes:               # Item-level age thresholds
+    micro_hypotheses: 180           # 3 hours — unresolved micros
+    sensory_buffer: 60              # 1 hour
+    ephemeral_observation: 60       # 1 hour
+  protected_slots:                  # Only pruned by specific rules (resolution, etc.)
+    - known_blockers
+    - knowledge_debt
+    # loop_state — single-writer-bash, slot_meta is stale by design (writers
+    # bypass update_modified; ). Without protection, wm-prune evicts
+    # mid-session and Phase -0.5 reinitializes counters/streaks every iteration.
+    - loop_state
+    # pending_close_owed () — an owed close is written once at verify and
+    # has no producer that re-arms it, so wm-prune's scalar eviction would null it
+    # after evict_threshold_minutes (120) even while the close is still owed.
+    # RESET_SURVIVING_SLOTS in wm.py and wm_write.py covers the other cleanup path.
+    - pending_close_owed
+
+micro_hypothesis_consolidation:
+  description: >
+    At session-end, sweep working memory micro_hypotheses array.
+    Compute batch stats, promote surprises to encoding gate.
+  surprise_promotion_threshold: 7
+  batch_stats_fields: [total, confirmed, corrected, accuracy_pct, categories_touched]
+  promotion_rules:
+    - condition: "surprise >= 7"
+      action: "promote to encoding gate as high_surprise observation"
+    - condition: "confidence >= 0.90 AND outcome == corrected"
+      action: "promote to encoding gate as violation observation"
+    - condition: "confidence <= 0.30 AND outcome == confirmed"
+      action: "promote to encoding gate as underconfidence observation"
+  count_toward_resolved: true
+  journal_format: >
+    Batch summary only: "Micro-hypotheses: {confirmed}/{total} ({accuracy}%)
+    Promoted to encoding: {promoted_count} (surprises/violations)"
+
+# --- TEMPLATES ---
+# Reference templates for structures the agent creates during memory pipeline operation.
+# Used by /aspirations (working memory init, consolidation), /reflect (encoding observations).
+
+pipeline_templates:
+  # Working memory slot contents (<agent>/session/working-memory.yaml)
+  # Not all slots need content every session — null slots are fine.
+  working_memory_slots:
+    active_context:
+      description: "Current goal and aspiration being worked on"
+      goal_id: "g-NNN-NN"
+      aspiration_id: "asp-NNN"
+      skill: "/skill-name"
+      experience_refs: []
+    active_hypothesis:
+      description: "Hypothesis currently being evaluated or formed"
+      id: "{YYYY-MM-DD}_{slug}"
+      claim: "What we predict will happen"
+      confidence: 0.0
+      experience_refs: []
+    recent_violations:
+      description: "Last 3 expectation violations for pattern awareness"
+      items:
+        - hypothesis_id: "{id}"
+          violation_type: "high-confidence miss"
+          surprise: 8
+    domain_data:
+      description: "Domain-specific data loaded for current goal"
+      category: "{category}"
+      key_facts: []
+    pending_resolutions:
+      description: "Hypotheses approaching resolution deadline"
+      items:
+        - id: "{id}"
+          resolves_by: "YYYY-MM-DD"
+    active_strategy:
+      description: "Current reasoning strategy for this session"
+      strategy: "Description of approach"
+      source: "Where this strategy came from"
+    session_goal:
+      description: "High-level session objective"
+      focus: "What this session aims to accomplish"
+    cross_domain_transfer:
+      description: "Patterns from strong domains to test in weak domains"
+      source_domain: "{strong-domain}"
+      target_domain: "{weak-domain}"
+      pattern: "Abstracted pattern to test"
+    episode_chain:
+      description: "MR-Search episode chaining — accumulated attempts + reflections for goal retry"
+      goal_id: "g-NNN-NN"
+      max_episodes: 3
+      current_episode: 1
+      episodes:
+        - episode: 1
+          approach: "Description of approach taken"
+          outcome: "failed|blocked|surprise"
+          key_observations: ["What was learned"]
+          reflection: "What went wrong? What should change?"
+          timestamp: "YYYY-MM-DDTHH:MM:SS"
+    ephemeral_observation:
+      description: "Temporary noteworthy observation, may or may not encode"
+      observation: "What was noticed"
+      encoding_score: 0.0
+    micro_hypotheses:
+      description: "Inline predictions resolved within the same session"
+      items:
+        - claim: "Short natural-language prediction"
+          confidence: 0.0
+          formed: "HH:MM:SS"
+          outcome: null                    # confirmed | corrected | null
+          surprise: 0                      # computed after resolution
+          category: "{category-slug}"
+    knowledge_debt:
+      description: "Tree nodes that may need updating due to actions taken this session"
+      items: []
+      # Each item: {node_key, reason, source_goal, priority, created}
+      # Swept during session-end consolidation (aspirations Step 2.25)
+      # Debts older than 2 sessions promoted to HIGH
+    archived_context:
+      description: "Pointer-only slot for prior session context — full details in experience archive"
+      summary: "Prior session context summary"
+      experience_refs: []
+      # Each ref: experience JSONL record ID (e.g., "exp-g002-03-database")
+
+  # Observation format for encoding gate evaluation
+  # Created during goal execution, scored for encoding worthiness
+  encoding_observation:
+    source_goal: "g-NNN-NN"
+    observation: "What was observed or learned"
+    encoding_score: 0.0                    # computed from score_formula
+    scores:
+      novelty: 0.0                         # 0-1, how new is this?
+      outcome_impact: 0.0                  # 0-1, how much did it affect results?
+      surprise: 0.0                        # 0-1, how unexpected?
+      goal_relevance: 0.0                  # 0-1, how related to active goals?
+      repetition_strength: 0.0             # 0-1, how often has this been seen?
+    target_article: "world/knowledge/tree/{path}.md"
+    replay_priority: routine_observations  # violations, high_surprise, high_outcome_impact, goal_completions, routine_observations
+
+modifiable:
+  sensory_buffer_max_items: {min: 10, max: 40, default: 20}
+  working_memory_max_slots: {min: 5, max: 20, default: 15}
+  encode_threshold: {min: 0.20, max: 0.60, default: 0.40}
+  skip_threshold: {min: 0.05, max: 0.25, default: 0.15}
+  max_replay_items: {min: 5, max: 25, default: 10}
+  compression_ratio: {min: 3, max: 10, default: 5}
+  consolidation_budget_base: {min: 5, max: 20, default: 10}
+  consolidation_budget_min: {min: 3, max: 10, default: 5}
+  consolidation_budget_max: {min: 10, max: 30, default: 15}
+  forgetting_lambda: {min: 15, max: 60, default: 30}
+  wm_stale_threshold_minutes: {min: 10, max: 120, default: 30}
+  wm_evict_threshold_minutes: {min: 30, max: 360, default: 120}
+  # Curator gate bounds (AutoContext-inspired)
+  curator_gate_pass_threshold: {min: 0.25, max: 0.70, default: 0.45}
+  curator_gate_coverage_weight: {min: 0.20, max: 0.60, default: 0.40}
+  curator_gate_specificity_weight: {min: 0.15, max: 0.50, default: 0.35}
+  curator_gate_actionability_weight: {min: 0.10, max: 0.40, default: 0.25}
+
+experience_staleness:
+  archive_unused_after_days: 30
+  archive_low_utility_after_days: 90
+  protect_threshold:
+    min_retrieval_count: 5
+    # RETIRED AS A LIVE CRITERION 2026-08-20 (). Still declared here
+    # and in both code twins so the three stay in sync, but the archive sweep
+    # NO LONGER READS IT. utility_ratio = times_useful / retrieval_count and
+    # times_useful is never written in practice — measured 0 on all 200 of the
+    # most-retrieved records, 97 of which have retrieval_count >= 5. So the
+    # "never archive high-value" protection could not fire on ANY record, and
+    # `utility_ratio < 0.2` was true of every record, making the 90-day rule a
+    # pure age cap. Both consumers now key on retrieval_stats.last_retrieved,
+    # which IS written (non-null on 191 of those 200) and which DECAYS — a
+    # protection keyed on lifetime retrieval_count could never release its
+    # oldest members (guard-4000). Measured effect: protection 0 -> 85,
+    # 90-day rule archives 52 -> 8 of the same population.
+    min_utility_ratio: 0.5
+
+# Reasoning bank prioritization — universal (cross-domain) vs. domain partition.
+# retrieve.py uses `_rb_helpers.is_universal_rb` to split active reasoning-bank
+# entries into two result keys:
+#   meta_lessons  — top-N universal lessons (framework-* category OR
+#                   applies_to in {any, framework}), capped, sorted by
+#                   utilization_score desc then created desc.
+#   reasoning_bank — all other active entries (domain-specific).
+# Retrieval counters increment on BOTH partitions (utilization not lost).
+# Entries opt out of universal surfacing via applies_to: specific.
+reasoning_bank_routing:
+  universal_triggers:
+    applies_to_values: [any, framework]
+    category_prefix: "framework-"       # framework-maintenance, framework-patterns, etc.
+  universal_cap: 5                       # top-N surfaced as meta_lessons
+  sort_keys: [utilization_score_desc, created_desc]
+  opt_out_value: specific                # applies_to: specific excludes an entry
+  notes: >
+    Existing framework-* category entries auto-qualify without requiring an
+    explicit applies_to field — no migration needed for rb-226, rb-245, rb-246,
+    rb-258, rb-260, rb-261, etc. Entries with a framework category that are
+    genuinely domain-scoped can set applies_to: specific to opt out.
+
+# Curator quality gate — evaluates QUALITY of knowledge encoding (AutoContext-inspired).
+# Runs between encoding decision and tree write. Complements encoding_gate which decides
+# IF to encode; this decides if the content is GOOD ENOUGH to encode.
+curator_gate:
+  score_formula: "(coverage * 0.40) + (specificity * 0.35) + (actionability * 0.25)"
+  pass_threshold: 0.45
+  dimensions:
+    coverage: "Does this add information the target node doesn't already contain?"
+    specificity: "Is this concrete enough to reproduce/verify? (exact values, steps, conditions)"
+    actionability: "Can future goals use this to make better decisions?"
+  on_fail: "demote_to_overflow"    # don't encode now; consolidation gets second chance
+
+encoding_weight_adaptation:
+  adjustment_per_session: 0.05
+  min_weights:
+    novelty: 0.10
+    outcome_impact: 0.10
+    surprise: 0.10
+    goal_relevance: 0.05
+    repetition_strength: 0.05
+  max_weights:
+    novelty: 0.50
+    outcome_impact: 0.40
+    surprise: 0.35
+    goal_relevance: 0.30
+    repetition_strength: 0.20
+
+# --- INITIAL STATE ---
+
+initial_state:
+  last_updated: null
+  category_overrides: {}
+  weight_performance_log:
+    entries: []

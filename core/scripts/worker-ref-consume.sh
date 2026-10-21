@@ -1,0 +1,1188 @@
+#!/usr/bin/env bash
+# worker-ref-consume.sh — the REDUCER-side consumer for worker Body carrier refs.
+#
+# . Pairs with `iteration-push.sh --push-worker-ref`, which is the
+# worker half. A worker Body pushes HEAD to refs/workers/<agent>/<sid>; this
+# script is what makes that ref more than a write into the void.
+#
+# WHY A CONSUMER IS THE LOAD-BEARING HALF, not an afterthought: the parent goal
+# () measured a finished framework fix sitting on cc-07 and 0% present
+# on cc-04 while its goal record read COMPLETE the whole time. Nothing was
+# broken; there was simply no carrier. A pushed ref that nobody fetches
+# reproduces that defect exactly one layer out — the artifact is now durable and
+# remote and still reaches no one, and the goal record still reads COMPLETE.
+# That is the orphaned-sweep trap in reclaim-routed-work.md: a channel with no
+# consumer is indistinguishable from no channel.
+#
+# REPORT-ONLY BY DEFAULT, and that is a design decision rather than caution.
+#  rejected the diff/patch-slot carrier because a framework patch that
+# applies with fuzz, or applies cleanly to drifted context, is WORSE than one
+# that is lost: a lost artifact is visibly missing, a mis-applied one is silently
+# wrong in the layer every agent trusts. Auto-merging a worker's framework edits
+# unreviewed re-introduces that same hazard through a different door. So the
+# default output is a diff you can read; --merge is explicit, one ref at a time.
+#
+# Usage:
+#   bash core/scripts/worker-ref-consume.sh                 # fetch + report all
+#   bash core/scripts/worker-ref-consume.sh --json          # machine-readable
+#   bash core/scripts/worker-ref-consume.sh --no-fetch      # report what is local
+#   bash core/scripts/worker-ref-consume.sh --check         # report + threshold banner
+#       [--max-depth <N>] [--max-age-h <H>]                 #   (defaults 30 / 24; env
+#                                                           #   WORKER_REF_MAX_DEPTH /
+#                                                           #   WORKER_REF_MAX_AGE_H)
+#   bash core/scripts/worker-ref-consume.sh --merge <ref>   # merge ONE ref
+#   bash core/scripts/worker-ref-consume.sh --retire <ref>  # delete a CONSUMED ref
+#                                                           #   (with tip-SHA receipt)
+#       [--force-retire-live "<justification>"]             #   override the liveness
+#                                                           #   refusal (logged to receipt)
+#   bash core/scripts/worker-ref-consume.sh --carry <ref> --tip <sha> \
+#       --owner-goal <g-id> --reason "<why>" [--ttl-h <N>]  # HOLD a tip you audited
+#   bash core/scripts/worker-ref-consume.sh --uncarry <ref> --reason "<why>"
+#                                                           #   drop a hold early
+#   bash core/scripts/worker-ref-consume.sh --drain [--json]  # PLAN the carrier drain, READ-ONLY
+#                                                           #   (: order, verdicts, stops)
+#
+# --retire refuses unless the ref is fully reachable from refs/remotes/origin/main
+# — reachable from local HEAD is NOT enough: a merged-but-unpushed main would make
+# the remote ref the ONLY remote copy of the work, and deleting it then orphans
+# the content (archive-before-delete: the merge reaching origin/main IS the
+# archive; the receipt records the tip SHA so `git push origin <tip>:<ref>`
+# recreates the ref from any box). Receipts append to
+# core/logs/worker-ref-retirements.jsonl — machine-local BY DESIGN (guard-3059
+# class: the durable record is origin/main's reachability, not the receipt file).
+#
+# --retire ALSO refuses when a live team-state in_flight_bodies row names the
+# ref's body (). Reachability answers whether the CONTENT is safe to
+# delete; it says nothing about whether a RUNNING body still needs the HANDLE —
+# measured during , both carrier tips were merged (reachable) while
+# their bodies were mid-goal, so the old precondition would have approved
+# deleting two live carriers (archive-before-delete step 7: enumerate what
+# READS this data before the delete fires). The gate deliberately forms NO
+# liveness opinion of its own (body_row_reaper.py owns stale-row reaping; two
+# liveness opinions about one Body are worse than one): a row PRESENT = refuse,
+# row ABSENT = ask the independent-signal gate below, source UNREADABLE = refuse
+# (fail-closed — keeping a ref costs nothing, deleting a live one is an
+# unrecoverable handle loss). A row left by an uncleanly-dead body is the
+# reaper's to remove, after which retire passes the row check;
+# --force-retire-live "<why>" is the operator-knows-it-is-dead override and is
+# recorded verbatim in the receipt.
+#
+# An ABSENT row is not proof the Body is gone ( unit (d), guard-3660): the
+# row is written per CLAIM, so every live Body has none between two units, and a
+# tip's commit clock is only the age of that Body's last PUSH. So an absent row also
+# asks worker_ref_retire_gate.py, which permits only when origin's tip is the local
+# copy, the tip is older than body_row_reaper's stale threshold, and the reaper's
+# own decision for the Body's heartbeat carrier is "dead". Anything else refuses,
+# and so does any failure of the gate itself; --force-retire-live overrides it and
+# the receipt records the gate's line. The gate asks the reaper's opinion, it
+# forms none.
+# Rationale (WHY these signals and this fail direction): core/config/rationale/worker-ref-retire-gate.md
+#
+# --carry records a CARRY disposition: "leave this tip outstanding on purpose".
+# The record is keyed on (ref, tip SHA) in a fleet-synced append-only ledger
+# (core/scripts/worker_ref_carries.py owns the schema). While the ref still
+# points at --tip, --check prints the tip as CARRIED with its reason and leaves
+# it out of the STRANDED thresholds AND out of the dependency-pull inputs
+# (pull_tip_count / pull_first_ref); without that a held tip re-raised both on
+# every run, on every box. A moved tip voids the hold with no action, so a NEW
+# tip is never masked by an old decision, and a hold lapses after --ttl-h
+# (default 72h) unless the reducer renews it, so a forgotten hold cannot
+# silence the detector for good. --tip is REQUIRED and must match the ref's
+# current tip: the hold attests to the commit that was audited, not to whatever
+# the ref points at when the command happens to run. --uncarry records an
+# explicit release (the ledger is append-only; nothing is deleted).
+#
+# --check ALSO audits, BY RECORD, the *.jsonl paths that make an agent-store-only ref
+# MIXED (paired +N / -M lines), and prints the verdict beside the MIXED flag.
+# carrier_merge_audit.py reads the HEAD, tip and merge-tree blob of each such path
+# (plus the merge base) and counts the records that died, were invented, were
+# duplicated or were altered; CLEARS means all four are zero. A line count cannot tell
+# a duplicate-line collapse or a delivered counter update from a stale rewrite of live
+# state (guard-6539, rb-12157); the records can. merge_record_audit.py is the other
+# tool: it audits a merge that already happened, and has no handler for the
+# experience or journal ledgers.
+#
+# --drain is the PLAN half of the one-invocation  carrier drain ()
+# and is READ-ONLY. It runs this script's own --json report, previews each outstanding
+# tip's merge in tip-date order (each preview chained onto the earlier ones), and prints a
+# verdict per tip (MERGE / MERGE-VERIFY-FIRST / CARRY / STOP) with its reasons, the retire
+# candidates, base freshness, and a pin of the worker-ref store for the terminating
+# re-read. worker_ref_drain.py owns the semantics. Merge, verify, push and retire stay
+# the reader's own steps until the apply half lands.
+# Rationale (WHY a chained read-only plan): core/config/rationale/worker-ref-drain-plan.md
+#
+# Exit: 0 = ran (whether or not refs were found; --check is advisory and exits 0
+# even on breach). 1 = a merge/retire/carry/drain was requested and failed or was refused,
+# or the repo/remote is unusable. Reporting zero refs is exit 0 — an empty fleet
+# of workers is a normal state, not an error.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+. "$SCRIPT_DIR/_paths.sh" 2>/dev/null || true
+# py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
+source "$SCRIPT_DIR/_python_launcher.sh"
+PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
+REPO="${ITERATION_PUSH_REPO:-${PROJECT_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}}"
+
+DO_FETCH=1
+AS_JSON=0
+MERGE_REF=""
+RETIRE_REF=""
+DO_CHECK=0
+DO_DRAIN=0
+MAX_DEPTH="${WORKER_REF_MAX_DEPTH:-30}"
+MAX_AGE_H="${WORKER_REF_MAX_AGE_H:-24}"
+SELF_SID="${MIND_SID:-}"
+FORCE_RETIRE_LIVE_JUST=""
+CARRY_REF=""; UNCARRY_REF=""; CARRY_TIP=""; CARRY_OWNER=""; CARRY_REASON=""; CARRY_TTL_H=""
+CARRY_PY="$SCRIPT_DIR/worker_ref_carries.py"
+DRAIN_PY="$SCRIPT_DIR/worker_ref_drain.py"
+# TEST-ONLY hermeticity seam (MIND_AGENTS_ROOT precedent): the retire liveness
+# gate reads in_flight_bodies through this reader. Production NEVER sets the
+# env — the default is the real sibling, and a test pins that default.
+TEAM_STATE_READER="${WORKER_REF_TEAM_STATE_READER:-$SCRIPT_DIR/team-state-read.sh}"
+# TEST-ONLY seam, same contract as the reader above: the --check by-record audit helper.
+# Production NEVER sets the env; a test pins that the default is the real sibling.
+AUDIT_PY="${WORKER_REF_AUDIT_PY:-$SCRIPT_DIR/carrier_merge_audit.py}"
+# TEST-ONLY seam, same contract again: the --retire independent-signal gate (
+# unit (d)). Production NEVER sets the env; a test pins that the default is the real sibling.
+RETIRE_GATE_PY="${WORKER_REF_RETIRE_GATE_PY:-$SCRIPT_DIR/worker_ref_retire_gate.py}"
+
+log() { echo "[worker-ref-consume] $*"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-fetch)   DO_FETCH=0; shift;;
+    --json)       AS_JSON=1; shift;;
+    --check)      DO_CHECK=1; shift;;
+    --drain)      DO_DRAIN=1; shift;;
+    --max-depth)  MAX_DEPTH="${2:-30}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --max-age-h)  MAX_AGE_H="${2:-24}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --merge)      MERGE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --retire)     RETIRE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --force-retire-live) FORCE_RETIRE_LIVE_JUST="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --carry)      CARRY_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --uncarry)    UNCARRY_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --tip)        CARRY_TIP="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --owner-goal) CARRY_OWNER="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --reason)     CARRY_REASON="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --ttl-h)      CARRY_TTL_H="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --repo)       REPO="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    -h|--help)    sed -n '1,55p' "${BASH_SOURCE[0]}"; exit 0;;
+    *)            log "unknown arg: $1" >&2; shift;;
+  esac
+done
+
+git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { log "not a git repo: $REPO" >&2; exit 1; }
+
+# Fetch every worker ref into the SAME namespace locally, so `refs/workers/...`
+# means the same thing on both sides. --prune removes refs whose body has been
+# retired upstream; without it a closed body's ref lingers locally forever and
+# reads as outstanding work.
+if [ "$DO_FETCH" = 1 ]; then
+  if ! git -C "$REPO" fetch --prune origin "+refs/workers/*:refs/workers/*" >/dev/null 2>&1; then
+    log "fetch of refs/workers/* FAILED — cannot report on carrier refs" >&2
+    exit 1
+  fi
+fi
+
+# --carry / --uncarry write the hold ledger (header above; worker_ref_carries.py
+# owns the schema). They sit after the fetch so --tip is compared with the ref as
+# it is NOW: a Body that pushed between the audit and this call is the case --tip
+# exists to catch.
+if [ -n "$UNCARRY_REF" ]; then
+  $PYLAUNCH "$CARRY_PY" release --ref "$UNCARRY_REF" --reason "$CARRY_REASON"
+  exit $?
+fi
+
+if [ -n "$CARRY_REF" ]; then
+  git -C "$REPO" rev-parse --verify "$CARRY_REF" >/dev/null 2>&1 || {
+    log "no such ref locally: $CARRY_REF (run without --carry first to fetch+list)" >&2; exit 1; }
+  carry_cur="$(git -C "$REPO" rev-parse "$CARRY_REF^{commit}" 2>/dev/null)"
+  carry_want="$(printf '%s' "$CARRY_TIP" | tr 'A-F' 'a-f')"
+  if ! [[ "$carry_want" =~ ^[0-9a-f]{12,64}$ ]]; then
+    log "REFUSED: --carry needs --tip <sha> (at least 12 hex chars): the tip you AUDITED. $CARRY_REF is at ${carry_cur:0:12} now." >&2
+    exit 1
+  fi
+  case "$carry_cur" in
+    "$carry_want"*) ;;
+    *) log "REFUSED: $CARRY_REF is at ${carry_cur:0:12}, not $carry_want. The ref moved since you audited it: re-run --check, audit THIS tip, then carry it." >&2
+       exit 1;;
+  esac
+  $PYLAUNCH "$CARRY_PY" record --ref "$CARRY_REF" --tip "$carry_cur" --owner-goal "$CARRY_OWNER" \
+    --reason "$CARRY_REASON" ${CARRY_TTL_H:+--ttl-h "$CARRY_TTL_H"}
+  exit $?
+fi
+
+if [ -n "$MERGE_REF" ]; then
+  git -C "$REPO" rev-parse --verify "$MERGE_REF" >/dev/null 2>&1 || {
+    log "no such ref locally: $MERGE_REF (run without --merge first to fetch+list)" >&2; exit 1; }
+  log "merging $MERGE_REF into $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
+  if git -C "$REPO" merge --no-edit "$MERGE_REF"; then
+    log "merged $MERGE_REF"; exit 0
+  fi
+  # A merge git REFUSED to start (dirty tree it would overwrite) leaves no
+  # MERGE_HEAD and nothing to resolve; calling it a conflict invites a reader to
+  # "resolve" by discarding the dirty file, which is usually live session state.
+  if git -C "$REPO" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    log "MERGE CONFLICT on $MERGE_REF — resolve by hand; the ref is unchanged and can be re-merged" >&2
+  else
+    log "MERGE REFUSED on $MERGE_REF — git aborted before merging (no MERGE_HEAD), so there is no conflict to resolve. Usually local changes would be overwritten (git's message above names the paths): commit your OWN churn with explicit pathspecs, never discard it, and re-run --merge in the SAME shell call (a live session's hooks re-dirty those files between calls). The ref is unchanged" >&2
+  fi
+  exit 1
+fi
+
+if [ -n "$RETIRE_REF" ]; then
+  git -C "$REPO" rev-parse --verify "$RETIRE_REF" >/dev/null 2>&1 || {
+    log "no such ref locally: $RETIRE_REF (run without --retire first to fetch+list)" >&2; exit 1; }
+  # The retire precondition is remote durability, so the base of comparison MUST
+  # be the freshest origin/main we can get — a stale remote-tracking ref could
+  # refuse a legitimately-consumed ref (annoying) while a merged-but-unpushed
+  # LOCAL HEAD would approve an orphaning delete (destructive). Fetch main here
+  # even under --no-fetch: --no-fetch exists to make the REPORT cheap, and a
+  # retire is not a report.
+  git -C "$REPO" fetch origin main >/dev/null 2>&1 \
+    || log "WARN: fetch of origin main failed — testing against last-known origin/main" >&2
+  # : the join keys are extracted BEFORE the reachability gate so its
+  # refusal can name the LIVENESS disposition too. Pure string ops, no cost.
+  # The ref path carries both keys: refs/workers/<agent>/<sid>.
+  ref_sid="${RETIRE_REF##*/}"
+  ref_agent_seg="${RETIRE_REF%/*}"; ref_agent="${ref_agent_seg##*/}"
+
+  if ! git -C "$REPO" merge-base --is-ancestor "$RETIRE_REF" refs/remotes/origin/main 2>/dev/null; then
+    log "REFUSED: $RETIRE_REF is NOT fully reachable from origin/main." >&2
+    # : the refusal is CORRECT but its one-line remedy is wrong for the
+    # commonest cause. A LIVE carrier keeps pushing after you merge it, so its
+    # tip is legitimately ahead of origin/main — "merge it and push main first"
+    # then reads as an unsatisfiable instruction and sends the operator hunting
+    # a bookkeeping bug. MEASURED 2026-08-26 (alpha, cc-04): both alpha carrier
+    # refs refused here while their in_flight_bodies rows were minutes old and
+    # mid-goal; the correct disposition was CARRY, and a filed remedy proposing
+    # auto-delete-on-merge would have deleted two live bodies' push targets.
+    # Best-effort and fail-soft — the refusal stands either way, and the
+    # authoritative liveness gate below is untouched.
+    live_hint_json="$(bash "$TEAM_STATE_READER" --field "agent_status.${ref_agent}.in_flight_bodies.${ref_sid}" --json 2>/dev/null || true)"
+    if [ -n "$live_hint_json" ] && [ "$live_hint_json" != "null" ]; then
+      log "NOTE: a LIVE in_flight_bodies row names this ref's body — $live_hint_json" >&2
+      log "So this is an ACTIVE carrier, not stuck bookkeeping: the body has pushed since your merge." >&2
+      log "Correct disposition is CARRY (leave it outstanding). Do NOT re-merge-and-push to satisfy this" >&2
+      log "gate, and do NOT retire it — guard-3660: reachability is about the CONTENT, the body row is" >&2
+      log "about the HANDLE, and only the handle matters while a body is running." >&2
+    else
+      log "Merge it and push main first — retiring now would delete the only remote copy of its commits." >&2
+      log "If you ALREADY merged and pushed and this still refuses, check whether an intervening rebase" >&2
+      log "rewrote the merge commit and orphaned the tip (guard-1863: never 'git pull --rebase' this repo" >&2
+      log "— use 'git pull --no-rebase'; merge, push, THEN pull)." >&2
+    fi
+    exit 1
+  fi
+
+  # : LIVENESS precondition. Reachability proved the CONTENT durable;
+  # this proves no RUNNING body still needs the HANDLE.
+  body_row_state="absent"
+  retire_gate_field=""
+  row_json="$(bash "$TEAM_STATE_READER" --field "agent_status.${ref_agent}.in_flight_bodies.${ref_sid}" --json 2>/dev/null)"
+  reader_rc=$?
+  if [ "$reader_rc" -ne 0 ] || [ -z "$row_json" ]; then
+    # FAIL CLOSED: an unreadable liveness source refuses, never permits. The
+    # asymmetry is absolute — keeping a ref costs nothing; deleting a live
+    # body's carrier is an unrecoverable handle loss.
+    if [ -z "$FORCE_RETIRE_LIVE_JUST" ]; then
+      log "REFUSED: cannot read in_flight_bodies for ${ref_agent}/${ref_sid} (reader rc=$reader_rc, output '$row_json')." >&2
+      log "Fail-closed: an unreadable liveness source refuses rather than permits. Fix the team-state read," >&2
+      log "or — only if you KNOW the body is dead — retry with --force-retire-live \"<justification>\"." >&2
+      exit 1
+    fi
+    body_row_state="UNREADABLE-OVERRIDDEN rc=$reader_rc"
+  elif [ "$row_json" != "null" ]; then
+    row_goal="$(ROW_JSON="$row_json" $PYLAUNCH -c 'import json,os
+try: r=json.loads(os.environ["ROW_JSON"]); print(r.get("goal_id") or "unknown")
+except Exception: print("unparseable")' 2>/dev/null || echo unknown)"
+    row_claimed="$(ROW_JSON="$row_json" $PYLAUNCH -c 'import json,os
+try: r=json.loads(os.environ["ROW_JSON"]); print(r.get("claimed_at") or "unknown")
+except Exception: print("unparseable")' 2>/dev/null || echo unknown)"
+    row_age_h="?"
+    claimed_ct="$(date -d "$row_claimed" +%s 2>/dev/null || true)"
+    case "$claimed_ct" in
+      ''|*[!0-9]*) ;;
+      *) row_age_h=$(( ($(date +%s) - claimed_ct) / 3600 ));;
+    esac
+    if [ -z "$FORCE_RETIRE_LIVE_JUST" ]; then
+      log "REFUSED: a live in_flight_bodies row names this ref's body — goal=$row_goal claimed_at=$row_claimed (~${row_age_h}h ago)." >&2
+      log "A RUNNING body still holds this carrier as its push target; retiring it deletes the handle mid-goal." >&2
+      log "If the body is dead, its row is body_row_reaper.py's to remove (g-306-191) — reap first, then retire." >&2
+      log "Or — only if you KNOW the body is dead — retry with --force-retire-live \"<justification>\"." >&2
+      exit 1
+    fi
+    body_row_state="LIVE-OVERRIDDEN goal=$row_goal claimed_at=$row_claimed"
+  else
+    # : row_json == "null" is AMBIGUOUS BY CONSTRUCTION.
+    # team-state-read.sh returns rc=0 / stdout "null" / EMPTY stderr for a path
+    # that DOES NOT EXIST — byte-identical to a genuine "this sid has no live
+    # row" (measured on four controls, one of them a positive control proving
+    # the reader itself works). So the fail-closed branch above, written for an
+    # "unreadable liveness source", could never fire on the failure mode that
+    # actually occurs: any drift in the path string landed HERE and fell
+    # straight through to the delete. Probe the SCHEMA before trusting a null.
+    #
+    # THE PROBE IS agent_status — deliberately NOT agent_status.<agent>.in_flight_bodies,
+    # which is the obvious choice and is wrong. in_flight_bodies is created
+    # LAZILY on first claim, so it is legitimately absent for any agent with no
+    # live body (measured 2026-08-21: alpha and bravo carried it; echo, foxtrot
+    # and zeta existed in agent_status WITHOUT it). Probing that path would
+    # refuse every ordinary retire for those three, and guard-3660 states that
+    # an ABSENT body row is a LEGITIMATE retire. A guard that misfires on the
+    # normal case only teaches operators to pass --force-retire-live.
+    status_json="$(bash "$TEAM_STATE_READER" --field agent_status --json 2>/dev/null)"
+    status_rc=$?
+    drift="$(REF_AGENT="$ref_agent" STATUS_JSON="$status_json" STATUS_RC="$status_rc" $PYLAUNCH -c '
+import json, os, sys
+rc  = os.environ.get("STATUS_RC", "1")
+raw = os.environ.get("STATUS_JSON", "")
+who = os.environ.get("REF_AGENT", "")
+if rc != "0" or not raw.strip():
+    print("agent_status is unreadable (reader rc=%s)" % rc); sys.exit(0)
+try:
+    st = json.loads(raw)
+except Exception:
+    print("agent_status did not parse as JSON"); sys.exit(0)
+if not isinstance(st, dict) or not st:
+    print("agent_status did not resolve to a non-empty container"); sys.exit(0)
+if who not in st:
+    print("team-state has no agent_status row for %r" % who); sys.exit(0)
+if not isinstance(st.get(who), dict):
+    print("agent_status[%r] is not a container" % who); sys.exit(0)
+# in_flight_bodies absent for THIS agent -- or for EVERY agent -- is NOT drift
+# (). It is the composer`s designed no-bodies-forked state:
+# _team_state.py make_clear_body_row_modifier pops the key once it empties, so
+# a fleet with no worker Body forked carries it nowhere. That was refused here
+# as "renamed, or fleet fully idle" and blocked every retire on a reducer-only
+# fleet. A rename cannot be told apart from that state by reading absence
+# (guard-3951), so it is excluded where the two DO differ -- the writer`s field
+# path, this reader`s and the clear op`s key name -- by
+# test_body_row_key_is_one_name_across_writer_reader_and_clear.
+print("")' 2>/dev/null)"
+    if [ -n "$drift" ]; then
+      if [ -z "$FORCE_RETIRE_LIVE_JUST" ]; then
+        log "REFUSED: liveness for ${ref_agent}/${ref_sid} read \"null\", but the team-state schema looks DRIFTED — $drift." >&2
+        log "\"null\" is what the reader returns for a NONEXISTENT path as well as for a genuinely-absent body row," >&2
+        log "so retiring on it here could delete a LIVE body's carrier — an unrecoverable handle loss." >&2
+        log "Fix the team-state path/schema, or — only if you KNOW the body is dead — retry with --force-retire-live \"<justification>\"." >&2
+        exit 1
+      fi
+      body_row_state="SCHEMA-DRIFT-OVERRIDDEN $drift"
+    else
+      #  unit (d), guard-3660: a genuinely ABSENT row is still not "no live Body".
+      # The row is written per CLAIM, so every live Body has none between two units, and
+      # the drift probe above only catches a renamed key. Ask the independent signals
+      # (origin's tip, the tip commit's clock, the reaper's opinion of the heartbeat
+      # carrier) INSIDE this call, never from an earlier snapshot (guard-5952). TWO keys
+      # permit: rc 0 AND a line that opens "RETIRE: ". A CARRY, a crash, a usage error, a
+      # missing helper, and a helper that exits 0 without having decided all land in the
+      # refusal below, so the deny path cannot turn into an approval (guard-3803). The
+      # helper's own line is control-stripped before it goes into a JSON receipt.
+      retire_gate_line="$($PYLAUNCH -W ignore "$RETIRE_GATE_PY" check --repo "$REPO" --ref "$RETIRE_REF" \
+        --agent "$ref_agent" --sid "$ref_sid" 2>&1)"
+      retire_gate_rc=$?
+      retire_gate_line="${retire_gate_line//$'\n'/ | }"
+      retire_gate_line="$(printf '%s' "$retire_gate_line" | tr -d '[:cntrl:]"\\')"
+      # Keep the TAIL of a long line (a traceback ends in its exception). The guard matters:
+      # ${v: -N} is EMPTY, not the whole value, when the value is shorter than N characters.
+      if [ "${#retire_gate_line}" -gt 600 ]; then retire_gate_line="${retire_gate_line: -600}"; fi
+      retire_gate_field=",\"retire_gate\":\"$retire_gate_line\""
+      retire_gate_ok=0
+      if [ "$retire_gate_rc" -eq 0 ]; then
+        case "$retire_gate_line" in "RETIRE: "*) retire_gate_ok=1;; esac
+      fi
+      if [ "$retire_gate_ok" -ne 1 ]; then
+        if [ -z "$FORCE_RETIRE_LIVE_JUST" ]; then
+          log "REFUSED: ${ref_agent}/${ref_sid} has no in_flight_bodies row, which does not mean its Body is gone: the row is written per claim, so every live Body has none between two units (guard-3660)." >&2
+          log "Independent signals (gate rc=$retire_gate_rc): ${retire_gate_line}" >&2
+          log "CARRY it: leave the ref in place. It becomes retire-eligible once its tip and its heartbeat carrier have both gone stale." >&2
+          log "Or - only if you KNOW the Body is dead - retry with --force-retire-live \"<justification>\"." >&2
+          exit 1
+        fi
+        body_row_state="ABSENT-ROW-GATE-OVERRIDDEN ${retire_gate_line}"
+      fi
+    fi
+  fi
+
+  tip_sha="$(git -C "$REPO" rev-parse "$RETIRE_REF")"
+  main_sha="$(git -C "$REPO" rev-parse refs/remotes/origin/main 2>/dev/null || echo unknown)"
+  receipt_dir="$REPO/core/logs"
+  mkdir -p "$receipt_dir" 2>/dev/null || true
+  # Receipt JSON is printf-composed; the two operator-supplied strings are
+  # sanitized (double-quote -> single-quote) so a justification cannot break
+  # the receipt line's parseability.
+  safe_just="${FORCE_RETIRE_LIVE_JUST//\"/\'}"
+  liveness_override_field=""
+  # : an EXPLICIT forced marker so a FORCED retirement (liveness gate
+  # bypassed via --force-retire-live) is machine-distinguishable from a
+  # gate-approved one on EVERY receipt line — not only by the presence of the
+  # liveness_override field on the attempted line, and NOT at all on the
+  # delete_succeeded/delete_failed outcome lines, which used to be byte-identical
+  # forced-vs-not. `forced` is keyed on the SAME non-empty-justification
+  # condition that actually activates the override (the refusal-site gates above
+  # honor the bypass only when FORCE_RETIRE_LIVE_JUST is non-empty), so
+  # forced:true can never disagree with the override the run performed.
+  forced_field=",\"forced\":false"
+  if [ -n "$safe_just" ]; then
+    liveness_override_field=",\"liveness_override\":\"$safe_just\""
+    forced_field=",\"forced\":true"
+  fi
+  # : the receipt is written BEFORE the destructive push and stays that
+  # way (archive-before-delete.md: a receipt for an undeleted ref is harmless, a
+  # deleted ref with no receipt is unrecoverable). So this line can only ever
+  # mean "a retirement was ATTEMPTED" — `retired_at` is the attempt time, not a
+  # completion claim. It says so now, and a SECOND append below records which
+  # way the push actually went. Append-only, one write per line, both ways.
+  # READING THE LEDGER: a record with NO `outcome` field predates this change
+  # (71 such records at the time it landed) and its disposition is UNKNOWN —
+  # never read an absent marker as success.
+  printf '{"ref":"%s","tip_sha":"%s","retired_at":"%s","retired_by_agent":"%s","verified_ancestor_of_origin_main":"%s","body_row":"%s"%s%s%s,"outcome":"attempted","recreate_with":"git push origin %s:%s"}\n' \
+    "$RETIRE_REF" "$tip_sha" "$(date +%Y-%m-%dT%H:%M:%S)" "${MIND_AGENT:-unknown}" "$main_sha" "${body_row_state//\"/\'}" "$liveness_override_field" "$forced_field" "$retire_gate_field" "$tip_sha" "$RETIRE_REF" \
+    >> "$receipt_dir/worker-ref-retirements.jsonl"
+  if git -C "$REPO" push origin ":$RETIRE_REF" >/dev/null 2>&1; then
+    git -C "$REPO" update-ref -d "$RETIRE_REF" 2>/dev/null || true
+    printf '{"ref":"%s","tip_sha":"%s","outcome":"delete_succeeded","at":"%s"%s}\n' \
+      "$RETIRE_REF" "$tip_sha" "$(date +%Y-%m-%dT%H:%M:%S)" "$forced_field" \
+      >> "$receipt_dir/worker-ref-retirements.jsonl"
+    log "retired $RETIRE_REF (tip $tip_sha reachable from origin/main $main_sha)"
+    log "receipt: core/logs/worker-ref-retirements.jsonl — recreate with: git push origin $tip_sha:$RETIRE_REF"
+    exit 0
+  fi
+  # The push lost. Mark the attempt so the ledger cannot be read as a completed
+  # retirement — this is the record the  defect was losing. Reachable,
+  # not theoretical: two agents seeing the same stale carrier both pass the
+  # reachability and liveness gates, the first deletes, and this push fails
+  # "remote ref does not exist" with a receipt already on disk.
+  printf '{"ref":"%s","tip_sha":"%s","outcome":"delete_failed","at":"%s"%s}\n' \
+    "$RETIRE_REF" "$tip_sha" "$(date +%Y-%m-%dT%H:%M:%S)" "$forced_field" \
+    >> "$receipt_dir/worker-ref-retirements.jsonl"
+  log "remote delete FAILED for $RETIRE_REF — receipt written but the ref still exists on origin; retry later" >&2
+  exit 1
+fi
+
+# --drain: the PLAN half of the one-invocation  drain (header; ).
+# READ-ONLY by construction. It consumes this script's own --json report, so TIP
+# selection, carry state and the per-ref counts stay with that instrument and are
+# re-derived nowhere else. It never runs --check, whose producer gate writes a
+# shared world-store field, and the helper merges, pushes and retires nothing.
+if [ "$DO_DRAIN" = 1 ]; then
+  drain_args=(); [ "$AS_JSON" = 1 ] && drain_args+=(--json)
+  drain_report="$("${BASH:-bash}" "${BASH_SOURCE[0]}" --no-fetch --json --repo "$REPO")" || {
+    log "drain plan REFUSED: the --json report it is built from failed; nothing was planned" >&2
+    exit 1
+  }
+  printf '%s' "$drain_report" \
+    | $PYLAUNCH "$DRAIN_PY" plan --repo "$REPO" --refs-json - --audit-py "$AUDIT_PY" ${drain_args[@]+"${drain_args[@]}"}
+  exit $?
+fi
+
+# Report. For each worker ref: how many commits it carries that HEAD does not,
+# and which of those touch the framework paths that motivated the carrier.
+# PREFIX form 'refs/workers/', NOT the glob 'refs/workers/*'. for-each-ref
+# matches patterns with PATHNAME semantics, so `*` does not cross a `/` — and
+# every carrier ref is refs/workers/<agent>/<sid>, three levels deep. The glob
+# form matched ZERO refs while the push and the fetch had both succeeded and the
+# ref was sitting in the local ref store. Measured 2026-08-08 on cc-07 while
+# building this script: 'refs/workers/*' -> 0, 'refs/workers/**' -> 1,
+# 'refs/workers/' -> 1. The failure is silent and success-shaped — a consumer
+# that lists nothing is indistinguishable from a fleet with no workers, which is
+# the exact defect this whole carrier exists to close, reproduced one layer out.
+REFS="$(git -C "$REPO" for-each-ref --format='%(refname)' 'refs/workers/' 2>/dev/null)"
+
+# Collect first, emit second: supersession is a PAIRWISE property (ref A is an
+# ancestor of ref B), so it cannot be computed inside a single streaming pass.
+# Chains are the normal shape, not the edge case — one agent's successive
+# session SIDs each push a ref, and every earlier ref is a strict ancestor of
+# the next (measured 2026-08-12,  N1: 6 refs = 2 chains; the 4
+# non-tip refs were pure duplication, and a report that enumerates them as
+# separate work inflates the review burden 3x). Outstanding therefore counts
+# TIPS ONLY: superseded refs are listed but tagged, so the reader reviews the
+# tip and knows the ancestor is contained in it.
+REF_LIST=()
+while IFS= read -r ref; do
+  [ -n "$ref" ] && REF_LIST+=("$ref")
+done <<< "$REFS"
+
+superseding_of() {
+  # Print the ref that supersedes $1 (first found), or nothing.
+  # Equal-tip tie-break: when two refs point at the SAME commit each is an
+  # ancestor of the other; marking both superseded would vanish the work from
+  # the outstanding count entirely, so only the lexically-greater ref defers.
+  local a="$1" b a_sha b_sha
+  a_sha="$(git -C "$REPO" rev-parse "$a" 2>/dev/null)"
+  for b in "${REF_LIST[@]}"; do
+    [ "$a" = "$b" ] && continue
+    b_sha="$(git -C "$REPO" rev-parse "$b" 2>/dev/null)"
+    if [ "$a_sha" = "$b_sha" ]; then
+      [ "$a" \> "$b" ] && { echo "$b"; return 0; }
+      continue
+    fi
+    if git -C "$REPO" merge-base --is-ancestor "$a" "$b" 2>/dev/null; then
+      echo "$b"; return 0
+    fi
+  done
+  return 0
+}
+
+# One status line (tab-separated, state first) for a tip, read from the hold
+# ledger. A helper failure is its own state and never a healthy "none" (the
+# F-002 rule below): the caller prints it, treats the tip as NOT held, and the
+# detector keeps reporting the tip.
+carry_status() {
+  local out
+  out="$($PYLAUNCH "$CARRY_PY" status --ref "$1" --tip "$2")" \
+    || out=$'unreadable\t-\t-\t-\t-\t-\tworker_ref_carries.py status exited non-zero'
+  printf '%s\n' "$out"
+}
+
+# By-record audit of the *.jsonl paths that make a ref MIXED (see the header paragraph;
+# carrier_merge_audit.py owns the semantics and the verdict words). $1 = the tip commit,
+# $2 = the merge-tree result tree. Only a path that DELETES lines is audited: a path with
+# no deleted line cannot have lost or altered a record. Every failure prints its own
+# UNMEASURED line, so no failure can read as CLEARS (the F-002 rule above).
+merge_audit_paths() {
+  local tip="$1" mtree="$2" cap=6 seen=0 skipped=0 a d p out
+  if [ -z "$tip" ]; then
+    echo "        audit UNMEASURED (the tip commit did not resolve)"
+    return 0
+  fi
+  while IFS=$'\t' read -r -d '' a d p; do
+    case "$p" in *.jsonl) ;; *) continue;; esac
+    case "$d" in ''|*[!0-9]*|0) continue;; esac
+    seen=$((seen+1))
+    if [ "$seen" -gt "$cap" ]; then skipped=$((skipped+1)); continue; fi
+    out="$($PYLAUNCH "$AUDIT_PY" --repo "$REPO" --path "$p" --pre HEAD --tip "$tip" --merged "$mtree" < /dev/null)" \
+      || out="audit $p: UNMEASURED (carrier_merge_audit.py exited non-zero)"
+    printf '%s\n' "$out" | sed 's/^/        /'
+  done < <(git -C "$REPO" diff --numstat -z --no-renames HEAD "$mtree" 2>/dev/null)
+  if [ "$seen" = 0 ]; then
+    echo "        no *.jsonl path in this merge deletes a line, so the by-record audit has nothing to measure."
+  fi
+  if [ "$skipped" -gt 0 ]; then
+    echo "        ($skipped more *.jsonl path(s) that delete lines were NOT audited: cap $cap per ref)"
+  fi
+}
+
+n_refs=0; n_outstanding=0; n_unreadable=0; n_carried=0
+# Dependency-pull accumulators (): the reducer-lane producer needs to
+# know whether ANY outstanding tip carries framework content, which this loop
+# already computes exactly. Re-deriving it after the loop would be a second
+# copy of an instrument that exists (guard-2676).
+pull_fw_total=0; pull_tip_count=0; pull_first_ref=""
+NOW_CT="$(date +%s)"
+CHECK_BREACHES=()
+[ "$AS_JSON" = 1 ] && printf '{"refs":['
+first=1
+for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
+  n_refs=$((n_refs+1))
+  sid="${ref##*/}"; agent_seg="${ref%/*}"; agent="${agent_seg##*/}"
+  # F-002 (): the rev-list ERROR value must not be byte-identical to
+  # the healthy "fully contained" 0. A ref whose rev-list fails (bad object,
+  # corrupt ref, unfetched sid) was previously reported as fully consumed and
+  # silently dropped out of `outstanding` — for a visibility instrument that is
+  # the wrong direction to fail (guard-2298/guard-3662 class). Errors now land
+  # in their own `unreadable` bucket: never counted outstanding (the count is
+  # unknowable), never folded into "nothing outstanding" either.
+  unreadable=0
+  ahead_all="$(git -C "$REPO" rev-list --count "HEAD..$ref" 2>/dev/null || echo '')"
+  case "$ahead_all" in ''|*[!0-9]*) unreadable=1; ahead_all=0; n_unreadable=$((n_unreadable+1));; esac
+  # `ahead` counts UNLANDED CONTENT, not unlanded commits ( drain,
+  # 2026-08-17). A live body syncs origin/main into its branch with plain
+  # "Merge remote-tracking branch 'origin/main'" commits; once main has consumed
+  # the body's real work, those sync merges are the only commits main lacks and
+  # they carry NOTHING main does not already have — yet the plain rev-list count
+  # read them as commits_ahead=2, the three-dot diff below listed the 41
+  # framework files they had pulled FROM main, and the ref reported as an
+  # outstanding TIP: a perpetual false advisory at every iteration-close AND a
+  # drain-lane fire every interval that would merge nothing and pay the full-suite
+  # gate for it. So: non-merge commits count; a merge commit counts ONLY if it
+  # carries content of its own — `git show --remerge-diff` prints exactly the
+  # hunks a merge added beyond the automatic result (a conflict resolution or an
+  # evil merge), and prints nothing for a clean sync. Measured on the live refs
+  # before shipping: 6 sync merges across two bodies read 0 bytes each; the one
+  # hand-resolved merge in main's history (fc2b0ca8d) read 5,129 — the
+  # discriminator has both a negative and a positive control. Content-free sync
+  # merges are reported separately as `sync_merges` so the reader can see WHY a
+  # ref with commits main lacks is nevertheless nothing to consume.
+  ahead=0; sync_merges=0
+  if [ "$unreadable" = 0 ] && [ "$ahead_all" -gt 0 ]; then
+    ahead="$(git -C "$REPO" rev-list --count --no-merges "HEAD..$ref" 2>/dev/null || echo '')"
+    case "$ahead" in ''|*[!0-9]*) ahead="$ahead_all";; esac
+    for m in $(git -C "$REPO" rev-list --merges "HEAD..$ref" 2>/dev/null); do
+      if [ -n "$(git -C "$REPO" show --remerge-diff --format= "$m" 2>/dev/null | head -c 1)" ]; then
+        ahead=$((ahead+1))          # content-bearing merge: real unlanded work
+      else
+        sync_merges=$((sync_merges+1))
+      fi
+    done
+  fi
+  # Framework-path files carried by those commits — the output class this
+  # carrier exists for. A ref carrying only agent-store churn is not a
+  # framework delivery and should not read like one.
+  # Count the FULL set, then truncate only the DISPLAY. Counting after `head -N`
+  # makes the count silently equal the cap, so a ref carrying 300 framework files
+  # and one carrying exactly 50 report identically — a bounded reading presented
+  # as a total (guard-346). Caught on this script's own first run: it printed
+  # framework_files=50 against a true 125-commit delta.
+  # A ref whose only unlanded commits are content-free sync merges carries no
+  # framework files of its own — the three-dot diff would list what it pulled
+  # FROM main, so it is skipped rather than reported (same false-reading class).
+  # mind_api/{src,tests} IS framework and must be counted here ().
+  # This predicate gates the DEMAND signal: fw_count>0 is what increments
+  # pull_tip_count (below), which is worth pull_boost=4.00 — the out-of-cadence
+  # promotion. While it read '^(core/|\.claude/|CLAUDE\.md)' a ref carrying only
+  # daemon code scored fw_count=0, so it raised NO pull signal and waited out the
+  # ordinary interval timer. The ref was never invisible (n_outstanding
+  # increments unconditionally); what it lost was the demand signal and the
+  # merge suggestion gated on the same count. promotion-preflight.sh already
+  # defines framework as 'core/config, core/scripts, .claude/{skills,rules},
+  # CLAUDE.md, settings.json, mind_api/{src,tests}' (.claude/rules/
+  # promotion-cycle.md) — two instruments disagreeing, with the narrower one
+  # gating a fleet-visible signal. Measured before widening (30d, 6,718
+  # non-merge commits): 273 touched mind_api/, 100 of them touched NO
+  # core/|.claude/|CLAUDE.md — 36.6% of daemon work, so the dropped population
+  # is common. Consumers audited: nothing outside this script reads
+  # framework_files, and --check thresholds key on ahead/age_h, never fw_count.
+  fw_all=""
+  if [ "$ahead" -gt 0 ]; then
+    fw_all="$(git -C "$REPO" diff --name-only "HEAD...$ref" 2>/dev/null \
+              | grep -E '^(core/|\.claude/|CLAUDE\.md|mind_api/src/|mind_api/tests/)')"
+  fi
+  fw_count="$(printf '%s' "$fw_all" | grep -c . || true)"
+  fw="$(printf '%s' "$fw_all" | head -50)"
+  fw_more=$(( fw_count > 50 ? fw_count - 50 : 0 ))
+  # DEMAND-SIGNAL CONTENT TEST ( occ188, 2026-09-12, alpha cc-04).
+  # `fw_count` above answers "what framework paths did this ref's commits
+  # TOUCH" — a three-dot question, and three-dot is the RIGHT instrument for
+  # it (guard-3094 / guard-4573: a two-dot range attributes main's own advance
+  # to the ref, sign-inverted). Do NOT "fix" that line to two-dot.
+  # But `fw_count` ALSO gates pull_tip_count below, and that is a different
+  # question: "would merging this ref change a framework path HEAD lacks?"
+  # Content that reached main by ANY OTHER ROUTE — a sibling ref's merge, or a
+  # hunk-carry landing the same blobs under a different commit — leaves this
+  # ref's own commits unreachable, so the three-dot list keeps naming those
+  # paths forever while merging them is a no-op.
+  # MEASURED occ188: ref ddcd6db0 reported framework_files=4 naming
+  # _split_repo.py, completed-not-committed-sweep.py, gates/uncommitted_work.py
+  # and test_split_repo_shared.py. All four blobs were byte-identical at HEAD,
+  # origin/main AND the ref — occ187 carried those hunks and landed them as
+  # 34173042b7. three-dot=4, two-dot=0, merge-tree=0. echo/cc-03 read the 4,
+  # raised a pull_signal naming "4 framework file(s)", and re-promoted this
+  # goal out of cadence (+4.00) on a payload that did not exist.
+  # WHY THE EXISTING DISCRIMINATOR MISSES IT: the occ165 correction tests
+  # merge-tree over the WHOLE ref. This ref's agent-store delta is genuinely
+  # outstanding, so the whole-ref test correctly returns NOT-phantom while the
+  # framework half is entirely phantom. Per-path is the resolution — same
+  # instrument, finer granularity.
+  # `mt_total` is the SAME merge-tree read, UNFILTERED: how many paths of ANY
+  # kind merging would change. It exists because fw_real=0 and "merging is a
+  # no-op" are DIFFERENT CLAIMS, and occ188's own fix stated the second while
+  # measuring only the first (occ189, 2026-09-12, alpha cc-04). A ref whose
+  # framework half is 100% phantom can still carry a live agent-store delta —
+  # that is not hypothetical, it is the state ddcd6db0 was in at 02:29 on the
+  # very firing that shipped the fw_real gate: four phantom framework blobs
+  # beside a genuinely outstanding experience.jsonl. Telling an operator "do
+  # NOT merge, this yields a no-op merge commit" on that ref discards real
+  # content on the strength of a measurement that never looked at it.
+  # mt_total is DELIBERATELY NOT a second pull-signal gate — the demand signal
+  # is framework-only by design and stays keyed on fw_real. This value governs
+  # WORDING only: which of the two claims --check is entitled to make.
+  # -1 = UNMEASURED (old-format merge-tree / unresolvable tree). Where that
+  # value actually surfaces is the `merge_paths_real` JSON field and the
+  # fail-open note on the merge recommendation below — NOT a third phantom
+  # message. This comment claimed the opposite for one hour (occ190,
+  # 2026-09-12): an unreadable merge-tree also leaves fw_real at fw_count>0,
+  # so the phantom block is not entered at all and no fallback sentence there
+  # can ever print. Proved by running it, not by reading it (guard-3478):
+  # a PATH shim returning a blob oid from `git merge-tree` — the exact
+  # "unresolvable tree" cause named above — printed `merge with:`.
+  # THE ENTRY CONDITION WAS `fw_count > 0` AND THAT LEFT THE ONE CLASS mt_total
+  # EXISTS FOR PERMANENTLY UNMEASURED (occ191, 2026-09-12, alpha cc-04). A ref
+  # with framework_files=0 and commits_ahead>0 is PURE agent-store — no
+  # framework half at all — so it skipped the block entirely and reported
+  # merge_paths_real=-1 forever, while the report block below (gated on the
+  # same `fw_count > 0`) printed NO detail line for it at all. That is exactly
+  # the trap guard-6539 was written for on THIS ref: "framework_files=0 means
+  # carries nothing under core/ or .claude/ — it does NOT mean safe to merge."
+  # A guardrail cannot outvote the instrument it guards (guard-1984), so the
+  # measurement moves into the instrument.
+  # MEASURED occ191, ref faec5e55 (ahead=4, fw_count=0): merge-tree says
+  # merging changes ONE path, agents/alpha/changelog.jsonl, as 0 insertions /
+  # 99 DELETIONS — 99 append-only audit records from 04:36-04:38 that exist at
+  # HEAD and not in the carrier's snapshot. The old report said nothing at all.
+  # WIDENING CANNOT RAISE THE DEMAND SIGNAL, which is why this direction is
+  # safe: fw_real filters the merge-tree result to framework prefixes, and the
+  # merge result vs HEAD is a SUBSET of the three-dot touch list, so
+  # fw_real <= fw_count always — at fw_count=0 the new branch leaves fw_real 0
+  # and pull_fw_total/pull_tip_count are untouched. It adds a measurement, not
+  # a signal (guard-2499's widening rule, measured over all 4 live refs).
+  # mt_add/mt_del carry DIRECTION. "merging would change N path(s)" reads as N
+  # paths of NEW content, which is the occ189 overclaim one level down: a
+  # carrier is a SNAPSHOT of a moving set, so its delta is routinely a LOSS.
+  # This is the numstat guard-6539 prescribes, taken from the merge-tree result
+  # rather than the three-dot touch list (occ188: three-dot answers "what did
+  # these commits touch", never "what would merging change").
+  fw_real="$fw_count"
+  mt_total=-1
+  mt_add=-1
+  mt_del=-1
+  mt_conf=-1
+  mt_conf_paths=""
+  mt_retrack=-1
+  mt_retrack_paths=""
+  if [ "$fw_count" -gt 0 ] || [ "$ahead" -gt 0 ]; then
+    # ONE read, THEN split it three ways. The `| head -1` that extracts the tree
+    # oid is correct and stays (guard-6648 clause 1) — but as the ONLY consumer
+    # of this command it also discarded the CONFLICT report on lines 2..N, and,
+    # because `$?` after a pipeline is the LAST stage's, merge-tree's own rc as
+    # well (guard-1473 / guard-696 / guard-1150; guard-5244 is this same defect
+    # one context over, on `git merge` output). That is guard-6648 clause 2 —
+    # "read the conflict report as signal" — which was never implemented.
+    # MEASURED occ192 (2026-09-13, alpha cc-04, uname 6.8.0-139-generic) on ref
+    # faec5e55: merge-tree rc=1, 11 lines, "CONFLICT (add/add)" on an agent
+    # experience file — and --check printed "append-only (+171 / -0): safe
+    # shape. Merge only if the content is wanted". Both halves were wrong, not
+    # just the verdict: new-mode merge-tree still WRITES a tree for a conflicted
+    # merge, with conflict markers embedded in the conflicting blob, so every
+    # count below was taken over a tree that can never be committed as-is — that
+    # one path carried 3 markers and contributed 79 of the 171 "added" lines.
+    # NEGATIVE CONTROL, same run, ref ddcd6db0: rc=0, 1 line, no CONFLICT.
+    # Both discriminators are free and already in this output.
+    _mtout="$(git -C "$REPO" merge-tree HEAD "$ref" 2>/dev/null)"; _mtrc=$?
+    _mt="$(printf '%s\n' "$_mtout" | head -1)"
+    # Paths come from the conflicted-file-info section (lines 2..first blank,
+    # `<mode> <oid> <stage>\t<path>`), which lists EVERY conflict type. The
+    # CONFLICT messages are not a path source: modify/delete has no "Merge
+    # conflict in", so occ246 printed "1 conflicted path(s):" over a blank line.
+    mt_conf_paths="$(printf '%s\n' "$_mtout" | awk 'NR==1{next} /^$/{exit} {sub(/^[^\t]*\t/,""); print}' | sort -u)"
+    if [ -n "$_mt" ] && git -C "$REPO" rev-parse --verify -q "$_mt^{tree}" >/dev/null 2>&1; then
+      # Only inside this branch is a 0 a MEASUREMENT rather than an absence —
+      # outside it the merge-tree read did not resolve, and mt_conf stays -1
+      # (UNMEASURED) under the same convention mt_total/mt_add/mt_del use.
+      mt_conf="$(printf '%s' "$mt_conf_paths" | grep -c . || true)"
+      case "$mt_conf" in ''|*[!0-9]*) mt_conf=0;; esac
+      # rc!=0 with no parsed CONFLICT line is still a conflicted merge — trust
+      # the status over the parse, and never let a wording change silently
+      # downgrade the disclosure to "clean".
+      [ "$_mtrc" -ne 0 ] && [ "$mt_conf" = 0 ] && mt_conf=1
+      fw_real="$(git -C "$REPO" diff --name-only HEAD "$_mt" 2>/dev/null \
+                 | grep -cE '^(core/|\.claude/|CLAUDE\.md|mind_api/src/|mind_api/tests/)' || true)"
+      case "$fw_real" in ''|*[!0-9]*) fw_real="$fw_count";; esac
+      mt_total="$(git -C "$REPO" diff --name-only HEAD "$_mt" 2>/dev/null | grep -c . || true)"
+      case "$mt_total" in ''|*[!0-9]*) mt_total=-1;; esac
+      _ns="$(git -C "$REPO" diff --numstat HEAD "$_mt" 2>/dev/null \
+             | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {a+=$1; d+=$2} END {printf "%d %d", a+0, d+0}')"
+      case "$_ns" in
+        [0-9]*' '[0-9]*) mt_add="${_ns% *}"; mt_del="${_ns#* }" ;;
+        *) mt_add=-1; mt_del=-1 ;;
+      esac
+      # RE-TRACK (, from  occ246): paths the merge result ADDS
+      # that an ignore rule excludes. A path HEAD does not track is ordinary new
+      # content; one HEAD does not track AND ignores is an untrack this merge
+      # would undo. Carrier 9c5cc235 re-added the spool  untracked,
+      # and this report called it "append-only: safe shape". --no-renames keeps
+      # a move onto an ignored path from hiding as an R; --no-index tests the
+      # RULE, not this box's index. check-ignore rc 1 = none matched; any other
+      # non-zero leaves mt_retrack at -1 (UNMEASURED), never 0.
+      if _added="$(git -C "$REPO" diff --name-only --no-renames --diff-filter=A HEAD "$_mt" 2>/dev/null)"; then
+        mt_retrack=0
+        if [ -n "$_added" ]; then
+          # Membership WITHOUT -v: under -v, check-ignore also prints, and exits
+          # 0 for, a path a later `!pattern` RE-INCLUDES, which is NOT ignored
+          # (measured git 2.43.0). -v then runs over the ignored set only, to
+          # name each path's rule.
+          _ign="$(printf '%s\n' "$_added" | git -C "$REPO" check-ignore --no-index --stdin 2>/dev/null)"
+          case "$?" in
+            0) mt_retrack="$(printf '%s\n' "$_ign" | grep -c . || true)"
+               mt_retrack_paths="$(printf '%s\n' "$_ign" | git -C "$REPO" check-ignore --no-index -v --stdin 2>/dev/null)" \
+                 || mt_retrack_paths="$(printf '%s\n' "$_ign" | awk '{print "rule unread\t" $0}')" ;;
+            1) ;;
+            *) mt_retrack=-1 ;;
+          esac
+        fi
+      fi
+    fi
+    # Else: old-format merge-tree, or an unresolvable tree — FAIL OPEN to
+    # fw_count (set above). Under-signalling is the worse error here: a
+    # suppressed pull signal strands framework work silently, while a false
+    # one costs one extra drain pass (guard-3660's asymmetry, same direction).
+  fi
+  # Goal ids NAMED by the unlanded commits (). `commits_ahead` and
+  # `framework_files` say HOW MUCH is stranded; nothing said WHAT WORK it is,
+  # so a reader deciding "drain now or later?" had no way to see that a ref
+  # holds the precondition for the goal they are about to pick. MEASURED
+  # (2026-09-04, the incident this closes): ref .../2fda1f3e carried
+  # a0f9f37c22 + dd77e0e97a, whose messages name  AND its parent
+  #  — and  was the very goal being selected while the ref was
+  # judged "0-1h old, not urgent". The information was in the commit messages
+  # the whole time and no instrument surfaced it.
+  #
+  # Same content-not-commits rule as `ahead` and `fw_all`: --no-merges drops
+  # sync merges, and --invert-grep drops iteration-push.sh's self-heal churn
+  # commit (iteration-push.sh:1083), whose message names  in EVERY
+  # such commit on EVERY ref — a constant that would otherwise appear as
+  # stranded work on refs carrying none. Its diff is agent-namespace only.
+  #
+  # ADVISORY AND LOSSY BY CONSTRUCTION, stated so nobody reads an empty value
+  # as "this ref strands nothing": the goal-id-in-commit-message convention is
+  # partial (measured ~32 of 60 commits in goal-claim-commit-gate.py), so an
+  # empty `goal_ids` means "no commit here NAMED a goal", never "no goal work
+  # is stranded here". commits_ahead remains the count of record.
+  goal_ids=""
+  if [ "$ahead" -gt 0 ]; then
+    goal_ids="$(git -C "$REPO" log --format='%B' --no-merges \
+                  --invert-grep --grep='pre-merge self-namespace churn' \
+                  "HEAD..$ref" 2>/dev/null \
+                | grep -oE 'g-[0-9]+-[0-9]+' | sort -u | tr '\n' ' ')"
+    goal_ids="${goal_ids% }"
+  fi
+  is_self=0; [ -n "$SELF_SID" ] && [ "$sid" = "$SELF_SID" ] && is_self=1
+  superseded_by=""
+  [ "$ahead" -gt 0 ] && superseded_by="$(superseding_of "$ref")"
+  # Stranding age = the OLDEST commit this branch lacks (how long has finished
+  # work been waiting), not the newest (which only says the body is alive).
+  # Same content-not-commits rule as `ahead`: a sync merge older than the body's
+  # real work must not age the ref past MAX_AGE_H on its own. Non-merge commits
+  # first; fall back to the full list only when the unlanded content IS a merge.
+  oldest_ct="$(git -C "$REPO" log --format=%ct --no-merges "HEAD..$ref" 2>/dev/null | tail -1)"
+  [ -z "$oldest_ct" ] && oldest_ct="$(git -C "$REPO" log --format=%ct "HEAD..$ref" 2>/dev/null | tail -1)"
+  age_h=0
+  case "$oldest_ct" in
+    ''|*[!0-9]*) ;;
+    *) age_h=$(( (NOW_CT - oldest_ct) / 3600 )); [ "$age_h" -lt 0 ] && age_h=0;;
+  esac
+  is_tip=0
+  carried=0; carry_state="none"; carry_owner="-"; carry_at="-"; carry_exp="-"; carry_by="-"; carry_rtip="-"; carry_reason="-"
+  tip_full="$(git -C "$REPO" rev-parse "$ref^{commit}" 2>/dev/null || echo '')"
+  if [ "$ahead" -gt 0 ] && [ "$is_self" = 0 ] && [ -z "$superseded_by" ]; then
+    is_tip=1
+    n_outstanding=$((n_outstanding+1))
+    # A recorded CARRY on THIS exact tip takes it out of both fleet-visible
+    # outputs below, the STRANDED thresholds and the dependency-pull inputs. A
+    # moved tip, a lapsed hold and an unreadable ledger all land here as "not
+    # held", so every failure direction keeps the tip visible. It stays in
+    # n_outstanding: it is still outstanding, on purpose.
+    if [ -n "$tip_full" ]; then
+      IFS=$'\t' read -r carry_state carry_owner carry_at carry_exp carry_by carry_rtip carry_reason <<<"$(carry_status "$ref" "$tip_full")"
+      case "$carry_state" in
+        held|lapsed|voided|released|none|unreadable) ;;
+        *) carry_reason="unexpected helper output: ${carry_state:0:60}"; carry_state="unreadable";;
+      esac
+    fi
+    if [ "$carry_state" = held ]; then
+      carried=1; n_carried=$((n_carried+1))
+    elif [ "$fw_real" -gt 0 ]; then
+      pull_fw_total=$((pull_fw_total+fw_real))
+      pull_tip_count=$((pull_tip_count+1))
+      [ -z "$pull_first_ref" ] && pull_first_ref="$ref"
+    fi
+  fi
+  carry_owner_json=""; [[ "$carry_owner" =~ ^g-[0-9]+-[0-9]+$ ]] && carry_owner_json="$carry_owner"
+  # Threshold evaluation — TIPS only (an ancestor's depth is contained in its
+  # tip's), and evaluate BOTH axes rather than stopping at the first breach
+  # (guard-3644: an AND/OR probe that reports only its first failing condition
+  # hides the shape of the problem).
+  if [ "$DO_CHECK" = 1 ] && [ "$is_tip" = 1 ] && [ "$carried" = 0 ]; then
+    breach=""
+    [ "$ahead" -gt "$MAX_DEPTH" ] && breach="depth=$ahead>(max $MAX_DEPTH)"
+    if [ "$age_h" -gt "$MAX_AGE_H" ]; then
+      [ -n "$breach" ] && breach="$breach "
+      breach="${breach}oldest_unlanded=${age_h}h>(max ${MAX_AGE_H}h)"
+    fi
+    [ -n "$breach" ] && CHECK_BREACHES+=("$ref: $breach")
+  fi
+  # An unreadable ref is itself a visibility failure — surface it through the
+  # same banner the thresholds use, whether or not it is a tip (tip-ness is
+  # derived from `ahead`, which is exactly what could not be read).
+  if [ "$DO_CHECK" = 1 ] && [ "$unreadable" = 1 ]; then
+    CHECK_BREACHES+=("$ref: unreadable (rev-list failed — bad object, corrupt ref, or unfetched sid; ahead-count unknown, NOT counted outstanding)")
+  fi
+  if [ "$AS_JSON" = 1 ]; then
+    [ "$first" = 0 ] && printf ','
+    first=0
+    # merge_paths_real is the machine half of the occ189 correction: -1 means
+    # UNMEASURED (never 0 — a consumer reading -1 as "no-op" inverts the
+    # fail-open direction the fw_real block is built on). merge_added_real /
+    # merge_deleted_real carry DIRECTION under the same -1 convention (occ191):
+    # a path count alone cannot distinguish content arriving from content being
+    # dropped by a stale carrier, and on an append-only store the second is the
+    # common case. merge_conflicts_real (occ192) is the machine half of the
+    # CONFLICT disclosure, same -1 convention: a consumer reading -1 as "clean"
+    # makes exactly the claim the human line refuses to make. 0 means MEASURED
+    # clean — it is set only inside the resolved-tree branch.
+    # merge_retrack_real () is the RE-TRACK count under the same -1 convention,
+    # appended LAST so --drain's plan reads the ignore test instead of re-deriving it.
+    printf '{"ref":"%s","agent":"%s","sid":"%s","commits_ahead":%s,"framework_files":%s,"is_self":%s,"superseded_by":"%s","oldest_unlanded_age_h":%s,"unreadable":%s,"sync_merges":%s,"goal_ids":"%s","framework_files_real":%s,"merge_paths_real":%s,"merge_added_real":%s,"merge_deleted_real":%s,"merge_conflicts_real":%s,"tip_sha":"%s","carry":"%s","carry_owner_goal":"%s","merge_retrack_real":%s}' \
+      "$ref" "$agent" "$sid" "$ahead" "$fw_count" "$is_self" "$superseded_by" "$age_h" "$unreadable" "$sync_merges" "$goal_ids" "$fw_real" "$mt_total" "$mt_add" "$mt_del" "$mt_conf" "$tip_full" "$carry_state" "$carry_owner_json" "$mt_retrack"
+  else
+    tag=""; [ "$is_self" = 1 ] && tag="  (this body — nothing to consume)"
+    [ "$sync_merges" -gt 0 ] && tag="$tag  (+$sync_merges content-free sync merge(s) of origin/main — not counted)"
+    # A PHANTOM framework payload and a real one rendered IDENTICALLY until
+    # occ188 — the number the reader acts on is framework_files, so say so on
+    # the same line rather than leaving it to be re-derived (guard-1984: the
+    # instrument has to carry the correction, not only the guardrail).
+    # "contributes nothing" was the same occ189 overclaim as the merge line
+    # below: fw_real=0 means no FRAMEWORK payload, not an empty merge.
+    [ "$fw_count" -gt 0 ] && [ "$fw_real" = 0 ] && tag="$tag  [PHANTOM framework payload: all $fw_count file(s) already at HEAD by another route — no framework payload, no pull signal raised]"
+    echo "  $ref"
+    echo "      agent=$agent sid=$sid  commits_ahead=$ahead  framework_files=$fw_count  oldest_unlanded=${age_h}h  tip=${tip_full:0:12}$tag"
+    case "$carry_state" in
+      held)
+        echo "      CARRIED: held on this exact tip (owner $carry_owner, recorded $carry_at by $carry_by, expires $carry_exp). Left out of the STRANDED thresholds and the dependency-pull signal. Any merge recommendation printed below is the generic one: this tip was held on purpose, so read the reason first."
+        echo "      carry reason: $carry_reason";;
+      lapsed)
+        echo "      ⚠ carry LAPSED: the hold on this tip (owner $carry_owner) expired $carry_exp, so it counts again. Renew it with --carry if you still mean it. Its reason was: $carry_reason";;
+      voided)
+        echo "      carry VOIDED: held at ${carry_rtip:0:12} (owner $carry_owner), but the ref is at ${tip_full:0:12} now, so the hold no longer applies and this tip counts again. Audit it before carrying it.";;
+      unreadable)
+        echo "      ⚠ carry ledger UNREADABLE ($carry_reason): treating this tip as NOT held.";;
+    esac
+    # WHAT work is stranded, not just how much (). Printed for every
+    # ref with named goals — deliberately NOT folded into the --check breach
+    # banner, which fires only past the depth/age thresholds: the incident ref
+    # was 1h old with 2 commits and breached neither, so a breach-only surface
+    # would have stayed silent on the exact case this closes.
+    [ -n "$goal_ids" ] && echo "      carries work naming: $goal_ids"
+    [ "$unreadable" = 1 ] && echo "      ⚠ UNREADABLE — rev-list failed for this ref (bad object / corrupt ref / unfetched sid); ahead-count unknown, NOT counted outstanding"
+    # RE-TRACK disclosure (), printed ahead of the branches below so
+    # the framework "merge with:" line and the agent-store shape ladder both
+    # carry it. Measured on git 2.43.0 (cc-10, 2026-09-28): the merge also
+    # writes the ref's copy over the box's live ignored file, silently and
+    # rc=0, on a fast-forward and on a true merge (ignored files are expendable
+    # to git). mt_total >= 0 separates a failed check from an unreadable
+    # merge-tree, which the branches below already disclose.
+    if [ -z "$superseded_by" ] && [ "$is_self" = 0 ]; then
+      if [ "$mt_retrack" -gt 0 ] 2>/dev/null; then
+        echo "      ⚠ RE-TRACK: merging this ref re-adds $mt_retrack path(s) that HEAD does not track and an ignore rule excludes. That undoes the untrack on main, and the merge writes the ref's copy over this box's live ignored file:"
+        printf '%s\n' "$mt_retrack_paths" | sed -n '1,20p' | awk -F'\t' '{print "          " $2 "   (ignored by " $1 ")"}'
+        echo "      Default disposition = CARRY. To merge anyway (guard-7503): back up each live file above FIRST, run --merge, then \`git rm --cached\` each path, restore the backups, cmp them, commit, and confirm git ls-files lists none of them."
+      elif [ "$mt_retrack" = -1 ] && [ "$mt_total" -ge 0 ] 2>/dev/null; then
+        echo "      ⚠ RE-TRACK check UNMEASURED (git diff or check-ignore failed): whether merging re-adds an ignored path is unknown."
+      fi
+    fi
+    if [ -n "$superseded_by" ]; then
+      echo "      ANCESTOR of ${superseded_by} — its commits are contained there; review the tip instead"
+      echo "      once the tip is merged+pushed, retire this ref: bash core/scripts/worker-ref-consume.sh --retire $ref"
+    elif [ "$fw_count" -gt 0 ] && [ "$is_self" = 0 ]; then
+      printf '%s\n' "$fw" | sed 's/^/        /'
+      [ "$fw_more" -gt 0 ] && echo "        ... and $fw_more more (display capped at 50; framework_files above is the FULL count)"
+      if [ "$fw_real" = 0 ]; then
+        # Recommending a merge whose content is already at HEAD is precisely
+        # the redundant no-op merge step (0) of  exists to prevent.
+        # The file list above still prints — those ARE the paths this ref's
+        # commits touched, which is worth seeing — but the ACTION must follow
+        # the content test, not the touch list (occ188).
+        # THREE MESSAGES, NOT ONE (occ189): fw_real=0 licenses only the
+        # FRAMEWORK claim. Whether the merge is a no-op is a WIDER claim that
+        # needs mt_total, or the reader is told to discard a live agent-store
+        # delta on the strength of a framework-only reading (guard-5122: a
+        # proposed remedy carries the evidentiary standing of its diagnosis).
+        # The no-op claim is the STRONGEST claim in this file, so it carries the
+        # conflict conjunct even though mt_total=0 nearly implies mt_conf=0 (an
+        # equal tree cannot hold markers). "Nearly" is the whole point: mt_conf
+        # is also forced to 1 by a non-zero merge-tree rc whose CONFLICT line
+        # this parse missed, and that is precisely the state in which "genuine
+        # no-op" must not be asserted (occ192).
+        if [ "$mt_total" = 0 ] && [ "$mt_conf" = 0 ]; then
+          echo "      do NOT merge: every framework path above is already at HEAD (landed by another route), and the WHOLE-ref merge-tree equals HEAD's tree — merging yields a genuine no-op merge commit. Disposition = CARRY; retirability is decided by the live in_flight_bodies row + ancestry, never by this reading (guard-3660)."
+        elif [ "$mt_total" -gt 0 ] 2>/dev/null; then
+          echo "      no FRAMEWORK payload: all $fw_count framework path(s) above are already at HEAD, so no pull signal is raised (that gate is framework-only). This is NOT a no-op merge — merging would still change $mt_total path(s), which is agent-store content. Decide on THAT content, not on the framework count."
+        else
+          # UNREACHABLE RESIDUAL, kept only so the numeric branch is total.
+          # fw_real=0 here implies the merge-tree block ran, and that block
+          # always leaves mt_total a non-negative integer — so mt_total=-1 and
+          # fw_real=0 cannot hold together (occ190). The UNMEASURED disclosure
+          # a reader needs lives on the merge branch below, which is where an
+          # unreadable merge-tree actually lands.
+          echo "      no FRAMEWORK payload: all $fw_count framework path(s) above are already at HEAD, so no pull signal is raised (that gate is framework-only). Whether merging is a no-op overall is UNMEASURED here (merge-tree unreadable) — do not read this line as either."
+        fi
+      else
+        echo "      merge with: bash core/scripts/worker-ref-consume.sh --merge $ref"
+        # Same disclosure on the FRAMEWORK branch (occ192). An operator handed
+        # a ready-to-paste --merge command is owed the fact that it will stop
+        # mid-merge; the recommendation itself stands (the payload is real).
+        if [ "$mt_conf" -gt 0 ] 2>/dev/null; then
+          echo "        ⚠ CONFLICT: that merge does NOT apply cleanly — $mt_conf conflicted path(s):"
+          printf '%s\n' "$mt_conf_paths" | sed -n '1,20p' | sed 's/^/            /'
+          echo "        Budget the resolution before starting; --merge will stop and leave the tree mid-merge."
+        fi
+        # TWO CONDITIONS REACH THIS LINE and until occ190 they printed the
+        # SAME sentence: (a) the content test RAN and found real framework
+        # payload, and (b) the content test could NOT run, so fw_real stayed
+        # at the three-dot touch count and the payload is ASSUMED. An operator
+        # cannot act differently on readings it cannot tell apart
+        # (guard-2586: a fallback path and a failure path must never emit the
+        # same message; guard-4719: compute the cause or the message lies on
+        # every other path). mt_total=-1 with fw_count>0 IS the "did not
+        # measure" signal — nothing else sets it.
+        [ "$mt_total" = -1 ] && echo "        (FAIL-OPEN, not a measurement: merge-tree was unreadable, so the phantom content test never ran — those $fw_count path(s) are ASSUMED outstanding from the three-dot touch list. Under-signalling is the worse error, so the recommendation stands; re-run --check once merge-tree resolves before citing this as a measured payload.)"
+      fi
+    elif [ "$ahead" -gt 0 ] && [ "$is_self" = 0 ]; then
+      # AGENT-STORE-ONLY REF (occ191). fw_count=0 with commits outstanding used
+      # to print NOTHING here, so the whole report for such a ref was two
+      # numbers whose safe-looking half (framework_files=0) is the one readers
+      # generalise into "harmless churn" — the exact trap guard-6539 names.
+      if [ "$mt_total" = 0 ] && [ "$mt_conf" = 0 ]; then
+        echo "      no outstanding content: the whole-ref merge-tree equals HEAD's tree, so merging yields a genuine no-op merge commit despite commits_ahead=$ahead (already landed by another route). Disposition = CARRY; retirability is decided by the live in_flight_bodies row + ancestry, never by this reading (guard-3660)."
+      elif [ "$mt_total" -gt 0 ] 2>/dev/null; then
+        git -C "$REPO" diff --name-only HEAD "$_mt" 2>/dev/null | head -50 | sed 's/^/        /'
+        echo "      no FRAMEWORK payload (framework_files=0 means 'nothing under core/ or .claude/', NOT 'safe to merge' — guard-6539). Merging would change $mt_total path(s) of AGENT-STORE content: +$mt_add / -$mt_del lines."
+        if [ "$mt_conf" -gt 0 ] 2>/dev/null; then
+          # THE SHAPE LADDER IS SUPPRESSED, NOT SUPPLEMENTED (occ192). Its three
+          # arms all describe a CLEAN merge result, and none of them is true of
+          # a conflicted one: new-mode merge-tree writes a tree with conflict
+          # markers embedded, so the +/- counts above are taken over content
+          # that can never be committed as-is. Printing "safe shape" beside a
+          # conflict is the exact failure this block exists to remove.
+          echo "      ⚠ CONFLICT: merging this ref does NOT apply cleanly — git merge-tree reports $mt_conf conflicted path(s):"
+          printf '%s\n' "$mt_conf_paths" | sed -n '1,20p' | sed 's/^/          /'
+          echo "      The +$mt_add / -$mt_del above is measured over the CONFLICTED tree (conflict markers included), so it is NOT the post-merge line count and the shape verdict is withheld. Resolve by hand or carry; --merge will stop mid-merge."
+        elif [ "$mt_del" -gt 0 ] 2>/dev/null && [ "$mt_add" = 0 ]; then
+          echo "      ⚠ DELETION-ONLY: this merge REMOVES $mt_del line(s) and adds none. A carrier is a SNAPSHOT of a moving append-only store, so this is the carrier being STALE, not content to recover. Default disposition = CARRY, do NOT merge; if you merge anyway, name the records being dropped first."
+        elif [ "$mt_del" -gt 0 ] 2>/dev/null; then
+          echo "      ⚠ MIXED: +$mt_add / -$mt_del. On a one-record-per-line store a paired count is a full-record OVERWRITE, not an append (guard-6539). Diff the paths above before merging."
+          # The verdict belongs beside the flag: the paired count cannot say WHAT was
+          # overwritten, and the answer used to be rebuilt by hand on every occurrence.
+          merge_audit_paths "$tip_full" "$_mt"
+        elif [ "$mt_add" -gt 0 ] 2>/dev/null && [ "$mt_del" = 0 ]; then
+          # -gt 0, NOT -ge 0 (occ192 residue, ): a genuine append needs
+          # at least one added line. The all-binary / pure-rename case sums to
+          # +0 / -0 — numstat emits `-\t-` and the awk filter at :585 drops every
+          # row — with mt_total>0, and that is UNMEASURED, not append-only. `-ge 0`
+          # matched mt_add=0 and stamped it "safe shape"; `-gt 0` sends the 0/0
+          # state to the else below, where its own comment already says it belongs.
+          # "safe" also needs the RE-TRACK check to have MEASURED zero
+          # (): a line count cannot see an untrack being undone.
+          if [ "$mt_retrack" = 0 ]; then
+            echo "      append-only (+$mt_add / -$mt_del): safe shape. Merge only if the content is wanted; the ref's Body may still be pushing."
+          else
+            echo "      append-only by line count (+$mt_add / -$mt_del), but the shape verdict is WITHHELD because of the RE-TRACK line above."
+          fi
+        else
+          # THREE STATES REACHED THIS `else` AND IT ASSERTED SAFETY FOR ALL THREE
+          # (occ192). It fires whenever mt_del is not >0 — which is 0 (genuine
+          # append-only) but ALSO -1, the "numstat never parsed" value, printed
+          # as the nonsense "+-1 / -0" beside the word "safe"; and the
+          # all-binary case, where `git diff --numstat` emits `-\t-\tpath` and
+          # the awk filter drops every row, summing a real binary overwrite to
+          # "+0 / -0". The literal `-0` in the old string could not contradict
+          # itself no matter what mt_del held. Same rule the mt_total branch
+          # above already applies (guard-2586: a fallback path and a failure
+          # path must never emit the same message) — carried one level down to
+          # the parse that has its own failure mode.
+          echo "      line-direction UNMEASURED (numstat unparsed, or every changed path is binary) despite $mt_total changed path(s) — do NOT read this as append-only. Diff the paths above before merging."
+        fi
+      else
+        echo "      merge impact UNMEASURED (merge-tree unreadable) despite commits_ahead=$ahead. Do NOT read framework_files=0 as 'safe to merge' (guard-6539) — re-run --check once merge-tree resolves, or diff by hand from the merge-base."
+      fi
+    fi
+  fi
+done
+
+if [ "$AS_JSON" = 1 ]; then
+  printf '],"ref_count":%s,"outstanding":%s,"unreadable":%s,"carried":%s,"pull_tip_count":%s,"pull_first_ref":"%s"}\n' \
+    "$n_refs" "$n_outstanding" "$n_unreadable" "$n_carried" "$pull_tip_count" "$pull_first_ref"
+else
+  if [ "$n_refs" -eq 0 ]; then
+    # Deliberately NOT phrased as "all clear". Zero refs and a broken fetch look
+    # identical from here, and the fetch above is the only thing separating them.
+    log "0 worker carrier refs present. Either no worker Body has pushed one, or none exists yet — this is a normal state, not a verified-empty one."
+  else
+    wr_unread=""; [ "$n_unreadable" -gt 0 ] && wr_unread=" ⚠ $n_unreadable UNREADABLE ref(s) excluded from that count — see per-ref lines."
+    wr_carried=""; [ "$n_carried" -gt 0 ] && wr_carried=" $n_carried of them CARRIED (held on their exact tip: left out of the STRANDED thresholds and the pull signal)."
+    log "$n_refs carrier ref(s), $n_outstanding outstanding TIP(s) with commits this branch lacks (ancestor refs are contained in their tips and not counted).$wr_carried$wr_unread"
+  fi
+fi
+
+if [ "$DO_CHECK" = 1 ] && [ ${#CHECK_BREACHES[@]} -gt 0 ]; then
+  # Advisory banner, exit 0 regardless: the wired caller is the reducer's close
+  # path, which must never fail on a visibility probe. The ACTING lane is the
+  # recurring consume/disposition goal ( shape b) — this banner exists
+  # so a growing backlog is impossible to not-see between that goal's runs.
+  echo ""
+  log "⚠ STRANDED WORKER WORK past thresholds (depth>$MAX_DEPTH or oldest>${MAX_AGE_H}h):"
+  for b in "${CHECK_BREACHES[@]}"; do
+    log "  ⚠ $b"
+  done
+  log "Disposition per ref: --merge (then push main, then --retire), carry specific hunks, or discard with a receipt."
+  log "To HOLD an unchanged tip on purpose instead: --carry <ref> --tip <sha> --owner-goal <g-id> --reason \"<why>\" (it voids itself the moment the tip moves)."
+fi
+
+# --- DEPENDENCY-PULL PRODUCER, reducer lane () --------------------
+# Belt-and-braces companion to the worker lane in iteration-push.sh. The worker
+# stamps when it PUSHES; this stamps when the reducer SEES an outstanding tip
+# carrying framework content — which covers the case the worker lane cannot: a
+# body that pushed while running old code, or one that died before its own
+# producer ran. Both lanes call the same self-gating script, so a double-fire
+# costs one SKIP-live and nothing else.
+#
+# --check ONLY. A bare read (`--json`, or the plain report) must stay
+# side-effect-free, or every diagnostic probe of this instrument would perturb
+# the ranking it is being used to diagnose.
+#
+# STRICTLY ADVISORY: rc swallowed. This is the reducer's close path, which must
+# never fail on a visibility instrument.
+if [ "$DO_CHECK" = 1 ] && [ "$pull_tip_count" -gt 0 ]; then
+  # --- PRODUCER GATE ( outcome 2; guard-5797, guard-5953) ---------
+  # Everything above this point is a BOX-LOCAL git measurement. Everything below
+  # writes it into a SHARED world-store field that other machines consume and
+  # cannot audit. That asymmetry is the whole reason this gate exists.
+  #
+  # BOTH refusals FAIL CLOSED, and the direction is not arbitrary: the producer
+  # is idempotent-skip-while-live (rb-662), so a phantom signal does not merely
+  # add a false boost — it BLOCKS the real one until it ages out. A missed stamp
+  # costs a delayed pull; a false stamp costs a SUPPRESSED true signal plus a
+  # wrong ranking. Measured 2026-09-04: a fixture signal suppressed the real one
+  # from 3 genuine outstanding tips carrying 16 framework files.
+  pull_bound_repo="$(cd "${PROJECT_ROOT:-$SCRIPT_DIR/../..}" 2>/dev/null && pwd -P || echo '')"
+  pull_this_repo="$(cd "$REPO" 2>/dev/null && pwd -P || echo '')"
+  pull_head_sha="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  pull_origin_sha="$(git -C "$REPO" rev-parse --short refs/remotes/origin/main 2>/dev/null || echo unknown)"
+  pull_skip=""
+
+  # (1) FOREIGN REPO. --repo points somewhere that is not this agent's own tree,
+  # so the refs measured have no relationship to the world store about to be
+  # stamped. This is the pytest-fixture channel: the tmp repo isolates GIT and
+  # nothing isolates the world store, so `--repo <tmp_path>` wrote a real
+  # pull_signal naming a ref (refs/workers/alpha/sid-bbbb) that exists nowhere
+  # (guard-5953). Gating on repo identity closes it for EVERY caller present and
+  # future, which an opt-in test seam would not — a new test that forgets the
+  # seam leaks again, and nothing would fail.
+  if [ -z "$pull_this_repo" ] || [ "$pull_this_repo" != "$pull_bound_repo" ]; then
+    pull_skip="SKIP-foreign-repo (--repo resolves to '${pull_this_repo:-<unresolvable>}', not the bound agent repo '$pull_bound_repo'; refusing to stamp a shared field from a foreign tree)"
+  # (2) BEHIND BASE. ahead-ness here is computed against the LOCAL branch and
+  # this path deliberately does not fetch (the close path throttles), so a local
+  # branch behind origin MANUFACTURES outstanding tips out of already-landed
+  # commits (guard-5797). Uses the last-known origin ref already in the ref
+  # store — no new fetch, per the outcome's own constraint. An unresolvable
+  # origin/main means the base cannot be established at all, which fails closed
+  # for the same reason: an unauditable number must not reach a shared field.
+  elif [ "$pull_origin_sha" = "unknown" ]; then
+    pull_skip="SKIP-unreadable-base (refs/remotes/origin/main does not resolve; cannot establish the base this count was measured against)"
+  else
+    pull_behind="$(git -C "$REPO" rev-list --count "HEAD..refs/remotes/origin/main" 2>/dev/null || echo '')"
+    if [ -z "$pull_behind" ]; then
+      pull_skip="SKIP-unreadable-base (git could not count HEAD..origin/main — NOT the same as 'not behind')"
+    elif [ "$pull_behind" -gt 0 ]; then
+      pull_skip="SKIP-behind-base (local is $pull_behind commit(s) behind origin/main at $pull_origin_sha; already-landed commits would read as outstanding)"
+    fi
+  fi
+
+  if [ -n "$pull_skip" ]; then
+    # Logged, never silent: a producer that declines invisibly is indistinguishable
+    # from one that is broken (the F-002 shape this script already fixed on itself).
+    log "pull: $pull_skip"
+  else
+    extra=""
+    [ "$pull_tip_count" -gt 1 ] && extra=" (+$((pull_tip_count-1)) more tip(s))"
+    log "pull: $(bash "$SCRIPT_DIR/pull-signal-set.sh" \
+        --reason "outstanding carrier $pull_first_ref, $pull_fw_total framework file(s)$extra" \
+        --base "head=$pull_head_sha origin=$pull_origin_sha" 2>&1 | head -1)"
+  fi
+fi
+exit 0

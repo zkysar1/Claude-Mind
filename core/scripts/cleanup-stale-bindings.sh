@@ -1,0 +1,557 @@
+#!/usr/bin/env bash
+# IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
+# cleanup-stale-bindings.sh — Single writer for stale .active-agent-* cleanup.
+#
+# Called from stop-hook.sh (every turn end) and session-save-id.sh (every
+# SessionStart). Both surfaces previously held an inline copy of the same
+# 3-signal predicate — extracted here to eliminate drift risk between them.
+#
+# DELETE PREDICATE (ALL must hold; any single signal "live" skips):
+#   0. The agent owns a local-paths.conf on THIS box (i.e. this box runs it).
+#      Both signals 2 and 3 read machine_local files that are absent BY DESIGN
+#      for a non-resident agent, so for one they are unanswerable, not "dead"
+#      (). Refuse rather than read absence as evidence.
+#   1. File mtime > 24h old (gentle TTL — recent files are obviously live)
+#   2. EITHER running-session-id absent OR its content != THIS binding's SID
+#      (autonomous mode writes running-session-id; observer modes don't)
+#   3. runner-heartbeat is stale per heartbeat-stale.sh (canonical liveness
+#      gate; only autonomous mode ticks the heartbeat)
+#
+# WHY all three: the old single-signal predicate {mtime>24h && no
+# running-session-id-file} deleted zeta's binding on 2026-05-12T08:47 while
+# zeta was actively running (running-session-id momentarily absent during a
+# graceful-stop write window). That deletion opened the door for the bravo
+# `claude --continue` collision at 09:56 — bravo's /start saw no binding at
+# the inherited SID and silently took it. SID-content match + heartbeat
+# freshness are independent signals; requiring BOTH eliminates the
+# spurious-delete class.
+#
+# DO NOT WEAKEN BACK to a single-signal check.
+# DO NOT INLINE BACK into stop-hook.sh or session-save-id.sh — drift between
+# the two copies was the bug class this extraction prevents.
+#
+# OBSERVER-MODE NOTE: assistant/reader sessions write neither
+# running-session-id (signal 2) nor a runner heartbeat (signal 3), so for
+# them signal 1 (mtime>24h) is effectively the sole signal. The CALLER is
+# responsible for refreshing mtime on its own binding before invoking this
+# script — see stop-hook.sh's `touch -c` immediately above its invocation.
+# Without that touch, a 24h+ observer session would delete its own binding.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
+source "$SCRIPT_DIR/_python_launcher.sh"
+PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# Phase 2.5.C: sync with _paths.sh AGENTS_PARENT_DIR
+_APD="agents"
+# Phase 2.6: sync with _paths.sh SESSIONS_DIRNAME
+_SDN="sessions"
+_agents_root() { if [ -n "$_APD" ]; then printf '%s/%s' "$PROJECT_ROOT" "$_APD"; else printf '%s' "$PROJECT_ROOT"; fi; }
+_agent_dir() { if [ -n "$_APD" ]; then printf '%s/%s/%s' "$PROJECT_ROOT" "$_APD" "$1"; else printf '%s/%s' "$PROJECT_ROOT" "$1"; fi; }
+
+# Residency marker set (). Returns 0 when ANY marker says "this box
+# runs $1". Gating on ONE filename let a supported migration revoke residency
+# fleet-wide: migrate-to-mind-data.sh renames agents/*/local-paths.conf -> .bak
+# for EVERY agent as its default final step (--no-backup opts out), declaring
+# the self-contained .mind-data end-state needs no conf. Where that ran, no
+# agent satisfied Signal 0, both sweep loops reaped nothing, and the script
+# still exited 0 printing nothing.
+#
+# The rename is not the only route, and this is the wider finding (measured
+# 2026-08-04, hostname cc-04, uname -r 6.8.0-136-generic): this box has ZERO
+# .bak files yet bravo — resident, and in_flight at measurement time — carries
+# no conf AT ALL, because /start under .mind-data never writes one. So the
+# population is every agent started on self-contained storage, not just
+# migrated ones. Same run, the opposite error: dbg-attr-agent has a conf and
+# no session markers, i.e. conf alone also OVER-reports residency.
+#
+# Every marker here is sync_tier: machine_local in core/config/session-manifest.yaml
+# (verified: agent-state, agent-mode; local-paths.conf is gitignored and
+# classifies machine_local), so none can materialize from the authoritative
+# store and fake residency — the property the old single-marker check relied on
+# is preserved, not traded away. agent-state and agent-mode are additionally
+# written by /start in EVERY mode, so like the conf they are not
+# observer-mode-blind the way signals 2/3 are (guard-530).
+#
+# Widening this gate cannot over-sweep on its own: Signal 0 only decides
+# whether the liveness question is ANSWERABLE. Signals 1/2/3 are untouched and
+# remain the actual delete predicate.
+_has_residency_marker() {
+    local _RA="$1" _AD
+    _AD="$(_agent_dir "$_RA")"
+    [ -f "$_AD/local-paths.conf" ] && return 0
+    [ -f "$_AD/session/agent-state" ] && return 0
+    [ -f "$_AD/session/agent-mode" ] && return 0
+    return 1
+}
+
+# Shared predicate: should we delete the binding for (agent=$1, sid=$2)?
+# Returns 0 (yes-delete) when all three signals fail; non-zero (keep) otherwise.
+# The mtime test is OUTSIDE because mtime source differs per layout.
+_should_delete_binding() {
+    local _BA="$1"
+    local _BIND_SID="$2"
+    # Signal 0 — RESIDENCY (). Both signals below read machine_local
+    # files under agents/$_BA/session/ (running-session-id, runner-heartbeat).
+    # Those never sync, so for an agent this box does NOT RUN they are absent
+    # BY DESIGN — and both absences advance toward DELETE. Neither absence is
+    # evidence; both are UNANSWERABLE, so refuse (guard-2418 class).
+    #
+    # The marker SET is _has_residency_marker () — see its header for
+    # why one filename was not enough and why every accepted marker is
+    # machine_local. Measured 2026-08-03 on cc-03: 4 local-paths.conf keys exist
+    # in the authoritative store (all from one 2026-06-06T10:3x legacy bulk push
+    # that predates the exclusion enforcement) yet only 1 is on disk here — the
+    # pull side filters the same _EXCLUDE_DIRS/_is_machine_local set, so a
+    # foreign conf cannot materialize and fake residency. That argument is what
+    # the whole set must satisfy, and does.
+    #
+    # Fails CLOSED, matching check-upstream.sh:170-178 (missing foreign
+    # agent-state => UNKNOWN => refuse) and the risk asymmetry: over-sweeping
+    # rm -rf's a live session dir plus its co-located checkpoint/scratch,
+    # under-sweeping leaves a stale dir for 's lane to reap.
+    _has_residency_marker "$_BA" || return 1
+    # Signal 2: running-session-id absent OR doesn't match the bound SID
+    local _CUR_SID
+    _CUR_SID=$(cat "$(_agent_dir "$_BA")/session/running-session-id" 2>/dev/null | tr -d '\r\n')
+    [ "$_CUR_SID" = "$_BIND_SID" ] && return 1
+    # Signal 3: runner-heartbeat is stale
+    local _HB
+    _HB=$(MIND_AGENT=$_BA bash "$SCRIPT_DIR/heartbeat-stale.sh" 2>/dev/null || echo fresh)
+    [ "$_HB" = "fresh" ] && return 1
+    return 0
+}
+
+# : before reaping a stale Body dir, preserve its forked working-memory
+# to staging so the reducer's generalize-down (body-merge.py) can still reclaim
+# it (the Body closed/crashed before its WM was consolidated). Only a NON-reducer
+# worker Body forks a WM file; a reducer/observer never does -> nothing to stage.
+# A Body whose WM was ALREADY merged (manifest body_state == merged) is skipped
+# to avoid a double-merge on the next generalize-down. Staged files:
+# session/pending-body-merges/<unitKey>-wm.yaml (the WM),
+# session/pending-body-merges/<unitKey>-wm.hash (: the forked_wm_hash
+# from the manifest), and session/pending-body-merges/<unitKey>-wm-baseline.yaml
+# (-c: the fork-time WM snapshot); body-merge._consume_staged reads the
+# hash to (a) no-op a never-diverged orphan instead of merging it as if
+# divergent, and (b) combined with its already-merged set, close the
+# cleanup/generalize-down double-merge window -- and reads the BASELINE to do a
+# true 3-way delta so a counter the worker never touched is not summed in twice.
+# Without this baseline copy the reducer's 3-way branch has no producer and is
+# dead code, so the two MUST ship together. body-merge.py consumes+deletes all
+# three. The -wm.hash / -wm-baseline.yaml suffixes mirror body-merge.py
+# _STAGED_HASH_SUFFIX / _STAGED_BASELINE_SUFFIX (bash/python boundary -- kept in
+# sync by hand). -wm-baseline.yaml is deliberately NOT matched by body-merge's
+# `*-wm.yaml` drain glob, so it can never be drained as if it were a staged WM.
+# IRREDUCIBLY LOCAL: body_state + forked_wm_hash read via grep + bash
+# param-expansion, no python3.
+#
+#  — WHERE THESE FILES END UP IS NO LONGER WHERE THIS FUNCTION PUTS
+# THEM. Staging stays in `session/pending-body-merges/` here because this
+# function has no `_paths.sh` (it hand-mirrors AGENTS_PARENT_DIR as $_APD) and
+# resolving WORLD_DIR in bash would be a third reimplementation of the
+# env->conf->fallback chain. But a PUSH from the agent tree is refused
+# NoClaimError on any box without the live runner claim -- which is every
+# worker box, i.e. exactly where dead Bodies are reaped. So the `push-staged`
+# subprocess below COPIES the triple to the claim-exempt world-rooted
+# `world/body-staged-wm/<agent>/` first and pushes from there
+# (body-manifest.py::relocate_legacy_staging). A local write is never fenced;
+# only the store PUT is. Do NOT "simplify" by making the push read this
+# directory again -- that reinstates the stranding, and because
+# push_staged_files skips absent files and returns True, it would do so
+# SILENTLY, with the `||` warning below never firing.
+_preserve_unmerged_body_wm() {
+    local _BA="$1" _SD="$2" _SID="$3"
+    local _WMF="$_SD/working-memory.yaml"
+    [ -f "$_WMF" ] || return 0  # reducer/observer never forked a WM -> nothing to preserve
+    local _STATE="" _FHASH=""
+    if [ -f "$_SD/body-manifest.yaml" ]; then
+        _STATE=$(grep -m1 'body_state:' "$_SD/body-manifest.yaml" 2>/dev/null || true)
+        _STATE="${_STATE#*:}"
+        _STATE="${_STATE//[[:space:]]/}"
+        _STATE="${_STATE//\"/}"
+        _STATE="${_STATE//\'/}"
+        _FHASH=$(grep -m1 'forked_wm_hash:' "$_SD/body-manifest.yaml" 2>/dev/null || true)
+        _FHASH="${_FHASH#*:}"
+        _FHASH="${_FHASH//[[:space:]]/}"
+        _FHASH="${_FHASH//\"/}"
+        _FHASH="${_FHASH//\'/}"
+    fi
+    local _STAGE_DIR
+    _STAGE_DIR="$(_agent_dir "$_BA")/session/pending-body-merges"
+    # : the capture-eviction ARCHIVE (wm_write.py append_slot copies each
+    # evicted capture beside the Body WM) must leave with it, because the rm -rf
+    # after this function is otherwise its delete. Staged BEFORE the merged return:
+    # a merged Body's WM is already consolidated, but nothing ever folded its
+    # archive. Not a merge input — body-merge never reads it — so it only needs to
+    # land before the trigger to keep "trigger last" true of everything staged.
+    local _ARCH_STAGED=""
+    if [ -f "$_SD/capture-evictions-archive.jsonl" ]; then
+        if mkdir -p "$_STAGE_DIR" 2>/dev/null \
+           && cp "$_SD/capture-evictions-archive.jsonl" \
+                 "$_STAGE_DIR/${_SID}-capture-evictions-archive.jsonl" 2>/dev/null; then
+            _ARCH_STAGED=1
+        fi
+    fi
+    if [ "$_STATE" = "merged" ]; then
+        # already consolidated -> no double-merge: the WM is NOT re-staged. Only a
+        # staged archive still has to leave this box (push-staged relocates it).
+        if [ -n "$_ARCH_STAGED" ]; then
+            $PYLAUNCH "$PROJECT_ROOT/core/scripts/body-manifest.py" push-staged \
+                --sid "$_SID" --agent "$_BA" >/dev/null || \
+                echo "[cleanup-stale-bindings] WARN: staged capture-eviction archive for ${_SID} was NOT pushed; it is on local disk only" >&2
+        fi
+        return 0
+    fi
+    mkdir -p "$_STAGE_DIR" 2>/dev/null || return 0
+    # ORDER IS LOAD-BEARING: SIDECARS FIRST, TRIGGER LAST (-c fresh-eyes).
+    # body-merge._consume_staged globs `*-wm.yaml` -- so the WM file is the
+    # CONSUMER'S TRIGGER, and every sidecar must already exist when it appears.
+    # Writing the WM first opens a window where a concurrent generalize_down sees
+    # the WM without its sidecars and SILENTLY takes a degraded path: no baseline
+    # -> 2-way union+SUM (the counter double-count this goal exists to remove); no
+    # hash -> guard 2's no-op short-circuit is skipped and a never-diverged orphan
+    # merges as if divergent. Both degraded paths are LEGITIMATE for a genuinely
+    # sidecar-less staging, so nothing distinguishes "never staged" from "not
+    # copied yet" -- no error, no log, wrong number. Writing the trigger LAST makes
+    # the WM's presence imply its sidecars' presence.
+    #
+    # Stage the fork-time BASELINE when the Body wrote one (-b). It is the
+    # 3-way-delta common ancestor; without it the reducer falls back to 2-way
+    # union+SUM, which double-counts counters. Same contract as
+    # close_body_on_genuine -- the '-wm-baseline.yaml' suffix deliberately does NOT
+    # match body-merge's '*-wm.yaml' glob, so it cannot be mis-consumed as a Body
+    # WM. Absent is NORMAL and must stay silent: a pre- fork, or a
+    # crash-preserve that never captured one, has no baseline and is exactly the
+    # case body-merge's retained 2-way fallback exists to serve.
+    if [ -f "$_SD/forked-wm-baseline.yaml" ]; then
+        cp "$_SD/forked-wm-baseline.yaml" \
+           "$_STAGE_DIR/${_SID}-wm-baseline.yaml" 2>/dev/null || true
+    fi
+    # Stage the forked_wm_hash only when it is a real value. A reducer/observer's
+    # null hash never reaches here (no WM file above); a worker fork always sets it.
+    if [ -n "$_FHASH" ] && [ "$_FHASH" != "null" ]; then
+        printf '%s' "$_FHASH" > "$_STAGE_DIR/${_SID}-wm.hash" 2>/dev/null || true
+    fi
+    # TRIGGER LAST -- see the ordering note above. Best-effort like the sidecars:
+    # a Body dir being reaped must never fail the sweep.
+    cp "$_WMF" "$_STAGE_DIR/${_SID}-wm.yaml" 2>/dev/null || true
+    # EXPLICIT push, AFTER the trigger (-b FIX 2, re-ordered by the
+    # -c merge so the push carries a COMPLETE staging set rather than a
+    # sidecar-only one). Staging alone strands the WM on a box holding no DDB
+    # claim -- H4a makes _owned_agents() return the empty set, so the periodic
+    # sweep AND owncloud-flush both push zero agent dirs. This is the one place
+    # this IRREDUCIBLY LOCAL function spends a python3 subprocess, and only on the
+    # rare path: the `[ -f "$_WMF" ]` guard above already returned for every Body
+    # that never forked a WM, so the common sweep is unaffected. stderr is
+    # deliberately NOT silenced -- its diagnostic is the only signal that a Body's
+    # WM failed to reach the reducer.
+    $PYLAUNCH "$PROJECT_ROOT/core/scripts/body-manifest.py" push-staged \
+        --sid "$_SID" --agent "$_BA" >/dev/null || \
+        echo "[cleanup-stale-bindings] WARN: staged Body WM set for ${_SID} (WM, sidecars, eviction archive) was NOT fully pushed; it is on local disk only" >&2
+}
+
+# Legacy sweep: .active-agent-<SID> at PROJECT_ROOT (pre-Phase-2.6).
+for _AF in "$PROJECT_ROOT"/.active-agent-*; do
+    [ -f "$_AF" ] || continue
+    [ -z "$(find "$_AF" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && continue
+    _BA=$(cat "$_AF" 2>/dev/null | tr -d '\r\n')
+    [ -n "$_BA" ] || { rm -f "$_AF"; continue; }
+    _BIND_SID="${_AF##*/.active-agent-}"
+    if _should_delete_binding "$_BA" "$_BIND_SID"; then
+        rm -f "$_AF"
+    fi
+done
+
+# Phase 2.6 sweep: agents/<name>/sessions/<sid>/binding.yaml.
+# Same 3-signal predicate. On delete, removes the entire per-session dir
+# so co-located scratch / iteration-checkpoint / watchdog-prev-state stale
+# crumbs go with it (they were the per-session-dir purpose — none survives
+# a stale-binding sweep).
+for _ASR in "$(_agents_root)"/*; do
+    [ -d "$_ASR" ] || continue
+    _BA="${_ASR##*/}"
+    [ -d "$_ASR/$_SDN" ] || continue
+    for _SD in "$_ASR/$_SDN"/*; do
+        [ -d "$_SD" ] || continue
+        _BFILE="$_SD/binding.yaml"
+        # ADMISSION, not predicate (). This check decides which dirs
+        # REACH the 3-signal predicate below; it is not itself a liveness signal.
+        # Keep that distinction — the header's "DO NOT WEAKEN BACK to a
+        # single-signal check" governs signals 0/1/2/3, all of which still run
+        # unchanged on everything admitted here.
+        #
+        # WAS: `[ -f "$_BFILE" ] || continue` — a bare existence test. A
+        # per-session dir whose binding.yaml is GONE but whose other artifacts
+        # remain was skipped on EVERY sweep, permanently, because it never got
+        # as far as the predicate that would have reaped it. Measured on cc-04
+        # 2026-08-06: agents/bravo/sessions/aae8287f-… survived 29 days (702h)
+        # holding only body-manifest.yaml + session-summary.yaml, with all three
+        # reap signals firing the whole time.
+        #
+        # THE HARM IS NOT DISK. The surviving body-manifest.yaml reads
+        # role=reducer, body_state=active — so during a fleet fresh-eyes sweep an
+        # orphan presents as a stale ACTIVE REDUCER body for an agent that does
+        # not live on that box, indistinguishable at a glance from the real
+        # 3-reducer incident of 2026-08-05. Orphaned manifests manufacture false
+        # anomalies in exactly the audits that matter most, and ruling one out
+        # costs real triage time. (Nothing globs manifests for ROLE decisions —
+        # role is derived locally from the forked per-session WM, guard-2445 —
+        # so the cost is misleading humans and audits, not misrouting the loop.)
+        #
+        # WHY session-summary.yaml IS THE ADMISSION TICKET, and why it is a
+        # STRONGER signal than the predicate it admits to: every writer of that
+        # file writes it at session CLOSE and nowhere else — graceful-stop D6.5
+        # via session-summary-write.py, and the zak-code SessionEnd hook
+        # (zakcode-session-end-hook.sh, "Mode 1 Step 2.5, always"). Two
+        # independent writers, both terminal. binding.yaml is written at ENTRY;
+        # a summary therefore cannot precede a binding in a live session, so
+        # "summary present AND binding absent" is proof the Body ran to a clean
+        # exit and something later removed its binding. That is a CLOSURE proof,
+        # which the 3-signal predicate only ever infers.
+        #
+        # The mid-creation race stays covered without special-casing: the 24h
+        # per-session-activity check below still runs on everything admitted
+        # here, before any delete.
+        #
+        # DELIBERATELY NOT WIDENED to every binding-less dir. The abrupt-death
+        # shape (binding gone, no summary) carries no closure proof, and the risk
+        # asymmetry in the header is one-directional — over-sweeping rm -rf's a
+        # live session dir plus its co-located checkpoint and scratch, while
+        # under-sweeping merely leaves cruft for 's lane. When in
+        # doubt, leave it. The inverse residual (binding PRESENT, nothing else
+        # written) is the separate one named at the mtime check below.
+        if [ ! -f "$_BFILE" ]; then
+            [ -f "$_SD/session-summary.yaml" ] || continue
+        fi
+        # Signal 1 — PER-SESSION ACTIVITY (). WAS: binding.yaml mtime
+        # alone. binding.yaml is written ONCE by /start and never touched again,
+        # so its mtime is the session START time, not session ACTIVITY. For an
+        # observer session that is exactly wrong: signals 2 and 3 are
+        # observer-mode-blind (see the OBSERVER-MODE NOTE at the top), so mtime is
+        # the sole protection, and it expires at 24h no matter how hard the
+        # session is working. On a box where two agents are BOTH resident the
+        # caller's `touch -c` does not help either — it refreshes only its OWN
+        # binding, never a co-resident partner's.
+        #
+        # Test the NEWEST FILE anywhere in the per-session dir instead. The dir is
+        # the L1-sanctioned scratch home, so a session doing anything keeps a file
+        # fresh, in EVERY mode — a per-session signal, not a per-agent one, and
+        # purely local (no network read; the IRREDUCIBLY LOCAL annotation holds).
+        #
+        # `-type f` IS LOAD-BEARING: a directory's mtime is refreshed by entry
+        # create/delete (and by mkdir at fixture-setup time), so matching the dir
+        # itself would keep nearly everything and flips scenario 2 of
+        # test-cleanup-stale-bindings-residency.sh into a false keep.
+        #
+        # Strictly MORE conservative than the old check — it keeps a superset —
+        # which is the sanctioned direction per the risk asymmetry above:
+        # over-sweeping rm -rf's a live session dir, under-sweeping merely leaves
+        # a stale dir for 's lane to reap.
+        #
+        # RESIDUAL, stated rather than papered over: a session that writes NOTHING
+        # into its own dir still presents only binding.yaml and stays invisible.
+        # Closing that needs a session-side cadence touch (the goal's second
+        # suggested shape) and is deliberately NOT built here.
+        [ -n "$(find "$_SD" -type f -mmin -1440 2>/dev/null)" ] && continue
+        _BIND_SID="${_SD##*/}"
+        if _should_delete_binding "$_BA" "$_BIND_SID"; then
+            _preserve_unmerged_body_wm "$_BA" "$_SD" "$_BIND_SID"
+            # Stamp the Body CLOSED before its dir goes ( item c).
+            # NOT for the manifest's sake -- that file is inside $_SD and about
+            # to be deleted, so closing it is pointless. The load-bearing effect
+            # is the CARRIER MIRROR in session/ (singular, syncable), which
+            # SURVIVES this rm -rf and is what worker_stall.py actually reads.
+            # Without this, every reap mints a permanent orphan carrier reading
+            # `active` that the stall probe counts as a live stall forever
+            # (measured: 78777e3c and a7fe3fd4 on cc-10, which unit 1 correctly
+            # noted have "no manifest left to close").
+            #
+            # Safe by three properties of close_body_late, each read from its
+            # source rather than assumed: it NEVER deletes (its docstring: "the
+            # session dir, its WM and its baseline all stay"); it returns
+            # 'not-active' for a parked Body, so a late close can never convert
+            # a RESUMABLE park into a close (); and where the carrier
+            # push is fenced it degrades to 'marked-push-failed' rather than
+            # erroring, so a worker box lands a no-op instead of a failure.
+            #
+            # Ordered AFTER _preserve deliberately: that is the proven
+            # learning-preservation path and its trigger-last staging must not
+            # be re-ordered. The manifest guard keeps this off the common path,
+            # the same way the `[ -f "$_WMF" ]` guard does inside _preserve --
+            # a reader/assistant session dir has no manifest and needs no
+            # subprocess to tell us so.
+            #  unit 23: this guard is a COST guard — a reader or
+            # assistant session dir has no manifest and needs no subprocess to
+            # say so — but it ALSO skipped the one population that still
+            # alerts. The manifest lives inside $_SD and dies with it; the
+            # CARRIER lives in session/ (singular), survives this rm -rf, and is
+            # what worker_stall actually reads. So a session whose manifest was
+            # already gone got no carrier repair at all, which is exactly unit
+            # 1's own "no manifest left to close" note (78777e3c, a7fe3fd4 on
+            # cc-10) and the 3 `active` orphans measured on cc-03 2026-09-12.
+            # Widening to EITHER file reaches close-body-late's carrier-
+            # reconcile path while keeping the cost intent: a non-Body session
+            # has neither file, so it still spawns nothing.
+            if [ -f "$_SD/body-manifest.yaml" ] || \
+               [ -f "$(_agent_dir "$_BA")/session/body-heartbeat-${_BIND_SID}.json" ]; then
+                # READ THE VERDICT, not the rc: the handler is `print(...)` and
+                # exits 0 on EVERY outcome, so the `||` arm below is unreachable
+                # on its own (guard-5501, measured unit 26). A `*-push-failed`
+                # verdict means the carrier repair was written locally and
+                # REFUSED delivery — the steady state on a box that does not
+                # hold this agent's runner claim — which used to be reported as
+                # success. Substring test, never equality: the suffix rides on
+                # whichever base verdict the manifest state produced.
+                _CBL_OUT="$($PYLAUNCH "$PROJECT_ROOT/core/scripts/body-manifest.py" close-body-late \
+                    --sid "$_BIND_SID" --agent "$_BA" 2>/dev/null)" || \
+                    echo "[cleanup-stale-bindings] WARN: late close failed for ${_BIND_SID}; its carrier may still read active" >&2
+                # `marked-push-failed` matches too, and SHOULD: its own docstring
+                # says that string exists so a silent transport failure is
+                # visible rather than reading as success, and until now no
+                # caller ever read it. Same failure, one verdict earlier.
+                case "$_CBL_OUT" in
+                    *-push-failed) echo "[cleanup-stale-bindings] WARN: ${_BIND_SID} (${_BA}) closed LOCALLY but its push did NOT reach peers (${_CBL_OUT}); peers keep reading the old state and nothing retries" >&2 ;;
+                esac
+            fi
+            rm -rf "$_SD"
+        fi
+    done
+done
+
+# ─── Orphan-carrier reconcile pass ( unit 25) ──────────────────────
+# The sweep above iterates SESSION DIRS, so it can only repair a carrier whose
+# dir still exists at reap time. A carrier whose dir is ALREADY gone is never
+# revisited by it — and that is the steady state, because the carrier lives in
+# session/ (singular) and deliberately SURVIVES the rm -rf. Measured on cc-03
+# 2026-09-12: 3 carriers reading `active` with no session dir, the oldest 20
+# days, all three permanently invisible to the loop above while the stall probe
+# counted each as a live stall. unit 24 taught close_body_late to repair them and
+# then asked six other boxes to hand-run a loop; a sweep whose only call site is
+# a board post is indistinguishable from one that never runs
+# (reclaim-routed-work.md), so this is that call site.
+#
+# WHY HERE: this script already runs at every turn-end on every box
+# (session-save-id.sh:57, stop-hook.sh:221) and already owns the residency
+# predicate. The repair must land on the box holding that agent's live runner
+# claim — the  carve-out exempts only a session's OWN sid, so a
+# foreign-sid push is refused `no_claim` from anywhere else, correctly, because
+# that is the peer-clobber gate. A RESIDENT agent on its claim-holding box is
+# precisely the case where the ownership consult never fires and the push lands.
+#
+# COST: one `[ -d ]` per carrier, plus a find+grep only for orphans, plus python
+# ONLY for one that genuinely reads `active`. Once the backlog is clear every
+# carrier either has a live dir or no longer reads `active`, so the steady state
+# spawns nothing and the IRREDUCIBLY LOCAL annotation at the top still holds.
+for _ASR in "$(_agents_root)"/*; do
+    [ -d "$_ASR" ] || continue
+    _CA="${_ASR##*/}"
+    _has_residency_marker "$_CA" || continue          # Signal 0, same gate as above
+    for _HB in "$_ASR/session"/body-heartbeat-*.json; do
+        [ -f "$_HB" ] || continue
+        _HB_SID="${_HB##*/body-heartbeat-}"; _HB_SID="${_HB_SID%.json}"
+        # A carrier whose session dir still exists belongs to a live or parked
+        # Body — that is the sweep above's business, never this pass's.
+        [ -d "$_ASR/$_SDN/$_HB_SID" ] && continue
+        # FRESHNESS REFUSAL, and it is the safety gate, not an optimisation: a
+        # live Body rewrites its carrier every tick, so a recently-written
+        # carrier means something is still running even if its dir went missing
+        # (the "over-sweeping rm -rf's a live session dir" hazard this script
+        # warns about twice). Refuse it and let the next tick speak.
+        [ -n "$(find "$_HB" -mmin -60 -print -quit 2>/dev/null)" ] && continue
+        # Pre-filter so an already-reconciled carrier costs no subprocess. Only a
+        # filter: close_body_late re-reads and no-ops on anything not `active`,
+        # so a false positive costs one spawn and a wrong shape cannot mis-write.
+        grep -Eq '"body_state"[[:space:]]*:[[:space:]]*"active"' "$_HB" || continue
+        # READ THE VERDICT ( unit 28). This is THE call site unit 26
+        # measured: it fired on 3 cc-09 carriers, every push was refused
+        # `no_claim`, and it reported rc=0 with empty stdout and empty stderr —
+        # because stdout went to /dev/null, stderr was folded into it, and the
+        # handler exits 0 on every outcome. The local write then clears the
+        # `active` pre-filter above, so this orphan is never revisited: the box
+        # looks clean locally and is untouched authoritatively, FOREVER. That
+        # silence is what this reads. Warning here does not repair it — only a
+        # claim-holding box can (units 12/22) — but it makes the gap reportable
+        # instead of invisible, which is the whole of this unit's scope.
+        _CBL_OUT="$($PYLAUNCH "$PROJECT_ROOT/core/scripts/body-manifest.py" close-body-late \
+            --sid "$_HB_SID" --agent "$_CA" 2>/dev/null)" || \
+            echo "[cleanup-stale-bindings] WARN: orphan-carrier reconcile failed for ${_HB_SID} (${_CA}); it may still read active" >&2
+        case "$_CBL_OUT" in
+            *-push-failed) echo "[cleanup-stale-bindings] WARN: orphan carrier ${_HB_SID} (${_CA}) repaired LOCALLY but NOT delivered (${_CBL_OUT}); this box cannot push it (no runner claim for ${_CA}) and the local write means nothing will retry" >&2 ;;
+        esac
+    done
+done
+
+# ─── Structural-inertness surface () ────────────────────────────────
+# "Nothing to sweep" and "Signal 0 refuses every candidate" were the SAME
+# observable — exit 0, no output — which is what let the residency regression
+# hide. This makes them distinguishable.
+#
+# TWO CHANNELS ON PURPOSE, and the file is the load-bearing one. BOTH production
+# callers invoke this script as `... 2>/dev/null || true` (stop-hook.sh:221,
+# session-save-id.sh:57), so a stderr line is swallowed in production 100% of
+# the time — shipping only stderr would reproduce the very invisibility this
+# fixes (the guard-1680 class: a diagnostic on a channel its caller discards).
+# stderr therefore serves the hand-run diagnosing case; the flag file is what
+# survives the real call shape and is what a monitor should test.
+#
+# Self-healing and O(1): written only while inert, removed as soon as any agent
+# qualifies, so it never accumulates and its mtime says whether the inertness is
+# CURRENT rather than historical. Purely local — no python, no network — so the
+# IRREDUCIBLY LOCAL annotation at the top still holds.
+_RESIDENT_N=0
+_AGENTDIR_N=0
+for _ASR in "$(_agents_root)"/*; do
+    [ -d "$_ASR" ] || continue
+    _AGENTDIR_N=$((_AGENTDIR_N + 1))
+    _has_residency_marker "${_ASR##*/}" && _RESIDENT_N=$((_RESIDENT_N + 1))
+done
+_INERT_FLAG="$PROJECT_ROOT/core/logs/stale-binding-sweep-inert"
+if [ "$_AGENTDIR_N" -gt 0 ] && [ "$_RESIDENT_N" -eq 0 ]; then
+    echo "[cleanup-stale-bindings] INERT: 0 of $_AGENTDIR_N agent dir(s) on this box carry a residency marker (local-paths.conf | session/agent-state | session/agent-mode) — Signal 0 refuses every candidate, so BOTH sweep loops are structurally disabled, not merely idle. See $_INERT_FLAG" >&2
+    mkdir -p "$PROJECT_ROOT/core/logs" 2>/dev/null || true
+    printf '%s inert: 0 of %s agent dir(s) carry a residency marker; both sweep loops structurally disabled (g-306-154)\n' \
+        "$(date +%Y-%m-%dT%H:%M:%S)" "$_AGENTDIR_N" > "$_INERT_FLAG" 2>/dev/null || true
+else
+    rm -f "$_INERT_FLAG" 2>/dev/null || true
+fi
+
+# ─── bash-inject sentinel sweep (plan v1 step 0.3, 2026-05-19) ───────────────
+# Companion sweep for the bash-agent-inject.py one-shot sentinels at
+# core/logs/bash-inject-sentinels/<sid>. These zero-byte files track SIDs
+# that hit the PreToolUse[Bash] hook without a resolvable agent binding —
+# the sentinel suppresses log-line spam (one record per unique NO_AGENT SID,
+# not one per Bash call). Without a sweep they accumulate forever.
+#
+# TTL: 24h (matches the .active-agent-* sweep above). A SID with no agent
+# binding that hasn't fired the hook in 24h is functionally dead — the
+# Claude Code session is no longer active, so the log-spam-prevention
+# purpose has lapsed. If the SID resumes activity tomorrow it will simply
+# re-create the sentinel on its next Bash call (the file is one-shot).
+#
+# Predicate is SIMPLER than the .active-agent sweep above: bash-inject
+# sentinels have NO associated running-session-id or heartbeat (they're
+# precisely the "no agent" case). The 24h mtime threshold IS the only
+# signal — same conservative-on-error pattern (a SID still active today
+# has touched its sentinel within the last 24h or hasn't created one yet).
+_SENTINEL_DIR="$PROJECT_ROOT/core/logs/bash-inject-sentinels"
+if [ -d "$_SENTINEL_DIR" ]; then
+    for _S in "$_SENTINEL_DIR"/*; do
+        [ -f "$_S" ] || continue
+        [ -z "$(find "$_S" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && continue
+        rm -f "$_S"
+    done
+fi
+
+# ─── Legacy-location bash-inject sentinels at PROJECT_ROOT ───────────────────
+# Pre-step-0.13 (2026-05-19), bash-agent-inject.py wrote sentinels to
+# `PROJECT_ROOT/.bash-inject-no-binding-<sid>`. Any stragglers from before
+# the relocation get swept here on the same 24h TTL — eventually they all
+# expire and this loop can be retired (target: Phase 1 deletion after a
+# week of zero legacy stragglers observed).
+for _S in "$PROJECT_ROOT"/.bash-inject-no-binding-*; do
+    [ -f "$_S" ] || continue
+    [ -z "$(find "$_S" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && continue
+    rm -f "$_S"
+done

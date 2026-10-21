@@ -1,0 +1,319 @@
+# Rationale: Worker Park (the resumable wind-down)
+
+Referenced from `.claude/skills/worker-loop/SKILL.md` Phase 0.5 (reducer-liveness
+poll), Phase 1 (SELECT returned no goal) and Phase 2 (CLAIM resumes). Why a worker
+Body PARKS instead of closing, why the park never stages, why the recorder call
+is load-bearing, and why resume happens at the claim rather than at the poll.
+
+## Why park rather than close — reducer gone (g-306-291)
+
+The wind-down DECISION is right and unchanged: with no reducer, claiming and
+executing accumulates work nobody will ever merge (the reducer is the only Body
+that runs generalize-down). Its TERMINALITY was the defect. Measured
+2026-08-14/15: a reducer stalled 15.7h, the worker closed durably, and when the
+reducer RETURNED THE WORKER STAYED CLOSED — `body_state: closed-pending-merge`
+makes Phase -0's gate refuse every further unit and only a user-only `/start` of
+a NEW session reopens work. Recovery cost is one human `/start` PER worker, and
+the incident's own email says it verbatim: "I cannot run it from a closed worker
+Body here." The pre-g-306-291 wording called that cost "parks the remaining queue
+on a human who does not know they are needed" — `park` then meant STRAND; it now
+names the RESUMABLE state, which is why the close path says "strands" instead.
+
+## Why supply exhaustion parks too (g-353-73)
+
+"A worker with no work is finished, not waiting on anything" held for a single
+Body and is false on a fleet. Measured 2026-08-29 on zc-03 (reducer + 7 workers):
+an aspiration's tail had every pending goal claimed or dependency-blocked, so
+within minutes four workers read 0 SELECT candidates, took the genuine-close path
+and sat dead at the idle prompt; 25 minutes later SELECT ranked 18 candidates
+(sibling claims released, a new aspiration filed). A same-SID `/start` re-kick
+could not reopen them (Phase -0 closure gate); recovery was a fresh session per
+worker, by hand. The supply gap was TRANSIENT and the close was PERMANENT — the
+same asymmetry as the reducer case, from the other side. A wrong park costs one
+hourly poll; a wrong close costs a human who does not know they are needed.
+
+Both triggers therefore share one mechanism, one manifest state, one cap, one
+recorder path, and one wakeup shape. The close conditions NARROWED twice and
+never widened: g-306-291 made rc=1 park instead of close; g-353-73 made
+SELECT-exhausted park instead of close. Exactly ONE sentinel writer remains — an
+EXPIRED park — so the invented-close conservatism (guard-3479) is untouched, and
+parking must never acquire a soft edge for anything else (context pressure, unit
+count, "the next goal will not fit" are neither close nor park conditions).
+
+## Why resume happens at CLAIM, not at the poll (guard-4184)
+
+`body-manifest.py resume` CLEARS `parked_at`, and `park` on an already-parked
+Body preserves the ORIGINAL stamp — the cap is a PATIENCE cap (total elapsed
+duration), not a liveness clock. If the hourly re-entry resumed on "reducer
+alive" and then re-parked on "no goal", every poll would restart the clock and a
+supply park could never expire. So the poll never resumes: rc=0 means "continue
+to SELECT", and the Body is resumed by the thing that ends the wait — a
+successful claim in Phase 2. Until a claim lands the Body IS still idle, so the
+reason file (below) correctly keeps reading EXPECTED_IDLE.
+
+## Why the recorder call is not optional bookkeeping
+
+It is what stops the fleet sweeper emailing the user that this box is DEAD.
+Measured against the installed `world/scripts/fleet-liveness-sweep.py`:
+`classify()` returns EXPECTED_IDLE on `session/last-stop-reason` BEFORE it
+reaches the heartbeat-age branch, and its `--stale-min` default is 45 while a
+park re-polls at 3600s. 60 > 45, so with no reason file a correctly-parked Body
+is DEAD_LOOP for ~15 minutes of every hour — the exact inversion the parking work
+exists to remove: the user must read "parked", never "dead". `worker-body-parked`
+is in the recorder's NO_NOTIFY_PATHS, enforced INSIDE `record()`, so a forgotten
+flag cannot mail the user hourly about a box that is fine and self-resuming. The
+EXPIRED close records `worker-park-expired`, which DOES email: from a closed Body
+`/start` is user-only and a human now genuinely has to act.
+
+## Why the reason file is cleared on resume
+
+Every OTHER writer of `session/last-stop-reason` stops the loop for good and
+hands recovery to `/start`, which clears it via `session-manifest-clear.sh` — a
+park→resume never goes through `/start`, so nothing else would ever remove it. A
+resumed Body would then work normally for days while the sweeper kept reading
+EXPECTED_IDLE, suppressing the alert for a LATER genuine death. Dropping the
+`--clear` disables a detector rather than leaving litter. It is idempotent and
+never raises, so it is safe on a resume that never parked through the recorder.
+
+## Why the park never stages the WM
+
+The goal that filed g-306-291 asked for "the SAME durable handoff as today:
+board post, staged WM, pushed ref". Staging queues the Body for merge, and a
+Body queued for merge that then keeps working is the hazard
+`close_body_on_genuine` exists to prevent, in its own words: the reducer "merges
++ marks `merged`, then the worker keeps diverging into a now-merged manifest
+that the sessions-pass never revisits." A parked Body intends to resume BY
+CONSTRUCTION. Divergence is still safe: an abrupt death mid-park stages via the
+stale-binding path, and an EXPIRED park runs the ordinary genuine-close path,
+which stages and pushes through the one existing writer.
+
+## Why expiry fails toward staying parked
+
+An unreadable or missing `parked_at` reports not-expired. Treating it as expired
+would durably close a Body on a field-format problem, and a wrong close is the
+unrecoverable direction; a long park is visible on the board and costs an hourly
+poll. The cap is `body-manifest.PARK_MAX_HOURS` (60h) for either trigger.
+
+## Why the poll is the right place, and not a new detector
+
+Measured 2026-08-08: the reducer is ALREADY observable cross-box by two
+independent means — its per-SID body-heartbeat carrier (`heartbeat-tick.sh`
+writes it for EVERY Body including the reducer, peer-readable) and the
+runner-claim endpoint, which publishes agent_state + heartbeat age and which the
+poll already reads every cycle. Detection was never the gap. The gap is that no
+layer converts an observation into something a human or a queue sees: Layer C
+(`trailing-text-detector.py`) has exactly one runtime caller, `stop-hook.sh`, and
+the Stop hook is what a text-death prevents from firing; the peer-side
+WorkerStallProbe runs ON the reducer, so when the reducer is what died the
+reporter is the corpse. The poll's rc=1 branch is the one place a live process
+holds the fact that the reducer is gone — hence "post FIRST, then park". Post on
+the FIRST park only: an unconditional post emits ~24 identical messages per day
+per worker into the channel a human reads to find out the reducer is gone.
+
+## The three terminal shapes
+
+A completed work unit ends on the deadman PAIR (`ScheduleWakeup(…, 600, noop=false, reason="deadman resurrection net")` then
+`Skill(worker-loop)` last). A PARK ends on `ScheduleWakeup(<park-resume prompt>,
+3600, noop=false, reason="park re-poll")` and nothing after it — that wakeup IS the auto-resume, and the platform
+keeps ONE pending wakeup (replace-slot), so the park poll is also the net. A
+genuine CLOSE (an expired park, a user stop) ends on a Bash echo and arms
+nothing: nothing should wake a closed Body. A park turn that forgets to arm is
+indistinguishable from a close and needs exactly the human `/start` this
+mechanism exists to remove. The stop-hook worker-net stands down on the parked
+manifest (`gate=worker-net-body-parked`), so the park turn-end is ALLOWed.
+
+## Never-promote
+
+No rc of the liveness poll yields "become the reducer". Every ambiguous signal
+resolves toward wind-down, because winding down loses nothing (the Body's
+divergent WM stays live and unstaged across the park and reaches the reducer at
+the eventual close — genuine, expired, or the stale-binding path) while
+continuing without a reducer accumulates work that is thrown away. Parking makes
+the bias cheaper still: the cost of a WRONG wind-down used to be a human `/start`
+per worker and is now one hourly poll. Relaxations of NEVER-PROMOTE live behind
+the gates in `core/config/conventions/reducer-promotion.md`, not here.
+
+## Transient poll failures
+
+A single transient failure (daemon/DDB error) does NOT wind down — that would
+let one daemon blip kill every worker in the fleet at once. Transients
+accumulate to `error_threshold` (default 3 consecutive); any LIVE poll resets
+the count.
+
+## Takeover detection — the measured limit, and its closure
+
+The poll originally read `GET /v1/admin/runner-claims` as exactly
+`{agent, machine_id, agent_state, heartbeat_at}` — no runner token — so the
+design's "OR runner_token changed" was NOT implemented: `machine_id` caught a
+reducer that stale-broke in from ANOTHER box, and a SAME-BOX reducer restart
+(new token, same machine_id) was invisible and reported CONTINUE. Closed
+2026-08-17 (g-306-224): `runner-claim.sh status` now carries `token-fp <digest>`
+on its LIVE line and `worker_reducer_liveness.py` consumes it as a second
+takeover axis. The raw token is never exposed — it is the bearer credential for
+heartbeat and release (see `owncloud_backend.runner_token_fingerprint`).
+
+## The park orbit backs off (g-357-51 part 4)
+
+Measured 2026-09-01: after the fleet's reducers were yanked, every parked Body
+woke hourly, ran the FULL worker preamble (~25 iterations, ~1.75M tokens),
+parked, re-armed — forever. `ScheduleWakeup` clamps `delaySeconds` to 3600, so
+the wake interval cannot grow; what grows is the interval between FULL polls.
+`body-manifest.py park` advances `park_count` on every consecutive park and
+stamps `park_next_poll_at` from `park_backoff_seconds` (1h, 2h, 4h, capped at
+4h; env `PARK_BACKOFF_BASE_SECONDS` / `PARK_BACKOFF_MAX_SECONDS`). Phase -0 and
+the deadman's parked branch ask `park-due` first: rc=1 means re-arm the wakeup
+for `min(remaining, 3600)` and END the turn on a Bash echo — no preamble, no
+poll, no SELECT. `resume` clears both fields, so a re-park after real work
+starts back at the base (guard-4184: a stamp's meaning is what resets it). The
+60h cap still measures the WHOLE park from the original `parked_at`; the orbit
+never touches it. `park-due` fails TOWARD polling (unreadable stamp = due),
+because a park that never polls has no exit.
+
+## The park must tell a yank from a user stop (g-357-51 part 3)
+
+`recovery-gate.sh` demotes a reducer RUNNING→IDLE, writes `recovery-log.jsonl`
++ `recovery-notice`, and nothing read them: a worker that parked on a demoted
+reducer parked exactly as it would on a user `/stop`, and a FALSE demotion (the
+2026-09-01 rate-limited-alive kill) went unannounced until a human noticed the
+whole fleet idle. `recovery_yank.py check` classifies the park: `recovery-yank`
+(a demotion post-dates every user-stop artifact — `stop-requested`,
+`stop-loop`, `stop-target-mode`, a `user-stop` reason file, a newer
+`handoff.yaml`), `user-stop`, or `none`. It reads the local log AND the synced
+team-state row `agent_status.<agent>.last_recovery` (the log and the notice are
+machine-local; a cross-box worker sees only the row). On `recovery-yank` the
+park sequence posts the finding and notifies the user ONCE per yank
+(`--mark-escalated` writes `recovery-yank-escalated`), then parks as usual —
+the worker cannot restore a reducer on another box, and `/start` is user-only.
+The reducer-side half is `recovery-yank-reverse.sh`: at turn-end the stop-hook's
+not-RUNNING gate hands the demoted SID to it, and a process that is executing
+the hook is alive by construction, so under narrow preconditions (this SID is
+the demoted runner, bound autonomous, the demotion is recent and no user-stop
+artifact post-dates it, no peer holds the claim) it restores the runner
+triple-write + heartbeat + RUNNING and logs `action: yank_reversed`.
+
+## A parked Body's other turns are held until the park check runs (g-375-104)
+
+The park check lives in worker-loop Phase -0 and in the deadman prompt's parked
+branch, so it runs only on a turn that enters one of them. Any other turn skipped
+it: a background command's exit (both harnesses deliver it as a NEW turn), a plan
+prompt, a hook's words. Measured 2026-09-30 on a worker Body (g-375-98): a
+background-command exit opened a turn the second its park turn ended, and that
+turn continued its plan for 3 h 21 min with no claim while the manifest read
+parked; its park wakeup waited four hours behind it.
+
+`parked-body-gate.py` (PreToolUse on Bash and the three file writers) denies work
+on a parked worker session until the park check has run. `park` stamps
+`last_parked_at` on every park; `park-due` answering DUE stamps
+`repoll_opened_at`; the gate lets work through only while the second is STRICTLY
+later than the first, or after an operator slash command (its UserPromptSubmit
+`stamp` mode). `resume` clears both. The park path always passes (the Phase -0
+and park-sequence commands by marker, and a lone echo), every unreadable state
+fails open, and the deny names Skill(worker-loop), so a held turn is one
+instruction away from the check. It is FIRST in each hook list: a harness that
+runs PreToolUse hooks in order threads each rewrite forward, and the agent-inject
+hook prepends exports that would hide a lone echo.
+
+## A parked Body rejoins when its reducer returns (g-375-103)
+
+The orbit made a returned reducer wait for its workers: a parked Body saw the
+claim again only at its next FULL re-poll, up to 4h later. Over the 7 days to
+2026-09-30, 576 of 1839 parked Body-minutes came after the reducer's claim was
+live again (g-375-103).
+
+`body-manifest.py rejoin-wait` is a background claim waiter that THE PARK
+SEQUENCE launches on a Phase 0.5 FIRST park only. Every 120s it runs
+`runner-claim.sh status --agent`, the same argv the Phase 0.5 poll runs, and
+judges the read with the poll's own `decide(..., body_state="parked")` against
+the poll's state file, which it reads and never writes. It fires only on a
+genuine LIVE read (rc 0 and a parsed machine) that `decide()` answers CONTINUE
+and whose heartbeat (now minus its age) is later than `last_parked_at`. A claim
+whose last beat predates the park is what the poll that parked the Body already
+judged. A takeover onto another box is WIND_DOWN there, so the waiter keeps
+waiting and no re-park loop can start. On fire it writes
+`sessions/<SID>/park-rejoin.json` and exits 0, and both harnesses deliver the
+exit as a new turn. `park-due` answers DUE while that signal is newer than
+`last_parked_at`, so that turn re-polls at once. The next park retires the signal
+by re-stamping `last_parked_at`; nothing deletes it.
+
+Why only that park: the manifest records no park reason, so the launch site is
+the discriminator. A supply-gap park sits beside a LIVE reducer, where a claim
+test fires at once and would loop through re-poll, no goal, re-park. /stop and
+the exhaustion fence launch nothing. A waiter left from an earlier reducer-gone
+park exits with no signal on `stop-requested` (Phase -0-stop runs before
+park-due in any case), when the Body leaves the park (not parked, or `parked_at`
+changed), or at the 60h cap. It prints facts only, because a line naming a skill
+in request shape trips a harness's skill-coverage backstop (rb-12040).
+
+Cost per parked hour: 30 claim reads at about 0.1s each (3 runs on cc-14,
+g-375-103) and one idle process, with no model calls. The hourly park wakeup is
+unchanged.
+
+The limit: one waiter per park episode. If the waiter fires and the re-poll
+finds the reducer gone again, the re-park prints `already-parked`, no second
+waiter starts, and that episode falls back to the orbit. Only a reducer that
+drops again inside one re-poll hits this; the field measurement (g-375-103 O3)
+decides whether it needs a relaunch rule.
+
+## Context pressure is not a close condition — the Phase 1 text, measured
+
+Moved verbatim from worker-loop Phase 1 (the no-goal branch) on 2026-09-23
+(g-115-8214), when the skill was dieted under the 65,536 B injection ceiling.
+The branch's instructions stayed in the skill; this is the evidence and history
+it carried inline.
+
+IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
+  NOT a close (g-353-73). Exhaustion is TRANSIENT on a multi-Body fleet: measured
+  2026-08-29 (8 Bodies), four workers read 0 candidates minutes apart while
+  siblings held an aspiration's tail; 25 min later SELECT ranked 18 — all four had
+  closed durably and sat dead until a human relaunched them. A worker with no
+  work is WAITING, not finished.
+
+  THE CLOSE CONDITION IS EXHAUSTIVE — THERE IS EXACTLY ONE, and it is the only
+  place in this file that writes the sentinel: an EXPIRED park, reached from
+  either trigger (reducer gone, Phase 0.5; supply gone, here). A user stop is the
+  other path and is not yours to initiate. Anything else is an INVENTED stop
+  condition (guard-3479). NARROWED TWICE, never widened: g-306-291 made rc=1
+  park instead of close; g-353-73 made SELECT-exhausted park instead of close.
+  The invented-close conservatism is untouched, and parking must never acquire
+  a soft edge for anything else.
+  ** CONTEXT PRESSURE IS NEITHER A CLOSE NOR A PARK CONDITION. ** Not "context is
+  filling up", "the session has run long", "I have done N units", "the next goal
+  will not fit". Autocompact makes a long session survivable and this loop runs
+  indefinitely: nearly-out-of-context is a reason to enter the next unit
+  (stop-hook-compliance.md rules 3-4). Measured 2026-08-11: a Body closed itself
+  after 12 units with ~930 candidates and a live reducer, then wrote a persuasive
+  board post explaining why — the post is the SIGNATURE of the defect.
+  IF A SPECIFIC GOAL WILL NOT FIT, RELEASE THE CLAIM UNSTARTED and keep looping —
+  `aspirations-release.sh <goal-id> --source <world|agent>`, then VERIFY by
+  re-reading that the record shows status=pending / claimed_by=None (the release
+  echo is not proof). Never close or park the Body for it.
+  WHY A WRONG CLOSE IS NOT RECOVERABLE: the sentinel stages this Body's WM
+  snapshot, Phase -0's closure gate REFUSES every further unit on this SID, and
+  `body_state: closed-pending-merge` is DURABLE — only a user `/start` of a NEW
+  session reopens work. A wrong close STRANDS the queue on a human who does not
+  know they are needed; a wrong park costs one hourly poll.
+  (The reducer generates work, not the worker. A worker does not INVENT an agenda —
+   but "never files a goal" is too strong and was ruled on: see "May a worker file a
+   goal?" below. Do NOT file here regardless; SELECT finding nothing is the park
+   edge, not a moment to manufacture work.)
+
+## Cross-references
+
+- g-357-51 — absent-heartbeat inertness, the pre-kill re-check, the yank
+  consumer and the park orbit (2026-09-01 fleet-wide false-recovery incident)
+- g-306-291 — the park (reducer-gone) landing; g-306-303 — the manifest valve
+  replacing the sentinel-file valve (guard-4184 patience-vs-liveness)
+- g-353-73 — supply-exhaustion parks too; the 2026-08-29 zc-03 measurement
+- guard-3479 — invented stop conditions; guard-4184 — a threshold's meaning is
+  defined by what resets its stamp
+- rb-9659 — an unattended session at the idle prompt with a complete plan is a
+  dead worker Body (the Zak-Code side of the same incident)
+- g-375-98 / g-375-104 — a turn opened by a background-command exit skipped the
+  park check; `core/scripts/parked-body-gate.py` holds work until it runs
+- g-375-103 — the rejoin waiter (`body-manifest.py rejoin-wait`,
+  `park-rejoin.json`, `park_due`'s early DUE)
+- `core/scripts/body-manifest.py` (`park`, `resume`, `park-expired`,
+  `PARK_MAX_HOURS`), `core/scripts/stop-reason-record.py` (`NO_NOTIFY_PATHS`),
+  `core/scripts/deadman-directive.sh` (resumable branch),
+  `core/scripts/stop-hook.sh` (`gate=worker-net-body-parked`)
+- `deadman-switch.md` — the sibling rationale for the 600s net

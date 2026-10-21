@@ -1,0 +1,432 @@
+"""Canonical goal-record field names — the ONE source of truth for the
+update-goal allowlist (g-115-6573).
+
+# domain-leak-exempt: enumerates literal field names observed in the live goal
+# store; the strings are functional data, not pedagogical examples.
+
+WHY THIS MODULE EXISTS. `aspirations-update-goal.sh <goal> <field> <value>`
+accepted ANY field name and silently created it on the shared goal record, so
+one keystroke slip became a permanent schema mutation on a store the whole
+fleet reads. The damage is SELF-CONCEALING: every consumer that reads a goal by
+field name (goal-selector scoring, the reclaim lanes, the sweeps, the daemon
+compose) ignores the stray twin, so the write LOOKS accepted and has no effect.
+Measured cost already on the record: a `precondition_unmet` FIELD (that string
+is a defer_reason PREFIX, not a field) on a goal whose author believed it had
+been deferred — the goal was never deferred, and nothing said so.
+
+IMPORTED BY BOTH WRITE PATHS ON PURPOSE. `core/scripts/aspirations.py`
+(cmd_update_goal) and `mind_api/src/endpoints/aspirations_write.py`
+(update_goal) both import from here. The daemon is the LIVE path — wrappers are
+daemon-only — so a copy hand-typed into one of them would drift silently and
+the CLI-side list would look correct while changing nothing at runtime
+(guard-742/547 class). One list, two importers, no twin.
+
+HOW THE SET WAS DERIVED (2026-08-18, alpha, cc-08). Census over every live goal
+in all statuses via `aspirations-query.sh --goal-status <s> --full`:
+2,791 goals, 147 distinct top-level keys. The allowlist is
+EVERY OBSERVED KEY MINUS the 27 positively-identified strays below — a
+deliberately generous boundary, because a false refusal on a shared write path
+breaks live work for the whole fleet, while a missing refusal costs one stray
+that the migration pass cleans up. Rarity alone was NOT used to classify: some
+rare fields are legitimate and documented (`deliverable_file` is on 2 goals).
+Each stray earned its place by evidence — zero quoted-key references anywhere
+in core/, mind_api/ or .claude/, AND zero mentions in
+core/config/conventions/goal-schemas.md (predicate positive-controlled against
+known-documented fields before it was trusted).
+
+RULE OF THUMB FOR EXTENDING (mirrors GUARD_KNOWN_FIELDS in reasoning-bank.py):
+a field earns a spot ONLY if (a) an active writer sets it, or (b) it is a core
+schema element documented in goal-schemas.md. Add it here with a citation, in
+the same change that ships the writer — never as a drive-by.
+"""
+from __future__ import annotations
+
+# Every field name legitimately present on a goal record. Sorted; the trailing
+# comment on each line is the number of live goals carrying it at derivation
+# time, which is evidence of use rather than a constraint.
+GOAL_KNOWN_FIELDS = frozenset({
+    'abstained_at',                      # 17
+    'abstained_by',                      # 18
+    'achievedCount',                     # 92
+    'alert_repeat_count',                # 17
+    'alloc_nonce',                       # 2361
+    'args',                              # 19
+    'artifact_producing',                # 1
+    'asp_id',                            # 2791
+    'aspiration_id',                     # 7
+    'blocked_by',                        # 154
+    'blocked_since',                     # 98
+    'blocker_ref',                       # 14
+    'cadence_signal',                    # 2
+    # 0 live (g-369-109). READ by cargo-cult-detector.py in BOTH adaptive-
+    # cadence paths — _propose_new_interval (auto-extend, g-115-2049) and
+    # cmd_contract_per_goal (auto-contract, added in this same change) — but
+    # it was absent here, so `aspirations-update-goal.sh <g> calibration_exempt
+    # true` was refused `unknown_goal_field` and NO goal could carry it. A
+    # reader with no writable field is an inert mechanism (guard-3625). Shipped
+    # with its writer, per this module's extension rule: the same change sets it
+    # on g-369-14 (role-owned fleet-manager check-in, deliberate cadence).
+    'calibration_exempt',                # 0 (new)
+    'category',                          # 2782
+    'claimed_at',                        # 22
+    'claimed_by',                        # 24
+    'claimed_by_sid',                    # 22
+    'closes_knowledge_debt',             # 1
+    'commit_sha',                        # 1
+    'completed_at',                      # 821
+    'completed_by',                      # 808
+    # g-306-204: writer is iteration-close.sh do_verify, stamped beside
+    # outcome_class when BODY_ROLE is set (only ever "worker" — see below).
+    # 0 at introduction BY CONSTRUCTION: it is a going-forward provenance
+    # stamp, so the census that derived every other count here cannot produce
+    # one for it. PRESENT+"worker" positively identifies a worker-completed
+    # goal; ABSENT means reducer-or-unknown and must never be read as
+    # "reducer" (bash-agent-inject.py exports BODY_ROLE ONLY on the worker
+    # fork path, so the reducer leaves it unset). That asymmetry is the same
+    # "an absent value beats a wrong one" rule the completed_by_sid stamp
+    # already follows.
+    'completed_by_role',                 # 0 (new)
+    # g-375-152: the HARNESS the closing worker ran in ("claude-code" or
+    # "zakcode", from _runtime.sh rt_judge_provenance), stamped beside
+    # completed_by_role under the same guard. The HIGH-goal pace forecast
+    # groups worker closes by it: a worker's pace is set by its harness and
+    # model, not its role, and nothing else on a closed goal records either.
+    # 0 at introduction, a going-forward stamp; ABSENT means unknown.
+    'completed_by_harness',              # 0 (new)
+    'completed_by_sid',                  # 792
+    'completed_date',                    # 762
+    'consecutive_deep',                  # 79
+    'consecutive_routine',               # 79
+    'coordination_note',                 # 4
+    'created_at',                        # 2767
+    'created_at_backfilled',             # 16
+    'cross_world_audit_ref',             # 6
+    'cross_world_origin',                # 17
+    'cross_world_reason',                # 17
+    'cross_world_timestamp',             # 17
+    'currentStreak',                     # 82
+    'deadline',                          # 3
+    'defer_reason',                      # 234
+    'defer_reason_set_at',               # 232
+    'deferred_until',                    # 28
+    'deliverable_file',                  # 2
+    'depends_on',                        # 6
+    'depth',                             # 1
+    'description',                       # 2790
+    'diagnostic_context',                # 2
+    'discovered_by',                     # 1080
+    'discovery_type',                    # 1082
+    'displaced_from',                    # 14
+    'dispatch_lane',                     # 0 -- g-353-137 always-run lane opt-in
+                                         # ("always-run" or "always-run:<agent>");
+                                         # reader: always-run-lane.py
+    'disposition_reason',                # rehome pointer — see 'rehomed_to'
+    'estimated_depth',                   # 38
+    'estimated_seconds',                 # 34
+    'evidence_note',                     # 12
+    'executable_by_role',                # 0 (g-115-7372: role-VALUED worker|reducer|any; NO dispatch semantics)
+    'executed_by',                       # 886
+    'executed_by_sid',                   # 886
+    'expected_coverage_paths',           # 2
+    'experience_ref',                    # 4
+    'filed_by_agent',                    # 2683
+    'findings',                          # 1
+    'goal_id',                           # 2791
+    'goal_source',                       # 2741
+    'groom_touched_at',                  # 0 -- g-353-65 grooming `keep` stamp
+                                         # (goal-intake-management.md §5);
+                                         # writer + reader: groom.py
+    'handoff_created_at',                # 25
+    'handoff_from',                      # 40
+    'handoff_to',                        # 49
+    'horizon',                           # 206
+    'hypothesis_id',                     # 216
+    'id',                                # 2791
+    'injected_by',                       # 17
+    'intended_agent',                    # 2753
+    'interval_hours',                    # 86
+    'interval_pinned_by',                # 0 (new, g-115-6612): directive id that
+                                         # pins interval_hours against auto-tuning
+    'key_finding',                       # 275
+    'lastAchievedAt',                    # 81
+    'last_completed',                    # 6
+    'last_modified',                     # 1649
+    'last_outcome_origin',               # 79
+    'last_run',                          # 1
+    'last_shelve_reason',                # 1
+    'last_shelved_at',                   # 1
+    'last_substantive_at',               # 65
+    'longestStreak',                     # 82
+    'longestWindowStreak',               # 81
+    # g-369-150 (bravo, 2026-09-29): the two keys the Planned-board WRITER
+    # planned_verbs.plan_verb() sets: _plan_comment writes member_comment, and
+    # _plan_suppress writes member_directive, which the agent reads back as the
+    # member's recorded intent. The writer shipped 2026-09-04 (g-369-30,
+    # 7a5bbccf76) without registering either key, so this gate refused every
+    # comment, pause and not-this write, and the census could only count zero.
+    # Measured 2026-09-29 as g-369-150 outcome 2 NOT MET: the vessel loop
+    # drained the verb and update-goal refused member_comment. Same shape as
+    # member_writable below; the class (a census-derived allowlist cannot see a
+    # writer that ships later) is g-115-7350's. Pinned by test_planned_verbs.py
+    # TestEveryPlannedWriteIsAKnownGoalField.
+    'member_comment',                    # 0 (unwritable until registered)
+    'member_directive',                  # 0 (unwritable until registered)
+    # 0 observed — and the zero is the POINT, not a reason to omit it. The
+    # reader shipped without the field ever being registered, so every attempt
+    # to opt a goal in was refused by this very gate and the census could only
+    # ever count zero. Reader of record: planned_verbs.plan_verb(), which
+    # refuses `not_addressable` when the resolved goal lacks a truthy
+    # member_writable (core/scripts/planned_verbs.py:81 MEMBER_WRITE_OPT_IN_FIELD,
+    # shipped in PR #505 / merge b25e6b43). Registered by g-369-167, which is
+    # the change that ships the writer, per the RULE OF THUMB above.
+    'member_writable',                   # 0 — see above
+    # g-115-11893 (alpha, 2026-10-17): the three keys the goal-move TOMBSTONE
+    # writer sets on the source copy when a goal moves between aspiration
+    # records: core/scripts/aspirations-move-goals.py _tombstone()
+    # (lines 133-135, writer introduced 0f70f50852 2026-09-17, g-353-127). It
+    # writes through get_backend() — a path that never consults this allowlist
+    # (by design: the tombstone is a direct store write, guard-1072), so the
+    # census-derived allowlist was structurally blind to it, the same class as
+    # pull_signal below. 75 world carriers each at filing (2026-10-02); reader
+    # of record: gates/goal_duplication.py:2269, which exempts a superseded
+    # POINTER row by reading moved_as against the live by_id. Registered per
+    # rule (a) above: an active writer sets it. Pinned by
+    # test_aspirations_move_goals.py TestTombstoneKeysAreRegisteredGoalFields.
+    'moved_as',                          # tombstone pointer -> live copy id
+    'moved_at',                          # tombstone move timestamp
+    'moved_to',                          # tombstone pointer -> target asp
+    # 0 observed, registered with its reader (g-115-12248-a): a goal filed from a
+    # board post (origin_signal board_post:/insight_trigger:<id>) when an earlier
+    # goal already carries that id sets names_task to a short phrase naming the
+    # task it adds. Reader of record: gates/goal_duplication.py
+    # _post_id_twin_verdict. The add endpoint refuses an unregistered field before
+    # the duplication gate runs, so without this line the escape could not be used.
+    'names_task',                        # 0 — see above
+    'notes',                             # 4
+    'offload_decision',                  # 30
+    'ohs_axis',                          # 10
+    'origin_goal',                       # 1
+    'origin_signal',                     # 2791
+    'original_interval_hours',           # 58
+    'outcome',                           # 1
+    'outcome_class',                     # 700
+    'outcome_note',                      # 966
+    'outcome_notes',                     # 25
+    'outcome_signal_source',             # 4
+    'parent_goal',                       # 6
+    'participants',                      # 2774
+    'preconditions',                     # 3
+    'priority',                          # 2791
+    'progress_note',                     # 262
+    'pull_signal',                       # 0 — NEW 2026-08-23 (g-115-6590).
+    #   Zero observations is CORRECT, and is exactly why it was missing: this
+    #   allowlist was derived 2026-08-18 from a census of keys OBSERVED on live
+    #   goals, while `pull_signal`'s CONSUMER (goal-selector apply_pull_boost)
+    #   had shipped 2026-08-17 with no producer — so no goal carried the key and
+    #   the census could not see it. A census-derived allowlist is structurally
+    #   blind to any read-only field whose writer has not shipped yet. Registering
+    #   it here is the refusal message's own prescribed remedy ('register it in
+    #   _goal_fields.py in the same change that ships its writer'), and this
+    #   change ships that writer: core/scripts/pull-signal-set.sh.
+    'recurring',                         # 160
+    'recurring_interval_hours',          # 2
+    'references',                        # 1
+    # g-353-65: the same-id REHOME shape. Written daemon-direct (not through
+    # update-goal) by aspirations_write.py _rehome_recurring_goals and
+    # rehome_goal (B4 move-on-touch): the target's adopted copy carries
+    # rehomed_from/rehomed_at/rehome_reason, the source pointer carries
+    # rehomed_to/rehomed_at/superseded_by_goal/disposition_reason. Registered
+    # in the change that shipped the second writer, so a census rise from a
+    # first live rehome reads as an extension, not as a bypassed gate.
+    'rehome_reason',                     # rehome adopted copy
+    'rehomed_at',                        # rehome pointer + adopted copy
+    'rehomed_from',                      # rehome adopted copy
+    'rehomed_to',                        # rehome pointer
+    'release_negatives',                 # 0  (g-115-8163 — see release() in
+                                         #     mind_api/src/endpoints/aspirations_write.py)
+    'requires_capability',               # 8
+    # g-115-8482: READER is goal-selector.py (_requires_fresh_session, wired
+    # symmetrically into collect_candidates and collect_blocked); WRITER is
+    # whoever marks a goal whose terminal step is a mandatory destructive
+    # cleanup, which is unsafe to BEGIN mid-session. Documented in
+    # goal-schemas.md 'Fresh-Session-Only Marker', so it qualifies under BOTH
+    # rules (a) and (b) above. 0 at introduction BY CONSTRUCTION — the reader
+    # ships first and the field is inert until a goal carries it. Registering
+    # it here is NOT optional bookkeeping: the update endpoint REFUSES an
+    # unknown field name, so without this line the marker cannot be set at all
+    # and the suppressor is shipped-but-unreachable (guard-1943 class).
+    'requires_fresh_session',            # 0 (new)
+    'resolves_by',                       # 196
+    'resolves_no_earlier_than',          # 194
+    # g-306-537: WRITER is worker_retrospective._write_marker (g-306-198);
+    # READERS are its own already-marked skip and aspiration-trajectory
+    # classify_credit. Both sides reach it through the MARKER_FIELD constant,
+    # so a scan for field-name literals misses it. The 2026-08-18 census found
+    # no goal carrying it, and this module's gate has refused every write since
+    # (0 of 4006 live and 0 of 2549 archived goals carried it, 2026-09-28).
+    # As with member_writable, the zero is the finding. Registered in the same
+    # change as classify_credit's non-owner rule, without which a landed
+    # marker lets another agent score undrained worker goals as settled zeros.
+    'retrospective_encoded',             # 0 (unwritable until registered)
+    'revenue_link',                      # 29
+    # g-115-6721 (zeta, 2026-09-23): the async Review Gate's two fields,
+    # documented in goal-schemas.md 'Review Gate Fields' (rule (b) above) and
+    # READ by aspirations-all-blocked Step B0 ('goal has review_requested but
+    # NOT review_completed'). They were never registered, so the Phase 5.7
+    # write was refused and B0 skipped every review-request post: 0 of 3,407
+    # live world goals carried either field while 8 review-requests were
+    # posted in 14 days. As with member_writable, the zero is the finding.
+    'review_completed',                  # 0 (unwritable until registered)
+    'review_requested',                  # 0 (unwritable until registered)
+    'sandbox',                           # 17
+    'sessions_active',                   # 1
+    'skill',                             # 378
+    'skip_reason',                       # 1
+    'source',                            # 2791
+    'source_s3_key',                     # 6
+    'started',                           # 969
+    'started_at',                        # 14
+    'status',                            # 2791
+    'subclass',                          # 72
+    'substantive_hits',                  # 65
+    'substantive_runs',                  # 79
+    'superseded_by',                     # 0 at add time — g-115-7893; core
+                                         # schema element, documented in
+                                         # goal-schemas.md 'Supersession
+                                         # Pointer Field'. Qualifies under
+                                         # rule (b) above; this change ships
+                                         # its writer by allowlisting it, and
+                                         # goal-schemas.md 'Writing it' asks
+                                         # for exactly this write.
+    'superseded_by_goal',                # rehome pointer — see 'rehomed_to'
+    'tags',                              # 360
+    'title',                             # 2791
+    'type',                              # 52
+    'user_leg_scope',                    # 53
+    'verification',                      # 1308
+    'verification_notes',                # 1
+    'verify_summary',                    # 3
+    # g-306-417: writer is iteration-close.sh do_verify, stamped beside
+    # completed_by_role. Holds the STRUCTURED own-unit verification verdict
+    # (the Q1/Q1.5/Q2/Q3/Q4 phase_progress the verify skill already computed),
+    # harvested from the body-keyed iteration-checkpoint before the next claim
+    # resets it. 0 at introduction BY CONSTRUCTION — a going-forward stamp.
+    # WHY IT EXISTS: worker-closure-audit.py's stated job is to record
+    # "agreement or disagreement" on worker self-grading, and agreement needs
+    # TWO verdicts. Until this field the worker's judgment lived only in the
+    # transcript, in prose, and in a checkpoint that the NEXT claim overwrites
+    # (measured 2026-09-04: g-115-8708's full Q-verdict was unrecoverable ~5
+    # minutes after it was produced), so the audit had nothing to compare its
+    # own verdict against. ABSENT means no structured verify ran for this
+    # goal — never read absence as a pass (the completed_by_role rule).
+    'verify_verdict',                    # 0 (new)
+    'windowStreak',                      # 81
+    'work_class',                        # 2758
+    # g-115-10225: the artifact surface(s) this goal's work touches, as tags
+    # drawn from the vocabulary the lane-pin registry already uses
+    # ("client-lua", "framework-scripts", "in-session-verification"). READ by
+    # gates/lane_pin.py::_surface_hits, which joins it EXACTLY against a pin's
+    # harvested columns. It exists because the pin names ARTIFACTS while goals
+    # are titled in OUTCOMES, so the prose join misses by default (guard-6963)
+    # and 5 of 12 aged handoffs reached NO verdict. 0 at introduction BY
+    # CONSTRUCTION — it is a going-forward declaration, and an ABSENT value
+    # means "not declared", never "no surface": the gate treats an unstamped
+    # goal byte-identically to today, which is what keeps the widening delta
+    # measurable (guard-2201). Shipped with its writer in this same change
+    # (the four measured aged handoffs), per this module's extension rule.
+    'work_surface',                      # 0 (new)
+})
+
+# Fields observed on live records that are NOT legitimate. Kept as data rather
+# than deleted from history so the one-shot migration (g-115-6573 item 2) has a
+# machine-readable target, and so a future reader can see WHY each is refused
+# instead of rediscovering it. A name here is REFUSED by the gate even though it
+# exists in the store — existing occurrences are the migration's problem, not
+# the writer's licence.
+GOAL_STRAY_FIELDS = {
+    '__noop': 'no writer, no reader, no schema entry — one-off invention',
+    '__probe__': 'no writer, no reader, no schema entry — one-off invention',
+    '_probe': 'field-name probe artifact',
+    'box_local_demonstrated': 'no writer, no reader, no schema entry — one-off invention',
+    'checks': 'verification.checks written at goal top level, one goal '
+              '(g-335-1330, completed); no consumer reads a top-level checks '
+              '(selection-stack review census 2026-08-21)',
+    'complete-by': 'hyphenated; matches the SCRIPT aspirations-complete-by.sh, not a field',
+    'created': 'twin of created_at (1935 goals)',
+    'defer_reason_correction': 'no writer, no reader, no schema entry — one-off invention',
+    'defer_until': 'no writer, no reader, no schema entry — one-off invention',
+    'depends on': 'space-typo twin of depends_on, one goal (g-115-7095); its '
+                  'referent g-115-7093 is completed so the pointer is inert; '
+                  'fold on migration (selection-stack review 2026-08-21)',
+    'description_append': 'invented to append to description (1958 goals)',
+    'desiredEndState': 'camelCase drift',
+    'evaluator_waste_note': 'no writer, no reader, no schema entry — one-off invention',
+    'evidence_refs': 'no writer, no reader, no schema entry — one-off invention',
+    'evidence_source': 'one goal (g-326-476, completed); evidence citation '
+                       'that belongs in outcome_note/key_finding '
+                       '(selection-stack review census 2026-08-21)',
+    'execution_note': 'no writer, no reader, no schema entry — one-off invention',
+    'lastAchieved': 'no writer, no reader, no schema entry — one-off invention',
+    'measurement_baseline': 'no writer, no reader, no schema entry — one-off invention',
+    'not_before': 'one goal (g-248-44, skipped); hand-invented precursor of '
+                  'resolves_no_earlier_than / deferred_until '
+                  '(selection-stack review census 2026-08-21)',
+    'outcome_note_addendum': 'no writer, no reader, no schema entry — one-off invention',
+    'phase_4_completed_at': 'legacy residue — 2 records on bravo\u2019s agent queue '
+              '(g-001-01, g-001-21; values 2026-05-22, both created_at null, recurring '
+              'so never archived); NO writer: git log -S over core/, mind_api/src and '
+              '.claude/skills returns only 892e748fcf (2026-05-17, g-115-858), which put '
+              'the literal into two script comments — every code reference besides those '
+              'is a prose name of aspirations-execute Phase 4, not a field read. Written '
+              'before the allowlist was derived (2026-08-18). Declaring it classifies '
+              'without legitimising: the gate still refuses it, and it is NOT popped from '
+              'the two records (a field removal is a no-op under the commutative merge, '
+              'g-115-6675). g-115-11893 (alpha, 2026-10-17).',
+    'precondition_unmet': 'a defer_reason PREFIX typed into the field slot',
+    'prior_instances': 'no writer, no reader, no schema entry — one-off invention',
+    'processor_gpu_triage_note': 'no writer, no reader, no schema entry — one-off invention',
+    'related_reasoning': 'no writer, no reader, no schema entry — one-off invention',
+    'retraction_stale_checkout': 'no writer, no reader, no schema entry — one-off invention',
+    'route_to': 'no writer, no reader, no schema entry — one-off invention',
+    'scheduleType': 'no writer, no reader, no schema entry — one-off invention',
+    'site2_processor_note': 'no writer, no reader, no schema entry — one-off invention',
+    'site_enumeration': 'no writer, no reader, no schema entry — one-off invention',
+    'skip_justification': 'no writer, no reader, no schema entry — one-off invention',
+    'verification_goal_ref': 'no writer, no reader, no schema entry — one-off invention',
+}
+
+
+def is_known(field: str) -> bool:
+    """True when `field` may be written to a goal record without an override."""
+    return field in GOAL_KNOWN_FIELDS
+
+
+def unknown_field_error(field: str) -> str:
+    """The refusal message. Names the field, says why, and gives the escape hatch.
+
+    Echoes a CLOSE MATCH when one exists: every stray measured in the derivation
+    census was either a probe artifact or a near-miss of a real field
+    (`created` for `created_at`, `complete-by` for a script name), so the
+    single most useful thing the message can carry is the name the author meant.
+    """
+    hint = ""
+    if field in GOAL_STRAY_FIELDS:
+        hint = (f" It is a KNOWN STRAY: {GOAL_STRAY_FIELDS[field]}."
+                f" It exists on some records; that is drift, not precedent.")
+    else:
+        near = sorted(
+            k for k in GOAL_KNOWN_FIELDS
+            if k.replace("_", "").replace("-", "").lower()
+            == field.replace("_", "").replace("-", "").lower()
+        )
+        if near:
+            hint = f" Did you mean {near[0]!r}?"
+    return (
+        f"unknown goal field {field!r} — refused.{hint} "
+        f"aspirations-update-goal accepts only the {len(GOAL_KNOWN_FIELDS)} names in "
+        f"core/scripts/_goal_fields.py::GOAL_KNOWN_FIELDS. A silently-created field is "
+        f"invisible to every consumer that reads goals by name, so the write would look "
+        f"accepted and do nothing. To add a genuinely new field, pass "
+        f"--allow-new-field \"<justification>\" (audited), and register it in "
+        f"_goal_fields.py in the same change that ships its writer."
+    )

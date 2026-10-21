@@ -1,0 +1,1185 @@
+#!/usr/bin/env python3
+"""Structured precondition evaluator — domain-agnostic predicate library.
+
+Used by goal-selector.py to filter goals whose declared preconditions aren't
+yet satisfied, and by aspirations-execute pre-claim re-check.
+
+Predicate types:
+  file_exists_after    — glob matches exist with mtime >= cutoff
+  command_succeeds     — allowlisted bash script returns exit 0
+  goal_completed_after — another goal's completion timestamp >= cutoff
+  file_check           — glob matches exist (no cutoff) — simple existence check
+  metric_threshold     — allowlisted script emits count/int; compared against min/max
+  after_time           — wall-clock anchor + delay_seconds elapsed (Monitor goals)
+  vcs_commits_since    — repo has >= min_count commits since a cutoff (event-gate)
+  pr_merged            — GitHub PR is MERGED (branch-per-goal estates: gates a
+                         stacked goal on its foundation PR reaching main, not
+                         just the foundation GOAL completing — g-115-2593/rb-3995)
+
+Unknown types, malformed predicates, and evaluator errors all fail closed for
+the offending predicate but NEVER crash the caller. The selector/caller
+decides what to do with a failed result.
+"""
+
+import glob
+import json
+import os
+import shlex
+import subprocess
+import sys
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+# resolve_file_path is REQUIRED for the world/ and meta/ virtual-prefix convention.
+# Never substitute `PROJECT_ROOT / path` — world/ and meta/ are external directories
+# configured in <agent>/local-paths.conf. See .claude/rules/path-resolution.md.
+from _paths import (PROJECT_ROOT, WORLD_DIR, resolve_file_path,
+                    agent_dir as _agent_dir, agents_root as _agents_root)
+
+
+CLOCK_SKEW_GRACE_SECONDS = 60
+DEFAULT_COMMAND_TIMEOUT = 30
+MAX_COMMAND_TIMEOUT = 120
+ALLOWED_COMMAND_PREFIXES = (
+    "bash core/scripts/",
+    "bash world/scripts/",
+    # --- : the two invocations the framework MANDATES elsewhere ---
+    # Both were previously unexpressible, so the fleet routed around the
+    # evaluator by inventing type names that fail silently. Measured on the
+    # live corpus: 29 checks failed the allowlist, and these two shapes are
+    # why. Each entry below is required by a rule, not a convenience:
+    #
+    #  * pytest — guard-955 MANDATES a `STORAGE_BACKEND=local` prefix on any
+    #    test runner (it prevents the S3-key collision that truncated
+    #    world/aspirations.jsonl on 2026-07-09). A command cannot both start
+    #    with an env assignment and start with "bash core/scripts/", so the
+    #    canonical run-the-tests check — which 76% of invented type names are
+    #    trying to express — could not be written at all. The env prefix is
+    #    stripped by _strip_env_prefix before matching, so the assignment is
+    #    tolerated rather than the allowlist being loosened to "anything".
+    #
+    #  * source _paths.sh && bash "$WORLD_PATH/... — .claude/rules/path-resolution.md
+    #    REQUIRES this shape for world scripts, because the PreToolUse[Bash]
+    #    hooks do NOT rewrite the `world/` virtual prefix; a bare
+    #    `bash world/scripts/x.sh` typed into a Bash tool call dies rc=127.
+    #    That is why this entry was added, and it is still the right entry.
+    #
+    #    WHAT IT IS NOT: a second dead allowlist entry. This comment said
+    #    exactly that until , and the claim is FALSE INSIDE THIS
+    #    MODULE — which is the only place ALLOWED_COMMAND_PREFIXES is
+    #    consulted. `_eval_command_succeeds` rewrites `bash world/X Y` to
+    #    `bash <quoted absolute WORLD_DIR/X> Y` before running it, so the
+    #    evaluator performs for itself the rewrite the hooks decline to do,
+    #    and "bash world/scripts/" is not merely reachable here — it is the
+    #    form that WORKS. Read the two layers apart: DEAD at the shell/hook
+    #    layer, LIVE at the evaluator layer, same string.
+    #
+    #    MEASURED, not reasoned (alpha, hostname desktop-host, uname -s
+    #    MINGW64_NT-10.0-19045, Python 3.12.10, 2026-09-07T11:38Z, recorded
+    #    on ): through this evaluator at timeout_seconds=120, the
+    #    literal `bash world/scripts/` form returned lodestar-ranked-
+    #    retrieval-gate.sh in 0.13s exit 2 and gate-d-outcome-stream-ready.sh
+    #    in 0.28s exit 1 — the SCRIPTS' own verdicts, not path failures.
+    #    Control in the same run: `bash core/scripts/platform-check.sh --os
+    #    windows`, 0.27s exit 0.
+    #
+    #    The sibling entry above it has the OPPOSITE history and is worth
+    #    keeping straight: `source core/scripts/_paths.sh && bash ` is the
+    #    shape the rules mandate, and it was the one silently dying rc=127 —
+    #    on POSIX, under dash, where `source` is not a builtin (,
+    #    fixed; see the comment in `_eval_command_succeeds`). So of the two,
+    #    the entry this block called dead was working and the entry it called
+    #    live was not.
+    "python3 -m pytest",
+    "python -m pytest",
+    "py -3 -m pytest",
+    "source core/scripts/_paths.sh && bash ",
+)
+
+# --- Vocabulary normalization () ----------------------------------
+# READ-TIME aliasing only. Stored goal records are NEVER rewritten: a migration
+# that rewrote 60 records to match a new vocabulary would be a destructive
+# whole-value write over `verification` (guard-2444).
+#
+# WHY THE READER IS THE SIDE THAT CHANGES (guard-1565 participant census):
+# guard-1565 says change the MINORITY spelling. Measured over the live corpus,
+# the invented names are the MAJORITY — command_check alone is 44 against 2 for
+# the canonical command_succeeds — so the evaluator is the deviant party here,
+# not the authors. This is not a tolerance shim for sloppy writing; it is the
+# reader adopting the spelling its own corpus actually uses.
+
+TYPE_ALIASES: Dict[str, str] = {
+    "command_check": "command_succeeds",
+    "command":       "command_succeeds",
+    "test":          "command_succeeds",
+    "test_check":    "command_succeeds",
+    "test_run":      "command_succeeds",
+    "grep":          "command_succeeds",
+    "grep_check":    "command_succeeds",
+    "artifact_check": "file_check",
+}
+
+# TYPE-SCOPED, never global. `target` means PATH inside file_check and COMMAND
+# inside the command-ish types — a single global target->path table would
+# silently mis-map every command-ish check that holds its command in `target`.
+# This is the single easiest way to get this fix wrong, and
+# test_check_vocabulary.py carries a case that FAILS under a global mapping.
+FIELD_ALIASES: Dict[str, Dict[str, str]] = {
+    "file_check":        {"target": "path", "file": "path", "pattern": "path"},
+    "file_exists_after": {"target": "path", "file": "path"},
+    "command_succeeds":  {"target": "command", "cmd": "command", "script": "command"},
+    "metric_threshold":  {"target": "command", "cmd": "command"},
+}
+
+# Types whose author is HONESTLY declaring "this cannot be machine-checked".
+# Before this existed the only way to express that was to fake a checkable type,
+# which then failed closed and made the goal permanently uncloseable. Giving the
+# intent a real name is the fix; see _eval_not_machine_checkable.
+NOT_MACHINE_CHECKABLE_ALIASES: Dict[str, str] = {
+    "manual":          "not_machine_checkable",
+    "manual_check":    "not_machine_checkable",
+    "manual_review":   "not_machine_checkable",
+    "narrative":       "not_machine_checkable",
+    "llm_verify":      "not_machine_checkable",
+}
+
+import re as _re
+# ONE leading `KEY=VALUE ` assignment, e.g. `STORAGE_BACKEND=local python3 -m pytest`.
+_ENV_ASSIGNMENT_ONE = _re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(\S*)\s+')
+
+# Env names safe to strip before allowlist matching. ALLOWLIST, not a denylist:
+# the legitimate need is narrow (guard-955's STORAGE_BACKEND, the RUNTIME_DIR
+# test-isolation seam, unbuffering), while the set of variables that redirect
+# execution is open-ended and platform-specific (PATH, LD_PRELOAD, LD_AUDIT,
+# DYLD_INSERT_LIBRARIES, BASH_ENV, ENV, SHELLOPTS, IFS, PYTHONPATH, PYTHONHOME,
+# PYTHONSTARTUP, NODE_OPTIONS, PERL5LIB, GIT_SSH_COMMAND, ...). A denylist of
+# that set is a list you are always one entry behind on. Adding a name here is a
+# one-line agent-capable framework edit; guessing wrong in the other direction
+# silently voids the allowlist.
+_SAFE_ENV_NAMES = frozenset({
+    "STORAGE_BACKEND", "RUNTIME_DIR", "PYTHONUNBUFFERED", "RUN_DEFERRED",
+    "EXTERNAL_WAIT", "TZ", "WAKE_DEBOUNCE_SECONDS",
+})
+_SAFE_ENV_PREFIXES = ("MIND_",)
+
+
+def _is_safe_env_name(name: str) -> bool:
+    return name in _SAFE_ENV_NAMES or name.startswith(_SAFE_ENV_PREFIXES)
+
+
+def _strip_env_prefix(command: str) -> str:
+    """Drop leading env-var assignments before allowlist matching — but ONLY
+    assignments to names on the safe list.
+
+    guard-955 mandates prefixing test runners with STORAGE_BACKEND=local, which
+    is exactly what made the mandated invocation unmatchable by a startswith
+    allowlist. Stripping that assignment restores the allowlist's job.
+
+    THE NAME CHECK IS THE SECURITY BOUNDARY, and stripping unconditionally
+    silently voids the allowlist (measured g-115-5186, caught by the goal's own
+    fresh-eyes pass on the committed code). The allowlist constrains WHICH
+    PROGRAM runs; an execution-controlling variable changes what that program
+    then executes, so `PATH=/tmp/evil bash core/scripts/run-full-suite.sh`
+    passes a program-name check while running attacker-chosen code. Asserting
+    that `FOO=bar rm -rf /` is still refused does NOT cover this: that tests
+    naming a DIFFERENT program, not REDIRECTING the named one.
+
+    An unsafe name is deliberately NOT stripped rather than separately refused —
+    the assignment stays at the front, so the remainder fails the startswith on
+    its own and there is only one refusal path to reason about."""
+    out = command or ""
+    while True:
+        m = _ENV_ASSIGNMENT_ONE.match(out)
+        if not m or not _is_safe_env_name(m.group(1)):
+            return out
+        out = out[m.end():]
+
+
+def _command_allowed(command: str) -> bool:
+    """Single source of truth for the allowlist decision (was duplicated at two
+    call sites, which is how they could drift)."""
+    return any(_strip_env_prefix(command).startswith(p)
+               for p in ALLOWED_COMMAND_PREFIXES)
+
+
+def normalize_check(check: dict) -> dict:
+    """Return a COPY of `check` with aliased type + type-scoped field names.
+
+    Pure and non-mutating: the caller's dict — and therefore the stored goal
+    record it came from — is never touched. Aliases only ever ADD a canonical
+    key; an existing canonical key always wins, so a check that already speaks
+    the canonical vocabulary passes through byte-identical.
+
+    Order is load-bearing: the TYPE is resolved FIRST, because the field table
+    is keyed by the canonical type. Resolving fields first would look up
+    `command_check` in FIELD_ALIASES, miss, and recover nothing."""
+    if not isinstance(check, dict):
+        return check
+    out = dict(check)
+    raw_type = out.get("type", "")
+    canon = NOT_MACHINE_CHECKABLE_ALIASES.get(raw_type) or TYPE_ALIASES.get(raw_type)
+    if canon:
+        out["type"] = canon
+        out.setdefault("_aliased_from", raw_type)
+    for src, dst in FIELD_ALIASES.get(out.get("type", ""), {}).items():
+        if dst not in out and src in out:
+            out[dst] = out[src]
+            out.setdefault("_field_aliased", {})[src] = dst
+    return out
+
+
+# _eval_not_machine_checkable is defined further down, beside the other
+# evaluators — it returns a PredicateResult, which is not declared until after
+# this block.
+
+
+# ---------------------------------------------------------------------------
+# Result type
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PredicateResult:
+    passed: bool
+    type: str
+    predicate_id: Optional[str] = None
+    observed_value: Any = None
+    reason: str = ""
+    # THE THIRD VERDICT (). `passed` alone conflated two different
+    # things: "I evaluated the condition and it is not met" (transient, and it
+    # self-clears when the world changes) and "I cannot evaluate this condition
+    # at all" (PERMANENT — no world change will ever flip it). Both surfaced as
+    # passed:false, so every consumer — the selector filter, the two defer
+    # sweeps, a human reading `goal-selector.sh blocked` — read them
+    # identically. MEASURED 2026-09-05: 3 live goals (2 HIGH, one in the
+    # standing strategic-focus lane) carried a command_succeeds precondition
+    # whose command was not in ALLOWED_COMMAND_PREFIXES; the refusal returned
+    # passed:false, the goals were filtered with block_reason=precondition_unmet
+    # forever, and both re-probe sweeps re-derived the same false every 2h.
+    # This is the guard-1760 / rb-245 class: a probe that CANNOT LOOK reports
+    # identically to one that looked and found nothing.
+    #
+    # `evaluable=False` is set ONLY where the verdict was reached WITHOUT any
+    # measurement of the world: static validation of the predicate itself
+    # (missing/invalid required fields, unsupported type / condition / extract
+    # mode), an allowlist policy refusal, or an unresolvable reference. Runtime
+    # probe failures — timeout, OSError, non-zero rc, "goal not found yet" —
+    # stay evaluable=True on purpose: they ARE measurements of a transient
+    # world and they do self-clear.
+    #
+    # FAIL DIRECTION IS UNCHANGED, DELIBERATELY: an unevaluable predicate still
+    # returns passed=False (fail closed). This field makes the difference
+    # VISIBLE without moving the gate — so a consumer that reads only `passed`
+    # is exactly as safe as it was before this field existed (guard-3328: the
+    # branch nobody wrote inherits the pre-existing behaviour, and here that
+    # inheritance is correct), while a consumer that reads `evaluable` learns
+    # the gate is permanent and the fix is to EDIT the predicate, not to wait.
+    evaluable: bool = True
+    evaluated_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _unevaluable(ptype: str, pid: Optional[str], *, reason: str,
+                 observed_value: Any = None) -> PredicateResult:
+    """A predicate the evaluator CANNOT evaluate as written ().
+
+    Fails closed (passed=False — unchanged from before this helper existed)
+    but flags `evaluable=False` so consumers can tell a PERMANENT gate from a
+    transient one. Use it only where no world measurement was taken; see the
+    `evaluable` field comment above for the line.
+    """
+    return PredicateResult(passed=False, type=ptype, predicate_id=pid,
+                           observed_value=observed_value, reason=reason,
+                           evaluable=False)
+
+
+# ---------------------------------------------------------------------------
+# after_ref resolution (shared by file_exists_after and goal_completed_after)
+# ---------------------------------------------------------------------------
+
+def _to_local_naive(dt: datetime) -> datetime:
+    """Convert tz-aware datetime to local naive; pass naive datetimes through."""
+    if dt.tzinfo is None:
+        return dt
+    return dt.astimezone().replace(tzinfo=None)
+
+
+def resolve_after_ref(after_ref: str) -> Optional[datetime]:
+    """Resolve 'git:<sha>' | 'iso:<timestamp>' | 'file:<path>' to a datetime.
+
+    Returns None on any failure — callers must treat None as "predicate fails,
+    reason: unresolvable ref" (don't silently pass).
+    """
+    if not isinstance(after_ref, str) or ":" not in after_ref:
+        return None
+    kind, _, ref = after_ref.partition(":")
+    kind = kind.strip().lower()
+    ref = ref.strip()
+    if not ref:
+        return None
+
+    # Timezone policy: the codebase convention (CLAUDE.md) is naive-local
+    # timestamps. Any tz-aware input is converted to local wall-clock time
+    # before being returned naive. Do NOT change this without also updating
+    # the file-mtime comparison, which is local-naive via datetime.fromtimestamp.
+    if kind == "iso":
+        try:
+            return _to_local_naive(datetime.fromisoformat(ref))
+        except (ValueError, TypeError):
+            return None
+
+    if kind == "file":
+        p = resolve_file_path(ref)
+        if not p.exists():
+            return None
+        return datetime.fromtimestamp(p.stat().st_mtime)
+
+    if kind == "git":
+        try:
+            out = subprocess.run(
+                ["git", "show", "-s", "--format=%cI", ref],
+                cwd=str(PROJECT_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if out.returncode != 0:
+                return None
+            iso = out.stdout.strip()
+            if not iso:
+                return None
+            return _to_local_naive(datetime.fromisoformat(iso))
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            return None
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Goal lookup (shared by goal_completed_after and vcs_commits_since)
+# ---------------------------------------------------------------------------
+
+def _goal_queue_paths() -> List[Path]:
+    """World live, world archive, then EVERY agent queue (sorted by agent name).
+
+    NOT just the bound agent's (g-353-108, defect 2). Appending only
+    `MIND_AGENT`'s queue made referent resolution depend on which agent
+    happened to be bound and which box ran the check: the same predicate
+    returned different answers in different sessions, silently. Resolution of
+    a shared referent must not vary by observer, so every queue is searched.
+    Routed through `agents_root()` per CLAUDE.md "Agent-dir Resolution" — never
+    a `PROJECT_ROOT / name` join — so a layout move does not blind this scan."""
+    import aspirations as asp_mod
+
+    paths = [Path(asp_mod.LIVE_PATH), Path(asp_mod.ARCHIVE_PATH)]
+    try:
+        paths.extend(sorted(_agents_root().glob("*/aspirations.jsonl")))
+    except OSError:
+        # An unreadable agents root must not break world-lane resolution.
+        pass
+    return paths
+
+
+def _resolve_goal_referent(goal_id: str):
+    """-> (record | None, disposition, status). Never raises on a missing store.
+
+    disposition is one of:
+      "live" | "archived" | "agent" — a real record was found; `status` is its
+          own status field and the caller may read its timestamps.
+      "evicted"  — no record survives, but an aspiration's `archived_census`
+          records the id as terminal. `status` is the census status
+          ("completed", "skipped", ...). THERE IS NO TIMESTAMP in this case.
+      "unknown"  — no record and no census entry. Genuinely unresolvable here.
+
+    Replaces the old `_lookup_goal_record`, whose live+archive+bound-agent scan
+    could not see the eviction census and so reported an evicted-COMPLETED goal
+    as simply absent (g-353-108, guard-6762). Callers MUST branch on the
+    disposition: "unknown" is unevaluable, "evicted" is a decided terminal
+    disposition with no instant attached."""
+    import aspirations as asp_mod
+    from _goal_census import evicted_status_in
+
+    census_sources: List[list] = []
+    paths = _goal_queue_paths()
+    for idx, path in enumerate(paths):
+        if not path.exists():
+            continue
+        items = asp_mod.read_jsonl(path)
+        if idx < 2:
+            # Only the world stores carry an archived_census; keep the parsed
+            # items so the census pass below re-reads nothing (guard-6972).
+            census_sources.append(items)
+        res = asp_mod.find_goal_in_aspirations(items, goal_id)
+        if res:
+            rec = res[2]["goals"][res[1]]
+            disp = ("live", "archived")[idx] if idx < 2 else "agent"
+            return rec, disp, rec.get("status")
+
+    for items in census_sources:
+        status = evicted_status_in(items, goal_id)
+        if status:
+            return None, "evicted", status
+
+    return None, "unknown", None
+
+
+# ---------------------------------------------------------------------------
+# Type handlers — each returns PredicateResult
+# ---------------------------------------------------------------------------
+
+def _eval_file_exists_after(p: dict) -> PredicateResult:
+    pid = p.get("id")
+    path_pattern = p.get("path", "")
+    after_ref = p.get("after_ref", "")
+    min_count = int(p.get("min_count", 1))
+
+    if not path_pattern or not after_ref:
+        return _unevaluable("file_exists_after", pid,
+                               reason="missing required field: path and after_ref")
+
+    cutoff = resolve_after_ref(after_ref)
+    if cutoff is None:
+        return _unevaluable("file_exists_after", pid,
+                               reason=f"unresolvable after_ref: {after_ref}")
+
+    grace_cutoff_ts = cutoff.timestamp() - CLOCK_SKEW_GRACE_SECONDS
+    # resolve_file_path handles world/, meta/, and absolute paths; glob
+    # wildcards in the tail are preserved through Path semantics.
+    abs_pattern = str(resolve_file_path(path_pattern))
+    matches = glob.glob(abs_pattern)
+    fresh = [m for m in matches if os.path.getmtime(m) >= grace_cutoff_ts]
+
+    passed = len(fresh) >= min_count
+    return PredicateResult(
+        passed=passed,
+        type="file_exists_after",
+        predicate_id=pid,
+        observed_value={"matches": len(matches), "fresh": len(fresh), "cutoff": cutoff.isoformat()},
+        reason=("ok" if passed else
+                f"found {len(fresh)} fresh of {len(matches)} total (need {min_count})"),
+    )
+
+
+def _eval_command_succeeds(p: dict) -> PredicateResult:
+    pid = p.get("id")
+    command = p.get("command", "")
+    timeout_s = min(int(p.get("timeout_seconds", DEFAULT_COMMAND_TIMEOUT)), MAX_COMMAND_TIMEOUT)
+
+    if not command:
+        return _unevaluable("command_succeeds", pid, reason="missing command")
+
+    if not _command_allowed(command):
+        return _unevaluable("command_succeeds", pid,
+                               reason=f"command not in allowlist (must start with one of: {ALLOWED_COMMAND_PREFIXES})")
+
+    # shell=True is required on Windows Git Bash: the python3 shim under
+    # core/scripts/.python-shim cannot resolve its `py` target via direct
+    # CreateProcess (shell=False). cmd.exe intermediation keeps the PATH
+    # chain intact. If you switch to shell=False, the shim breaks.
+    #
+    # Rewrite "bash world/X Y Z" -> "bash <quoted absolute WORLD_DIR/X> Y Z"
+    # so WORLD_DIR paths containing spaces don't split under shell tokenisation.
+    run_command = command
+    if command.startswith("bash world/"):
+        tail = command[len("bash world/"):]
+        script_rel, _, rest = tail.partition(" ")
+        script_abs = str(Path(WORLD_DIR) / script_rel)
+        run_command = "bash " + shlex.quote(script_abs) + ((" " + rest) if rest else "")
+
+    # On POSIX, shell=True selects /bin/sh -- which is dash on Debian/Ubuntu,
+    # where `source` is NOT a builtin. So the exact shape path-resolution.md
+    # MANDATES for world scripts (`source core/scripts/_paths.sh && bash
+    # "$WORLD_PATH/scripts/<name>.sh"`), which is also an explicit
+    # ALLOWED_COMMAND_PREFIXES entry, dies rc=127 having run NOTHING -- a silent
+    # instant false-negative that freezes every command-gated defer forever.
+    # Measured on cc-02 2026-09-05 (): `/bin/sh: 1: source: not found`.
+    #  was filed as Windows-only; it reproduces identically on every
+    # box where /bin/sh is not bash, i.e. the whole Linux fleet.
+    # Name bash explicitly, preferring MIND_SHELL (world/conventions/
+    # windows-shell-config.md, auto-set by _paths.sh).
+    # Windows is deliberately NOT given executable=: guard-133 requires cmd.exe
+    # intermediation there or the core/scripts/.python-shim python3 shim breaks.
+    # If bash is absent we fall back to the previous behaviour rather than
+    # raising -- a missing interpreter must not be worse than the bug.
+    run_kwargs = {}
+    if os.name == "posix":
+        _shell_exe = os.environ.get("MIND_SHELL") or "/bin/bash"
+        if os.path.exists(_shell_exe):
+            run_kwargs["executable"] = _shell_exe
+
+    try:
+        out = subprocess.run(
+            run_command,
+            shell=True,
+            cwd=str(PROJECT_ROOT),
+            capture_output=True,
+            timeout=timeout_s,
+            **run_kwargs,
+        )
+        passed = out.returncode == 0
+        return PredicateResult(
+            passed=passed,
+            type="command_succeeds",
+            predicate_id=pid,
+            observed_value=out.returncode,
+            reason=("ok" if passed else f"exit {out.returncode}"),
+        )
+    except subprocess.TimeoutExpired:
+        return PredicateResult(False, "command_succeeds", pid,
+                               reason=f"timeout after {timeout_s}s")
+    except OSError as e:
+        return PredicateResult(False, "command_succeeds", pid, reason=str(e))
+
+
+def _eval_goal_completed_after(p: dict) -> PredicateResult:
+    pid = p.get("id")
+    goal_id = p.get("goal_id", "")
+    after_ref = p.get("after_ref", "")
+
+    if not goal_id or not after_ref:
+        return _unevaluable("goal_completed_after", pid,
+                               reason="missing required field: goal_id and after_ref")
+
+    cutoff = resolve_after_ref(after_ref)
+    if cutoff is None:
+        return _unevaluable("goal_completed_after", pid,
+                               reason=f"unresolvable after_ref: {after_ref}")
+
+    goal, disposition, disp_status = _resolve_goal_referent(goal_id)
+    if goal is None and disposition == "evicted":
+        # The referent COMPLETED and was then evicted from its aspiration
+        # ( / guard-6762). The census is an id set with no instant
+        # attached, so the >= cutoff comparison below cannot be made — and the
+        # old behaviour (report "not found", passed=False) froze the dependent
+        # goal FOREVER while reporting an ordinary not-yet. A prerequisite that
+        # is done is done: PASS on the disposition, and say in the reason that
+        # the instant is unavailable so no reader mistakes this for a measured
+        # comparison. Any other terminal status is a decided NO, not a wait.
+        if disp_status == "completed":
+            return PredicateResult(
+                True, "goal_completed_after", pid,
+                observed_value={"disposition": "evicted", "status": disp_status,
+                                "completed_at": None, "cutoff": cutoff.isoformat()},
+                reason=(f"goal {goal_id} is evicted-completed (eviction census); "
+                        "completion instant not recoverable from the census, so the "
+                        "cutoff comparison was NOT made — passed on disposition"))
+        return PredicateResult(
+            False, "goal_completed_after", pid,
+            observed_value={"disposition": "evicted", "status": disp_status},
+            reason=(f"goal {goal_id} reached terminal status '{disp_status}' "
+                    "(eviction census), not 'completed'"))
+    if goal is None:
+        # disposition == "unknown": no record in any queue and no census
+        # tombstone. Nothing that happens in the world will make this resolve,
+        # so it is UNEVALUABLE, not unmet — goal-selector then files it in its
+        # PERMANENT class ("fix the predicate") instead of re-probing it every
+        # 2h forever ( item 3; sibling branches above already do this).
+        # WORDING IS A CONTRACT HERE, not prose (). gates/check_schema.py
+        # classifies a check by SUBSTRING-matching this reason against its
+        # SCHEMA_REASONS / WORK_STATE_REASONS lists, and "unresolvable" is a
+        # SCHEMA reason — so an earlier draft saying "referent is unresolvable"
+        # made the FILING-TIME gate refuse any precondition naming a goal not yet
+        # filed, which is a legitimate forward reference and the load-bearing
+        # `ok` case of test_check_schema_gate. The two consumers ask different
+        # questions and both answers must stay right: filing-time = well-formed,
+        # ALLOW; selection-time = evaluable=False, PERMANENT class. Keep this
+        # string clear of every SCHEMA_REASONS substring, and judge any rewording
+        # in check_schema.py's lists (test_check_schema_reason_coverage pins it).
+        return _unevaluable("goal_completed_after", pid,
+                            observed_value={"disposition": "unknown"},
+                            reason=(f"goal {goal_id} has no record in any queue and "
+                                    "no eviction-census entry — the referent cannot "
+                                    "be resolved here"))
+
+    # Non-recurring: completed_date. Recurring: lastAchievedAt. Check both.
+    completed_ts_str = goal.get("completed_date") or goal.get("lastAchievedAt")
+    if not completed_ts_str:
+        return PredicateResult(False, "goal_completed_after", pid,
+                               observed_value={"status": goal.get("status")},
+                               reason=f"goal {goal_id} has no completion timestamp")
+
+    ts_str = str(completed_ts_str)
+    try:
+        parsed = datetime.fromisoformat(ts_str)
+    except (ValueError, TypeError):
+        return PredicateResult(False, "goal_completed_after", pid,
+                               reason=f"unparseable completion timestamp: {completed_ts_str}")
+    # FIX 1 ( / rb-4371): a DATE-ONLY completed_date ('2026-07-19',
+    # ~95% of the store) parses to midnight, so an intra-day same-day cutoff
+    # spuriously FAILS the >= below even though the goal provably completed by
+    # that day's end. Extend a date-only value to end-of-day (23:59:59) — the
+    # latest instant it could have completed — before comparison. Stays NAIVE
+    # local per guard-982.
+    if len(ts_str) == 10 and "T" not in ts_str and ":" not in ts_str:
+        parsed = parsed.replace(hour=23, minute=59, second=59)
+    completed_ts = _to_local_naive(parsed)
+
+    passed = completed_ts.timestamp() >= (cutoff.timestamp() - CLOCK_SKEW_GRACE_SECONDS)
+    return PredicateResult(
+        passed=passed,
+        type="goal_completed_after",
+        predicate_id=pid,
+        observed_value={"completed_at": completed_ts.isoformat(), "cutoff": cutoff.isoformat()},
+        reason=("ok" if passed else
+                f"completed at {completed_ts.isoformat()}, needs >= {cutoff.isoformat()}"),
+    )
+
+
+def _eval_file_check(p: dict) -> PredicateResult:
+    pid = p.get("id")
+    path_pattern = p.get("path", "")
+    min_count = int(p.get("min_count", 1))
+    condition = p.get("condition", "exists")
+
+    if not path_pattern:
+        return _unevaluable("file_check", pid, reason="missing required field: path")
+    if condition not in ("exists", "not_exists"):
+        return _unevaluable("file_check", pid,
+                               reason=f"unsupported condition '{condition}' (expected exists|not_exists)")
+
+    abs_pattern = str(resolve_file_path(path_pattern))
+    matches = glob.glob(abs_pattern)
+    count = len(matches)
+
+    if condition == "exists":
+        passed = count >= min_count
+        reason = "ok" if passed else f"found {count}, need {min_count}"
+    else:  # not_exists
+        passed = count == 0
+        reason = "ok" if passed else f"found {count} matches (expected 0)"
+
+    return PredicateResult(passed=passed, type="file_check", predicate_id=pid,
+                           observed_value={"matches": count}, reason=reason)
+
+
+def _eval_metric_threshold(p: dict) -> PredicateResult:
+    """Run allowlisted script, extract integer count from stdout, compare to min/max.
+
+    Extract modes:
+      stdout_int   — parse first integer from stdout (tolerates trailing text)
+      json_length  — stdout is a JSON array; observed_value = len(array)
+      exit_code    — observed_value = script exit code
+    """
+    pid = p.get("id")
+    command = p.get("command", "")
+    extract = p.get("extract", "stdout_int")
+    timeout_s = min(int(p.get("timeout_seconds", DEFAULT_COMMAND_TIMEOUT)), MAX_COMMAND_TIMEOUT)
+
+    min_val = p.get("min")
+    max_val = p.get("max")
+    if min_val is None and max_val is None:
+        return _unevaluable("metric_threshold", pid,
+                               reason="must specify at least one of min, max")
+    if not command:
+        return _unevaluable("metric_threshold", pid, reason="missing command")
+    if not _command_allowed(command):
+        return _unevaluable("metric_threshold", pid,
+                               reason=f"command not in allowlist (must start with one of: {ALLOWED_COMMAND_PREFIXES})")
+    if extract not in ("stdout_int", "json_length", "exit_code"):
+        return _unevaluable("metric_threshold", pid,
+                               reason=f"unsupported extract mode '{extract}' (expected stdout_int|json_length|exit_code)")
+
+    run_command = command
+    if command.startswith("bash world/"):
+        tail = command[len("bash world/"):]
+        script_rel, _, rest = tail.partition(" ")
+        script_abs = str(Path(WORLD_DIR) / script_rel)
+        run_command = "bash " + shlex.quote(script_abs) + ((" " + rest) if rest else "")
+
+    try:
+        out = subprocess.run(run_command, shell=True, cwd=str(PROJECT_ROOT),
+                             capture_output=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        return PredicateResult(False, "metric_threshold", pid, reason=f"timeout after {timeout_s}s")
+    except OSError as e:
+        return PredicateResult(False, "metric_threshold", pid, reason=str(e))
+
+    try:
+        stdout_text = out.stdout.decode("utf-8", errors="replace").strip()
+    except Exception:
+        stdout_text = ""
+
+    value: Optional[int] = None
+    if extract == "stdout_int":
+        import re
+        m = re.search(r"-?\d+", stdout_text)
+        if m:
+            try: value = int(m.group(0))
+            except ValueError: value = None
+    elif extract == "json_length":
+        try:
+            parsed = json.loads(stdout_text) if stdout_text else []
+            if isinstance(parsed, list):
+                value = len(parsed)
+            elif isinstance(parsed, dict):
+                value = len(parsed)
+            else:
+                return PredicateResult(False, "metric_threshold", pid,
+                                       reason=f"json_length expects array/object, got {type(parsed).__name__}")
+        except json.JSONDecodeError as e:
+            return PredicateResult(False, "metric_threshold", pid,
+                                   reason=f"json_length parse error: {e}")
+    elif extract == "exit_code":
+        value = out.returncode
+
+    if value is None:
+        return PredicateResult(False, "metric_threshold", pid,
+                               reason=f"could not extract integer via '{extract}' from stdout")
+
+    checks = []
+    if min_val is not None:
+        checks.append(value >= int(min_val))
+    if max_val is not None:
+        checks.append(value <= int(max_val))
+    passed = all(checks)
+
+    bounds = []
+    if min_val is not None: bounds.append(f">={min_val}")
+    if max_val is not None: bounds.append(f"<={max_val}")
+    reason = "ok" if passed else f"value {value} failed {' AND '.join(bounds)}"
+
+    return PredicateResult(passed=passed, type="metric_threshold", predicate_id=pid,
+                           observed_value=value, reason=reason)
+
+
+def _eval_after_time(p: dict) -> PredicateResult:
+    pid = p.get("id")
+    anchor_str = p.get("anchor")
+    delay = p.get("delay_seconds")
+    if not isinstance(anchor_str, str) or not anchor_str:
+        return _unevaluable("after_time", pid, reason="missing anchor (ISO timestamp)")
+    if not isinstance(delay, (int, float)) or delay < 0:
+        return _unevaluable("after_time", pid, reason="missing or invalid delay_seconds (non-negative number)")
+    try:
+        anchor = _to_local_naive(datetime.fromisoformat(anchor_str))
+    except (ValueError, TypeError) as e:
+        return _unevaluable("after_time", pid, reason=f"invalid anchor: {e}")
+    now = datetime.now()
+    available_at = datetime.fromtimestamp(anchor.timestamp() + float(delay))
+    passed = now.timestamp() >= available_at.timestamp() - CLOCK_SKEW_GRACE_SECONDS
+    return PredicateResult(passed=passed, type="after_time", predicate_id=pid,
+                           observed_value=now.strftime("%Y-%m-%dT%H:%M:%S"),
+                           reason=("ok" if passed else
+                                   f"available_at={available_at.strftime('%Y-%m-%dT%H:%M:%S')} > now"))
+
+
+def _eval_vcs_commits_since(p: dict) -> PredicateResult:
+    """Pass when `repo` has >= min_count commits committed strictly after a
+    cutoff timestamp. The cutoff comes from EITHER `since_goal_last_achieved`
+    (a goal_id whose lastAchievedAt/completed_date is the cutoff — the
+    event-gate form) OR `after_ref` (git:/iso:/file: grammar).
+
+    Event-gate semantics (the streak-contraction-artifact fix, g-115-1383):
+    a recurring review goal wires `since_goal_last_achieved: <its own goal_id>`
+    so it fires only when its lane repo received NEW commits since the goal
+    last ran. After it runs, lastAchievedAt advances past the triggering
+    commit, so the next eval sees zero new commits and the selector filters
+    the goal until the next commit — replacing the time proxy that produced
+    repeated manual interval rebases (g-001-241 / g-001-243).
+
+    No clock-skew grace is applied (contrast file_exists_after): the commit
+    date and lastAchievedAt are written by the SAME local clock, and a grace
+    window would re-count the triggering commit on the next pass, re-creating
+    the very re-fire artifact this predicate eliminates. Comparison is strict
+    (commit_date > cutoff).
+
+    Optional `paths` (str or list) is a git pathspec scoping the count to code
+    files, excluding per-iteration agent-state churn (agents/**) that would
+    otherwise keep the gate permanently open. Optional `author` / `grep` map
+    to `git log --author` / `--grep`.
+    """
+    pid = p.get("id")
+    min_count = int(p.get("min_count", 1))
+    repo = p.get("repo") or str(PROJECT_ROOT)
+    repo_path = Path(repo) if os.path.isabs(str(repo)) else (PROJECT_ROOT / str(repo))
+
+    # Resolve cutoff: since_goal_last_achieved (event-gate) takes precedence.
+    since_goal = p.get("since_goal_last_achieved")
+    after_ref = p.get("after_ref")
+    if since_goal:
+        rec, disposition, _disp_status = _resolve_goal_referent(str(since_goal))
+        if rec is None:
+            # This branch needs the referent's TIMESTAMP as its cutoff, and an
+            # evicted goal has none to give (the census is an id set). So both
+            # "evicted" and "unknown" are unevaluable HERE, even though the
+            # sibling above can decide "evicted" on disposition alone — the two
+            # branches differ because one compares against an instant and the
+            # other only asks whether the prerequisite is done ().
+            return _unevaluable(
+                "vcs_commits_since", pid,
+                observed_value={"disposition": disposition},
+                reason=(f"since_goal_last_achieved goal {since_goal} is "
+                        f"{disposition} — no lastAchievedAt/completed_date is "
+                        "recoverable, so no cutoff can be computed"))
+        ts_str = rec.get("lastAchievedAt") or rec.get("completed_date")
+        if not ts_str:
+            return PredicateResult(False, "vcs_commits_since", pid,
+                                   observed_value={"status": rec.get("status")},
+                                   reason=f"goal {since_goal} has no lastAchievedAt/completed_date")
+        try:
+            cutoff = _to_local_naive(datetime.fromisoformat(str(ts_str)))
+        except (ValueError, TypeError):
+            return PredicateResult(False, "vcs_commits_since", pid,
+                                   reason=f"unparseable lastAchievedAt: {ts_str}")
+    elif after_ref:
+        cutoff = resolve_after_ref(after_ref)
+        if cutoff is None:
+            return _unevaluable("vcs_commits_since", pid,
+                                   reason=f"unresolvable after_ref: {after_ref}")
+    else:
+        return _unevaluable("vcs_commits_since", pid,
+                               reason="must specify since_goal_last_achieved or after_ref")
+
+    cmd = ["git", "-C", str(repo_path), "log", "--format=%cI"]
+    author = p.get("author")
+    if author:
+        cmd += ["--author", str(author)]
+    grep = p.get("grep")
+    if grep:
+        cmd += ["--grep", str(grep)]
+    paths = p.get("paths")
+    if paths:
+        if isinstance(paths, str):
+            paths = [paths]
+        cmd += ["--"] + [str(x) for x in paths]
+
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return PredicateResult(False, "vcs_commits_since", pid,
+                               reason=f"git invocation failed: {type(e).__name__}: {e}")
+    if out.returncode != 0:
+        return PredicateResult(False, "vcs_commits_since", pid,
+                               reason=f"git log rc={out.returncode} for repo {repo_path} (not a repo?)")
+
+    cutoff_ts = cutoff.timestamp()
+    count = 0
+    for line in out.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            cdt = _to_local_naive(datetime.fromisoformat(line))
+        except (ValueError, TypeError):
+            continue
+        if cdt.timestamp() > cutoff_ts:   # STRICT — no grace window (see docstring)
+            count += 1
+
+    passed = count >= min_count
+    return PredicateResult(
+        passed=passed,
+        type="vcs_commits_since",
+        predicate_id=pid,
+        observed_value={"commits_since": count, "cutoff": cutoff.isoformat(), "repo": str(repo_path)},
+        reason=("ok" if passed else
+                f"{count} commits since {cutoff.isoformat()} (need {min_count})"),
+    )
+
+
+def _pr_cache_path() -> Optional[Path]:
+    """Per-agent session cache for pr_merged probes. None when no agent bound
+    (predicate still evaluates live — just uncached)."""
+    agent = os.environ.get("MIND_AGENT", "").strip()
+    if not agent:
+        return None
+    d = _agent_dir(agent) / "session"
+    return d / "pr-merge-state-cache.json" if d.is_dir() else None
+
+
+def _pr_cache_load(path: Optional[Path]) -> dict:
+    if path is None or not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _pr_cache_store(path: Optional[Path], cache: dict) -> None:
+    if path is None:
+        return
+    try:
+        path.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+    except OSError:
+        pass  # cache is an optimization — never fail the predicate over it
+
+
+def _eval_pr_merged(p: dict) -> PredicateResult:
+    """Pass when GitHub PR `pr` in `repo` (owner/name) is MERGED.
+
+    Branch-per-goal estates (g-115-2593 / rb-3995): a foundation goal is
+    marked completed when its code lands on its OWN branch, so plain
+    blocked_by-on-completion reads the dependency as satisfied while the
+    substrate is still off-main. Stacked goals carry this predicate (WITHOUT
+    selector_skip) so the selector keeps them out of candidates until the
+    foundation PR actually merges; precondition-defer-recheck + the pre-claim
+    re-check then resurface them automatically post-merge.
+
+    States: MERGED -> pass (cached terminally). OPEN -> fail, re-probed after
+    `cache_ttl_minutes` (default 30). CLOSED-unmerged -> fail with an
+    abandoned-foundation warning (cached 24h — long enough to stop probe spam,
+    short enough that a reopened PR recovers within a day).
+
+    Probe: `gh pr view <pr> --repo <repo> --json state` (15s timeout). On
+    probe failure a stale cache entry is trusted (grace); with no cache the
+    predicate fails closed per library convention — the goal stays gated
+    until a gh-capable evaluation observes the merge.
+    """
+    pid = p.get("id")
+    repo = p.get("repo")
+    pr = p.get("pr")
+    if not isinstance(repo, str) or "/" not in repo:
+        return _unevaluable("pr_merged", pid,
+                               reason="missing/invalid repo (need owner/name)")
+    if not isinstance(pr, int) or isinstance(pr, bool) or pr <= 0:
+        return _unevaluable("pr_merged", pid,
+                               reason="missing/invalid pr (need positive int)")
+    ttl_open = float(p.get("cache_ttl_minutes", 30)) * 60
+    ttl_closed = 24 * 3600
+    key = f"{repo}#{pr}"
+    now = datetime.now()
+
+    cache_path = _pr_cache_path()
+    cache = _pr_cache_load(cache_path)
+    entry = cache.get(key)
+
+    def _verdict(state: str, source: str) -> PredicateResult:
+        if state == "MERGED":
+            return PredicateResult(True, "pr_merged", pid,
+                                   observed_value={"state": state, "source": source},
+                                   reason="ok")
+        if state == "CLOSED":
+            return PredicateResult(False, "pr_merged", pid,
+                                   observed_value={"state": state, "source": source},
+                                   reason=(f"PR {key} CLOSED without merge — foundation "
+                                           "abandoned; re-plan the dependency"))
+        return PredicateResult(False, "pr_merged", pid,
+                               observed_value={"state": state, "source": source},
+                               reason=f"PR {key} still {state} (not merged)")
+
+    if isinstance(entry, dict) and entry.get("state") in ("MERGED", "OPEN", "CLOSED"):
+        state = entry["state"]
+        try:
+            age = (now - datetime.fromisoformat(str(entry.get("checked_at")))).total_seconds()
+        except (ValueError, TypeError):
+            age = None
+        fresh = (state == "MERGED"
+                 or (age is not None and state == "OPEN" and age <= ttl_open)
+                 or (age is not None and state == "CLOSED" and age <= ttl_closed))
+        if fresh:
+            return _verdict(state, "cache")
+
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if out.returncode != 0:
+            raise OSError(f"gh rc={out.returncode}: {out.stderr.strip()[:120]}")
+        state = str(json.loads(out.stdout).get("state", "")).upper()
+        if state not in ("MERGED", "OPEN", "CLOSED"):
+            raise ValueError(f"unexpected PR state {state!r}")
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        if isinstance(entry, dict) and entry.get("state") in ("MERGED", "OPEN", "CLOSED"):
+            # Stale-cache grace: a failed probe trusts the last observation
+            # rather than flapping. Direction is safe either way — worst case
+            # the goal stays gated (OPEN) or surfaces (MERGED) one TTL late.
+            return _verdict(entry["state"], "stale-cache")
+        return PredicateResult(False, "pr_merged", pid,
+                               reason=f"gh probe failed, no cache: {type(e).__name__}: {e}")
+
+    cache[key] = {"state": state, "checked_at": now.strftime("%Y-%m-%dT%H:%M:%S")}
+    _pr_cache_store(cache_path, cache)
+    return _verdict(state, "probe")
+
+
+def _eval_not_machine_checkable(p: dict) -> PredicateResult:
+    """An author's explicit 'this needs a human/LLM to judge' ().
+
+    Returns passed=True so a single honest declaration cannot make a goal
+    permanently uncloseable — that failure mode (unknown type -> passed=False,
+    all_passed=all(...)) is precisely what drove authors to fake a checkable
+    type in the first place. The truth is carried in observed_value, not hidden:
+    `machine_checkable: False` says plainly that NOTHING was verified here and
+    the LLM verify phase still owes the real work. Consumers MUST surface it
+    rather than count it as evidence — a caller reading only `passed` is no
+    worse off than today, and one reading observed_value learns it must
+    escalate."""
+    return PredicateResult(
+        passed=True,
+        type="not_machine_checkable",
+        predicate_id=p.get("id"),
+        observed_value={"machine_checkable": False,
+                        "requires_llm_verification": True,
+                        "declared_as": p.get("_aliased_from", p.get("type"))},
+        reason="declared not machine-checkable — LLM verify phase owes this one",
+    )
+
+
+PREDICATE_TYPES: Dict[str, Callable[[dict], PredicateResult]] = {
+    "file_exists_after":    _eval_file_exists_after,
+    "command_succeeds":     _eval_command_succeeds,
+    "goal_completed_after": _eval_goal_completed_after,
+    "file_check":           _eval_file_check,
+    "metric_threshold":     _eval_metric_threshold,
+    "after_time":           _eval_after_time,
+    "vcs_commits_since":    _eval_vcs_commits_since,
+    "pr_merged":            _eval_pr_merged,
+    "not_machine_checkable": _eval_not_machine_checkable,
+}
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+def evaluate(predicate: dict) -> PredicateResult:
+    """Evaluate one structured precondition. Never raises."""
+    if not isinstance(predicate, dict):
+        return _unevaluable("invalid", None,
+                               reason=f"not a dict: {type(predicate).__name__}")
+    # Vocabulary normalization happens HERE, at the single dispatch chokepoint,
+    # so every caller (selector filter, pre-claim recheck, verify-check-eval)
+    # gets it without needing to know it exists. Non-mutating — the stored
+    # record is never rewritten ().
+    predicate = normalize_check(predicate)
+    ptype = predicate.get("type", "")
+    handler = PREDICATE_TYPES.get(ptype)
+    if handler is None:
+        return _unevaluable(ptype or "missing", predicate.get("id"),
+                               reason="unknown predicate type")
+    try:
+        return handler(predicate)
+    except Exception as e:
+        return _unevaluable(ptype, predicate.get("id"),
+                               reason=f"evaluator error: {type(e).__name__}: {e}")
+
+
+def evaluate_all(predicates: List[dict], *, mode: str = "fail_fast",
+                 include_skippable: bool = True) -> List[PredicateResult]:
+    """Evaluate a list of predicates.
+
+    mode='fail_fast' stops at first failure. mode='all' evaluates every one.
+    include_skippable=False drops predicates with selector_skip=True before
+    evaluating — used by the goal-selector filter to skip expensive checks.
+    """
+    results: List[PredicateResult] = []
+    for p in predicates:
+        if not include_skippable and isinstance(p, dict) and p.get("selector_skip"):
+            continue
+        r = evaluate(p)
+        results.append(r)
+        if mode == "fail_fast" and not r.passed:
+            break
+    return results
+
+
+# ---------------------------------------------------------------------------
+# CLI (debug / SKILL pseudocode helper)
+# ---------------------------------------------------------------------------
+
+def _cli_goal(goal_id: str, types_filter: str = "structured") -> int:
+    """Evaluate preconditions for a single goal by ID. Prints JSON.
+
+    Lookup order: world live queue, then agent live queue (if bound).
+    The archive is intentionally not searched — precondition evaluation
+    only makes sense for goals still in play.
+
+    Empty-results contract (g-302-03 — documents the upstream semantics
+    that g-302-02's bash-enforced precondition-defer-recheck explicitly
+    works around):
+
+        Exit 0 from this CLI means "all evaluated predicates passed
+        OR no predicates were evaluated (vacuous truth)". The final
+        `return 0 if all(...) else 1` is mathematically correct —
+        Python's `all([])` returns True — but semantically ambiguous
+        for callers that treat exit 0 as "everything checked out
+        and the goal is unblocked".
+
+        Callers that need "at least one predicate evaluated" must
+        inspect the JSON `results` array length BEFORE trusting the
+        exit code. goal-selector.py demonstrates the correct upstream
+        pattern at L981 (`if struct_pcs:` pre-filter), and
+        precondition-defer-recheck.py mirrors it (struct_pc_count==0
+        → SKIP with reason "no structured preconditions to evaluate
+        — defer is free-form, LLM judgment required").
+
+        Phase 0.5b.3 of aspirations-precheck/SKILL.md previously
+        relied on this CLI's exit code alone and would false-clear
+        free-form defers. g-302-02 replaced that loop with the
+        in-process bash-enforced sweep specifically to avoid this
+        ambiguity. See `core/scripts/precondition-defer-recheck.py`
+        for the canonical pre-filter + evaluate_all + clear pattern.
+    """
+    import aspirations as asp_mod  # noqa: F401  (read_jsonl / find_goal below)
+
+    # Same observer-independence fix as _goal_queue_paths' own docstring
+    # describes (, defect 2): this CLI is what outcome 2 of that goal
+    # says to demonstrate the fix WITH, so it must not itself be blind to a
+    # goal that lives in another agent's queue or in the archive.
+    search_paths = _goal_queue_paths()
+
+    for path in search_paths:
+        if not Path(path).exists():
+            continue
+        items = asp_mod.read_jsonl(path)
+        res = asp_mod.find_goal_in_aspirations(items, goal_id)
+        if not res:
+            continue
+        goal = res[2]["goals"][res[1]]
+        pcs = goal.get("verification", {}).get("preconditions") or []
+        if types_filter == "structured":
+            pcs = [p for p in pcs if isinstance(p, dict) and "type" in p]
+        results = [r.to_dict() for r in evaluate_all(pcs, mode="all")]
+        print(json.dumps({"goal_id": goal_id, "results": results}, indent=2, default=str))
+        # Vacuous-truth: all([]) == True, so an empty results list returns 0
+        # (no structured preconditions to evaluate). Cross-references:
+        # goal-selector.py L981 (if struct_pcs: pre-filter) +
+        # precondition-defer-recheck.py (empty struct_pcs → SKIP, NOT clear) +
+        # aspirations-precheck/SKILL.md Phase 0.5b.3 +  (the bash-
+        # enforced sweep that exists specifically to avoid relying on this
+        # exit code alone). See _cli_goal docstring for the full contract.
+        return 0 if all(r["passed"] for r in results) else 1
+
+    print(json.dumps({"goal_id": goal_id, "error": "not found"}, indent=2))
+    return 2
+
+
+def _cli_predicate(raw_json: str) -> int:
+    try:
+        p = json.loads(raw_json)
+    except json.JSONDecodeError as e:
+        print(json.dumps({"error": f"invalid JSON: {e}"}))
+        return 2
+    result = evaluate(p)
+    print(json.dumps(result.to_dict(), indent=2, default=str))
+    return 0 if result.passed else 1
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="Evaluate structured preconditions.")
+    grp = ap.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--goal", help="Goal ID to evaluate preconditions for")
+    grp.add_argument("--predicate", help="One predicate as JSON string")
+    ap.add_argument("--types", default="structured",
+                    help="structured | all (default: structured)")
+    args = ap.parse_args()
+
+    if args.goal:
+        sys.exit(_cli_goal(args.goal, args.types))
+    else:
+        sys.exit(_cli_predicate(args.predicate))
+
+
+if __name__ == "__main__":
+    main()

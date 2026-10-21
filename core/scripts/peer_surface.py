@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+"""peer_surface.py -- summarize the cross-deployment channel for /prime.
+
+Reads board JSONL on stdin (concatenated output of one or more
+`board-read.sh --json` calls) and emits a compact peer summary.
+
+Config arrives via the environment (guard-165: never interpolate shell values
+into Python source):
+  PEER_SELF_ENV   -- this deployment's ENVIRONMENT_ID (e.g. "ayoai-mind")
+  PEER_REGISTRY   -- JSON object {env_id: backend} from core/config/environments/
+  PEER_ROSTER     -- comma-separated live local agent names (team-state roster)
+  PEER_WINDOW     -- human label for the scan window (e.g. "7d"), display only
+  PEER_JSON       -- "1" to emit JSON instead of display lines
+
+See core/config/conventions/cross-deployment-channel.md.
+
+THREE measured traps this file exists to encode (g-115-3927, 2026-07-30):
+
+1. `board-read.sh --json` emits JSONL (one object per line), NOT a JSON array.
+   `json.load()` raises "Extra data" on line 2. A naive parse wrapped in
+   try/except returns ZERO rows -- a silent false zero that reads as "no peers
+   exist", which is the exact belief this surface exists to correct (rb-245).
+
+2. Do NOT filter peer traffic by tag. `cross-deployment` appears on 0 of 139
+   inbound posts; a tag query returns empty and reads as "the channel does not
+   exist" -- a confident wrong answer about real traffic.
+
+3. "author not in local roster" OVER-counts. Measured over 7d on coordination,
+   two non-roster authors (`investigate`, `meta-tiebreaker`) were LOCAL posts
+   whose author field captured a fragment of a goal title
+   ("Claiming g-115-3007: Investigate: ..."). They are not peers. Rather than
+   denylisting them, this module attributes a bare author to a deployment only
+   when that same agent name is independently observed in `<agent>@<env-id>`
+   form. A peer agent attributes (it also posts as `<agent>@<peer-env>`); `investigate`
+   does not, so it is reported separately as unattributed rather than silently
+   counted or silently dropped.
+
+A FOURTH THING, ADDED g-115-12070 (2026-10-06): LOCAL PEER COPIES. A `local` peer
+is a plain file on THIS box, and peer-board-post exits 0 whether or not anything
+ever delivers it: ten posts sat five days in a copy nobody committed. For each
+local peer whose world resolves here (PEER_WORLD_<ENV_ID>, or `peer_world_path:`
+in the registry, through the poster's own resolver) this reports how many of OUR
+posts have not left that copy. See local_copy_report.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+
+def parse_jsonl(stream):
+    """Parse concatenated JSONL. Trap 1: this is NOT a JSON array."""
+    rows = []
+    for line in stream:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except (ValueError, TypeError):
+            continue
+    return rows
+
+
+def split_author(author):
+    """`agent@env-id` -> (agent, env-id). Bare -> (agent, None).
+
+    Split on the FIRST '@' only: every registry env-id contains a hyphen, which
+    is why '@' is the separator rather than '-' (an `alpha-ayoai-mind` form
+    cannot be split back into agent+env unambiguously).
+    """
+    text = str(author or "")
+    if "@" in text:
+        agent, _, env = text.partition("@")
+        return agent, env or None
+    return text, None
+
+
+def parse_routing_tag(tag):
+    """One board ROUTING TAG -> (agent, env-id|None).
+
+    Strips an optional `requires_action_by:` prefix, then defers to
+    split_author so the tag rule and the author rule can never disagree about
+    where the boundary is.
+    """
+    text = str(tag or "")
+    if text.startswith("requires_action_by:"):
+        text = text.split(":", 1)[1]
+    return split_author(text)
+
+
+# The CLOSED set of English routing verbs. A `<prefix>:<name>` tag is an
+# ADDRESSING ATTEMPT only when its prefix is one of these; every other prefix is
+# structured metadata and must stay silent ().
+#
+# ENUMERATE THE CLOSED THING, NOT THE OPEN ONE — that is the whole design, and
+# the two rejected alternatives both got it backwards. Board tags are free text
+# under no schema obligation, so the set of METADATA prefixes is open and grows
+# without bound; the set of English words meaning "send this to" is closed and
+# ~10 long. guard-2499's tell ("count the DISTINCT shapes the corpus already
+# contains") measured 44 distinct metadata prefixes across 1,289 distinct tags —
+# its stated threshold for "widening by enumeration cannot work".
+#
+# MEASURED 2026-08-16 (zeta, hostname cc-02, uname -r 6.8.0-137-generic), full
+# live corpus, 9,898 board posts over 720h on findings+coordination. The prior
+# predicate warned on ANY unrecognised colon prefix: 1,860 posts / 3,710 tag
+# instances, of which 3,575 were clear false positives — 2.8% precision. Four
+# candidates, all keeping 100% recall of the 104 genuine mis-addresses:
+#   allowlist metadata prefixes (from:/severity:/affects:/target:/action_type:)
+#                                                     -> 222 false firings left
+#   goal-id carve-out on the value                    -> 2,626 left
+#   value-is-a-known-agent-identity                   -> 0 left, but it breaks
+#     `test_no_roster_is_consulted` by construction, and that test pins a
+#     DELIBERATE decision (see the docstring below) — an unknown peer name is
+#     the case most likely to be mis-addressed, so it must still flag
+#   THIS (closed address-verb prefix set)             -> 0 left, 100% precision,
+#     and every previously-pinned behaviour unchanged
+#
+# `from:` needs no special case any more: it is provenance, not an address verb,
+# so the verb set subsumes the former `_NON_ROUTING_PREFIXES` denylist. Keeping
+# both would put two policies on one decision (communication-clarity rule 5).
+#
+# `routed` was added by this goal's OWN Q2 recall check, which is the reason to
+# run one: of the 3,606 instances this narrowing drops, 27 carry a value that
+# names a live agent, and 21 of those sit on a post with no properly-routing tag
+# at all. Read verbatim, all but two are ATTRIBUTIVE — `agent:zeta` on a finding
+# ABOUT zeta, `lane:alpha` emitted mechanically by blocked-signal-resolution-check,
+# `credit:foxtrot`, `cross-agent:echo`. Those are nouns, they were never delivery
+# attempts, and admitting them would re-open the metadata set this design closes.
+# `routed:` is the exception and it is decided on evidence, not symmetry: both
+# live instances (`routed:alpha` msg-20260718-090942-echo-3666, `routed:bravo`
+# msg-20260718-093054-echo-3670) are `insight_trigger` posts carrying NO
+# `requires_action_by:`, so aspirations-select Phase 2.07 SKIPped them and the
+# triggers reached nobody — exactly the defect this helper exists to catch. It is
+# also the past participle of `route`, already in the set, so it costs no new
+# policy. Net: +2 genuine, +0 false, measured on the same 9,917-post corpus.
+_ADDRESS_VERBS = frozenset({
+    "to", "cc", "fyi", "for", "fwd", "forward", "forward-to", "route",
+    "route-to", "routed", "relay", "relay-to", "notify", "attn",
+    "addressed-to", "deliver-to",
+})
+
+# The hyphenated attempt. Measured: 3 of the 6 stranded 2026-08-11 relays used
+# `relay-to-omni`, which parses to agent `relay-to-omni` and contains no colon,
+# so the colon rule alone cannot see it.
+_HYPHEN_ROUTING_RE = re.compile(
+    r"^(?:relay|forward|fwd|to|cc|fyi|route)-to-(?P<name>[a-z0-9][a-z0-9._-]*)$"
+)
+
+
+def suspected_routing_tags(tags):
+    """Tags that LOOK like an address but route to NOBODY -> [(tag, agent)].
+
+    THE DEFECT THIS NAMES (measured 2026-08-11, six posts over ten days by four
+    different agents): `requires_action_by:` is the ONLY prefix parse_routing_tag
+    strips, so `forward-to:<agent>@<peer-env>` parses to agent `forward-to:<agent>` and
+    matches nothing. Board tags are free-form, so the poster gets NO feedback at
+    all — the message looks addressed and reaches no one.
+
+    NO ROSTER IS CONSULTED, deliberately. Requiring a roster would make this
+    silently weaker exactly where it matters most — a peer agent this world does
+    not enumerate is the case most likely to be mis-addressed. That is why
+    `forward-to:nobody-has-ever-heard-of-me` must still flag, and why the
+    otherwise-attractive "warn only when the value names a known agent" fix is
+    rejected: it scores perfectly on the corpus and is wrong on the case the
+    corpus does not contain.
+
+    THE PREFIX, NOT THE VALUE, IS THE DISCRIMINATOR (g-115-6347). The clause
+    above once read "a colon SURVIVING parse_routing_tag is already proof that a
+    prefix was used and not recognised". That inference is FALSE, and it made
+    this helper wrong 97% of the time: an unrecognised prefix is proof of a
+    prefix, never proof of an ADDRESS. `severity:enables` and `affects:g-326-292`
+    survive the parse and address nobody because they were never addressing
+    anyone. So a colon tag is an addressing attempt only when its prefix is in
+    `_ADDRESS_VERBS` (see the measurement there: 3,710 firings -> 135, precision
+    2.8% -> 100%, recall unchanged at 104/104).
+
+    WHAT THE NOISE WAS HIDING, which is the reason this mattered: `for:<agent>`
+    routes to nobody and appears 71 times across five agents — the single largest
+    genuine mis-address in the corpus, and larger than every previously-known
+    form combined (`to:` 13, `forward-to:` 13, `relay-to-` 5, `fyi:` 1). It was
+    invisible because it sat under 3,575 false firings. An advisory this noisy
+    does not merely get ignored; it conceals its own true positives.
+
+    THE SUPPRESSION CLAUSE IS LOAD-BEARING, and without it this helper would
+    cry wolf on correctly-addressed posts. Consumers test tags with `any()`, so
+    ONE routing tag is enough: a post carrying both `<agent>` and `to:<agent>@<peer-env>`
+    routes fine and must NOT warn. Measured on a live post
+    (msg-20260814-163801-bravo-5214, answering a peer's urgent question) which
+    carries exactly that pair — reading the broken tag alone would have raised a
+    false alarm on a message that was delivered.
+    """
+    tag_list = [str(t) for t in (tags or [])]
+    routed = set()
+    suspects = []
+    for tag in tag_list:
+        agent, _env = parse_routing_tag(tag)
+        agent = agent or ""
+        if ":" in agent:
+            if agent.split(":", 1)[0].strip().lower() not in _ADDRESS_VERBS:
+                # Structured metadata (severity:, affects:, target:, from:, ...).
+                # Not an addressing attempt — stay silent, and do NOT add it to
+                # `routed` either: its value is not an agent.
+                continue
+            suspects.append((tag, agent.rsplit(":", 1)[1]))
+            continue
+        hyphen = _HYPHEN_ROUTING_RE.match(agent)
+        if hyphen:
+            suspects.append((tag, hyphen.group("name")))
+            continue
+        # A tag that parses to a bare name is a live address for that name.
+        if agent:
+            routed.add(agent)
+    # BOTH SIDES OF THIS JOIN MUST DRAW FROM THE SAME NAMESPACE (guard-1942).
+    # The FLAG path already case-normalises its half — the verb is matched as
+    # `.strip().lower()`, so `FOR:zeta` is recognised. The SILENCE path did not,
+    # so `for:Zeta` + a rescuing bare `zeta` compared "Zeta" against {"zeta"} and
+    # WARNED ON A POST THAT ROUTES FINE. Case-insensitive on one side of a
+    # membership test and not the other is a false positive in the one predicate
+    # whose entire value is precision — and re-arming FP noise here re-arms the
+    # rb-8030 mechanism (the fleet learns to ignore the advisory, and the class it
+    # detects goes permanently unseen). Compared lowered; `who` is RETURNED in its
+    # original case because callers print the tag verbatim.
+    routed_ci = {r.lower() for r in routed}
+    return [(tag, who) for tag, who in suspects
+            if who and who.lower() not in routed_ci]
+
+
+def routing_tag_targets_agent(tag, agent_name, self_env):
+    """Does one board tag route work to `agent_name` on THIS deployment?
+
+    Accepts BOTH addressing forms, which is the whole point (g-115-4188):
+      bare       -- `zeta`, `requires_action_by:zeta`
+      qualified  -- `zeta@ayoai-mind`, `requires_action_by:zeta@ayoai-mind`
+
+    The qualified form is what cross-deployment-channel.md RECOMMENDS for a
+    collision-set agent (a name declared by more than one deployment's roster),
+    and insight-trigger-sweep.py's refusal path actively tells posters to write
+    it. The consumers this replaced tested `f"requires_action_by:{agent}" in
+    tags` (or `parsed != agent`) -- exact string equality, which the qualified
+    form fails. So bare was LOUDLY REFUSED upstream while qualified was
+    SILENTLY DROPPED downstream: a pincer, in which qualifying posts to satisfy
+    the sweep converts a visible failure into an invisible one.
+
+    NOT A PATTERN MATCH (guard-2860). The comparison is component-wise equality
+    on a parsed (agent, env) pair -- never a prefix, glob, or startswith. A
+    `split("@")[0] == agent_name` shortcut would admit `zeta@<peer-env>`, i.e. a
+    PEER DEPLOYMENT's same-named agent, as if it were the local one. The
+    cardinality of what this newly admits is therefore a property of the CODE
+    (exactly the self-env-qualified form) and not of whatever is on disk.
+
+    UNRESOLVABLE self_env FAILS OPEN, AND DELIBERATELY DIVERGES FROM THE SWEEP
+    (guard-1562 -- name what each direction newly admits or refuses).
+    insight-trigger-sweep.py REFUSES an explicit @env target when
+    ENVIRONMENT_ID is unresolvable, which is right for the sweep: its action is
+    FILING A GOAL, so a wrong route is a durable cross-deployment mutation, and
+    its refusal is recoverable because it names the post. The consumers here
+    print an advisory / decide whether to surface work to their own agent. A
+    false positive is one dismissible line; a false negative is a silent
+    lane-skip of a directive aimed at this agent -- the guard-1310 incident
+    class. Different action, different fail-safe direction. Do NOT "align" the
+    two by copying the sweep's posture.
+    """
+    agent, env = parse_routing_tag(tag)
+    if agent != agent_name:
+        return False
+    if env is None:
+        return True          # bare -> unchanged behavior (353 of 360 live tags)
+    if not self_env:
+        # FALSY, not `is None` (fresh-eyes on this file's own first cut). Both
+        # live callers pass _paths.ENVIRONMENT_ID, whose trailing `or None`
+        # normalizes falsy to None -- so `is None` was correct for them and the
+        # gap was LATENT, never live. But the contract above is "unresolvable
+        # fails OPEN", and a caller writing the natural
+        # os.environ.get("ENVIRONMENT_ID", "") would hand us "" and get
+        # fail-CLOSED: every qualified tag silently dropped, the exact defect
+        # this function exists to fix, in the opposite direction and invisible.
+        return True
+    return env == self_env   # @self-env is me; @peer-env is not
+
+
+def classify(rows, self_env, registry, roster):
+    """Partition board rows into confirmed-peer / attributed / unattributed."""
+    peer_envs = {e for e in registry if e != self_env}
+    roster = set(roster)
+
+    # Pass 1: agents independently observed in explicit <agent>@<env> form.
+    # This is the evidence that lets a bare author be attributed in pass 2.
+    marked = {}  # agent -> env
+    for row in rows:
+        agent, env = split_author(row.get("author"))
+        if env and env in peer_envs:
+            marked[agent] = env
+
+    confirmed = 0            # explicit @env-id form
+    attributed = 0           # bare, but the agent posts under @env-id elsewhere
+    unattributed = {}        # bare, non-roster, no @-form evidence -> NOT counted
+    unregistered_envs = {}   # marked with an env-id ABSENT from the registry
+    by_env = {}
+    by_channel = {}
+
+    for row in rows:
+        agent, env = split_author(row.get("author"))
+        if env and env in peer_envs:
+            confirmed += 1
+        elif env is None and agent not in roster and agent in marked:
+            env = marked[agent]
+            attributed += 1
+        else:
+            if env is None and agent and agent not in roster:
+                unattributed[agent] = unattributed.get(agent, 0) + 1
+            elif env and env != self_env:
+                # An env-id we do not have registered. Do NOT count it as peer
+                # traffic -- we cannot vouch for a deployment we have no record
+                # of -- but NEVER drop it silently either. This is the highest-
+                # signal event this surface can observe (a deployment nobody
+                # registered is posting here), and the first draft discarded it
+                # with zero trace: not counted, not reported, indistinguishable
+                # from no traffic at all. That is the same silent-zero class the
+                # module docstring exists to prevent, so it must not reappear as
+                # the handling of an UNKNOWN peer. (guard-1616: account for what
+                # an aggregate excluded.)
+                unregistered_envs[env] = unregistered_envs.get(env, 0) + 1
+            continue
+        by_env[env] = by_env.get(env, 0) + 1
+        channel = str(row.get("channel") or "?")
+        by_channel[channel] = by_channel.get(channel, 0) + 1
+
+    return {
+        "inbound_total": confirmed + attributed,
+        "confirmed": confirmed,
+        "attributed": attributed,
+        "by_env": by_env,
+        "by_channel": by_channel,
+        "unattributed": unattributed,
+        "unregistered_envs": unregistered_envs,
+    }
+
+
+# A post of ours still held back in a local peer copy after this long has not left this box.
+# 24h sits far above the push cadence of a peer that runs from the copy (iteration-push.sh:
+# every 5 commits or 20 minutes) and above the few hours a naive timestamp can be off by
+# (), so it fires on a stalled copy and not on one that is merely between pushes.
+LOCAL_COPY_HELD_HOURS = 24
+
+
+def _report(peer, world, status, detail="", **extra):
+    rep = {"peer": peer, "world": str(world), "status": status, "ref": None,
+           "checked": 0, "held": [], "unreadable": 0, "detail": detail}
+    rep.update(extra)
+    return rep
+
+
+def _git(world, *args):
+    """git inside `world` -> (returncode, stdout). A timeout RAISES: a probe that did not
+    finish must surface as an error, never read as a clean copy."""
+    proc = subprocess.run(["git", "-C", str(world), *args], capture_output=True, timeout=10)
+    return proc.returncode, proc.stdout.decode("utf-8", "replace")
+
+
+def local_copy_report(peer, world, self_env, now, min_age_hours=LOCAL_COPY_HELD_HOURS):
+    """Which of OUR posts are still held back in this box's copy of a local peer's world?
+
+    WHY (g-115-12070, guard-7610). peer-board-post writes a `local` peer as a plain file on
+    THIS box and exits 0, which reads as "delivered". When that copy is a git checkout that
+    nothing commits or pushes, every post sits there for good: ten sat five days. Nothing said
+    so, because the scheduled caller discards the tool's output and keeps only the exit code.
+
+    WHAT THIS MEASURES is delivery, not the peer's health. A line of ours is HELD when it is in
+    the working copy but not in the branch's upstream (HEAD when none is set), so a post
+    committed here but never pushed counts and a pushed one does not. Quiet is not dead: a peer
+    stopped overnight leaves a valid mailbox, and "the copy's last commit is old" would not
+    detect this anyway, since any pull makes it fresh (4 hours old on a copy whose last peer
+    write was five days back). A held line older than `min_age_hours` is a fact whatever caused it.
+
+    Only lines stamped with OUR origin_env count, and only in git-TRACKED board files. An
+    untracked copy has no commit path, so "not delivered" cannot be inferred; that is reported
+    as not checkable, never as clean (guard-1947). Timestamps are naive local time, so an age
+    can be off by the writer's UTC offset (g-115-12131); 24h is chosen to dwarf that.
+
+    status: ok | held | not-tracked | not-a-git-checkout | no-board | error
+    """
+    if not self_env:
+        return _report(peer, world, "error",
+                       "this deployment's environment id is unknown, so its posts cannot be recognised")
+    if not (Path(world) / "board").is_dir():
+        return _report(peer, world, "no-board", "it has no board/ directory")
+    rc, _ = _git(world, "rev-parse", "--is-inside-work-tree")
+    if rc != 0:
+        return _report(peer, world, "not-a-git-checkout",
+                       "it is not a git checkout, so delivery cannot be inferred")
+    rc, listing = _git(world, "ls-files", "--", "board/*.jsonl")
+    if rc != 0:
+        return _report(peer, world, "error", "git ls-files exited %d" % rc)
+    tracked = [ln for ln in listing.splitlines() if ln.strip()]
+    if not tracked:
+        return _report(peer, world, "not-tracked",
+                       "its board files are not tracked by git, so delivery cannot be inferred")
+    # Prefer the branch's upstream: a post committed here but never pushed has not left either.
+    rc, _ = _git(world, "rev-parse", "--verify", "-q", "@{u}")
+    ref, label = ("@{u}", "upstream") if rc == 0 else ("HEAD", "HEAD")
+    # ONE diff for every board file: on Windows each git call costs ~80 ms, and a per-file
+    # loop over 11 files added 1.1 s to every session start on a box with a pointer set.
+    rc, diff = _git(world, "diff", "--no-color", "--no-ext-diff", "-U0", ref, "--", "board/*.jsonl")
+    if rc not in (0, 1):
+        return _report(peer, world, "error", "git diff exited %d" % rc)
+    held, unreadable = [], 0
+    for line in diff.splitlines():
+        if not line.startswith("+") or line.startswith("+++") or not line[1:].strip():
+            continue
+        try:
+            rec = json.loads(line[1:])
+        except ValueError:
+            unreadable += 1
+            continue
+        if not isinstance(rec, dict) or rec.get("origin_env") != self_env:
+            continue
+        try:
+            stamped = datetime.strptime(str(rec.get("timestamp")), "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            unreadable += 1
+            continue
+        age = (now - stamped).total_seconds() / 3600.0
+        if age >= min_age_hours:
+            held.append({"id": rec.get("id"), "channel": rec.get("channel") or "?",
+                         "timestamp": rec.get("timestamp"), "age_hours": round(age, 1)})
+    return _report(peer, world, "held" if held else "ok", ref=label, checked=len(tracked),
+                   held=held, unreadable=unreadable)
+
+
+def check_local_copies(registry, self_env, now=None):
+    """One report per `local` peer whose world resolves on THIS box; nothing for the rest.
+
+    Silent for a peer with no pointer here, which is the common case: most boxes host no peer.
+    Anything else that goes wrong is REPORTED, never swallowed. /prime treats this surface as
+    observability, so a failure here must degrade to a visible line and never take the lines
+    above it down (the module's fail-open contract; a bare except that returned nothing would
+    read as "no stranded posts", the false zero this file exists to prevent).
+    """
+    now = now or datetime.now()
+    try:
+        # Lazy: peer_world_path is THE resolver the poster writes through, so this looks
+        # at exactly the copy a post would have gone into.
+        import peer_board_post
+    except Exception as exc:  # noqa: BLE001
+        return [_report("*", "", "error", "could not load the poster's path resolver (%s: %s)"
+                        % (type(exc).__name__, str(exc)[:80]))]
+    reports = []
+    for peer in sorted(e for e in registry if e != self_env and registry.get(e) == "local"):
+        world = ""
+        try:
+            # A regex, not a YAML parser: the choice peer-surface.sh makes for the registry's
+            # other fields, so /prime never needs a YAML dependency.
+            try:
+                text = (peer_board_post.ENV_REGISTRY / ("%s.yaml" % peer)).read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            m = re.search(r"^peer_world_path:[ \t]*(.+)$", text, re.MULTILINE)
+            declared = m.group(1).split("#", 1)[0].strip().strip("'\"") if m else ""
+            world = peer_board_post.peer_world_path(peer, {"peer_world_path": declared})
+            if world is None:
+                continue
+            reports.append(local_copy_report(peer, world, self_env, now))
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 -- fail open, but visibly
+            reports.append(_report(peer, world or "", "error",
+                                   "%s: %s" % (type(exc).__name__, str(exc)[:80])))
+    return reports
+
+
+def main():
+    self_env = os.environ.get("PEER_SELF_ENV", "").strip()
+    try:
+        registry = json.loads(os.environ.get("PEER_REGISTRY") or "{}")
+    except (ValueError, TypeError):
+        registry = {}
+    roster = [a for a in (os.environ.get("PEER_ROSTER") or "").split(",") if a.strip()]
+    roster = [a.strip() for a in roster]
+    window = os.environ.get("PEER_WINDOW", "").strip() or "window"
+
+    result = classify(parse_jsonl(sys.stdin), self_env, registry, roster)
+    peers = sorted(e for e in registry if e != self_env)
+    result["peers"] = peers
+    result["self_env"] = self_env
+    result["self_backend"] = registry.get(self_env)
+    result["registry"] = registry
+    result["local_copies"] = check_local_copies(registry, self_env)
+
+    if os.environ.get("PEER_JSON") == "1":
+        print(json.dumps(result, sort_keys=True))
+        return 0
+
+    if not peers:
+        # No registry read (or a single-entry registry): say so plainly rather
+        # than printing "0 peers", which reads as a measurement of isolation.
+        print("Peers: registry unreadable or self-only — "
+              "see core/config/conventions/cross-deployment-channel.md")
+        return 0
+
+    peer_desc = ", ".join("%s:%s" % (e, registry.get(e) or "?") for e in peers)
+    self_desc = "%s:%s" % (self_env or "?", registry.get(self_env) or "?")
+    print("Peers: %d registered (%s) | self=%s" % (len(peers), peer_desc, self_desc))
+
+    if result["inbound_total"]:
+        ranked = sorted(result["by_env"].items(), key=lambda kv: -kv[1])
+        if len(ranked) == 1:
+            envs = ranked[0][0]
+        else:
+            envs = ", ".join("%s %d" % (e, n) for e, n in ranked)
+        chans = ", ".join(
+            "%s %d" % (c, n)
+            for c, n in sorted(result["by_channel"].items(), key=lambda kv: -kv[1])
+        )
+        print("Inbound (%s): %d posts from %s [%s]"
+              % (window, result["inbound_total"], envs, chans))
+    else:
+        # Absence of recent traffic is NOT absence of a channel. Say which.
+        print("Inbound (%s): none — channel is live but quiet this window" % window)
+
+    if result["unregistered_envs"]:
+        # Loud on purpose, and placed ABOVE the excluded-author footnote: an
+        # unknown deployment posting here is more interesting than any count on
+        # the line above it.
+        detail = ", ".join(
+            "%s x%d" % (e, n)
+            for e, n in sorted(result["unregistered_envs"].items(), key=lambda kv: -kv[1])
+        )
+        print("  /!\\ %d post(s) from UNREGISTERED deployment(s): %s"
+              % (sum(result["unregistered_envs"].values()), detail))
+        print("      Not counted above (cannot vouch for an unregistered peer). "
+              "If real, add to core/config/environments/.")
+
+    if result["unattributed"]:
+        top = sorted(result["unattributed"].items(), key=lambda kv: -kv[1])[:3]
+        print("  (excluded %d non-roster author(s) with no deployment marker: %s)"
+              % (len(result["unattributed"]),
+                 ", ".join("%s x%d" % (a, n) for a, n in top)))
+
+    # Local peer copies: shown only for a peer whose world resolves on this box, so an
+    # ordinary box prints nothing here. A copy that checks out clean still gets one line,
+    # as a positive control: no line at all would be indistinguishable from a check that
+    # never ran (guard-1947).
+    for rep in result["local_copies"]:
+        peer, where = rep["peer"], rep["world"]
+        extra = " [%d changed line(s) unreadable]" % rep["unreadable"] if rep["unreadable"] else ""
+        if rep["status"] == "held":
+            held = sorted(rep["held"], key=lambda h: -h["age_hours"])
+            hours = int(held[0]["age_hours"])
+            age = "%dd %dh" % (hours // 24, hours % 24) if hours >= 24 else "%dh" % hours
+            ids = ", ".join(str(h["id"]) for h in held[:3]) + (" ..." if len(held) > 3 else "")
+            print("  /!\\ %s: this box's copy of its world (%s) holds %d post(s) of ours that "
+                  "have not left it, oldest %s: %s%s" % (peer, where, len(held), age, ids, extra))
+            print("      A local copy delivers only when it is committed and pushed, or the peer "
+                  "runs from it. Read them back on the peer's own board; if that copy is idle, "
+                  "remove the pointer to it (PEER_WORLD_%s, or peer_world_path in "
+                  "core/config/environments/%s.yaml)." % (peer.upper().replace("-", "_"), peer))
+        elif rep["status"] == "ok":
+            print("  %s: local copy at %s holds none of our posts back past %dh "
+                  "(%d board file(s) checked against %s)%s"
+                  % (peer, where, LOCAL_COPY_HELD_HOURS, rep["checked"], rep["ref"], extra))
+        elif rep["status"] == "error":
+            print("  %s: local copy check failed (%s)" % (peer, rep["detail"]))
+        else:
+            print("  %s: local copy at %s: delivery not checked (%s)" % (peer, where, rep["detail"]))
+
+    print("Cross via core/scripts/peer-board-post.sh "
+          "(convention: core/config/conventions/cross-deployment-channel.md)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

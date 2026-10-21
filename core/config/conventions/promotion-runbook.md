@@ -1,0 +1,634 @@
+# Promotion Runbook — Frontier → Seed → Downstream
+
+Operator procedure for promoting a framework release one or two hops down the
+chain. The CHAIN itself (which repo is frontier/seed/downstream, who signs off,
+what omni may not do) is `.claude/rules/promotion-cycle.md`; plant blast-radius
+classes are the `seed-plant-living-prod-safety` tree node. THIS file is the
+step-by-step run: what to execute, what each gate's output means, and — the
+part that used to be re-derived by hand every run — how to triage a
+DO-NOT-PROMOTE plan verdict mechanically.
+
+Distilled from the 2026-07-30 → 2026-08-01 v2.8.7→v2.8.10 arc (four promote
+runs, two forced verdicts, 126 flagged files triaged to zero unexplained).
+
+## Phase 0 — Preconditions at the frontier
+
+1. Working tree clean. Fleet agents dirty shared ledgers continuously — commit
+   theirs as a `chore:` (never discard), then `git fetch && git merge && git push`
+   until 0/0 vs origin. Expect to repeat: the fleet races you.
+2. Read the LAST promotion's force ledger / receipts if any exist (scratchpad
+   or commit messages). The prior run's dest-only analysis is this run's
+   baseline for "what changed since".
+3. Target-clone freshness, and the disjointness proof that makes it safe.
+   The clone you are about to plant into is dirtied continuously by the agents
+   living in it, so neither "just `git pull`" nor a blanket dirty-tree refusal
+   is right: what makes a fast-forward safe is that the DIRTY set and the
+   INCOMING set do not intersect. One command (guard-399):
+
+   ```bash
+   bash core/scripts/promotion-git-state.sh freshness --target <target-clone> [--apply]
+   ```
+
+   `SAFE` (rc 0) — disjoint; `--apply` fast-forwards. `UNSAFE` (rc 2) — it
+   names the colliding paths; commit those as a `chore:` (never discard) and
+   re-run. `DIVERGED` (rc 2) — the target is ahead as well as behind, which is
+   a Phase 1 reconcile-UP question, not a freshness one. `UNREADABLE` (rc 3) —
+   no verdict is available; a wrong `--target` must never read as clean.
+
+## Phase 1 — Reconcile UP before anything ships (guard-119)
+
+Promotion is a RECONCILE, not a mirror. Run
+`promotion-preflight.sh --source <frontier> --target <dest-clone>` and treat
+exit 2 as a work list, not a blocker override prompt:
+
+- For each target-ahead file, read the DEST's authoring commits (`git log -p`
+  at dest) — the diff IS the back-port spec.
+- **Semantic carry, not byte carry.** A dest fix that hardcodes ITS
+  deployment's values (aspiration IDs, box paths, agent rosters) must be
+  GENERALIZED on the way up: the framework file carries the resolution
+  protocol; the concrete per-deployment values go to a world-overlay
+  convention that each deployment owns a copy of (pattern:
+  `world/conventions/deployment-routing.md`, g-001-195). The
+  domain-leak-check is the enforcement backstop — deployment names in a base
+  skill are a leak.
+- Parallel evolution is common: dest and frontier often fix the same defect
+  independently. When the frontier's form is equal-or-better, carry NOTHING —
+  record the finding in the force ledger instead.
+- When the work list reconciles to NOTHING to carry (all parallel evolution, or
+  the frontier's own later refactors of previously-planted lines), the hop still
+  needs `PROMOTE_ALLOW_DRIFT=1`: `promote-to-upstream.sh` hard-fails on preflight
+  exit 2 by design, so an EMPTY work list does not clear the gate. Set it only
+  with the reconcile ledger written and cited in the PR body — measured v2.12.5
+  and v2.12.47 (2026-09-02), both with zero unexplained residue.
+- **A fresh-worktree source lists `core/scripts/.platform-memo.sh` under ORPHAN RISK; it is not drift.**
+  It is the deployment-owned runtime file (untracked and ignored at `.gitignore:110` in the
+  frontier and in the dest; present in the live frontier checkout and the persistent dest
+  checkout), so a worktree of `origin/main` never has it and the preflight counts it as
+  target-only (exit 2). Confirm with `git check-ignore -v`, then copy it from the live
+  checkout into the tag worktree before the hop (measured v2.12.100, 2026-10-14; guard-5253:
+  a detached worktree inherits only tracked content).
+- **Triage the whole flagged population mechanically.** `promotion-plan-triage.sh`
+  parses lines of the form `<path>  (N dest-only line(s))`, so for a preflight DRIFT
+  build a flag log from the preflight's own REVIEW list plus its line-level files and
+  run it with `--prior-tag <last planted tag>`: v2.12.93 (2026-10-06) classified 2611
+  of 2611 paths SEED_MOTION with 0 authored residue, replacing the hand-built
+  last-writer census of v2.12.92. On a dest-frozen repo that reading is close to
+  tautological, so give the tool a negative control: clone the dest into session
+  scratch, commit one edit to a flagged file, and the same run must print AUTHORED
+  and exit 2 (it did; delete the clone). The preflight prints at most 3 target-only
+  lines per file; `promotion-preflight.py`'s `target_only_functional_lines(src, tgt,
+  rel, cap=N)` returns the gate's full set.
+
+## Phase 2 — Cut the release
+
+`release.sh {patch|minor|major} --summary "..."` then
+`git push origin main vX.Y.Z` — push the ONE tag by name. `--tags` uploads every
+local tag, and a fleet box carries many that are not releases: measured 2026-09-02,
+`0.0.1`–`0.0.6` and `archive/alpha-stash-*` stash-archive tags went to origin under
+`--tags` beside v2.12.47 — harmless, but every clone now pulls them. release.sh is the
+sole tag creator and never pushes; an untracked file (an agent health ledger, a
+scratch note) counts as DIRTY to its dry-run — commit it as a `chore:` first.
+
+**Before the cut, run the deployment shape (g-358-244).** The dev suite is green where a
+downstream deployment is red: tests read the dev world's goal ids, capability catalog and agent
+dirs, the live meta file, and the checkout's own `.gitignore`. v2.12.95 shipped 95 such new reds
+and the first adopt rolled back rc 3. Run the candidate in the deployment's shape first, output
+to a file (never piped):
+
+    py -3 core/scripts/deployment-shaped-run.py --ref HEAD <test files or core/scripts/tests> > <log> 2>&1
+
+Read the CONTROL line first: `4/4 seeded probes red` means the run could see a deployment;
+anything else exits 3 and every other number is void. Then the `skipped` counts (a skipped
+test is coverage a deployment does not get, not a pass), then the red files. Each red is hermetized
+or marked `requires_frontier_world` (`core/scripts/tests/_frontier_world.py`) before the cut, and
+the red set is read against the standing families in `run-full-suite-baselines.md`. Named
+pytest-invisible files (`main()`-style `.py`, `.sh`) run in the same shape through
+`run-invisible-suites.sh --files`. Put the verdict on the promotion record: the CONTROL line and
+the red and skipped totals go in the `release.sh --summary` text (the tag message is the audit
+trail) and in the handoff reply. A green shaped run reproduces the ABSENT factors only; a test
+whose result depends on the ambient session id, a reachable daemon or output length can still be
+red on a verify (`test_aspirations_update_goal_source_value.sh`, g-358-244), so also run the named
+invisible files under the ambient environment. Proven on named files and on the whole-directory form: the first valid full run
+(2026-10-08, ref 3fc177d6ca, `core/scripts/tests core/tests/gates` + the 83
+pytest-invisible files) read CONTROL 4/4, 175 red of 28552 tests (607 skipped)
+in 1515 files, invisible leg 5 red of 83, harness rc=1, ~55 minutes; the red set
+was read against the standing families and every red file carried an owner goal
+or an unowned-residue goal. The probe must run as its own early leg on the
+pristine tree — as an explicit arg next to a directory that contains it, pytest
+7.4.4 collects it twice and the late pass reads a suite-dirtied tree (g-358-244,
+rerun-2 void; pinned by `test_two_leg_split_keeps_the_probe_out_of_the_directory_collection`).
+
+**A/B the reds against the previous tag, and only with files that exist there.** To read a red
+against the base, re-run the red files at `--ref <previous tag>` and diff the red ids.
+`deployment-shaped-run.py` hands pytest every named `.py` before it checks the ref has it
+(`missing` is computed afterwards), so ONE test file added since the tag makes pytest exit 4
+"file or directory not found" with a junit of 0 cases, and every file then lands in the
+pytest-invisible half: a void run (measured v2.12.100, 2026-10-14, `test_q4_code_scope.py`). Partition first (`git cat-file -e <tag>:<path>` per red file): a red
+file ABSENT at the tag is new in this release, has no baseline, and its owner goal is the
+attribution; the files present at the tag get the A/B.
+
+**Control the A/B with a solo run at the candidate ref, or the order-dependent reds read as new.**
+The full shaped run is one 29,000-test process (42 minutes); the A/B at the tag runs only the red
+files, in a process of about 900 tests. Diffing the two reads every test that is red only inside the
+long process as a NEW red. Measured v2.12.101 (2026-10-15, cc-05): the full run at `5ca962ebcd`
+read 116 red, the tag A/B read 61 red in the 39 red files, and 55 ids differed (10 files, 27 of
+them in one), every one a function that exists at the tag; 0 of the 55 was red when the SAME 39
+files ran in the same short shape at the candidate ref (61 red of 934, the same ids as the tag).
+So also run the red files at `--ref <candidate>` (about 1 minute, same invocation as the tag A/B)
+and diff candidate-solo against tag-solo: red in candidate-solo AND green at the tag is a real new
+red (owner goal before the cut); red only in the full run is order-dependent (name it under its
+class owner; a solo green does not exonerate it, rb-7361: it shows only that the cut did not change
+those tests, and whether the long process was already red at the previous tag is a separate
+full-run measurement that the 55 above still lack). Do the same for the invisible leg (`run-invisible-suites.sh
+--files`: v2.12.101 read 5 red of 83 at the candidate and the same 5 at the tag). Each shaped leg
+leaves `mind_api.src` daemons rooted at its worktree: 6 orphans after five legs and one verify
+clone; `daemon-orphan-sweep.sh` lists them and `--clean` reaps them (the live pair is in its
+keep-set), so run it after the legs, never before them.
+
+**A gap that lands on origin/main while the shaped run is in flight is classified, not assumed.**
+Run `git diff --name-only <tested-sha>..origin/main` before deciding anything. Data paths only
+(`agents/<name>/` dirs, readings ledgers such as `core/config/strategic-scan-readings.md`): merge
+and cut on the tested result (v2.12.101: 11 files, ten agent-data files and that one ledger). Any
+framework code in the gap (`core/scripts`, `mind_api`, `.claude`, other `core/config` files): re-run
+at least the files it touches, never a silent cut. The cut commit is the tested ref plus that gap
+plus the release commit; say so in the release summary. (The v2.12.101 cut stopped a 40-minute run
+at 95% and restarted it after the gap grew; this classification is the step that decides whether
+a restart is owed.)
+
+### Who cuts, and WHEN (g-373-82, decided 2026-09-15 — this was previously unowned)
+
+**WHO: the fleet. Any agent. This is not a human-reserved step.** `release.sh`'s
+own header says "the human decides when to `git push origin main --tags`" — that
+sentence is a **stale reservation** and must not be read as a live gate. It
+predates `grant-014` (2026-08-27, *"i approeve everytbing this fleet recomends.
+lets ship fast and break things!"*) and is contradicted by `grant-001`
+(2026-04-20, **commit + push, all repos, all branches**, *"go ahead with commit
+and push, don't have to ask me"*) — a tag push IS a push — and by Phase 2 above,
+which already hands `git push origin main vX.Y.Z` to the agent running the
+promotion. None of grant-014's surviving carve-outs (credentials the agent does
+not hold, legal attestations, physical/new-resource actions, IAM **user**-policy
+changes, the constitutional anchor, net-new recurring spend) covers cutting a
+tag. **Retired as valid `defer_reason` / blocker texts:** "release.sh reserves
+the push to a human"; "waiting for the human to cut a dev tag"; "blocked on a
+routine release"; "clears on the next routine release with no intervention".
+
+This is a RULE-axis reclaim (`.claude/rules/reclaim-routed-work.md`): the
+premise — that the header sentence exists — stayed true and was re-probed
+correctly on a cadence, while the standing grant that retired it as a *reason*
+went unread. Re-probing the tag state can never free work frozen this way.
+
+**WHEN — two triggers, either one fires:**
+
+1. **Demand-pull (primary).** A goal's verification needs a seed carrying a
+   specific dev commit. Cut as soon as that commit is on `origin/main`. This is
+   the trigger that matters: measured tag → Claude-Mind → `publish-mind-seed` →
+   S3 → vessel latency is **~13.4h end to end**, so the cut is the long pole in
+   front of every downstream measurement.
+2. **Time-push (the staleness cutoff).** **A gap of `>= 24h` since the newest
+   `v*` tag, with one or more commits on `main` past it, is a FINDING** — not an
+   automatic cut, but a state someone must dispose of rather than pass over.
+
+**Time-push is DETECTED; demand-pull is not (g-115-11017).** At the frontier,
+agent-watchdog `ReleaseTrainProbe` measures the time-push state every reducer
+iteration and files ONE fleet-wide `investigate:release-train-stalled-past-<tag>`
+goal, retired automatically once a newer tag lands. While that goal is open,
+iteration-close prints one in-turn LLM-ACTION naming it
+(`release-train-check.sh --nudge`). Re-measure with
+`bash core/scripts/release-train-check.sh`, which fetches origin/main AND the
+`v*` tags first. A bare `git fetch origin main` brings no tags, so a box that
+did not cut the newest tag would read the previous one as newest (g-115-11144).
+Closing the goal `skipped` holds re-filing of that tag fleet-wide for
+`release_train.skip_hold_hours`, and the next goal quotes the closing note.
+"Commits past it" counts only
+non-merge commits touching the promotion copy set (promotion-preflight.py
+`FRAMEWORK_PATHS`), so agent-state churn on `main` never fires it. The threshold
+is `release_train.stale_hours` in `core/config/aspirations.yaml`: change this
+section first, then that value. Demand-pull detection is g-115-11096.
+
+**Why 24h, and what it is NOT.** Over all 71 inter-tag gaps of the v2.12 series
+(v2.12.0 2026-08-23T02:56Z → v2.12.71 2026-09-13T21:09Z, measured 2026-09-15 on
+cc-04): median **0.81h**, p75 3.31h, p90 13.78h, p95 55.54h, max 97.01h. The
+distribution is strongly **bimodal** — a dense burst cluster of sub-hour cuts
+(v2.12.70 → v2.12.71 is 0.07h) and a thin multi-day tail. So the median is a
+property of the bursts and **a median-keyed threshold would fire almost always**
+(`guard-5202`: a cadence nothing meets trains its reader to skip the alarm).
+24h sits at ~1.7x p90: 64 of 71 gaps (90.1%) fall under it, and every one of the
+7 genuine stalls (13.78 / 31.81 / 38.06 / 46.20 / 64.89 / 69.60 / 97.01h) is
+above it. Note 18h and 24h select the **same 7 gaps** — nothing in the series
+lands between them — so the choice inside that band costs nothing in
+sensitivity, which is the honest reason for taking the rounder number.
+It bounds worst-case merge→vessel at ~24 + 13.4 ≈ **37.4h**.
+
+**24h is a JUDGMENT, not a measurement** (`guard-5202` clause c — do not set
+declared = measured, that is a rubber stamp). What would refine it: a
+measurement of what a merged dev commit actually COSTS while it cannot be
+observed downstream. That cost is unmeasured today; only the 13.4h pipeline
+latency is measured. Until it is, do not ratchet this number down on a single
+stall.
+
+State it as the cutoff `>= 24h`, never as an interval — a sampled point below a
+quoted `lo` is not a lower bound, and writing one manufactures a phantom that
+ratchets upward once per reader (`guard-5724`).
+
+**Correcting the basis on record.** `g-373-82` was filed citing "median 3.08h,
+8 of 11 gaps under 10h". That is the last **11** gaps only; over the full 71 the
+median is 0.81h and 63 of 71 are under 10h. The filing's instruction — key to
+the median, not to the outlier-dominated 0.08–70h range — was right to reject
+the range and wrong about the median. Both halves of the distribution are needed
+and neither alone gives a usable threshold.
+
+## Phase 3 — Hop: promote one step down
+
+**Worktree-at-tag method (required on an active frontier).** The fleet moves
+HEAD between your tag and your promote run, and the promote refuses
+HEAD≠tag. Do not chase HEAD — pin it:
+
+```bash
+git worktree add <scratch>/wt-vX.Y.Z vX.Y.Z
+cp agents/<agent>/local-paths.conf <scratch>/wt-vX.Y.Z/agents/<agent>/
+cp .env.local <scratch>/wt-vX.Y.Z/
+```
+
+Both copies are load-bearing: they are gitignored, so the worktree lacks
+them, and without them role/world resolution fails with misleading errors
+(observed shape: an MSYS path-translated "cannot resolve promotion roles:
+.../Git/config/..."). Remove the worktree after the run
+(`git worktree remove <path>`).
+
+Then from inside the worktree:
+
+```bash
+bash core/scripts/promote-to-upstream.sh --target <dest-clone> \
+     --branch "promote/vX.Y.Z" --pr
+```
+
+**Daemon-survival capture (g-374-89 outcome 4; the mechanism is NOT established).**
+The plant commit fires the dest's post-commit hook, which restarts the daemon
+rooted at the throwaway plant worktree. Whether that ever reaches THIS box's live
+daemon is unknown: on v2.12.80 the live daemon died with no `stopped` event
+within a minute of the plant commit. Observe it; do not infer it. Before the run,
+record `cat mind_api/state/daemon.pid` and `wc -l mind_api/state/daemon.log`, and
+start a process sampler (`while :; do date +%T; ps -eo pid,ppid,etime,args --forest;
+sleep 1; done > <scratch>/ps-during-plant.log 2>&1 &`, killed after the run).
+After the plant, read the pid again and the new `daemon.log` lines (`stopped` /
+`started` events). Put the readings in the Phase 6 handoff post. If the pid
+changed, keep the sampler window around that moment and encode it in guard-6394's
+lineage, still without naming a cause.
+
+**`Permission to <owner>/<dest>.git denied to deploy key` at the PR push.** The plant is already
+committed on `promote/vX.Y.Z` in the dest clone; only the push failed, and the script still ends
+`PROMOTED ... (PR opened ...)` with no PR (g-115-11300; reproduced v2.12.101, 2026-10-15). Cause
+when the dest clone's origin is the scp-style `git@github.com:<owner>/<dest>.git`: `ssh -T
+git@github.com` answers `Hi <owner>/<dev-repo>!`, the box's SSH key is a deploy key of the DEV repo,
+and it has no write access to the dest. The working credential is the `gh` https login
+(`gh repo view <owner>/<dest> --json viewerPermission` reads ADMIN). rb-3588 makes this self-service,
+not a user-gated blocker (capability-before-user). Without touching git config or the remote:
+(1) guard-814: `git -C <dest-clone> log --oneline origin/main..promote/vX.Y.Z` lists only the plant
+commit; (2) `git -C <dest-clone> -c credential.helper= -c 'credential.helper=!gh auth
+git-credential' push https://github.com/<owner>/<dest>.git promote/vX.Y.Z` (branch only, never
+`main`, no `--force`); (3) `gh pr create --repo <owner>/<dest> --base main --head promote/vX.Y.Z`
+with a body that cites the reconcile ledger and the gate figures. Do not run `gh auth setup-git` or
+`git remote set-url` for this: both are persistent changes to a shared box.
+
+Merge the PR yourself once mergeable (guard-680 grant); sync the dest clone.
+
+**Then TAG the dest merge commit and push the tag** — this is the step nothing
+else performs, and without it the pull side is blind:
+
+```bash
+git -C <dest-clone> tag -a vX.Y.Z -m "vX.Y.Z — plant of <source-repo> vX.Y.Z (source sha <sha>)" <merge-sha>
+git -C <dest-clone> push origin vX.Y.Z
+```
+
+`pull-promotion.md` C3 has every downstream Mind discover a release by listing
+the STAGING clone's tags, and neither the plant nor the promote PR creates one
+(`release.sh` tags only the source). Measured 2026-08-27: staging carried v2.12.3
+content while its newest tag was still **v2.9.4**, and a downstream clone's
+`git describe` read `v2.9.4-16-gdd5e281` — three plants that no poll could see.
+The dest's `pre-push` M2 gate (`check-tag-in-releases.py`) requires the version
+in `RELEASES.json`, which the plant delivers, so the push passes without an
+override; if it refuses, the plant did not land `RELEASES.json` and THAT is the
+defect to fix, not the gate.
+
+**The dest clone's own checked-out branch is never touched** (g-115-4803). Under
+`--pr` the promote plants into an isolated worktree of the dest — created before
+the plan, torn down after the push — so the destination's live checkout stays on
+whatever branch it was on, on every path including a failed plant, a failed
+verify, and a crash. It used to `git checkout -b` in the dest itself and leave it
+there, which silently repointed a working deployment at an unmerged branch. So
+"sync the dest clone" above now means pull the merged main, not un-switch a
+branch. If a run dies before teardown, the leftover worktree is removed with
+`bash core/scripts/worktree-teardown.sh <path> --owner <dest-clone> --force`;
+`--owner` is required whenever the directory is already gone, because otherwise
+the owning repo is derived FROM that directory.
+
+Note the two worktrees are different and both are load-bearing: the SOURCE-side
+one above pins the tag so the payload cannot drift mid-run (guard-678), and this
+DEST-side one keeps the promotion out of a live deployment's checkout. The
+source-side worktree still needs its gitignored files copied in (`local-paths.conf`,
+`.env.local`); the dest-side one deliberately does not, and must not be given
+them — the plant's living-prod protections read `None` from an unlocatable dest
+registry and fail SAFE toward preserving every skill dir, whereas the living-prod
+DETECTION runs against the real clone precisely because `.mind-data` is gitignored
+and absent from any worktree.
+
+**`SOURCE DRIFTED MID-PROMOTION` — what it means and what to do** (g-115-3514).
+The promote asserts clean-tree + `HEAD == vX.Y.Z` twice: once at Step 1, and
+again immediately before the plant. The second check exists because the plant
+copies from the WORKING TREE and a full-chain run takes 15+ minutes, so anything
+landing in that window used to ship downstream wearing the old tag's label —
+measured 2026-07-27, when two mid-run commits shipped as v2.7.1, leaving the
+downstream payload for that tag carrying code the tag does not contain.
+
+Note how it relates to the dirty-tree refusal you already know: that check is
+strictly weaker on its own, because it catches UNCOMMITTED changes and is blind
+to changes COMMITTED after the tag (which leave the tree perfectly clean). The
+two conditions are only a guarantee TOGETHER — clean tree AND HEAD==tag means the
+working tree's content IS the tag's content, which is what makes copying from the
+working tree equivalent to planting from the tag.
+
+There is deliberately **no override**. Every other gate here has one
+(`--force-past-plan`, `PROMOTE_ALLOW_DRIFT`, `--skip-preflight`); this one must
+not, because bypassing it means knowingly shipping untagged content under a tag.
+Two honest fixes: re-run from a worktree pinned at the tag (the method above,
+which makes the re-check a guaranteed no-op — a detached worktree cannot drift
+while the fleet commits to `main`), or cut a new release with `release.sh` so the
+label matches what you are actually shipping.
+
+## Phase 4 — Plan-verdict triage (the formerly-hand-derived part)
+
+A DO-NOT-PROMOTE verdict (exit 21) means the dest carries lines the
+transformed seed lacks. That is ONE observation with FOUR causes, and only
+one of them should stop a promotion:
+
+| Class | Meaning | Test | Action |
+|---|---|---|---|
+| **DEST-FROZEN** | dest has had zero commits since the last plant — nothing there can be authored | dest HEAD == last promote-PR merge AND tree clean AND 0 commits since | force; repo-level proof covers EVERY flag |
+| **SEED-MOTION** | dest file is untouched since the prior plant; the frontier moved | dest file byte-equal to transform(prior-tag:file) | force; per-file proof |
+| **SYNC-VINTAGE** | file's dest history is only sync/plant commits | dest last-writer commit is a framework-sync commit | force; corroborates seed-motion |
+| **AUTHORED** | a resident agent wrote it | none of the above | STOP — Phase 1 forensics; back-port UP, then re-run |
+
+`core/scripts/promotion-plan-triage.py` automates the first three tests and
+emits the evidence ledger; only AUTHORED residue needs a human/agent read.
+Run it whenever the plan blocks:
+
+```bash
+py -3 core/scripts/promotion-plan-triage.py \
+   --source <seed-repo> --target <dest-clone> --prior-tag vX.Y.(Z-1) \
+   --plan-log <promote-run-log>
+```
+
+**Force discipline.** `--force-past-plan` takes a WRITTEN justification.
+Write the full decomposition ledger, not a vibe: every flagged file assigned
+a class, with the proof named (repo-frozen / byte-equal / last-writer /
+back-ported-in-commit-X / superseded-by-Y). The two 2026-08-01 forces (18/18
+and 108/108 decomposed) are the reference shape. An unexplained residue means
+DO NOT force.
+
+**Auto-excusal is LIVE inside the plan (g-115-4389, 5bbfb7ac7e, 2026-08-28).**
+A staging repo with no resident agents can only ever produce DEST-FROZEN or
+SEED-MOTION flags, and the plan now excuses those itself: the v2.12.47 hop
+(2026-09-02) auto-excused 134 SEED-MOTION flags and returned SAFE with no force
+— the first hop since this runbook was written that needed none. A
+DO-NOT-PROMOTE verdict on a staging hop is therefore no longer routine: treat
+it as an AUTHORED-residue signal and run the triage above. (Until 2026-08-28
+this paragraph said to expect one mechanical force per staging hop.)
+
+## Phase 5 — Post-plant verification at a living dest
+
+Run every item; each is a one-liner and each has caught a real defect:
+
+1. `__version__` at dest == the promoted tag.
+2. Resident agent's forged skills survive: registry entry count + skill-dir
+   count unchanged.
+3. Dest-local preserved blocks survive: grep for each block the dest's agent
+   has marked KEEP-IN-SYNC (and when the block was back-ported up, confirm
+   the plant delivered the upstream copy WITH its provenance note rather
+   than deleting it).
+4. `.gitignore` intact (secrets globs).
+5. TZ posture (`TZ=UTC` in settings env).
+6. Notification chain resolves: the notify skill's `companion_scripts` all
+   exist at dest.
+7. If the release introduced a framework file that resolves through a
+   world-overlay convention, CREATE the dest world's copy of that overlay —
+   the plant never writes world/ data.
+8. Full suite at the dest box (`run-full-suite.sh`), judged by FAILING FILE
+   SET against the dest's own baseline, never by count:
+   - newly-COLLECTED tests (testpath/runner changes) are visibility, not
+     regression;
+   - fixtures assuming the frontier's domain/roster are perma-red at dest
+     (known class);
+   - test literals the de-brand transform rewrote while the code derives the
+     value from data are upstream test bugs that only manifest at dest
+     (known class);
+   - a plant that flips prior baseline reds GREEN is evidence in its favor —
+     name them.
+   - **Staging hops: run the bounded residue-subset check, not nothing and not the
+     full suite** (rb-12461; the scoped tier selected 678 of 1765 test files on
+     v2.12.93, the tier saying run the full one). Find the test files whose
+     functional content differs between the tag and the planted tree (AST equality
+     for `.py`, comment-stripped lines for the rest), normalize the two systematic
+     transforms (`MIND_` to `MIND_`, goal-id strip), and run what still differs at
+     the tag worktree and at an isolated clone of the dest at the plant commit
+     (`STORAGE_BACKEND=local`, `-m "not daemon_integration"`, `MIND_*` mirrored from
+     the `MIND_*` env), about 15 minutes wall clock. Diff the failing ids, then run
+     the dest-only ones at the PREVIOUS plant: only a red absent there is this hop's.
+     v2.12.93: 198 files, 18 dest-only failing ids in 11 files, the same 18 red at the
+     v2.12.92 plant, none new. State in the PR what was and was not examined.
+   - **Before any full run on a planted tree, collect it first, in the isolated clone.**
+     `STORAGE_BACKEND=local py -3 -m pytest --collect-only -q -p no:cacheprovider -m "not daemon_integration" mind_api/tests core/tests/gates core/scripts/tests`
+     takes about 4 minutes for 1721 files and lists EVERY collection error at once. A
+     full run stops at the first chunk with one, after about 12 minutes, as
+     `VERDICT: INVALID` (pytest rc=2), which `framework_pull`'s C4 also refuses. The
+     residue-subset check cannot see this class: a test file identical in the tag and
+     the plant whose SUBJECT differs (v2.12.94: 2 errors, both already at the v2.12.93
+     plant; g-115-12159). The clone's world and meta tiers must be initialized first
+     (`init-mind.sh <agent>` under `STORAGE_BACKEND=local`, the dev `MIND_*` variables
+     unset), or `goal-selector.py` raises MetaNotReadyError at import in two test files
+     and the run is void in 12 minutes (the first v2.12.94 attempt). A known error that
+     stands is run past with `PYTEST_ADDOPTS=--continue-on-collection-errors` (the runner
+     copies `os.environ` into each chunk) and named in the PR. Gitignored runtime state is
+     the whole class: enumerate what the run reads (guard-5253).
+   - **Read the collect-only error count and the init verdict before you trust the subset.**
+     v2.12.101 (2026-10-15): the isolated clone's collect-only ended `Interrupted: 63 errors
+     during collection` (the v2.12.94 example above had 2) and `init-world.log` ended in a
+     daemon-unreachable diagnosis (base URL unset), yet the delegate's report read "0 new
+     regressions". The subset ran past the errors and its 20 dest-only ids were ERROR (fixture
+     setup) at the previous plant and FAILED at this one: the same ids, two unequal environments,
+     so "none new" meant only "same ids". Put the collect-only count, the init verdict and any
+     such mode change in the PR comment, and if the init failed, repeat the subset after the
+     clone's world and meta tiers initialize (g-115-11730 holds the open repeat).
+9. Transform-damage scan — did the transform DELETE something it should not
+   have? This is the mirror of Phase 4: that phase reads lines the DEST carries
+   and the seed lacks; this reads the other direction.
+
+   ```bash
+   py -3 core/scripts/seed-damage-scan.py --source <seed-repo> --target <dest-clone>
+   ```
+
+   Items 2 and 3 above already check two damage classes by hand (forged skills
+   survive, KEEP-IN-SYNC blocks survive). This covers the third: the strip
+   vocabulary the manifest's `word_list_strip` rules act on, which no hand
+   one-liner can enumerate.
+
+   Read the exit code, not the count. `0` clean, `2` sites found, **`3` means
+   the scan could not address anything and NO verdict is available** — a wrong
+   `--target` root otherwise produces a clean zero indistinguishable from a
+   healthy hop (guard-1587), so the tool refuses rather than reassuring. Every
+   verdict prints its denominator; a zero without one is not evidence.
+
+   A reported site is not automatically a defect: the transform working as
+   designed lands here too — both survivors of the measured 4,829 -> 2
+   reduction were exactly that (rb-6267). Read each site.
+10. Executable bits by GIT INDEX MODE, not by the plant's own stats (guard-5806):
+    diff the 100755 path sets of `git ls-tree -r vX.Y.Z` (source) and
+    `git ls-tree -r <merge-sha>` (dest); every planted source-executable path
+    must be 100755 at the dest. From a Windows box the plant's chmod carry
+    (g-360-13) is a silent no-op — `core.fileMode=false` — so NEW scripts land
+    100644 while seed-verify reports FAILS 0; measured v2.12.47 (2026-09-02),
+    15 files, restored at staging by the mode-only commit bf497ec. Since
+    g-360-16 the plant carries the bit at the GIT level after its `git add -A`
+    (`_seed_engine.py carry-exec-bits`, fail-closed rc=11) and seed-verify
+    Check 8 compares source index vs destination index (`verify-exec-bits`,
+    FAIL). That FAIL was printed but never counted until g-374-89 (`run_check`
+    read the negated status, so FAILS stayed 0 for checks 1/2/3/5/8): now a
+    failing check 1, 2 or 8 makes seed-verify exit 1 and the hop stop at
+    `post-promotion verify FAILED`, and a failing 3 or 5 raises WARNS. Checks 2
+    and 3 ask git whether a path can ship: runtime state the plant's own commit
+    hook creates at the dest (gitignored, untracked) prints as INFO, not a leak.
+    This item stays as the independent read: `py -3
+    core/scripts/_seed_engine.py verify-exec-bits --source <worktree> --dest
+    <dest>` prints `stripped: []` on a clean hop.
+11. Transform-only diffs — files that changed at the dest although their SOURCE
+    copy is byte-identical between the previous tag and this one. Nobody at the
+    frontier reviewed those diffs, because at the frontier there was no diff:
+    they come from a change to the plant-time TRANSFORM (or to what exempts a
+    file from it), which acts on every file whether or not the file moved.
+
+    ```bash
+    git -C <dest-clone> diff --name-only <prev-merge-sha> <merge-sha> | while read -r f; do
+      git -C <source> cat-file -e "vX.Y.Z:$f" 2>/dev/null \
+        && git -C <source> diff --quiet vPREV vX.Y.Z -- "$f" && echo "TRANSFORM-ONLY: $f"
+    done; echo "examined: $(git -C <dest-clone> diff --name-only <prev-merge-sha> <merge-sha> | wc -l)"
+    ```
+
+    Expected output is the `examined:` line alone. Read that denominator: a zero
+    there means the two shas are wrong, not that the hop is clean (an emptiness
+    check is green by default when it is broken). For each file listed, read
+    the dest diff and answer one question — did only comments, docstrings and
+    prose change? — then compile or parse the planted copy. Name the files in
+    the PR body either way, so a reviewer who sees them is not left guessing.
+    Measured v2.12.78 (2026-09-20): 4 of 102, all comment/docstring-only, after
+    the exemption-marker test was anchored and files that merely MENTIONED the
+    marker in prose stopped self-exempting from the transforms. The same change
+    grew seed-verify's self-reference warning by one entry — so when check 7's
+    list differs from the previous hop's, diff the two lists before calling the
+    warning "pre-existing".
+
+## Phase 6 — Handoff
+
+1. Post a handoff to the dest world's coordination board
+   (`peer-board-post.sh --peer <env-id> --channel coordination --type handoff`;
+   needs `PEER_WORLD_<ENV_ID>` or `peer_world_path:` on this box). Say what
+   traveled, what was generalized where, what suite reds are pre-classified,
+   and anything the resident agent should adjust in its world overlays. If
+   the dest world is git-tracked, commit + push the board file — a post that
+   only lands in your local clone reached nobody.
+2. **Live-plant is the DEFAULT — do not stop the resident** (g-115-4807,
+   2026-08-29). Residents consume a merged promotion at their next
+   iteration boundary (`iteration-push.sh`), the post-merge hook restarts
+   the daemon on daemon-surface changes, skills reload per-invocation, and
+   plants write per-file via atomic `os.replace` — measured across the
+   promote/v2.9.x→v2.12.x train (39 unattended PRs, residents operating
+   throughout). The stop/start bracket is a FALLBACK, warranted only when
+   the promotion changes `settings.json` hook DEFINITIONS (Claude Code
+   loads hook defs at session start only; measured ~2 of 30 promotions)
+   or a box-level runtime/CLI upgrade rides the same window. When the
+   fallback is used: the USER restarts the resident agents — not the
+   promoting agent's call.
+3. First post-plant brief from the resident agent is part of the promotion:
+   read it, verify anything it attributes to the plant (last-writer +
+   introduction-commit checks distinguish "plant caused it" from "plant
+   surfaced it"), and back-port any fix it made that lives in framework
+   files. A latent upstream defect that only manifests on the dest's
+   platform (exec-bit class, path semantics, CRLF) is the expected shape
+   here — platform is part of production shape.
+
+## Phase 7 — Postflight: the git state the hop leaves behind
+
+`promote-to-upstream.sh` creates and pushes a `promote/*` branch and tears down
+its own worktree. Nothing deletes the branch, confirms the merge actually
+landed, or resolves a pre-promotion stash — so those survive the run, silently,
+and two promotion stashes were measured stranded on dev and prod before this
+phase existed.
+
+One command, not a checklist (guard-399 — a hook whose invocation is prose does
+not fire):
+
+```bash
+bash core/scripts/promotion-git-state.sh postflight \
+  --target <target-clone> --branch promote/vX.Y.Z --pr <url|number> \
+  --tag vX.Y.Z [--plant-clone <path>] [--also-confirm <repo>]...
+```
+
+Read-only by default; `--apply` performs the branch deletion and nothing else.
+Exit `0` clean · `2` action needed · `3` unreadable.
+
+**(a) What the script does or checks for you.** Merge-landed verdict, the
+push-triggered main run, branch deletion local + remote, a stale-worktree scan,
+tag reachability, and a final fetch-and-confirm across every repo you name.
+
+Three of those are counter-intuitive enough to state, because a naive check
+inverts each one:
+
+- **The merge verdict is the PR's `state`, never ancestry.** A squash merge
+  lands the content under a NEW sha, so the branch tip can never become an
+  ancestor of main — not "not yet", permanently (guard-4463). The script also
+  never trusts a local `remotes/origin/*` ref: `git fetch` does not prune
+  deleted branches, so a stale ref keeps an orphaned tip alive and an
+  "unlanded commit" scan reports commits that shipped weeks ago. Every fetch
+  here is `--prune`.
+- **The main workflow run is matched by `headSha`, never by recency**
+  (guard-5017). `gh pr checks` green proves the PR gate only; the merge commit
+  is a new commit with its own run, and main-only jobs (publish, deploy legs)
+  exist ONLY there. Right after a merge that run is queued and unlisted, so
+  `--limit 1` grabs the PREVIOUS push's run — already complete, reading as an
+  instant green for a commit it never touched. `NO_RUN_YET` is a real state
+  and is NOT a green.
+- **Branch deletion is gated on `MERGED`, and refuses without it.** Going
+  forward also pass `--delete-branch` at `gh pr merge` time — prevention beats
+  sweeping — but then fetch and ff explicitly afterwards: gh switches and
+  fast-forwards the LOCAL checkout, and a diverged local leaves STALE
+  working-tree content behind (rb-240).
+
+**(b) What the script only DETECTS — you still have to do these.** They are
+printed under their own `LLM OBLIGATIONS` heading precisely so they cannot be
+read as done (guard-365):
+
+- **A pre-promotion stash: apply or archive, NEVER silent-drop.**
+  `git stash show -p stash@{N}` then pop, or record the patch somewhere
+  durable first — `archive-before-delete.md` governs a drop.
+- **A plant clone: sweep, then delete.** Run
+  `core/scripts/daemon-orphan-sweep.sh` FIRST (rb-7489) and confirm the ledger
+  is archived. The script never deletes a clone.
+
+**(c) What it deliberately does NOT re-implement.** `git worktree remove` +
+`prune` already run inside `promote-to-upstream.sh` (its `_wt_teardown` site
+calls `worktree-teardown.sh`); postflight only verifies none survived. The
+`--auto-merge` status-check parse is owned by g-115-5645 and is untouched here.
+
+## Cross-references
+
+- `core/config/conventions/pull-promotion.md` — the PULL side: how a
+  downstream Mind ADOPTS a tagged release in its own idle window. This file
+  is dev→staging (push); that one is staging→downstream (pull).
+
+- `.claude/rules/promotion-cycle.md` — the chain, sign-off rules, drift gate
+- `seed-plant-living-prod-safety` (tree) — blast-radius classes per plant step
+- `seed-publication-methodology` (tree) — source-stays-dirty transform model
+- `core/scripts/promotion-plan-triage.py` — mechanical triage of plan verdicts
+- `core/scripts/promotion-preflight.py` — reconcile-UP work-list generator
+- `core/scripts/promotion-git-state.py` — Phase 0 freshness + Phase 7
+  postflight (git STATE; the preflight sibling audits content DRIFT)
+- g-115-4389 — auto-excusal of DEST-FROZEN/SEED-MOTION inside the plan itself
+- g-115-4391 / g-115-4392 — the two known dest-suite red classes, tracked

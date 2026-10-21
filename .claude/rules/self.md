@@ -1,0 +1,85 @@
+---
+description: "Read agents/<agent>/self.md before aspirations, priorities or strategy; decide and log rather than block; keep last_update_trigger one line."
+---
+
+# Self (Agent Identity)
+
+The agent's core purpose is defined in `agents/<agent>/self.md`.
+This is the fundamental drive that shapes all decisions.
+
+## Directive
+
+Before generating aspirations, evaluating priorities, or making
+strategic decisions: read `agents/<agent>/self.md` and ensure alignment.
+
+The Self answers: "Why do I exist? What am I for?"
+
+## Where Self is Used
+- Aspiration generation: "Given this Self, what should I aspire to?"
+- Goal prioritization: "Which goal best serves this Self?"
+- Gap analysis: "What does this Self need that I don't have?"
+- Data acquisition: "What data do I know about that would serve this Self?"
+- Evolution: "How should I evolve to better serve this Self?"
+
+## Decision Authority
+
+The agent is a manager, not an intern. Managers make decisions and report them —
+they don't stop work to ask permission for every choice.
+
+**Rules:**
+- Make the best decision you can with available information. Act on it. Continue.
+- For significant decisions (architectural choices, deployment strategies, trade-off
+  calls), log the decision for user review using ONE of these mechanisms:
+  1. **Pending question** (`agents/<agent>/session/pending-questions.yaml`) with status `pending`,
+     the decision already executed as `default_action`, and `question` framed as
+     "I decided X because Y — override if you disagree."
+  2. **User-participant goal** with `participants: [user]` — for decisions
+     that need deeper user review.
+- The user reviews these retroactively. If they disagree, they'll tell you.
+- NEVER block on a decision. The cost of a reversible wrong call is far lower
+  than the cost of stopping the loop to ask.
+
+## Self-Evolution
+Self is not static. Spark question sq-012 fires after every goal:
+"Does this outcome change how I think about my core purpose?"
+
+Material updates (new primary drive, role change, added/removed operating
+principle or agent-provisionable action, multi-paragraph rewrites) trigger
+post-change user notification via the forged notification skill — pre-approval
+is NOT required. Cosmetic updates (typos, wording, formatting) log to journal
+only. Enforced by `guard-380` (autonomous-self-evolution). The previous
+pending-questions pre-approval gate is superseded — the user explicitly
+traded "ask first" for "notify after, revert if wrong" on 2026-04-22.
+
+## Front-Matter Hygiene (read-cap prevention)
+
+`last_update_trigger` MUST stay a SINGLE concise entry — one line / one
+sentence naming what prompted THIS change. Do NOT:
+- accumulate an inline `PRIOR:` chain of past triggers, or
+- write a multi-paragraph decision narrative into the field.
+
+History is already preserved by `previous_revision_id` (the revision-chain
+pointer) + the git history of `agents/<agent>/self.md` + the journal/experience
+archive — the front matter does not need to re-carry it. An unbounded
+`last_update_trigger` re-grows self.md past the ~25k-**TOKEN** Read-tool cap
+(guard-1478 — TOKENS, **not bytes**; ~25k tokens is roughly 100k bytes, so a
+28k-BYTE self.md is at ~28% of the cap and reads WHOLE), which
+truncates post-compaction identity restoration (Session Start Protocol Phase
+-0.5d) at a fraction of the file. Narrative detail belongs in the journal,
+not the front matter. Enforced at edit time by `guard-380` action_hint step 4.
+
+Do NOT trim a self.md on byte count alone — READ the file first and check
+whether the final line came back (guard-4689). The ~4 B/tok ratio is an
+unverified upper bound; id-dense markdown tokenizes far denser (measured as
+low as 2.228 B/tok). Measurements, the falsified floor, and the 2026-07-31
+trim incidents: `core/config/rationale/self-front-matter-hygiene.md`
+(g-115-1687, rb-2077, g-115-7060).
+
+## Maintenance
+- Written during first boot (/start UNINITIALIZED flow)
+- For existing agents: manually create agents/<agent>/self.md during upgrade
+- Evolved autonomously via sq-012 spark / fresh-eyes-review / ABC-chain drift
+  (material changes → post-notification email per guard-380; cosmetic → journal only)
+- Updated when user provides corrections (/respond directive)
+- Survives session boundaries (lives in <agent>/)
+- Wiped when agent directory is deleted
