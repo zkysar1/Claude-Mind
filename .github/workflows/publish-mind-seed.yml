@@ -46,7 +46,27 @@ jobs:
       # unchanged tree republishes byte-identical.
       - name: Build seed tarball
         run: |
-          git archive --format=tar --prefix=mind-seed/ HEAD | gzip -n > mind-seed.tar.gz
+          # g-374-88: the customer seed is the fleet's public surface — it must
+          # carry NO deployment-registry entry (a fleet deployment name in every
+          # customer env is a leak, not wiring) and NO always-loaded rule that
+          # describes the fleet's own promotion chain (a customer environment
+          # has no such chain, so the rule would steer its reader wrong).
+          # Derive the exclusions FROM the registry dir at build time — the
+          # same constraint as the dev-side seed-create exclusion: the generic
+          # entry (the only one a fresh environment reads) ships, every other
+          # direct *.yaml is excluded, and no deployment name is typed in this
+          # file. Deliberately an archive-time pathspec, NOT an export-ignore
+          # .gitattributes rule: _transplant_pack.py offline mode packs a
+          # living mind with a bare `git archive HEAD`, and export-ignore would
+          # drop a mind's OWN entry from its own transplant (the g-373-124
+          # prod-break class).
+          EXCLUDES=""
+          for p in $(git ls-tree --name-only HEAD -- core/config/environments/); do
+            base=${p##*/}
+            [ "$base" = "local.yaml" ] && continue
+            case "$base" in *.yaml) EXCLUDES="$EXCLUDES $(printf ':(exclude)core/config/environments/%s' "$base")";; esac
+          done
+          git archive --format=tar --prefix=mind-seed/ HEAD -- $EXCLUDES ':(exclude).claude/rules/promotion-cycle.md' | gzip -n > mind-seed.tar.gz
           ls -la mind-seed.tar.gz
 
       # The gate BEFORE any upload. Checks (a)-(c) are the SEED-BUILD-OWNER
@@ -77,6 +97,21 @@ jobs:
           echo "skills: $SKILLS  rules: $RULES"
           [ "$SKILLS" -ge 40 ] || { echo "::error title=Catalog regression::only $SKILLS SKILL.md files (want >=40) — the July-2026 no-.claude artifact class"; exit 1; }
           [ "$RULES" -ge 20 ] || { echo "::error title=Catalog regression::only $RULES rule files (want >=20)"; exit 1; }
+          # (f) no deployment-registry entries and no fleet-only mandatory rule
+          # (g-374-88). (f.1) pins the registry dir to its ONE generic entry —
+          # the derived exclusion is supposed to be a no-op if someone re-added
+          # a fleet entry AND removed the derivation; this makes that fail loud.
+          # (f.2) pins the rule: .claude/rules/promotion-cycle.md is an
+          # always-loaded MANDATORY rule describing the fleet's own dev/staging/
+          # prod chain; a customer environment has none of those, and its names
+          # are public by registry, so the secret scan above reads it CLEAN —
+          # the harm is wrong behavior, which only this gate sees. The
+          # core/config/conventions/ reference copy STAYS: it is documentation,
+          # not a loaded rule.
+          ENVS=$(grep -E '^mind-seed/core/config/environments/[^/]+\.yaml$' entries.txt || true)
+          echo "$ENVS"
+          [ "$(printf '%s\n' "$ENVS" | grep -c .)" -eq 1 ] || { echo "::error title=Deployment leak::fleet registry entries in the customer seed (want exactly the one generic entry)"; printf '%s\n' "$ENVS"; exit 1; }
+          grep -q '^mind-seed/\.claude/rules/promotion-cycle\.md$' entries.txt && { echo "::error title=Fleet rule leak::.claude/rules/promotion-cycle.md in the customer seed"; exit 1; }
           # (e) secret material
           mkdir -p seed-extract && tar -xzf mind-seed.tar.gz -C seed-extract
           if grep -rE 'AKIA[0-9A-Z]{16}|-----BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY-----' seed-extract/ 2>/dev/null | grep -v 'AKIAIOSFODNN7EXAMPLE' | grep -q .; then
