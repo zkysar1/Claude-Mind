@@ -11,8 +11,8 @@ each goal with a non-null defer_reason into one of three categories:
   a) genuine — legitimate block (time-gated, sequential dep, agent-locked
      physical action, partner-claimed work)
   b) ambiguous — defer language is plausible but the underlying state is
-     reachable via agent action (e.g., "needs game session data" when a
-     game session is something the agent can launch)
+     reachable via agent action (e.g., "needs widget session data" when a
+     widget session is something the agent can launch)
   c) narrative-only — the defer reads like a narrative excuse rather than
      a structural block (matches NARRATIVE_PATTERNS, "both abstained",
      "needs user attention" without capability evidence, etc.)
@@ -128,8 +128,9 @@ GENUINE_PREFIXES = (
 # Age past which a structured-prefix defer stops being self-certifying and
 # becomes a re-check candidate. See classify() for the full rationale and
 # `.claude/rules/reclaim-routed-work.md` rule 2 ("well-formed is not valid").
-# Tunable via --stale-days. 14d matches the pending-questions-sweep
-# auto_resolve horizon so the reclaim lanes age items on one clock.
+# Tunable via --stale-days. 14d was chosen to match the (since deleted, g-115-13149
+# u7b-1c) pending-questions-sweep auto_resolve horizon so the reclaim lanes age items
+# on one clock.
 STALE_STRUCTURED_DAYS = 14.0
 
 GENUINE_PATTERNS = [
@@ -158,7 +159,7 @@ GENUINE_PATTERNS = [
 ]
 
 # Cat-B signals — ambiguous: defer mentions data that the agent COULD
-# obtain by triggering a game session OR processor run, but only when
+# obtain by triggering a widget session OR processor run, but only when
 # such triggering is feasible right now (no live session, etc).
 AMBIGUOUS_PATTERNS = [
     "post-processor game session",

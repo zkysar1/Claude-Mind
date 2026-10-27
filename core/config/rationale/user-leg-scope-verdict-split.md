@@ -21,7 +21,7 @@ reader acting on it went and re-declared goals that were already declared.
 guard-295 is the general form: a monitor's decision label is a CLAIM, and a
 downstream consumer acts on it literally.
 
-## The measurement that forced it (2026-09-07, g-001-595 fire 10, omni/cc-06)
+## The measurement that forced it (2026-09-07, g-001-595 fire 10, omni)
 
 Of 10 goals the audit reported as `undeclared`, **0** were genuinely undeclared
 and **10** were declared non-canonically. The label was wrong for 100% of the
@@ -75,6 +75,24 @@ silently the moment it was added — guard-1802, a predicate narrower than the
 population it must cover. `test_scope_unrecognized_is_never_suppressed_by_a_prior_refusal`
 pins that shape.
 
+## The `question` verdict (g-115-13149 u3d)
+
+An owner question filed through `pending-questions-add.sh` is a goal with
+`participants: [agent, user]` and `user_leg_scope: architecture-decision`, so the drop lane
+joined it to the grants table. On 2026-10-24 all 12 of the lane's actionable goals were such
+questions (each `grant-qualified`), five were refused by hand, and a question whose scope sat
+under an UNQUALIFIED grant would have been recommended for DROP: the person being asked,
+removed from their own question.
+
+`_assess_user_leg` now returns `question` for it, directly below `deliberate` and above the
+undeclared checks and the grant join. The slot is the point (guard-6943): any lower, a blank or
+non-canonical scope still reads `undeclared`, or a covering grant still wins. The tag is
+`pqg.is_question_goal` (the origin AND the writer's description marker; rb-5650, one predicate
+for the writer and its audit), so a follow-up that shares the origin, or a goal that only quotes
+the marker, stays an ordinary goal. `question` is outside `_ACTIONABLE_VERDICTS`: it is counted,
+never a finding, and an older hand-recorded refusal row on a question goal is inert. Reclaiming a
+question is lane Q, not this lane.
+
 ## Cross-references
 
 - `guard-295` — a gate/monitor decision label is a claim a consumer acts on literally
@@ -82,4 +100,5 @@ pins that shape.
 - `guard-1802` — a reclaim predicate narrower than the gate that creates its population
 - `.claude/rules/reclaim-routed-work.md` rule 4 — declare invalidations in machine-findable terms
 - `core/scripts/gates/user_leg_scope.py` — `VALID_USER_LEG_SCOPES` + its SYNC OBLIGATION
+- `guard-6943` — a new branch in a verdict chain has exactly one correct slot (the `question` verdict's)
 - `core/scripts/tests/test_audit_user_to_agent_drop_lane.py` — the two pinning tests

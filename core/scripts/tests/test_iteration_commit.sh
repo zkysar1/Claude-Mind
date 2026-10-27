@@ -676,6 +676,94 @@ fi
 # Clean up the pre-seeded lock to avoid leakage
 rm -rf "$repo"
 
+# --- Test 19: a NEW shebang'd core/scripts/*.sh keeps its exec bit through the commit () ---
+# The commit is a pathspec (--only) commit: git builds a temporary index from HEAD and re-adds each
+# path from the worktree, so a NEW file's mode comes from the worktree stat -- 100644 under
+# core.filemode=false (and on a Windows clone whatever the setting) -- and an index-side
+# `update-index --chmod=+x` is discarded. The assertions read HEAD's tree: a check of the shared
+# index passes while the commit stays broken.
+echo "Test 19: new shebang'd script is committed at 100755 under core.filemode=false"
+repo=$(fresh_repo)
+git -C "$repo" config core.filemode false
+mkdir -p "$repo/core/scripts"
+# core/scripts is already tracked in the real repo; a wholly untracked core/ would be one
+# directory entry in `git status --porcelain` and never reach the per-file exec-bit logic.
+printf '#!/usr/bin/env bash\n:\n' > "$repo/core/scripts/seed.sh"
+git -C "$repo" add core/scripts/seed.sh
+git -C "$repo" commit -q -m "seed core/scripts"
+printf '#!/usr/bin/env bash\necho hi\n' > "$repo/core/scripts/new-tool.sh"
+chmod +x "$repo/core/scripts/new-tool.sh"
+printf 'echo no shebang\n' > "$repo/core/scripts/no-shebang.sh"
+echo "note" > "$repo/notes.txt"
+set +e
+out=$(bash "$ITERATION_COMMIT" --goal-id g-115-8031 --title "Apply: exec bit test" --outcome deep --repo "$repo" 2>&1)
+rc=$?
+set -e
+if [[ "$rc" -eq 0 ]]; then
+  pass "commit succeeded (rc 0)"
+else
+  fail "commit rc=$rc: $out"
+fi
+mode=$(git -C "$repo" ls-tree HEAD -- core/scripts/new-tool.sh | cut -d' ' -f1)
+if [[ "$mode" == "100755" ]]; then
+  pass "new shebang'd script is 100755 in HEAD"
+else
+  fail "new shebang'd script is '$mode' in HEAD (want 100755)"
+fi
+mode=$(git -C "$repo" ls-tree HEAD -- core/scripts/no-shebang.sh | cut -d' ' -f1)
+if [[ "$mode" == "100644" ]]; then
+  pass "a script without a shebang stays 100644"
+else
+  fail "no-shebang script is '$mode' in HEAD (want 100644)"
+fi
+names=$(git -C "$repo" diff --name-status HEAD~1 HEAD | sort | tr '\n\t' ' ')
+if [[ "$names" == "A core/scripts/new-tool.sh A core/scripts/no-shebang.sh A notes.txt " ]]; then
+  pass "the commit holds exactly the three new files"
+else
+  fail "commit holds: $names"
+fi
+if [[ -z "$(git -C "$repo" status --porcelain)" ]]; then
+  pass "shared index and worktree are clean afterwards"
+else
+  fail "dirty after commit: $(git -C "$repo" status --porcelain | tr '\n' ' ')"
+fi
+if ls "$repo/.git"/iteration-commit-index.* >/dev/null 2>&1; then
+  fail "private index file left behind"
+else
+  pass "no private index file left behind"
+fi
+if echo "$out" | grep -q "committing from a private index"; then
+  pass "the private-index path announced itself"
+else
+  fail "no private-index INFO line: $out"
+fi
+rm -rf "$repo"
+
+# --- Test 19b: the same commit on a clone whose worktree stat carries the bit keeps the --only path ---
+# Control for Test 19: the private index is used only where the probe shows a pathspec commit would
+# record the new script at 100644, so a healthy clone is committed exactly as before.
+echo "Test 19b: healthy clone (core.filemode=true) commits at 100755 without the private index"
+repo=$(fresh_repo)
+mkdir -p "$repo/core/scripts"
+printf '#!/usr/bin/env bash\n:\n' > "$repo/core/scripts/seed.sh"
+git -C "$repo" add core/scripts/seed.sh
+git -C "$repo" commit -q -m "seed core/scripts"
+printf '#!/usr/bin/env bash\necho hi\n' > "$repo/core/scripts/new-tool.sh"
+chmod +x "$repo/core/scripts/new-tool.sh"
+out=$(bash "$ITERATION_COMMIT" --goal-id g-115-8031 --title "Apply: exec bit control" --outcome deep --repo "$repo" 2>&1)
+mode=$(git -C "$repo" ls-tree HEAD -- core/scripts/new-tool.sh | cut -d' ' -f1)
+if [[ "$mode" == "100755" ]]; then
+  pass "healthy clone: new shebang'd script is 100755 in HEAD"
+else
+  fail "healthy clone: '$mode' in HEAD (want 100755): $out"
+fi
+if echo "$out" | grep -q "committing from a private index"; then
+  fail "healthy clone took the private-index path"
+else
+  pass "healthy clone kept the pathspec commit"
+fi
+rm -rf "$repo"
+
 # --- Summary ---
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="

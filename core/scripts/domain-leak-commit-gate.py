@@ -97,6 +97,7 @@ TEST_FILE_RX = re.compile(r"(^|/)test[-_][A-Za-z0-9_-]+\.(sh|py)$")
 # note at the top of this file asked for. Imported, not re-declared: a second
 # copy is exactly the drift that note was written to bound.
 from _domain_leak_marker import MARKER_ANCHORED_RX, claims_exemption  # noqa: E402
+from _domain_terms import effective_terms  # noqa: E402
 FORGED_FM_RX = re.compile(r"^forged:[ \t]*true[ \t]*$", re.M)
 
 
@@ -114,16 +115,12 @@ def in_merge(repo: Path) -> bool:
 
 
 def load_terms(repo: Path):
-    """Terms from the SHARED blocklist file — the one source of truth this gate
-    and the scanner agree on. Case-sensitive, exactly as the scanner's default;
-    --ignore-case is report scope and must not reach a blocking path."""
-    p = repo / "core" / "config" / "domain-term-blocklist.txt"
-    terms = []
-    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        t = line.strip()
-        if t and not t.startswith("#"):
-            terms.append(t)
-    return terms
+    """Terms from the SHARED blocklist — the one source of truth this gate and
+    the scanner agree on: the static file plus the peer deployment ids derived
+    from the registry at run time (g-115-10427). Case-sensitive, exactly as the
+    scanner's default; --ignore-case is report scope and must not reach a
+    blocking path."""
+    return effective_terms(repo)
 
 
 def forged_skill_names(repo: Path):

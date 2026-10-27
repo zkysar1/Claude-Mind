@@ -40,12 +40,12 @@ WHY THE RECENCY HALF IS UNCONDITIONAL (g-306-298, landing the 2026-08-13 USER
 DIRECTIVE addendum on g-306-211, quoted): "scope now includes PER-UNIT refresh,
 not only once-per-session prime ... workers must not run multi-hour sessions on
 entry-time rails." This phase used to sit ENTIRELY behind the sentinel, so every
-unit after the first ran on rails loaded at session entry. Measured on cc-07
+unit after the first ran on rails loaded at session entry. Measured on a fleet box
 2026-08-16: a light-prime-done sentinel dated 2026-08-15 17:59 with the session
 still executing units at 12:xx the next day — ~18.5h on entry-time rails,
 against a directive whose stated rationale is measured unit gaps of 15-92 min.
 
-THE COST IS WHY IT CAN BE UNCONDITIONAL RATHER THAN CADENCED. Measured on cc-02
+THE COST IS WHY IT CAN BE UNCONDITIONAL RATHER THAN CADENCED. Measured on a fleet box
 (zeta, uname -r 6.8.0-137-generic): reasoning-bank-read.sh --recent 0.059s,
 guardrails-read.sh --summary 0.093s — ~0.15s per unit, against a Phase -0.3 that
 runs a real `git fetch` + `git merge`. That is "cost-proportional to the pull",
@@ -68,7 +68,7 @@ carrier — the only signals that let the reducer's stranded-claim sweep tell
 "worker alive, mid-unit" from "claim abandoned". This loop never called it, so a
 cross-box worker had NO liveness signal of any kind, and any claim it held past
 stranded-claim-sweep's 120-minute foreign-SID grace was popped mid-execution.
-Measured 2026-08-05 on cc-07 (both files absent 17 min into an active unit);
+Measured 2026-08-05 on a fleet box (both files absent 17 min into an active unit);
 retro-cause of the g-315-518 pop on 2026-08-04, which was closed against the
 writer. g-306-208 HAD already fixed the writer's ordering so the body write
 precedes the agent-state=IDLE refusal — correct, and inert, because nothing
@@ -82,8 +82,8 @@ only thing in the framework that does a `git fetch` + `git merge --no-edit`,
 and when this phase was written its ONLY caller was iteration-close.sh's
 do_productivity_check — which this loop deliberately skips. So a reducer stays
 current every iteration while a worker runs whatever
-code it had when someone last pulled BY HAND. Measured 2026-08-06: cc-07 was
-112 commits behind, then 30 four hours later, then 51 — while cc-04 never
+code it had when someone last pulled BY HAND. Measured 2026-08-06: one box was
+112 commits behind, then 30 four hours later, then 51 — while another never
 exceeded 2. Every framework fix shipped during a worker's life never reached
 it, INCLUDING the two liveness fixes written that same day to protect workers.
 
@@ -108,10 +108,10 @@ The escalation branch, with the measurements behind its two shapes:
 
 BRANCH ON ITS STDOUT for the ESCALATION directives. TWO shapes reach here and
 retrying can NEVER clear either, so "resume on local code" becomes PERMANENT
-staleness: a repeating content CONFLICT (g-306-315; cc-08 ran 85 commits
+staleness: a repeating content CONFLICT (g-306-315; one box ran 85 commits
 behind retrying one conflict every cycle while the blocked merge concealed
 the peer fix g-306-308) and a repeating integrate DEFER on a dirty shared
-file (g-115-6934; cc-08 39 behind while origin already carried the fix).
+file (g-115-6934; one box 39 behind while origin already carried the fix).
 Fail-soft retry is right for transient shapes and wrong for these. Detection
 is bash-owned (guard-399) in iteration-push.sh's shape-aware defer-streak
 file, printing ONCE per streak; this branch owns the RESPONSE, same for both.
@@ -158,12 +158,12 @@ WHAT IT DOES NOT COVER — do not let this line be mistaken for stall detection:
     is agent-state=IDLE + agent-mode=autonomous BY DESIGN and writes no
     runner-heartbeat and no running-session-id, so classify_stalled returns
     None at its first guard and HeartbeatProbe false-fires `heartbeat_missing`
-    (both measured on cc-08). Enabling them would install five probes that
+    (both measured on one box). Enabling them would install five probes that
     cannot fire, which reads as coverage.
   - THIS WORKER'S OWN STALL. The tick runs at the top of a cycle — between work
     units — when the loop is alive and progressing by construction. A tick
     inside the loop dies with the loop, so it cannot observe the auth-loss /
-    process-death class (the cc-08 2026-08-06 incident, ~92 min, found by a
+    process-death class (the 2026-08-06 incident, ~92 min, found by a
     human sweep). That needs an out-of-process or peer-side observer reading
     the syncable session/body-heartbeat-<SID>.json carrier.
     THAT OBSERVER NOW EXISTS: WorkerStallProbe, which runs on the REDUCER and
@@ -177,7 +177,7 @@ WHAT IT DOES NOT COVER — do not let this line be mistaken for stall detection:
   - Nor can a diary-staleness threshold be added here to fix that: on a worker
     the execution-diary records ONE entry per GOAL at claim time, so diary
     staleness and unit duration are the SAME quantity. Measured consecutive
-    gaps on cc-08 were 34/56/92/28/15 min, where the 92 was a real stall and
+    gaps on one box were 34/56/92/28/15 min, where the 92 was a real stall and
     the rest were healthy work — no threshold separates them.
 
 The skill keeps one prose mention of `agent-watchdog.py --tick` beside the call
@@ -191,7 +191,7 @@ The skill's Phase -0.15 comment carried this measurement inline; the full
 account is in `worker-gate-firings-flush.md`:
 
 stayed stranded in the machine-local spool and invisible fleet-wide (measured
-522 records / 17h on cc-09; 194 / 6h on cc-08). Fourth instance of the
+522 records / 17h on one box; 194 / 6h on another). Fourth instance of the
 workers-never-inherit class (g-306-233 pull, -227 heartbeat, -370 product pull).
 
 ## Cross-references

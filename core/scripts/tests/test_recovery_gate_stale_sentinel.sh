@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: framework recovery infra; stub names are core script literals
-#
-# Pins the g-357-51 hung-autocompact false-positive fix pair (2026-09-02):
+# Pins the  hung-autocompact false-positive fix pair (2026-09-02):
 #
 #   FIX 2 — recovery-gate.sh `_check_hung_autocompact` roundtrip-completed
 #   suppressor: an execution-diary write NEWER than the compact-in-flight
@@ -89,7 +87,7 @@ _perform_recovery() { RECOVERED=1; }
 
 _extract_fn() {   # $1 = source file, $2 = dest ; optional $3 = sed mutation
     # Path C's suppressor writes its audit row through the shared
-    # `_recovery_log_entry` verdict-record writer (g-357-51), so that helper
+    # `_recovery_log_entry` verdict-record writer (), so that helper
     # rides along with the function under test — the real writer, not a stub,
     # so the row SHAPE (action/path/evidence) is what is asserted below.
     # End each range at a line that is EXACTLY `}` — the helper's inline python

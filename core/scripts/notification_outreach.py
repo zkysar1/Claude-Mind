@@ -73,7 +73,7 @@ WINDOW_HOURS = {
     # the owner "this alert re-arms after 6h". Falling through to `_default` made the
     # gate refuse 27 of every 28 of those pages.
     #
-    # MEASURED 2026-09-16 (zeta, cc-02) on world/notifications-sent.jsonl, 6,623 rows:
+    # MEASURED 2026-09-16 (zeta) on world/notifications-sent.jsonl, 6,623 rows:
     # NINE "Fleet: <agent> looks STALLED" notifications for one agent, ALL nine rc=4 /
     # transport=none, every one suppressed against ONE alpha send from 2026-09-09 --
     # the most recent three refused against a prior 6.94 DAYS old, raised independently

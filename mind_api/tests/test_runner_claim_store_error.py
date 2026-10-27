@@ -1,6 +1,6 @@
 """An UNWRITABLE claim store is a store error at the daemon boundary — never HELD.
 
-Sibling of test_runner_claim_local_arm.py. Pins the 2026-08-27 coach-mind fix at
+Sibling of test_runner_claim_local_arm.py. Pins the 2026-08-27 client-mind fix at
 the endpoint layer: when the git-ref store's remote refuses the push for a reason
 that is not a lease rejection (no credential, not a repository, unreachable), the
 ``runner/acquire`` endpoint answers ``ok:false`` + ``store_error:true`` with the
@@ -105,7 +105,7 @@ class StoreErrorTestCase(unittest.TestCase):
 
     def test_acquire_on_unwritable_store_is_a_store_error_not_held(self):
         repo = self._unwritable_repo()
-        resp = _call(admin.runner_acquire, _ctx(repo, agent="coach", token="tok"))
+        resp = _call(admin.runner_acquire, _ctx(repo, agent="client-agent", token="tok"))
         body = _payload(resp)
         self.assertFalse(body.get("ok"), body)
         self.assertTrue(body.get("store_error"), body)
@@ -126,7 +126,7 @@ class StoreErrorTestCase(unittest.TestCase):
         subprocess.run(["git", "init", "--bare", "-q", bare], check=True)
         repo = _mk_repo(self.tmp, "rw", bare)
         body = _payload(_call(admin.runner_acquire,
-                              _ctx(repo, agent="coach", token="tok")))
+                              _ctx(repo, agent="client-agent", token="tok")))
         self.assertTrue(body.get("ok"), body)
         self.assertFalse(body.get("held"), body)
         self.assertFalse(body.get("store_error"), body)

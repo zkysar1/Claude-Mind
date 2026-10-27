@@ -217,8 +217,8 @@ re-introduces the clobber class g-115-1561 fixed.
               # recurring cadence (g-001-01..g-001-10 all live in the agent
               # queue). That premise is now false on both halves, and both were
               # MEASURED before this line changed, not inferred:
-              #   - endpoint: g-306-238 landed `&source=agent`. LIVE-probed from
-              #     cc-02 2026-08-07 with two zero-mutation calls —
+              #   - endpoint: g-306-238 landed `&source=agent`. LIVE-probed on
+              #     2026-08-07 with two zero-mutation calls —
               #     `id=<absent>&source=agent` answers "not found in AGENT
               #     queue" (a world-resolving daemon says "world queue"), and
               #     `source=bogus` answers 400 `invalid_source`, a branch that
@@ -384,7 +384,7 @@ re-introduces the clobber class g-115-1561 fixed.
               --outcome {deep|routine} [--summary "..."]
               # --outcome is REQUIRED (g-248-72): without it outcome_class
               # never lands on the goal record.
-              # Up to 15 min when the domain-suite gate fires (g-375-02): if
+              # Up to 25 min when the domain-suite gate fires (g-375-02): if
               # moved to background, wait as told; if killed, re-run ONCE with
               # run_in_background.
               Checkpoint: phase_completed=verify, started_at preserved.

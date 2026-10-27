@@ -142,7 +142,7 @@ def test_sweep_heals_a_wedged_own_carrier_and_saves_the_new_baseline(
     p = _wedge(env)
     local = p.read_bytes()
     monkeypatch.setattr(ocs, "_holder_since_map", lambda be=None: {})
-    monkeypatch.setattr(ocs, "_update_conflict_streaks", lambda s: None)
+    monkeypatch.setattr(ocs, "_update_conflict_streaks", lambda s, **kw: None)
     monkeypatch.setattr(ocs, "propagate_temp_moves",
                         lambda *a, **k: {"agents_checked": 0})
 
@@ -165,7 +165,7 @@ def test_sweep_refuses_a_store_side_repair_with_the_same_ts(env, monkeypatch):
     repaired = _doc(LOCAL_TS, state="closed")
     p = _wedge(env, store=repaired)
     monkeypatch.setattr(ocs, "_holder_since_map", lambda be=None: {})
-    monkeypatch.setattr(ocs, "_update_conflict_streaks", lambda s: None)
+    monkeypatch.setattr(ocs, "_update_conflict_streaks", lambda s, **kw: None)
     monkeypatch.setattr(ocs, "propagate_temp_moves",
                         lambda *a, **k: {"agents_checked": 0})
 

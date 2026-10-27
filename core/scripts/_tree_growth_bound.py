@@ -1,0 +1,54 @@
+"""_tree_growth_bound -- the tree-growth gate's rule, for a script that writes a node itself.
+
+tree-growth-gate.py refuses an Edit-tool write that grows a knowledge-tree node near
+its Read cap. A script that writes a node body directly is not a tool call, so no
+hook sees it: decision-rules-append.py (Phase 8e, every deep goal) appended rules
+past the gate this way. Such a script asks here before it writes. The gate stays
+the one definition of the bound: its own decide() and deny_reason() run, never a
+copy (rb-2932).
+
+Callers: decision-rules-append.py refuses the append; tree-add-child-node.py skips
+the parent's pointer. decision-rules-increment.py is deliberately not a caller: it
+adds a counter to a rule already in the node (about 28 bytes, once per rule), and a
+refused counter would leave a used rule reading `applied: 0`, the predicate
+reflect-maintain Step 2.55 retires rules on.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+_GATE = Path(__file__).resolve().parent / "tree-growth-gate.py"
+_gate = None
+
+
+def _load():
+    global _gate
+    if _gate is None:
+        spec = importlib.util.spec_from_file_location("tree_growth_gate", _GATE)
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except SystemExit:  # the gate exits 0 when its helpers will not import
+            raise RuntimeError("tree-growth-gate.py did not load") from None
+        _gate = mod
+    return _gate
+
+
+def check(path, new_text):
+    """None when writing `new_text` (LF) over the node at `path` is within the bound,
+    else (rule, reason): the rule the gate refuses it under, and the gate's own
+    refusal text. A file outside knowledge/tree is never bounded. Raises when the
+    gate cannot load or decide; the caller chooses what that means."""
+    gate = _load()
+    if not gate.in_scope(str(path)):
+        return None
+    verdict = gate.decide(str(path), "Write", {"content": new_text})
+    if verdict is None:
+        return None
+    try:
+        reason = gate.deny_reason(verdict)
+    except Exception:  # noqa: BLE001 - the gate's own fallback (guard-3803)
+        reason = gate._FALLBACK_REASON
+    return verdict["rule"], reason

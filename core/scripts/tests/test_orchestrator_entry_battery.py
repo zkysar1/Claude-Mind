@@ -118,6 +118,32 @@ def test_human_output_footer(fake_state_dir, tmp_path, capsys):
     assert "idle-tick.sh (-0.5e)" in out
 
 
+def _bare_python_entries(footer):
+    """Words naming a .py without the `py -3 core/scripts/` form a skill phase uses."""
+    words = footer.split()
+    return [
+        w for i, w in enumerate(words)
+        if ".py" in w
+        and not (w.startswith("core/scripts/") and w.endswith(".py") and words[i - 2:i] == ["py", "-3"])
+    ]
+
+
+def test_footer_spells_the_interpreter_for_every_python_entry(fake_state_dir, tmp_path, capsys):
+    """: after an autocompact the footer is the only copy of the entry
+    protocol in context, and a bare `<name>.py` was run as `bash <name>.py` at two
+    consecutive re-entries (rc=2). Every .py entry carries `py -3 core/scripts/`
+    and names a script that exists."""
+    out = _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path), as_json=False)
+    footer = next(line for line in out.splitlines() if "always-run entry calls" in line)
+    assert ".py" in footer
+    assert _bare_python_entries(footer) == []
+    for w in footer.split():
+        if w.endswith(".py"):
+            assert (SCRIPTS.parents[1] / w).is_file(), w
+    # non-vacuity: the checker does flag the pre-fix shape
+    assert _bare_python_entries("quiescence-cycle-cache.py check -> idle-tick.sh") == ["quiescence-cycle-cache.py"]
+
+
 def test_payload_truncation_preserves_short_machine_keys(fake_state_dir, tmp_path, capsys):
     """: a long `summary` written BEFORE set_at/expires_at must not
     push them past the 400-char human-mode cap — Phase -0.5a0's contract is

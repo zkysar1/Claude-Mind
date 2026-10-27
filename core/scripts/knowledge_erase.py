@@ -104,13 +104,13 @@ TMP_RESIDUE_SECONDS = 3600
 APPLIER_NAMES = (
     "_TOMBSTONE", "_TOMBSTONE_HEAD", "_FORGOTTEN_TEXT", "_FORGOTTEN_HEAD", "_load_export_mod", "_today",
     "_mapping_nodes", "_index_snapshot", "_drop_index_entry", "_replace_file", "_restore_path",
-    "_write_hypothesis_field", "_write_guardrail_field", "_SUPERSEDED_REASON", "_SUPERSEDES_TAG",
-    "_RESTORES_TAG", "_tags",
+    "_layout_tree_dir", "_write_hypothesis_field", "_write_guardrail_field", "_SUPERSEDED_REASON",
+    "_SUPERSEDES_TAG", "_RESTORES_TAG", "_tags",
 )
 
 #: What the sweep calls on the knowledge export module the applier loads, checked with the applier's
 #: own names before the pass touches anything: a drift found halfway would leave a pass half done.
-EXPORT_NAMES = ("_read_jsonl", "_resolve_world", "_resolve_tree_dir")
+EXPORT_NAMES = ("_read_jsonl", "_resolve_world", "_resolve_tree_dir", "tree_dir_for_layout")
 
 #: Never blanked, whatever they hold: the record's identity and lifecycle, the member's category,
 #: and the two stamps that say what happened to it.
@@ -731,7 +731,13 @@ def _settle_other(applier, export, tree_dir, env_dir: Path, kind: str, path: Pat
                   now, *, apply: bool, world: Path, tick=lambda: None) -> None:
     """One retained record that is not a hypothesis and whose window is over."""
     if kind == "node":
-        verdict, did = _settle_node(applier, export, tree_dir, record, apply=apply)
+        # The page is in the layout the forget took it from (). A record that names none
+        # was written before layouts were named, and is settled against the first layout with an
+        # index (``tree_dir``), as it always was; a name this world cannot resolve is ``None`` and
+        # ``_settle_node`` leaves the record.
+        layout = (record.get("restore") or {}).get("layout")
+        node_tree = applier._layout_tree_dir(export, world, layout) if layout else tree_dir
+        verdict, did = _settle_node(applier, export, node_tree, record, apply=apply)
     elif kind == "guardrail":
         verdict, did = _settle_guardrail(applier, export, world, record, apply=apply, tick=tick)
     else:

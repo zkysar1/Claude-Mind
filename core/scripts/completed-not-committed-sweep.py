@@ -1323,7 +1323,7 @@ def probe_sha_origin(sha, candidate_repos):
         # worker-Body-delivered commit was therefore classified tier-1
         # `committed_not_pushed`, whose prescribed remedy is "Push the commit":
         # a NO-OP, because the commit is already on origin. Measured (zeta,
-        # cc-02, 2026-08-11): all three tier-1 goals in that lane
+        # 2026-08-11): all three tier-1 goals in that lane
         # (f1297a42e / fd76ce84e / d007f9c73) were provably on
         # origin's refs/workers/alpha/<sid>, so all three premises were false
         # from one cause.
@@ -1379,7 +1379,7 @@ def resolve_landing_ref(repo, split_names):
     for up to a week BY DESIGN, so every correctly-merged commit read as
     stranded debt whose prescribed remedy ("merge it") is a guard-5389 charter
     violation into an auto-deploying PROD target. Measured 2026-09-05 on
-    zkysar1/Vinheim-Web-App: origin/dev 64 ahead / 0 behind origin/main, and
+    example-owner/Vinheim-Web-App: origin/dev 64 ahead / 0 behind origin/main, and
     four goals flagged whose commits had all merged to dev (guard-6045).
 
     A commit on `dev` but not `main` is PROMOTION BACKLOG owned by asp-370 —
@@ -1546,7 +1546,7 @@ def probe_goalid_scoped_on_default(goal_id, shas, candidate_repos, default_refs)
        makes this sweep suppress its own correct findings, and gets MORE likely
        to as an Investigate ages and accumulates filing commits. Reverts are the
        same class from the other side: `Revert "Merge pull request #176 from
-       zkysar1/fix/g-250-362-obstacle-avoidance"` names the goal id and means
+       example-owner/fix/g-250-362-obstacle-avoidance"` names the goal id and means
        the OPPOSITE of landed — free-text scored 5 hits on that goal, scope
        anchoring scores 0.
     2. SAME-REPO as the stranded commits. A goal can ship one deliverable and
@@ -2252,7 +2252,7 @@ def main():
     # is refs-only (never pushes / never touches the tree) and fail-open.
     # : the fetch is the sweep's dominant cost and it does NOT scale
     # with --goal — it refreshes every discovered repo regardless of scope.
-    # Measured on cc-05: a --goal-scoped run still fetched 57 repos and took
+    # Measured on a fleet box: a --goal-scoped run still fetched 57 repos and took
     # 24,131ms. That is fine for a 24h detective sweep and disqualifying for a
     # per-close advisory, so --no-fetch exists for the close-time caller ONLY.
     # It is sound exactly there and nowhere else: the closing agent has just
@@ -2454,7 +2454,7 @@ def main():
         # closed status=completed — a completed goal's commit is by definition
         # not work-in-progress. The disposition is unchanged because the real
         # reason is stronger, and it is MEASURED: 2026-08-25 (alpha worker Body,
-        # cc-08, ), one full scanned=3012 run held 11 stranded_no_pr
+        # ), one full scanned=3012 run held 11 stranded_no_pr
         # goals, and 9 of them sit on a refs/workers/<agent>/<sid> carrier ref —
         # the sanctioned mid-flight state of the worker->reducer handoff, which
         # already has TWO owners: worker-ref-consume prints the ref, its file

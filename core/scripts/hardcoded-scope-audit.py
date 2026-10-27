@@ -62,13 +62,13 @@ LITERAL_RX = re.compile(
 # The regex above cannot see the character before the drive letter, so the tail
 # of a backslash escape — `\t:`, `\u2014:` — reads as `t:\`, `u2014:\` and a
 # character-strip set like `lstrip("*_ \t:\u2014\u2013-")` produced 4 phantom
-# drive roots (, cc-02 row). A backslash before the letter is an
+# drive roots (, a fleet box's row). A backslash before the letter is an
 # escape, not a path: drop the match instead of reporting a literal that is not
 # there.
 _ESCAPED_DRIVE_RX = re.compile(r'\\[A-Za-z]:[\\/]')
 
 # --- structural shape rules (): absence OUTCOMES the line itself ----
-# The 2026-09-24 cc-02 adjudication found the whole code-side active-scope tier
+# The 2026-09-24 adjudication found the whole code-side active-scope tier
 # non-actionable in three shapes, and the window above cannot see STRUCTURE: the
 # probe and the dereference sit on different lines, the writer and the target
 # sit many lines apart. Applied to SCRIPT files only (never comments), BEFORE

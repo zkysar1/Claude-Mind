@@ -268,7 +268,9 @@ too.)
 - `core/config/conventions/learning-routing.md` — where reclaim findings go
 - `core/scripts/audit-user-to-agent.{sh,py}` — lane P auditor
 - `core/scripts/audit-deferred-defers.{sh,py}` — lane B auditor
-- `core/scripts/pending-questions-sweep.{sh,py}` — lane Q auditor
+- lane Q has no auditor of its own: it folds into lane P, where `audit-user-to-agent`
+  grades an open question goal `question` (g-115-13149 u3d); the pending-questions
+  sweep that audited it was deleted (u7b-1c)
 - `core/scripts/blocker-recheck.{sh,py}`, `defer-recheck`,
   `precondition-defer-recheck`, `credential-defer-recheck` — the PREMISE-axis
   recheck family

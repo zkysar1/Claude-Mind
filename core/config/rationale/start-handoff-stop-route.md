@@ -30,7 +30,7 @@ marker said "invoke Skill(boot) NOW — the non-optional terminal step". The
 PreToolUse[Bash] advisory said a stop was pending and pointed at Phase -1.4, a
 phase `/start` cannot reach.
 
-Measured 2026-09-14 on dev vessel `i-058c0073c76d79e18`, drive session
+Measured 2026-09-14 on a dev vessel, drive session
 `0317285b…`. The advisory arrived in a tool result at message 166 and `/start`'s
 last page at message 169. At messages 172 and 174 the mind ended the turn having
 done neither: it declined to boot and never ran the graceful stop. No
@@ -46,7 +46,7 @@ already invokes the same handler with `--resume`.
 ## Why not boot and let Phase -1.4 find it
 
 `/boot` then the loop do reach Phase -1.4, but late. On the 2026-09-13 run
-(`i-022f74084032d8c56`, reserve 350s) the mind first probed the signal 324s after
+(reserve 350s) the mind first probed the signal 324s after
 it was raised: 213s of `/start`, then 111s of loop preamble. That left 26s of
 grace. `/boot`'s prime sits between those two stretches. Every second spent
 reaching the phase comes out of the consolidation the phase exists to run.

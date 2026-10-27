@@ -166,10 +166,10 @@ RUNNING:
 
 | time | verdict | row |
 |---|---|---|
-| 23:33Z | LIVE | cc-04, heartbeat 379s |
-| 00:16Z | NOT-RUNNING | cc-04, `agent_state=IDLE` |
-| 00:41Z | NOT-RUNNING | cc-09, `agent_state=IDLE` |
-| 01:13Z | LIVE | cc-09, heartbeat 255s |
+| 23:33Z | LIVE | box A, heartbeat 379s |
+| 00:16Z | NOT-RUNNING | box A, `agent_state=IDLE` |
+| 00:41Z | NOT-RUNNING | box B, `agent_state=IDLE` |
+| 01:13Z | LIVE | box B, heartbeat 255s |
 
 Spanning the NOT-RUNNING window, two independent writers proved an alpha Body
 was working: PR #543 merged 00:37Z, and `g-369-208` written to the world store
@@ -191,10 +191,10 @@ about whether the agent is executing.
 written only by `acquire_runner` attempt 2, which sets `agent_state=RUNNING` in
 the same conditional update; every IDLE-producing write leaves it untouched
 (`release_runner`'s docstring: "the row persists at IDLE (NOT a DeleteItem)").
-So the cc-04 → cc-09 change between the two NOT-RUNNING readings was **two
+So the box A → box B change between the two NOT-RUNNING readings was **two
 successive stand-downs, not one claim migrating between live boxes** — the
 migration reading was itself an artifact of the message's present tense
-("`'alpha' has a claim row on 'cc-04'`").
+("`'alpha' has a claim row on 'box A'`").
 
 **Blast radius was exactly one surface: the human-readable line.** Both
 programmatic consumers were correct by construction — `_parse_machine` /
@@ -241,7 +241,7 @@ The canonical signal this rule mandates trusting was **wrong by 59 hours
 on a live agent**, and following the rule as written would have produced
 exactly the error it exists to prevent.
 
-Measured from cc-02 (canonical S3 reads, not the local cache):
+Measured from a fleet box (canonical S3 reads, not the local cache):
 
 | agent | `last_active` (team-state) | execution-diary in S3 | truth |
 |---|---|---|---|
@@ -255,7 +255,7 @@ alpha was independently observed alive three times that day (completed
 g-001-10 at 10:45, posted to the board at 15:37, filed g-115-2176 at
 15:42) while its shard read 59h. The shards are NOT machine-local-excluded
 (`OwnCloudBackend._machine_local` → False), and alpha's `working-memory.yaml`
-reached S3 0.4h earlier — so cc-04→S3 sync works and the **team-state write
+reached S3 0.4h earlier — so alpha's box→S3 sync works and the **team-state write
 specifically is not firing**. Root cause (writer vs push) is tracked in
 g-115-2181; rules 5–6 above are the safety fix, which does not wait on it.
 

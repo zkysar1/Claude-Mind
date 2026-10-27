@@ -6,11 +6,13 @@
 # calls it beside aspirations-evict-tick.sh, and it starts ONE runner process in
 # the background at most once per `interval_minutes` on this box.
 #
-# THE TICK OBSERVES, ALWAYS. It never passes --apply and has no config key that
-# could. The runner deletes only when it is given --apply AND the backend's own
-# flag names the environment, and this file supplies neither. Arming deletion is a
-# reviewed edit to the `run_pass` function below plus that environment flag, in
-# that order (flip checklist: core/config/rationale/aspirations-store-segmentation.md).
+# THE TICK PASSES --apply, AND THAT ALONE DELETES NOTHING. The runner deletes only
+# when it is given --apply AND the backend's own flag (OWNCLOUD_COMPOSITE_GC) names
+# the environment; either one alone deletes nothing. To disarm, drop either: unset
+# that flag, or take --apply off the runner line in `run_pass` below. `enabled: false`
+# in core/config/aspirations.yaml stops the tick itself. Arming was a reviewed edit to
+# `run_pass` plus that flag, in that order (flip checklist:
+# core/config/rationale/aspirations-store-segmentation.md).
 # While both composite flags are unset the runner makes no store call and prints
 # verdict "inactive", so the log line this tick writes each interval is the proof
 # the wiring fires BEFORE anything is switched on.
@@ -255,7 +257,7 @@ PY
 run_pass() {
     local out rc t0 elapsed
     t0=$(date +%s)
-    out="$(timeout -k "$KILL_GRACE_S" "$RUNNER_MAX_S" python3 "$RUNNER" 2>&1)"; rc=$?
+    out="$(timeout -k "$KILL_GRACE_S" "$RUNNER_MAX_S" python3 "$RUNNER" --apply 2>&1)"; rc=$?
     elapsed=$(( $(date +%s) - t0 ))
     echo "--- $(date +%Y-%m-%dT%H:%M:%S) composite-gc tick rc=$rc agent=${MIND_AGENT:-unset} elapsed=${elapsed}s ---"
     printf '%s\n' "$out" | tail -n 5

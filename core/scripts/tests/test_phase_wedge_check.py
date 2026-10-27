@@ -22,8 +22,8 @@ is that guard.
 Exit-code contract (recovery-gate.sh gates on these): 0=wedged, 1=clean, 2=error
 (fail-OPEN — a recovery gate must never flip a healthy agent to IDLE on a bug).
 
-Pattern: importlib + sys.path shape matching test_pending_questions_sweep.py —
-phase-wedge-check.py has a hyphenated filename.
+Pattern: importlib + sys.path, because phase-wedge-check.py has a hyphenated
+filename.
 """
 from __future__ import annotations
 

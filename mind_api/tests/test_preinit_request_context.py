@@ -6,7 +6,7 @@ resolve EAGERLY for every request, which 500'd every route — including
 /v1/admin/health, whose docstring contract is "Always succeeds when the
 daemon is up" — and broke the spawn-confirmation probe in
 mind-api-start.sh:66 (`curl -f` fails on 500, so /start read a live daemon
-as never having come up; measured on a zc-03 /opt/coach-mind clone,
+as never having come up; measured on a client-mind clone,
 2026-08-21).
 
 RequestContext now defers resolution to the first ctx.paths ACCESS via

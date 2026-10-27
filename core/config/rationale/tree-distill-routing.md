@@ -12,7 +12,7 @@ dated sections for the rb-2085 archive + keep-newest-N rollup to have anything
 to roll up. The label is misleading, and following it is wrong.
 
 REGROUP (§1.5) is DORMANT BY DESIGN and cannot fire on them (g-115-4147,
-measured 2026-07-30, alpha, cc-04). REGROUP triggers on `child_count > K_max`,
+measured 2026-07-30, alpha). REGROUP triggers on `child_count > K_max`,
 and `core/config/tree.yaml:9` raised K_max 4 -> 40 by user directive
 2026-07-14, stating verbatim: "count-based DECOMPOSE/REGROUP pressure is
 effectively retired; regroup on SEMANTIC incoherence only."

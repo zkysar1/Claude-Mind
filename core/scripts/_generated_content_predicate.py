@@ -56,8 +56,8 @@ HIGH_CONFIDENCE_SEGMENTS = (
 # Real signal, but each of these is a legitimate hand-authored directory name in
 # some project layout. Opt-in via --include-ambiguous; reported separately.
 #
-# `vendor` SITS HERE DELIBERATELY, and the first live run is why (2026-08-11,
-# cc-03). It started in the HIGH set and flagged 8c18bf7 — a commit that vendors
+# `vendor` SITS HERE DELIBERATELY, and the first live run is why (2026-08-11).
+# It started in the HIGH set and flagged 8c18bf7 — a commit that vendors
 # a third-party agent repo ON PURPOSE, 46 vendored paths alongside 68 authored
 # ones. The line that separates the two sets is not "is it third-party" but
 # "did anyone CHOOSE to commit it": `.venv` / `node_modules` / `__pycache__` are

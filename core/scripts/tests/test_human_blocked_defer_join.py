@@ -42,12 +42,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "human-blocked-defer-join.py"
+# HBDJ_UNDER_TEST points the suite at a scratch copy; mutation controls run that way.
+SCRIPT = Path(os.environ.get("HBDJ_UNDER_TEST")
+              or Path(__file__).resolve().parent.parent / "human-blocked-defer-join.py")
 
 
 def _import():
@@ -78,12 +82,15 @@ def _goal(gid: str, reason: str, **kw) -> dict:
 
 def _run(monkeypatch, capsys, goals, pq=None, msgs=None,
          goal_err=None, pq_err=None, board_err=None, argv=("--output", "json"),
-         real_pq=False):
+         real_pq=False, qgoals=None, qgoal_err=None, now="2026-07-29T13:00:00"):
     """Drive main() end-to-end with the three I/O boundaries stubbed.
 
     Only the boundaries are faked — the premise grouping, the pq classification
     ladder and the verdict logic all execute for real. `real_pq=True` leaves the
     pending-question reader unstubbed, for the tests that wire it to a fake store.
+    The goal leg (`qgoals`, `qgoal_err`) is a fourth boundary, and `now` is the clock the
+    eviction window reads: its default is one hour after the default defer, so a defer is
+    YOUNG unless a test says otherwise.
     """
     monkeypatch.setattr(
         hbdj, "_read_goals",
@@ -92,6 +99,8 @@ def _run(monkeypatch, capsys, goals, pq=None, msgs=None,
         monkeypatch.setattr(hbdj, "_read_pending_questions",
                             lambda: (pq or {}, pq_err))
     monkeypatch.setattr(hbdj, "_read_board", lambda ch, since: (msgs or [], board_err))
+    monkeypatch.setattr(hbdj, "_read_question_goals", lambda: (qgoals or {}, qgoal_err))
+    monkeypatch.setattr(hbdj, "_now", lambda: hbdj.parse_naive_iso(now))
     monkeypatch.setattr(sys, "argv", ["human-blocked-defer-join.py", *argv])
     rc = hbdj.main()
     return rc, json.loads(capsys.readouterr().out)
@@ -384,6 +393,7 @@ def test_text_output_names_the_cluster_and_the_guard(monkeypatch, capsys):
     monkeypatch.setattr(hbdj, "_read_pending_questions",
                         lambda: ({"pq-fox": "answered"}, None))
     monkeypatch.setattr(hbdj, "_read_board", lambda ch, since: ([], None))
+    monkeypatch.setattr(hbdj, "_read_question_goals", lambda: ({}, None))
     monkeypatch.setattr(sys, "argv", ["human-blocked-defer-join.py"])
     assert hbdj.main() == 0
     out = capsys.readouterr().out
@@ -673,7 +683,7 @@ def test_no_file_anywhere_is_an_error(monkeypatch, tmp_path):
     b"- id: pq-1\n  status: answered\n- id: pq-2\n  status: pending\n- just a string\n",
 ])
 def test_every_container_shape_flattens_alike(monkeypatch, tmp_path, doc):
-    """Lock-step with pending-questions-sweep.py::_load_questions. Shape B was
+    """Lock-step with the reader (pending-questions-read.sh::_read_one). Shape B was
     invisible to the old reader: its items carry `questions`, not `id`."""
     _pq_env(monkeypatch, tmp_path, store={"alpha": doc})
     pq, err = hbdj._read_pending_questions()
@@ -707,3 +717,129 @@ def test_end_to_end_a_complete_read_is_unchanged(monkeypatch, capsys, tmp_path):
     _, res = _run(monkeypatch, capsys, goals, real_pq=True)
     assert res["verdict"] == "hits" and res["errors"] == []
     assert "pq_missing" in _sig(res, "g-2")
+
+
+# ── The goal leg (): a question filed through pending-questions-add.sh is a GOAL ──
+# The per-agent pending-questions.yaml files hold only the questions filed before it.
+
+def _qgoal(qid, status, **kw):
+    g = {"goal_id": "g-100-1", "origin_signal": "pending_question:" + qid, "status": status}
+    g.update(kw)
+    return g
+
+
+def _fake_query(monkeypatch, payload=None, exc=None):
+    seen = []
+
+    def fake(method, path, query=None, **kw):
+        seen.append((method, path, query))
+        if exc is not None:
+            raise exc
+        return payload if isinstance(payload, str) else json.dumps(payload)
+
+    monkeypatch.setattr(hbdj._rt, "rt_call", fake)
+    return seen
+
+
+def test_goal_leg_the_open_carrier_decides_whatever_the_order(monkeypatch):
+    rows = [_qgoal("pq-a", "completed", goal_id="g-1"), _qgoal("pq-a", "pending", goal_id="g-2"),
+            _qgoal("pq-b", "skipped", goal_id="g-3"), _qgoal("pq-b", "completed", goal_id="g-4")]
+    want = ({"pq-a": "pending", "pq-b": "resolved"}, None)
+    _fake_query(monkeypatch, rows)
+    assert hbdj._read_question_goals() == want
+    _fake_query(monkeypatch, list(reversed(rows)))
+    assert hbdj._read_question_goals() == want
+
+
+@pytest.mark.parametrize("payload", ["not json", '{"a": 1}', "null"])
+def test_goal_leg_reports_a_malformed_read_instead_of_an_empty_map(monkeypatch, payload):
+    _fake_query(monkeypatch, payload)
+    got, err = hbdj._read_question_goals()
+    assert got == {} and err and "question-goal read" in err
+
+
+def test_goal_leg_reports_a_failed_call(monkeypatch):
+    _fake_query(monkeypatch, exc=hbdj._rt.RtError("daemon down", body="connection refused"))
+    got, err = hbdj._read_question_goals()
+    assert got == {} and err == "question-goal read failed: connection refused"
+
+
+def test_a_goal_carried_answer_is_a_deterministic_signal(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={}, qgoals={"pq-real": "resolved"})
+    sig = _sig(res, "g-1")["pq_answered"]
+    assert sig["confidence"] == "deterministic" and sig["pq_status"] == "resolved"
+    assert res["verdict"] == "hits" and res["errors"] == []
+
+
+def test_a_goal_carried_withdrawal_is_pq_retired_not_answered(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={}, qgoals={"pq-real": "retired"})
+    assert set(_sig(res, "g-1")) == {"pq_retired"}
+
+
+def test_a_goal_carried_open_question_is_no_signal(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={}, qgoals={"pq-real": "pending"})
+    assert res["records"] == [] and res["verdict"] == "clean"
+
+
+@pytest.mark.parametrize("yaml_status,goal_status,expect", [
+    ("answered", "pending", None),          # the goal says it is still open: no signal
+    ("pending", "resolved", "pq_answered"),  # the goal carries the answer
+    ("resolved", "retired", "pq_retired"),
+])
+def test_the_goal_wins_over_the_yaml_on_a_shared_id(monkeypatch, capsys, yaml_status,
+                                                    goal_status, expect):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={"pq-real": yaml_status},
+                  qgoals={"pq-real": goal_status})
+    assert (set(_sig(res, "g-1")) or {None}) == {expect}
+
+
+def test_a_failed_goal_store_makes_an_absent_id_unverifiable_never_missing(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={}, qgoal_err="question-goal read failed: down")
+    assert set(_sig(res, "g-1")) == {"pq_unverifiable"}
+    assert res["verdict"] == "partial" and "question-goal read failed: down" in res["errors"]
+
+
+def test_a_failed_goal_store_keeps_what_the_yaml_knows(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={"pq-real": "answered"},
+                  qgoal_err="question-goal read failed: down")
+    assert set(_sig(res, "g-1")) == {"pq_answered"}
+
+
+# Offsets are from the moment the window closes on the default defer (set 2026-07-29T12:00:00).
+@pytest.mark.parametrize("offset_s,expected", [
+    (-71 * 3600, "pq_missing"),             # a fresh defer
+    (-1, "pq_missing"),                     # one second inside the window
+    (0, "pq_evicted_or_missing"),           # exactly the window
+    (60 * 86400, "pq_evicted_or_missing"),  # months
+])
+def test_an_id_in_no_store_is_missing_until_the_defer_outlives_the_eviction_window(
+        monkeypatch, capsys, offset_s, expected):
+    closes = hbdj.parse_naive_iso("2026-07-29T12:00:00") + timedelta(
+        hours=hbdj.pqg.EVICTION_WINDOW_HOURS)
+    now = (closes + timedelta(seconds=offset_s)).isoformat()
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-gone.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={}, now=now)
+    sig = _sig(res, "g-1")
+    assert set(sig) == {expected}
+    assert sig[expected]["confidence"] == "none"
+    assert res["records"][0]["best_confidence"] == "none"
+
+
+def test_a_defer_with_no_timestamp_cannot_be_shown_young(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-gone.", defer_reason_set_at=None)]
+    _, res = _run(monkeypatch, capsys, goals, pq={})
+    assert set(_sig(res, "g-1")) == {"pq_evicted_or_missing"}
+
+
+def test_an_old_defer_on_an_incomplete_map_is_still_unverifiable(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-gone.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={}, qgoal_err="question-goal read failed: down",
+                  now="2026-10-24T12:00:00")
+    assert set(_sig(res, "g-1")) == {"pq_unverifiable"}
+

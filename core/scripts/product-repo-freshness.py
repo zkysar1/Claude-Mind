@@ -94,7 +94,7 @@ DIRTY_AGE_HOURS = 24
 # --pull throttle: skip the NETWORK fetch for a repo fetched within this many
 # minutes. Local evaluation and the ff-only advance always run (see
 # pull_status). 0 = always fetch. Measured cost of an unthrottled all-repo
-# fetch on cc-08 2026-08-20: 44s across 61 repos.
+# fetch on a fleet box 2026-08-20: 44s across 61 repos.
 PULL_INTERVAL_MIN = 120
 
 
@@ -277,11 +277,13 @@ def select_repos(repos, text):
     return [r for r in repos if r.name.lower() in low]
 
 
-def freshness(repo, do_fetch=True):
+def freshness(repo, do_fetch=True, split_names=None):
     """behind/ahead vs the tracked upstream. Every failure is reported, never raised."""
     rec = {"repo": str(repo), "name": repo.name, "behind": None, "ahead": None,
            "branch": None, "upstream": None, "verdict": "unknown", "detail": "",
-           "tree_identical": None, "default_branch": "", "off_default": None}
+           "tree_identical": None, "default_branch": "", "off_default": None,
+           "integration_branch": None, "behind_integration": None,
+           "integration_files_differ": None}
 
     rc, branch, err = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     if rc != 0:
@@ -312,11 +314,18 @@ def freshness(repo, do_fetch=True):
     # positives, say what the narrowing drops -- here it drops repos with no
     # discoverable default branch, which stay silent rather than guessing).
     rec["default_branch"] = _default_branch(repo)
-    if rec["default_branch"]:
+    # On a split repo the branch a reader's tree belongs on is the integration
+    # branch, not the default (), so that is what `off_default`
+    # compares against there; everywhere else the two are the same branch.
+    integ = _integration_branch(
+        repo, _split_names() if split_names is None else split_names)
+    rec["integration_branch"] = integ or None
+    target = integ or rec["default_branch"]
+    if target:
         # A detached HEAD reports the literal "HEAD" here and compares unequal,
         # which is the right answer: reading from a detached tree carries the
         # same false-negative risk as reading from a feature branch.
-        rec["off_default"] = (branch != rec["default_branch"])
+        rec["off_default"] = (branch != target)
 
     rc, upstream, err = _git(repo, "rev-parse", "--abbrev-ref", "@{upstream}")
     if rc != 0:
@@ -337,6 +346,12 @@ def freshness(repo, do_fetch=True):
                             "remote ref, not from now): %s" % (err or "rc=%d" % rc)
     else:
         rec["detail"] = "no-fetch: counts are from the last known remote ref"
+
+    if integ and branch != integ:
+        # Counted apart from `behind`, which is measured against this branch's
+        # own upstream and so reads 0 on a current main that dev has outrun.
+        rec["behind_integration"], rec["integration_files_differ"] = \
+            _integration_gap(repo, integ)
 
     rc, counts, err = _git(repo, "rev-list", "--left-right", "--count",
                            "%s...HEAD" % upstream)
@@ -420,6 +435,178 @@ def _default_branch(repo):
         if rc == 0:
             return cand
     return ""
+
+
+def _split_names():
+    """Split-Repo Registry names for this run, or an empty set ().
+
+    `_split_repo.split_repo_names` reads the world from the WORLD_PATH env var
+    only, and a direct `py -3` run (pre-execution Step 1.5) does not set it --
+    the g-115-10710 trap, where the registry silently reads as empty. So fall
+    back to `_paths.WORLD_DIR`, the resolution every other world read uses.
+    Fails closed: no world, no file or no table yields frozenset(), and every
+    caller then behaves exactly as it did before the registry was consulted.
+    """
+    try:
+        from _split_repo import split_repo_names
+    except Exception:
+        return frozenset()
+    world = os.environ.get("WORLD_PATH")
+    if not world:
+        try:
+            from _paths import WORLD_DIR
+            world = str(WORLD_DIR) if WORLD_DIR else None
+        except Exception:
+            world = None
+    try:
+        return split_repo_names(world)
+    except Exception:
+        return frozenset()
+
+
+def _integration_branch(repo, split_names):
+    """`dev` for a registry-listed split repo whose origin/dev exists, else "".
+
+    On a split repo `main` is the PROD branch: features merge to `dev`, and dev
+    reaches main only on the promotion PR (sdlc-environments.md, "The branch
+    model"). So a checkout of `main` that every count here calls current can be
+    hundreds of commits behind where the work is, and a grep of it returns a
+    false 'this code does not exist' (g-115-11429: on cc-08 2026-09-04
+    AssignAyoEnvironmentServerInstance sat on main 5 behind origin/dev, and a
+    grep found zero hits for a symbol merged in its PR #38). Same rule as
+    completed-not-committed-sweep.resolve_landing_ref: a registry row whose
+    repo has no origin/dev keeps the default-branch behaviour.
+    """
+    if Path(str(repo)).name not in (split_names or frozenset()):
+        return ""
+    rc, _, _ = _git(repo, "rev-parse", "--verify", "--quiet",
+                    "refs/remotes/origin/dev")
+    return "dev" if rc == 0 else ""
+
+
+def _integration_gap(repo, integ):
+    """(commits, files) between HEAD and origin/<integ>; each an int, or None
+    when git could not answer.
+
+    FILES is the measure a reader's risk follows. COMMITS is history only: a
+    repo that squash-promotes dev to main, then merges main back into dev,
+    leaves every dev commit unreachable from main, so the count grows with each
+    promotion while the files can match exactly (guard-5697). Measured on
+    desktop-host 2026-10-21: of ten split checkouts on main, seven were 2 to
+    615 commits behind origin/dev with no file different; three differed by 2
+    to 4 files.
+    """
+    rc_c, n_c, _ = _git(repo, "rev-list", "--count", "HEAD..origin/%s" % integ)
+    rc_f, out_f, _ = _git(repo, "diff", "--name-only", "-z", "HEAD",
+                          "origin/%s" % integ, timeout=60)
+    commits = int(n_c) if rc_c == 0 and n_c.isdigit() else None
+    files = len([p for p in out_f.split("\0") if p]) if rc_f == 0 else None
+    return commits, files
+
+
+_MID_OP_MARKERS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                   "BISECT_LOG", "rebase-merge", "rebase-apply")
+
+
+def _mid_operation(repo):
+    """The marker of an unfinished merge/rebase/cherry-pick/revert/bisect, ""
+    when none is open, or None when the git dir cannot be read. `git status
+    --porcelain` can print nothing mid-merge (guard-5558), so a clean status
+    is not evidence that no operation is open."""
+    rc, gd, _ = _git(repo, "rev-parse", "--absolute-git-dir")
+    if rc != 0 or not gd:
+        return None
+    for marker in _MID_OP_MARKERS:
+        if os.path.exists(os.path.join(gd, marker)):
+            return marker
+    return ""
+
+
+def _switch_collisions(repo, target_ref, limit=5):
+    """Paths a checkout of `target_ref` would overwrite without a word, or None
+    when the probe failed.
+
+    git refuses to overwrite an UNTRACKED file on checkout but replaces an
+    IGNORED one silently (rb-12927). In a clean tree, any path `target_ref`
+    ADDS that already exists on disk can only be an ignored file, and an
+    existing FILE where the target needs a directory blocks the checkout too.
+    Checked through `long_path` because a plain exists() reports a path past
+    MAX_PATH as absent on Windows.
+    """
+    rc, out, _ = _git(repo, "diff", "--name-only", "-z", "--diff-filter=A",
+                      "HEAD", target_ref, timeout=60)
+    if rc != 0:
+        return None
+    try:
+        from _long_path import long_path
+    except Exception:
+        def long_path(p):
+            return p
+    hits, seen_dirs = [], set()
+    for rel in (p for p in out.split("\0") if p):
+        parts = rel.split("/")
+        if os.path.lexists(long_path(os.path.join(str(repo), *parts))):
+            hits.append(rel)
+        for i in range(1, len(parts)):
+            prefix = "/".join(parts[:i])
+            if prefix in seen_dirs:
+                continue
+            seen_dirs.add(prefix)
+            if os.path.isfile(long_path(os.path.join(str(repo), *parts[:i]))):
+                hits.append(prefix + "/")
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _switch_to_integration(repo, integ):
+    """Move a checkout of a split repo's default branch onto its integration
+    branch. Returns (switched, detail); never raises.
+
+    Only `pull_status` calls this, after its own ladder has shown the tree
+    clean, not ahead of origin and on the default branch. The checks here are
+    the ones a SWITCH adds: no open git operation; no commits on a local
+    `<integ>` that no remote has (`-C` resets that branch to origin); and no
+    ignored file the checkout would overwrite. The default branch stays a
+    local branch, so `git switch <default>` reverses this.
+    """
+    target_ref = "origin/%s" % integ
+    op = _mid_operation(repo)
+    if op is None:
+        return False, "could not read the git dir — not switched"
+    if op:
+        return False, "a git operation is open (%s) — not switched" % op
+    rc, _, _ = _git(repo, "rev-parse", "--verify", "--quiet",
+                    "refs/heads/%s" % integ)
+    if rc == 0:
+        rc_l, n_local, _ = _git(repo, "rev-list", "--count",
+                                "refs/heads/%s" % integ, "--not", "--remotes")
+        if rc_l != 0 or not n_local.isdigit():
+            return False, ("could not count local-only commits on %s — not "
+                           "switched" % integ)
+        if int(n_local):
+            return False, ("local %s holds %s commit(s) no remote has — not "
+                           "switched, so they are not reset away"
+                           % (integ, n_local))
+    hits = _switch_collisions(repo, target_ref)
+    if hits is None:
+        return False, "could not list the paths %s adds — not switched" % target_ref
+    if hits:
+        return False, ("%s adds path(s) that exist here as ignored files, which "
+                       "a checkout would overwrite: %s — not switched"
+                       % (target_ref, ", ".join(hits)))
+    rc_s, _, err = _git(repo, "switch", "--quiet", "--track", "-C", integ,
+                        target_ref, timeout=180)
+    if rc_s != 0:
+        return False, "git switch refused: %s" % (err or "rc=%s" % rc_s)[:200]
+    rc_b, now_b, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    rc_h, head, _ = _git(repo, "rev-parse", "HEAD")
+    rc_t, tip, _ = _git(repo, "rev-parse", target_ref)
+    if not (rc_b == rc_h == rc_t == 0 and now_b == integ and head == tip):
+        return False, ("git switch exited 0 but HEAD is %s at %s, not %s at %s "
+                       "— check this checkout by hand"
+                       % (now_b, head[:10], integ, tip[:10]))
+    return True, ""
 
 
 def _dirty_paths(repo):
@@ -848,7 +1035,8 @@ def sweep_status(repo):
     return rec
 
 
-def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True):
+def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
+                split_names=None, switch_integration=False):
     """ACTUATE the advice this script has only ever printed ().
 
     Every other mode here DETECTS. Line 825 renders the literal remedy
@@ -895,12 +1083,30 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True):
     live goal or another agent. So the only correct action is to leave it and
     say so loudly, which is what outcome 3 asks for.
 
+    THE ONE SWITCH THIS MODE CAN MAKE, ONLY WHEN ASKED (g-115-11429). On a
+    split repo (listed in the Split-Repo Registry) `main` is the PROD branch
+    and work lands on `dev`, so a checkout of main is current by every count
+    above and can still be missing the work. Measured on desktop-host
+    2026-10-21: ten split repos sat on main, the clone default, and three had
+    files that differed from origin/dev. Fast-forwarding main leaves that
+    hazard intact, as in the feature-branch case. With `switch_integration`
+    (`--switch-integration`) a clean main holding nothing origin lacks moves to
+    origin/dev; `_switch_to_integration` adds the checks a switch needs, and
+    `git switch main` undoes it. Without it, which is how Step 1.5 runs before
+    every goal, the repo is only REPORTED, and only when its files differ.
+    g-115-7020 kept this mode from moving checkouts on its own: a checkout the
+    agent did not create may be in use (a hotfix about to be cut from main, an
+    editor, a script run from the tree), and that holds for main as it does
+    for a feature branch. A refused switch pulls main as before and reports
+    why. A feature branch is never switched.
+
     Returns a record; never raises, never blocks.
     """
     name = Path(repo).name
     rec = {"repo": str(repo), "name": name, "action": None, "detail": "",
            "branch": None, "default_branch": None, "behind": None,
-           "ahead": None, "fetched": False}
+           "ahead": None, "fetched": False, "integration_branch": None,
+           "behind_integration": None, "integration_files_differ": None}
 
     rc, cur, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     rec["branch"] = cur if rc == 0 else None
@@ -928,22 +1134,31 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True):
         rec["action"] = "skipped-default-unknown"
         rec["detail"] = "default branch undeterminable — not read as off-default"
         return rec
-    if cur != default:
+    # On a split repo the tree belongs on the integration branch, so that is
+    # what "off-default" is measured against there (). A checkout
+    # of the default branch itself is not this rung: it takes the switch path
+    # after the fetch below.
+    integ = _integration_branch(
+        repo, _split_names() if split_names is None else split_names)
+    rec["integration_branch"] = integ or None
+    target = integ or default
+    on_prod_branch = bool(integ) and cur == default and default != integ
+    if cur != target and not on_prod_branch:
         # MERGED-vs-UNMERGED is what makes this warning actionable instead of
         # ambient. 13 undifferentiated "off-default" lines train a reader to
         # skip the section; 3 safe-to-return plus 10 explained does not.
-        # `merge-base --is-ancestor HEAD origin/<default>` is exact: when it
+        # `merge-base --is-ancestor HEAD origin/<target>` is exact: when it
         # holds, EVERY commit on this branch is already contained in the
-        # default branch, so returning the checkout would lose nothing. When
+        # target branch, so returning the checkout would lose nothing. When
         # it does not, the tree holds work origin lacks and must be left
-        # alone. Reported either way -- this mode still never switches a
+        # alone. Reported either way -- this mode never switches a feature
         # branch, because deciding to move someone else's checkout is not a
         # decision a per-goal precondition should be making.
         rc_a, _, _ = _git(repo, "merge-base", "--is-ancestor", "HEAD",
-                          "origin/%s" % default)
+                          "origin/%s" % target)
         rec["branch_merged_into_default"] = (rc_a == 0)
         rc_b, bm, _ = _git(repo, "rev-list", "--count",
-                           "HEAD..origin/%s" % default)
+                           "HEAD..origin/%s" % target)
         rec["behind_default"] = int(bm) if rc_b == 0 and bm.isdigit() else None
         rec["action"] = "skipped-off-default"
         rec["detail"] = (
@@ -951,11 +1166,11 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True):
             "return a FALSE 'this code does not exist'. Fast-forwarding would "
             "advance %s and leave that hazard intact, so it is reported, not "
             "pulled. %s"
-            % (cur, default,
+            % (cur, target,
                "?" if rec["behind_default"] is None else rec["behind_default"],
-               default, cur,
+               target, cur,
                "Branch is fully merged into %s — dead residue, safe to return."
-               % default if rec["branch_merged_into_default"] else
+               % target if rec["branch_merged_into_default"] else
                "Branch holds UNMERGED work — leave it alone."))
         return rec
 
@@ -983,11 +1198,35 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True):
     ahead, behind = (int(x) for x in counts.split())
     rec["ahead"], rec["behind"] = ahead, behind
 
+    if on_prod_branch:
+        rec["behind_integration"], rec["integration_files_differ"] = \
+            _integration_gap(repo, integ)
+
     if ahead:
         rec["action"] = "skipped-ahead"
         rec["detail"] = ("%d local commit(s) origin lacks — never fast-forwarded "
                          "over" % ahead)
+        if on_prod_branch:
+            rec["integration_hazard"] = ("%s holds %d local commit(s) origin lacks "
+                                         "— not switched" % (cur, ahead))
         return rec
+    if on_prod_branch and switch_integration:
+        switched, why = _switch_to_integration(repo, integ)
+        if switched:
+            fd = rec["integration_files_differ"]
+            rec["action"] = "switched-to-integration"
+            rec["branch"] = integ
+            rec["detail"] = ("%s -> %s at origin/%s (%s file(s) differed); %s "
+                             "is still a local branch, `git -C %s switch %s` "
+                             "reverses this" % (cur, integ, integ,
+                                                "?" if fd is None else fd,
+                                                cur, repo, cur))
+            return rec
+        rec["integration_hazard"] = why
+    elif on_prod_branch and rec["integration_files_differ"] != 0:
+        rec["integration_hazard"] = ("not switched: `product-repo-freshness.py "
+                                     "--pull --switch-integration` moves a clean "
+                                     "checkout to %s" % integ)
     if behind == 0:
         rec["action"] = "current"
         return rec
@@ -1021,6 +1260,24 @@ def render_pull(records):
         for r in sorted(pulled, key=lambda x: -(x["behind"] or 0)):
             out.append("    %-42s +%d commit(s)" % (r["name"], r["behind"]))
 
+    switched = [r for r in records if r["action"] == "switched-to-integration"]
+    if switched:
+        out.append("  SWITCHED TO THE INTEGRATION BRANCH (split repo: work lands "
+                   "on dev, main is the PROD branch):")
+        for r in switched:
+            out.append("    %-42s %s" % (r["name"], r["detail"]))
+
+    prod = [r for r in records if r.get("integration_hazard")]
+    if prod:
+        out.append("  ON THE PROD BRANCH, not switched (where files differ, read "
+                   "origin/<integration branch>, not this tree):")
+        for r in prod:
+            fd = r.get("integration_files_differ")
+            out.append("    %-42s %s file(s) differ from origin/%s — %s"
+                       % (r["name"], "?" if fd is None else fd,
+                          r.get("integration_branch") or "dev",
+                          r["integration_hazard"]))
+
     offd = [r for r in records if r["action"] == "skipped-off-default"]
     if offd:
         out.append("  OFF-DEFAULT — READ HAZARD, not pulled (a grep here can "
@@ -1029,7 +1286,8 @@ def render_pull(records):
             bd = r.get("behind_default")
             out.append("    %-42s on %-38s %s behind %s  [%s]"
                        % (r["name"], r["branch"],
-                          "?" if bd is None else bd, r["default_branch"],
+                          "?" if bd is None else bd,
+                          r.get("integration_branch") or r["default_branch"],
                           "MERGED — safe to return"
                           if r.get("branch_merged_into_default")
                           else "UNMERGED — leave alone"))
@@ -1150,8 +1408,23 @@ def render(records, selected_count):
     # against the parked branch's own upstream. Before this, such a repo fell
     # in CLEAN_VERDICTS and render() returned "" -- the advisory was SILENT on
     # the one shape that produces a false "this code does not exist".
-    noisy = [r for r in records
-             if r["verdict"] not in CLEAN_VERDICTS or r.get("off_default") is True]
+    def _on_prod_branch(r):
+        # A split repo's checkout of its DEFAULT branch ().
+        return bool(r.get("integration_branch")) and r["branch"] == r["default_branch"]
+
+    def _needs_attention(r):
+        if r["verdict"] not in CLEAN_VERDICTS:
+            return True
+        if _on_prod_branch(r):
+            # Quiet when the files match origin/<integration branch>. A commit
+            # count cannot decide this: a squash-promoting repo keeps dev's
+            # commits unreachable from main, so it never reaches 0 there
+            # (guard-5697). A difference that could not be measured (None)
+            # still speaks.
+            return r.get("integration_files_differ") != 0
+        return r.get("off_default") is True
+
+    noisy = [r for r in records if _needs_attention(r)]
     if not records:
         return ""
     if not noisy:
@@ -1159,19 +1432,35 @@ def render(records, selected_count):
     lines = ["[product-repo-freshness] %d of %d repo(s) need attention "
              "BEFORE you read or edit them:" % (len(noisy), selected_count)]
     for r in noisy:
-        if r.get("off_default") is True:
+        if _on_prod_branch(r):
+            # Labelled apart from OFF-DEFAULT and from the upstream count: the
+            # tree is on the right branch for PROD and the wrong one to read,
+            # and its own upstream says in-sync ().
+            fd = r.get("integration_files_differ")
+            lines.append("  BEHIND-INTEGRATION %s is on %s, the PROD branch of a split "
+                         "repo, and %s file(s) differ from origin/%s, where work "
+                         "lands. A read of this tree can produce a FALSE 'this code "
+                         "does not exist'; read origin/%s, or run "
+                         "`product-repo-freshness.py --pull --switch-integration`, "
+                         "which moves a clean checkout to %s."
+                         % (r["name"], r["branch"], "?" if fd is None else fd,
+                            r["integration_branch"], r["integration_branch"],
+                            r["integration_branch"]))
+        elif r.get("off_default") is True:
             # Emitted BEFORE and IN ADDITION TO any verdict line below, never
             # instead of it. The two facts are independent and have different
             # remedies -- "behind on the default branch" is a pull, "on another
             # branch entirely" is not -- and collapsing them would lose the one
-            # the reader cannot recover from the numbers.
+            # the reader cannot recover from the numbers. On a split repo the
+            # branch to be on is the integration branch, not the default.
+            target = r.get("integration_branch") or r["default_branch"]
             lines.append("  OFF-DEFAULT %s is on %s, not %s — every count here is "
                          "measured against %s, so a clean verdict does NOT mean the "
-                         "default branch's content is present. A read of this tree can "
+                         "%s branch's content is present. A read of this tree can "
                          "produce a FALSE 'this code does not exist'; confirm against "
                          "origin/%s before asserting any negative."
-                         % (r["name"], r["branch"], r["default_branch"],
-                            r.get("upstream") or "its own upstream", r["default_branch"]))
+                         % (r["name"], r["branch"], target,
+                            r.get("upstream") or "its own upstream", target, target))
         if r["verdict"] == "behind":
             lines.append("  BEHIND  %s by %d commit(s) on %s — `git -C %s pull --ff-only` "
                          "first; a read of this tree right now is a read of the past"
@@ -1299,7 +1588,7 @@ def _repo_for_path(path, enumerated):
 
 
 def check_read(path, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
-               enumerated=None):
+               enumerated=None, split_names=None):
     """May `path` be read as EVIDENCE about what a product repo contains?
 
     The mechanical half of a rule the fleet has now written down TEN times
@@ -1369,11 +1658,19 @@ def check_read(path, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
     # actionable fact is that the tree is not the default branch at all.
     cur_rc, cur_b, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     default_b = _default_branch(repo)
-    if cur_rc == 0 and cur_b and default_b and cur_b != default_b:
+    # On a split repo the ref a reader needs is the integration branch, not
+    # main: a split repo on main is a hazard here, and one on dev is the safe
+    # case (). This mode reports a split repo on main and never
+    # switches it; `--pull` does that.
+    integ_b = _integration_branch(
+        repo, _split_names() if split_names is None else split_names)
+    target_b = integ_b or default_b
+    if cur_rc == 0 and cur_b and target_b and cur_b != target_b:
         rc_b, bm, _ = _git(repo, "rev-list", "--count",
-                           "HEAD..origin/%s" % default_b)
+                           "HEAD..origin/%s" % target_b)
         rec["branch"] = cur_b
         rec["default_branch"] = default_b
+        rec["integration_branch"] = integ_b or None
         rec["behind"] = int(bm) if rc_b == 0 and bm.isdigit() else None
         rec["action"] = "skipped-off-default"
         rec["safe"] = False
@@ -1382,28 +1679,34 @@ def check_read(path, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
             "on %s, not %s (%s behind origin/%s) — fast-forwarding would "
             "advance %s and leave the hazard intact, so this is reported, "
             "never pulled."
-            % (cur_b, default_b,
+            % (cur_b, target_b,
                "?" if rec["behind"] is None else rec["behind"],
-               default_b, cur_b))
+               target_b, cur_b))
+        if integ_b and cur_b == default_b:
+            rec["detail"] += (" %s is the PROD branch of a split repo; `--pull "
+                              "--switch-integration` moves a clean checkout to "
+                              "%s." % (cur_b, integ_b))
         try:
             rel = Path(path).resolve().relative_to(Path(repo).resolve()).as_posix()
         except Exception:
             rel = "<path-in-repo>"
-        rec["remedy"] = "git -C %s show origin/%s:%s" % (repo, default_b, rel)
+        rec["remedy"] = "git -C %s show origin/%s:%s" % (repo, target_b, rel)
         return rec
 
-    inner = pull_status(repo, interval_min=interval_min, do_fetch=False)
+    inner = pull_status(repo, interval_min=interval_min, do_fetch=False,
+                        split_names=split_names)
     action = inner.get("action")
     rec["action"] = action
     rec["branch"] = inner.get("branch")
     rec["default_branch"] = inner.get("default_branch")
+    rec["integration_branch"] = inner.get("integration_branch")
     rec["behind"] = inner.get("behind_default", inner.get("behind"))
     rec["detail"] = inner.get("detail")
     rec["safe"] = action in ("current", "pulled")
     rec["verdict"] = "safe-matches-origin" if rec["safe"] else "read-hazard"
 
     if not rec["safe"]:
-        default = rec["default_branch"] or "main"
+        default = rec["integration_branch"] or rec["default_branch"] or "main"
         try:
             rel = Path(path).resolve().relative_to(Path(repo).resolve()).as_posix()
         except Exception:
@@ -1423,7 +1726,8 @@ def render_check_read(rec):
     if rec["safe"]:
         return ("[check-read] SAFE: %s is on %s and matches origin/%s — a read "
                 "of this tree is a read of origin."
-                % (rec["repo"], rec["branch"], rec["default_branch"]))
+                % (rec["repo"], rec["branch"],
+                   rec.get("integration_branch") or rec["default_branch"]))
     return ("[check-read] READ HAZARD (%s): %s\n"
             "  A grep or `git show` here can return a FALSE 'this code does not "
             "exist'.\n"
@@ -1455,17 +1759,25 @@ def main(argv=None):
                          "the incident class is work in a repo NO goal named.")
     ap.add_argument("--pull", action="store_true",
                     help="fast-forward every enumerated repo that is behind "
-                         "origin on its DEFAULT branch (g-115-6937). Ignores "
-                         "--goal-id by design — the incident class is a read "
-                         "of a repo no goal named. Skips dirty, ahead, and "
-                         "off-default trees and reports them instead. Never "
-                         "blocks; always exits 0.")
+                         "origin on its DEFAULT branch (g-115-6937), and report "
+                         "a split repo's main whose files differ from dev "
+                         "(g-115-11429). Ignores --goal-id by design — the "
+                         "incident class is a read of a repo no goal named. "
+                         "Skips dirty, ahead, and off-default trees and reports "
+                         "them instead. Never blocks; always exits 0.")
     ap.add_argument("--prune-branches", action="store_true",
                     help="ACTUATE the local gone-branch prune that --pull "
                          "otherwise only reports. Deletes a local branch ONLY "
                          "when its upstream is gone AND its content is "
                          "provably contained upstream; see "
                          "prune_merged_local_branches.")
+    ap.add_argument("--switch-integration", action="store_true",
+                    help="ACTUATE the main -> dev switch that --pull otherwise "
+                         "only reports, for a split repo (g-115-11429). Moves a "
+                         "checkout ONLY when it is clean, holds nothing origin "
+                         "lacks, has no open git operation, and the switch "
+                         "would overwrite no ignored file; see "
+                         "_switch_to_integration.")
     ap.add_argument("--pull-interval-min", type=int, default=PULL_INTERVAL_MIN,
                     help="throttle the NETWORK fetch per repo (default %d min; "
                          "0 = always fetch). The local ff-only advance is NOT "
@@ -1490,9 +1802,11 @@ def main(argv=None):
               "local-paths.conf names AGENT_WRITE_PATH."
               % (os.environ.get("MIND_AGENT") or "",), file=sys.stderr)
 
+    split = _split_names()  # one registry read per run ()
+
     if args.check_read:
         rec = check_read(args.check_read, args.pull_interval_min,
-                         not args.no_fetch, enumerated)
+                         not args.no_fetch, enumerated, split_names=split)
         print(json.dumps(rec, indent=2) if args.json
               else render_check_read(rec))
         return 0 if rec["safe"] else 1
@@ -1505,7 +1819,9 @@ def main(argv=None):
 
     if args.pull:
         targets = [Path(r) for r in args.repo if _is_repo(r)] if args.repo else enumerated
-        records = [pull_status(r, args.pull_interval_min, not args.no_fetch)
+        records = [pull_status(r, args.pull_interval_min, not args.no_fetch,
+                               split_names=split,
+                               switch_integration=args.switch_integration)
                    for r in targets]
         # The gone-branch prune rides the pull because the pull has just
         # fetched with --prune, which is what makes an upstream read `gone`
@@ -1584,7 +1900,7 @@ def main(argv=None):
         # DEFECT B (). The goal was read FINE and simply names no
         # repo, so both guards above stay quiet — and `render()` returns "" for
         # an empty record list, so the plain-text channel printed ZERO BYTES at
-        # rc=0. Measured on cc-05: --goal-id  (selected=1, verdict
+        # rc=0. Measured on a fleet box: --goal-id  (selected=1, verdict
         # in-sync) and --goal-id  (selected=0, nothing examined) were
         # byte-identical on stdout. Silence could not distinguish "checked,
         # fresh" from "matched nothing, checked nothing" — the same failure

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared root resolution for the two L1 path-resolution hooks (g-115-3338).
+"""Shared root resolution for the two L1 path-resolution hooks ().
 
 `path-resolution-hook.py` (PreToolUse[Write|Edit|MultiEdit]) and
 `bash-path-resolution-hook.py` (PreToolUse[Bash]) both need the same four
@@ -14,15 +14,11 @@ consolidation is behavior-preserving.
 Both importers are fail-open at the wrapper level (`python3 ... 2>/dev/null;
 exit 0`), so an ImportError here degrades to "approve", never to a wedged
 tool call.
-
-# domain-leak-exempt: the write-exempt sink prefixes below are POSIX
-# pseudo-filesystem and system-temp literals — the module's detection
-# contract, not domain bleed.
 """
 
 import os
 
-# --- Write-exempt sinks (measured carve-out, g-115-3338) --------------------
+# --- Write-exempt sinks (measured carve-out, ) --------------------
 #
 # An absolute WRITE target outside every configured root is the refusal set
 # for the Bash surface. These prefixes are excluded from it, because a write
@@ -41,7 +37,7 @@ import os
 #            .claude/rules/no-scratchpad.md, which OVERRIDES the harness
 #            instruction (the scratchpad is invisible to every other agent and
 #            to the citation/drain/receipt/encoding machinery). The exemption
-#            outlived its own rationale, which is the defect class g-115-8761
+#            outlived its own rationale, which is the defect class 
 #            was filed about: a stale claim about a safety layer.
 #
 # MEASURED, not assumed. Over 11,559 real Bash tool calls drawn from two
@@ -63,12 +59,12 @@ import os
 # measured at ~26% and the whole approach abandoned as unworkable.
 WRITE_EXEMPT_PREFIXES = ("/dev", "/proc", "/tmp", "/var/tmp")
 
-# --- Harness-scratchpad carve-out (g-115-8761) -------------------------------
+# --- Harness-scratchpad carve-out () -------------------------------
 # ONE predicate, shared by BOTH L1 hooks. path-resolution-hook.py (Write/Edit/
 # MultiEdit) carried these prefixes inline and bash-path-resolution-hook.py had
 # no scratchpad check at all, so the two tool surfaces answered "is this the
 # scratchpad?" differently — the exact drift consolidating norm_path/is_under
-# here was meant to end (g-115-3338).
+# here was meant to end ().
 #
 # THE CARVE-OUT IS NEARLY FREE, and this file's own measurement says so. The
 # WRITE_EXEMPT table above shows /tmp + /var/tmp account for 0.484pp of the
@@ -79,7 +75,7 @@ WRITE_EXEMPT_PREFIXES = ("/dev", "/proc", "/tmp", "/var/tmp")
 # DO NOT widen these prefixes to bare "/tmp". The framework deliberately puts
 # its own artifacts in the system temp tree — run-full-suite.sh defaults its
 # logs to <tmpdir>/ayoai-suite-run-<agent> precisely to keep them OFF the
-# fleet-synced tree (g-115-6409) — and a bare-/tmp deny would refuse the
+# fleet-synced tree () — and a bare-/tmp deny would refuse the
 # remedy another guardrail prescribes.
 HARNESS_SCRATCHPAD_PREFIXES = (
     "/tmp/claude/",
@@ -271,9 +267,9 @@ def is_write_exempt_sink(target):
     return False
 
 
-# --- Cross-agent write advisory (g-375-04) ----------------------------------
+# --- Cross-agent write advisory () ----------------------------------
 # A bound session writing into ANOTHER agent's directory gets context naming its
-# binding, never a deny. Measured 2026-09-23 on zc-01: a worker Body bound to
+# binding, never a deny. Measured 2026-09-23 on a fleet box: a worker Body bound to
 # alpha lost its identity across a compaction and wrote its evidence under
 # agents/charlie/sessions/<own SID>/scratch/, then cited that file as closure
 # evidence. Both L1 hooks approved it, because every agent-dir check keys on the

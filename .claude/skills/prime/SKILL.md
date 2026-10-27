@@ -161,7 +161,7 @@ token budget below, as a bounded index plus on-demand expansion, never in full.
    unconditional-load instruction could never have executed.
    - Bash: guardrail-manifest.sh → ids grouped by category, covering 100% of
      active guardrails, prefixed (since 2026-08-20, g-115-6965) by every
-     severity=CRITICAL rule IN FULL. Measured 2026-08-19 (zeta, cc-02): id
+     severity=CRITICAL rule IN FULL. Measured 2026-08-19 (zeta): id
      manifest **52 KB / 4099 records / ~21k tokens**; ~70 KB / ~28k with the
      CRITICAL section — inside the budget. It replaced `--summary` (468 KB,
      ~3.2x over): that breach was count-driven and per-line compression was

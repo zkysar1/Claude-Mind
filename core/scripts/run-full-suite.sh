@@ -510,7 +510,9 @@ if [ -n "${DEFERRED_PATHS:-}" ]; then
         if [ "${RUN_DEFERRED:-0}" = "1" ]; then
             echo "=== deferred testpath (RUN_DEFERRED=1, own process): $_dp ==="
             _DEF_LOG="$(mktemp 2>/dev/null || echo /tmp/rfs-deferred.$$)"
-            STORAGE_BACKEND=local python3 -m pytest "$_dp" -q \
+            # No -q: pytest.ini addopts=-q already quiets; a second -q makes -qq,
+            # which suppresses the summary line _summary_line reads ().
+            STORAGE_BACKEND=local python3 -m pytest "$_dp" \
                 -m "not daemon_integration" 2>&1 | tee "$_DEF_LOG"
             _rc=${PIPESTATUS[0]}
             _record_half deferred "$_rc" true "$_dp: $(_summary_line "$_DEF_LOG")"
@@ -527,7 +529,10 @@ if [ -n "${DEFERRED_PATHS:-}" ]; then
             echo "    the suite has run, in the pool AND in its own process, while passing"
             echo "    alone. Cause unmeasured -- g-115-4326. This run says NOTHING about it."
             echo "    Cover it separately on a quiet box:"
-            echo "      STORAGE_BACKEND=local python3 -m pytest $_dp -q -m \"not daemon_integration\""
+            # No -q here either: the operator copies this line verbatim, and
+            # -q on top of pytest.ini addopts=-q makes -qq, which hides the
+            # very summary line this run exists to report ().
+            echo "      STORAGE_BACKEND=local python3 -m pytest $_dp -m \"not daemon_integration\""
             echo "    Or fold it into this invocation with RUN_DEFERRED=1 (expect noise)."
             # ran=false, NOT rc=0. This half is the one most easily misread as
             # covered -- it is announced on every run and executed on almost

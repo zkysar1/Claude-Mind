@@ -61,7 +61,7 @@ than that start.
 
 ## The reserve interaction, which points the opposite way to intuition
 
-Measured 2026-09-13 (g-373-16, dev-lane vessel `i-022f74084032d8c56`, with
+Measured 2026-09-13 (g-373-16, a dev-lane vessel, with
 `ZAKCODE_RUN_CONSOLIDATION_RESERVE=350` read off the live `.env.local`): the
 sidecar raised at 16:49:25 and `/start` ran this clear at 16:45:35 — 3m50s
 apart, so the race did not fire.

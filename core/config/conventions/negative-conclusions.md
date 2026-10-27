@@ -71,9 +71,9 @@ machine that is fully powered off. Neither the exit code nor the loss percentage
 distinguishes "the target answered" from "something else answered about the
 target."
 
-Measured 2026-08-23 (alpha, quiesce window): `ping -n 2 -w 3000 10.0.0.241`
+Measured 2026-08-23 (alpha, quiesce window): `ping -n 2 -w 3000 192.0.2.241`
 returned exit 0 immediately after that host was deliberately powered down. The
-real stdout was three lines of `Reply from 10.0.0.235: Destination host
+real stdout was three lines of `Reply from 192.0.2.235: Destination host
 unreachable`. The probe reported "PING OK" and the host was nearly declared
 up-and-mid-boot to the user.
 

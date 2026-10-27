@@ -14,7 +14,7 @@ Canonical implementation of the tag comparison itself:
 directive an agent writes carries that agent's own bare name, and a bare-name
 disjunct therefore matches the author of every directive they ever sent.
 
-Measured 2026-09-03 on cc-09, `msg-20260903-065244-alpha-5364`:
+Measured 2026-09-03 on a fleet box, `msg-20260903-065244-alpha-5364`:
 
     tags: ['requires_action_by:foxtrot', 'target:g-115-7744',
            'action_type:restart-daemon-and-sweep', 'alpha', 'sprint-planning']

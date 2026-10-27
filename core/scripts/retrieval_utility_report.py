@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework learning-KPI infra — reads generic utilization counters.
 """Retrieval-utility report — the learning KPI flip (Phase 1d).
 
 Part of the evaluative substrate; eval_harness.py is the keystone + in-code index of all seven.
@@ -31,7 +30,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-# Sidecar counters (g-358-05). LAZY + guarded on purpose: this module's contract
+# Sidecar counters (). LAZY + guarded on purpose: this module's contract
 # above is "pure, hermetic, no import-time path resolution", and it does no
 # sys.path manipulation of its own, so a hard top-level import would break
 # standalone importability for any caller that has not already put core/scripts
@@ -51,7 +50,7 @@ def _sidecar():
 
 
 def _util(rec: dict, counters: Optional[dict] = None) -> Optional[dict]:
-    """Counters for one record: sidecar first, embedded field second (g-358-05).
+    """Counters for one record: sidecar first, embedded field second ().
 
     The None return is LOAD-BEARING and is why this cannot just be
     `utilization_of(...)`: `n_tracked` counts records that HAVE a utilization

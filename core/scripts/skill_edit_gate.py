@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework eval gate prototype adopted into core — generic only, no domain strings.
-"""Tier-1 skill-edit gate (earn-the-keep Phase 1, goal G2 / g-115-1465).
+"""Tier-1 skill-edit gate (earn-the-keep Phase 1, goal G2 / ).
 
 Adapts skill-evaluate.sh's 5-dimension quality judgment into the eval_harness
 held-out gate. The LLM (or skill-evaluate's `score` subcommand) judges the OLD

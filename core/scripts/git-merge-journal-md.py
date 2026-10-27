@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: the path family this driver routes
-# (agents/<name>/journal/<yyyy>/<mm>/<yyyy-mm-dd>.md) is a real repo path, not
-# an illustrative example.
 """git merge driver for the NARRATIVE daily journal (merge=ayoai-journal-md).
 
 Resolves the cross-box add/add conflict on
@@ -102,7 +99,7 @@ entries timed 03:12 and 03:20. journal-append.sh:143 emits
 ``## $(date +%H:%M) — Goal: <summary> (<goal-id>)`` unconditionally, so entries
 eight minutes apart carry DIFFERENT headings by construction and this driver
 unions them cleanly. omni's own file is unreadable from cc-08 too (no agents/omni
-on the filesystem; zds-mind declares no peer_world_path, and peer_retrieve's
+on the filesystem; that peer declares no peer_world_path, and peer_retrieve's
 store list covers board/tree/conventions/JSONL — never agents/*/journal/), so
 the verdict rests on the writer's shape plus the reproduction below, NOT on
 omni's two literal lines, which remain unread.
@@ -125,7 +122,7 @@ import re
 import sys
 
 # Section-merge algorithm lives in _section_merge.py so coordination_merge.py
-# can import it too (g-115-7071). This file's name is hyphenated and therefore
+# can import it too (). This file's name is hyphenated and therefore
 # not importable, so the shared module is the only way both callers get ONE copy.
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -371,7 +371,7 @@ def is_read_projected(row: dict) -> bool:
 # ── Field-size bound at the WRITE site () ─────────────────────────
 # A recurring goal never closes, so its note is an unbounded accumulator: every
 # cycle appends a block and nothing ever removes one. Measured on 
-# (2026-09-21, alpha/cc-04): progress_note 206,540 B across 45 blocks written by
+# (2026-09-21, alpha): progress_note 206,540 B across 45 blocks written by
 # five agents on five boxes, a read surface 5.19x over the 62,500 B cap, so the
 # claim gate correctly refused to let the goal be read whole and it drifted
 # toward unexecutable. Detection already existed downstream (the claim gate,
@@ -795,9 +795,9 @@ def main(argv=None) -> int:
     # caller is shown below is measured against the REDUCED value. Reporting that
     # as a bare `pre_len` is honest about a base the caller never saw, and it has
     # twice sent an agent hunting for data loss that never happened — a 77 KB
-    # "discrepancy" chased against a hand pre-read (bravo, cc-05), and a full
+    # "discrepancy" chased against a hand pre-read (bravo), and a full
     # window spent building a recovery directory for 287 KB that was never at
-    # risk (alpha, cc-04, 2026-09-22). Both readers were doing the right thing:
+    # risk (alpha, 2026-09-22). Both readers were doing the right thing:
     # the number really did not add up, and nothing in this output explained it.
     pre_unrotated_len = len(pre)
     pre = rotate_oversize(args.goal_id, args.field, args.source, pre)

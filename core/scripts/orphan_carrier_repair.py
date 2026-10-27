@@ -242,7 +242,7 @@ def main(argv=None) -> int:
 
     # INTERVAL GATE, deliberately checked BEFORE the enumeration, because the
     # enumeration IS the cost: ~7.0s of authoritative fleet-wide carrier reads,
-    # measured twice on cc-05 against 78 carriers. Gating after it saves nothing.
+    # measured twice on a fleet box against 78 carriers. Gating after it saves nothing.
     # Opt-in -- default 0.0 leaves every hand-run ungated, so this can never
     # silently swallow a deliberate manual pass.
     # WHY A WINDOW AT ALL: selection requires DEFAULT_MIN_AGE_DAYS = 3.0, so a

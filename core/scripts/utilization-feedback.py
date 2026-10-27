@@ -212,7 +212,7 @@ def update_tree_nodes(helpful_keys, noise_keys, inferred_helpful_keys=None):
 # path against a store registered with the rb/guardrail schema.
 #
 # The legacy daemon write shape (whole-object `field=retrieval_stats`) was the
-# one that MEASURABLY works (probed 2026-08-11, echo cc-03, on a live record):
+# one that MEASURABLY works (probed 2026-08-11, echo, on a live record):
 #   DOTTED  `field=retrieval_stats.times_useful` -> {"error":"dotted_field_rejected"}
 #   WHOLE   `field=retrieval_stats value=<json blob>` -> accepted, AND the
 #           server-side recompute fires (times_useful 0->1 took utility_ratio

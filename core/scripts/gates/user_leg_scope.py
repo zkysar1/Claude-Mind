@@ -53,7 +53,7 @@ VALID_USER_LEG_SCOPES = frozenset({
     "principal-identity",
     # A quiesced or scheduled WINDOW only the principal can open (fleet
     # stop/kill/start, or being at the terminal). Added 2026-09-07 (alpha,
-    # cc-13, ). Registers the token defer_scope.py's DEFER_SCOPES
+    # ). Registers the token defer_scope.py's DEFER_SCOPES
     # ALREADY carried for this exact shape rather than minting a synonym; see
     # the SSOT copy in aspirations.py for the full rationale and blast radius.
     "human-window",

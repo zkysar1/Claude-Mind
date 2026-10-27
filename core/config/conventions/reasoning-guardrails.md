@@ -93,7 +93,7 @@ The LLM NEVER reads or edits `world/reasoning-bank.jsonl` directly. All operatio
 All backed by `core/scripts/reasoning-bank.py` (Python 3, stdlib only).
 
 **Response shape differs BY FLAG — three shapes, one wrapper.** Measured
-2026-08-02 (zeta, cc-02): `--id` returns a **BARE record dict** (25 keys, no
+2026-08-02 (zeta): `--id` returns a **BARE record dict** (25 keys, no
 wrapper); `--category` and `--recent N` return a **bare JSON LIST of record
 dicts** (no `{"reasoning_bank": [...]}` envelope); `--summary` is **not JSON at
 all** (one-liner text — `json.load` raises). The identical split holds for

@@ -23,7 +23,7 @@ paths:
 
 The incidents and measurements behind every section live in
 `core/config/rationale/run-full-suite-after-deep-code.md`, and dated per-run
-records live in `core/config/run-full-suite-baselines.md`. Add evidence there,
+records live in `world/readings/run-full-suite-baselines.md`. Add evidence there,
 never here.
 
 ## Principle
@@ -79,20 +79,20 @@ tree node edits without script behavior changes) or routine closures
 
 ## Which tier satisfies this rule (g-115-9602, 2026-09-10)
 
-This rule says a deep-code closure owes more than its targeted tests. It never
-said the only way to pay is the ~187-minute full run (USER DIRECTIVE: smaller and
-self-serve for each agent — verbatim in the rationale). There are two tiers.
-Choose with the rule below, not by reflex.
+A deep-code closure owes more than its targeted tests; two tiers can pay it
+(USER DIRECTIVE: smaller and self-serve for each agent, verbatim in the
+rationale). Choose with the rule below, not by reflex.
 
 **FAST — `bash core/scripts/run-scoped-suite.sh`.** Runs only the tests that
 reference what changed. Self-serve: your own box, no quiet window, no tree lock,
 no queue, no peer coordination — safe beside a live daemon and from a worker
-Body (it pins `STORAGE_BACKEND=local` itself and logs outside the synced tree).
-The verdict is TRI-STATE and **an empty selection is NOT a pass**: `0 PASS |
-1 FAIL | 2 INCONCLUSIVE | 3 setup`.
+Body. The verdict is TRI-STATE and **an empty selection is NOT a pass**:
+`0 PASS | 1 FAIL | 2 INCONCLUSIVE | 3 setup`.
 
 **THE FAST TIER SUFFICES when ALL FOUR hold:**
-(a) verdict is PASS — a NON-EMPTY selection ran green;
+(a) verdict is PASS — a NON-EMPTY selection ran green — or a FAIL whose
+    `--triage` block reads `FAST TIER: QUALIFIES` (every red pre-existing,
+    owned by a goal naming the TEST, and outside the change). Quote the block;
 (b) `unmapped_files` is empty — every changed file mapped to at least one test
     (`PASS_WITH_GAPS` does NOT qualify, which is why it exits 2);
 (c) `selected_share_pct` is small — a hub change fanning out to a large share is
@@ -100,15 +100,14 @@ The verdict is TRI-STATE and **an empty selection is NOT a pass**: `0 PASS |
 (d) the change touches none of the machinery in the next paragraph.
 
 **THE FULL RUN IS GENUINELY REQUIRED when ANY holds:** the tier returns
-INCONCLUSIVE for any reason (empty selection, an unmapped file, timeout); the
-change touches `pytest.ini`, a `conftest.py`, `_paths.{py,sh}`, the storage
-backend, or the runner scripts THEMSELVES (`run-full-suite.*`,
-`run-scoped-suite.*`) — **a tier cannot certify a change to itself**; or a
-release/promotion is being cut.
+INCONCLUSIVE for any reason (empty selection, an unmapped file, timeout) or a
+FAIL that `--triage` does not qualify (a red that REACHES the change owes the
+full run on a box where that test PASSES); the change touches `pytest.ini`, a
+`conftest.py`, `_paths.{py,sh}`, the storage backend, or the runner scripts
+THEMSELVES (`run-full-suite.*`, `run-scoped-suite.*`) — **a tier cannot
+certify a change to itself**; or a release/promotion is being cut.
 
-Record WHICH tier you ran and why, exactly as you would record a full run. A
-fast PASS cited while `unmapped_files` is non-empty is a false closure claim in
-precisely the way "all tests pass" from targeted tests alone is.
+Record WHICH tier you ran and why, exactly as you would record a full run.
 
 ## Scope: THREE testpaths, not one (g-115-3748, 2026-07-31)
 
@@ -142,7 +141,7 @@ a transient `LocalBackend`, and leave local-only write residue (split-brain).
 
 1. Run the daemon-SAFE suite, **prepending `STORAGE_BACKEND=local`**. The prefix
    is MANDATORY, not optional, whenever the box runs `STORAGE_BACKEND=own-cloud`:
-   `STORAGE_BACKEND=local python -m pytest core/scripts/tests -q -m "not daemon_integration"`.
+   `STORAGE_BACKEND=local python -m pytest core/scripts/tests -m "not daemon_integration"`.
    - The `daemon_integration` marker (registered in `pytest.ini`) tags the tests
      that spawn REAL subprocess daemons deliberately and/or count system-wide
      `mind_api.src` processes. **It does NOT bound the set of tests that CAN spawn
@@ -165,7 +164,7 @@ a transient `LocalBackend`, and leave local-only write residue (split-brain).
      ONLY pytest-collected tests. See guard-955 and rb-2983.
 2. Defer ONLY the `daemon_integration` subset to a quiescent window (agents
    stopped) or a separate clone / CI:
-   `python -m pytest core/scripts/tests -q -m daemon_integration`.
+   `python -m pytest core/scripts/tests -m daemon_integration`.
    Narrate "daemon_integration subset deferred to quiescent window" — NOT "full
    suite deferred" (the rest ran).
 
@@ -180,7 +179,7 @@ daemon is present. Enforced by `guard-672`.
 
 > The METHOD, which is what a reader needs at the moment of use. The
 > confirmations behind each item are in the rationale file; the dated per-run
-> records are in `core/config/run-full-suite-baselines.md`.
+> records are in `world/readings/run-full-suite-baselines.md`.
 >
 > **1. READ THE `VERDICT` LINE FIRST, AND LET IT DECIDE WHETHER THE NUMBERS
 > ABOVE IT MEAN ANYTHING.** A run can print a fully clean-looking
@@ -344,15 +343,15 @@ rationale). Or wait for a quiet window with the fleet stopped. Enforced by
 
 | Path touched | Full-suite command | Pass criterion |
 |---|---|---|
-| `core/scripts/*.py` (non-test) | `bash core/scripts/run-full-suite.sh` (covers all three testpaths + the invisible and domain halves). The narrower `python -m pytest core/scripts/tests -q` is fine for a targeted re-run but is NOT sufficient for a closure claim — see § Scope: THREE testpaths. | exit code 0, all collected tests pass |
+| `core/scripts/*.py` (non-test) | `bash core/scripts/run-full-suite.sh` (covers all three testpaths + the invisible and domain halves). The narrower `python -m pytest core/scripts/tests` is fine for a targeted re-run but is NOT sufficient for a closure claim — see § Scope: THREE testpaths. | exit code 0, all collected tests pass |
 | `core/scripts/gates/capability.py`, `capability-gate.py`, or the defer→Unblock path in `aspirations.py` | ALSO run `bash core/scripts/tests/run-asp-257-suite.sh` — 4 of its 6 suites are `main()`-style files pytest collects 0 tests from, so pytest-green says NOTHING about them (g-115-2343 / rb-3678) | aggregator prints `6/6 suites passed` |
 | Any change whose test coverage lives in a pytest-INVISIBLE file — a `main()`-style `.py` (no top-level `def test_`) **or any `.sh`, which pytest cannot collect at all**. List them with `bash core/scripts/tests/run-invisible-suites.sh --list`. | `bash core/scripts/tests/run-invisible-suites.sh` — dynamic population runner; known-reds are quarantined inline with their tracking goal IDs. `run-full-suite.sh` invokes it automatically (g-115-3957); run it directly only when you want the invisible half alone. | runner exits 0 (`N/N files passed, M quarantined`) |
-| `mind_api/src/*.py` | `STORAGE_BACKEND=local python -m pytest mind_api/tests -q -m "not daemon_integration"` — the fast targeted arm. `run-full-suite.sh` also collects this tree (g-115-6942), so a green full-suite run IS evidence about `mind_api/src`. | exit 0 |
-| `core/scripts/*.sh` (production wrapper) | Whatever the wrapper's daemon endpoint suite covers — typically `python -m pytest core/scripts/tests -q -k <endpoint>` | exit 0 |
+| `mind_api/src/*.py` | `STORAGE_BACKEND=local python -m pytest mind_api/tests -m "not daemon_integration"` — the fast targeted arm. `run-full-suite.sh` also collects this tree (g-115-6942), so a green full-suite run IS evidence about `mind_api/src`. | exit 0 |
+| `core/scripts/*.sh` (production wrapper) | Whatever the wrapper's daemon endpoint suite covers — typically `python -m pytest core/scripts/tests -k <endpoint>` | exit 0 |
 | `.claude/skills/*/SKILL.md` | Re-read the edited pseudocode + `bash core/scripts/domain-leak-check.sh`; if the change alters skill BEHAVIOR (not just prose), also `/verify-learning` for cross-skill grep checks. For BULK prose edits (extraction/reflow passes) ALSO run `py -3 core/scripts/line-class-diff-check.py <paths>` — report-only, per-class set-diff vs HEAD (g-115-7706: a bulk pass relocated front matter, blockquotes and bold directives while targeted tests, domain-leak-check AND the re-read were all green). Do NOT use `skill-evaluate.sh` here: it rates RUNTIME skill-on-goal performance, not a static SKILL.md edit. | re-read confirms intent; domain-leak-check clean; verify-learning passes if behavior changed; line-class diff reports no class removals |
 | `.claude/rules/*.md` | No automated check — re-read the rule and confirm wording matches intent | manual review |
 | `core/config/*.yaml` / `core/config/*.md` | Re-parse via affected consumers — `bash core/scripts/<consumer>.sh --dry-run` if available, otherwise `python -c "import yaml; yaml.safe_load(open('<path>'))"` | parse succeeds, no schema break |
-| **External domain + meta paths** — `world/scripts/**`, `world/conventions/**`, `meta/**`. Neither git-tracked framework nor a sibling product repo. | `STORAGE_BACKEND=local python3 -m pytest "$WORLD_PATH/scripts/tests" -q` (pin mandatory — guard-955), or the world's `run-domain-tests.sh` hook. **ENFORCED at close (g-353-75)**: `domain-suite-gate.py` in `iteration-close.sh do_verify` refuses `status=completed` when a code file under `$WORLD_PATH/scripts` is newer than the goal's claim and that suite is NEWLY red (per-box ratchet) or uncollectable (`--override-domain-suite "<why>"`, logged). **`full-suite-recommender.sh` CANNOT SEE THESE PATHS** (external, gitignored; it detects changes via git): its `no code changes detected` there means "I cannot see", not "nothing changed" — say the recommender was *blind*, not quiet (guard-1947; read-side inverse of rb-1699). | domain pytest exits 0; shell units pass except pre-existing environment-gated quarantines, which must be named |
+| **External domain + meta paths** — `world/scripts/**`, `world/conventions/**`, `meta/**`. Neither git-tracked framework nor a sibling product repo. | `STORAGE_BACKEND=local python3 -m pytest "$WORLD_PATH/scripts/tests"` (pin mandatory — guard-955), or the world's `run-domain-tests.sh` hook. **ENFORCED at close (g-353-75)**: `domain-suite-gate.py` in `iteration-close.sh do_verify` refuses `status=completed` when a code file under `$WORLD_PATH/scripts` is newer than the goal's claim and that suite is NEWLY red (per-box ratchet) or uncollectable (`--override-domain-suite "<why>"`, logged). **`full-suite-recommender.sh` CANNOT SEE THESE PATHS** (external, gitignored; it detects changes via git): its `no code changes detected` there means "I cannot see", not "nothing changed" — say the recommender was *blind*, not quiet (guard-1947; read-side inverse of rb-1699). | domain pytest exits 0; shell units pass except pre-existing environment-gated quarantines, which must be named |
 
 ### Product workspace (sibling repos under `AGENT_WRITE_PATH`)
 
@@ -411,7 +410,7 @@ on every deep closure.
 - `core/scripts/full-suite-recommender.sh` / `.py` — the advisory gate.
 - `core/config/rationale/run-full-suite-after-deep-code.md` — the incidents and
   measurements behind every section (extracted by g-353-118).
-- `core/config/run-full-suite-baselines.md` — the dated per-run ledger
+- `world/readings/run-full-suite-baselines.md` — per-run ledger
   (box, kernel, chunk rung, VERDICT, TOTAL) extracted from this rule
   2026-08-17. The rule keeps the METHOD; the ledger keeps the EVIDENCE. Add
   run records there, never here.

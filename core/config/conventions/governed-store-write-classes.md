@@ -125,7 +125,7 @@ an assistant-mode chat session — which holds no claim — owns NOTHING, and
 owned-prune is scoped to the agents root (`owncloud_sync.py:1541`), so `world/**`
 is NOT ownership-gated — that asymmetry is what makes a cure possible at all.
 
-Measured 2026-08-22 (zeta, `hostname` cc-02, own-cloud): `_owned_agents()` →
+Measured 2026-08-22 (zeta, own-cloud): `_owned_agents()` →
 `['zeta']` with six other agent dirs present locally, every one a peer cache.
 Local-vs-S3 id diff across all six: **`LOCAL_ONLY=0`** — so the stranding class
 below is NOT a property of merely holding peer caches. It requires a session that
@@ -198,7 +198,7 @@ scope* — `aspirations.jsonl` is registered, class (a). It does not extend to
 ## Census: every bare-lock writer under `mind_api/src`, classified
 
 67 `with file_locks.locked(...)` call sites across 23 files (measured
-2026-07-28, cc-05/Linux). **Enumerate by the LOCK CALL, not by a helper name** —
+2026-07-28, Linux). **Enumerate by the LOCK CALL, not by a helper name** —
 a first pass keyed on the per-module `_persist` helper found only the seven
 `meta/` modules and missed `experience_write.py` and `wm_write.py` entirely,
 because those take the lock inline.
@@ -233,7 +233,7 @@ table's own instruction. Corrected 2026-07-28 by the fresh-eyes pass on this fil
 | `meta/meta_dead_ends.py` | `dead-ends.jsonl` | **(b) — FIXED 2026-09-07 (g-115-4017)**, all 3 mutating handlers (`add`, `increment`, `review`); `check`/`read` are read-only and stay on `ensure_local`. Was the eighth site (see §4). Class re-confirmed at cure time on BOTH axes. **Two shapes its YAML siblings did not have** — see below |
 | `meta/meta_impk.py` | `improvement-velocity.yaml` | **(a)** — `merge_improvement_velocity`; already carries the cure regardless. Its one apparent "bare lock" is a COMMENT describing the idiom it replaced, not a call — grep the executable line. |
 
-#### Reclassification: `backpressure.yaml` (b) -> (a), 2026-07-31 (g-115-4310, alpha, cc-04/Linux)
+#### Reclassification: `backpressure.yaml` (b) -> (a), 2026-07-31 (g-115-4310, alpha, Linux)
 
 `f6d6bd7eb` (closing g-115-4253) registered `merge_backpressure`, moving this
 basename across the split. `test_scope_write_classes_are_what_the_cure_assumed`
@@ -242,7 +242,7 @@ a silent behaviour change in production." Re-derived here so the next reader
 inherits the decision rather than repeating it (guard-1816 step 4):
 
 - **The handler STAYS; the pin updates.** Unregistering it restores class (b)
-  and re-opens the measured incident that motivated it — cc-06 could not
+  and re-opens the measured incident that motivated it — a fleet box could not
   integrate for 6.2 hours with 54 commits stranded behind
   `no ayoai-ledger handler for basename backpressure.yaml`.
 - **The `locked_rmw` cure is RETAINED, not removed**, though class (a) no longer
@@ -261,7 +261,7 @@ inherits the decision rather than repeating it (guard-1816 step 4):
   invisible to the goal that produced it. A registry move nobody reasoned about
   still reaches this table, and only an executable assertion catches it.
 
-#### Two corrections this table forced, both measured (g-115-3834, 2026-07-30, cc-04/Linux)
+#### Two corrections this table forced, both measured (g-115-3834, 2026-07-30, Linux)
 
 **1. A per-module row cannot carry a class — three of these modules are MIXED.**
 The rows above used to give one class per module. `meta_transfer` writes four
@@ -369,7 +369,7 @@ multi-box fleets) but rarer." **Falsified** (g-115-3783): that is not the
 trigger. Staleness is per-object AND per-box (rb-2639/rb-3280), and every box
 mirrors every agent's files, so ANY cross-box write to a file stales the
 OBSERVER's mirror — routine traffic in a ≥5-box fleet, not an edge case.
-Measured: alpha's `experience.jsonl` read [DRIFT] on cc-05 during ordinary work,
+Measured: alpha's `experience.jsonl` read [DRIFT] on a fleet box during ordinary work,
 with no transplant and no dual-live agent, and it wedged on EIGHT consecutive
 write attempts before an external `refresh()` cured it in 0.7s. Rank remediation
 by how many distinct writers a store has, not by call-site count — but do not
@@ -510,7 +510,7 @@ store whose only hazard is mutation gets a clean answer and ships a regression.
 independently and called them "(1)" and "(2)"; this line lifts that into the
 general test so it is not rediscovered per-store.)
 
-#### Measured application: the five per-agent stores (g-115-5457, 2026-08-09, alpha worker Body, hostname cc-07, `uname -r` 6.8.0-136-generic)
+#### Measured application: the five per-agent stores (g-115-5457, 2026-08-09, alpha worker Body, `uname -r` 6.8.0-136-generic)
 
 The goal proposed registering five per-agent JSONL stores, noting they "are all
 APPEND-ONLY by contract" and that registering them "may be a small, low-risk
@@ -551,7 +551,7 @@ have reported a collision hazard that does not exist, which is the same one-leg
 trap this convention documents above, firing in the opposite direction (a false
 POSITIVE rather than a false negative).
 
-### Registration is not a cure if the HANDLER itself can lose data (g-115-5294, 2026-08-08, alpha worker Body, hostname cc-07, `uname -r` 6.8.0-136-generic)
+### Registration is not a cure if the HANDLER itself can lose data (g-115-5294, 2026-08-08, alpha worker Body, `uname -r` 6.8.0-136-generic)
 
 Everything above decides whether a store may be *registered*. This applies
 AFTER registration: a class-(a) store is only ever as safe as its handler, and a
@@ -583,7 +583,7 @@ side won the `set_at` pick. Acknowledging a directive is therefore not an
 amendment, and bumping on it falsified the very ordering the g-115-5294 cure
 installed — measured first-person 2026-08-29T14:32:34 (`history.py diff`): one
 `--field strategic_focus.acknowledged_by --operation append` moved `set_at`
-02:50:03 → 14:32:34 while `set_by` stayed `user`, erasing 11.7h of directive
+02:50:03 → 14:32:34 while `set_by` stayed the owner's name, erasing 11.7h of directive
 age and handing the ACKER a stamp newer than the OWNER's real one. Since the
 merge resolves `primary` by that stamp, an ack from any box could then overwrite
 a peer's genuinely newer owner directive — and acking is the correct, expected
@@ -677,7 +677,7 @@ claimed, and pass vacuously.
 
 **WHAT AN AMENDER MUST DO ABOUT IT — the tiebreak is not a corner case, it is the
 merge rule whenever the LWW key is COARSER THAN THE EDIT CADENCE** (`rb-6977`;
-third instance g-115-5171, bravo, cc-05). The correction above explains the
+third instance g-115-5171, bravo). The correction above explains the
 mechanism; this is the operating procedure.
 
 - **Where it binds.** Two prior instances had a FROZEN timestamp by house style
@@ -712,10 +712,10 @@ verified: no two-box live convergence run — the handler is exercised against
 fixtures, so the argument that both machines emit identical bytes rests on the
 commutativity tests, not on observation.
 
-### Decision: tree-node `.md` — the BASE IS ABSENT, and that decides the shape (g-115-6954, 2026-08-21, echo, hostname cc-03, `uname -r` 6.8.0-137-generic)
+### Decision: tree-node `.md` — the BASE IS ABSENT, and that decides the shape (g-115-6954, 2026-08-21, echo, `uname -r` 6.8.0-137-generic)
 
 > **LANDED — tree-node `.md` is now class (a), not class (b) (g-115-7071,
-> 2026-08-22, echo, cc-03).** Candidate (d) below is implemented as
+> 2026-08-22, echo).** Candidate (d) below is implemented as
 > `coordination_merge.merge_tree_node_md`, dispatched by a sixth path-pattern
 > branch in `merge_handler_for`, with the shared core extracted to
 > `core/scripts/_section_merge.py` so the hyphen-named journal merge driver and
@@ -747,12 +747,12 @@ commutativity tests, not on observation.
 > **Still NOT verified:** no two-box live convergence run — same caveat the
 > paragraph above this section records for the other handlers.
 >
-> **Hook lane (g-115-8029, 2026-09-15, bravo, cc-13):** the union is the right lane
+> **Hook lane (g-115-8029, 2026-09-15, bravo):** the union is the right lane
 > only when the remote MOVED since this box's baseline. `sync_file` (the PostToolUse
 > push and `--file`) passed NO baseline to `_sync_one`, so every push of an object S3
 > already held was forced into the base-less union, and every in-place edit was
 > refused as a same-heading divergence — 7 of 8 Edit-tool writes to one node, 54 of
-> 111 hook pushes on cc-13 since 09-04 — while the 120 s sweep, which passes the
+> 111 hook pushes on one box since 09-04 — while the 120 s sweep, which passes the
 > baseline, landed each one two minutes later through the fenced `mirror_put`.
 > `sync_file` now passes the manifest baseline and classifies as the sweep does:
 > remote-at-baseline takes the fenced put, both-moved still unions, a stale local
@@ -772,7 +772,7 @@ section. Detection worked; nothing cured it.
 (`owncloud_backend.py:1632`) — **two** arguments. `.history` holds 111,264 files but
 **ZERO** snapshots for tree-node `.md` (positive control: 1,555 live nodes; the 5,229
 files under `.history/knowledge/tree/` are all `_tree.yaml`) — as measured 2026-08-21.
-Re-measured 2026-09-15 on cc-13 (g-115-10044): `.history/snapshots/knowledge/tree/` now
+Re-measured 2026-09-15 (g-115-10044): `.history/snapshots/knowledge/tree/` now
 holds 15,020 snapshot files under 32 tree-node `.md/` directories (14,997 written by the
 own-cloud sync's `_snapshot_before_pull`, oldest 2026-08-18), beside 291 index snapshots —
 so the ZERO no longer holds, but every one is still PER-BOX, which is the disqualifying
@@ -931,7 +931,7 @@ Assertion points that actually discriminate:
   does not work: a read hoisted out of the cycle still writes under the lock, so
   a write-time assertion passes the very revert it is meant to catch.
 
-### Decision: `world/audit-reports/operator-verdict-seen.json` — class (b), fence NOT handler (g-115-10526, 2026-09-21, zeta, hostname cc-02, `uname -r` 6.8.0-139-generic, own-cloud)
+### Decision: `world/audit-reports/operator-verdict-seen.json` — class (b), fence NOT handler (g-115-10526, 2026-09-21, zeta, `uname -r` 6.8.0-139-generic, own-cloud)
 
 Recorded per guard-1816 step 4, at the REGISTRATION moment rather than at a
 later audit — the store was created 2026-09-21T14:47 by `operator-verdict-pull.sh`
@@ -991,7 +991,7 @@ is that composition, already public; see Built below]), and it needs the
 stub-backend mutation proofs the "Testing a class-(b) writer" section above
 requires. Filed as its own goal rather than inlined.
 
-#### Built (g-115-10526, 2026-09-24, alpha worker Body, hostname cc-08, `uname -r` 6.8.0-139-generic, own-cloud)
+#### Built (g-115-10526, 2026-09-24, alpha worker Body, `uname -r` 6.8.0-139-generic, own-cloud)
 
 **Route: NEITHER of the two named above.** `_fileops.locked_modify_json` (added
 by g-357-41 for the close-review verdict ledger) already IS the composition: it
@@ -1065,7 +1065,7 @@ write never took.
 - The fence cures a wedge only on a box that WRITES this file (guard-6190), which
   means every box that runs the pull with `--apply`.
 
-#### Transition dedup (g-370-68, 2026-09-28, alpha worker Body, hostname cc-08, `uname -r` 6.8.0-142-generic, own-cloud)
+#### Transition dedup (g-370-68, 2026-09-28, alpha worker Body, `uname -r` 6.8.0-142-generic, own-cloud)
 
 **A second removal path, and a second reason no handler may be registered.** The key
 format is unchanged, but the ledger now holds ONE key per recipe, its LAST-ANNOUNCED
@@ -1130,6 +1130,35 @@ injected mutants each turn the suite red.
   difference harmless; it does not remove it.
 - `generated_at` is each producer's own wall clock. A fast clock can win with an
   older real reading, for at most the skew, on a snapshot refreshed on a cadence.
+
+### Decision: `world/readings/strategic-scan-world-snapshot.json` — class (a), whole-file newest-wins handler (g-115-10714, 2026-10-27, zeta, `uname -r` 6.8.0-142-generic)
+
+Recorded per guard-1816 step 4, at the registration (98 handlers before, 99 after).
+One JSON object: `computed_at` (naive UTC, second precision) plus the world-scoped
+strategic-scan readings it stamps. One producer writes it, `strategic_scan_world.py`
+(through `strategic-scan-world.sh ensure`), and it rebuilds the WHOLE object inside a
+`_fileops.locked_modify_json` cycle, so the writer already reads inside the fence and
+keeps a peer's snapshot that is not older than its own. A grep of
+`strategic-scan-world-snapshot` across `core/`, `.claude/`, `mind_api/` and the world
+scripts finds no second write site (read 2026-10-27).
+
+**Why newest-wins and not a union.** The cost-snapshot reasoning applies unchanged: one
+point-in-time reading of one subject, no per-box field, nothing to union and no removal
+path to resurrect. Freshness is read from the in-file `computed_at` against
+`strategic_scan.hours_cadence`, never from mtime, so writing the winner cannot extend a
+window (guard-1871).
+
+**The handler.** `merge_strategic_scan_world_snapshot` is kept as its own pair beside
+`merge_cost_snapshot` so the pinned cost handler stays untouched: newest `computed_at`
+wins, the winner's OWN bytes are returned, an empty, torn or non-object side sorts oldest,
+and an equal stamp falls to the raw-byte compare (guard-907). Tests:
+`core/scripts/tests/test_coordination_merge_strategic_scan_world_snapshot.py`. Design and
+hazards: `core/config/rationale/strategic-scan-world-snapshot.md`.
+
+**NOT fixed.** A handler committed to the registry is dormant on a box until its daemon
+restarts (rb-2952). `computed_at` is the producer's own wall clock; the reader refuses a
+stamp dated more than five minutes ahead and otherwise lets a fast clock win for at most
+the skew.
 
 ## Cross-references
 

@@ -57,7 +57,7 @@ AUDIT_TRAIL = ("docs(g-115-6217): g-335-955 closed completed but its commit is "
 # means the OPPOSITE of landed. Free-text scored 5 hits on this goal; scope
 # anchoring scores 0.
 REVERT = ('Revert "Merge pull request #176 from '
-          'zkysar1/fix/g-250-362-obstacle-avoidance"')
+          'example-owner/fix/g-250-362-obstacle-avoidance"')
 
 
 def _log(*subjects):

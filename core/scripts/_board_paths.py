@@ -62,7 +62,7 @@ from pathlib import Path as _Path
 #
 # THE PATTERN IS STRICT DATE-SHAPED, NOT A LOOSE `<channel>-*.jsonl` GLOB, and on
 # the board that is not a stylistic preference — a loose glob is WRONG against the
-# directory as it exists. Measured (alpha, cc-04, uname -r 6.8.0-139-generic,
+# directory as it exists. Measured (alpha, uname -r 6.8.0-139-generic,
 # 2026-09-17T02:0x) in $WORLD_PATH/board/, a loose `coordination-*.jsonl` admits:
 #     coordination-archive.jsonl          46,440,540 B   the rotation destination
 #     coordination-archive-archive.jsonl           0 B   a rotated-away archive

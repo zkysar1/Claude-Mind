@@ -93,7 +93,7 @@ _LANE_TIMEOUT_S = 120
 # uniform 120 s sat BELOW that lane's 180 s inner bound, so on any box slow
 # enough to matter the lane was hard-killed with no payload and reported BLIND,
 # while the honest `blocked_view_measured: false` it is built to emit could
-# never be reached. Measured 2026-09-18 (echo, cc-03, Linux 6.8.0-139-generic):
+# never be reached. Measured 2026-09-18 (echo, Linux 6.8.0-139-generic):
 # the whole lane runs in 43.1 s here against 740 blocked goals, so this cap does
 # not bind on a healthy box — it exists for the slow one, where the same shared
 # queue cost foxtrot >180 s on 2026-09-13.
@@ -206,6 +206,27 @@ LANES = (
         "finds": {"counts": ("candidate_count",), "lists": (), "false": ()},
     },
     {
+        "name": "board-ask-age-check",
+        "phase": "0.5b.2c",
+        # Explicit, per the meter-name trap above: sweep_tier()'s always-run arm
+        # knows this exact string (-d), and a stem-derived name would
+        # WARN-default to `medium` and make the ask clock droppable.
+        "meter_name": "board-ask-age-check",
+        "script": "board-ask-age-check.sh",
+        # --apply posts the shared, cooldown-guarded `ask-aged` digest to the
+        # coordination board (the fleet-manager check-in is pointed at it by a goal
+        # note, see board-ask-age-check.py); without it the lane reports only.
+        "apply_flag": True,
+        # TOP-LEVEL keys only (guard-3531, guard-6374: _findings_for reads
+        # nothing nested). own_aging_count is this agent's own backlog;
+        # takeover_eligible_count is what any agent may take. The standing
+        # backlog past the 72 h window is beyond_reach_count and is NOT a
+        # finding: 267 of 452 unhandled pairs measured 2026-10-21 sat there, and
+        # a count that never clears teaches every reader to skip the line.
+        "finds": {"counts": ("own_aging_count", "takeover_eligible_count"),
+                  "lists": (), "false": ()},
+    },
+    {
         "name": "inbound-drain",
         "phase": "0.5b.1e",
         # Explicit, per the meter-name trap above: sweep_tier()'s always-run arm
@@ -230,6 +251,17 @@ LANES = (
         # `failed` list by the runner -- nested counts are invisible to
         # _findings_for, which reads TOP-LEVEL keys only (guard-3531).
         "finds": {"counts": ("drained", "rejected", "quarantined"), "lists": (), "false": ()},
+    },
+    {
+        "name": "pending-questions-migrate",
+        "phase": "0.5b.1f",
+        "meter_name": "pending-questions-migrate",
+        "script": "pending-questions-migrate.sh",
+        # --apply IS the lane ( u5): without it the script only plans. `filed` is NEWS
+        # (questions just became goals); `left_behind` counts entries it could not move, named in
+        # `problems`. Top-level keys, because _findings_for reads nothing nested (guard-3531).
+        "apply_flag": True,
+        "finds": {"counts": ("filed", "left_behind"), "lists": (), "false": ()},
     },
     {
         "name": "completed-not-closed-drain",

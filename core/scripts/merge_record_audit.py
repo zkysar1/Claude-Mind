@@ -58,7 +58,11 @@ PROJECT_ROOT = SCRIPTS.parent.parent
 # Terminal statuses. A move OUT of this set is a backward lifecycle move — the
 # exact damage guard-424 measured (completed -> pending with completed_date and
 # completed_by stripped, on records that had genuinely closed the day before).
-TERMINAL = {"completed", "skipped", "expired", "retired", "archived", "resolved"}
+# "superseded" and "decomposed" close a goal too (aspirations.py
+# TERMINAL_GOAL_STATUSES): pruning drops them with the rest, and without them
+# here a pruned superseded goal read as LOSS (measured downstream 2026-10-22).
+TERMINAL = {"completed", "skipped", "expired", "superseded", "decomposed",
+            "retired", "archived", "resolved"}
 
 # The fields whose DISAPPEARANCE is loss even when the record survives. guard-424
 # names these three explicitly; they are the ones a line-wise merge drops silently.

@@ -182,8 +182,6 @@ def _lane(name, phase, script, *args, group="B", timeout=120, est_s=3,
 
 LANES = (
     # --- group A: state lanes, protocol order -----------------------------------
-    _lane("pending-questions-sweep", "0.5b.5", "pending-questions-sweep.sh", "sweep",
-          "--all-agents", group="A", apply_args=("--apply",)),
     # guard-4033: dispatched DRY. See the module docstring.
     _lane("parent-supersession-sweep", "0.5b.6", "parent-supersession-sweep.sh",
           "--max-age-hours", "24", "--min-siblings", "2", group="A"),
@@ -267,11 +265,15 @@ LANES = (
           timeout=150, est_s=40, dry_args=("--dry-run",)),
     _lane("domain-term-ratchet", "0.5k.21", "domain-term-ratchet.sh",
           timeout=150, est_s=60, apply_only=True),
+    _lane("domain-leak-marker-ratchet", "0.5k.22", "domain-leak-marker-ratchet.sh",
+          timeout=60, est_s=2, apply_only=True),
+    _lane("domain-leak-hostname-ratchet", "0.5k.23", "domain-leak-hostname-ratchet.sh",
+          timeout=240, est_s=12, apply_only=True),
 )
 
 # Per-lane finding specs, kept apart from the invocation registry so adding a spec is a
 # one-line data edit. Every entry below was read off the lane's REAL output in the
-# 2026-10-06 survey (cc-15), not guessed from its name. Keys (all optional):
+# 2026-10-06 survey (a fleet box), not guessed from its name. Keys (all optional):
 #   counts  int key, >0 is a finding        lists  list OR dict key, non-empty is a finding
 #   ids     list key, non-empty is a finding AND the first ids are printed
 #   false   bool key, FALSE is a finding    true   bool key, TRUE is a finding
@@ -320,7 +322,6 @@ _FINDS: dict = {
         "true": ("degraded",)},
     "locus-sweep": {"census": True},
     "parent-supersession-sweep": {"lists": ("candidates",)},
-    "pending-questions-sweep": {"lists": ("flags",), "rcs": (1,)},
     "phantom-goal-audit": {"counts": ("live_phantoms",), "lists": ("flags", "phantoms"),
                            "false": ("schema_verified",)},
     "reason-less-blocked-check": {"counts": ("reason_less_count",),
@@ -352,6 +353,13 @@ _FINDS: dict = {
     "completed-not-closed-cadence": {"text": (r"^\s*\[cnc-triage\](?!.*noop)",)},
     "displaced-id-audit": {"text": (r"^\s*DANGLING\s+[1-9]",
                                     r"STALE CITATIONS OF UNRELATED-CLASS IDS: [1-9]")},
+    # Same exit-0 contract as the marker ratchet below. SKIPPED means the gate could not vouch
+    # for its reading (no MEASURED or SCOPE evidence) and nothing was recorded: not clean.
+    "domain-leak-hostname-ratchet": {"text": (r"\] (?:REGRESSED|SKIPPED|ERROR):",), "rcs": (1,)},
+    # Exits 0 whatever it finds (rc=1 only under VERIFY_LEARNING_DRIFT_HARD_GATE), so the
+    # verdict is in the TEXT. SKIPPED (the census could not read its population) and ERROR
+    # (the baseline write failed) mean nothing was measured or recorded: not clean.
+    "domain-leak-marker-ratchet": {"text": (r"\] (?:REGRESSED|SKIPPED|ERROR):",), "rcs": (1,)},
     "domain-term-ratchet": {"text": (r"(?i)regress",), "rcs": (1,)},
     "dropped-field-audit": {"text": (r"\blive=[1-9]", r"unparseable=[1-9]",
                                      r"unreadable=[1-9]")},

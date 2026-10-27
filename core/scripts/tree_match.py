@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: tokenizer comments cite "how does NPC selection work" as a
-# concrete query example to anchor the unsplit-token bug discussion. The term
-# is comment-prose illustrating a regression, not framework-domain coupling.
 """Shared matching module for knowledge tree node lookup.
 
 Extracted from retrieve.py so that both retrieve.py (full retrieval) and
@@ -45,7 +42,7 @@ CHANNEL_SCORES = {
     "exact_key": 4.0,
     "substring": 3.0,
     "entity_index": 2.5,
-    # g-306-83: semantic eligibility via the persisted embedding index
+    # : semantic eligibility via the persisted embedding index
     # (retrieve.load_tree_nodes, flag-gated embedding_tree_channel_enabled).
     # Scored like entity_index: a strong semantic hit is comparable evidence
     # to an entity-term hit; the cosine BONUS in the scorer differentiates
@@ -53,7 +50,7 @@ CHANNEL_SCORES = {
     "embedding": 2.5,
     "concept": 2.0,
     "word_prefix": 1.5,
-    # g-379-10: whole-branch inclusion (retrieve.load_tree_nodes, data-gated by
+    # : whole-branch inclusion (retrieve.load_tree_nodes, data-gated by
     # the node mark, not a depth flag). Scored like sibling — it is the same
     # evidence class (a sibling of a direct match) that the mark makes
     # available at EVERY depth instead of deep-only.
@@ -182,7 +179,7 @@ def _recency_bonus(node, cfg=None):
         age_days = 0
 
     # Rehearsal-adaptive TAU (safe_num: a non-numeric retrieval_count must not
-    # crash the rc/neutral comparison below — g-357-49)
+    # crash the rc/neutral comparison below — )
     rc = safe_num(node.get("retrieval_count", 0) or 0, 0.0,
                   rid=node.get("key", ""), field="retrieval_count")
     if cfg:
@@ -250,7 +247,7 @@ def parse_front_matter(md_path):
         from storage_backend import get_backend
         get_backend().ensure_local(p)
     except Exception as e:
-        try:  # report, never raise — see note_swallowed_backend_error (g-306-218)
+        try:  # report, never raise — see note_swallowed_backend_error ()
             from storage_backend import note_swallowed_backend_error
             note_swallowed_backend_error("ensure_local", p, e)
         except Exception:
@@ -381,7 +378,7 @@ def _prefetch_tree_root(node_count, world_root=None):
         from storage_backend import get_backend
         get_backend().prefetch(_node_path("world/knowledge/tree", world_root))
     except Exception as e:
-        try:  # report, never raise (g-306-218)
+        try:  # report, never raise ()
             from storage_backend import note_swallowed_backend_error
             note_swallowed_backend_error(
                 "prefetch", "world/knowledge/tree", e)
@@ -446,7 +443,7 @@ def _match_nodes(category, nodes, entity_index, concept_index):
     matched_keys = set()
     channels = {}
 
-    # g-306-182 (2026-08-04): the exact_key test was LITERAL equality, so the
+    #  (2026-08-04): the exact_key test was LITERAL equality, so the
     # natural-language spelling of a node key could not earn the channel —
     # "test coverage illusions" missed the node keyed test-coverage-illusions
     # and fell through to word_prefix, costing 4.0 -> 1.5 (measured: rank #1 at
@@ -491,7 +488,7 @@ def _match_nodes(category, nodes, entity_index, concept_index):
     # 2026-05-09 (P0 #2 from knowledge-system audit): pre-fix used `split("-")`
     # which only split on hyphens. Space-separated multi-word queries
     # ("memory consolidation", "framework architecture") and natural-language
-    # questions ("how does NPC selection work") became one giant unsplit token
+    # questions ("how does widget selection work") became one giant unsplit token
     # that never prefix-matched anything — those queries returned 0 tree nodes.
     # Aligned with Strategy 4's tokenizer (`re.findall`) for consistency.
     # Node KEYS are still hyphen-separated (the framework convention) so we
@@ -573,7 +570,7 @@ def _include_parents(matched, matched_keys, channels, nodes):
 
 
 def _whole_branch_expand(matched, matched_keys, channels, nodes):
-    """g-379-10: whole-branch inclusion — the data carries the instruction.
+    """: whole-branch inclusion — the data carries the instruction.
 
     A node marked `whole_branch: true` in _tree.yaml opts its subtree into
     sibling inclusion at EVERY depth, not deep-only. When a direct-channel
@@ -740,13 +737,13 @@ def _compute_match_score(key, node, channel, cfg=None):
     # DIRECT observations get full confidence credit; INFERRED/SYNTHESIZED/
     # HEARSAY get progressively less.  Legacy nodes without provenance tag
     # get DEFAULT_PROVENANCE_WEIGHT (0.9).  YAML null -> Python None; guard.
-    # safe_num (g-357-49): a non-numeric confidence (quoted string, list) was
+    # safe_num (): a non-numeric confidence (quoted string, list) was
     # `sequence * float` here — one malformed record crashed the whole query.
     score += safe_num(node.get("confidence") or 0, 0.0,
                       rid=key, field="confidence") * _provenance_weight(node)
 
     # Capability bonus (str() guard: an unhashable capability_level must cost
-    # only its own bonus, not the query — same g-357-49 class)
+    # only its own bonus, not the query — same  class)
     _cl = node.get("capability_level", "")
     score += CAPABILITY_BONUS.get(_cl if isinstance(_cl, str) else str(_cl), 0)
 

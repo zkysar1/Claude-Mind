@@ -9,6 +9,7 @@ property that makes storing the marker in the streaks artifact safe at all.
 import importlib.util
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -180,6 +181,71 @@ def test_end_to_end_stats_expose_the_alerted_set(tmp_path, monkeypatch):
         stats, _, _ = _sweep(tmp_path, monkeypatch, [P])
     assert stats["conflict_alerted"] == [P]
     assert stats["conflict_persistent"] == [P]
+
+
+# ── scoped and overlapping sweeps () ────────────────────────────
+
+def test_scoped_update_rebuilds_its_scope_and_keeps_the_rest(tmp_path, monkeypatch):
+    """In scope, a path still conflicting goes up by exactly one and a path
+    that stopped is dropped. Out of scope, streak and marker stay as found,
+    and only this sweep's own conflicts count as its persistent ones."""
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(ocs, "_post_conflict_alert", lambda *a: True)
+    agents = tmp_path / "agents"
+    keep = str(agents / "alpha" / "a.md")
+    gone = str(agents / "alpha" / "b.md")
+    out = str(tmp_path / "world" / "c.md")
+    art = tmp_path / "owncloud-conflict-streaks.json"
+    art.write_text(json.dumps({keep: 4, gone: 2, out: T + 2, KEY: {out: "t0"}}))
+    stats = {"conflict_paths": [keep]}
+    ocs._update_conflict_streaks(stats, scope=[agents / "alpha"])
+    assert json.loads(art.read_text()) == {keep: 5, out: T + 2, KEY: {out: "t0"}}
+    assert stats["conflict_persistent"] == [keep]
+
+
+def test_interleaved_updates_both_land(tmp_path, monkeypatch):
+    """A second sweep's update injected between the first's read and write
+    must not be lost: the streak goes up by two. The second runs on its own
+    thread, which the lock holds until the first has written."""
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(ocs, "_post_conflict_alert", lambda *a: True)
+    ocs._update_conflict_streaks({"conflict_paths": [P]})
+    real = ocs._conflict_alert_transitions
+    second = []
+
+    def inject(old, new):
+        if not second:
+            t = threading.Thread(target=ocs._update_conflict_streaks,
+                                 args=({"conflict_paths": [P]},))
+            second.append(t)
+            t.start()
+            t.join(timeout=2)  # unlocked, it finishes here, between our read and write
+        return real(old, new)
+
+    monkeypatch.setattr(ocs, "_conflict_alert_transitions", inject)
+    ocs._update_conflict_streaks({"conflict_paths": [P]})
+    second[0].join(timeout=30)
+    assert not second[0].is_alive()
+    art = json.loads((tmp_path / "owncloud-conflict-streaks.json").read_text())
+    assert art[P] == 3
+
+
+def test_a_marker_is_not_saved_for_a_path_dropped_while_posting(tmp_path, monkeypatch):
+    """The post runs outside the lock. If another sweep drops the path in that
+    window (it reconciled), no marker may be saved for it: a marker without a
+    streak would silence the path's next episode."""
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path))
+    art = tmp_path / "owncloud-conflict-streaks.json"
+    art.write_text(json.dumps({P: T - 1}))
+
+    def post_while_another_sweep_drops_it(rel_path, streak):
+        monkeypatch.setattr(ocs, "_post_conflict_alert", lambda *a: True)
+        ocs._update_conflict_streaks({"conflict_paths": []})
+        return True
+
+    monkeypatch.setattr(ocs, "_post_conflict_alert", post_while_another_sweep_drops_it)
+    ocs._update_conflict_streaks({"conflict_paths": [P]})
+    assert json.loads(art.read_text()) == {}
 
 
 # ── the routing contract (fresh-eyes finding, ) ──────────────────

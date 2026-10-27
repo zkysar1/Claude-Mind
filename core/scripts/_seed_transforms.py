@@ -1,4 +1,3 @@
-# domain-leak-exempt: regex pattern strings for transformation engine include literal AyoAI/Ayoai/user tokens by design
 """Transformation engine for /seed plant.
 
 Applies four transformation types to file contents at copy time:
@@ -284,7 +283,7 @@ def apply_inline_edit(content: str, rule: dict) -> str:
     for i, line in enumerate(lines):
         prev = lines[i - 1] if i > 0 else ""
         if _check_context(line, context, suffix, prev):
-            # CODE-SPAN GUARD (g-115-3374) — the third of the three handlers
+            # CODE-SPAN GUARD () — the third of the three handlers
             # guard-1640's trigger_condition names. No inline_edit rule reaches
             # this branch TODAY (I18a is the only one with when_in_context, and
             # it uses example_value), so this is latent rather than active. It
@@ -310,7 +309,7 @@ def apply_inline_edit(content: str, rule: dict) -> str:
                 # INSIDE a string literal (`msg = "step # 1"`). That is code,
                 # not comment. Leave it untouched; substituting here deleted
                 # ids out of string literals (found by fresh-eyes review of
-                # this very fix, g-115-3374).
+                # this very fix, ).
             else:
                 line = re.sub(pattern, replacement, line, flags=flags)
         out_lines.append(line)
@@ -337,16 +336,16 @@ def apply_global_regex(content: str, rule: dict, rel_path: str) -> str:
     for i, line in enumerate(lines):
         prev = lines[i - 1] if i > 0 else ""
         if _check_context(line, context, suffix, prev):
-            # CODE-SPAN GUARD (g-115-3374) — the global_regex twin of the guard
+            # CODE-SPAN GUARD () — the global_regex twin of the guard
             # in apply_word_list_strip. `_is_comment_line` returns True for a
             # CODE line carrying a TRAILING comment, and G13/G14 have an EMPTY
             # replacement, so a whole-line sub DELETES ids out of executable
             # code. Measured at hop 1 of the promotion chain: 53 goal-ids and
-            # `DEFAULT_TARGET_ASP = "asp-001"` deleted from code, 53/53 of them
+            # `DEFAULT_TARGET_ASP = ""` deleted from code, 53/53 of them
             # on a line containing '#', 0 on a line without one — while 108
             # goal-ids on '#'-free lines in the same files survived untouched.
             # Damage lands in assertions and fixtures that still compile, so it
-            # is silent: `== ["g-115-01","g-115-02","g-115-03"]` promoted as
+            # is silent: `== ["","",""]` promoted as
             # `== ["", "", ""]` while the fixture inputs kept their ids.
             #
             # The `else` branch MUST stay a whole-line sub, NOT a no-op (this is
@@ -373,7 +372,7 @@ def apply_global_regex(content: str, rule: dict, rel_path: str) -> str:
                 # INSIDE a string literal (`msg = "step # 1"`). That is code,
                 # not comment. Leave it untouched; substituting here deleted
                 # ids out of string literals (found by fresh-eyes review of
-                # this very fix, g-115-3374).
+                # this very fix, ).
             else:
                 line = re.sub(pattern, replacement, line, flags=flags)
         out_lines.append(line)
@@ -406,11 +405,11 @@ def apply_word_list_strip(content: str, rule: dict, rel_path: str) -> str:
     for i, line in enumerate(lines):
         prev = lines[i - 1] if i > 0 else ""
         if _check_context(line, context, suffix, prev):
-            # CODE-SPAN GUARD (g-115-3445). `_is_comment_line` returns True for a
+            # CODE-SPAN GUARD (). `_is_comment_line` returns True for a
             # CODE line that merely carries a TRAILING comment — its docstring
             # excuses this as safe "if the transformation is conservative", but
             # word_list_strip DELETES tokens, so it is not. Substituting across
-            # the whole line rewrote `import boto3  # noqa: E402` to
+            # the whole line rewrote `import sdk_module  # noqa: E402` to
             # `import   # noqa: E402` in the planted seed — a SyntaxError shipped
             # to the public repo, and one that recurred on every promotion
             # because restoring the file could not outlive the next plant.

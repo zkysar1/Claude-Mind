@@ -42,7 +42,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -56,6 +55,7 @@ SETTINGS = PROJECT_ROOT / ".claude" / "settings.json"
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from _bash_helpers import BASH as GIT_BASH  # noqa: E402
+from _hermetic_env import hermetic_env, scratch_dir  # noqa: E402
 
 # The scrubbed set, restated for the assertions only. The helper's
 # daemon_env_key_is_scrubbed is the definition; test_scrubbed_set_matches_helper
@@ -89,10 +89,11 @@ def _is_scrubbed(key: str) -> bool:
 
 
 def _base_env(drop=()) -> dict:
-    """This process's env minus test markers and the named keys, so each case
-    states exactly what the spawning shell carries."""
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("PYTEST_", "MOTO_"))}
+    """The hermetic env (no runner credentials, no test markers) minus the named
+    keys, so each case states exactly what the spawning shell carries. The
+    harnesses below write this env to disk, so it must never be os.environ
+    (g-115-12877)."""
+    env = hermetic_env()
     for k in drop:
         env.pop(k, None)
     return env
@@ -127,36 +128,40 @@ def _fake_interpreter(bindir: Path, capture: Path, names=("fake-python3",)) -> P
 def _overlay(settings_text, env: dict, launcher=None) -> tuple:
     """Source the helper under a fixture PROJECT_ROOT, run the overlay in a
     subshell, and return (rc, stdout-line, {key: value} of the post-overlay env).
-    launcher=None means the real interpreter; "" passes an empty launcher."""
-    tmp = Path(tempfile.mkdtemp(prefix="daemon-env-overlay-"))
-    if settings_text is not None:
-        (tmp / ".claude").mkdir()
-        _write(tmp / ".claude" / "settings.json", settings_text)
-    if launcher is None:
-        launcher = _to_bash_path(sys.executable)
-    dump = tmp / "after.json"
-    line_file = tmp / "line.txt"
-    script = tmp / "harness.sh"
-    # The overlay is called with a REDIRECT, never inside $(...): command
-    # substitution is a subshell, so its exports would vanish before the dump.
-    _write(script, (
-        "set -uo pipefail\n"
-        f'export PROJECT_ROOT="{_to_bash_path(tmp)}"\n'
-        f'source "{_to_bash_path(_helper_path())}"\n'
-        "(\n"
-        f'  daemon_overlay_settings_env "{launcher}" > "{_to_bash_path(line_file)}"; rc=$?\n'
-        '  printf "%s\\n" "$rc"\n'
-        f'  cat "{_to_bash_path(line_file)}"\n'
-        f'  "{_to_bash_path(sys.executable)}" -c "import json,os,sys;'
-        f'json.dump(dict(os.environ),open(sys.argv[1],\'w\'))" "{_to_bash_path(dump)}"\n'
-        ")\n"
-    ))
-    r = subprocess.run([GIT_BASH, _to_bash_path(script)], capture_output=True,
-                       text=True, timeout=60, cwd=str(PROJECT_ROOT), env=env)
-    assert r.returncode == 0, f"harness failed:\n{r.stdout}\n{r.stderr}"
-    rc, _, line = r.stdout.partition("\n")
-    after = json.loads(dump.read_text(encoding="utf-8"))
-    return int(rc), line.strip(), after
+    launcher=None means the real interpreter; "" passes an empty launcher.
+
+    `env` is what the harness hands the child, and after.json is that env written
+    to disk: build it from _base_env(), never os.environ. The scratch dir is
+    removed on exit."""
+    with scratch_dir("daemon-env-overlay-") as tmp:
+        if settings_text is not None:
+            (tmp / ".claude").mkdir()
+            _write(tmp / ".claude" / "settings.json", settings_text)
+        if launcher is None:
+            launcher = _to_bash_path(sys.executable)
+        dump = tmp / "after.json"
+        line_file = tmp / "line.txt"
+        script = tmp / "harness.sh"
+        # The overlay is called with a REDIRECT, never inside $(...): command
+        # substitution is a subshell, so its exports would vanish before the dump.
+        _write(script, (
+            "set -uo pipefail\n"
+            f'export PROJECT_ROOT="{_to_bash_path(tmp)}"\n'
+            f'source "{_to_bash_path(_helper_path())}"\n'
+            "(\n"
+            f'  daemon_overlay_settings_env "{launcher}" > "{_to_bash_path(line_file)}"; rc=$?\n'
+            '  printf "%s\\n" "$rc"\n'
+            f'  cat "{_to_bash_path(line_file)}"\n'
+            f'  "{_to_bash_path(sys.executable)}" -c "import json,os,sys;'
+            f'json.dump(dict(os.environ),open(sys.argv[1],\'w\'))" "{_to_bash_path(dump)}"\n'
+            ")\n"
+        ))
+        r = subprocess.run([GIT_BASH, _to_bash_path(script)], capture_output=True,
+                           text=True, timeout=60, cwd=str(PROJECT_ROOT), env=env)
+        assert r.returncode == 0, f"harness failed:\n{r.stdout}\n{r.stderr}"
+        rc, _, line = r.stdout.partition("\n")
+        after = json.loads(dump.read_text(encoding="utf-8"))
+        return int(rc), line.strip(), after
 
 
 FIXTURE = json.dumps({"env": {
@@ -244,6 +249,16 @@ def test_empty_launcher_fills_nothing():
     assert rc == 0 and "FEATURE_ALPHA" not in after and line == ""
 
 
+def test_harness_env_carries_no_inherited_secret(monkeypatch):
+    """: after.json is the harness env written to disk, so the
+    runner's own environment must never reach it."""
+    monkeypatch.setenv("ACME_API_KEY", "pin-needle")
+    rc, _, after = _overlay(FIXTURE, _base_env())
+    assert rc == 0
+    assert "ACME_API_KEY" not in after, "the runner's environment reached the harness"
+    assert "PATH" in after, "positive control: an allow-listed name still passes"
+
+
 def test_scrubbed_set_matches_helper():
     """The assertion copy above must agree with the helper's predicate, key by
     key, in both directions — otherwise a drift silently weakens the tests."""
@@ -282,51 +297,51 @@ def _env_dict(captured: str) -> dict:
 
 def test_rt_spawn_hands_the_daemon_absent_settings_keys():
     expected = _settings_keys_expected()
-    tmp = Path(tempfile.mkdtemp(prefix="rt-spawn-overlay-"))
-    capture = tmp / "captured.env"
-    fake = _fake_interpreter(tmp / "bin", capture)
-    script = tmp / "harness.sh"
-    _write(script, (
-        "set -uo pipefail\n"
-        f'export PROJECT_ROOT="{_to_bash_path(PROJECT_ROOT)}"\n'
-        f'export RT_DIR="{_to_bash_path(tmp)}/rt"\n'
-        f'source "{_to_bash_path(RUNTIME_SH)}"\n'
-        "rt_daemon_kill() { :; }\n"
-        f'rt_python_launcher() {{ echo "{_to_bash_path(fake)}"; }}\n'
-        "rt_spawn\n"
-        "for _ in $(seq 1 50); do\n"
-        f'  [ -s "{_to_bash_path(capture)}" ] && break\n'
-        "  sleep 0.1\n"
-        "done\n"
-        f'cat "{_to_bash_path(capture)}"\n'
-    ))
-    r = subprocess.run([GIT_BASH, _to_bash_path(script)], capture_output=True,
-                       text=True, timeout=60, cwd=str(PROJECT_ROOT),
-                       env=_base_env(drop=expected))
-    assert r.returncode == 0 and r.stdout.strip(), (
-        f"fake launcher never ran:\n{r.stdout}\n{r.stderr}")
-    child = _env_dict(r.stdout)
-    wrong = {k: child.get(k) for k, v in expected.items() if child.get(k) != v}
-    assert not wrong, f"rt_spawn did not hand the daemon these settings keys: {wrong}"
+    with scratch_dir("rt-spawn-overlay-") as tmp:
+        capture = tmp / "captured.env"
+        fake = _fake_interpreter(tmp / "bin", capture)
+        script = tmp / "harness.sh"
+        _write(script, (
+            "set -uo pipefail\n"
+            f'export PROJECT_ROOT="{_to_bash_path(PROJECT_ROOT)}"\n'
+            f'export RT_DIR="{_to_bash_path(tmp)}/rt"\n'
+            f'source "{_to_bash_path(RUNTIME_SH)}"\n'
+            "rt_daemon_kill() { :; }\n"
+            f'rt_python_launcher() {{ echo "{_to_bash_path(fake)}"; }}\n'
+            "rt_spawn\n"
+            "for _ in $(seq 1 50); do\n"
+            f'  [ -s "{_to_bash_path(capture)}" ] && break\n'
+            "  sleep 0.1\n"
+            "done\n"
+            f'cat "{_to_bash_path(capture)}"\n'
+        ))
+        r = subprocess.run([GIT_BASH, _to_bash_path(script)], capture_output=True,
+                           text=True, timeout=60, cwd=str(PROJECT_ROOT),
+                           env=_base_env(drop=expected))
+        assert r.returncode == 0 and r.stdout.strip(), (
+            f"fake launcher never ran:\n{r.stdout}\n{r.stderr}")
+        child = _env_dict(r.stdout)
+        wrong = {k: child.get(k) for k, v in expected.items() if child.get(k) != v}
+        assert not wrong, f"rt_spawn did not hand the daemon these settings keys: {wrong}"
 
 
 def test_launcher_hands_the_daemon_absent_settings_keys():
     expected = _settings_keys_expected()
-    tmp = Path(tempfile.mkdtemp(prefix="daemon-start-overlay-"))
-    rt_dir = tmp / "rt"
-    rt_dir.mkdir(parents=True)
-    capture = tmp / "captured.env"
-    _fake_interpreter(tmp / "bin", capture, names=("python3", "py"))
-    env = _base_env(drop=list(expected) + ["STORAGE_BACKEND",
-                                           "MIND_ALLOW_SHARED_DAEMON_FROM_TEST"])
-    env["PATH"] = f"{tmp / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    env["RUNTIME_DIR"] = str(rt_dir)
-    subprocess.run([GIT_BASH, _to_bash_path(START_SH)], capture_output=True,
-                   text=True, timeout=90, cwd=str(PROJECT_ROOT), env=env)
-    assert capture.exists() and capture.read_text(encoding="utf-8").strip(), (
-        "fake interpreter never ran — the launcher did not reach its spawn site, "
-        "so this case proves nothing (anti-vacuity floor, rb-245)")
-    child = _env_dict(capture.read_text(encoding="utf-8"))
-    wrong = {k: child.get(k) for k, v in expected.items() if child.get(k) != v}
-    assert not wrong, (
-        f"mind-api-start.sh did not hand the daemon these settings keys: {wrong}")
+    with scratch_dir("daemon-start-overlay-") as tmp:
+        rt_dir = tmp / "rt"
+        rt_dir.mkdir(parents=True)
+        capture = tmp / "captured.env"
+        _fake_interpreter(tmp / "bin", capture, names=("python3", "py"))
+        env = _base_env(drop=list(expected) + ["STORAGE_BACKEND",
+                                               "MIND_ALLOW_SHARED_DAEMON_FROM_TEST"])
+        env["PATH"] = f"{tmp / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+        env["RUNTIME_DIR"] = str(rt_dir)
+        subprocess.run([GIT_BASH, _to_bash_path(START_SH)], capture_output=True,
+                       text=True, timeout=90, cwd=str(PROJECT_ROOT), env=env)
+        assert capture.exists() and capture.read_text(encoding="utf-8").strip(), (
+            "fake interpreter never ran — the launcher did not reach its spawn site, "
+            "so this case proves nothing (anti-vacuity floor, rb-245)")
+        child = _env_dict(capture.read_text(encoding="utf-8"))
+        wrong = {k: child.get(k) for k, v in expected.items() if child.get(k) != v}
+        assert not wrong, (
+            f"mind-api-start.sh did not hand the daemon these settings keys: {wrong}")

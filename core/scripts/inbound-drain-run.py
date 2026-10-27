@@ -170,7 +170,7 @@ def run(apply: bool = False, slot_override: Path | None = None) -> dict:
             res["failed"].append({"file": e.get("environment") or "?",
                                   "reason": f"{n} record(s) failed and stayed claimed"})
     # UNCONFIGURED must reach the same finding key, or a STUCK member directive is
-    # reported as a healthy empty spool (measured 2026-09-07, , cc-07: an
+    # reported as a healthy empty spool (measured 2026-09-07, : an
     # empty inbound/ and one undrained directive both printed
     # `status=ok drained=0 failed=0` at rc=0 — byte-identical). The drain counts it
     # and exits 2 precisely because "an undrained spool must never report success",
@@ -183,7 +183,7 @@ def run(apply: bool = False, slot_override: Path | None = None) -> dict:
             res["failed"].append({"file": e.get("environment") or "?",
                                   "reason": f"{n} directive(s) left queued: no target "
                                             "aspiration configured (INBOUND_DIRECTIVE_ASP_ID)"})
-    # THE NAME IS LOAD-BEARING AND IT WAS WRONG (, measured 2026-09-12 echo/cc-03).
+    # THE NAME IS LOAD-BEARING AND IT WAS WRONG (, measured 2026-09-12 echo).
     # This finding read `SIDECAR_DIRECTIVE_ASP_ID` until now; that name is set by NOTHING and
     # read by NOTHING -- the engine's only target var is inbound_drain.DIRECTIVE_ASP_ENV =
     # "INBOUND_DIRECTIVE_ASP_ID", and `grep -rn SIDECAR_DIRECTIVE_ASP_ID` over this repo AND

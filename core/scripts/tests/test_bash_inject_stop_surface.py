@@ -3,7 +3,7 @@ yet reached, and does it WITHOUT disturbing the injection the hook exists for.
 
 WHY THIS LIVES IN THE HOOK AT ALL. `stop-requested` is read at exactly ONE place
 in the loop -- aspirations Phase -1.4 -- so detection is keyed to loop STRUCTURE.
-Measured on a live vessel 2026-09-13 (instance i-022f74084032d8c56, reserve
+Measured on a live vessel 2026-09-13 (reserve
 350s): the sidecar raised the signal at 16:49:25 and the mind first probed it at
 16:54:49, 324s later, with 26s of grace left; consolidation never ran and
 handoff.yaml was never written. Of that latency 213s was /start still finishing
@@ -87,8 +87,8 @@ def test_pending_stop_is_surfaced_and_names_the_signal_age_and_obligation(tmp_pa
 
 def test_the_route_names_the_handler_and_says_it_works_outside_the_loop(tmp_path):
     """ R3. "Go to Phase -1.4" was the whole instruction, and a mind
-    still inside /start cannot reach Phase -1.4. Measured on dev vessel
-    i-058c0073c76d79e18: the mind read it on /start's last page, declined to
+    still inside /start cannot reach Phase -1.4. Measured on a dev vessel:
+    the mind read it on /start's last page, declined to
     boot, and ended the turn with no consolidation and no handoff. The phase does
     one thing with the signal -- it invokes the handler -- so the handler is what
     the message must name, together with the fact that it needs no loop."""

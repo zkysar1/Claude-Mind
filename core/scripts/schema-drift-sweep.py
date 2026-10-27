@@ -362,7 +362,7 @@ def create_fix_goals(all_results: list, aspiration_id: str = ESCALATION_ASP) -> 
     # so routing through it DELETES a duplicated roster construction rather
     # than adding a second filter to maintain ().
     #
-    # MEASURED 2026-08-10 (echo, hostname cc-03, uname -r 6.8.0-136-generic):
+    # MEASURED 2026-08-10 (echo, uname -r 6.8.0-136-generic):
     # the exposure was wider than the retired agent the goal named. The
     # hand-rolled union returned 13 names, of which 5 are real agents. The
     # other 8 are leaked TEST FIXTURES that own live row files (alpha-test,

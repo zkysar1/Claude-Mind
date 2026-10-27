@@ -55,7 +55,7 @@ Some preamble prose that must not be parsed as a row.
 | 0.5b.2b | handoff-aging-check | always-run | `bash w.sh --apply` |
 | 0.5g.7 | completed-not-closed-drain | always-run | `bash v.sh --json` |
 | 0.5.0 | precheck-eval | medium | `bash e.sh run-all` |
-| 0.5b.5 | pending-questions-sweep | deferrable | `bash q.sh sweep --apply` |
+| 0.5b.6 | parent-supersession-sweep | deferrable | `bash q.sh sweep --apply` |
 
 Trailing prose.
 """
@@ -146,7 +146,7 @@ def test_dry_run_marks_unwired_lanes_rather_than_hiding_them(table, capsys):
     d = json.loads(capsys.readouterr().out)
     assert d["lane_count"] == 11
     # 11 of 11 since  (strangler step 3): the fixture's one deferrable row is
-    # pending-questions-sweep, which the deferrable-battery stage now covers. (It was
+    # parent-supersession-sweep, which the deferrable-battery stage now covers. (It was
     # 10 after  wired the medium tier -- precheck-eval -- and the same change
     # added world-script-crlf-check to the always-run `covers`, a lane this fixture
     # table does not contain. Attribute counts to the lane that actually moved them.)
@@ -1145,7 +1145,7 @@ def test_the_deferrable_tier_is_dispatched_by_a_stage():
     """The regression pin for : the deferrable tier ran in 4 of 14 iterations
     that reached it on one box, because it ran only when a model remembered to."""
     wired = {c for s in io_mod.STAGES for c in s["covers"]}
-    for lane in ("pending-questions-sweep", "reclaim-user-participant-audit",
+    for lane in ("parent-supersession-sweep", "reclaim-user-participant-audit",
                  "credential-defer-recheck", "dropped-field-audit", "felt-sense-cadence"):
         assert lane in wired, f"{lane} is no longer dispatched from loop entry"
     keys = [s["key"] for s in io_mod.STAGES]

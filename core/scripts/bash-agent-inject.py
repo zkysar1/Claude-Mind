@@ -471,7 +471,7 @@ def _maybe_surface_stop(agent: str, sid: str, project_root: Path, *,
     aspirations/SKILL.md Phase -1.4's `session-signal-exists.sh stop-requested`
     -- so detection is keyed to loop STRUCTURE, and a mind that is not yet at
     that gate cannot see the signal however long it has been set. Measured on a
-    live vessel 2026-09-13 (instance i-022f74084032d8c56, reserve 350s): the
+    live vessel 2026-09-13 (reserve 350s): the
     sidecar raised the signal at 16:49:25 and the mind first probed it at
     16:54:49 -- 324s later, with 26s of grace left. The split is the argument
     for putting the check HERE rather than earlier in the loop: 213s of that was
@@ -497,7 +497,7 @@ def _maybe_surface_stop(agent: str, sid: str, project_root: Path, *,
     324s and there is no gap here to close.
 
     IT NAMES THE HANDLER, NOT THE PHASE (g-373-16 R3). The text used to say "go
-    to Phase -1.4". Measured 2026-09-14 on dev vessel i-058c0073c76d79e18: the
+    to Phase -1.4". Measured 2026-09-14 on a dev vessel: the
     stop was raised while the mind was still on /start's last page. It read that
     sentence, declined to boot, and ended the turn with neither consolidation
     nor handoff -- and Phase -1.4 is not reachable from inside /start.
@@ -640,7 +640,7 @@ def main():
     #                    skipped injection entirely when `MIND_AGENT=` appeared
     #                    ANYWHERE in the command, so a single per-statement
     #                    override left every OTHER statement of a compound
-    #                    unbound — 28/28 real injection failures in the cc-02
+    #                    unbound — 28/28 real injection failures in the
     #                    2026-07-18 census were this shape, several planted by
     #                    skill pseudocode that prescribes the per-statement form
     #                    (e.g. `MIND_AGENT=<agent> py -3 ... verify-wake`).
@@ -748,7 +748,7 @@ def main():
                 # add a stat+parse per call to re-derive a fact this branch has.
                 #
                 # DECISION RE-DERIVED AND UPHELD (, 2026-08-05, zeta on
-                # cc-02 / Linux 6.8.0-136-generic), with the reason CHANGED. The
+                # a fleet box / Linux 6.8.0-136-generic), with the reason CHANGED. The
                 # latency claim above is true and NOT decisive; measured, N=20000,
                 # against a 196-byte manifest:
                 #     Path.exists()            1.49 us/call   (this branch, today)
@@ -809,7 +809,7 @@ def main():
     # stranded-claim-sweep.py --apply reads, and that sweep decides PER GOAL — so a
     # merged PR, the strongest signal a product goal emits, was the one signal it
     # could not attribute. On 2026-08-12 it released a LIVE claim on 
-    # mid-execution (bravo, cc-05). The filing goal asked for "the widest chokepoint
+    # mid-execution (bravo). The filing goal asked for "the widest chokepoint
     # that knows the id ... which already exports MIND_AGENT/MIND_SID" and named
     # aspirations-execute Phase 4 setup; those two are exported HERE, before EVERY
     # Bash call, so this function is the chokepoint it was pointing at.
@@ -824,7 +824,7 @@ def main():
     # THE FRESHNESS GATE IS LOAD-BEARING, not defensive padding. Under own-cloud the
     # AGENT-WIDE checkpoint is a synced mirror of whichever box runs the reducer, so
     # a session with no fork (an observer, or a worker box reading the mirror) can
-    # read one that is days old. Measured cc-08 2026-08-12: the agent-wide file named
+    # read one that is days old. Measured 2026-08-12: the agent-wide file named
     #  selected 2026-08-07 — five days stale — while the live per-session
     # file named . Exporting a WRONG goal id is strictly worse than
     # exporting none: it misattributes where "" merely abstains, which is the exact

@@ -209,7 +209,7 @@ def _scan_store(path: Path, source: str, now: dt.datetime, presence: dict,
             # UNIT, so a record in this state CANNOT win base selection -- any
             # peer snapshot still carrying the old claim state overwrites it.
             #
-            # MEASURED 2026-09-13 (alpha, hostname cc-09):  was released
+            # MEASURED 2026-09-13 (alpha):  was released
             # twice, each release verified clean by an in-turn read-back, and
             # each reverted within ~15 min with claimed_at back at its
             # pre-release value -- while the append-only release_negatives array

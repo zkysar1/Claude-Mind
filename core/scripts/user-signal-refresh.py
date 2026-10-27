@@ -78,6 +78,7 @@ if str(SCRIPT_DIR) not in sys.path:
 # Binds only the FUNCTION name; the module-level `_dt` alias above (stdlib
 # datetime) is untouched by a `from _dt import ...` form.
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
+import _pending_question_goal as pqg  # noqa: E402  a question filed through pending-questions-add.sh is a goal ()
 
 # Matches the framework's goal-id format. The SEQUENCE tail is OPEN-ENDED
 # (guard-1161): it is a growing counter and every bound on it has expired.
@@ -267,7 +268,14 @@ def main() -> int:
         entries = []
         if pq_path.is_file():
             entries = yaml.safe_load(pq_path.read_text(encoding="utf-8")) or []
+        # A question filed through pending-questions-add.sh is a GOAL (): the yaml
+        # above holds only the older ones, and a goal's context and question ride in its
+        # description. Without this leg the silence boost dies as questions move to goals.
+        # A failed read leaves the yaml entries to stand and says so in the diagnostics.
+        rows, goal_err = pqg.fetch_question_goals()
+        entries = list(entries) + [pqg.entry_from_goal(g) for g in rows]
         snap = build_snapshot(entries)
+        snap["diagnostics"]["goal_leg"] = goal_err or "ok"
         out = Path(AGENT_DIR) / "session" / "user-signal-snapshot.yaml"
         if a.dry_run:
             print(json.dumps(snap, indent=1))

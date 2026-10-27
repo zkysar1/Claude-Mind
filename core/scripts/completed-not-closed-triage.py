@@ -403,8 +403,8 @@ def _render(cands: List[Dict[str, Any]], total_records: int,
         # Two very different causes produce this zero, and until 2026-08-15 both
         # printed the extraction-failure banner below. The old comment asserted
         # "this sweep always emits records on a live world" — measured true for
-        # an agent holding 324 claims (alpha/cc-07) and FALSE for one holding 1
-        # (zeta/cc-02, scanned=1 kept_completed_not_closed=0, every summary key
+        # an agent holding 324 claims (alpha) and FALSE for one holding 1
+        # (zeta, scanned=1 kept_completed_not_closed=0, every summary key
         # present and correct). So the banner sent a reader to debug an output
         # shape that was fine, on the agent where it fires most often.
         #

@@ -17,10 +17,20 @@ Each agent has **two** session-related directories:
 with different SIDs (e.g., compact-checkpoint at autocompact resume). Plural
 `sessions/<SID>/` files are tied to one Claude Code session lifetime.
 
-**Stale sweep:** `cleanup-stale-bindings.sh` removes both legacy
-`.active-agent-<SID>` files at PROJECT_ROOT (pre-Phase-2.6) and entire
-`sessions/<SID>/` dirs when the 3-signal predicate (mtime > 24h + running-sid
-mismatch + heartbeat stale) fires. Per-session ephemerals go with the dir.
+**Stale sweep:** `cleanup-stale-bindings.sh` (every turn end and SessionStart)
+deletes legacy `.active-agent-<SID>` files at PROJECT_ROOT (pre-Phase-2.6) and
+sweeps `sessions/<SID>/` dirs. A dir is admitted when it holds `binding.yaml`,
+or `session-summary.yaml` with the binding gone (g-306-236), and swept only when
+every signal agrees: (0) this box runs the agent (a residency marker), (1) no
+file in the dir changed in 24h, (2) `running-session-id` does not name the SID,
+(3) the runner heartbeat is stale. Assistant and reader sessions write neither
+2 nor 3, so an open session left idle for 24h is swept. A swept dir is never
+deleted where it stands (g-115-12044): it moves to
+`core/logs/stale-sessions/<agent>.<SID>/` with a `RECEIPT.stale-session-sweep.txt`
+listing its files and the `mv` that restores it, and is deleted 7 days later,
+after every `RECEIPT`/`RECEIPT.*` inside it is logged with size and sha256 to
+`core/logs/stale-session-sweep.log`. Both callers discard the script's output,
+so that log is the record.
 
 **Binding resolver and writer** (moved verbatim from CLAUDE.md, g-353-151):
 
@@ -176,7 +186,7 @@ the real fork path, multi-body).
 AND `OwnCloudBackend._machine_local` (so a per-op backend write/read never touches
 S3 either). A reducer on box A therefore CANNOT read a worker's
 `sessions/<unitKey>/body-manifest.yaml` or `working-memory.yaml` from box B, ever.
-Measured 2026-08-16 (alpha, cc-09; live worker d1aec55b on cc-07): both files
+Measured 2026-08-16 (alpha, box A; live worker d1aec55b on box B): both files
 `_machine_local: True`, both ABSENT in the store; the store's whole `sessions/`
 listing for alpha is one stale unit holding one hand-pushed artifact and no manifest
 (matches `fleet_config_parity`'s 2026-08-07 finding — one manifest in the entire
@@ -209,7 +219,7 @@ DDB runner claim.
 close-time staged push fires only at genuine close, so `capture_fast_lane`
 (g-306-293), whose stated purpose is to rescue `load_bearing` captures from
 long-running ACTIVE Bodies before FIFO eviction, can enumerate only SAME-BOX Bodies —
-and its motivating measurement (a Body on cc-08, reducer on cc-04) is exactly the
+and its motivating measurement (a Body on box A, reducer on box B) is exactly the
 case it cannot serve. Its telemetry row is written only when something merged; the
 file did not exist in the store 1.5 days after landing. Payload is ALSO empty today:
 0 `load_bearing` entries across every reducer WM fleet-wide (alpha exp_capture 72 /
@@ -319,7 +329,7 @@ fleet boxes):
 path=reducer-self-fence          # one of the closed VALID_PATHS set
 stopped_at=2026-08-15T23:11:04
 agent=bravo
-box=cc-05
+box=<box>
 reason=reducer lease stand-down (different-holder): ...
 user_initiated=0                 # 1 when the USER ran /stop — records, never emails
 notified=sent                    # sent | throttled | failed | skipped-* | disabled

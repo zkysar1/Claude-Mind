@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework goal-execution-control infra — generic budget logic, no domain strings.
 """Goal budget — boxed, continuously-scored goal execution (Phase 4).
 
 Part of the evaluative substrate; eval_harness.py is the keystone + in-code index of all seven.

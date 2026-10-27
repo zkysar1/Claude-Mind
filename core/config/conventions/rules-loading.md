@@ -4,7 +4,7 @@ How `.claude/rules/*.md` reaches the model, and how to stop a rule from
 reaching it on every turn.
 
 **Status: VERIFIED from the shipped implementation.** Claude Code **2.1.226**
-(`claude --version`), measured 2026-08-17 on `hostname` **cc-08**, `uname -r`
+(`claude --version`), measured 2026-08-17 on `uname -r`
 **6.8.0-137-generic**. This is not a docs claim and not an inference from
 behavior — the loader was read out of the binary. Re-derivation procedure is at
 the bottom so a future version can be re-checked rather than trusted.
@@ -105,7 +105,7 @@ return i.filter(l => {
 
 ## Measured baseline (before any scoping)
 
-On cc-08, 2026-08-17, immediately after integrating the first prose-cut commit:
+On 2026-08-17, immediately after integrating the first prose-cut commit:
 
 | | bytes |
 |---|---|

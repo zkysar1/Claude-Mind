@@ -60,17 +60,55 @@ def _clear_derived():
         os.environ.pop(k, None)
 
 
-def test_registry_derives_storage_from_env_id_when_unset():
-    """Outcome 3: ENVIRONMENT_ID=ayoai-mind + no STORAGE_* -> own-cloud wiring
+_OWN_CLOUD = {
+    "environment_id": "example-cloud",
+    "backend": "own-cloud",
+    "bucket": "example-bucket",
+    "sessions_table": "example-sessions-table",
+    "lock_table": "example-lock-table",
+    "region": "us-east-2",
+}
+
+
+@pytest.fixture
+def synthetic_root(tmp_path):
+    """A project root whose registry holds one synthetic own-cloud entry.
+
+    The tests below pin the key -> env-var MAPPING, so no deployment's real resource names are read:
+    they hold in any checkout, including a destination whose copy of the origin's entry has had its
+    resource names removed (g-115-13016)."""
+    d = tmp_path / "core" / "config" / "environments"
+    d.mkdir(parents=True)
+    (d / "example-cloud.yaml").write_text(yaml.safe_dump(_OWN_CLOUD), encoding="utf-8")
+    return tmp_path
+
+
+def test_registry_derives_storage_from_env_id_when_unset(synthetic_root):
+    """Outcome 3: ENVIRONMENT_ID=<id> + no STORAGE_* -> own-cloud wiring
     is derived entirely from the registry."""
     _clear_derived()
-    os.environ["ENVIRONMENT_ID"] = "ayoai-mind"
-    _apply_environment_registry(PROJECT_ROOT)
+    os.environ["ENVIRONMENT_ID"] = "example-cloud"
+    _apply_environment_registry(synthetic_root)
     assert os.environ["STORAGE_BACKEND"] == "own-cloud"
-    assert os.environ["STORAGE_S3_BUCKET"] == "zds-own-cloud-data"
-    assert os.environ["STORAGE_DDB_SESSIONS_TABLE"] == "zds-sessions"
-    assert os.environ["STORAGE_DDB_LOCK_TABLE"] == "zds-locks"
-    assert os.environ["AWS_DEFAULT_REGION"] == "us-east-2"
+    assert os.environ["STORAGE_S3_BUCKET"] == _OWN_CLOUD["bucket"]
+    assert os.environ["STORAGE_DDB_SESSIONS_TABLE"] == _OWN_CLOUD["sessions_table"]
+    assert os.environ["STORAGE_DDB_LOCK_TABLE"] == _OWN_CLOUD["lock_table"]
+    assert os.environ["AWS_DEFAULT_REGION"] == _OWN_CLOUD["region"]
+
+
+def test_own_cloud_entry_without_its_resource_names_refuses_startup(synthetic_root):
+    """A destination keeps the origin's entry with the resource names removed. Starting a daemon AS that
+    id must refuse loudly (the daemon never runs half-wired); every other id is unaffected."""
+    entry = synthetic_root / "core" / "config" / "environments" / "example-cloud.yaml"
+    data = yaml.safe_load(entry.read_text(encoding="utf-8"))
+    for key in ("bucket", "sessions_table", "lock_table"):
+        data.pop(key)
+    entry.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _clear_derived()
+    os.environ["ENVIRONMENT_ID"] = "example-cloud"
+    with pytest.raises(RuntimeError) as exc:
+        _apply_environment_registry(synthetic_root)
+    assert "bucket" in str(exc.value) and "lock_table" in str(exc.value)
 
 
 def test_unknown_environment_id_refuses_startup():
@@ -116,14 +154,14 @@ def test_unregistered_id_with_own_cloud_backend_still_refuses():
     assert "does-not-exist-zzz" in str(exc.value)
 
 
-def test_deprecation_warning_and_legacy_precedence(capsys):
+def test_deprecation_warning_and_legacy_precedence(capsys, synthetic_root):
     """Outcome 5: a legacy STORAGE_* set alongside the registry emits a
     DEPRECATION warning; setdefault keeps the explicit legacy value winning so
     promotion never changes a downstream env's running behavior."""
     _clear_derived()
-    os.environ["ENVIRONMENT_ID"] = "ayoai-mind"
+    os.environ["ENVIRONMENT_ID"] = "example-cloud"
     os.environ["STORAGE_S3_BUCKET"] = "operator-override-bucket"
-    _apply_environment_registry(PROJECT_ROOT)
+    _apply_environment_registry(synthetic_root)
     # setdefault: the explicit legacy value wins over the registry value.
     assert os.environ["STORAGE_S3_BUCKET"] == "operator-override-bucket"
     # keys NOT explicitly set are still derived from the registry.

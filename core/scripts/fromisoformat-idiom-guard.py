@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: enumerates a framework datetime idiom + excluded script basenames (no domain strings)
-"""g-115-3030 ratchet guard — the dangerous strip-to-empty datetime idiom.
+""" ratchet guard — the dangerous strip-to-empty datetime idiom.
 
 Flags the DIRECT form ``fromisoformat( ... .replace("Z", "") ... )``: the
 ``.replace("Z", "")`` strips a trailing ``Z`` but NOT a numeric ``+00:00`` /
@@ -34,7 +33,7 @@ import sys
 EXCLUDE_BASENAMES = {
     "_dt.py",
     "fromisoformat-idiom-guard.py",
-    "scorer-override-audit.py",  # zeta g-115-3001, tracked separately
+    "scorer-override-audit.py",  # zeta , tracked separately
 }
 SAFENERS = ("[:19]", "[:15]", "[:10]", ".date(", "tzinfo=None")
 STRIP_EMPTY = re.compile(r"""replace\(\s*["']Z["']\s*,\s*["']{2}\s*\)""")

@@ -59,9 +59,6 @@
   "parent-supersession-sweep": {
    "candidates": "list"
   },
-  "pending-questions-sweep": {
-   "flags": "list"
-  },
   "phantom-goal-audit": {
    "flags": "list",
    "live_phantoms": "int",

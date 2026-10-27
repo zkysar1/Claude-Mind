@@ -137,7 +137,7 @@ def audit_repo(repo, days, include_ambiguous, min_added):
         # invisible to this sweep — and an initial import is the single
         # highest-risk moment for vendoring a whole .venv/node_modules. A repo
         # whose first-and-only commit carried 545 vendored files would have been
-        # reported clean. Measured 2026-08-11 on cc-03 by the end-to-end positive
+        # reported clean. Measured 2026-08-11 on a fleet box by the end-to-end positive
         # control in test_generated_content_predicate.py, which failed exactly
         # here; `--root` leaves non-root commits byte-identical (verified side by
         # side), so it is free on every other commit.
@@ -153,7 +153,7 @@ def audit_repo(repo, days, include_ambiguous, min_added):
         # second one is the dangerous half. Defaulting added_paths to [] when the
         # --diff-filter=A call fails does not merely lose the commit: it makes
         # `generated_added` zero while `generated_total` stays high, which is the
-        # exact signature of a CLEANUP. Measured 2026-08-11 (cc-03, fresh-eyes
+        # exact signature of a CLEANUP. Measured 2026-08-11 (fresh-eyes
         # review of this file): a commit adding 545 vendored files reports
         # flagged=False, cleanup_only=True — the GOOD outcome — with no error
         # anywhere. That inverts the very signal the --diff-filter=A split exists

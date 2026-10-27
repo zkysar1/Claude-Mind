@@ -12,7 +12,7 @@ full id, by `blocker_ref.type`, or by `by_reason`.
 unreachable BY CONSTRUCTION — the PRIMARY synthesis target could never fire
 (g-115-4923, filed by omni from ZDS-Mind and reproduced on the frontier).
 omni measured 76 ids / 76 distinct / max-sharing 1. Measured 2026-08-04
-(bravo, hostname cc-05, uname -r 6.8.0-136-generic) on a live 169-goal
+(bravo, uname -r 6.8.0-136-generic) on a live 169-goal
 blocked queue: 159 distinct of 169, max-sharing 3 — so a rare group CAN reach
 2, which made the defect intermittent rather than total and is exactly why it
 survived. Same vacuous-gate class as the `covered_patterns` bug documented

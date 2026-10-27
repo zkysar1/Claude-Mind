@@ -239,7 +239,7 @@ def validate_record(rec):
     # record validation after every field write (guard-330 / rb-364, so
     # update-field is not a back-door around add-time validation). A record
     # whose content_path fails here therefore takes no field update ever again
-    # through the fenced path. Measured 2026-08-10 on cc-05: 374 of bravo's
+    # through the fenced path. Measured 2026-08-10 on a fleet box: 374 of bravo's
     # 1266 records (29.5%) were unwriteable this way. .
     #
     # The fallback is a SECOND EXACT PATH, never a basename match: relaxing an

@@ -1,49 +1,52 @@
 #!/usr/bin/env bash
-# pending-questions-add.sh — append a new pending question to the bound
-# agent's session/pending-questions.yaml.
+# pending-questions-add.sh — file an owner question as a user-participant GOAL.
 #
-# Created 2026-05-17 (Phase 1.1 packaging cleanup). Multiple consumers
-# (aspirations-evolve/SKILL.md, l1-taxonomy-changes.md convention) call
-# this script but it didn't exist on disk — so every l1-taxonomy proposal
-# and structural-modification surface was silently failing at runtime.
+# History: this script used to append to the bound agent's private
+# session/pending-questions.yaml. That store was per-box and per-agent, so a
+# question filed on box A was invisible on box B, and every question lived on a
+# second track beside the goal queue. The owner's ruling (2026-10-23): "all
+# pending questions should be goals ... there should only be one way of doing
+# things, and that should be through the goal route." (.) The CLI is
+# unchanged; the storage target is now the world goal store, which every box
+# and every agent shares. NOTHING is written to pending-questions.yaml here.
 #
 # CLI:
 #   bash pending-questions-add.sh \
 #       --id <question-id> \
 #       --question <text> \
 #       --default-action <text> \
-#       [--priority HIGH|MEDIUM|LOW] \
-#       [--type <category-tag>] \
-#       [--context <text>]
+#       [--priority HIGH|MEDIUM|LOW]   (default MEDIUM) \
+#       [--type <category-tag>]        (goal category; default coordination) \
+#       [--context <text>] \
+#       [--aspiration asp-NNN]
+#
+# What is filed (one goal, world queue):
+#   participants    [agent, user]        — the owner is a participant
+#   user_leg_scope  architecture-decision — a decision only the owner can make
+#   origin_signal   pending_question:<id> — the legacy question id; a registered
+#                   origin prefix (gates/origin_signal.py), and the identity key:
+#                   the duplicate gate and the per-box migration both match it
+#   defer_reason    human_blocked: ...    — waiting on the owner, so the loop's
+#                   selector does not pick the question up as agent work
+#
+# Aspiration (where the goal is filed), first match wins:
+#   1. --aspiration asp-NNN
+#   2. the aspiration of the goal in flight (MIND_GOAL_ID, g-NNN-xx -> asp-NNN)
+#   3. the aspiration of the first goal id named in --context
+#   4. none -> exit 2 (pass --aspiration)
 #
 # Behavior:
-#   - Resolves the bound agent via MIND_AGENT env var (injected by the
-#     PreToolUse[Bash] hook). Refuses to run with no binding.
-#   - Reads <agent>/session/pending-questions.yaml. Three on-disk shapes
-#     are tolerated, kept in lock-step with the reader
-#     pending-questions-sweep.py::_load_questions (rb-1786 — a paired
-#     reader/writer over one store MUST tolerate the same shapes):
-#       (A) top-level dict with `questions:` list             (canonical / newer)
-#       (B) list carrying a dict with a `questions:` key       (legacy wrapper)
-#       (C) bare top-level list of entry dicts                 (shape C)
-#       (mixed B+C) a list carrying BOTH a wrapper element and bare entry
-#                   dicts (alpha's real on-disk shape, 2026-06-14 audit)
-#     New entries are appended preserving the existing shape; the script does
-#     not normalize between shapes (out of scope; would surprise readers
-#     mid-session).
-#   - Refuses duplicate IDs.
-#   - Sets `status: pending` and `created: <local ISO timestamp>`.
-#
-# Known limitation: yaml.safe_dump() does not preserve YAML comments
-# embedded in the source file (PyYAML lacks comment-preservation; that
-# requires ruamel.yaml). Currently safe because pending-questions.yaml
-# in this repo is data-only — no semantic comments observed. Re-evaluate
-# if agents start writing # comments into pending-questions entries.
+#   - Resolves the bound agent via MIND_AGENT (injected by the PreToolUse[Bash]
+#     hook). Refuses to run with no binding.
+#   - Refuses a duplicate: any goal, in any status, already carrying
+#     origin_signal pending_question:<id>. (The read is fail-open: if it cannot
+#     run, the add-goal duplicate gate still guards pending goals.)
+#   - Prints  pending-questions-add: filed <goal-id> (<asp-id>) for <id>
 #
 # Exit codes:
-#   0  — appended successfully
-#   2  — input error / no agent binding / duplicate ID
-#   3  — write error
+#   0  — goal filed
+#   2  — input error / no agent binding / no aspiration / duplicate id
+#   3  — the goal could not be filed (daemon or gate refusal; reason on stderr)
 #
 # Used by:
 #   - .claude/skills/aspirations-evolve/SKILL.md (l1-taxonomy proposals)
@@ -57,6 +60,7 @@ DEFAULT_ACTION=""
 PRIORITY=""
 TYPE=""
 CONTEXT=""
+ASPIRATION=""
 
 _require_value() {
     [[ $# -ge 2 ]] || { echo "pending-questions-add: $1 requires a value" >&2; exit 2; }
@@ -70,7 +74,8 @@ while [[ $# -gt 0 ]]; do
         --priority)        _require_value "$@"; PRIORITY="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --type)            _require_value "$@"; TYPE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --context)         _require_value "$@"; CONTEXT="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        --help|-h)         sed -n '2,30p' "$0"; exit 0 ;;
+        --aspiration)      _require_value "$@"; ASPIRATION="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --help|-h)         sed -n '2,53p' "$0"; exit 0 ;;
         *)                 echo "pending-questions-add: unknown arg: $1" >&2; exit 2 ;;
     esac
 done
@@ -80,8 +85,18 @@ if [[ -z "$ID" || -z "$QUESTION" || -z "$DEFAULT_ACTION" ]]; then
     exit 2
 fi
 
-AGENT="${MIND_AGENT:-}"
-if [[ -z "$AGENT" ]]; then
+if [[ ! "$ID" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$ ]]; then
+    echo "pending-questions-add: --id must be 1-200 chars of [A-Za-z0-9._:-] starting alphanumeric (it becomes origin_signal pending_question:<id>)" >&2
+    exit 2
+fi
+
+PRIORITY="$(printf '%s' "${PRIORITY:-MEDIUM}" | tr '[:lower:]' '[:upper:]')"
+case "$PRIORITY" in
+    HIGH|MEDIUM|LOW) ;;
+    *) echo "pending-questions-add: --priority must be HIGH, MEDIUM or LOW (got: $PRIORITY)" >&2; exit 2 ;;
+esac
+
+if [[ -z "${MIND_AGENT:-}" ]]; then
     echo "pending-questions-add: MIND_AGENT not set — no agent binding" >&2
     exit 2
 fi
@@ -93,143 +108,145 @@ if [[ -f "$SCRIPT_DIR/_paths.sh" ]]; then
 fi
 PY="${PY_CMD:-python3}"
 
-# Resolve agent dir relative to PROJECT_ROOT (set by _paths.sh; fall back to cwd)
-PROJECT_ROOT="${PROJECT_ROOT:-$(pwd)}"
-PQ_FILE="$(agent_dir "$AGENT")/session/pending-questions.yaml"
+# --- Resolve the aspiration (g-NNN-xx -> asp-NNN) ---------------------------
+_asp_of_goal() {
+    if [[ "$1" =~ ^g-([0-9]+)-[0-9]+ ]]; then
+        printf 'asp-%s' "${BASH_REMATCH[1]}"
+    fi
+}
 
-if [[ ! -f "$PQ_FILE" ]]; then
-    echo "pending-questions-add: $PQ_FILE not found — agent dir not initialized?" >&2
+if [[ -n "$ASPIRATION" ]]; then
+    if [[ ! "$ASPIRATION" =~ ^asp-[0-9]+$ ]]; then
+        echo "pending-questions-add: --aspiration must look like asp-NNN (got: $ASPIRATION)" >&2
+        exit 2
+    fi
+else
+    ASPIRATION="$(_asp_of_goal "${MIND_GOAL_ID:-}")"
+fi
+if [[ -z "$ASPIRATION" ]]; then
+    _ctx_goal="$(printf '%s' "$CONTEXT" | grep -oE 'g-[0-9]+-[0-9]+' | head -n 1 || true)"
+    ASPIRATION="$(_asp_of_goal "$_ctx_goal")"
+fi
+if [[ -z "$ASPIRATION" ]]; then
+    echo "pending-questions-add: no aspiration to file under — no goal in flight (MIND_GOAL_ID) and none named in --context. Pass --aspiration asp-NNN." >&2
     exit 2
 fi
 
-# Hand off to Python for YAML manipulation. Pass values via env so we don't
-# have to quote-escape user text through bash. (rb-774-class lesson:
-# never interpolate bash variables into a python heredoc.)
-export PQ_FILE ID QUESTION DEFAULT_ACTION PRIORITY TYPE CONTEXT
+# --- Duplicate check (any status) -------------------------------------------
+# Matches the legacy writer's "refuse duplicate id" for the whole store, not
+# just pending goals. Fail-open on a read error: the add-goal duplicate gate
+# still refuses a pending goal with an identical title (measured, ).
+ORIGIN="pending_question:${ID}"
+_dup_json="$(bash "$SCRIPT_DIR/aspirations-query.sh" --goal-field origin_signal "$ORIGIN" 2>/dev/null)" || _dup_json=""
+if [[ -n "$_dup_json" ]]; then
+    _dup="$(printf '%s' "$_dup_json" | "$PY" -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+if isinstance(rows, dict):
+    rows = rows.get("goals") or rows.get("results") or []
+for g in rows:
+    if isinstance(g, dict):
+        print("%s (%s)" % (g.get("goal_id") or g.get("id"), g.get("status")))
+        break
+' 2>/dev/null || true)"
+    if [[ -n "$_dup" ]]; then
+        echo "pending-questions-add: duplicate question id '$ID' — goal $_dup already carries origin_signal $ORIGIN" >&2
+        exit 2
+    fi
+fi
 
-"$PY" - <<'PYEOF'
+# --- Compose the goal body ---------------------------------------------------
+# Values go through the environment, never interpolated into the heredoc.
+export ID QUESTION DEFAULT_ACTION PRIORITY TYPE CONTEXT ORIGIN
+BODY="$("$PY" - <<'PYEOF'
+import json
 import os
-import sys
-from datetime import datetime
 
-try:
-    import yaml
-except ImportError:
-    sys.stderr.write(
-        "pending-questions-add: PyYAML required (pip install pyyaml)\n"
-    )
-    sys.exit(3)
+qid = os.environ["ID"]
+question = os.environ["QUESTION"].strip()
+default_action = os.environ["DEFAULT_ACTION"].strip()
+context = os.environ.get("CONTEXT", "").strip()
+in_flight = os.environ.get("MIND_GOAL_ID", "").strip()
 
-pq_file = os.environ["PQ_FILE"]
-new_id = os.environ["ID"]
-question = os.environ["QUESTION"]
-default_action = os.environ["DEFAULT_ACTION"]
-priority = os.environ.get("PRIORITY", "")
-qtype = os.environ.get("TYPE", "")
-context = os.environ.get("CONTEXT", "")
+one_line = " ".join(question.split())
+title = "Question: " + (one_line if len(one_line) <= 110 else one_line[:107].rstrip() + "...")
 
-with open(pq_file, "r", encoding="utf-8") as f:
-    data = yaml.safe_load(f)
-
-# Detect on-disk shape. Three variants tolerated, kept in lock-step with the
-# reader pending-questions-sweep.py::_load_questions (rb-1786: a paired
-# reader/writer over one store MUST tolerate the same shapes):
-#   shape A:   {"questions": [ {...}, ... ]}            — canonical / delta
-#   shape B:   [ {"questions": [ {...}, ... ]}, ... ]   — list with wrapper element
-#   shape C:   [ {"id": ...}, {"id": ...}, ... ]        — bare list of entry dicts
-#   mixed B+C: a list carrying BOTH a wrapper element and bare entry dicts
-#              (alpha's real on-disk shape, 2026-06-14 audit)
-# resolve() returns (append_target, all_entries, ok):
-#   append_target — the list to .append() the new entry into (a wrapper's
-#                   "questions" list for A/B, or the top-level list itself for C)
-#   all_entries   — every existing entry dict, flattened across the whole
-#                   container, so the duplicate-id check sees bare entries too
-#   ok            — False when the container shape is unrecognized
-def resolve(d):
-    if isinstance(d, dict) and isinstance(d.get("questions"), list):
-        ql = d["questions"]
-        return ql, [e for e in ql if isinstance(e, dict)], True
-    if isinstance(d, list):
-        all_entries, wrapper = [], None
-        for item in d:
-            if not isinstance(item, dict):
-                continue
-            if isinstance(item.get("questions"), list):
-                if wrapper is None:
-                    wrapper = item
-                all_entries.extend(
-                    e for e in item["questions"] if isinstance(e, dict)
-                )
-            elif "id" in item or "question" in item:
-                all_entries.append(item)
-        if wrapper is not None:
-            return wrapper["questions"], all_entries, True
-        # pure bare list (shape C): the top-level list IS the entry list
-        return d, all_entries, True
-    return None, None, False
-
-if data is None:
-    # Empty file — start as shape C (bare list). Every reader tolerates it, AND
-    # the naive user-facing top-level-status filters (agent-completion-report
-    # Phase 2 step 8, open-questions, respond) see ONLY bare top-level entries;
-    # a dict-wrapper (former shape A) would be invisible to them from day one
-    # ( / : alpha's wrapped file hid 19/21 questions from
-    # every user-facing surface). Both writer classes preserve the bare-list
-    # shape on append (rb-1786).
-    data = []
-    append_target, existing = data, []
-else:
-    append_target, existing, ok = resolve(data)
-    if not ok:
-        sys.stderr.write(
-            f"pending-questions-add: {pq_file} schema not recognized\n"
-        )
-        sys.exit(2)
-
-# Refuse duplicate IDs (across ALL entries, flattened — matches the reader).
-for q in existing:
-    if isinstance(q, dict) and q.get("id") == new_id:
-        sys.stderr.write(
-            f"pending-questions-add: duplicate id '{new_id}' "
-            f"already exists in {pq_file}\n"
-        )
-        sys.exit(2)
-
-# Build the entry. Use local-system time per CLAUDE.md convention.
-entry = {
-    "id": new_id,
-    "created": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-    "question": question,
-    "default_action": default_action,
-    "status": "pending",
-}
-if priority:
-    entry["priority"] = priority
-if qtype:
-    entry["type"] = qtype
+parts = [
+    "Owner question (legacy id %s), filed through pending-questions-add.sh. "
+    "Questions are goals (g-115-13149): this goal IS the question, and it "
+    "lives in the shared goal store so every box and agent sees it." % qid,
+    "QUESTION: " + question,
+    "DEFAULT ACTION (what the agent does, or already did, unless the owner "
+    "answers otherwise): " + default_action,
+]
 if context:
-    entry["context"] = context
+    parts.append("CONTEXT: " + context)
+if in_flight:
+    parts.append("RAISED WHILE EXECUTING: " + in_flight)
+parts.append(
+    "TO ANSWER: reply on the board, in chat or by directive. The answer is "
+    "recorded by closing this goal with it in the outcome_note; any follow-up "
+    "work is filed or unblocked from that answer. Until then the default "
+    "stands and this goal is waiting on the owner (defer_reason human_blocked), "
+    "so the loop does not select it."
+)
 
-append_target.append(entry)
-
-# In-place mutation above preserves the original container shape on write:
-# A/B append into the wrapper's "questions" list, C appends as a new
-# top-level list element.
-out = data
-
-try:
-    with open(pq_file, "w", encoding="utf-8") as f:
-        yaml.safe_dump(
-            out,
-            f,
-            default_flow_style=False,
-            sort_keys=False,
-            allow_unicode=True,
-            width=100,
-        )
-except Exception as exc:
-    sys.stderr.write(f"pending-questions-add: write failed: {exc}\n")
-    sys.exit(3)
-
-print(f"pending-questions-add: appended {new_id} to {pq_file}")
+goal = {
+    "title": title,
+    "priority": os.environ["PRIORITY"],
+    "participants": ["agent", "user"],
+    "origin_signal": os.environ["ORIGIN"],
+    "category": os.environ.get("TYPE", "").strip() or "coordination",
+    "user_leg_scope": "architecture-decision",
+    "defer_reason": "human_blocked: waiting on the owner's answer or override of "
+                    "pending question %s; the default action stands meanwhile" % qid,
+    "description": "\n\n".join(parts),
+    "verification": {
+        "outcomes": [
+            "The owner has answered or overridden the default and the answer is "
+            "recorded in this goal's outcome_note, or the default stood "
+            "unchallenged and the goal was closed with that evidence"
+        ],
+        "checks": [],
+        "preconditions": [],
+    },
+}
+print(json.dumps(goal, ensure_ascii=False))
 PYEOF
+)"
+
+# --- File it -----------------------------------------------------------------
+_out="$(mktemp)"; _err="$(mktemp)"
+trap 'rm -f "$_out" "$_err"' EXIT
+_rc=0
+printf '%s' "$BODY" | bash "$SCRIPT_DIR/aspirations-add-goal.sh" --source world "$ASPIRATION" >"$_out" 2>"$_err" || _rc=$?
+if [[ $_rc -ne 0 ]]; then
+    cat "$_err" >&2
+    cat "$_out" >&2
+    if grep -qi "duplicat" "$_err" "$_out"; then
+        echo "pending-questions-add: refused as a duplicate of an open goal (exit $_rc)" >&2
+        exit 2
+    fi
+    echo "pending-questions-add: could not file the goal under $ASPIRATION (add-goal exit $_rc)" >&2
+    exit 3
+fi
+cat "$_err" >&2
+
+GOAL_ID="$("$PY" -c '
+import json, sys
+try:
+    g = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+if isinstance(g, dict):
+    print(g.get("goal_id") or g.get("id") or "")
+' "$_out" 2>/dev/null || true)"
+if [[ -z "$GOAL_ID" ]]; then
+    echo "pending-questions-add: add-goal exited 0 but returned no goal id; output follows" >&2
+    cat "$_out" >&2
+    exit 3
+fi
+echo "pending-questions-add: filed $GOAL_ID ($ASPIRATION) for $ID"

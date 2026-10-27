@@ -204,7 +204,7 @@ def _repo_is_qualified(repo):
     boxes blamed cc-04's gh auth — both had hand-probed the OWNER-QUALIFIED
     string that production never stored. Side by side on one box, one second
     apart, with gh healthy: _landed_on_default("Ayoai-Operator", "1aa65b9") ->
-    (False, "") and _landed_on_default("zkysar1/Ayoai-Operator", "1aa65b9") ->
+    (False, "") and _landed_on_default("example-owner/Ayoai-Operator", "1aa65b9") ->
     (True, "ancestor:main"). Same guard-3970 shape from the write side: a
     fail-safe default that cannot be told apart from a measured absence.
 
@@ -393,7 +393,7 @@ def cmd_add(args):
     if not _repo_is_qualified(repo):
         sys.stderr.write(
             "pending-deploys add: REFUSED repo=%r — expected owner/name (e.g. "
-            "zkysar1/Ayoai-Operator). A bare name can never resolve via `gh api "
+            "example-owner/Ayoai-Operator). A bare name can never resolve via `gh api "
             "repos/<repo>`, so the entry would be kept forever and read as a "
             "transient gh failure (g-335-1313).\n" % repo
         )

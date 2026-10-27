@@ -92,7 +92,7 @@ def score_node(key: str, node: dict, text_tokens: set[str],
 # Parsed-tree + concept-index cache.
 #
 # evaluate() re-read and re-parsed _tree.yaml AND rebuilt the concept index on
-# EVERY call. Measured 2026-08-21 (echo, cc-03): 2.1s per call against a
+# EVERY call. Measured 2026-08-21 (echo): 2.1s per call against a
 # 1,531,241-byte tree, with module import at 0.03s — i.e. the cost is entirely
 # per-call, not startup. That dominated goal-selector's category resolution
 # (: 23.0s / 33.6% of every select) and is paid again by every daemon

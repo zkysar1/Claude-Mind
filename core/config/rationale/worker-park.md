@@ -22,7 +22,7 @@ names the RESUMABLE state, which is why the close path says "strands" instead.
 ## Why supply exhaustion parks too (g-353-73)
 
 "A worker with no work is finished, not waiting on anything" held for a single
-Body and is false on a fleet. Measured 2026-08-29 on zc-03 (reducer + 7 workers):
+Body and is false on a fleet. Measured 2026-08-29 on a fleet box (reducer + 7 workers):
 an aspiration's tail had every pending goal claimed or dependency-blocked, so
 within minutes four workers read 0 SELECT candidates, took the genuine-close path
 and sat dead at the idle prompt; 25 minutes later SELECT ranked 18 candidates
@@ -244,7 +244,7 @@ park-due in any case), when the Body leaves the park (not parked, or `parked_at`
 changed), or at the 60h cap. It prints facts only, because a line naming a skill
 in request shape trips a harness's skill-coverage backstop (rb-12040).
 
-Cost per parked hour: 30 claim reads at about 0.1s each (3 runs on cc-14,
+Cost per parked hour: 30 claim reads at about 0.1s each (3 runs on one box,
 g-375-103) and one idle process, with no model calls. The hourly park wakeup is
 unchanged.
 
@@ -303,7 +303,7 @@ IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
   consumer and the park orbit (2026-09-01 fleet-wide false-recovery incident)
 - g-306-291 — the park (reducer-gone) landing; g-306-303 — the manifest valve
   replacing the sentinel-file valve (guard-4184 patience-vs-liveness)
-- g-353-73 — supply-exhaustion parks too; the 2026-08-29 zc-03 measurement
+- g-353-73 — supply-exhaustion parks too; the 2026-08-29 measurement
 - guard-3479 — invented stop conditions; guard-4184 — a threshold's meaning is
   defined by what resets its stamp
 - rb-9659 — an unattended session at the idle prompt with a complete plan is a

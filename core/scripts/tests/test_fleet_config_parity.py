@@ -64,7 +64,7 @@ MANIFEST = {
     "deploy_key": {"repo": "owner/repo", "require_write": True},
 }
 
-NODE = {"agent": "testagent", "host": "test-box", "addr": "10.0.0.1",
+NODE = {"agent": "testagent", "host": "test-box", "addr": "192.0.2.1",
         "user": "root", "root": "/opt/ayoai-mind"}
 
 GOOD_KEY = "ssh-ed25519 AAAAgoodkeybody"
@@ -389,7 +389,7 @@ def test_self_detection_prevents_ssh_to_self():
     import platform
     me = {"host": platform.node(), "addr": "127.0.0.1"}
     assert fcp._is_self(me) is True
-    assert fcp._is_self({"host": "definitely-not-this-box", "addr": "10.0.0.9"}) is False
+    assert fcp._is_self({"host": "definitely-not-this-box", "addr": "192.0.2.9"}) is False
 
 
 # A carrier timestamp that is always inside the live window, computed rather than
@@ -409,7 +409,7 @@ def _run_with_fleet(monkeypatch, unreachable_agents, blackout_cfg=None, peers=4,
     (rc, filed) where filed is the list of (kind, agent-names) the filer was called
     with, so a test can assert on invocation rather than on log text.
     """
-    nodes = [{"agent": "selfagent", "host": "self-box", "addr": "10.0.0.1"}]
+    nodes = [{"agent": "selfagent", "host": "self-box", "addr": "192.0.2.1"}]
     nodes += [{"agent": "peer%d" % i, "host": "peer%d-box" % i, "addr": "10.0.0.%d" % (i + 2)}
               for i in range(peers)]
     manifest = dict(MANIFEST, nodes=nodes)
@@ -1365,8 +1365,11 @@ def test_manifest_body_boxes_do_not_perturb_roster_parity():
     thing the docstring says this test is for. Membership, not equality.
     """
     yaml = pytest.importorskip("yaml")
-    manifest = yaml.safe_load(
-        (CORE_SCRIPTS.parent / "config" / "fleet-manifest.yaml").read_text(encoding="utf-8"))
+    # Deployment data: the manifest lives in the world dir (), so a deployment
+    # without one (CI, a downstream repo) has nothing to pin here.
+    if fcp.MANIFEST is None or not fcp.MANIFEST.exists():
+        pytest.skip("no fleet manifest in this deployment's world dir")
+    manifest = yaml.safe_load(fcp.MANIFEST.read_text(encoding="utf-8"))
     nodes = manifest["nodes"]
     assert {n.get("agent") for n in nodes if n.get("agent")} == {
         "alpha", "bravo", "echo", "zeta", "foxtrot"}
@@ -1772,7 +1775,7 @@ def test_box_drift_investigate_names_the_boxes_and_the_registration_bar(monkeypa
     calls = _capture_filing(monkeypatch, _BOX_ROWS, "box-drift")
     goal = calls["goal"]
     assert "unlisted-box" in goal["description"]
-    assert "core/config/fleet-manifest.yaml" in goal["description"]
+    assert "world/config/fleet-manifest.yaml" in goal["description"]
     for token in ("CLASSIFY", "MEASURED", "ssh"):
         assert token in goal["description"], (
             "the report must state how to act on it (%r missing)" % token)

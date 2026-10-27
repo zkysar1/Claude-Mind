@@ -312,8 +312,10 @@ def test_route_command_calls_the_shared_writer_with_the_findings():
     m = _producer_module()
     cmd = m.route_command("g-1-1", "world", "peer-bravo",
                           ["source-fidelity: asp-4401 absent"])
-    assert cmd[0].endswith("bash") and cmd[0].startswith("/"), (
-        "bash must be an absolute path, never a bare argv[0] (guard-580)")
+    from _runtime_bash import BASH
+    assert cmd[0] == BASH and Path(cmd[0]).is_absolute(), (
+        "bash must be the canonical absolute binary, never a bare argv[0] nor "
+        "the System32 WSL stub (guard-580)")
     assert cmd[1].endswith("goal-field-append.sh")
     assert cmd[2:5] == ["--source", "world", "g-1-1"]
     assert cmd[5] == "progress_note"

@@ -19,7 +19,7 @@ The hand-off named in Phase 4 below is
 NOT universal: it carries the worker's WM and its goal record, and it carries
 NOTHING ELSE. A framework file edit made on a worker box reaches the reducer
 via no channel at all — measured on g-115-5147, whose finished fix sat on
-cc-07 and was 0% present on cc-04, reported COMPLETE the whole time. Nothing
+one box and was 0% present on another, reported COMPLETE the whole time. Nothing
 was broken; there was simply no carrier, and no moment at which that was said
 out loud. This is that moment.
 

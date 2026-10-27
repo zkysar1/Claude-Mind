@@ -258,6 +258,12 @@ STAGES = (
             # test_iteration_open_stage_registry_parity, which is the only reason
             # any of the four were caught at all; no reader has ever spotted one.
             "inbound-drain",
+            # -d. Added in the same change that registered it in
+            # precheck-always-run-battery.LANES, the pairing the occurrences
+            # above say is forgotten when it is left for later.
+            "board-ask-age-check",
+            #  u5, registered in the same change as the battery lane.
+            "pending-questions-migrate",
         ),
         # Count re-derived from the tuple, never re-typed: the sibling battery's
         # own docstring records seven stale "five lanes" claims from doing that.
@@ -266,7 +272,7 @@ STAGES = (
     {
         # Strangler step 2 (). The medium tier ran nowhere between
         # 2026-08-17 (the day this script landed and took over loop entry) and
-        # this stage: 208h dark on cc-04, 94.3h on cc-02, with sweeps_ran ==
+        # this stage: 208h dark on one box, 94.3h on another, with sweeps_ran ==
         # always_run_count on every row of the final 24h. The cause was NOT that
         # anyone disagreed the tail should run -- SKILL.md Step 0-open says to
         # resume at it in prose. The cause is that prose and a `Bash:` line are
@@ -292,7 +298,7 @@ STAGES = (
             # Registered in precheck-medium-battery.LANES by  and absent
             # here, so the lane RAN while COVERAGE reported it unwired. Caught by
             # test_iteration_open_stage_registry_parity during an UNRELATED scoped
-            # suite run on 2026-09-21 (zeta, cc-02), which is the cost worth naming:
+            # suite run on 2026-09-21 (zeta), which is the cost worth naming:
             # this red sits in the scoped selection for broad changes, so every
             # agent closing deep code reads VERDICT: FAIL and must hand-attribute
             # it before claiming anything.
@@ -305,7 +311,7 @@ STAGES = (
             # all and every "N of 72 dispatched / 52 unwired" figure quoted from
             # this script is off by one.
             #
-            # CLOSED 2026-09-22 (echo, cc-03, ). The third edit was made:
+            # CLOSED 2026-09-22 (echo, ). The third edit was made:
             # the row now exists in the tier table, under an audited
             # `size-budget-override` trailer, alongside the row for the lane below
             # -- one override for both, because paying the audited cost twice for
@@ -339,7 +345,7 @@ STAGES = (
         "args": ("--json",),
         "apply_flag": True,
         "covers": (
-            "pending-questions-sweep", "parent-supersession-sweep", "unblock-parent-status-sweep",
+            "parent-supersession-sweep", "unblock-parent-status-sweep",
             "routing-audit-target-status-sweep", "credential-defer-recheck",
             "defer-drift-check", "reason-less-blocked-check", "fresh-eyes-cadence",
             "fresh-eyes-program-cadence", "fresh-eyes-tree-cadence", "strategic-scan-cadence",
@@ -357,6 +363,7 @@ STAGES = (
             "tree-last-updated-drift-check", "goal-field-census-ratchet", "check-tests-no-live-agent-wm",
             "embedded-python-audit", "tree-adjudication-scan", "displaced-id-audit",
             "repo-hygiene-sweep", "stalled-goal-ratchet", "domain-term-ratchet",
+            "domain-leak-marker-ratchet", "domain-leak-hostname-ratchet",
         ),
         # No spelled-out count, for the reason the medium note above gives.
         "note": "the deferrable-tier lanes (reducer-side, self-bounded)",
@@ -598,7 +605,7 @@ def _coverage(rows):
 # real entry is clean, which no run saved before the all-lanes entry can say.
 #
 # Phase 0.5a (the pre-selection guardrail pass) is deliberately NOT a due-reason:
-# its predicate matched 976 guardrails (2.1 MB, ~10 s; cc-10, 2026-10-06), so it
+# its predicate matched 976 guardrails (2.1 MB, ~10 s; 2026-10-06), so it
 # discriminates nothing and would pin the verdict to `required` forever.
 _PRECHECK_SKILL_MAX_AGE_MIN = 30
 _PRECHECK_SKILL_STAMP_SLOT = "consolidation_health"
@@ -628,7 +635,7 @@ def _precheck_skill_stamp_age(runner, now=None):
     except Exception:
         return None, "stamp unparseable (reader output is not JSON)"
     if not isinstance(slot, dict) or "computed_at" not in slot:
-        # An absent slot prints `null` at rc 0 (measured 2026-10-06, cc-10).
+        # An absent slot prints `null` at rc 0 (measured 2026-10-06).
         return None, "stamp slot is empty or carries no computed_at"
     try:
         stamped = _dt.datetime.fromisoformat(str(slot["computed_at"]))
@@ -1082,7 +1089,7 @@ def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
     # SELECTION IS A STAGE AND WAS NEVER IN THE STAGE TABLE (). It runs
     # here, outside the STAGES loop, and _selection() takes the runner's elapsed_ms
     # only to discard it — so the table a reader consults to judge headroom omitted
-    # the single most expensive thing the run does. Measured on cc-08 2026-08-31:
+    # the single most expensive thing the run does. Measured on a fleet box 2026-08-31:
     # 68,205 ms wall against a 42,190 ms table sum, i.e. 26,015 ms — 38% of the run
     # — invisible; goal-selector.sh alone timed 23,442 ms as the positive control.
     # Anyone sizing a timeout off the table therefore under-shoots by more than a

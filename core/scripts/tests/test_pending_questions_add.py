@@ -1,208 +1,349 @@
-"""test_pending_questions_add.py — regression for .
+"""test_pending_questions_add.py — pending-questions-add.sh files a GOAL ( u1).
 
-pending-questions-add.sh must tolerate the same on-disk container shapes its
-reader sibling pending-questions-sweep.py reads (rb-1786 — a paired
-reader/writer over one store MUST tolerate the same shapes):
+The script used to append to agents/<agent>/session/pending-questions.yaml, a
+per-box, per-agent store: a question filed on box A was invisible on box B, and
+every question lived on a second track beside the goal queue. The owner's
+ruling (2026-10-23): "all pending questions should be goals ... there should
+only be one way of doing things, and that should be through the goal route."
+The CLI is unchanged; the target is now the shared world goal store.
 
-    shape A:   {"questions": [ {...}, ... ]}            dict wrapper
-    shape B:   [ {"questions": [ {...}, ... ]}, ... ]   list with wrapper element
-    shape C:   [ {"id": ...}, {"id": ...}, ... ]        bare list of entry dicts
-    mixed B+C: a list carrying BOTH a wrapper element and bare entry dicts
-               (alpha's real on-disk file, 2026-06-14 audit)
+Pinned here:
+  1. The goal is a user-participant goal: participants include user, a valid
+     user_leg_scope, a structured human_blocked defer (so the selector skips
+     it), and origin_signal pending_question:<id> -- a REGISTERED prefix, and
+     the identity key the duplicate refusal and the per-box migration rely on.
+  2. Every key the writer emits is already a KNOWN goal field, so no allowlist
+     edit is needed (rb-7780: an unknown-field allowlist wedges writes).
+  3. The old flags map into the goal. The aspiration comes from --aspiration,
+     then the goal in flight, then a goal named in --context, else exit 2.
+  4. A duplicate id is refused before anything is filed; a refused filing is
+     exit 3 (duplicate-shaped refusals: exit 2); a failed duplicate READ is
+     fail-open.
+  5. Nothing is written to pending-questions.yaml.
+  6. The REAL add-goal endpoint accepts the body with NO gate override. (The
+     sibling test_add_goal_filed_by_agent_stamp.py sends override-all, which
+     proves nothing about the gates.)
 
-Before the fix, add.sh's two-shape `get_list()` rejected a pure bare list with
-"schema not recognized" (exit 2) and silently ignored the bare entries in a
-mixed list (so the duplicate-id check had a hole there).
-
-The script's YAML logic lives in an inline `python3 - <<'PYEOF' ... PYEOF`
-heredoc (not an importable module), so this test EXTRACTS that heredoc and runs
-it as a subprocess against an isolated tmp PQ file (guard-692: never touch the
-real agent file; guard-759: tmp_path/tempfile, not a hard-coded /tmp), passing
-inputs via env exactly as the wrapper does.
+The script resolves its siblings from its own directory, so groups 1-5 copy it
+beside stub aspirations-add-goal.sh / aspirations-query.sh (no daemon, no
+store). Group 6 posts the body the writer produced to an in-process daemon.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import shutil
 import subprocess
 import sys
-import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
-import yaml
+import pytest
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
+for _p in (SCRIPT_DIR, CORE_SCRIPTS):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
 ADD_SCRIPT = CORE_SCRIPTS / "pending-questions-add.sh"
+BASH = shutil.which("bash") or "bash"
+
+_STUB_ADD = r"""#!/usr/bin/env bash
+d="$(dirname "$0")"
+printf '%s\n' "$@" > "$d/add-goal.argv"
+cat > "$d/add-goal.stdin"
+if [ -n "${STUB_ADD_FAIL:-}" ]; then echo "${STUB_ADD_FAIL}" >&2; exit 1; fi
+if [ -n "${STUB_ADD_NOID:-}" ]; then exit 0; fi
+printf '{"id": "g-100-77", "goal_id": "g-100-77"}\n'
+"""
+
+_STUB_QUERY = r"""#!/usr/bin/env bash
+d="$(dirname "$0")"
+printf '%s\n' "$@" > "$d/query.argv"
+if [ -n "${STUB_QUERY_FAIL:-}" ]; then echo "daemon down" >&2; exit 1; fi
+if [ -n "${STUB_QUERY_HIT:-}" ]; then
+    printf '[{"goal_id": "g-100-05", "status": "completed"}]\n'
+else
+    printf '[]\n'
+fi
+"""
+
+BASE = ["--id", "pq-x", "--question", "Rename L1 'system' to 'infrastructure'?",
+        "--default-action", "no-change"]
 
 
-def _extract_heredoc() -> str:
-    """Return the inline Python body between `<<'PYEOF'` and the closing PYEOF."""
-    text = ADD_SCRIPT.read_text(encoding="utf-8")
-    marker = "<<'PYEOF'\n"
-    start = text.index(marker) + len(marker)
-    end = text.index("\nPYEOF", start)
-    return text[start:end]
+class Sandbox:
+    """The script copied beside stub add-goal / query scripts, run from a temp cwd."""
+
+    def __init__(self, root: Path):
+        self.dir = root / "scripts"
+        self.dir.mkdir()
+        self.project = root / "project"
+        self.project.mkdir()
+        shutil.copy(ADD_SCRIPT, self.dir / "pending-questions-add.sh")
+        (self.dir / "aspirations-add-goal.sh").write_text(
+            _STUB_ADD, encoding="utf-8", newline="\n")
+        (self.dir / "aspirations-query.sh").write_text(
+            _STUB_QUERY, encoding="utf-8", newline="\n")
+
+    def run(self, *args, env=None, drop=()):
+        e = {k: v for k, v in os.environ.items()
+             if k not in ("MIND_AGENT", "MIND_GOAL_ID", "PY_CMD")
+             and not k.startswith("STUB_")}
+        e.update({"MIND_AGENT": "echo", "MIND_GOAL_ID": "g-100-01",
+                  "PY_CMD": Path(sys.executable).as_posix()})
+        e.update(env or {})
+        for k in drop:
+            e.pop(k, None)
+        return subprocess.run(
+            [BASH, (self.dir / "pending-questions-add.sh").as_posix(), *args],
+            env=e, cwd=str(self.project), capture_output=True, text=True,
+            timeout=60, stdin=subprocess.DEVNULL)
+
+    def filed(self) -> bool:
+        return (self.dir / "add-goal.stdin").exists()
+
+    def body(self) -> dict:
+        return json.loads((self.dir / "add-goal.stdin").read_text(encoding="utf-8"))
+
+    def add_argv(self) -> list[str]:
+        return (self.dir / "add-goal.argv").read_text(encoding="utf-8").split()
 
 
-_HEREDOC = _extract_heredoc()
+@pytest.fixture
+def sb(tmp_path):
+    return Sandbox(tmp_path)
 
 
-def _run(pq_path: Path, entry_id: str,
-         question: str = "q?", default_action: str = "da",
-         priority: str = "", qtype: str = "", context: str = ""):
-    """Run the extracted inline Python against pq_path with the wrapper's env."""
-    env = {
-        "PQ_FILE": str(pq_path),
-        "ID": entry_id,
-        "QUESTION": question,
-        "DEFAULT_ACTION": default_action,
-        "PRIORITY": priority,
-        "TYPE": qtype,
-        "CONTEXT": context,
+# --- 1. The goal that is filed ------------------------------------------------
+
+def test_files_a_user_participant_goal_under_the_in_flight_aspiration(sb):
+    from aspirations import VALID_USER_LEG_SCOPES
+    from gates.defer_classifier import STRUCTURED_DEFER_PREFIXES
+    from gates.origin_signal import ALLOWED_PREFIXES
+
+    r = sb.run(*BASE)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "pending-questions-add: filed g-100-77 (asp-100) for pq-x"
+    assert sb.add_argv() == ["--source", "world", "asp-100"]
+
+    g = sb.body()
+    assert "user" in g["participants"] and "agent" in g["participants"]
+    assert g["user_leg_scope"] in VALID_USER_LEG_SCOPES
+    assert g["origin_signal"] == "pending_question:pq-x"
+    assert "pending_question:" in ALLOWED_PREFIXES, "the writer's origin prefix must stay registered"
+    assert g["defer_reason"].lower().startswith(
+        tuple(p.lower() for p in STRUCTURED_DEFER_PREFIXES))
+    assert g["defer_reason"].startswith("human_blocked:")
+    assert g["priority"] == "MEDIUM" and g["category"] == "coordination"
+    assert g["title"].startswith("Question: ")
+    # The goal must stand alone for an executor who never saw the conversation.
+    assert "Rename L1 'system' to 'infrastructure'?" in g["description"]
+    assert "no-change" in g["description"]
+    assert "pq-x" in g["description"]
+    assert g["verification"]["outcomes"] and g["verification"]["checks"] == []
+
+
+def test_every_emitted_key_is_already_a_known_goal_field(sb):
+    from _goal_fields import is_known
+
+    assert sb.run(*BASE).returncode == 0
+    unknown = [k for k in sb.body() if not is_known(k)]
+    assert unknown == [], f"new goal fields need a registry entry first (rb-7780): {unknown}"
+
+
+# --- 2. The old flags map into the goal ----------------------------------------
+
+def test_old_flags_map_into_the_goal(sb):
+    r = sb.run(*BASE, "--priority", "high", "--type", "taxonomy",
+               "--context", "raised by the fresh-eyes ritual")
+    assert r.returncode == 0, r.stderr
+    g = sb.body()
+    assert g["priority"] == "HIGH"
+    assert g["category"] == "taxonomy"
+    assert "raised by the fresh-eyes ritual" in g["description"]
+
+
+def test_long_question_is_truncated_in_the_title_only(sb):
+    q = "Should the fleet " + "really " * 40 + "do this?"
+    r = sb.run("--id", "pq-long", "--question", q, "--default-action", "no-change")
+    assert r.returncode == 0, r.stderr
+    g = sb.body()
+    assert len(g["title"]) <= len("Question: ") + 110
+    assert q in g["description"]
+
+
+# --- 3. Where the goal is filed -------------------------------------------------
+
+def test_aspiration_flag_beats_the_goal_in_flight(sb):
+    assert sb.run(*BASE, "--aspiration", "asp-7").returncode == 0
+    assert sb.add_argv()[-1] == "asp-7"
+
+
+def test_aspiration_falls_back_to_a_goal_named_in_context(sb):
+    r = sb.run(*BASE, "--context", "see g-376-275 for the evidence", drop=("MIND_GOAL_ID",))
+    assert r.returncode == 0, r.stderr
+    assert sb.add_argv()[-1] == "asp-376"
+
+
+def test_no_aspiration_is_refused_and_nothing_is_filed(sb):
+    r = sb.run(*BASE, drop=("MIND_GOAL_ID",))
+    assert r.returncode == 2
+    assert "--aspiration" in r.stderr
+    assert not sb.filed()
+
+
+def test_malformed_aspiration_is_refused(sb):
+    r = sb.run(*BASE, "--aspiration", "115")
+    assert r.returncode == 2 and not sb.filed()
+
+
+# --- 4. Refusals and exit codes --------------------------------------------------
+
+@pytest.mark.parametrize("args,drop", [
+    (["--id", "pq-x", "--default-action", "d"], ()),                          # no --question
+    (["--question", "q", "--default-action", "d"], ()),                       # no --id
+    (["--id", "pq-x", "--question", "q"], ()),                                # no --default-action
+    (BASE + ["--priority", "urgent"], ()),                                    # bad priority
+    (["--id", "has space", "--question", "q", "--default-action", "d"], ()),  # bad id
+    (BASE + ["--no-such-flag", "x"], ()),                                     # unknown flag
+    (BASE, ("MIND_AGENT",)),                                                 # no agent binding
+])
+def test_input_errors_exit_2_and_file_nothing(sb, args, drop):
+    r = sb.run(*args, drop=drop)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert not sb.filed()
+
+
+def test_duplicate_origin_is_refused_before_filing(sb):
+    r = sb.run(*BASE, env={"STUB_QUERY_HIT": "1"})
+    assert r.returncode == 2
+    assert "duplicate" in r.stderr.lower() and "g-100-05" in r.stderr
+    assert not sb.filed()
+    q = (sb.dir / "query.argv").read_text(encoding="utf-8").split()
+    assert q == ["--goal-field", "origin_signal", "pending_question:pq-x"]
+
+
+def test_failed_duplicate_read_is_fail_open(sb):
+    r = sb.run(*BASE, env={"STUB_QUERY_FAIL": "1"})
+    assert r.returncode == 0, r.stderr
+    assert sb.filed()
+
+
+def test_a_refused_filing_is_exit_3_with_the_reason_on_stderr(sb):
+    r = sb.run(*BASE, env={"STUB_ADD_FAIL": "origin-signal gate: refused"})
+    assert r.returncode == 3
+    assert "origin-signal gate: refused" in r.stderr
+
+
+def test_a_duplicate_shaped_refusal_is_exit_2(sb):
+    r = sb.run(*BASE, env={"STUB_ADD_FAIL": "goal_duplication_blocked: exact-title duplicate"})
+    assert r.returncode == 2
+    assert "duplicate" in r.stderr.lower()
+
+
+def test_exit_0_without_a_goal_id_is_not_reported_as_filed(sb):
+    r = sb.run(*BASE, env={"STUB_ADD_NOID": "1"})
+    assert r.returncode == 3
+    assert "filed" not in r.stdout
+
+
+# --- 5. Nothing is written to pending-questions.yaml ------------------------------
+
+def test_never_touches_pending_questions_yaml(sb):
+    yaml_path = sb.project / "agents" / "echo" / "session" / "pending-questions.yaml"
+    yaml_path.parent.mkdir(parents=True)
+    yaml_path.write_bytes(b"- id: pq-old\n  question: q\n  status: pending\n")
+    before = hashlib.sha256(yaml_path.read_bytes()).hexdigest()
+    assert sb.run(*BASE).returncode == 0
+    assert hashlib.sha256(yaml_path.read_bytes()).hexdigest() == before
+    src = ADD_SCRIPT.read_text(encoding="utf-8")
+    for needle in ("import yaml", "safe_dump", "PQ_FILE", "agent_dir"):
+        assert needle not in src, f"the writer must not know the YAML store: {needle!r}"
+
+
+# --- 6. The real endpoint accepts the body, with no override ----------------------
+
+def _make_world(tmp: Path) -> Path:
+    """Temp world with asp-100 holding one seed goal (mirrors the sibling add-goal tests)."""
+    world = tmp / "world"
+    world.mkdir()
+    seed = {
+        "id": "g-100-01", "title": "Seed goal", "description": "Pre-existing goal",
+        "status": "pending", "priority": "MEDIUM", "blocked_by": [],
+        "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
+        "origin_signal": "user_directive", "participants": ["agent"],
     }
-    return subprocess.run(
-        [sys.executable, "-c", _HEREDOC],
-        env=env, capture_output=True, text=True,
-    )
+    asp = {
+        "id": "asp-100", "title": "pending-questions-add endpoint acceptance",
+        "motivation": "Prove the real add-goal gates accept the writer's body",
+        "scope": "project", "priority": "MEDIUM", "status": "active",
+        "created": "2026-05-01T00:00:00", "goals": [seed],
+    }
+    (world / "aspirations.jsonl").write_text(json.dumps(asp) + "\n", encoding="utf-8")
+    (world / "aspirations-archive.jsonl").write_text("", encoding="utf-8")
+    agent_dir = tmp / "alpha"
+    agent_dir.mkdir()
+    (agent_dir / "session").mkdir()
+    (agent_dir / "aspirations.jsonl").write_text("", encoding="utf-8")
+    (agent_dir / "aspirations-archive.jsonl").write_text("", encoding="utf-8")
+    return world
 
 
-def _write(pq_path: Path, data) -> None:
-    with open(pq_path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+def _post(port: int, body: dict, agent: str = "alpha") -> tuple[int, str]:
+    """POST the body the way aspirations-add-goal.sh does -- and send NO override header."""
+    url = f"http://127.0.0.1:{port}/v1/aspirations/add-goal?asp_id=asp-100&source=world"
+    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("X-Mind-Agent", agent)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8")
 
 
-def _ids_in(pq_path: Path) -> list[str]:
-    """Flatten all entry ids the way the reader does (shape-agnostic)."""
-    data = yaml.safe_load(pq_path.read_text(encoding="utf-8"))
-    out: list[str] = []
-    if isinstance(data, dict):
-        items = data.get("questions", []) or []
-        out += [e.get("id") for e in items if isinstance(e, dict)]
-    elif isinstance(data, list):
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            if isinstance(item.get("questions"), list):
-                out += [e.get("id") for e in item["questions"]
-                        if isinstance(e, dict)]
-            elif "id" in item or "question" in item:
-                out.append(item.get("id"))
-    return out
+def _find_goal(world: Path, goal_id: str) -> dict | None:
+    for line in (world / "aspirations.jsonl").read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            for g in json.loads(line).get("goals", []):
+                if g.get("id") == goal_id:
+                    return g
+    return None
 
 
-# --- Case 1: shape C (bare list) is accepted and shape preserved (the fix) ---
+def test_real_endpoint_accepts_the_body_without_any_override(sb, tmp_path, monkeypatch):
+    from _daemon_fixture import DaemonFixture
 
-def test_shape_c_bare_list_appends_and_preserves_shape():
-    with tempfile.TemporaryDirectory() as tmpd:
-        pq = Path(tmpd) / "pending-questions.yaml"
-        _write(pq, [{"id": "pq-a", "question": "x"},
-                    {"id": "pq-b", "question": "y"}])
-        r = _run(pq, "pq-c")
-        assert r.returncode == 0, f"shape C rejected: rc={r.returncode} {r.stderr!r}"
-        data = yaml.safe_load(pq.read_text(encoding="utf-8"))
-        assert isinstance(data, list), "shape C must stay a bare list (no normalization)"
-        assert "pq-c" in _ids_in(pq)
-        # new entry appended as a top-level list element, not wrapped
-        assert any(isinstance(e, dict) and e.get("id") == "pq-c" for e in data)
+    monkeypatch.setenv("MIND_API_TOKEN", "")  # the in-process daemon reads this per request
+    assert sb.run(*BASE, "--priority", "HIGH", "--type", "taxonomy",
+                  "--context", "evidence in g-100-09").returncode == 0
+    body = sb.body()
 
+    tmp = tmp_path / "ep"
+    tmp.mkdir()
+    world = _make_world(tmp)
+    with DaemonFixture(world) as df:
+        status, out = _post(df.port, body)
+        assert status == 200, f"the real add-goal gates refused the writer's body: {status} {out[:600]}"
+        resp = json.loads(out)
+        stored = _find_goal(world, resp["goal_id"])
+        assert stored is not None, f"filed goal not on disk: {out[:300]}"
+        assert stored["status"] == "pending"
+        assert stored["participants"] == ["agent", "user"]
+        assert stored["origin_signal"] == "pending_question:pq-x"
+        assert stored["user_leg_scope"] == "architecture-decision"
+        assert stored["defer_reason"].startswith("human_blocked:")
+        assert stored["priority"] == "HIGH" and stored["category"] == "taxonomy"
 
-# --- Case 2: shape A (dict wrapper) still works (regression guard) -----------
-
-def test_shape_a_dict_wrapper_appends():
-    with tempfile.TemporaryDirectory() as tmpd:
-        pq = Path(tmpd) / "pending-questions.yaml"
-        _write(pq, {"questions": [{"id": "pq-a", "question": "x"}]})
-        r = _run(pq, "pq-b")
-        assert r.returncode == 0, f"shape A failed: rc={r.returncode} {r.stderr!r}"
-        data = yaml.safe_load(pq.read_text(encoding="utf-8"))
-        assert isinstance(data, dict), "shape A must stay a dict"
-        assert set(_ids_in(pq)) == {"pq-a", "pq-b"}
-
-
-# --- Case 3: shape B (list with wrapper element) still works -----------------
-
-def test_shape_b_wrapper_element_appends_into_wrapper():
-    with tempfile.TemporaryDirectory() as tmpd:
-        pq = Path(tmpd) / "pending-questions.yaml"
-        _write(pq, [{"questions": [{"id": "pq-a", "question": "x"}]}])
-        r = _run(pq, "pq-b")
-        assert r.returncode == 0, f"shape B failed: rc={r.returncode} {r.stderr!r}"
-        data = yaml.safe_load(pq.read_text(encoding="utf-8"))
-        assert isinstance(data, list) and "questions" in data[0], \
-            "shape B must stay a list carrying a wrapper element"
-        assert "pq-b" in data[0]["questions"][-1]["id"]
-        assert set(_ids_in(pq)) == {"pq-a", "pq-b"}
-
-
-# --- Case 4: mixed B+C — dup check sees bare entries; non-dup goes to wrapper -
-
-def test_mixed_shape_dup_check_sees_bare_entries():
-    with tempfile.TemporaryDirectory() as tmpd:
-        pq = Path(tmpd) / "pending-questions.yaml"
-        _write(pq, [{"questions": [{"id": "pq-wrapped", "question": "x"}]},
-                    {"id": "pq-bare", "question": "y"}])
-        # Adding a duplicate of the BARE entry must be refused (the flattened
-        # dup check — pre-fix this slipped through, only the wrapper was scanned).
-        dup = _run(pq, "pq-bare")
-        assert dup.returncode == 2, \
-            f"duplicate bare id must be refused; rc={dup.returncode} {dup.stderr!r}"
-        assert "duplicate" in dup.stderr.lower()
-        # A genuinely new id is accepted (appended into the first wrapper).
-        ok = _run(pq, "pq-new")
-        assert ok.returncode == 0, f"new id rejected: rc={ok.returncode} {ok.stderr!r}"
-        assert "pq-new" in _ids_in(pq)
-
-
-# --- Case 5: a genuinely unrecognized container is still rejected ------------
-
-def test_unrecognized_shape_rejected():
-    with tempfile.TemporaryDirectory() as tmpd:
-        pq = Path(tmpd) / "pending-questions.yaml"
-        # dict WITHOUT a `questions:` key — neither A, B, nor C.
-        _write(pq, {"not_questions": [{"id": "pq-a"}]})
-        r = _run(pq, "pq-b")
-        assert r.returncode == 2, \
-            f"unrecognized shape must be rejected; rc={r.returncode} {r.stderr!r}"
-        assert "schema not recognized" in r.stderr.lower()
-
-
-# --- Case 6: EMPTY file initializes as shape C, visible to naive consumers ----
-# Regression guard for . yaml.safe_load("") is None, which hits the
-# `data is None` initializer branch. That branch MUST seed a bare list (shape C),
-# NOT a dict wrapper (shape A) — a fresh dict-wrapper file is invisible to the
-# naive top-level-status scans in the user-facing consumers
-# (agent-completion-report / open-questions / respond), which was alpha's
-# 19-of-21 hidden-pending incident. If someone reverts the initializer to
-# `data = {"questions": []}`, this test fails.
-
-def test_empty_file_initializes_as_bare_list_seen_by_naive_filter():
-    with tempfile.TemporaryDirectory() as tmpd:
-        pq = Path(tmpd) / "pending-questions.yaml"
-        pq.write_text("", encoding="utf-8")           # empty → yaml.safe_load == None
-        r = _run(pq, "pq-fresh")
-        assert r.returncode == 0, f"empty-file add failed: rc={r.returncode} {r.stderr!r}"
-        data = yaml.safe_load(pq.read_text(encoding="utf-8"))
-        assert isinstance(data, list), \
-            "empty file must initialize as a bare list (shape C), not a dict wrapper"
-        # The naive top-level-status filter the user-facing consumers use: iterate
-        # the top-level list, keep dict entries whose status == pending. A dict
-        # wrapper would make this scan iterate KEYS and see nothing (the bug).
-        naive_pending = [q for q in data
-                         if isinstance(q, dict) and q.get("status") == "pending"]
-        assert [q["id"] for q in naive_pending] == ["pq-fresh"], \
-            "naive top-level-status filter must see the freshly-added pending question"
-        # A second add preserves shape C and stays visible.
-        r2 = _run(pq, "pq-fresh-2")
-        assert r2.returncode == 0, f"second add failed: rc={r2.returncode} {r2.stderr!r}"
-        data2 = yaml.safe_load(pq.read_text(encoding="utf-8"))
-        assert isinstance(data2, list) and set(_ids_in(pq)) == {"pq-fresh", "pq-fresh-2"}
+        # The same question filed again is refused by the duplicate gate.
+        status2, out2 = _post(df.port, body)
+        assert status2 == 400 and "goal_duplication_blocked" in out2, (status2, out2[:300])
 
 
 if __name__ == "__main__":
-    test_shape_c_bare_list_appends_and_preserves_shape()
-    test_shape_a_dict_wrapper_appends()
-    test_shape_b_wrapper_element_appends_into_wrapper()
-    test_mixed_shape_dup_check_sees_bare_entries()
-    test_unrecognized_shape_rejected()
-    test_empty_file_initializes_as_bare_list_seen_by_naive_filter()
-    print("ok")
+    sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", __file__]))

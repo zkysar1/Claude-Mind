@@ -365,6 +365,7 @@ class LocalBackend:
         lock_path = Path(lock_path)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         start = time.time()
+        refused = None
         while True:
             try:
                 # O_CREAT | O_EXCL is atomic create-if-absent. Never replace
@@ -374,7 +375,7 @@ class LocalBackend:
                 os.write(fd, self._holder_id().encode("utf-8"))
                 os.close(fd)
                 return
-            except (FileExistsError, PermissionError):
+            except (FileExistsError, PermissionError) as e:
                 # POSIX surfaces a held lock as FileExistsError; Windows can
                 # surface ERROR_SHARING_VIOLATION as PermissionError. Treat
                 # both as "held, retry".
@@ -403,9 +404,20 @@ class LocalBackend:
                         lock_path.unlink(missing_ok=True)
                         continue
                 except FileNotFoundError:
-                    continue
+                    # No lock file to wait on. After FileExistsError the holder
+                    # released between our create and our stat: retry at once.
+                    # After PermissionError the create itself was refused with
+                    # nothing there (a read-only runtime dir, a deny-create ACL,
+                    # or a Windows delete still pending): wait below. Both pass
+                    # the timeout check; a bare `continue` here spun at full CPU
+                    # forever on a refused create ().
+                    if isinstance(e, PermissionError):
+                        refused = e
+                    elif time.time() - start <= timeout:
+                        continue
                 if time.time() - start > timeout:
-                    raise TimeoutError(f"Could not acquire lock: {lock_path}")
+                    why = f" (create refused: {refused})" if refused else ""
+                    raise TimeoutError(f"Could not acquire lock: {lock_path}{why}")
                 time.sleep(0.1)
 
     def release_lock(self, lock_path: PathLike) -> None:

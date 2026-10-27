@@ -29,7 +29,6 @@ class. It joins the rb-428 sweep family:
     - defer-recheck.py              — explicit dep-chain narrative defers
     - precondition-defer-recheck.py — structured precondition_unmet
     - monitor-stale-check.py        — Monitor proc-NNN goals past current run_dir
-    - pending-questions-sweep.py    — source_goal-completed lifecycle
     - parent-supersession-sweep.py  — sibling decomposition supersession
     - unblock-parent-status-sweep.py— Layer D Unblock parent terminal
     - routing-audit-target-status-sweep.py — THIS sweep (audit target terminal)
@@ -153,7 +152,7 @@ ROUTING_AUDIT_DISCOVERER = "post-decompose-routing-audit"
 # _build_either_resolve_spec — captures the TARGET goal-id in group 2.
 # `(?:-[a-z])?` matches the SSOT (aspirations.py GOAL_ID_RE). Both patterns in
 # this file need it, and they fail DIFFERENTLY, which is why one fix is not
-# enough (, measured cc-07 2026-08-10 on live goal  whose
+# enough (, measured 2026-08-10 on live goal  whose
 # signal is `routing-either-resolve:-a`):
 #   - THIS one is anchored on \s*$, so a suffixed id does not match AT ALL and
 #     the record falls through to the title fallback below. A silent miss.

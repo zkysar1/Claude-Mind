@@ -204,8 +204,8 @@ IF outcome_class == "deep":
     # active_context.experience_refs and pass on "not empty/missing/null".
     # That predicate is GOAL-AGNOSTIC — it never compared the stored refs
     # against THIS goal — so any non-empty leftover passed it forever.
-    # Measured: cc-03 passed on a ref 3 days stale from an unrelated goal,
-    # cc-05 on one 11 days stale. The WM pointer is a cache of the last
+    # Measured: box A passed on a ref 3 days stale from an unrelated goal,
+    # box B on one 11 days stale. The WM pointer is a cache of the last
     # writer's intent; the experience STORE is the thing the gate is
     # actually asserting about, and it is keyed BY goal.
     Bash: experience-read.sh --goal {goal.id}

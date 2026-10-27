@@ -236,3 +236,43 @@ def test_apply_chain_moves_no_corruption(tmp_path, monkeypatch):
     assert "`fiction/beta.md`" in body, body     # alpha -> beta (NOT gamma)
     assert "`fiction/gamma.md`" in body, body    # beta -> gamma
     assert "`fiction/alpha.md`" not in body, body
+
+
+def test_a_move_out_of_the_tree_keeps_the_full_world_path(tmp_path, monkeypatch):
+    """/tree PRUNE and RETIRE move a node file to world/knowledge/archive/. Both ref
+    forms become that full world/ path: the prefixed form must not be glued onto it,
+    and the L1-first form cannot name a path outside the tree."""
+    _seed(tmp_path / "knowledge" / "tree")
+    _patch_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(_fileops, "resolve_base_dir", lambda p: None)
+    monkeypatch.setattr(_fileops, "_agent_name", lambda: "test")
+    archived = "world/knowledge/archive/beta-retired-2026-10-23.md"
+    moved = tirf.build_moved_map([{"key": "beta", "old": MOVES[0]["old"], "new": archived}])
+    assert moved == {"fiction/beta.md": archived}
+    refs = tirf.find_inbound_refs(moved, nodes=_tree_dict()["nodes"])
+    assert {r["node"]: r["new_ref"] for r in refs} == {"alpha": archived, "delta": archived}
+    assert len(tirf.apply_fix(refs)) == 2
+    tree_root = tmp_path / "knowledge" / "tree"
+    for name in ("alpha.md", "delta.md"):
+        assert f"`{archived}`" in (tree_root / "fiction" / name).read_text(encoding="utf-8")
+
+
+def test_apply_keeps_each_node_line_endings(tmp_path, monkeypatch):
+    """: apply_fix read and wrote bodies in text mode, so on Windows every
+    node it repointed flipped from LF to CRLF in full (guard-7127). Only the ref changes:
+    an LF node stays LF and a CRLF node stays CRLF, byte for byte."""
+    tree_root = tmp_path / "knowledge" / "tree"
+    _seed(tree_root)
+    _patch_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(_fileops, "resolve_base_dir", lambda p: None)
+    monkeypatch.setattr(_fileops, "_agent_name", lambda: "test")
+    alpha, delta = tree_root / "fiction" / "alpha.md", tree_root / "fiction" / "delta.md"
+    alpha.write_bytes(alpha.read_bytes().replace(b"\r\n", b"\n"))
+    delta.write_bytes(delta.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    a0, d0 = alpha.read_bytes(), delta.read_bytes()
+    assert b"\r" not in a0 and d0.count(b"\n") == d0.count(b"\r\n") > 0
+    refs = tirf.find_inbound_refs(tirf.build_moved_map(MOVES), nodes=_tree_dict()["nodes"])
+    assert len(tirf.apply_fix(refs)) == 2
+    assert alpha.read_bytes() == a0.replace(b"`fiction/beta.md`", b"`fiction/methods/beta.md`")
+    assert delta.read_bytes() == d0.replace(b"`world/knowledge/tree/fiction/beta.md`",
+                                            b"`world/knowledge/tree/fiction/methods/beta.md`")

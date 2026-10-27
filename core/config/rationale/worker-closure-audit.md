@@ -32,7 +32,7 @@ loop-state `phase_progress` dict — `q1_passed`, `q1_5_passed`, `q2_passed`,
 `q3_scope`, `q4_passed` and their note fields. It never emitted a `verdict` key,
 which is the only key `self_verdict_of` read. Shipping first did not constrain
 the producer's design; it simply meant nobody re-read the consumer when the
-producer arrived. Measured 2026-09-11 (alpha, cc-08): `jsonl-field-probe.py
+producer arrived. Measured 2026-09-11 (alpha): `jsonl-field-probe.py
 --field goals.verify_verdict.verdict` reads every record of the store and
 answers `field_present: false`, and the baseline run read
 `{agree: 0, disagree: 0, not_comparable: 52}` — the compensating control above,

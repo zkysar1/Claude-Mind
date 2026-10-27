@@ -116,7 +116,7 @@ IF `no-stop-or-unreadable`: continue below — but `sid=EMPTY` means the predica
 # forked WM file it is the reducer/observer -> do NOT run the worker loop; the
 # full /aspirations loop is the reducer's path.
 #
-# CLOSURE GATE (2026-08-09, cc-08 04:39->04:49): role alone is NOT enough — the
+# CLOSURE GATE (2026-08-09, 04:39->04:49): role alone is NOT enough — the
 # fork file SURVIVES a genuine close, and the body-closing sentinel is CONSUMED
 # by the stop-hook at close, so neither can tell an open worker from a closed
 # one. The DURABLE record is the manifest's body_state. A closed Body that runs
@@ -738,7 +738,7 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
         --status <completed|blocked|skipped> --source <world|agent> \
         --outcome <deep|routine> --summary "<one line: what this unit did>" \
         --narrative-file <the 3.9 file>
-#     LONG CALL (g-375-02): up to 15 min when its domain-suite gate fires (it
+#     LONG CALL (g-375-02): up to 25 min when its domain-suite gate fires (it
 #     says so first). Give it your Bash tool's longest timeout; if the harness
 #     moves it to the background, wait as the result says; if it kills it,
 #     re-run ONCE with run_in_background and wait. Never write the status.

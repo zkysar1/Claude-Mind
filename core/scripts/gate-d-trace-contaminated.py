@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: Gate D analysis tool — references the gate-d telemetry paths,
-# the ayoai world identifier, and experiment arm labels by design (analysis-stage
-# companion to the pre-registered methodology; runs at interim/final reads only).
 """gate-d-trace-contaminated.py — SPILL-1 contaminated-ids tracer (Gate D).
 
 Binding spec: Gate D methodology (RATIFIED 2026-06-10) Addendum A; consumer is
@@ -39,7 +36,7 @@ Usage:
   py -3 core/scripts/gate-d-trace-contaminated.py \
       --telemetry "agents/*/session/gate-d-telemetry.jsonl" \
       --out gate-d-contaminated.jsonl
-  (paths relative to the Ayoai-Mind repo root; world resolved via _paths)
+  (paths relative to the repo root; world resolved via _paths)
 """
 from __future__ import annotations
 
@@ -52,7 +49,7 @@ import sys
 
 MIN_OVERLAP = 2  # distinctive shared tokens between retrieval category and tainted entry
 
-# The record reader's one seam (g-358-220 outcome 3): the trace store is the
+# The record reader's one seam ( outcome 3): the trace store is the
 # legacy file PLUS date segments, and this is the only path a reader of trace
 # rows takes. Imported at module level (not inside main) so the
 # segment-starvation control can monkeypatch it back to the pre-seam

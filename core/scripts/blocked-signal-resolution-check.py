@@ -171,7 +171,7 @@ import _rt  # noqa: E402  canonical Python -> daemon client
 # : this reader resolves TWO KINDS of referent -- goals and pending
 # questions -- and they have DIFFERENT terminal vocabularies. Until now both
 # branches shared the one set below, so an `answered` pending question (the state
-# pending-questions-close.sh actually writes) read as NOT resolved forever, and a
+# pending-questions-close.sh wrote; legacy entries still carry it) read as NOT resolved forever, and a
 # blocked signal citing it could never discharge. The two sets are deliberately
 # NOT merged: a pending question is never "completed" and a goal is never
 # "answered" (guard-1127 -- decouple at the consumer, do not widen a shared value).
@@ -182,12 +182,13 @@ GOAL_TERMINAL_STATUSES = ("completed", "archived", "skipped", "expired", "resolv
 # discharges_a_blocker, and NEITHER of its neighbours — the choice is measured,
 # not stylistic:
 #   is_settled  would exclude `answered`, re-creating the very defect this fixes
-#               (the closer WRITES `answered`, so the signal never discharges).
+#               (the closer wrote `answered`, so the signal never discharges).
 #   is_closed   would include `retired`, which means the question was WITHDRAWN —
 #               that kills a blocker's clearing path rather than satisfying it, so
 #               counting it as a discharge silently unblocks a goal nobody answered
 #               (human-blocked-defer-join.py:83-87 keeps the same distinction).
 from _pending_question_status import discharges_a_blocker as pq_discharges  # noqa: E402
+import _pending_question_goal as pqg  # noqa: E402  a question filed through pending-questions-add.sh is a GOAL ()
 
 # ── Routing cooldown () ────────────────────────────────────────────
 # The tag written by `_post_routing_breadcrumb`, and the primary marker read
@@ -357,6 +358,11 @@ def _load_pq_index():
     non-fatal (unlike `_read_goals`) because the goal-id lane stays fully valid
     without it; the invariant, not a crash, is the protection.
 
+    The index also carries the questions that GOALS carry (g-115-13149): they are
+    read with the same query the defer join uses, in the question vocabulary
+    (pending / resolved / retired), and an unreadable goal store is named in
+    `missing` like an unreadable yaml.
+
     Agent enumeration is over agent DIRECTORIES via `agents_root()` — never
     over the pq files themselves. Globbing the files would make an unreadable
     file indistinguishable from an agent that has none, which is the whole
@@ -415,6 +421,14 @@ def _load_pq_index():
         for e in entries:
             if isinstance(e, dict) and e.get("id"):
                 index[str(e["id"])] = e.get("status") or "unknown"
+    # Questions filed through pending-questions-add.sh are GOALS (), so the
+    # yaml files above do not know them. The goal wins on a shared id (it is the live
+    # carrier). A goal store that cannot be read is named in `missing` exactly as an
+    # unreadable yaml is: absence from a partial corpus is ignorance, not evidence.
+    rows, goal_err = pqg.fetch_question_goals()
+    if goal_err:
+        missing.append(f"<{goal_err}>")
+    index.update(pqg.status_map(rows))
     return index, missing
 
 
@@ -606,8 +620,8 @@ def _classify_ref(ref_id, goal_index, pq_index, pq_complete=True):
                     f"is INCOMPLETE — cannot distinguish dangling from "
                     f"unreadable, so NOT reported as dangling", "opaque")
         return (None,
-                f"pending-question {rid} does not exist in any agent's store — "
-                f"DANGLING, can never auto-clear", "dangling")
+                f"pending-question {rid} does not exist in any agent's store or "
+                f"question goal — DANGLING, can never auto-clear", "dangling")
     if rid.startswith("g-"):
         return (None,
                 f"goal {rid} not found in the scanned queues — DANGLING or "

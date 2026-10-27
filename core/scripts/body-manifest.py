@@ -85,10 +85,10 @@ _CLOSE_SENTINEL_FILENAME = "body-closing"
 # glob, so a baseline can never be mis-consumed as a Body WM.
 _STAGED_DIRNAME = "pending-body-merges"
 # : LEGACY destination, now READ-ONLY. Kept because three boxes hold
-# real unmerged payload under it (cc-09 13 files / 26,975,224 B / 4 Bodies,
-# cc-08 21 / 14,336,845 / 6, cc-10 10 / 1,230,605 / 3, all measured
+# real unmerged payload under it (box A 13 files / 26,975,224 B / 4 Bodies,
+# box B 21 / 14,336,845 / 6, box C 10 / 1,230,605 / 3, all measured
 # first-person) and body-merge._consume_staged still unions it. Do NOT delete
-# it or the files under it: cc-08 established that NONE of its six staged SIDs
+# it or the files under it: box B established that NONE of its six staged SIDs
 # still has a session dir, so the staged triple is those Bodies' SOLE SURVIVING
 # TRACE and archive-before-delete.md applies with full force.
 _WORLD_STAGED_DIRNAME = "body-staged-wm"

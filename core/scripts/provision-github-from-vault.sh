@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: fleet-github-provisioning recipe. The GitHub API host, the
-# zkysar1/Ayoai-Mind repo slug, the /root/.ssh deploy-key paths, and the MIND_*
-# vault-key surface are FUNCTIONAL domain tokens here (the script registers a
-# named repo's deploy key and writes named ssh identity files) — not pedagogical
-# examples. Sanctioned marker use per domain-free-examples.md "Marker Restriction"
-# (executable code with functional domain strings) and the
-# domain-recipe-seed-purity.md decision, exactly as its sibling
-# provision-from-vault.sh. Genericizing operator bring-up code would harm the
-# operator who runs it.
-#
 # provision-github-from-vault.sh — self-service a fleet container's GitHub WRITE
 # deploy key from the shared bootstrap vault, so a container can push to the fleet
 # repo WITHOUT any agent personally holding repo-admin. Companion to
@@ -53,8 +43,9 @@
 #   VAULT_SSH_USER       SSH user on the operator host (default ec2-user)
 #   VAULT_REMOTE_PATH    vault file path on the operator host          (REQUIRED*)
 #   VAULT_KEY_PREFIX     vault key prefix (default: uppercased 1st seg of ENV_ID)
-#   GH_REPO              owner/repo to register the deploy key on
-#                        (default zkysar1/Ayoai-Mind)
+#   GH_REPO              owner/repo to register the deploy key on (default: the
+#                        owner/repo of this checkout's origin remote; a run that
+#                        has a token refuses when it can derive neither)
 #   GH_DEPLOYKEY_VAULT_KEY  vault key holding the admin token
 #                        (default <PREFIX>_FLEET_GH_DEPLOYKEY_ADMIN_TOKEN)
 #   GITHUB_API_BASE      API base (default https://api.github.com)
@@ -97,7 +88,7 @@ fi
 : "${BOOTSTRAP_KEY_PATH:=/root/.ssh/efs-master-key.pem}"
 : "${VAULT_SSH_USER:=ec2-user}"
 : "${ENVIRONMENT_ID:=ayoai-mind}"
-: "${GH_REPO:=zkysar1/Ayoai-Mind}"
+GH_REPO="${GH_REPO:-}"   # resolved after the dormant skip: only a registration needs a repo
 : "${GITHUB_API_BASE:=https://api.github.com}"
 : "${SSH_KEY_DIR:=/root/.ssh}"
 if [ -z "${VAULT_KEY_PREFIX:-}" ]; then
@@ -112,7 +103,7 @@ DEPLOY_TITLE="fleet-deploy-${AGENT}"
 
 # ── Reach the vault + read the ONE token into memory ───────────────────────────
 # Reuses provision-from-vault.sh's vault-reach shape (same bootstrap key, and
-# now the same TRANSPORT resolution — see g-335-1096 there).
+# now the same TRANSPORT resolution — see  there).
 # The token is captured into a variable and never touches disk.
 #
 # The clause removed here read "same canonical SSH flags for the cold-node case
@@ -134,9 +125,9 @@ else
         echo "provision-github-from-vault: VAULT_SSH_HOST and VAULT_REMOTE_PATH are required." >&2
         exit 2
     fi
-    # TRANSPORT (g-335-1096) — same dead shape as provision-from-vault.sh, fixed
+    # TRANSPORT () — same dead shape as provision-from-vault.sh, fixed
     # the same way. The bare `ssh` here reached operator port 22, closed
-    # 2026-08-06 by g-335-852; measured on cc-07 2026-08-11 it times out. See
+    # 2026-08-06 by ; measured on cc-07 2026-08-11 it times out. See
     # that script's TRANSPORT RESOLUTION block for the full reasoning, including
     # why inlining a wrapper's FLAGS cannot survive a transport change.
     #
@@ -173,6 +164,20 @@ if [ -z "$GH_TOKEN" ]; then
     echo "  GitHub write-access provisioning is DORMANT-BUT-READY; skipping (exit 0)." >&2
     echo "  Seed that vault entry (ZDS-side, human-only) to activate." >&2
     exit 0
+fi
+
+# ── Resolve the repo to register on: env, else this checkout's origin ──────────
+# No literal default: a baked-in slug names one deployment's repo and would aim
+# every other deployment's key registration at it. Refuse BEFORE the keypair is
+# generated, so a config error leaves nothing behind.
+if [ -z "$GH_REPO" ]; then
+    GH_REPO="$(git -C "$(dirname "${BASH_SOURCE[0]}")" remote get-url origin 2>/dev/null \
+        | sed -E 's#^[a-z+]+://([^@/]+@)?[^/]+/##; s#^[^@/]+@[^:/]+:##; s#\.git$##; s#/$##' || true)"
+fi
+if ! [[ "$GH_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    echo "provision-github-from-vault: GH_REPO='${GH_REPO}' is not an owner/repo, and none could be derived" >&2
+    echo "  from this checkout's origin remote — set GH_REPO=<owner>/<repo>." >&2
+    exit 2
 fi
 
 # ── Generate the agent's ed25519 keypair if absent (private key mode 600) ──────

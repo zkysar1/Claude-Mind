@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
-# domain-leak-exempt: cross-repo support code names AyoAI product repos (Roblox-Integration, Environment-Server) in comments documenting the cross-repo commit pattern; goal-completion observation comments cite real production metrics (jose 1.8x, RichmondKey 2x, BT failures 0) as audit-trail evidence of why a closing protocol exists. Both are documentation, not behavior — the script reads paths dynamically from local-paths.conf and is host-agnostic.
 # iteration-close.sh — Collapse per-iteration obligation bookkeeping.
 #
 # HOT PATH: runs ≥3x per iteration of the autonomous loop. Any sub-command
@@ -32,12 +31,12 @@
 #   --source <world|agent>   required (except productivity-check which is agent-scoped)
 #   --outcome <deep|routine> required for verify, state-update and learning-gate
 #   --summary "<text>"       optional; journal entry + dependent unblock + the
-#                            goal record's outcome_note (g-115-5157). MULTI-
+#                            goal record's outcome_note (). MULTI-
 #                            PARAGRAPH IS EXPECTED — this field read "<one-line>"
 #                            until 2026-08-08 while every real caller passed a
 #                            full verify narrative, so the contract and reality
 #                            disagreed and neither a caller nor a maintainer
-#                            could tell which was intended (g-115-4208).
+#                            could tell which was intended ().
 #   --summary-file <path>    optional; same destinations, read VERBATIM from
 #                            disk. Mutually exclusive with --summary. PREFER
 #                            THIS for anything containing backticks, $(...) or
@@ -47,7 +46,7 @@
 #   --drain --key-finding "<one line>"
 #                            verify only, together, with --status completed: a
 #                            close by the completed-not-closed drain of another
-#                            session's finished unit (g-375-146). Every gate
+#                            session's finished unit (). Every gate
 #                            runs; the steps that assume the closer ran the unit
 #                            (checkpoint, uncommitted-work, the NEXT line, the
 #                            refusal remedy) take their drain branch.
@@ -73,7 +72,7 @@
 # was swept to a single form specifically so mixed use doesn't return.
 #
 # INVARIANT — GUARD-614 RECONCILIATION: `set -e` IS DELIBERATE HERE, AND FLIPPING
-# THIS LINE TO `set -uo pipefail` IS A REGRESSION, NOT A FIX (g-115-9659).
+# THIS LINE TO `set -uo pipefail` IS A REGRESSION, NOT A FIX ().
 # guard-614 prescribes `set -uo pipefail` for wrappers that must emit structured
 # output on EVERY exit path, and its sibling recurring-close.sh correctly carries
 # that posture — its run_phase prints `PHASE FAILED` and CONTINUES, so the outer
@@ -95,7 +94,7 @@
 # retry command. It fires on a `set -e` abort exactly as on any other non-zero exit.
 #
 # THE BLAST RADIUS IS EXACTLY ONE COMMAND. Every write ordered AFTER that status
-# write is already non-fatal with a named WARN (g-115-7663,
+# write is already non-fatal with a named WARN (,
 # test_post_status_stamps_are_non_fatal.py), so `-e` can no longer strand a close
 # midway through its bookkeeping — the case that motivated the complaint.
 #
@@ -112,14 +111,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_paths.sh"
-# py -3 on Windows, python3 elsewhere: never a bare `py -3` (g-115-11431, guard-1098).
+# py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
 source "$SCRIPT_DIR/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 # _platform.sh converts MSYS /c/... paths to Windows C:/... paths on Git Bash
 # so every inline `python3 -c "open(r'$path', ...)"` block resolves correctly. Without
-# this, Python treats /c/ZakNoCloud/... as relative-to-drive-root and the open
-# silently fails (exception caught, 'false' returned). g-001-132 discovered this
-# when the new retrieval-stub write landed at C:\c\ZakNoCloud\... — the same bug
+# this, Python treats /c/<workspace>/... as relative-to-drive-root and the open
+# silently fails (exception caught, 'false' returned).  discovered this
+# when the new retrieval-stub write landed at C:\c\<workspace>\... — the same bug
 # had silently disabled the learning-gate pending-check for every Windows
 # iteration prior. Sourcing here fixes both paths in one edit.
 source "$SCRIPT_DIR/_platform.sh"
@@ -158,7 +157,7 @@ SUMMARY=""
 SUMMARY_FILE=""
 OVERRIDE_STALE_SOURCE=""
 NO_RETRIEVAL_APPLICABLE=""
-# g-115-228: Quality inputs forwarded to state-update-audit.sh velocity (rb-428
+# : Quality inputs forwarded to state-update-audit.sh velocity (rb-428
 # bash-consolidation-drift twin). Without these flags, state-update-audit.py's
 # argparse defaults made compute_learning_value return 0.0 across 206/206 goals
 # (improvement-velocity.yaml signal dead since week 17 ship). All four are
@@ -178,17 +177,17 @@ OVERRIDE_CLOSE_REVIEW=""
 OVERRIDE_NOTE_MARKER=""
 OVERRIDE_CLOSURE_EVIDENCE=""
 OUTCOME_NOTE_FILE=""
-# g-374-495: verify-only. The closure narrative a worker wrote (worker-loop Phase 3.9);
+# : verify-only. The closure narrative a worker wrote (worker-loop Phase 3.9);
 # do_verify stages it through the shared producer and lands it on the status write.
 NARRATIVE_FILE=""
 NOTE_STAGED=0
-# g-375-146: verify-only. --drain marks a close made by the completed-not-closed
+# : verify-only. --drain marks a close made by the completed-not-closed
 # drain (aspirations-precheck Phase 0.5g.7), whose closer did not run the unit;
 # --key-finding is the one line that close of record carries. See do_verify.
 DRAIN=""
 KEY_FINDING=""
 
-# g-284-04: Recovery instructions on non-zero exit. The trap below reads
+# : Recovery instructions on non-zero exit. The trap below reads
 # _CURRENT_PHASE (set by each do_* function at entry) and prints
 # phase-specific recovery commands when the script exits with rc != 0.
 # Goal: when a verify-rejection / state-update-failure / lock-conflict
@@ -196,12 +195,12 @@ KEY_FINDING=""
 # sees the exact retry command — not a generic "exit 1".
 _CURRENT_PHASE=""
 
-# g-115-4096: read the LIVE goal record before asserting its state in a
+# : read the LIVE goal record before asserting its state in a
 # recovery message. The state-update/learning-gate recovery texts previously
 # asserted "verify succeeded / goal is closed" UNCONDITIONALLY — false
 # whenever the phase was rejected at entry validation (missing --goal/--source
 # exits 2 AFTER _CURRENT_PHASE is set) with verify never having run. Measured
-# cost (bravo, 2026-07-30, g-115-4084): a pending goal held a live claim ~40min
+# cost (bravo, 2026-07-30, ): a pending goal held a live claim ~40min
 # because the operator trusted "No goal-status revert needed". A recovery
 # message is read by an operator deciding what NOT to redo, so it must report
 # what it READ (verify-before-assuming.md "Positive File-State Claims").
@@ -211,7 +210,7 @@ _CURRENT_PHASE=""
 # Prints "<status>\t<recurring>\t<claim_held>" for the live goal record, where
 # the last two are the literals "true"/"false". Prints nothing when unreadable.
 #
-# ONE read, three fields (g-115-5216). The record was ALREADY fully parsed here
+# ONE read, three fields (). The record was ALREADY fully parsed here
 # to extract `status`; `recurring` and `claimed_by` ride along on the same
 # aspirations-read round-trip and cost nothing. Callers that need only the
 # status keep using the narrow _probe_goal_status wrapper below, whose output
@@ -220,14 +219,14 @@ _CURRENT_PHASE=""
 #
 # WHY `claimed_by` AND NOT `lastAchievedAt`. The obvious "did this close
 # actually happen" signal is a freshly-advanced lastAchievedAt, and that is the
-# discriminator five independent confirmations on g-115-5216 converged on. It is
+# discriminator five independent confirmations on  converged on. It is
 # wrong: guard-2197 measured recurring-precondition-sweep.py advancing
 # lastAchievedAt on a PRECONDITION-SHELVED goal while never writing
 # achievedCount, deliberately, so overdue_ratio does not inflate. A shelved goal
 # and a genuinely-closed one are therefore indistinguishable at that field —
 # which is exactly the case the warning must keep firing on. claimed_by carries
 # no such ambiguity: aspirations_write.py L3592-3594 pops it in the recurring
-# branch of complete-by BEFORE touching lastAchievedAt, and both g-115-5001
+# branch of complete-by BEFORE touching lastAchievedAt, and both 
 # incidents left the claim live (~19 and ~11 min).
 _probe_goal_record() {
     local gid="${GOAL_ID:-}" asp src rec st
@@ -265,10 +264,10 @@ for g in asp.get("goals", []):
 }
 
 # Narrow back-compat contract: prints the live status string alone, exactly as
-# before g-115-5216. Kept as a wrapper so its two callers below (and any test
+# before . Kept as a wrapper so its two callers below (and any test
 # that stubs it) see no change in shape (guard-695).
 #
-# RECONCILE NOTE (2026-08-13, cc-07): the g-115-5573 tri-state
+# RECONCILE NOTE (2026-08-13, cc-07): the  tri-state
 # _probe_goal_recurring that lived here was RETIRED in the fork reconcile —
 # _probe_goal_record carries `recurring` (and `claim_held`) in the SAME read,
 # so a second aspirations-read round-trip bought nothing. Its load-bearing
@@ -328,12 +327,12 @@ _probe_goal_status() {
     return 0
 }
 
-# g-115-5157: read the goal record's CURRENT outcome_note. Two live call sites
+# : read the goal record's CURRENT outcome_note. Two live call sites
 # (do_verify's never-clobber check; do_state_update's metric-gate input), which
 # is why it is a helper and not inlined twice.
 #
 # Deliberately uses aspirations-query.sh --full rather than _probe_goal_status's
-# aspirations-read.sh: read returns the WHOLE aspiration (asp-115 measured at
+# aspirations-read.sh: read returns the WHOLE aspiration ( measured at
 # 15 MB on 2026-08-08), and this runs on the close path of every iteration.
 # --full projects outcome_note on a single-goal query.
 #
@@ -344,7 +343,7 @@ _probe_goal_status() {
 _probe_goal_outcome_note() {
     local gid="${GOAL_ID:-}"
     [[ -z "$gid" ]] && return 0
-    # DELEGATES to the shared helper (g-115-5158). The query shape and its
+    # DELEGATES to the shared helper (). The query shape and its
     # fail-open contract now live in exactly ONE place, because a WORKER Body
     # needs the same probe and worker-loop must call a shared component rather
     # than restate it (guard-2676, the no-transcription contract). Keeping the
@@ -357,7 +356,7 @@ _probe_goal_outcome_note() {
 }
 
 # Echo back the § STATE-UPDATE quality flags THIS invocation was given, so a
-# printed retry line is copy-paste complete (g-115-3480). Without this, every
+# printed retry line is copy-paste complete (). Without this, every
 # retry line below re-ran state-update at argparse defaults, and the rerun hit
 # the UNMEASURED advisory (~L1673) even though the original caller had passed
 # correct flags — so the imp@k hole opened on the DEFAULT path after any
@@ -372,15 +371,15 @@ _quality_flag_suffix() {
     printf '%s' "$s"
 }
 
-# FORWARD PRECONDITION (g-115-5001) — on the SUCCESS path, check that verify
+# FORWARD PRECONDITION () — on the SUCCESS path, check that verify
 # actually closed the goal record before a later phase reports success over it.
 #
 # THE DEFECT, measured twice in one day (echo, hostname cc-03, uname -r
 # 6.8.0-136-generic, 2026-08-05) from two OPPOSITE causes:
-#   - g-315-532: verify NEVER RAN (the diary jumps from claim straight to
+#   - : verify NEVER RAN (the diary jumps from claim straight to
 #     state-update). state-update, learning-gate and productivity-check all
 #     reported success, loop_state counted the goal, a commit landed.
-#   - g-115-4718, 56 min later: verify RAN and was REFUSED — the call omitted
+#   - , 56 min later: verify RAN and was REFUSED — the call omitted
 #     --status, so do_verify exits 2 at its entry check before doing anything.
 #     The same three phases again reported success.
 # Both times the goal sat status=pending with a live claim (~19 and ~11 min) as
@@ -404,7 +403,7 @@ _quality_flag_suffix() {
 # asks for, and escalating to a refusal becomes justified.
 #
 # THE PREDICATE IS NOT "not terminal", AND THIS IS THE CORRECTION THAT MATTERS.
-# g-115-5001 proposed refusing when the live status "is not terminal". Reading
+#  proposed refusing when the live status "is not terminal". Reading
 # the code falsifies that (guard-1719 — the goal's diagnosis was measured, its
 # remedy was reasoned forward): do_verify legitimately accepts
 # --status <completed|blocked|skipped>, and `blocked` is NOT in
@@ -425,20 +424,20 @@ _quality_flag_suffix() {
 # ONE read, not two — _probe_goal_status only falls back to scanning both queues
 # when SOURCE is unset, and both phases validate --source at entry above. Weigh
 # that against what it guards: each incident left already-committed work (~45min
-# in g-315-532) sitting re-executable in the selector. 10 test files invoke these
+# in ) sitting re-executable in the selector. 10 test files invoke these
 # phases and now pay the read too.
-# g-115-5001 established the forward READ (unconditional, on the success path,
+#  established the forward READ (unconditional, on the success path,
 # at both close phases). Two successors evolved it IN PARALLEL, neither aware
 # of the other (fork window; sig-29 class), merged at the 2026-08-13 cc-07
 # reconcile:
-#   - g-115-5573 (local) escalated warn -> REFUSAL: warning and proceeding
+#   -  (local) escalated warn -> REFUSAL: warning and proceeding
 #     still let the loop count the goal closed, advance its counters and score
 #     productivity over a record that stayed open — the goal then re-entered
 #     the selectable pool carrying no outcome_note and was a candidate for
-#     re-execution (observed: g-115-5104). That field evidence is exactly what
+#     re-execution (observed: ). That field evidence is exactly what
 #     the original WARN-NOT-REFUSE decision said would justify escalation
 #     (guard-2760's own clause).
-#   - g-115-5216 (origin) kept the warn but fixed its recurring
+#   -  (origin) kept the warn but fixed its recurring
 #     false-positive: ONE _probe_goal_record read (status + recurring +
 #     claim_held) instead of two round-trips, and a claim_held discriminator
 #     separating a healthy recurring close from an abandoned one.
@@ -455,7 +454,7 @@ _quality_flag_suffix() {
 #     ... recurring true, claim released -> PROCEED SILENTLY. A recurring goal
 #         RETURNS to pending on a successful close BY DESIGN (guard-1483), so
 #         pending carries no information here — the old warning was wrong on
-#         100% of these closes (g-115-5216: confirmed on 4 agents / 4 goals /
+#         100% of these closes (: confirmed on 4 agents / 4 goals /
 #         3 boxes / both queues; 63 world-queue recurring goals tripped it
 #         twice per close). Worse than noise: the remedy it printed
 #         (--phase verify) DOUBLE-BUMPS achievedCount, currentStreak and
@@ -466,10 +465,10 @@ _quality_flag_suffix() {
 #         `recurring` carve-out would also silence a recurring goal whose
 #         verify genuinely did NOT run — the real defect. claim_held separates
 #         them: a successful recurring close pops claimed_by BEFORE touching
-#         lastAchievedAt, an abandoned one leaves it live, and both g-115-5001
+#         lastAchievedAt, an abandoned one leaves it live, and both 
 #         incidents sat pending WITH a live claim. The printed remedy is safe
 #         for THIS branch — verify never ran, so re-running it bumps once, not
-#         twice. NOT escalated to a refusal: the g-115-5104 evidence behind
+#         twice. NOT escalated to a refusal: the  evidence behind
 #         the refusal is non-recurring, and extending a destructive remedy to
 #         a population with no field evidence is what guard-2760 forbids.
 #         Residual set newly permitted by the silent branch (recurring +
@@ -479,9 +478,9 @@ _quality_flag_suffix() {
 #         (_is_shelved).
 #     ... recurring false, claim HELD    -> REFUSE, existing message. verify did
 #         not run and the claim is still live: this is the abandoned close the
-#         g-115-5104 evidence is drawn from, and re-running verify IS the fix.
+#          evidence is drawn from, and re-running verify IS the fix.
 #     ... recurring false, no claim, outcome_note PRESENT
-#                                        -> REFUSE, RELEASE-PATH message (g-115-9994).
+#                                        -> REFUSE, RELEASE-PATH message ().
 #         The refusal is right — a released unit did not close, so its counters
 #         must not bump — but the message above it was written for the abandoned
 #         branch and is FALSE here twice over: it asserts the record has "no
@@ -506,7 +505,7 @@ _quality_flag_suffix() {
 # There is no "recurring unknown while status known" branch: the record probe
 # prints nothing unless it found a record with a non-empty status, and a found
 # record carries a definite recurring boolean. The retired tri-state probe's
-# unknown case (g-115-5573) collapses into rec == "".
+# unknown case () collapses into rec == "".
 #
 # NOTE these comments live ABOVE the function deliberately:
 # test_iteration_close_forward_precondition.py extracts the function BODY and
@@ -593,9 +592,9 @@ _assert_verify_landed() {
     echo "  goal-selector candidate with no outcome_note, and may be re-executed." >&2
     echo "  Run verify FIRST, then re-run this phase:" >&2
     # --outcome is UNCONDITIONAL with an explicit <deep|routine> placeholder, NOT
-    # `${OUTCOME:+ ...}` and NOT `${OUTCOME:-deep}`. Ported here from the g-115-4996
+    # `${OUTCOME:+ ...}` and NOT `${OUTCOME:-deep}`. Ported here from the 
     # trap hint (see the `verify)` arm of the _CURRENT_PHASE trap above, which carries
-    # the full rationale) when the g-115-5573 refactor relocated this line out of the
+    # the full rationale) when the  refactor relocated this line out of the
     # inline warn block: do_verify REFUSES a call without --outcome, so a hint that
     # omits the flag prints the failing command back at the caller; and for verify
     # --outcome is a BEHAVIOURAL gate (the uncommitted-work auto-override arms only on
@@ -619,20 +618,20 @@ _print_recovery_instructions() {
     echo "[iteration-close] RECOVERY (rc=$rc, phase=$_CURRENT_PHASE, goal=${GOAL_ID:-?}):" >&2
     case "$_CURRENT_PHASE" in
         verify)
-            # g-115-12671: refused by _refuse_completed_elsewhere. Nothing was written,
+            # : refused by _refuse_completed_elsewhere. Nothing was written,
             # so there is nothing to retry or revert, and the probe below would offer
             # "Revert (mark pending)" for a goal that is another session's completed one.
             if [[ "${_COMPLETED_ELSEWHERE:-0}" == "1" ]]; then
                 echo "  Refused before any write: another session already completed ${GOAL_ID:-?}. No retry and no revert apply — select the next goal." >&2
                 return 0
             fi
-            # g-115-7663: PROBE, do not assert. This branch printed ONE
+            # : PROBE, do not assert. This branch printed ONE
             # unconditional "may be in indeterminate state" plus a "Revert
             # (mark pending)" line on EVERY rc — including rc=2 from the entry
             # check, where nothing ran and the goal was never touched, and
             # including an interruption AFTER the status write landed, where
             # reverting UNDOES a completed goal. The sibling state-update
-            # branch below has probed live state since g-115-4096; this one
+            # branch below has probed live state since ; this one
             # never did. Same helper, same fail-open contract (empty => assert
             # neither direction), and it costs one read on the rc!=0 path only.
             #
@@ -651,10 +650,10 @@ _print_recovery_instructions() {
             local _vlive; _vlive="$(_probe_goal_status)"
             if [[ -z "$_vlive" ]]; then
                 # The hedge phrase is PINNED by test_iteration_close_recovery_probe.py
-                # ::test_verify_case_unchanged_hedge_survives (g-115-4096), which
-                # exercises exactly this unreadable branch. g-115-4096 deliberately
+                # ::test_verify_case_unchanged_hedge_survives (), which
+                # exercises exactly this unreadable branch.  deliberately
                 # left the verify case alone because a HEDGE does not assert unread
-                # state; g-115-7663 changes only the REMEDIES, so the hedge stays
+                # state;  changes only the REMEDIES, so the hedge stays
                 # here — the one branch where hedging is the honest answer.
                 echo "  Goal ${GOAL_ID:-?} may be in indeterminate state — could not read its live record; asserting neither direction." >&2
                 echo "  Probe first: bash core/scripts/aspirations-read.sh --source ${SOURCE:-<world|agent>} --id asp-<NNN>" >&2
@@ -672,7 +671,7 @@ _print_recovery_instructions() {
                 echo "  (No revert needed — the goal is not closed.)" >&2
             fi
             if [[ -n "${DRAIN:-}" && $rc -ne 2 && -n "$_vlive" && "$_vlive" != "$GOAL_STATUS" ]]; then
-                # g-375-146: a DRAINED close refused by a gate or by the status write
+                # : a DRAINED close refused by a gate or by the status write
                 # is neither retried nor reverted. The row stays open, and the drain
                 # records the refusal in its report and moves on (aspirations-precheck
                 # Phase 0.5g.7). A retry would only meet the same gate, and a revert
@@ -689,7 +688,7 @@ _print_recovery_instructions() {
             # --outcome is UNCONDITIONAL here, and the empty-case placeholder is
             # explicit rather than the `${OUTCOME:-deep}` default used by the
             # state-update / learning-gate hints below. Two reasons, both specific
-            # to verify (g-115-4996):
+            # to verify ():
             #   1. do_verify now REFUSES a call without --outcome, and
             #      _CURRENT_PHASE is set BEFORE that check — so this trap fires on
             #      exactly that refusal, with OUTCOME empty. A hint that omitted
@@ -710,7 +709,7 @@ _print_recovery_instructions() {
             [[ -n "${NARRATIVE_FILE:-}" ]] && cmd+=" --narrative-file \"$NARRATIVE_FILE\""
             [[ -n "${DRAIN:-}${KEY_FINDING:-}" ]] && cmd+=" --drain --key-finding \"${KEY_FINDING:-<one line>}\""
             if [[ "$_vlive" == "candidate" && "$GOAL_STATUS" == "completed" ]]; then
-                # g-375-118: a candidate cannot be completed until it is pending,
+                # : a candidate cannot be completed until it is pending,
                 # so a bare retry is refused again. Here the pending write is a
                 # PROMOTE that has to come first, not a revert.
                 echo "  Promote first: bash core/scripts/aspirations-update-goal.sh --source ${SOURCE:-world} ${GOAL_ID:-<id>} status pending" >&2
@@ -727,12 +726,12 @@ _print_recovery_instructions() {
             fi
             ;;
         state-update)
-            # g-115-4096: branch on the READ status — rc!=0 here is commonly the
+            # : branch on the READ status — rc!=0 here is commonly the
             # entry validation at do_state_update rejecting the call (missing
             # --goal/--source) before anything ran, in which case verify never
             # fired and the goal may still be pending with a live claim.
             local _live; _live="$(_probe_goal_status)"
-            # g-115-3480: carry THIS invocation's quality flags into every retry
+            # : carry THIS invocation's quality flags into every retry
             # line below. Empty when none were passed, so the line is unchanged
             # for a caller that genuinely had none.
             local _qf; _qf="$(_quality_flag_suffix)"
@@ -757,7 +756,7 @@ _print_recovery_instructions() {
             esac
             ;;
         learning-gate)
-            # g-115-4096: same read-before-assert discipline as state-update above.
+            # : same read-before-assert discipline as state-update above.
             local _lg; _lg="$(_probe_goal_status)"
             case "$_lg" in
                 completed)
@@ -793,11 +792,11 @@ while [[ $# -gt 0 ]]; do
         --goal)    GOAL_ID="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --status)  GOAL_STATUS="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         # WORLD_AGENT_ONLY: cross-agent goals arrive with MIND_AGENT already
-        # overridden to the owner (g-115-978 Option 3); enum stays world|agent.
+        # overridden to the owner ( Option 3); enum stays world|agent.
         --source)  SOURCE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --outcome) OUTCOME="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --summary) SUMMARY="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-115-4208: file-based alternative to --summary. The prose is read
+        # : file-based alternative to --summary. The prose is read
         # VERBATIM from disk, so the shell never sees it and backticks, $(...)
         # and bare $ survive intact. --summary takes an inline double-quoted
         # argument, which means the shell expands those BEFORE this script
@@ -807,14 +806,14 @@ while [[ $# -gt 0 ]]; do
         # record. Precedent for the flag: notify-build-payload.py --message-file.
         --summary-file) SUMMARY_FILE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --override-stale-source) OVERRIDE_STALE_SOURCE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-242-10: documented opt-out for the Phase 4.26 gate. Forwarded to
+        # : documented opt-out for the Phase 4.26 gate. Forwarded to
         # phase-4-26-gate.sh; logs to world/phase-4-26-overrides.jsonl.
         --no-retrieval-applicable) NO_RETRIEVAL_APPLICABLE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-115-228: state-update-audit velocity quality inputs. Forwarded only
+        # : state-update-audit velocity quality inputs. Forwarded only
         # at --phase state-update. Validation (range/type) happens downstream
         # in state-update-audit.py argparse — keep this layer thin.
         --tree-updated)     TREE_UPDATED="true"; shift ;;
-        # g-115-464: bypass --tree-updated validation for cases where the
+        # : bypass --tree-updated validation for cases where the
         # caller knows tree was updated but mtime probing won't see it
         # (programmatic update path, mtime-touched-back, etc.).
         --tree-updated-override) TREE_UPDATED_OVERRIDE="true"; shift ;;
@@ -841,7 +840,7 @@ while [[ $# -gt 0 ]]; do
         --override-missing-artifact) OVERRIDE_MISSING_ARTIFACT="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         # Forward --override-residual to the aspirations-update-goal.sh
         # status=completed call inside do_verify. Third member of the same
-        # family as the two above, and it was MISSING until g-335-1216
+        # family as the two above, and it was MISSING until 
         # (2026-08-13): gates/residual_work.py names this flag verbatim in its
         # own refusal message ("or pass --override-residual \"<justification>\""),
         # but iteration-close stripped it, so the escape hatch the gate
@@ -852,10 +851,10 @@ while [[ $# -gt 0 ]]; do
         # outcome_class, the diary breadcrumb, the board post and clear-in-flight.
         # Logged to world/residual-work-overrides.jsonl by the gate.
         --override-residual) OVERRIDE_RESIDUAL="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-353-75: forwarded to domain-suite-gate.py inside do_verify. Turns a
+        # : forwarded to domain-suite-gate.py inside do_verify. Turns a
         # domain-suite BLOCK into a logged pass (world/domain-suite-overrides.jsonl).
         --override-domain-suite) OVERRIDE_DOMAIN_SUITE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-357-40: forwarded to close-review-gate.py inside do_verify. Both are
+        # : forwarded to close-review-gate.py inside do_verify. Both are
         # parsed HERE, at the wrapper every loop close actually goes through, and
         # not only on the gate that defines them — that split is exactly the
         # guard-1532 defect the --override-residual comment above records: the gate
@@ -864,20 +863,20 @@ while [[ $# -gt 0 ]]; do
         # the standard close path. Logged to world/close-review-overrides.jsonl.
         --override-close-review) OVERRIDE_CLOSE_REVIEW="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --override-note-marker) OVERRIDE_NOTE_MARKER="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-375-05: forwarded to closure-evidence-gate.py inside do_verify, parsed
+        # : forwarded to closure-evidence-gate.py inside do_verify, parsed
         # here for the same guard-1532 reason. Logged to
         # world/closure-evidence-overrides.jsonl.
         --override-closure-evidence) OVERRIDE_CLOSURE_EVIDENCE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-358-36: outcome_note rides the status write as a companion in ONE
+        # : outcome_note rides the status write as a companion in ONE
         # locked RMW (one S3 PUT) instead of the separate note-then-status
         # pair. File transport only here — do_verify passes it straight to
         # aspirations-update-goal.sh --outcome-note-file.
         --outcome-note-file) OUTCOME_NOTE_FILE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-374-495: the narrative FILE a worker wrote, not a finished note: the shared
+        # : the narrative FILE a worker wrote, not a finished note: the shared
         # producer decides what lands (never-clobber, supersede, signing) and do_verify
         # carries the result on the status write. See the staging block in do_verify.
         --narrative-file) NARRATIVE_FILE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        # g-375-146: the completed-not-closed drain closes another session's
+        # : the completed-not-closed drain closes another session's
         # finished unit through do_verify, so every gate sees the close. The
         # flag tells do_verify the closer did not run the unit; the finding is
         # what the close of record carries (see do_verify's DRAIN branches).
@@ -904,7 +903,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# g-115-881 fix: normalize --outcome short forms to canonical full forms.
+#  fix: normalize --outcome short forms to canonical full forms.
 # The Phase header help (line 189 below pre-fix) advertised <d|r>, but every
 # downstream consumer expects the full word "deep" or "routine":
 #   - line 299: [[ "$OUTCOME" == "deep" ]] (auto-override-uncommitted gate)
@@ -913,7 +912,7 @@ done
 #   - line 658: state-update-audit.py --outcome-class
 #   - lines 677, 776: [[ "$OUTCOME" == "deep" ]] (deep-only paths)
 #   - line 762: iteration-checkpoint outcome_class=$OUTCOME
-# Echo's g-315-34 close (2026-05-17) passed --outcome d per the documented
+# Echo's  close (2026-05-17) passed --outcome d per the documented
 # signature and triggered "invalid choice: 'd' (choose from routine, deep)"
 # from loop-state-bump-counters.py, leaving goals_completed_this_session
 # stale and productivity-gate underestimating. Translate here so all
@@ -927,7 +926,7 @@ if [[ -n "$OUTCOME" ]]; then
     esac
 fi
 
-# g-115-4208: resolve --summary-file into SUMMARY. Mutually exclusive with
+# : resolve --summary-file into SUMMARY. Mutually exclusive with
 # --summary — passing both is a caller bug with no safe silent resolution
 # (picking either one discards prose the caller believed it had supplied), so
 # it is refused rather than merged or precedence-ordered.
@@ -949,7 +948,7 @@ if [[ -n "$SUMMARY_FILE" ]]; then
         echo "iteration-close: --summary-file '$SUMMARY_FILE' is empty" >&2
         exit 2
     fi
-    # === stale-narrative-source gate (g-115-7425) ===
+    # === stale-narrative-source gate () ===
     # A file older than this goal's claim cannot describe this unit of work.
     # The two existing narrative gates are both blind to it: the empty-VALUE
     # refusal sees valid prose, and gates.field_shrink sees GROWTH (the measured
@@ -980,7 +979,7 @@ if [[ -z "$PHASE" ]]; then
     exit 2
 fi
 
-# ----------- quality-flag / phase-mismatch WARN (g-115-3270) -----------
+# ----------- quality-flag / phase-mismatch WARN () -----------
 # The four STATE-UPDATE quality flags are parsed globally in the loop above but
 # READ in exactly two places, BOTH state-update: do_state_update's audit_args /
 # GATE_ARGS assembly, and the `state-update)` arm of _print_recovery_instructions
@@ -994,7 +993,7 @@ fi
 # outcome quality, so that is where the flags get attached. The cost is not
 # cosmetic -- do_state_update then prints "deep close UNMEASURED ... imp@k
 # snapshot SKIPPED" and the close never enters the learning-velocity series
-# (hit twice in consecutive closes: g-306-96, then g-306-95).
+# (hit twice in consecutive closes: , then ).
 #
 # WARN, do NOT forward, do NOT exit. Forwarding would HIDE the mistake and the
 # whole point is to make a silent no-op loud. guard-4475: triage by what the flag
@@ -1032,7 +1031,7 @@ TODAY="$(date +%Y-%m-%d)"
 
 # --------------------------- checkpoint helper ---------------------------
 # Refresh the iteration-checkpoint.json with the phase just completed.
-# Routes through the single-writer wrapper (g-248-36) — typed-key validation
+# Routes through the single-writer wrapper () — typed-key validation
 # + atomic tempfile+rename are owned by loop-state-save.py; this function
 # stays a thin caller. The wrapper's `update` subcommand is a no-op when the
 # file is absent, so the prior fail-open semantics are preserved (we still
@@ -1041,7 +1040,7 @@ _checkpoint_refresh() {
     local phase_name="$1"
     # $2 is the goal this refresh belongs to. Forwarded to `update --if-goal` so
     # a stale checkpoint anchored to a DIFFERENT goal is REFUSED rather than
-    # stamped (g-357-84: the coach 2026-09-02 incident, where no Phase 2.95
+    # stamped (: the coach 2026-09-02 incident, where no Phase 2.95
     # anchor existed for the goal being closed and this refresh advanced another
     # goal's record). An EMPTY value is forwarded deliberately -- the writer
     # treats it as "no compare", so a caller with no GOAL_ID keeps its exact
@@ -1063,18 +1062,18 @@ _checkpoint_refresh() {
 # (intent_state, intent_outcome, outcome_class).
 #
 # $1 is the goal this write belongs to and is MANDATORY BY POSITION. That is the
-# whole point of the helper: g-357-84 forwarded --if-goal at one call site and
+# whole point of the helper:  forwarded --if-goal at one call site and
 # left five raw `loop-state-save.sh update` invocations unguarded, and the most
 # damaging of them (do_verify's intent_state=complete) is the field do_recover
 # later reads to decide whether to commit or ROLL BACK a goal. A stale checkpoint
 # anchored to goal A therefore received goal B's intent, and a later
 # `--phase recover` rolled back A while printing "split-brain detected for A"
-# about a goal that was never in flight (g-357-109).
+# about a goal that was never in flight ().
 #
 # WHY A MANDATORY POSITIONAL RATHER THAN AN ENV VAR THE PHASES EXPORT ONCE.
 # That was the filed suggestion and it is FALSIFIED by do_recover: its two write
 # sites are scoped to $_gid, the goal read OUT OF the checkpoint, and NOT to
-# $GOAL_ID -- which, as the comment at that call site records (g-306-161), "is
+# $GOAL_ID -- which, as the comment at that call site records (), "is
 # empty or belongs to some other iteration" when --phase recover runs. A single
 # inherited identity would have refused do_recover's own legitimate writes and
 # broken recovery outright, which is guard-2485's shape exactly: where a call
@@ -1100,7 +1099,7 @@ _checkpoint_update() {
 }
 
 # ─── Shared helper: queue one post-status stamp for do_verify's single write ─
-# $1 is the goal field, $2 its value. Six call sites in do_verify (g-374-495):
+# $1 is the goal field, $2 its value. Six call sites in do_verify ():
 # outcome_class, key_finding, completed_by_role, completed_by_harness, commit_sha
 # and verify_verdict each queue here, and ONE write after the last of them sends
 # the lot to POST /v1/aspirations/update-goal-fields. Each used to be its own
@@ -1114,7 +1113,7 @@ _queue_close_stamp() {
 # ─── Shared helper: the team-state recent_completions row for GOAL_ID ───────
 # $1 is the row's key_finding. Two call sites: do_state_update, for a loop close
 # (its --summary), and do_verify, for a DRAINED close, which runs no state-update
-# phase (g-375-146). CORRECTNESS-CRITICAL: team state drives multi-agent
+# phase (). CORRECTNESS-CRITICAL: team state drives multi-agent
 # coordination, and the goal-duplication gate matches new filings against these
 # rows. Silent write failure means other agents see stale state. Surface, don't
 # abort.
@@ -1125,10 +1124,10 @@ _append_recent_completion() {
     # pattern in $SUMMARY (a literal `\` would terminate string parsing or
     # land mid-escape). Order matters: backslashes must be doubled BEFORE
     # quote-escape, otherwise the freshly-inserted `\"` from quote-escape
-    # would be mangled by a later backslash pass. (g-115-384 / bravo-fec-
+    # would be mangled by a later backslash pass. ( / bravo-fec-
     # iter-close-backslash F-003.)
     key_finding="$(printf '%s' "$key_finding" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' ')"
-    # BOUND, stated deliberately (g-115-5365 scope item 1). `completed_by` below
+    # BOUND, stated deliberately ( scope item 1). `completed_by` below
     # is "$AGENT" — the CALLER of this close, not necessarily the executor. On
     # the Mind/Body split a WORKER executes and a REDUCER closes, so those two
     # differ by design; on a sweep or bulk close they differ because the closer never
@@ -1143,17 +1142,17 @@ _append_recent_completion() {
         --value "{\"goal_id\":\"$GOAL_ID\",\"completed_by\":\"$AGENT\",\"completed_at\":\"$NOW_ISO\",\"key_finding\":\"$key_finding\"}" || echo "[iteration-close] WARN: team-state-update recent_completions failed for $GOAL_ID" >&2
 }
 
-# ─── Owed-close sentinel (g-115-11905) ──────────────────────────────────────
+# ─── Owed-close sentinel () ──────────────────────────────────────
 # `--phase verify` marks a deep non-recurring goal completed BEFORE its spark,
 # state-update and learning-gate run, and nothing durable named those owed steps:
 # a compaction in that window re-selected a new goal and the closed one ended with
-# no encoding (g-374-415). do_verify writes ONE sentinel naming the goal and the
+# no encoding (). do_verify writes ONE sentinel naming the goal and the
 # steps; do_state_update clears it once it lands; the entry battery lists it.
 # Why it clears at state-update and not at the spark, the refusal rule, and the
 # limits: core/config/rationale/owed-close-sentinel.md
 #
 # Both are NON-FATAL: the status write is the close and the sentinel is the net
-# behind it (g-115-7663). The decisions come from the pure helper, which is fed the
+# behind it (). The decisions come from the pure helper, which is fed the
 # slot value on stdin; the wm I/O stays here because a python process must not
 # spawn the wm wrappers (rb-225 / rb-247).
 _write_close_owed_sentinel() {
@@ -1195,7 +1194,7 @@ _clear_close_owed_sentinel() {
 # ─── Shared helper: probe whether GOAL_ID is a recurring goal ───────────────
 # Reads the goal record from the source aspirations file; echoes "true"/"false".
 # Fail-open: any probe error → "false" (treat as non-recurring; the caller's own
-# non-recurring path then surfaces the real error). Two call sites (g-115-2848):
+# non-recurring path then surfaces the real error). Two call sites ():
 # do_verify's IS_RECURRING/complete-by branch, and do_state_update's Phase-6
 # sentinel guard (recurring goals get their sentinel from recurring-close.sh, so
 # do_state_update must NOT double-write it).
@@ -1222,7 +1221,7 @@ print("false")
 ' 2>/dev/null || echo "false"
 }
 
-# ─── Shared helper: repair a pending utilization obligation (g-115-3123) ────
+# ─── Shared helper: repair a pending utilization obligation () ────
 # Two call sites, one implementation:
 #   1. do_state_update, immediately BEFORE phase-4-26-gate.sh — the PRODUCER
 #      for the flag that gate consumes.
@@ -1238,7 +1237,7 @@ print("false")
 # registered as a PreToolUse[Skill] matcher for a Skill the bash hot path no
 # longer invokes (15 fires across 12,325 iterations), and because
 # phase-4-26-gate.py's own utilization check is inert. Three mutually-masking
-# defects; this fixes the producer half. See g-115-3113 / g-115-3123.
+# defects; this fixes the producer half. See  / .
 #
 # Idempotent: no-ops when the manifest is absent, belongs to another goal, is a
 # no-retrieval stub, or already has utilization_pending=false — so calling it at
@@ -1246,7 +1245,7 @@ print("false")
 # Fail-open: always returns 0. Callers run under `set -e`; a feedback blip must
 # never abort the phase (the pending flag itself drives the retry).
 _repair_utilization_pending() {
-    # Body-aware (g-115-6653): on a worker Body the manifest lives at
+    # Body-aware (): on a worker Body the manifest lives at
     # sessions/<sid>/body-retrieval-session.json, so the hand-composed
     # agent-wide path made this repair a no-op for every worker-executed goal.
     local ret_file; ret_file="$(retrieval_session_path "$AGENT_DIR")"
@@ -1256,7 +1255,7 @@ _repair_utilization_pending() {
     # no-retrieval stub writer below uses: `test_learning_gate_stub_double_invocation.py`
     # locates that writer by regex-matching its `GID="$GOAL_ID" RET_FILE="$ret_file"
     # python3 -c '` prefix, and this block sits EARLIER in the file — sharing the
-    # prefix makes re.search extract THIS block instead (observed, g-115-3123).
+    # prefix makes re.search extract THIS block instead (observed, ).
     pending="$(RUP_GID="$GOAL_ID" RUP_SESSION="$ret_file" python3 -c '
 import json, os
 try:
@@ -1270,14 +1269,14 @@ try:
 except Exception:
     print("false")
 ' || { echo "[iteration-close] WARN: retrieval-session.json probe failed — utilization repair skipped for $GOAL_ID" >&2; echo "false"; })"
-    # No `2>/dev/null` on the probe (fresh-eyes F-001, g-115-3123): the python block
+    # No `2>/dev/null` on the probe (fresh-eyes F-001, ): the python block
     # already swallows every parse/IO error into a conservative "false", so the only
     # stderr that can reach here is python3 itself failing to start (shim/PATH). That
     # is exactly the signal worth seeing — suppressing it, as the first draft of this
     # helper did, makes a dead interpreter indistinguishable from "nothing to repair".
     [[ "$pending" == "true" ]] || return 0
 
-    # Two-tier safety-net feedback (g-242-06, fix-a for rb-428/g-242-05 cycle):
+    # Two-tier safety-net feedback (, fix-a for rb-428/ cycle):
     # (1) Try --infer --confidence balanced first. Produces
     #     times_inferred_helpful (half-weight counter) when distinctive tokens
     #     match execution diary / guardrail triggers — unblocks utilization_score
@@ -1317,7 +1316,7 @@ except Exception:
 
 # --------------------------- phase: verify ---------------------------
 
-# A candidate cannot be completed (g-375-118). The intake tier's transition table
+# A candidate cannot be completed (). The intake tier's transition table
 # (world/conventions/goal-intake-management.md section 2) has a candidate pass
 # through pending first, and the daemon refuses candidate -> completed with
 # candidate_transition_forbidden. That refusal came only at the status write, after
@@ -1328,8 +1327,8 @@ except Exception:
 #
 # THE READ IS THE SINGLE-GOAL QUERY, NOT _probe_goal_status. That helper reads the
 # WHOLE aspiration, and this check runs on every completed close. Measured on cc-14
-# the same day: aspirations-read.sh took 0.52 s for asp-375 (732 KB) and 2.09 s for
-# asp-115 (22.7 MB); aspirations-query.sh --goal-field id took 0.04 to 0.31 s.
+# the same day: aspirations-read.sh took 0.52 s for  (732 KB) and 2.09 s for
+#  (22.7 MB); aspirations-query.sh --goal-field id took 0.04 to 0.31 s.
 # status is one of the query's six default keys (mind_api aspirations_query.py), so
 # no --full is needed. Only a CLEAN positive read refuses: a row for this goal, from
 # the caller's store, with no read_from (that key marks a peer-mirror row, which can
@@ -1357,8 +1356,8 @@ for r in rows if isinstance(rows, list) else []:
     return 1
 }
 
-# A goal another session already COMPLETED is not this close's to write (g-115-12671).
-# g-369-369, 2026-10-16: one Body took the goal over, the original holder completed it,
+# A goal another session already COMPLETED is not this close's to write ().
+# , 2026-10-16: one Body took the goal over, the original holder completed it,
 # and the taker worked the finished goal for another 4 h and then closed it. The completion
 # record survived only because the daemon stamps completed_at / completed_by_sid
 # first-wins; the taker's closure narrative still landed as a signed append on the first
@@ -1390,7 +1389,7 @@ _refuse_completed_elsewhere() {
     return 1
 }
 
-# --drain and --key-finding come as a pair, on a completion (g-375-146). The
+# --drain and --key-finding come as a pair, on a completion (). The
 # completed-not-closed drain releases or holds every row it does not close, so a
 # drained call has no other status, and a loop close's finding is its --summary
 # instead. do_verify calls this at entry. It is a function so the tests can source
@@ -1415,7 +1414,7 @@ do_verify() {
     # "this cycle of the recurring goal completed". For one-shot goals, the
     # LLM caller decides completed | blocked | skipped per outcome. The error
     # message below tells the caller exactly which flag is missing.
-    # --outcome joined the required set in g-115-4996. It was honor-system before
+    # --outcome joined the required set in . It was honor-system before
     # (the loop digest called it REQUIRED; this check did not enforce it), and
     # omitting it does far more than drop a field: OUTCOME stays empty, so the
     # auto-override at the uncommitted-work gate below — gated on
@@ -1455,11 +1454,11 @@ do_verify() {
             echo "  A goal is BLOCKED only through a blocker record. Pick the route that matches WHO must act:" >&2
             echo "  - a PERSON (an approval, a credential, an authorization click) -> record a human-gated defer and leave the status pending:" >&2
             echo "      bash core/scripts/aspirations-update-goal.sh --source $SOURCE $GOAL_ID defer_reason \"human_blocked: <what the person must do, and where>\"" >&2
-            # g-115-8163: TYPED, and no longer bare. `role` is the token for "the
+            # : TYPED, and no longer bare. `role` is the token for "the
             # actor who must act is a person, not this agent" — distinct from
             # `capability` (a credential or tool the fleet lacks). A bare release
             # here also re-armed finished work at rank 1 on fresh metadata
-            # (g-115-5177); the reason is what stops that.
+            # (); the reason is what stops that.
             echo "      then release your claim so the loop moves on:" >&2
             echo "      bash core/scripts/aspirations-release.sh $GOAL_ID --source $SOURCE --reason \"human gate: <what the person must do, and where>\" --reason-kind role" >&2
             echo "  - INFRASTRUCTURE or a service the agent can provision -> file the blocker with its Unblock goal, then re-run this verify:" >&2
@@ -1468,13 +1467,13 @@ do_verify() {
         fi
     fi
 
-    # Before any gate: a candidate's close is refused at once (g-375-118).
+    # Before any gate: a candidate's close is refused at once ().
     _refuse_candidate_close || exit 2
 
-    # And so is the close of a goal another session already completed (g-115-12671).
+    # And so is the close of a goal another session already completed ().
     _refuse_completed_elsewhere || exit 2
 
-    # ── Pending-deploys ENFORCE gate (SG-b, g-115-2688-b) ───────────────────
+    # ── Pending-deploys ENFORCE gate (SG-b, -b) ───────────────────
     # Refuse CLEAN-SUCCESS closure while a deploy THIS goal pushed is unverified.
     # For a completed goal, resolve every pending {repo,sha} obligation via
     # deploy-verify.sh (BOUNDED so the loop never blocks on slow CI): cleared on
@@ -1488,15 +1487,15 @@ do_verify() {
     if [[ "$GOAL_STATUS" == "completed" ]]; then
         # NOTE: do NOT forward --source "$SOURCE" here. The gate's --source is
         # used ONLY to file the deploy-failure Unblock, which always lands in
-        # the WORLD aspiration asp-115 (infra Unblocks are world-scoped); an
-        # agent-sourced closing goal would otherwise make the gate try asp-115
+        # the WORLD aspiration  (infra Unblocks are world-scoped); an
+        # agent-sourced closing goal would otherwise make the gate try 
         # in the agent queue, where it does not exist, and the filing would
         # fail-open-silently. The gate defaults --source to world (correct).
         bash "$SCRIPT_DIR/pending-deploys-gate.sh" --agent "$AGENT" --goal "$GOAL_ID" \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
     fi
 
-    # g-115-6932: WORKER-ONLY ALL-SWEEP. The call above is goal-scoped
+    # : WORKER-ONLY ALL-SWEEP. The call above is goal-scoped
     # (`--goal $GOAL_ID` -> `list --goal-id`, EXACT equality) and accumulated
     # entries carry an EMPTY goal_id, so it matches none of them, ever. The
     # un-scoped ALL-sweep that does reach them lives in do_productivity_check,
@@ -1532,7 +1531,7 @@ do_verify() {
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
     fi
 
-    # ── Domain-suite gate (g-353-75) ─────────────────────────────────────────
+    # ── Domain-suite gate () ─────────────────────────────────────────
     # Refuse status=completed while the world's domain test suite
     # ($WORLD_PATH/scripts) is red or uncollectable, IF a domain script changed
     # since this goal's claim. The domain half is invisible to the git-based
@@ -1543,7 +1542,7 @@ do_verify() {
     # guard-399: the instruction needed a gate. Cheap until it fires (a stat
     # walk plus one read of the session's edit log; the suite runs only when
     # a domain code file THIS unit's sessions wrote is newer than the claim,
-    # g-115-9084), FAIL-OPEN on its own errors (decision=error, rc 0), and BEFORE
+    # ), FAIL-OPEN on its own errors (decision=error, rc 0), and BEFORE
     # the status write so a refusal leaves the goal open — the EXIT trap's
     # verify branch then prints the retry line, carrying --override-domain-suite.
     # Both roles close through here (worker Phase 4a and the reducer's verify),
@@ -1557,7 +1556,7 @@ do_verify() {
     if [[ "$GOAL_STATUS" == "completed" && -f "$SCRIPT_DIR/domain-suite-gate.py" ]]; then
         _dsg_args=(--goal "$GOAL_ID" --source "$SOURCE")
         [[ -n "$OVERRIDE_DOMAIN_SUITE" ]] && _dsg_args+=(--override "$OVERRIDE_DOMAIN_SUITE")
-        # g-375-146: a drained close's closer ran none of the unit, so the gate
+        # : a drained close's closer ran none of the unit, so the gate
         # counts only the claim's sessions as the unit's (domain-suite-gate.py).
         [[ -n "$DRAIN" ]] && _dsg_args+=(--drain)
         _dsg_rc=0
@@ -1571,12 +1570,12 @@ do_verify() {
         fi
     fi
 
-    # ── Closure narrative rides the status write (g-374-495 Unit 4) ──────────────
+    # ── Closure narrative rides the status write ( Unit 4) ──────────────
     # --narrative-file F is the narrative a worker wrote for this close (worker-loop
     # Phase 3.9). The shared producer decides what lands (never-clobber, recurring
     # supersede, stale-source gate, signing) and, given --stage-file, writes the final
     # text to a file instead of the store. That file becomes the status write's
-    # companion note (g-358-36) and the gates below read it as the note that will LAND,
+    # companion note () and the gates below read it as the note that will LAND,
     # so "note write, then status write" is ONE rewrite. A decline, a recurring goal
     # (its status goes through complete-by, which carries no note) or a missing session
     # id stages nothing, and the producer writes as it always did.
@@ -1602,7 +1601,7 @@ do_verify() {
         fi
     fi
 
-    # ── Closure-evidence gate (g-375-05) ─────────────────────────────────────
+    # ── Closure-evidence gate () ─────────────────────────────────────
     # A completed close must show a measured value for each verification
     # outcome: one "OUTCOME <n>: MET — <value>. Source: ..." row per outcome,
     # whose paths resolve, whose store claims the store backs, and whose
@@ -1626,7 +1625,7 @@ do_verify() {
             echo "[iteration-close] ✖ REFUSED — CLOSURE EVIDENCE (g-375-05): goal $GOAL_ID stays open. Fix the rows named above, then re-run this close." >&2
             if (( NOTE_STAGED )); then
                 # The gate saw --outcome-note-file, so it names the throwaway staged copy and
-                # tells the closer to replace the record's note. Neither applies (g-374-495).
+                # tells the closer to replace the record's note. Neither applies ().
                 echo "[iteration-close]   The note it read was staged from your --narrative-file and is not on the record yet: fix the rows in $NARRATIVE_FILE and re-run this same close. Ignore the gate's --outcome-note-file line; it cannot be combined with --narrative-file." >&2
             fi
             return 1
@@ -1635,7 +1634,7 @@ do_verify() {
         fi
     fi
 
-    # ── Close-review gate (g-357-40) ─────────────────────────────────────────
+    # ── Close-review gate () ─────────────────────────────────────────
     # Definition of Done. Two independent checks; A ships off, B is on since 2026-10-06:
     #   A. a tier-2 goal refuses to close without an APPROVE close-review verdict
     #      artifact  (core/config/aspirations.yaml close_review_gate.enabled)
@@ -1647,7 +1646,7 @@ do_verify() {
     # prints the retry line carrying the override flags; and both roles close
     # through here, so it is the one place enforcement lands. It runs AFTER the
     # closure-evidence gate because a check-A refusal now requests the review
-    # itself (g-375-147), so a reviewer is asked only about a close whose
+    # itself (), so a reviewer is asked only about a close whose
     # evidence rows already pass.
     #
     # WHY A IS STILL OFF, and why that is the correct posture rather than a hedge
@@ -1659,7 +1658,7 @@ do_verify() {
     # Only the gate's OWN verdict refuses: rc 1 is a block; rc 0 is
     # pass/noop/override/error; anything else is a gate fault and fails OPEN.
     # A check-A refusal writes this close's outcome note for the reviewer when the
-    # goal has none (g-375-149), so the gate gets the note the status write would
+    # goal has none (), so the gate gets the note the status write would
     # land: --outcome-note-file, else the summary, which goes on stdin as for the
     # closure-evidence gate above.
     if [[ "$GOAL_STATUS" == "completed" && -f "$SCRIPT_DIR/close-review-gate.py" ]]; then
@@ -1678,14 +1677,14 @@ do_verify() {
         fi
     fi
 
-    # g-284-06 Step 0: Ordered-write intent marker. BEFORE any state mutation
+    #  Step 0: Ordered-write intent marker. BEFORE any state mutation
     # of aspirations.jsonl or team-state.yaml, record intent in the
     # iteration-checkpoint.json so a crash mid-verify leaves a recoverable
     # breadcrumb. iteration-close.sh --phase recover detects intent_state=complete
     # + aspirations.status=pending and surfaces the split-brain. Only fires for
     # completed status with an --outcome — for blocked/skipped the protocol's
     # transitional invariant (intent→committed) is irrelevant.
-    # g-375-146: not on a DRAINED close. The checkpoint belongs to the drainer's
+    # : not on a DRAINED close. The checkpoint belongs to the drainer's
     # own iteration, anchored to its own goal or absent mid-precheck, so these
     # writes would be refused with a WARN prescribing `init --goal-id <this goal>`,
     # which would re-anchor the drainer's checkpoint to a goal it never ran.
@@ -1702,20 +1701,20 @@ do_verify() {
     # aspirations.py cmd_update_goal guard (~L1701, sys.exit(1)) is NOT the path that fires.
     # This comment previously cited "aspirations.py ~line 669", which is wrong twice over:
     # wrong layer (CLI, not daemon) and wrong line (669 is find_recurring_goals, an unrelated
-    # helper). Corrected 2026-08-07 (g-115-5090) after the stale pointer cost a reader a
+    # helper). Corrected 2026-08-07 () after the stale pointer cost a reader a
     # detour — the citation is load-bearing precisely because the next person to doubt the
     # fail-open below will follow it.
     # cmd_complete_by atomically bumps lastAchievedAt + achievedCount + currentStreak/longestStreak
-    # while keeping status=pending. Removing this branch resurrects the g-001-01 cargo-cult
+    # while keeping status=pending. Removing this branch resurrects the  cargo-cult
     # incident (recurring goal re-selects forever at high score because lastAchievedAt
     # never advances). See plan improve-recurring-goals-kind-yao.md.
     local IS_RECURRING="false"
     if [[ "$GOAL_STATUS" == "completed" ]]; then
-        # g-115-2848: shared helper (also used by do_state_update's Phase-6
+        # : shared helper (also used by do_state_update's Phase-6
         # sentinel guard). Fail-open: probe error → "false"; the non-recurring
         # path then hits the recurring guard and surfaces the real error.
         #
-        # THAT LAST CLAUSE IS VERIFIED, not merely asserted (g-115-5090, 2026-08-07).
+        # THAT LAST CLAUSE IS VERIFIED, not merely asserted (, 2026-08-07).
         # It is the whole safety argument for fail-opening, and a mis-probe here is
         # reachable: _probe_is_recurring reads the LOCAL aspirations.jsonl, which on an
         # own-cloud box is a read-through cache (guard-980), and a goal ABSENT from that
@@ -1733,7 +1732,7 @@ do_verify() {
     fi
 
     if [[ "$IS_RECURRING" == "true" ]]; then
-        # g-374-495: complete-by carries no companion note, so a note staged above has
+        # : complete-by carries no companion note, so a note staged above has
         # no slot here. Reachable only when the producer and the probe above disagree
         # about `recurring`; write the narrative the old way rather than lose it.
         if (( NOTE_STAGED )); then
@@ -1743,7 +1742,7 @@ do_verify() {
         fi
         bash "$SCRIPT_DIR/aspirations-complete-by.sh" --source "$SOURCE" "$GOAL_ID"
 
-        # -- g-115-6768: WORKER-ONLY recurring-tally advance -------------------
+        # -- : WORKER-ONLY recurring-tally advance -------------------
         # The five counters a recurring close must advance -- substantive_runs,
         # substantive_hits, last_substantive_at, consecutive_routine,
         # consecutive_deep -- are written by recurring-close.sh's post-phase
@@ -1763,7 +1762,7 @@ do_verify() {
         # MEASURED 2026-08-29 (alpha, cc-07): 36 of the 80 recurring goals that
         # track substantive_runs (45%) had their most recent close performed by
         # a worker Body. That is a FLOOR, not a partition -- the role stamp added
-        # by g-306-204 identifies worker closes positively and writes NOTHING for
+        # by  identifies worker closes positively and writes NOTHING for
         # a reducer, so absent means reducer-OR-unknown.
         #
         # (The sentence above deliberately does not spell that field name out.
@@ -1782,7 +1781,7 @@ do_verify() {
         # itself. BODY_ROLE is the correct discriminator because
         # bash-agent-inject.py exports it ONLY on the worker fork path.
         # Role-conditional inside do_verify is the established pattern in this
-        # file, not a new one (see the g-115-6932 pending-deploys ALL-sweep
+        # file, not a new one (see the  pending-deploys ALL-sweep
         # above and the --no-supersede branch below).
         #
         # A reducer that closes a recurring goal with `--phase verify` directly
@@ -1794,7 +1793,7 @@ do_verify() {
         # silently diverge; that module is READ-ONLY (it resolves the store and
         # emits field/value pairs) and the writes stay here, through the same
         # daemon-routed wrapper every other stamp in do_verify uses. Each write
-        # is NON-FATAL (g-115-7663): bare, under `set -euo pipefail`, a lock
+        # is NON-FATAL (): bare, under `set -euo pipefail`, a lock
         # blip on a bookkeeping stamp would abort the close AFTER the status
         # write already landed.
         # RECURRING_TALLY_OWNER is set by recurring-close.sh around this very
@@ -1812,7 +1811,7 @@ do_verify() {
                          python3 "$(_winpath "$SCRIPT_DIR/recurring_tally.py")" || true)
         fi
     else
-        # g-280-09 auto-override: for deep-outcome iterations, iteration-commit.sh
+        #  auto-override: for deep-outcome iterations, iteration-commit.sh
         # fires unconditionally in do_state_update (this same invocation, next
         # phase). In-flight framework code is therefore already scheduled to be
         # committed — the verify-time gate's "dirty=block" check is redundant
@@ -1823,7 +1822,7 @@ do_verify() {
         # because iteration-commit.sh no-ops on routine — the gate retains
         # protective value for routine-with-dirty-code (orphan-code signal).
         if [[ "$GOAL_STATUS" == "completed" && -n "$DRAIN" && -z "$OVERRIDE_UNCOMMITTED" ]]; then
-            # g-375-146: a DRAINED close, deep or routine. The gate reads this box's
+            # : a DRAINED close, deep or routine. The gate reads this box's
             # working tree, and the drainer ran none of the unit, so a dirty file
             # here is the drainer's own work and would refuse a close it has nothing
             # to do with. The audit row, written only when something is dirty, says
@@ -1836,8 +1835,8 @@ do_verify() {
                 # travel by worker-loop Phase 3.8 (iteration-push
                 # --push-worker-ref, ordered before this close) and the
                 # daemon's uncommitted-work gate is body-role aware for the
-                # delivery half (g-115-5335); the ledger row must say which
-                # path was actually taken (2026-08-16, g-115-6337 review).
+                # delivery half (); the ledger row must say which
+                # path was actually taken (2026-08-16,  review).
                 OVERRIDE_UNCOMMITTED="auto: worker Body — HEAD pushed to refs/workers/<agent>/<sid> in worker-loop Phase 3.8 (no state-update phase runs for a worker)"
             else
                 OVERRIDE_UNCOMMITTED="auto: iteration-commit.sh scheduled in state-update (g-280-03 wiring)"
@@ -1865,7 +1864,7 @@ do_verify() {
         if [[ "$GOAL_STATUS" == "completed" && -n "$OVERRIDE_RESIDUAL" ]]; then
             update_cmd+=(--override-residual "$OVERRIDE_RESIDUAL")
         fi
-        # g-358-36: fold the closure note into the SAME locked RMW as the
+        # : fold the closure note into the SAME locked RMW as the
         # status flip when the caller provided one (one PUT, and the
         # residual-work gate evaluates the incoming note).
         if [[ -n "$OUTCOME_NOTE_FILE" ]]; then
@@ -1878,19 +1877,19 @@ do_verify() {
         else
             "${update_cmd[@]}"
         fi
-        # Owed-close sentinel (g-115-11905): the write above made this goal
+        # Owed-close sentinel (): the write above made this goal
         # completed BEFORE its spark, state-update and learning-gate ran, so name
         # those steps durably NOW. Sited here and not beside the stdout imperative
         # ~600 lines below, because everything between is bookkeeping that can
-        # abort the phase (g-115-7663) and an abort past this point must not cost
+        # abort the phase () and an abort past this point must not cost
         # the sentinel. Reducer, deep, non-recurring, not a drain: a worker Body
         # runs no state-update (its spark is the Phase 3.5 capture) and a drained
         # goal is another session's unit, so the slot would never clear for either.
         if [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && -z "$DRAIN" && "${BODY_ROLE:-}" != "worker" ]]; then
             _write_close_owed_sentinel
         fi
-        # completed_date: NO separate stamp here (g-358-36). The daemon's 6a
-        # cascade (g-115-5069, aspirations_write.py) auto-stamps
+        # completed_date: NO separate stamp here (). The daemon's 6a
+        # cascade (, aspirations_write.py) auto-stamps
         # completed_date inside the status write itself whenever the field is
         # unset, so the explicit follow-up write this block used to make was
         # a redundant second S3 PUT per completion (measured: same value,
@@ -1898,7 +1897,7 @@ do_verify() {
         # cascade is idempotent and covers every fresh completion.
     fi
 
-    # g-248-72: persist outcome_class to the goal record at completion time.
+    # : persist outcome_class to the goal record at completion time.
     # Sits OUTSIDE the recurring/non-recurring branch so both paths benefit:
     # recurring-close.sh already routes through do_verify, so each cycle's
     # latest outcome_class is captured. cmd_update_goal in aspirations.py has no
@@ -1907,11 +1906,11 @@ do_verify() {
     #
     # The `-n "$OUTCOME"` guard is now UNREACHABLE-BY-FLAG and kept only as a
     # cheap invariant. It was written as a backward-compatibility no-op for
-    # "legacy verify callers" that omitted --outcome; g-115-4996 made --outcome
+    # "legacy verify callers" that omitted --outcome;  made --outcome
     # REQUIRED at do_verify's entry check, so such a caller is refused at the
     # top and never reaches here. Left in place because the cost is one test and
     # removing it would make this line depend on an entry check ~150 lines away.
-    # NON-FATAL (g-115-7663), and this is the line that MEASURABLY took a close
+    # NON-FATAL (), and this is the line that MEASURABLY took a close
     # down. Every write from here to the end of do_verify is BOOKKEEPING or
     # NOTIFICATION: the status write above is the only one whose failure means
     # "the close did not happen". Bare, this call runs under `set -euo pipefail`
@@ -1928,7 +1927,7 @@ do_verify() {
     # partner agents learn a goal closed, so its loss is invisible from HERE and
     # surfaces as duplicate work or a stalled handoff on ANOTHER machine.
     #
-    # MEASURED on g-326-627 (cc-08, 2026-08-24T14:43:41): status=completed and
+    # MEASURED on  (cc-08, 2026-08-24T14:43:41): status=completed and
     # completed_date=2026-08-24 both landed, outcome_class and completed_by_role
     # are ABSENT, and the board carried no post — i.e. do_verify died exactly
     # here, one write past completed_date. An absent outcome_class on an
@@ -1938,7 +1937,7 @@ do_verify() {
     # means the close genuinely did not happen, and rc=1 is the correct report
     # (that is guard-3256 sequence B, and it must stay loud).
     #
-    # g-374-495: from here to the flush below, a stamp no longer WRITES. It QUEUES
+    # : from here to the flush below, a stamp no longer WRITES. It QUEUES
     # (_queue_close_stamp), and ONE call after the verify_verdict block sends
     # everything queued in a single rewrite. The non-fatal rule above moved with
     # the write: it governs that one flush.
@@ -1947,7 +1946,7 @@ do_verify() {
         _queue_close_stamp outcome_class "$OUTCOME"
     fi
 
-    # g-375-146: a DRAINED close carries the drain's finding, as the complete-by
+    # : a DRAINED close carries the drain's finding, as the complete-by
     # close it replaced did: on the record, where completed-not-closed-slate.sh
     # --show prints it, and as the team-state recent_completions row, which the
     # goal-duplication gate matches new filings against. No state-update phase
@@ -1958,7 +1957,7 @@ do_verify() {
         _append_recent_completion "$KEY_FINDING"
     fi
 
-    # g-306-204: stamp WHICH ROLE closed the goal. Sits beside outcome_class
+    # : stamp WHICH ROLE closed the goal. Sits beside outcome_class
     # because it shares that stamp's shape exactly (post-status, completed-only,
     # non-fatal, both recurring and non-recurring paths).
     #
@@ -1986,7 +1985,7 @@ do_verify() {
         _queue_close_stamp completed_by_role "$BODY_ROLE"
     fi
 
-    # g-375-152: stamp the HARNESS the closing worker ran in, under the role
+    # : stamp the HARNESS the closing worker ran in, under the role
     # stamp's exact guard. The HIGH-goal pace forecast measures each harness's
     # median hours per goal from these closes, and nothing else on a closed goal
     # says whether a Claude Code session or a zakcode Body did the work.
@@ -2001,7 +2000,7 @@ do_verify() {
         fi
     fi
 
-    # g-306-442: stamp the DELIVERABLE SHA on a worker close. The delivery gate
+    # : stamp the DELIVERABLE SHA on a worker close. The delivery gate
     # in _delivery_gate.py holds a dependent whose blocker's commit is reachable
     # only from refs/workers/** -- but it reads the registered `commit_sha`
     # field, and nothing wrote it, so the gate was a reader with no writable
@@ -2032,7 +2031,7 @@ do_verify() {
         fi
     fi
 
-    # g-306-417: stamp the STRUCTURED own-unit verification verdict. Sits beside
+    # : stamp the STRUCTURED own-unit verification verdict. Sits beside
     # completed_by_role because it shares that stamp's shape exactly (post-status,
     # completed-only, non-fatal) and answers the question that stamp raised: not
     # just WHICH ROLE closed the goal, but WHAT IT JUDGED.
@@ -2042,7 +2041,7 @@ do_verify() {
     # It computes its own; the worker's existed only in the transcript, in
     # outcome_note prose, and in the body-keyed iteration-checkpoint that the NEXT
     # claim overwrites. MEASURED 2026-09-04 (alpha worker Body, cc-13): the full
-    # Q1/Q1.5/Q2/Q3/Q4 verdict for g-115-8708 was gone ~5 minutes after it was
+    # Q1/Q1.5/Q2/Q3/Q4 verdict for  was gone ~5 minutes after it was
     # produced, reset by the next claim's anchor -- so the audit's comparison side
     # was structurally empty, not merely unpopulated.
     #
@@ -2051,13 +2050,24 @@ do_verify() {
     # than asking the caller to re-declare it, so the field cannot disagree with
     # what verify actually did. Read through the canonical `read` subcommand --
     # never a hand-built path -- because _checkpoint_path() is BODY-KEYED
-    # (g-306-136) and a worker's checkpoint is not the agent-wide one.
+    # () and a worker's checkpoint is not the agent-wide one.
     #
     # THE goal_id MATCH IS LOAD-BEARING, not defensive: the checkpoint is a
     # single slot reused across goals, so without it a close would stamp the
     # PREVIOUS goal's verdict onto this record -- a wrong value, which is worse
     # than the absent one (the completed_by_role rule). Absent means no structured
     # verify ran; it must never be read as a pass.
+    #
+    # : A RECURRING goal reuses its id every occurrence, so that match
+    # cannot tell this occurrence from the last, and an empty harvest (a close that
+    # ran no verify, or whose checkpoint cannot be read) used to leave the PREVIOUS
+    # occurrence's verdict on the record. "Absent" was then unreachable once the
+    # field had ever been set, and worker-closure-audit scored this close against
+    # last run's self-grade. So an empty harvest on a recurring goal CLEARS the
+    # field (null, never key removal -- the pull_signal rule, ): absent
+    # beats wrong. The null rides the one flush below, so it costs no extra
+    # rewrite. IS_RECURRING can be trusted here: a recurring goal probed false
+    # would have had its status write refused above and never reached this block.
     if [[ "$GOAL_STATUS" == "completed" ]]; then
         _VV=$(bash "$CORE_ROOT/scripts/loop-state-save.sh" read 2>/dev/null \
             | ICG="$GOAL_ID" python3 -c '
@@ -2072,28 +2082,36 @@ pp = d.get("phase_progress")
 if isinstance(pp, dict) and pp:
     print(json.dumps(pp, separators=(",", ":"), ensure_ascii=False))
 ' 2>/dev/null || true)
+        if [[ -z "$_VV" && "$IS_RECURRING" == "true" ]]; then
+            _VV=null
+        fi
         if [[ -n "$_VV" ]]; then
             _queue_close_stamp verify_verdict "$_VV"
         fi
         unset _VV
     fi
 
-    # g-374-495: THE FLUSH -- one write for every stamp queued above. Each used to
+    # : THE FLUSH -- one write for every stamp queued above. Each used to
     # be its own aspirations-update-goal.sh call and each call is a whole-object
     # rewrite of the goal store: a worker close made five of them after the
     # status write (outcome_class, completed_by_role, completed_by_harness,
     # commit_sha, verify_verdict), a drained close one more. They now ride ONE
-    # POST /v1/aspirations/update-goal-fields (g-115-11859), which applies every
+    # POST /v1/aspirations/update-goal-fields (), which applies every
     # field in a single locked rewrite and reads each back from the authoritative
     # store, so a stamp the daemon could not confirm is NAMED on stderr, never
     # lost behind a printed success.
     #
-    # NON-FATAL, exactly as the stamps it replaces (g-115-7663): the status is
+    # NON-FATAL, exactly as the stamps it replaces (): the status is
     # already committed, and a bare failure here would abort do_verify before the
     # board post. NO FALLBACK to per-field writes: against a daemon that predates
     # the allowlist the refusal names the field, and a silent fallback would hide
     # that skew. The daemon recycles on the merge that brings this file, so the
     # two arrive together.
+    #
+    # ONE retry, for write_failed alone (), is not a fallback: it sends
+    # the same batch again, and a store lock lost under fleet load usually frees
+    # within seconds. On a recurring goal a stamp that never lands is not absent,
+    # it is LAST RUN's, which is why the failure message below says so.
     #
     # The stamps travel NUL-delimited on stdin (name, value, name, value ...): a
     # finding may carry quotes, newlines and backslashes, and neither argv nor a
@@ -2102,7 +2120,7 @@ if isinstance(pp, dict) and pp:
     if (( ${#_CLOSE_STAMPS[@]} > 0 )); then
         printf '%s\0' "${_CLOSE_STAMPS[@]}" \
             | ICS_GOAL="$GOAL_ID" ICS_SOURCE="$SOURCE" ICS_SCRIPTS="$(_winpath "$SCRIPT_DIR")" python3 -c '
-import json, os, sys
+import json, os, sys, time
 sys.path.insert(0, os.environ["ICS_SCRIPTS"])
 import _rt
 gid, src = os.environ["ICS_GOAL"], os.environ["ICS_SOURCE"]
@@ -2118,14 +2136,27 @@ for name, value in zip(parts[0::2], parts[1::2]):
     fields[name] = value
 if not fields:
     sys.exit(0)
-try:
-    resp = _rt.aspirations_update_goal_fields(gid, fields, source=src)
-except _rt.RtError as e:
+def refusal_body(e):
     try:
         body = json.loads(e.body or "")
     except ValueError:
         body = {}
-    body = body if isinstance(body, dict) else {}
+    return body if isinstance(body, dict) else {}
+
+
+try:
+    try:
+        resp = _rt.aspirations_update_goal_fields(gid, fields, source=src)
+    except _rt.RtError as e:
+        # : ONE retry, and only for write_failed, the daemon failing to
+        # take the store lock under fleet load. The same fields sent twice land
+        # once, so it is safe; any other refusal would repeat, so it is final.
+        if refusal_body(e).get("error") != "write_failed":
+            raise
+        time.sleep(2)
+        resp = _rt.aspirations_update_goal_fields(gid, fields, source=src)
+except _rt.RtError as e:
+    body = refusal_body(e)
     names = body.get("unwritten") or sorted(fields)
     print("close stamps NOT written for " + gid + ": " + ", ".join(names) + " -- " + str(body.get("detail") or e), file=sys.stderr)
     sys.exit(1)
@@ -2135,10 +2166,15 @@ if missing:
     print("close stamps NOT confirmed for " + gid + ": " + ", ".join(missing), file=sys.stderr)
     sys.exit(1)
 ' \
-            || echo "[iteration-close] ⚠ close stamps failed for $GOAL_ID (non-fatal; status is already committed; an unwritten stamp stays absent = unknown, and the delivery gate fails open without commit_sha)" >&2
+            || { echo "[iteration-close] ⚠ close stamps failed for $GOAL_ID (non-fatal; status is already committed; the delivery gate fails open without commit_sha)" >&2
+                 if [[ "$IS_RECURRING" == "true" ]]; then
+                     echo "[iteration-close]   $GOAL_ID is RECURRING, so an unwritten stamp is NOT absent: it keeps the PREVIOUS occurrence value. Read verify_verdict, key_finding, outcome_class and commit_sha back before citing them (guard-6077), then re-stamp or clear them." >&2
+                 else
+                     echo "[iteration-close]   an unwritten stamp stays absent = unknown." >&2
+                 fi; }
     fi
 
-    # g-115-5157: land the verify narrative on the GOAL RECORD. Until now
+    # : land the verify narrative on the GOAL RECORD. Until now
     # --summary reached the execution diary (per-agent, per-box) and a board
     # post (chronological, ages out of every --since window) but never the
     # durable, shared, queryable artifact. Writing an outcome_note was an act of
@@ -2163,7 +2199,7 @@ if missing:
     # Non-fatal: the goal's status is already committed above, so aborting here
     # would strand the close in a state the caller cannot read from the rc. The
     # failure is announced instead of swallowed.
-    # DELEGATED to closure-evidence-write.sh (g-115-5158) so a WORKER Body can
+    # DELEGATED to closure-evidence-write.sh () so a WORKER Body can
     # produce the same evidence by CALLING the same component. Before this, a
     # worker skipped verify (worker-loop Phase 4 named do_verify Step 3
     # explicitly; since 2026-08-16 Phase 4a CALLS do_verify for the status write,
@@ -2172,9 +2208,9 @@ if missing:
     # enforcement gate on outcome_note would then have refused 100% of worker
     # closures while passing reducer ones. Semantics are unchanged here:
     # write-if-absent, never clobber, guarded on non-empty SUMMARY, non-fatal.
-    # g-115-6633: on the WORKER path this call is a BACKFILL, not a first write.
+    # : on the WORKER path this call is a BACKFILL, not a first write.
     # The rich narrative for THIS occurrence landed seconds ago (--narrative-file
-    # above: the status write, or the recurring direct write; before g-374-495
+    # above: the status write, or the recurring direct write; before 
     # worker-loop Phase 3.9 wrote it), so an existing note is not prior-occurrence
     # residue and the recurring-supersede branch must not replace it with our
     # one-line summary.
@@ -2211,7 +2247,7 @@ print(json.dumps({
     if [[ "$SOURCE" == "world" && "$GOAL_STATUS" == "completed" ]]; then
         local msg="Completed: ${SUMMARY:-$GOAL_ID} [$GOAL_ID]"
         local post_tags="$GOAL_ID"
-        # ── Cross-world completion ECHO (g-361-03, goal-completion audit) ──
+        # ── Cross-world completion ECHO (, goal-completion audit) ──
         # A goal a PEER deployment injected (asp-xw-* sandbox) or filed
         # (--target-aspiration) had no return path: the peer only learned of
         # our completion by reading this board unprompted. The peer DOES read
@@ -2249,10 +2285,10 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
         echo "$msg" | bash "$SCRIPT_DIR/board-post.sh" --channel coordination --type complete --tags "$post_tags" || true
     fi
 
-    # g-284-06 Step 3: Clear team-state.in_flight HERE (moved from do_state_update).
+    #  Step 3: Clear team-state.in_flight HERE (moved from do_state_update).
     # The previous location ran AFTER state-update's other writes, leaving a
     # window where aspirations.status=completed but team-state.in_flight still
-    # showed phase=4 — the 3-store split-brain that g-284-02 identified
+    # showed phase=4 — the 3-store split-brain that  identified
     # (msg-20260510-183255-zeta-943). Firing in_flight clear immediately after
     # the aspirations.jsonl writes (status, outcome_class) and the
     # board completion post closes that window. Idempotent: clear succeeds
@@ -2260,7 +2296,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # where the caller already released the claim (Phase 4.0 / CREATE_BLOCKER)
     # are no-ops here.
     #
-    # --if-goal SCOPES the clear to the goal this close is for (g-306-161,
+    # --if-goal SCOPES the clear to the goal this close is for (,
     # guard-2474 clause 1). in_flight is keyed by AGENT NAME with no sid, so a
     # reducer and any worker Body of the same agent share ONE row; an
     # unconditional clear here blanks whatever row is present at call time, and
@@ -2299,7 +2335,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # sweep never scans it. The claim path alone carries the guarantee.
     #
     # THAT GUARANTEE IS WEAKER THAN "ONE ITERATION", AND THIS COMMENT SAID
-    # OTHERWISE UNTIL 2026-08-06 (g-306-219, zeta, cc-02, uname -r
+    # OTHERWISE UNTIL 2026-08-06 (, zeta, cc-02, uname -r
     # 6.8.0-136-generic). It read "a claim happens every iteration. Staleness is
     # therefore bounded by one iteration." Both sentences are false: the in_flight
     # stamp lives inside aspirations-claim.sh (~L239), and that script is invoked
@@ -2310,11 +2346,11 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # "until the next WORLD-source claim", which is unbounded in wall-clock and
     # in iteration count.
     #
-    # Measured instance: alpha carried in_flight=g-335-855 for 58.6min after that
+    # Measured instance: alpha carried in_flight= for 58.6min after that
     # goal completed 03:12:17, while alpha stayed active. THREE closes landed with
     # in_flight.claimed_at frozen at 02:53:37 (a claim rewrites the whole row, so
-    # an unchanged claimed_at proves no claim landed): g-335-760 02:55:34
-    # agent-self, g-335-855 03:12:17, g-306-120 03:14:50 agent-self. The two
+    # an unchanged claimed_at proves no claim landed):  02:55:34
+    # agent-self,  03:12:17,  03:14:50 agent-self. The two
     # agent-self closes were declined by the CAS above — correctly, they name a
     # different goal — and neither could self-heal, because neither claims.
     # current_focus is stamped by the same claim and has no clear at all, so it
@@ -2327,7 +2363,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # that evidence every cycle and make the underlying miss permanently
     # undiagnosable (guard-2260). Fix the bound claim first; keep the residue.
     #
-    # g-306-233: persist the failure so it is diagnosable from another box.
+    # : persist the failure so it is diagnosable from another box.
     #
     # The rc is the ONLY reliable failure signal here — measured, not inferred:
     # team-state-clear-in-flight.sh prints NOTHING on its failure paths (rc=2 ->
@@ -2341,7 +2377,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # close runs backgrounded whenever it exceeds the 2-minute Bash timeout, and the
     # harness bg task file does not capture a nested process's stderr — so the WARN
     # below is invisible even on the CLOSING agent's own box, which is stronger than
-    # g-306-219 concluded (it read the gap as cross-box only). The execution diary
+    #  concluded (it read the gap as cross-box only). The execution diary
     # is per-agent and sync_tier continuity, so a partner can read it: the exact
     # property whose absence made every past instance undiagnosable.
     #
@@ -2354,7 +2390,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # inlined `clear_out="$(bash ...)"` drops this site out of that scan — the
     # verify site goes uncounted and its --if-goal scoping stops being checked.
     # Measured, not predicted: the first version of this change was inlined and
-    # took both of that file's call-site tests red (g-306-233).
+    # took both of that file's call-site tests red ().
     local clear_rc=0 clear_out=""
     clear_out="$(
         bash "$SCRIPT_DIR/team-state-clear-in-flight.sh" --agent "$AGENT" --if-goal "$GOAL_ID" 2>&1
@@ -2393,21 +2429,21 @@ print(json.dumps({
         fi
     fi
 
-    # g-284-06 Step 4: Transition intent_state from complete to committed.
+    #  Step 4: Transition intent_state from complete to committed.
     # All three state stores (iteration-checkpoint phase_completed, aspirations
     # status/outcome_class, team-state in_flight clear) have now landed. The
     # committed marker tells the recovery hook that this iteration's verify
     # finished cleanly — no retry needed. Not on a DRAINED close, whose Step 0
-    # marker was not written either (g-375-146; see there).
+    # marker was not written either (; see there).
     if [[ "$GOAL_STATUS" == "completed" && -n "$OUTCOME" && -z "$DRAIN" ]]; then
         _checkpoint_update "$GOAL_ID" --set "intent_state=committed"
     fi
 
-    # ── Close-time dependent-defer recheck (g-115-2572, rb-3946 — ADVISORY) ──
+    # ── Close-time dependent-defer recheck (, rb-3946 — ADVISORY) ──
     # Scans open goals' defer_reason texts for references to the just-closed
     # goal (exact id OR >=2 significant title-token overlaps) and prints one
     # advisory line per hit so the LLM re-probes that defer premise-by-premise
-    # instead of waiting out the TTL (observed ~11h frozen on g-336-03/06/07).
+    # instead of waiting out the TTL (observed ~11h frozen on /06/07).
     # Surface-only: never mutates, never files; fail-open (`|| true` + the
     # script's own exit-0-on-error contract). completed-status closes only —
     # a blocked/skipped close cannot have satisfied anyone's defer premise.
@@ -2485,7 +2521,7 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
     fi
     # ── End Gate D OUTCOME telemetry ──────────────────────────────────────────
 
-    # ── post-verify executable slot (g-335-1709) ─────────────────────────────
+    # ── post-verify executable slot () ─────────────────────────────
     # Pattern B executable slot (domain-hooks.md): once a completed or blocked
     # close has written status, verify_verdict and outcome_class, the world may
     # act on the verify RESULT, e.g. record the execution's outcome in a shared
@@ -2499,21 +2535,21 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
             --outcome "$OUTCOME" --source "$SOURCE" || true
     fi
 
-    # ── Phase-6 spark imperative for NON-recurring deep closes (g-115-2416) ──
+    # ── Phase-6 spark imperative for NON-recurring deep closes () ──
     # recurring-close.sh emits an outcome-aware imperative + the
-    # pending_phase_6_spark WM sentinel for recurring deep closes (g-115-977 /
-    # g-115-1174). Non-recurring deep closes had NEITHER: Phase 6 sits between
+    # pending_phase_6_spark WM sentinel for recurring deep closes ( /
+    # ). Non-recurring deep closes had NEITHER: Phase 6 sits between
     # verify and state-update purely on LLM memory of digest ordering, and it
-    # drifted (observed miss: g-115-2404, journal OBLIGATION LATE 2026-07-16).
+    # drifted (observed miss: , journal OBLIGATION LATE 2026-07-16).
     # This phase emits the stdout imperative; the sentinel WRITE lives in
-    # do_state_update (g-115-2848 — see below).
+    # do_state_update ( — see below).
     #   - stdout imperative (visible in this turn's tool output) — HERE
     #   - pending_phase_6_spark sentinel — MOVED to do_state_update, which
     #     REQUIRES --outcome. Verify USED to make --outcome optional, so a call
     #     that omitted it left OUTCOME empty, this gate false, and the
-    #     g-115-2416 backstop silently no-op'd (observed g-115-2839: a deep
+    #      backstop silently no-op'd (observed : a deep
     #     non-recurring verify without --outcome wrote no sentinel; Phase 6 spark
-    #     skipped). That optionality is GONE as of g-115-4996 — do_verify now
+    #     skipped). That optionality is GONE as of  — do_verify now
     #     refuses the call outright — so this gate can no longer be silently
     #     falsified by an absent flag. The move STAYS correct: it is the right
     #     home on its own merits (state-update is where the outcome is
@@ -2521,19 +2557,19 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
     #     lines away for a write it can site correctly instead.
     #     Worth carrying: this was the SECOND consumer the optional flag
     #     silently disarmed, independent of the uncommitted-work gate that
-    #     motivated g-115-4996. One optional flag, two unrelated gates falsified,
+    #     motivated . One optional flag, two unrelated gates falsified,
     #     both failing SILENTLY and in the permissive direction.
     # Routine outcomes stay silent (skip-rule: spark is deep-only). Recurring
     # closes skip this block — recurring-close.sh writes the sentinel itself
     # with the POST-FLIP outcome, which this phase cannot know.
     if [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && "$IS_RECURRING" != "true" ]]; then
-        # In-turn prompt. Since g-115-4996 made --outcome required at do_verify's
+        # In-turn prompt. Since  made --outcome required at do_verify's
         # entry, OUTCOME is always populated here, so this fires on every deep
         # non-recurring close rather than only when the caller remembered the
         # flag. do_state_update's sentinel remains the backstop for the case this
         # stdout line is emitted but not acted on.
         if [[ -n "$DRAIN" ]]; then
-            # g-375-146: the drain closed ANOTHER session's unit, so no spark,
+            # : the drain closed ANOTHER session's unit, so no spark,
             # state-update or learning-gate phase is this iteration's to run for it.
             # Obeying the reducer's imperative below would run state-update for a
             # goal the drainer never executed: its counters, a second
@@ -2546,7 +2582,7 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
             # reducer-only (REDUCER_ONLY_PHASES). Emitting the reducer's
             # imperative here would contradict worker-loop Phase 4c and
             # invite a worker to run a phase it must skip (2026-08-16,
-            # g-115-6337 review). Say what the worker's next step IS.
+            #  review). Say what the worker's next step IS.
             echo "[iteration-close] NEXT (worker Body): spark for $GOAL_ID was captured in worker-loop Phase 3.5 (spark_capture; the reducer replays it) — do NOT invoke Skill(aspirations-spark). Continue to worker-loop Phase 4b (hand-off row) then Phase 5 (re-enter for the next unit)."
         else
             echo "[iteration-close] NEXT: Phase 6 spark REQUIRED for $GOAL_ID (outcome=deep, non-recurring) — invoke Skill(aspirations-spark) BEFORE the state-update phase. In-turn spark is recorded by spark-fire-dedup; the sentinel self-clears either way."
@@ -2554,7 +2590,7 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
     fi
     # ── End Phase-6 spark imperative ──────────────────────────────────────────
 
-    # Not on a DRAINED close: the checkpoint is the drainer's (g-375-146).
+    # Not on a DRAINED close: the checkpoint is the drainer's ().
     if [[ -z "$DRAIN" ]]; then
         _checkpoint_refresh verify "$GOAL_ID"
     fi
@@ -2570,7 +2606,7 @@ do_state_update() {
         echo "state-update: --goal, --source, --outcome required" >&2
         echo "  usage: iteration-close.sh --phase state-update --goal <id> --source <world|agent> --outcome <deep|routine>" >&2
         # THE FOUR OPTIONAL QUALITY FLAGS ARE NAMED HERE BECAUSE THEY ARE ONE-SHOT
-        # (g-115-4283). They were listed only in the top-level usage at the head of
+        # (). They were listed only in the top-level usage at the head of
         # this file, so an agent that consulted THIS per-phase line -- the careful
         # path -- saw a complete-looking invocation, omitted them, and silently
         # skipped the imp@k snapshot. Their absence is reported only AFTER a
@@ -2585,26 +2621,26 @@ do_state_update() {
     }
     echo "[iteration-close] state-update: goal=$GOAL_ID outcome=$OUTCOME"
 
-    # g-115-5001: read the goal record forward before reporting success over it.
+    # : read the goal record forward before reporting success over it.
     # Unconditional and on the success path — the whole defect is that every
-    # existing read sits behind rc!=0. g-115-5573: that read now REFUSES rather
+    # existing read sits behind rc!=0. : that read now REFUSES rather
     # than warning, so a phase can no longer report success over an open record.
     # Invoked BARE so `set -euo pipefail` (L65) turns the non-zero return into a
     # loud abort whose EXIT trap prints the verify-first retry command.
     # See _assert_verify_landed for the fail-open ladder.
     _assert_verify_landed "state-update"
 
-    # ── Phase-6 spark sentinel for NON-recurring deep closes (g-115-2848) ──
+    # ── Phase-6 spark sentinel for NON-recurring deep closes () ──
     # MOVED here from do_verify: do_state_update REQUIRES --outcome (validated
     # above), so OUTCOME is guaranteed present — unlike do_verify where --outcome
-    # is optional and an omission silently defeated the g-115-2416 backstop
-    # (g-115-2839: a deep non-recurring verify without --outcome wrote no
+    # is optional and an omission silently defeated the  backstop
+    # (: a deep non-recurring verify without --outcome wrote no
     # sentinel; Phase 6 spark was skipped). Recurring goals get their sentinel
     # from recurring-close.sh's end-of-script write (POST-FLIP outcome), so guard
     # on !recurring to avoid a double-write. Routine outcomes skip (spark is
     # deep-only).
     #
-    # DEDUP (g-115-3351 — the window is ELIMINATED here, not widened again).
+    # DEDUP ( — the window is ELIMINATED here, not widened again).
     # This sentinel is written AFTER the in-turn spark (Phase 6 runs between
     # verify and state-update), so fired_at < set_at is the NORMAL shape. The
     # read side used to absorb that with a lookback window, and that bound was
@@ -2652,7 +2688,7 @@ do_state_update() {
         # Telemetry: log the gap for EVERY non-recurring deep close, including
         # the ones that dedup correctly. Logging only the near-misses would keep
         # the sample censored at the bound; logging every gap is what removes the
-        # censoring and yields the real distribution (g-115-3351's third
+        # censoring and yields the real distribution ('s third
         # confirmation). gap_seconds is null when no in-turn fire was recorded.
         SG_GOAL="$GOAL_ID" SG_AGENT="${MIND_AGENT:-unknown}" SG_GAP="$_sp_gap" \
         SG_VERDICT="$_sp_verdict" SG_SETAT="$_sp_setat" \
@@ -2675,7 +2711,7 @@ with open(path, "a", encoding="utf-8") as f:
 # (.bash-inject-misses.jsonl) had the ignore rule and still grew unbounded.
 # Keep the newest KEEP lines once the file exceeds CAP. The distribution this
 # feeds is a recent-behavior question, so old rows carry no analytic value.
-# SINGLE-WRITER CONTRACT (fresh-eyes F-2, msg-20260728-193700 / g-115-4096):
+# SINGLE-WRITER CONTRACT (fresh-eyes F-2, msg-20260728-193700 / ):
 # this readlines-then-rewrite is UNLOCKED and therefore correct ONLY while
 # this site remains the sole writer of the file. That holds today: the file
 # is per-agent (session dir), this is the only write site in the repo
@@ -2711,7 +2747,7 @@ print(json.dumps({
     "summary":    os.environ.get("SUM", ""),
     "expires_at": os.environ["EXP"],
     "set_at":     os.environ.get("SETAT", ""),
-    # g-115-3351: names WHICH producer wrote this sentinel, so the consumer can
+    # : names WHICH producer wrote this sentinel, so the consumer can
     # drop its lower bound for this path only. recurring-close.sh writes no
     # producer field and keeps the bounded behavior, which is correct there.
     "producer":   "nonrecurring-state-update",
@@ -2730,7 +2766,7 @@ print(json.dumps({
     # ── End Phase-6 spark sentinel ──
 
     # ── Phase 4.25 PER-GOAL experience check for NON-recurring deep closes ──
-    # (g-115-4661.) The per-goal remedy already existed — it was wired to the one
+    # (.) The per-goal remedy already existed — it was wired to the one
     # path that needed it least. recurring-close.sh runs it keyed on the specific
     # goal_id; this path ran ONLY experience-staleness-check.sh (in
     # do_productivity_check below), which is STORE-level: it warns when the newest
@@ -2746,7 +2782,7 @@ print(json.dumps({
     #
     # Gated exactly like the spark sentinel above and for the same reason: this
     # phase REQUIRES --outcome (validated at function entry), whereas do_verify's
-    # is optional and an omission silently no-ops the write (g-115-2839). Reuses
+    # is optional and an omission silently no-ops the write (). Reuses
     # the $_su_is_recurring probe already computed for that block — recurring
     # goals get this from recurring-close.sh, so firing here too would double-write.
     #
@@ -2765,8 +2801,8 @@ print(json.dumps({
     fi
     # ── End Phase 4.25 per-goal experience check ──
 
-    # ── exp_capture drain: RETIRED here (g-306-280) — do not re-add ──
-    # ⚠ THE PREMISE BELOW IS FALSE — measured g-306-203, 2026-08-11. The
+    # ── exp_capture drain: RETIRED here () — do not re-add ──
+    # ⚠ THE PREMISE BELOW IS FALSE — measured , 2026-08-11. The
     # "concurrent worker Body had already shipped" claim was never true:
     # worker_retrospective.py has NO `experience` RUN_LANE and no reference to
     # exp_capture in ANY of its four revisions (RUN_LANES is ("team_state",
@@ -2780,7 +2816,7 @@ print(json.dumps({
     # of the false ownership claim and remains correct. The remedy is to BUILD
     # the `experience` lane in worker_retrospective.py, which is where both this
     # tombstone and body-merge.sh already say it lives. See body-merge.sh (~L25)
-    # for the same correction and the reason not to revert g-306-280.
+    # for the same correction and the reason not to revert .
     #
     # ── RESOLVED 2026-08-15 (measured, alpha worker cc-07). THE REMEDY LANDED,
     # so the two paragraphs above are HISTORY and no longer describe live state.
@@ -2793,7 +2829,7 @@ print(json.dumps({
     # above is kept for the placement reasoning, which is still right. Corrected
     # in body-merge.sh (~L41) in the same change.
     #
-    # CLOSED 2026-08-22 (g-306-327) — encoding_capture HAS a consumer now, and it
+    # CLOSED 2026-08-22 () — encoding_capture HAS a consumer now, and it
     # landed at the SAME site the exp_capture lane did, not here.
     # worker_retrospective.py RUN_LANES includes "encoding" (L133); ENC_SLOT =
     # "encoding_capture" (L164); `_lane_encoding` (L666) dispatched at L788;
@@ -2803,10 +2839,10 @@ print(json.dumps({
     # in the same change: wm.py (~L513), wm_write.py (~L113), body-merge.sh (~L57).
     # ORIGINAL (retained; its census discipline is still right):
     #   "STILL OPEN — encoding_capture, the LAST orphaned lane of the four, has no
-    #    consumer anywhere ... Owner: g-306-201 (HIGH, pending), half-shipped."
+    #    consumer anywhere ... Owner:  (HIGH, pending), half-shipped."
     #
     # ORIGINAL (retained verbatim; its first paragraph is the false one):
-    # A drain stood at this site (g-306-199) and was a DUPLICATE: a concurrent
+    # A drain stood at this site () and was a DUPLICATE: a concurrent
     # worker Body had already shipped the same capability as worker_retrospective.py's
     # `experience` RUN_LANE. Theirs wins on idempotency (goal-keyed
     # `retrospective_encoded` on the DURABLE SHARED goal record, vs this site's
@@ -2819,7 +2855,7 @@ print(json.dumps({
     # chained from core/scripts/body-merge.sh — still bash-owned, so guard-399's
     # "WHO executes it" test is satisfied without an LLM-elected SKILL.md line.
 
-    # g-115-453: session YAML lint (advisory). Catches malformed YAML in
+    # : session YAML lint (advisory). Catches malformed YAML in
     # <agent>/session/*.yaml at write-time rather than days later when a
     # downstream consumer (fresh-eyes-cadence-check, blocker-recheck, etc.)
     # silently swallows the YAMLError and fails open. Sister to guard-487
@@ -2831,7 +2867,7 @@ print(json.dumps({
     # state-update path keeps moving even if the lint script itself errors.
     bash "$SCRIPT_DIR/session-yaml-lint.sh" >/dev/null 2>&1 || true
 
-    # g-242-10: Phase 4.26 explicit-feedback gate (rb-472 / guard-415 writer-layer).
+    # : Phase 4.26 explicit-feedback gate (rb-472 / guard-415 writer-layer).
     # Refuse to mark the goal complete when retrieval ran but produced zero
     # positive signal (utilization_method=all_noise, or method=infer with
     # helpful=0). Override path: pass --no-retrieval-applicable "<reason>" to
@@ -2841,7 +2877,7 @@ print(json.dumps({
     # method=all_helpful, method=infer with helpful>0, stale-session-id
     # mismatch (fail-open). See core/scripts/phase-4-26-gate.py docstring.
     #
-    # PRODUCER FIRST (g-115-3123): run the utilization repair immediately BEFORE
+    # PRODUCER FIRST (): run the utilization repair immediately BEFORE
     # the gate that consumes its output. The repair previously lived only in
     # do_learning_gate — one full phase LATER — so every manifest reached this
     # gate with utilization_pending still true and no method recorded. Ordering
@@ -2870,8 +2906,8 @@ print(json.dumps({
     # environment, Python source is single-quoted so bash does no expansion.
     # Tier 1: read the combined compact index (fast-path, cached).
     # Tier 2: read source JSONL directly — bypasses subprocess.run which
-    # on Windows (a) hangs on large stdout (g-001-125, iter 52) and
-    # (b) doesn't propagate MIND_AGENT to child bash (g-001-127, iter 56).
+    # on Windows (a) hangs on large stdout (, iter 52) and
+    # (b) doesn't propagate MIND_AGENT to child bash (, iter 56).
     # Source JSONL is newline-delimited JSON, each line is one aspiration.
     local compact_file="$AGENT_DIR/session/aspirations-compact.json"
     local agent_jsonl="$AGENT_DIR/aspirations.jsonl"
@@ -2884,7 +2920,7 @@ print(json.dumps({
     # raises ModuleNotFoundError → python exits nonzero → the `||` fallback fires →
     # all 4 fields empty → category defaults to "uncategorized". The live manifest
     # of this bug was 9 consecutive goals written as "uncategorized" despite their
-    # compact records carrying explicit categories (g-115-175 finding, 2026-04-24).
+    # compact records carrying explicit categories ( finding, 2026-04-24).
     lookup="$(COMPACT="$compact_file" AGENT_J="$agent_jsonl" WORLD_J="$world_jsonl" SRC="$SOURCE" GID="$GOAL_ID" CORE_SCRIPTS="$CORE_ROOT/scripts" python3 -c '
 import json, os, sys
 gid = os.environ["GID"]
@@ -2965,17 +3001,17 @@ else:
     # Field order asp_id,recurring,category,work_class — category BEFORE
     # work_class so an empty work_class lands TRAILING. A bash read with a tab
     # IFS collapses empty MIDDLE fields on MSYS but preserves trailing. Reorder
-    # avoids the collapse. g-115-175 root cause (2026-04-24).
+    # avoids the collapse.  root cause (2026-04-24).
     # Do NOT write the ANSI-C tab quote in this comment. It sits inside a
     # single-quoted python block, so its two quote marks close and REOPEN the
     # bash string; an EVEN count still passes bash -n, which is why the prior
-    # wording survived undetected (guard-504, g-115-3565).
+    # wording survived undetected (guard-504, ).
     print(asp_id + "\t" + ("true" if rec else "false") + "\t" + cat + "\t" + wc)
 ' || { echo "[iteration-close] WARN: aspiration lookup for $GOAL_ID failed — asp_id/recurring/work_class/category unavailable, append will be skipped" >&2; echo $'\t\t\t'; })"
     # Split 4 tab-separated fields (asp_id, recurring, category, work_class).
     # Field order: category BEFORE work_class because work_class is the only
     # field that may be empty. Bash IFS=$'\t' read collapses middle empties
-    # on MSYS so empty must TRAIL. g-115-175 root cause (2026-04-24).
+    # on MSYS so empty must TRAIL.  root cause (2026-04-24).
     # work_class may be empty (pre-backfill goals, new categories not yet in
     # the mapping) — criterion 7e excludes empty work_class from both the
     # distribution and the bonus, so an empty string is a valid fail-open.
@@ -3005,7 +3041,7 @@ else:
         fi
         echo "\"$asp_id\"" | bash "$SCRIPT_DIR/wm-set.sh" aspiration_touched_last || echo "[iteration-close] WARN: wm-set aspiration_touched_last failed for $asp_id" >&2
 
-        # g-283-06: loop_state cross-session counter bump (post-g-283-04 mirror retirement).
+        # : loop_state cross-session counter bump (post- mirror retirement).
         # The retired LLM-side mirror at LOOP_CONTINUE used to write
         # loop_state.goals_completed and loop_state.productive_goals; without
         # this bump, productivity-stop-gate.sh's `goals_completed = loop_state.get(...)`
@@ -3013,19 +3049,19 @@ else:
         # Recurring-loop-state-mutate.py is the SSOT for goals_completed_this_session
         # (different field, _this_session suffix); this writer covers the cross-session
         # field both recurring and non-recurring paths need to advance.
-        # Cross-references: g-283-04 (the regression), g-283-03 (shape-invariance test
+        # Cross-references:  (the regression),  (shape-invariance test
         # that passed despite this gap — counter-advance now pinned in
         # test_loop_state_counter_advance.py).
         # cygpath: same pattern as recurring-precondition-sweep.py invocation below —
         # convert SCRIPT_DIR to Windows path for python3 on Windows.
-        # g-115-664: pass --goal-id so the helper can refuse a double-bump on
+        # : pass --goal-id so the helper can refuse a double-bump on
         # state-update retry (bravo session 66 saw rc=127 → retry → double-bump).
         # >>> RELOCATED (zeta s80 freeze-fix): the loop_state bump is now an
         # UNCONDITIONAL call AFTER this block's `fi` - it must advance on every
         # state-update close, not only when the aspiration lookup above succeeds.
         # See the `[[ -n "$GOAL_ID" ]]` bump just past the block close.
 
-        # g-001-217: sessions_active counter increment (Phase 8.1 implementation).
+        # : sessions_active counter increment (Phase 8.1 implementation).
         # The aspirations-loop-digest.md:154 pseudocode "asp.sessions_active += 1"
         # had no bash writer for months — all 17 active aspirations stuck at 0.
         # Maturity gate (aspirations.py:2031) and stalled-detection (precheck-eval.py:399)
@@ -3039,7 +3075,7 @@ else:
 try: print(json.load(sys.stdin).get("session_count",0))
 except: print(0)' 2>/dev/null)" || true
         # Capture, then default: a fallback inside the $(...) would APPEND a
-        # second 0 after python's own (g-115-11570).
+        # second 0 after python's own ().
         case "$sa_session_count" in ''|*[!0-9]*) sa_session_count=0;; esac
         local sa_track="$AGENT_DIR/session/aspirations-incremented-session-${sa_session_count}.txt"
         if ! grep -qx "$asp_id" "$sa_track" 2>/dev/null; then
@@ -3062,7 +3098,7 @@ except: print(0)' 2>/dev/null)" || true
     fi
 
     # LOOP-STATE FREEZE FIX (zeta s80, 2026-06-01): the cross-session loop_state
-    # counter bump (g-283-06) runs here UNCONDITIONALLY, decoupled from the
+    # counter bump () runs here UNCONDITIONALLY, decoupled from the
     # aspiration-lookup gate above. It was previously nested inside
     # `[[ -n "$asp_id" && -n "$recurring" ]]`, so whenever that lookup returned
     # hit=None (goal not in COMPACT or source JSONL), the entire block - including
@@ -3071,14 +3107,14 @@ except: print(0)' 2>/dev/null)" || true
     # goals kept closing; productivity-stop-gate read a frozen counter; session
     # counters reset on every compaction because the checkpoint captured the null.
     # The bump only needs $OUTCOME + $GOAL_ID (--goal is required for state-update)
-    # and --goal-id gives idempotency (g-115-664), so an unconditional placement
+    # and --goal-id gives idempotency (), so an unconditional placement
     # cannot double-bump on retry. The wm-append (goals_completed_this_session)
     # and sessions_active writers genuinely need asp_id and correctly stay inside
     # the lookup-gated block above.
     if [[ -n "$GOAL_ID" ]]; then
         local _lsbc
         _lsbc="$(_winpath "$SCRIPT_DIR/loop-state-bump-counters.py")"
-        # g-115-1785: pass --recurring false ONLY for a confirmed non-recurring
+        # : pass --recurring false ONLY for a confirmed non-recurring
         # goal so loop-state-bump-counters.py ALSO owns the non-recurring Block
         # A/B/C/D streak mutation (the streaks previously had a recurring bash
         # writer but no non-recurring one — the digest's LLM-manual path drifted
@@ -3086,21 +3122,21 @@ except: print(0)' 2>/dev/null)" || true
         # recurring-loop-state-mutate.py via recurring-close.sh; passing the flag
         # for them would DOUBLE-apply. Unknown ("" — the aspiration lookup above
         # failed) → omit the flag → skip streaks (fail-safe: no corruption, the
-        # streak just doesn't advance this once, exactly as pre-g-115-1785).
+        # streak just doesn't advance this once, exactly as pre-).
         # $recurring is the local set by the lookup at the top of this function.
         local _rec_flag=()
         [[ "${recurring:-}" == "false" ]] && _rec_flag=(--recurring false)
         python3 "$_lsbc" --outcome "$OUTCOME" --goal-id "$GOAL_ID" "${_rec_flag[@]}" \
             || echo "[iteration-close] WARN: loop-state-bump-counters failed for $GOAL_ID (fail-open; productivity-gate may stay stale this iteration)" >&2
-        # g-115-1470: the bump always exits 0 (fail-open at every layer), so rc
+        # : the bump always exits 0 (fail-open at every layer), so rc
         # CANNOT detect a silent no-op (stale-lock-steal / WM-write failure under
-        # the OneDrive+daemon background latency of guard-685 / g-115-1349). When
+        # the OneDrive+daemon background latency of guard-685 / ). When
         # do_state_update BACKGROUNDS on a deep close, the bump's stderr WARN is
         # dropped from the task-output file, so the undercount is invisible and
         # biases productivity-stop-gate math. Re-read the idempotency list: when
         # GOAL_ID is confidently absent the bump did not take -> record it DURABLY
         # (a queryable ledger that survives the lost stderr) and re-fire ONCE
-        # foreground. The re-fire is idempotent (g-115-664: counted_goals_this_session
+        # foreground. The re-fire is idempotent (: counted_goals_this_session
         # membership gate per rb-1823), so a spurious re-fire after a torn verify
         # read is a harmless no-op.
         if ! python3 "$_lsbc" --verify-counted "$GOAL_ID" 2>/dev/null; then
@@ -3114,7 +3150,7 @@ except: print(0)' 2>/dev/null)" || true
     echo "\"$SOURCE\"" | bash "$SCRIPT_DIR/wm-set.sh" current_goal_source || echo "[iteration-close] WARN: wm-set current_goal_source failed" >&2
 
     _append_recent_completion "${SUMMARY:-completed}"
-    # g-284-06: team-state-clear-in-flight MOVED to do_verify Step 3. The
+    # : team-state-clear-in-flight MOVED to do_verify Step 3. The
     # canonical writers of agent_status.<self>.last_active are still:
     # cmd_in_flight (claim), cmd_clear_in_flight (now invoked from do_verify
     # + release/skip paths), aspirations/SKILL.md Phase -0.5 (per-iteration
@@ -3122,7 +3158,7 @@ except: print(0)' 2>/dev/null)" || true
     # re-add a clear here — duplicating it in state-update reopens the
     # 3-store split-brain window between the verify writes and this point.
 
-    # Journal entry — delegated to journal-append.sh (g-248-35, rb-428 family).
+    # Journal entry — delegated to journal-append.sh (, rb-428 family).
     # The wrapper handles markdown templating, citation scan, and journal-index
     # merge/add fallback as a single bash-enforced unit. See journal-append.sh
     # for the section-header contract and the active_context session resolution.
@@ -3135,7 +3171,7 @@ except: print(0)' 2>/dev/null)" || true
     # the influence line (no JSON layer, no parsing).
     _retrieval_influence="$(bash "$SCRIPT_DIR/wm-read.sh" retrieval_influence_last 2>/dev/null || echo "")"
     [[ "$_retrieval_influence" == "null" ]] && _retrieval_influence=""
-    # --work-class (g-317-15): pass the already-resolved work_class so
+    # --work-class (): pass the already-resolved work_class so
     # journal-append.sh can derive the FW-5 value-framing presentation label.
     # Additive + fail-open: empty work_class -> flag omitted -> the writer
     # falls to the outcome_class's `unclassified` framing. No existing field
@@ -3152,7 +3188,7 @@ except: print(0)' 2>/dev/null)" || true
     # carry-over from this iteration.
     echo 'null' | bash "$SCRIPT_DIR/wm-set.sh" retrieval_influence_last >/dev/null 2>&1 || true
 
-    # g-280-03: iteration-commit wiring. Wraps post-execution.md Step 2
+    # : iteration-commit wiring. Wraps post-execution.md Step 2
     # commit ceremony for the Mind repo (PROJECT_ROOT). Skipped on routine
     # outcomes by the script's own routine-no-op gate. Fail-open: a commit
     # failure (sensitive-pattern-only changes, dirty working tree owned by
@@ -3217,18 +3253,18 @@ print(title or "")
         # when iteration-commit no-ops. fail-open via the `|| true` above.
         echo "[iteration-close] iteration-commit: $_commit_output"
 
-        # g-115-4252: surface attribution DROPS at the close boundary.
+        # : surface attribution DROPS at the close boundary.
         # The drop WARNs live inside $_commit_output, which is echoed as ONE
         # merged multi-line blob under a single prefix — and is lost entirely
         # when this phase call backgrounds past the 2-minute Bash timeout. A
         # dropped file is then silently absent from the commit, and the only
         # diagnostic left afterwards is a grep of the committer's
         # session/uncommitted-edits.jsonl — which is INVERTED BY CONSTRUCTION:
-        # iteration-commit.sh's post-commit clear (its g-115-697 block) prunes
+        # iteration-commit.sh's post-commit clear (its  block) prunes
         # rows whose path WAS committed and deliberately preserves rows whose
         # path was NOT. So a retained file greps to 0 rows and a dropped file
         # greps to 1, whatever the exemption predicate actually did. That
-        # inversion was reproduced against the production clear in g-115-4252,
+        # inversion was reproduced against the production clear in ,
         # after it had already produced one wrong root-cause ("the predicate
         # does not match its own message"). Two channels, because one is not
         # enough: stdout for the in-turn reader, execution-diary for survival
@@ -3256,11 +3292,11 @@ print(json.dumps({
 ' | bash "$SCRIPT_DIR/execution-diary.sh" append || true
         fi
 
-        # g-115-1178: extract commit_sha from iteration-commit's JSON output so
+        # : extract commit_sha from iteration-commit's JSON output so
         # the post-state-update gate (Step 8.78 below) scopes its fresh-eyes
         # file-detection to exactly the files THIS commit landed, instead of
         # re-deriving from a working tree that may carry partner WIP at neutral
-        # paths (the stranded-partner false-positive class, g-115-1154). The
+        # paths (the stranded-partner false-positive class, ). The
         # function-scoped local is read by the gate call further down.
         # _commit_output is 2>&1-merged (INFO/warning lines + a trailing JSON
         # line); per guard-559 parse ONLY a line that is itself valid JSON —
@@ -3286,14 +3322,14 @@ for line in sys.stdin:
 print(sha)
 ' 2>/dev/null || true)"
 
-        # g-115-746: extend the commit ceremony beyond PROJECT_ROOT to sibling
+        # : extend the commit ceremony beyond PROJECT_ROOT to sibling
         # product repos under AGENT_WRITE_PATH (resolved from <agent>/local-
         # paths.conf). The pre-existing --repo "$PROJECT_ROOT" call covers the
-        # Mind repo only; the helper covers Ayoai-Environment-Server, Ayoai-
-        # Roblox-Integration, and any other product repo placed under the
+        # Mind repo only; the helper covers sibling product repos (widget-service,
+        # widget-client) and any other product repo placed under the
         # configured write root. Closes the post-execution.md Step 2 gap that
-        # produced the 2026-05-14 g-250-85 uncommitted-product-code incident
-        # (LOGIT zero-clamp fix sat 3 days until g-115-744 recovery).
+        # produced the 2026-05-14  uncommitted-product-code incident
+        # (LOGIT zero-clamp fix sat 3 days until  recovery).
         # Fail-open: missing AGENT_WRITE_PATH or a per-repo commit failure
         # MUST NOT block state-update; the helper logs each result and
         # returns 0.
@@ -3319,7 +3355,7 @@ print(sha)
 
     _checkpoint_refresh state_update "$GOAL_ID"
 
-    # Owed-close sentinel (g-115-11905): state-update has landed, so the close is
+    # Owed-close sentinel (): state-update has landed, so the close is
     # no longer owed from here. Sited on the checkpoint's own phase_completed stamp
     # so the two durable records cannot disagree, and gated like the write in
     # do_verify (the spark sentinel's gate; $_su_is_recurring is set above).
@@ -3328,7 +3364,7 @@ print(sha)
         _clear_close_owed_sentinel
     fi
 
-    # Step 8.78 Post-State-Update Gate (g-248-17, rb-428 pattern).
+    # Step 8.78 Post-State-Update Gate (, rb-428 pattern).
     # Script-without-caller drift fix: the gate itself (post-state-update-gate.sh)
     # was extracted from aspirations-state-update/SKILL.md:600 but its caller
     # never ported into iteration-close.sh — gate went unfired for 7 days
@@ -3343,14 +3379,14 @@ print(sha)
         # Preserve stderr to log instead of silencing — gate-failed and
         # gate-no-fire were indistinguishable when 2>/dev/null swallowed
         # tracebacks/permission errors. Same fix shape as the audit-pass
-        # call below (g-240-70 lineage); fail-open behavior unchanged
+        # call below ( lineage); fail-open behavior unchanged
         # because `|| echo '{"fired":false}'` still fires on non-zero
-        # exit. (g-240-79, fresh-eyes finding from g-001-04 iter-14.)
+        # exit. (, fresh-eyes finding from  iter-14.)
         mkdir -p "$CORE_ROOT/logs"
-        # COMMIT_SHA (g-115-1178): scope the gate to the files iteration-commit
+        # COMMIT_SHA (): scope the gate to the files iteration-commit
         # just committed. Empty when iteration-commit no-op'd or parse failed →
         # gate falls back to working-tree scope (backward-compatible).
-        # GOAL_ID (g-115-2030): lets the gate union in mid-goal commits stamped
+        # GOAL_ID (): lets the gate union in mid-goal commits stamped
         # "(goal-id)" by iteration-commit — the close-time sha alone missed
         # Phase-4 commits (e.g. daemon-restart commits) entirely.
         gate_json=$(COMMIT_SHA="${_commit_sha:-}" GOAL_ID="${GOAL_ID:-}" bash "$SCRIPT_DIR/post-state-update-gate.sh" deep 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || echo '{"fired":false}')
@@ -3359,7 +3395,7 @@ print(sha)
         if [[ "$fired" == "true" ]]; then
             # Write WM signal the LLM residue checklist consumes. Storing the full
             # gate JSON preserves the files list + reason for the dispatcher.
-            # Stamp set_at (g-115-1553) so the stale-sentinel canary's Investigate
+            # Stamp set_at () so the stale-sentinel canary's Investigate
             # diagnostic can report when the sentinel was armed vs when the
             # consumer last dispatched. The canary's FIRING logic keys on the
             # consumer's fresh_eyes_last_dispatch advancing (not on set_at) — but
@@ -3367,7 +3403,7 @@ print(sha)
             # stamp injection errors, write the un-stamped gate_json unchanged.
             local gate_json_stamped
             gate_json_stamped=$(echo "$gate_json" | python3 -c "import json,sys,datetime; d=json.load(sys.stdin); d['set_at']=datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S'); sys.stdout.write(json.dumps(d))" 2>/dev/null || echo "$gate_json")
-            # MERGE, do not overwrite (g-115-4244; found by echo, board
+            # MERGE, do not overwrite (; found by echo, board
             # msg-20260730-113233-echo-5163 F-003). This write used to be an
             # unconditional wm-set on a slot that holds ONE payload, so two deep
             # closes back-to-back — the normal cadence of a productive session —
@@ -3403,7 +3439,7 @@ print(sha)
         fi
     fi
 
-    # Step 8.79a Branch-landed advisory (g-115-3838). ADVISORY, never blocking.
+    # Step 8.79a Branch-landed advisory (). ADVISORY, never blocking.
     #
     # guard-1548 has documented "a completed status is not evidence the
     # deliverable reached main" for a while: retrieval_count 31, times_helpful 0
@@ -3419,7 +3455,7 @@ print(sha)
     # default branch?" via `git branch -r --contains` (the branch-enumeration
     # form the goal preferred over PR-listing, which is blind to a branch pushed
     # without one) and already separates stranded_open_pr from the weaker
-    # stranded_no_pr. --goal + --no-fetch (g-115-3838) are what make it callable
+    # stranded_no_pr. --goal + --no-fetch () are what make it callable
     # for ONE goal at close time.
     #
     # --min-age-minutes 0 is REQUIRED: the goal just closed, so it is far younger
@@ -3429,7 +3465,7 @@ print(sha)
     # not scale with --goal (57 repos regardless) and costs ~24s vs ~1s without.
     # It is sound HERE specifically because this box just pushed, so local
     # origin/* refs already reflect it; the scheduled 24h sweep must keep
-    # fetching to catch OTHER boxes' pushes (g-115-2660).
+    # fetching to catch OTHER boxes' pushes ().
     #
     # ADVISORY by deliberate choice: a hard refusal would wedge the loop whenever
     # review is legitimately outstanding, and every sibling in this family is
@@ -3458,7 +3494,7 @@ print(sha)
         # union. guard-1802: diff the consumer's predicate against the producer's
         # population and measure what it EXCLUDES — a subset predicate and a
         # genuinely clean queue emit the identical all-clear.
-        # THIRD partition, g-115-6060: `benign_squash_merged` is read here and
+        # THIRD partition, : `benign_squash_merged` is read here and
         # deliberately EXCLUDED from the warning count rather than unioned in.
         # It is landed work — a squash-merge rewrites the sha, so the goal's own
         # commit is off-default permanently even though the deliverable shipped.
@@ -3470,7 +3506,7 @@ print(sha)
         # in this comment: the parity test strips comments precisely so a
         # documented-but-unread key cannot pass for a handled one.
         _benign_n=$(echo "$_landed_json" | python3 -c "import json,sys; d=json.load(sys.stdin); print(len(d.get('benign_squash_merged') or []))" 2>/dev/null || echo 0)
-        # FOURTH partition, g-115-7881. stranded_deploy_held was not referenced
+        # FOURTH partition, . stranded_deploy_held was not referenced
         # here at all, so work parked behind an ACTIVE deploy hold produced an
         # advisory byte-identical to the one a genuinely clean queue produces —
         # the same guard-1802 subset blindness this block already records being
@@ -3524,7 +3560,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
         fi
     fi
 
-    # Step 8.79 Compounding-knowledge metric emission (g-303-35, design Section 6).
+    # Step 8.79 Compounding-knowledge metric emission (, design Section 6).
     # SHIPS DORMANT: compounding-events.py emit SELF-GATES on
     # compounding_metric.enabled (default OFF in aspirations.yaml) -- when the flag
     # is OFF this no-ops and writes nothing (one fast python invocation in the
@@ -3554,7 +3590,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # Step 8.8-8.10 Scripted Audit Pass: velocity + backpressure + temporal-credit +
     # relative-advantage. Restores improvement-velocity.yaml updates that were
     # silently omitted when the LLM-executed pseudocode was consolidated into this
-    # script (rb-428 bash-consolidation-drift family, g-115-173). Left the tracker
+    # script (rb-428 bash-consolidation-drift family, ). Left the tracker
     # blind for 5.9 days before the hole was detected. Runs for both routine and
     # deep — state-update-audit.py handles outcome-class dispatch internally.
     # Fail-open: a script error never blocks state-update.
@@ -3562,11 +3598,11 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # is preserved — previously `>/dev/null 2>&1` destroyed the diagnostic when
     # the call failed, leaving operators with only the WARN line and no reason.
     # The original fix (iter 31, rb-428 family) resolved silent-drift by adding
-    # this call; g-240-70 restores the diagnostic so a re-silent failure is
+    # this call;  restores the diagnostic so a re-silent failure is
     # recoverable without re-running with strace. bravo fresh-eyes finding
     # msg-bravo-309 (2026-04-24 iter 37) documented the swallow.
     #
-    # g-115-228 (rb-428 twin): the previous incarnation of this call passed only
+    #  (rb-428 twin): the previous incarnation of this call passed only
     # --goal/--outcome-class/--category. compute_learning_value (state-update-audit.py:69)
     # requires 4 quality inputs that argparse silently defaulted to 0/false →
     # learning_value=0.0 across 206/206 goals (week 17). Forward the flags when
@@ -3580,12 +3616,12 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # different counter). One auto-detect + validate pass; both consumers below
     # read the validated TREE_UPDATED.
     #
-    # Auto-detect (g-273-20, alpha session-60): if --tree-updated was NOT
+    # Auto-detect (, alpha session-60): if --tree-updated was NOT
     # passed by the caller, probe iteration-checkpoint.json:selected_at
     # against tree .md mtimes. When the LLM edited tree but forgot to pass
     # --tree-updated (LLM-residue), this auto-promotes TREE_UPDATED=true so
     # the gate short-circuits as it should. Observed iter-17/19/20 fired
-    # force_tree_encoding=true three times in a row despite g-273-18 doing
+    # force_tree_encoding=true three times in a row despite  doing
     # legitimate encoding — every state-update call omitted the flag.
     # Fail-open: missing checkpoint, parse errors, OS errors all leave
     # TREE_UPDATED unchanged.
@@ -3598,14 +3634,14 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
             fi
         fi
     fi
-    # Validation (g-115-464): when --tree-updated was passed (explicitly OR by
+    # Validation (): when --tree-updated was passed (explicitly OR by
     # auto-detect) AND --tree-updated-override is NOT set, probe tree-edit-since.py
     # against the iteration anchor. On mismatch (no tree edit detected since the
     # anchor), warn loudly and IGNORE the flag — set TREE_UPDATED=false.
     # tree-encoding-drift-gate is the SINGLE WRITER for goals_since_last_tree_update;
     # state-update-audit consumes --tree-updated as a learning_value quality input.
     # Resetting either on a non-tree edit silently corrupts the signal.
-    # Observed bravo iter 12 (g-115-429): --tree-updated --artifacts-count 1 passed
+    # Observed bravo iter 12 (): --tree-updated --artifacts-count 1 passed
     # for an 8-line _fileops.py edit (no tree change) — counter reset to 0 despite
     # zero tree work. Agent under context pressure may pass --tree-updated
     # reflexively meaning "updated something" rather than "touched the tree" —
@@ -3627,7 +3663,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
             # (tree-front-matter-sync.py), while `source:` is rotated by the
             # authoring skill in its own content — so a sed / heredoc / daemon /
             # merge / pull write leaves a stale stamp on a node it genuinely
-            # encoded. Measured g-115-9689 (bravo, box cc-05, 2026-09-11): a node
+            # encoded. Measured  (bravo, box cc-05, 2026-09-11): a node
             # carrying zeta's session beside bravo's source was skipped here and
             # a real encoding iteration got no learning_value credit. Mechanism
             # in tree-edit-since.py's AUTHORSHIP docstring. Naming the reason is
@@ -3656,12 +3692,12 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
         fi
     fi
 
-    # --findings-count auto-derive (g-115-3844). guard-399: a "the LLM must
+    # --findings-count auto-derive (). guard-399: a "the LLM must
     # pass X at step N" instruction needs a bash baseline or it does not fire.
     # guard-1235's own recovery advice is to ABSORB the loss, which is correct
     # given the old wiring and wrong as a permanent state — the miss is silent
     # and recurs by construction. --tree-updated has had a baseline since
-    # g-273-20 (the auto-detect ~40 lines above); the other three quality flags
+    #  (the auto-detect ~40 lines above); the other three quality flags
     # are pure pass-through (parsed L638-640, forwarded L266-268) and are
     # exactly the three that go silently missing.
     #
@@ -3678,7 +3714,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     #  1. Only when the caller passed nothing. An explicit --findings-count is
     #     an observation and always beats a derivation.
     #  2. Only a count > 0 is adopted. Passing `--findings-count 0` would flip
-    #     this close out of the deliberate velocity_unmeasured_skip (g-115-2441
+    #     this close out of the deliberate velocity_unmeasured_skip (
     #     — skip rather than record a false 0.0) into a MEASURED close whose
     #     quality inputs are all zero. That is strictly worse than absent.
     #  3. Fail-open. Missing checkpoint, unparseable anchor, diary read error,
@@ -3714,7 +3750,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # Exit-code contract (state-update-audit.py main() / HARD_FAIL_FLAGS):
     # 0=clean OR informational flags only, 1=a HARD_FAIL_FLAGS member was
     # raised, 2=input error.
-    # CORRECTED g-115-5086: this comment read "1=FLAGS RAISED (audit ran fully;
+    # CORRECTED : this comment read "1=FLAGS RAISED (audit ran fully;
     # snapshot recorded)". That was true only BEFORE the HARD_FAIL_FLAGS
     # partition (when the script did `exit(1 if flags else 0)`); afterwards rc=1
     # means precisely the opposite — HARD_FAIL_FLAGS is documented in that file
@@ -3724,10 +3760,10 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # The previous form treated ANY nonzero
     # as failure and swallowed stdout — every flagged close (rollbacks_applied,
     # dead_ends_registered, …) lost its advisory signal and misreported
-    # "snapshot not recorded" (g-115-1945: 2+ consecutive false WARNs on
+    # "snapshot not recorded" (: 2+ consecutive false WARNs on
     # zeta/cc-02 closes; standalone repro passed because state had 0 flags).
     local audit_out audit_rc audit_flags
-    # set -e-safe rc capture (g-115-1945 follow-up): `var=$(cmd) ; rc=$?` dies
+    # set -e-safe rc capture ( follow-up): `var=$(cmd) ; rc=$?` dies
     # at the assignment under `set -euo pipefail` (L53) before rc=$? runs —
     # every FLAG-RAISING close (audit rc=1 by design) killed state-update here,
     # skipping the metric/drift gates below. `|| audit_rc=$?` captures without
@@ -3737,7 +3773,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     if [[ $audit_rc -eq 1 ]]; then
         audit_flags="$(printf '%s' "$audit_out" | python3 -c 'import json,sys; print(",".join(json.load(sys.stdin).get("flags",[])))' 2>/dev/null || echo "unparsable")"
         if [[ "$audit_flags" == "unparsable" ]]; then
-            # g-115-5086. rc=1 with UNPARSEABLE stdout is a CRASH, not a flagged
+            # . rc=1 with UNPARSEABLE stdout is a CRASH, not a flagged
             # run: an uncaught raise makes Python print a traceback and exit 1,
             # and that 1 COLLIDES with this script's designed rc=1. The old
             # single-line form printed this case under "audit ran + snapshot
@@ -3762,13 +3798,13 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     elif [[ $audit_rc -ne 0 ]]; then
         echo "[iteration-close] WARN: state-update-audit.sh failed rc=${audit_rc} (non-fatal — velocity/backpressure snapshot not recorded for $GOAL_ID)" >&2
     fi
-    # g-115-2441: unmeasured-skip is rc=0 (the audit completed — it
+    # : unmeasured-skip is rc=0 (the audit completed — it
     # deliberately skipped the snapshot), so it never reaches the rc=1
     # advisory above. Surface it explicitly or unflagged closers never learn
     # why their deep closes stopped appearing in the velocity series.
     if [[ "$audit_out" == *velocity_unmeasured_skipped* ]]; then
         echo "[iteration-close] LLM-ACTION: deep close UNMEASURED — no § STATE-UPDATE quality flags passed; imp@k snapshot SKIPPED instead of recording a false 0.0 (g-115-2441)." >&2
-        # g-115-3480: "pass the flags" is not an available action by the time this
+        # : "pass the flags" is not an available action by the time this
         # renders — the phase has already journalled, committed and cleared
         # in_flight, and re-running --phase state-update to supply them would
         # append a SECOND journal entry and a second iteration commit. Name the
@@ -3780,7 +3816,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
         echo "  Do NOT run it after a MEASURED close. g-115-4542 (2026-08-09) added a --close-key (goal_id:selected_at, derived inside state-update-audit.py) so a repeat snapshot IS suppressed rather than double-weighted -- but ONLY while the iteration checkpoint is live. do_productivity_check() deletes that checkpoint, after which _close_key fails open to empty, the flag is omitted, and a second entry double-weights this goal across the 5/10/20 rolling averages. Run it ONLY when you saw this advisory." >&2
     fi
 
-    # Step 8.79 Post-State-Update METRIC Gate (g-115-724, rb-917 content-gate
+    # Step 8.79 Post-State-Update METRIC Gate (, rb-917 content-gate
     # sibling). Counter-gate sibling to post-state-update-gate.sh (above) and
     # tree-encoding-drift-gate.sh (below) catch "LLM skipped the encoding step
     # entirely" by counting occurrences. This content-gate catches "LLM did
@@ -3796,10 +3832,10 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # assignment below: $SUMMARY when a caller passed --summary, else the goal
     # record outcome_note. On the loop path $SUMMARY is always empty, so the
     # record outcome_note is what is scanned on every normal closure. Name the
-    # scanned input by that precedence, not by one branch of it (g-115-5104).
+    # scanned input by that precedence, not by one branch of it ().
     #
-    # Canonical incident (g-115-707): alpha closed g-250-78 with measurable
-    # production metrics (jose 1.8x 690->1245, RichmondKey 2x, BT failures 0
+    # Canonical incident (): alpha closed  with measurable
+    # production metrics (metric-a 1.8x 690->1245, metric-b 2x, failure count 0
     # vs 69 baseline) in outcome_note prose — verification:null, no bash gate
     # inspected the content, encoding lagged ~50 min until manual catch.
     #
@@ -3811,7 +3847,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
         # empty outcome_note as no-op (below-threshold). Pass via stdin to
         # avoid argv quoting issues on multi-line prose.
         #
-        # g-115-5157: $SUMMARY IS EMPTY HERE ON EVERY NORMAL CLOSURE, and until
+        # : $SUMMARY IS EMPTY HERE ON EVERY NORMAL CLOSURE, and until
         # 2026-08-08 that was the whole input. state-update is a SEPARATE
         # invocation from verify, and measured across .claude/skills + core/scripts,
         # ZERO state-update call sites pass --summary (verify has one). So this
@@ -3857,27 +3893,27 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
         fi
     fi
 
-    # Step 8.79a Shipped-claim STORE-CONTENT check (g-115-7299; g-326-585
+    # Step 8.79a Shipped-claim STORE-CONTENT check (; 
     # incident). Third member of the artifact family, and the only one that
     # reads CONTENT. Its two siblings both pass cleanly on the incident:
     #   - goal-completion-artifact-gate (at cmd_update_goal status=completed)
     #     scans title + description, tests Path.exists() on the LOCAL disk, and
     #     its ARTIFACT_PATH_RE roots exclude world/scripts;
     #   - the metric gate above scans the same note but only for NUMBERS.
-    # g-326-585 closed `completed` claiming a `--direct` mode and a
+    #  closed `completed` claiming a `--direct` mode and a
     # probe_direct() had been added to zakpod1-pp-aging-probe.py. The STORE's
     # world/scripts/zakpod1-pp-aging-probe.py (24,976 B, byte-identical to the
     # local mirror) contains neither, and its own docstring argues the opposite
     # design ("Direct-port is unreachable off-pod, full stop"). A downstream
-    # acceptance goal (g-326-586) was filed against a mode that does not exist.
+    # acceptance goal () was filed against a mode that does not exist.
     #
     # WHY HERE AND NOT AT CLOSE TIME. The note is frequently absent when the
     # status flips — measured 2026-08-22: 5 of 21 completed goals sampled
-    # carried a 0-byte outcome_note, and g-326-469's own note records
+    # carried a 0-byte outcome_note, and 's own note records
     # "Completed by alpha 2026-08-19T23:14:05 with an EMPTY outcome_note",
     # filled in by a second agent the next day. A close-time note gate is
     # inert on that population. do_state_update is the later phase that
-    # already re-reads the record's CURRENT note (g-115-5157), so the note is
+    # already re-reads the record's CURRENT note (), so the note is
     # most likely populated here.
     #
     # NOT gated on outcome_class or category (unlike the metric gate): a
@@ -3919,7 +3955,7 @@ print('; '.join(
     fi
 
     # Step 8.79c IDEA-CAPTURE: mechanical Actionable-Findings scan of the
-    # outcome_note (g-357-108). The user's standing complaint: an agent states a
+    # outcome_note (). The user's standing complaint: an agent states a
     # recommendation / follow-up / idea at close ("RECOMMENDATION: create 3
     # feature goals") and it dies in the note — never filed, never actioned. The
     # historical Step 8.5 gate scanned only the tree-INSIGHT and only when the
@@ -3927,7 +3963,7 @@ print('; '.join(
     # starvation class). This makes the capture MECHANICAL and fed the right
     # input: do_state_update runs on every non-recurring reducer close, and it
     # already re-reads the CURRENT note (the _sc_note block above uses it), so
-    # the note is populated here (g-115-5157). findings-gate --scan-outcome-note
+    # the note is populated here (). findings-gate --scan-outcome-note
     # reads the durable record itself and files Idea/Unblock goals with its own
     # dedup (title + origin_signal idea:<src>), so a double-scan with the LLM's
     # tree-insight Step 8.5 never double-files.
@@ -3981,7 +4017,7 @@ print('; '.join(
         fi
     fi
 
-    # Phase 8.0.5/8.0.6 bash-enforcement (g-248-75, rb-428 family).
+    # Phase 8.0.5/8.0.6 bash-enforcement (, rb-428 family).
     # Tree-encoding drift sentinel was LLM-residue: 'IF goals_since_last_tree_update
     # >= 3: wm-set force_tree_encoding=true; reset.' Observed iter-101 alpha
     # session 58 (2026-04-25): counter=8 but sentinel=False — silently dropped
@@ -3992,10 +4028,10 @@ print('; '.join(
     # core/config/aspirations.yaml:tree_encoding_drift_threshold (default 3).
     # Fail-open: read/write errors never block state-update.
     #
-    # --tree-updated pass-through (g-115-282, iter-141 felt-sense Lane 4):
+    # --tree-updated pass-through (, iter-141 felt-sense Lane 4):
     # When the caller signals --tree-updated, the gate short-circuits to
     # counter=0 without setting the sentinel. The original heuristic 'IF
-    # tree_encoded: reset ELSE +=1' was abandoned at g-248-75 because no
+    # tree_encoded: reset ELSE +=1' was abandoned at  because no
     # concrete tree-encoded signal existed; the --tree-updated flag now
     # provides exactly that signal. Without this pass-through, the counter
     # increments every state-update regardless of whether the iteration
@@ -4003,8 +4039,8 @@ print('; '.join(
     # /tree maintain dispatches even when tree was just updated.
     #
     # Auto-detect + validation already ran above (before state-update-audit) so
-    # TREE_UPDATED here reflects the true tree-edit state — see g-273-20 (auto-
-    # detect) and g-115-464 (validation) for context.
+    # TREE_UPDATED here reflects the true tree-edit state — see  (auto-
+    # detect) and  (validation) for context.
     GATE_ARGS=()
     [[ "$TREE_UPDATED" == "true" ]] && GATE_ARGS+=(--tree-updated)
     bash "$SCRIPT_DIR/tree-encoding-drift-gate.sh" "${GATE_ARGS[@]}" \
@@ -4047,12 +4083,12 @@ print('; '.join(
     # See core/config/iteration-close-digest.md § STATE-UPDATE.
 
     # ----------------------------------------------------------------------
-    # Hot-path outcome-observation hook (g-115-747, parallel to Step 8.12 cold-path).
+    # Hot-path outcome-observation hook (, parallel to Step 8.12 cold-path).
     # Fires on deep outcomes only — mirrors the SKIP rule in aspirations-state-update
     # Step 8.12. Convention-file gate makes this fail-open on fresh agents (no
     # convention = no fire).
     #
-    # Per g-115-742 investigation: outcome-metrics.yaml went 20+ days stale because
+    # Per  investigation: outcome-metrics.yaml went 20+ days stale because
     # the cold path (Step 8.12 inside aspirations-state-update SKILL.md) only fires
     # when the LLM invokes that sub-skill directly. EVERY iteration-close.sh
     # do_state_update call BYPASSES Step 8.12 — including the canonical hot-path
@@ -4062,7 +4098,7 @@ print('; '.join(
     #
     # See core/config/iteration-close-digest.md § STATE-UPDATE residue 8 for the
     # parallel digest entry. Bash-only — no LLM residue required.
-    # ROUTED THROUGH THE AUDITED WRAPPER (g-115-4879). This call used to invoke
+    # ROUTED THROUGH THE AUDITED WRAPPER (). This call used to invoke
     # the collector DIRECTLY, which made it a SHADOW CALL PATH: the collector
     # ran (so outcome-metrics.yaml stayed fresh and the slot looked perfectly
     # healthy) while core/scripts/outcome-observation-run.sh — the wrapper whose
@@ -4070,7 +4106,7 @@ print('; '.join(
     # The convention promises that telemetry explicitly ("replaces the original
     # silent-swallow with auditable telemetry"), and it was structurally never
     # produced: core/logs/outcome-observation-runs.jsonl was ABSENT on cc-05
-    # (measured g-115-4557) and independently on cc-07, on both boxes while
+    # (measured ) and independently on cc-07, on both boxes while
     # core/logs/ was live and writable.
     #
     # That is the dangerous shape: a healthy OUTPUT concealing a dead hook, with
@@ -4091,7 +4127,7 @@ print('; '.join(
     fi
 
     # ----------------------------------------------------------------------
-    # g-115-1043 outcome 3: post-state-update aspirations.jsonl parse-canary.
+    #  outcome 3: post-state-update aspirations.jsonl parse-canary.
     # Defense-in-depth backstop for the _fileops.py outcome 1+2 layers — runs
     # AFTER every state-update on both world and agent queues. Independent of
     # outcome_class (corruption is corruption). On parse failure: restores
@@ -4144,7 +4180,7 @@ import json, os
 # not permitted in an f-string expression, and inside a single-quoted bash
 # string the double quotes need no escaping in the first place. The escaped
 # form made this whole block a SyntaxError, so the corruption alarm filed
-# nothing for as long as it existed (g-115-3565).
+# nothing for as long as it existed ().
 name = os.environ["CANARY_BASENAME"]
 now = os.environ["CANARY_NOW"]
 target = os.environ["CANARY_TARGET"]
@@ -4156,7 +4192,7 @@ print(json.dumps({
     "category": "framework-architecture",
     # `investigate:` because canary-fired is NOT in the origin-signal gate
     # ALLOWED_PREFIXES. TWO independent reasons, found separately and converging
-    # on the same fix (g-115-3565 alpha / g-115-3575 bravo, merged 2026-07-28):
+    # on the same fix ( alpha /  bravo, merged 2026-07-28):
     #   1. MEASURED: the COLON form is hard-refused. Piping a payload carrying
     #      "canary-fired:<basename>:<ts>" through the real consumer returns
     #      {"error": "origin_signal_blocked"} -- so the alarm could not file at
@@ -4187,7 +4223,7 @@ print(json.dumps({
             # generic non-fatal WARN and nobody could tell a gate refusal from a
             # dead daemon. Fail-open is still fail-open -- it just says why now.
             local _canary_err _canary_et
-            # g-115-4166: resolve per deployment. Resolved inside this branch,
+            # : resolve per deployment. Resolved inside this branch,
             # which only runs when a canary actually fires, so the (hot) clean
             # iteration-close path never pays for the subprocess.
             _canary_et="$(bash "$SCRIPT_DIR/escalation-target.sh")" || _canary_et="asp-115 world"
@@ -4210,22 +4246,22 @@ do_learning_gate() {
     }
     echo "[iteration-close] learning-gate: goal=$GOAL_ID outcome=$OUTCOME"
 
-    # g-115-5001: same forward read as state-update. BOTH phases are wired, not
-    # just the first: g-115-4718 showed learning-gate reporting success over an
+    # : same forward read as state-update. BOTH phases are wired, not
+    # just the first:  showed learning-gate reporting success over an
     # open record independently, and a closer may run learning-gate alone.
-    # g-115-5573: now a refusal, same as state-update — see _assert_verify_landed.
+    # : now a refusal, same as state-update — see _assert_verify_landed.
     _assert_verify_landed "learning-gate"
 
-    # Retrieval-performed tracking (g-001-132). retrieve.py --goal auto-writes
+    # Retrieval-performed tracking (). retrieve.py --goal auto-writes
     # retrieval-session.json when intelligent retrieval fires (Phase 4). A bare
     # `retrieve.sh --category` consult (the code-review-protocol step-4 pre-apply
-    # consult passes no --goal) ALSO writes this file via retrieve.py's g-115-137
+    # consult passes no --goal) ALSO writes this file via retrieve.py's 
     # in-flight-goal inference WHENEVER agent_status.<agent>.in_flight is set — so
     # the step-4 consult is NOT invisible to the pre-apply-consult drift gate
     # below; it sets perf=true too. The narrow residual where a consulted
     # framework-deep close still reads perf=false needs BOTH no Phase-4 --goal
     # retrieval AND in_flight unset at consult time, and is fail-safe (worst case:
-    # one forced, harmless consult next precheck). g-115-2662 verified this
+    # one forced, harmless consult next precheck).  verified this
     # empirically (in_flight=null -> inference returns None -> no write). Recurring
     # / routine goals skip that path entirely, so the PRIOR goal's file persists
     # with utilization_pending=false and both gates silently short-circuit —
@@ -4235,7 +4271,7 @@ do_learning_gate() {
     # stale (refers to a prior goal) and gets overwritten with a no-retrieval
     # stub. Either way a per-iteration retrieval-summary line is emitted — grep
     # over N iterations gives retrieval_using_ratio.
-    # Body-aware (g-115-6653). This site is the one that did ACTIVE harm on a
+    # Body-aware (). This site is the one that did ACTIVE harm on a
     # worker: finding the agent-wide file absent/stale, it overwrote it with a
     # no-retrieval STUB while the real manifest sat unread in sessions/<sid>/ —
     # so the learning gate recorded retrieval_performed=false for every
@@ -4243,9 +4279,9 @@ do_learning_gate() {
     local ret_file; ret_file="$(retrieval_session_path "$AGENT_DIR")"
     local current_file_goal=""
     local current_file_stub="stub"
-    local perf="false"   # g-115-2201: retrieval-performed flag for the pre-apply-consult drift gate below
+    local perf="false"   # : retrieval-performed flag for the pre-apply-consult drift gate below
     if [[ -f "$ret_file" ]]; then
-        # g-115-2454 stub-detect probe: emits "goal_id<TAB>stub|real". Only the
+        #  stub-detect probe: emits "goal_id<TAB>stub|real". Only the
         # no-retrieval stub written below carries retrieval_performed:false (the
         # daemon-written real manifest omits the field), so a SECOND
         # learning-gate run for the same goal (operator retry, recovery re-run)
@@ -4267,14 +4303,14 @@ except Exception:
     fi
 
     if [[ "$current_file_goal" != "$GOAL_ID" || "$current_file_stub" == "stub" ]]; then
-        # g-115-5887 acceptance 6: NAME the foreign goal_id BEFORE the overwrite
+        #  acceptance 6: NAME the foreign goal_id BEFORE the overwrite
         # below destroys it. current_file_goal was read (L2624), tested (L2628)
         # and then silently discarded — 3 occurrences in this whole file, none
         # of them a print — so a MIS-STAMPED manifest was indistinguishable from
         # a genuine no-consult. The close reported only performed=false, which
         # reads as an accusation against the agent, while the one value that
         # identifies the real cause was thrown away. Measured 2026-08-13
-        # (alpha/cc-04): g-115-5216 carried 2 goal-tied SUBJECT+MECHANISM consult
+        # (alpha/cc-04):  carried 2 goal-tied SUBJECT+MECHANISM consult
         # rows in world/retrieval-trace.jsonl and still closed performed=false,
         # climbing the drift streak to 2 and forcing a redundant consult.
         # Emitted BEFORE the write so a crash mid-write still leaves the
@@ -4288,7 +4324,7 @@ except Exception:
         # Pass GOAL_ID + ret_file via env vars (matching the safe pattern at
         # L221-228 above) so no shell interpolation happens inside the Python
         # heredoc — fresh-eyes finding bravo-fec-iter-close-injection F-002,
-        # fixed in g-115-383.
+        # fixed in .
         GID="$GOAL_ID" RET_FILE="$ret_file" python3 -c '
 import json, os, pathlib
 p = pathlib.Path(os.environ["RET_FILE"])
@@ -4311,8 +4347,8 @@ open(tmp,"w",encoding="utf-8").write(json.dumps(stub, indent=2))
 os.replace(tmp, str(p))
 ' 2>/dev/null || echo "[iteration-close] WARN: retrieval stub write failed for $GOAL_ID" >&2
         echo "[iteration-close] retrieval-summary: performed=false goal=$GOAL_ID (no-retrieval stub)"
-        # g-115-3282: hold a goal to a retrieval step its OWN description
-        # mandates (origin: g-335-279 wrote such a step into g-335-09 with no
+        # : hold a goal to a retrieval step its OWN description
+        # mandates (origin:  wrote such a step into  with no
         # enforcement behind it — guard-399's "instruction without a gate
         # drifts"). Fires ONLY on this no-retrieval branch, so the ~1.2s goal
         # read is never paid by a close that did retrieve. The checker fires
@@ -4321,7 +4357,7 @@ os.replace(tmp, str(p))
         # goals and rejected (guard-1430) — see the module docstring.
         # ADVISORY: the checker always exits 0, and `|| true` keeps a failed
         # query or a dead daemon from failing a close (guard-1562).
-        # --query-json is REQUIRED here, not optional (fresh-eyes F-1, g-115-3282).
+        # --query-json is REQUIRED here, not optional (fresh-eyes F-1, ).
         # Without it the checker treats this pipe's JSON ARRAY as raw description
         # text and matches the literal against the WHOLE BLOB — title, outcome_note
         # and all — which is the exact narration false-positive this gate exists to
@@ -4335,9 +4371,9 @@ os.replace(tmp, str(p))
             | python3 "$(_winpath "$SCRIPT_DIR/mandated-retrieval-check.py")" \
                   --goal-id "$GOAL_ID" --session-file "$ret_file" --query-json || true
     else
-        perf="true"   # g-115-2201: retrieval fired for this goal
+        perf="true"   # : retrieval fired for this goal
         # Retrieval was performed for this goal — run safety-net feedback if
-        # pending. BACKSTOP call site (g-115-3123): do_state_update already ran
+        # pending. BACKSTOP call site (): do_state_update already ran
         # this immediately before phase-4-26-gate.sh, so on the normal loop path
         # the helper finds pending=false and no-ops. It still fires when
         # state-update never ran (operator retry, crash-resume straight into
@@ -4346,12 +4382,12 @@ os.replace(tmp, str(p))
         echo "[iteration-close] retrieval-summary: performed=true goal=$GOAL_ID"
     fi
 
-    # ── Pre-apply-consult DRIFT gate (g-115-2201) ─────────────────────────
+    # ── Pre-apply-consult DRIFT gate () ─────────────────────────
     # Consume the retrieval-performed flag ($perf) computed above. On N
     # consecutive framework-deep closes with performed=false, set the
     # force_pre_apply_consult sentinel so the next aspirations-precheck forces a
     # retrieve.sh consult — code-review-protocol step 4 drifted to a 100% miss
-    # rate on framework deep goals (g-115-2194/2195/2179, 2026-07-14) and an
+    # rate on framework deep goals (/2195/2179, 2026-07-14) and an
     # advisory cannot fix a 3/3 miss. The pure, unit-tested helper owns the
     # decision (incl. work_class resolution); this block owns only the WM
     # read/write, mirroring the force_tree_maintain template above. Python
@@ -4364,7 +4400,7 @@ os.replace(tmp, str(p))
         local _pac_streak _pac_decision _pac_new _pac_set
         _pac_streak="$(bash "$SCRIPT_DIR/wm-read.sh" pre_apply_consult_miss_streak 2>/dev/null | tr -dc '0-9')"
         [ -z "$_pac_streak" ] && _pac_streak=0
-        # g-115-2655: framework-files-edited signal. Only a framework-deep close
+        # : framework-files-edited signal. Only a framework-deep close
         # that ACTUALLY edited a framework file (core/.claude/CLAUDE.md/mind_api)
         # is a real pre-apply-consult miss — a read-only framework diagnostic
         # (tree scan, gate audit) edits none and must stay transparent to the
@@ -4411,13 +4447,13 @@ except Exception: print("false")' 2>/dev/null || echo false)"
     # ── end pre-apply-consult drift gate ──────────────────────────────────
 
     # Check REFLECTABLE unreflected hypotheses — signal via exit; LLM sees stderr.
-    # g-115-6173: the g-115-5358 widening made the raw --unreflected length the
+    # : the  widening made the raw --unreflected length the
     # full never-reflected BACKLOG (measured 2026-08-14: 383, of which 378 are
     # structurally unreflectable — UNRESOLVABLE/EXPIRED/no-outcome), so len()
     # here fired this nudge on every close forever. Count via the shared
     # _reflectable filter (outcome CONFIRMED/CORRECTED) so a firing means
     # "reflection work actually exists".
-    # g-115-10004: the count is OWNER-SPLIT, not a bare total. An ownerless
+    # : the count is OWNER-SPLIT, not a bare total. An ownerless
     # count fired this nudge on records guard-5623 forbids the agent from
     # touching (a LIVE other agent's), so every close asked for work that was
     # illegal to do. The reverse half is the one that was actually costing
@@ -4447,14 +4483,14 @@ except Exception:
     print(0)
 ")" || echo "[iteration-close] WARN: tree-read --decompose-candidates failed — defaulting to 0 (decompose surfacing disabled this iteration)" >&2
     # Capture, then default: an `echo 0` inside the $(...) APPENDED to the 0
-    # python had already printed, giving "0\n0" (g-115-11570).
+    # python had already printed, giving "0\n0" ().
     case "$decompose_count" in ''|*[!0-9]*) decompose_count=0;; esac
     if [[ "$decompose_count" -gt 0 ]]; then
         echo "[iteration-close] INFO: $decompose_count tree-node decompose candidates"
     fi
 
-    # g-115-81: critical-debt signal. When debt > tree_debt_check.debt_threshold*3
-    # (currently 120 — tree_debt_check.debt_threshold=40 since g-001-187/rb-290;
+    # : critical-debt signal. When debt > tree_debt_check.debt_threshold*3
+    # (currently 120 — tree_debt_check.debt_threshold=40 since /rb-290;
     # fallback below kept at 120 to match), set force_tree_maintain WM signal so the next iteration's
     # precheck can auto-invoke /tree maintain --backlog. Without this, the advisory
     # INFO line above gets abbreviated under context pressure and backlog grows
@@ -4468,7 +4504,7 @@ with open('core/config/tree.yaml','r',encoding='utf-8') as f:
 print(int(cfg['tree_debt_check']['debt_threshold'] * 3))
 " 2>/dev/null || echo "120")"
     if [[ "$decompose_count" -gt "$debt_threshold_triple" ]]; then
-        # g-115-82: cooldown throttling. Without this, the signal re-fires every
+        # : cooldown throttling. Without this, the signal re-fires every
         # iteration even when /tree maintain --backlog was just invoked — starving
         # goal progress at 150+ candidate backlogs (rb-280). Reads last fire time
         # from WM and skips re-setting within cooldown_hours.
@@ -4498,7 +4534,7 @@ print(line.strip().strip('\"').strip(\"'\") if line and line != 'null' else '')
             # Pass last_fire + cooldown_hours via env vars (matching the safe
             # pattern at L221-228, L661 above) so no shell interpolation
             # happens inside the Python heredoc — fresh-eyes finding
-            # bravo-769, fixed in g-115-388.
+            # bravo-769, fixed in .
             should_fire="$(LAST_FIRE="$last_fire" COOLDOWN="$cooldown_hours" python3 -c '
 import os
 from datetime import datetime
@@ -4528,7 +4564,7 @@ except Exception:
         fi
     fi
 
-    # Phase 9.5d: Obligation abbreviation audit (g-243-06 port).
+    # Phase 9.5d: Obligation abbreviation audit ( port).
     # Scans this iteration's journal section for `OBLIGATION ABBREVIATED:` claims
     # and validates each against the runtime schema + authoritative state. Non-blocking.
     # The audit was dead code in aspirations-learning-gate/SKILL.md (not on hot path).
@@ -4537,16 +4573,16 @@ except Exception:
     # silently fails to resolve). Same fix pattern as L298 CORE_SCRIPTS env var.
     # stderr → iteration-close-stderr.log (was 2>/dev/null which silently swallowed
     # tracebacks). Same observability pattern as L519-520 post-state-update-gate
-    # call (g-240-79 lineage). g-115-387 fix; companion to g-115-385 path bug.
+    # call ( lineage).  fix; companion to  path bug.
     mkdir -p "$CORE_ROOT/logs"
     python3 "$CORE_ROOT/scripts/obligation-audit.py" --goal-id "$GOAL_ID" 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" \
         || echo "[iteration-close] WARN: obligation-audit failed — non-fatal" >&2
 
-    # Phase 9.5e: Tree-accuracy sync (g-001-137, rb-292).
+    # Phase 9.5e: Tree-accuracy sync (, rb-292).
     # /review-hypotheses SKILL.md Tree Update Protocol Step 2 prescribes
     # per-node accuracy updates but is LLM-invoked — observed drift: node-level
-    # accuracy stayed null across 85 archived + 12 resolved records (g-001-136
-    # root-cause finding). Mirrors g-001-132: convert LLM-discretionary step
+    # accuracy stayed null across 85 archived + 12 resolved records (
+    # root-cause finding). Mirrors : convert LLM-discretionary step
     # into bash-gated obligation. Only fires on deep outcomes — routine goals
     # don't change accuracy data so running on them wastes I/O.
     # Idempotent: the script diffs current vs computed and skips no-op writes.
@@ -4570,7 +4606,7 @@ do_productivity_check() {
     # Runs AFTER learning-gate phase; productive_goals counter is already updated.
     echo "[iteration-close] productivity-check"
 
-    # Durability-critical push FIRST (g-115-2915, felt-sense finding alpha ~goal 294):
+    # Durability-critical push FIRST (, felt-sense finding alpha ~goal 294):
     # iteration-push runs BEFORE the ~16-script maintenance battery below, not after it.
     # The push is the one durability-critical, cross-fleet-visible step; gating it behind
     # ~16 best-effort maintenance scripts meant that on a busy fleet the battery wall-clock
@@ -4583,12 +4619,12 @@ do_productivity_check() {
     # working tree (never overwrites); running it before the battery writes its ~6 files
     # means the merge sees a cleaner tree and defers less often. do_state_update (an
     # earlier phase) already committed this iteration's work, so the push has all it needs
-    # and NO dependency on the battery below. fail-soft, rate-limited (g-115-1734, USER
+    # and NO dependency on the battery below. fail-soft, rate-limited (, USER
     # DIRECTIVE the owner 2026-07-02): batches (pushes only when origin is behind by >= N
     # commits OR oldest unpushed >= T min), skips when .git/index.lock is held (guard-853),
     # never force-pushes, fail-open — a push failure logs to stderr and NEVER aborts
     # productivity-check or blocks loop continuation.
-    # DELIBERATELY UNREDIRECTED (g-115-4484). iteration-push.sh's log() writes
+    # DELIBERATELY UNREDIRECTED (). iteration-push.sh's log() writes
     # every line to stderr — which this call site inherits, so the alarms reach
     # the loop LLM in-turn — AND tees each line to $GITDIR/iteration-push.log,
     # so persistence is already covered at the SOURCE, for every call site and
@@ -4598,7 +4634,7 @@ do_productivity_check() {
     # shape the two staleness checks below use — because it would silence the
     # stranded-depth and integrate-defer alarms, which exist to be READ IN-TURN.
     { bash "$SCRIPT_DIR/iteration-push.sh" --repo "$PROJECT_ROOT"; } || true
-    # Load-bearing capture priority-merge lane (g-306-293). THE NAMED CADENCE for
+    # Load-bearing capture priority-merge lane (). THE NAMED CADENCE for
     # the fast lane: this phase runs once per reducer iteration, where the full
     # generalize_down runs only at aspirations-consolidate Step -1.
     #
@@ -4626,14 +4662,14 @@ do_productivity_check() {
     # `python3 <file-arg>` call (the shim needs C:/ paths on Windows).
     { python3 "$(_winpath "$SCRIPT_DIR/capture_fast_lane.py")"; } \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
-    # Phase 4.25 drift compliance check (g-248-16, rb-428). Warn-only — surfaces
+    # Phase 4.25 drift compliance check (, rb-428). Warn-only — surfaces
     # when experience.jsonl is stale because the LLM-only experience-add.sh
     # call has drifted out of the hot path. Never blocks iteration.
     # `|| true`: script emits its own stderr WARN on staleness and returns non-zero
     # intentionally as a signal; a bash invocation failure (missing script, etc.)
     # is also tolerated because the alternative — aborting productivity-check —
     # is worse than a missed canary tick. Silent-fallback justified.
-    # stderr → iteration-close-stderr.log (g-001-255 — was unredirected, so
+    # stderr → iteration-close-stderr.log ( — was unredirected, so
     # WARN lines went to default stderr and never persisted; same observability
     # pattern as L519-520 post-state-update-gate redirect).
     bash "$SCRIPT_DIR/experience-staleness-check.sh" 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
@@ -4641,7 +4677,7 @@ do_productivity_check() {
     # decision-rules-append.sh has NOT been invoked for N hours, indicating
     # Step 8e has drifted out of the hot path. Parallel to Phase 4.25 check.
     # `|| true` justified same as above — script surfaces its own staleness WARN.
-    # stderr → iteration-close-stderr.log (g-001-255 — same justification as L875).
+    # stderr → iteration-close-stderr.log ( — same justification as L875).
     bash "$SCRIPT_DIR/decision-rules-staleness.sh" 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
     # Precheck-phase drift backstop (rb-428 class). recurring-precondition-sweep
     # is also invoked by aspirations-precheck SKILL.md:544 (LLM-dispatched);
@@ -4681,7 +4717,7 @@ do_productivity_check() {
     # world/conventions/self-program-evolution.md "Stub Expiry".
     python3 "$(_winpath "$SCRIPT_DIR/evolution-stub-expiry.py")" --threshold-hours 24 \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Evolution-stub PENDING check (g-115-2180, 2026-07-14) — the missing PROMPT
+    # Evolution-stub PENDING check (, 2026-07-14) — the missing PROMPT
     # half of the same lifecycle. The expiry sweep ABOVE is the honest fallback
     # ("rationale never supplied"); nothing ever PROMPTED the LLM to supply it.
     # Measured: of 65 MATERIAL Self edits fleet-wide only 11 (17%) ever reached
@@ -4708,7 +4744,7 @@ do_productivity_check() {
     # it must never abort productivity-check.
     bash "$SCRIPT_DIR/evolution-stub-pending-check.sh" --threshold-minutes 20 \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Execution-diary trim (g-333-03, asp-333 A1): bound the otherwise-unbounded
+    # Execution-diary trim (,  A1): bound the otherwise-unbounded
     # execution-diary.jsonl. It is appended every phase and full-scanned by
     # presence-tick (on EVERY tool call), postcompact-restore, and skill_discovery.
     # cmd_trim existed (execution-diary.py:261) with ZERO callers; wired here among
@@ -4719,7 +4755,7 @@ do_productivity_check() {
     # L370) rather than direct python3+cygpath.
     bash "$SCRIPT_DIR/execution-diary.sh" trim --hours 8 \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Gate-firings spool flush (g-115-2405): under own-cloud, _gate_log.log()
+    # Gate-firings spool flush (): under own-cloud, _gate_log.log()
     # appends each firing to a machine-local spool instead of paying a
     # whole-object S3 RMW per record (measured 3.8-10.1s each at ~40MB store).
     # This tick drains the spool into meta/gate-firings.jsonl with ONE batched
@@ -4730,7 +4766,7 @@ do_productivity_check() {
     # is safe: a missed tick just leaves the spool for the next iteration.
     python3 "$(_winpath "$SCRIPT_DIR/gate-firings-flush.py")" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Sibling lane for meta/trigger-firings.jsonl (g-358-79). Same protocol,
+    # Sibling lane for meta/trigger-firings.jsonl (). Same protocol,
     # same self-gating, same duplicate-safety as the gate-firings flush above —
     # it is a port of that script, not a second design. Kept adjacent so the two
     # cannot drift apart unnoticed.
@@ -4740,7 +4776,7 @@ do_productivity_check() {
     # whole-file .history snapshot (810 MB of PUT bytes / 672 versions per 24h).
     python3 "$(_winpath "$SCRIPT_DIR/trigger-firings-flush.py")" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Whole-segment age-cap for the gate-firings store (g-358-10). The flush
+    # Whole-segment age-cap for the gate-firings store (). The flush
     # above WRITES today's date segment; nothing bounded the segments, because
     # store-hygiene G5 keys on the legacy basename and jsonl_hygiene is
     # record-level in every mode (cap|rotate|compact) — so a glob there would
@@ -4761,9 +4797,9 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/gate-firings-segments-expire.py")" --apply \
         --archive-dir "$(_winpath "$CORE_ROOT/logs/graveyard/gate-firings/$(date +%Y-%m-%d)")" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Board date-segment retention (g-358-221), the board twin of the age-cap
+    # Board date-segment retention (), the board twin of the age-cap
     # above with the opposite VERB. Once BOARD_SEGMENTED_CHANNELS names a
-    # channel (g-358-183), its posts land in <channel>-YYYY-MM-DD.jsonl segments
+    # channel (), its posts land in <channel>-YYYY-MM-DD.jsonl segments
     # that nothing else bounds. This MOVES segments older than RETENTION_DAYS
     # (10) into <channel>-archive.jsonl, verifies every id there in the store
     # copy, and only then removes the segment file, so no post is deleted. Weekly
@@ -4777,7 +4813,7 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/board-segments-retain.py")" --apply \
         --archive-dir "$(_winpath "$CORE_ROOT/logs/graveyard/board-segments/$(date +%Y-%m-%d)")" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Citation-credit sweep (g-115-6948): converts commit-message rb-/guard-
+    # Citation-credit sweep (): converts commit-message rb-/guard-
     # citations (measured 84/day fleet-wide vs 1-7 explicit helpful events/day)
     # into times_inferred_helpful increments — the mechanical consultation-
     # credit lane. Self-gating: internal 3600s min-interval marker makes this a
@@ -4787,7 +4823,7 @@ do_productivity_check() {
     # idempotent/cheap/fail-open contract as the sibling sweeps.
     python3 "$(_winpath "$SCRIPT_DIR/citation-credit-sweep.py")" --quiet \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
-    # Pending-deploys re-probe sweep (SG-b, g-115-2688-b). The do_verify gate
+    # Pending-deploys re-probe sweep (SG-b, -b). The do_verify gate
     # resolves the CLOSING goal's deploy obligations; this all-sweep re-probes
     # every REMAINING entry (from earlier closures left unverified) so an entry
     # whose CI has since concluded is auto-cleared (ok) or surfaced as a HIGH
@@ -4804,7 +4840,7 @@ do_productivity_check() {
     # long-running sessions can drift past their productivity floor invisibly.
     # Surface the failure so the operator knows the gate did not run this
     # iteration — without aborting productivity-check (fail-open on non-critical
-    # follow-ups). bravo g-240-70 / fresh-eyes msg-bravo-312 (2026-04-24 iter 37).
+    # follow-ups). bravo  / fresh-eyes msg-bravo-312 (2026-04-24 iter 37).
     bash "$SCRIPT_DIR/productivity-stop-gate.sh" \
         || echo "[iteration-close] WARN: productivity-stop-gate.sh failed — productivity threshold not evaluated this iteration" >&2
 
@@ -4832,7 +4868,7 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/agent-watchdog.py")" --tick \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Release-train nudge (g-115-11017) — the IN-TURN half of ReleaseTrainProbe,
+    # Release-train nudge () — the IN-TURN half of ReleaseTrainProbe,
     # which the tick above runs. The probe files ONE fleet-wide Investigate goal
     # when the newest v* tag is >= release_train.stale_hours old with framework
     # commits past it on origin/main; while that goal is open this prints one
@@ -4847,7 +4883,7 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/release-train-check.py")" --nudge \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Orphan-carrier repair lane (g-115-9607) — the wired caller for
+    # Orphan-carrier repair lane () — the wired caller for
     # orphan_carrier_repair.py, which landed 2026-09-13 with ZERO call sites:
     # five greps, every hit a self-reference, and no .sh wrapper. Same defect as
     # the worker-ref lane below, one store over. It bites harder here because
@@ -4864,7 +4900,7 @@ do_productivity_check() {
     # the goal that built it. Paying ~7s to keep reporting and acting separate
     # is the cheaper trade. The deferrable precheck tier was the other
     # candidate and is strictly worse: it sat dark 94-208h on two boxes
-    # (g-115-7847), reproducing the built-but-never-invoked defect being fixed.
+    # (), reproducing the built-but-never-invoked defect being fixed.
     #
     # --apply is EXPLICIT (the module defaults to dry-run and must keep doing
     # so). The write is bound-agent-only, so no box ever declares a peer dead
@@ -4889,12 +4925,12 @@ do_productivity_check() {
         --min-interval-hours "${ORPHAN_CARRIER_REPAIR_INTERVAL_H:-6}" \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Worker-ref consumption lane (g-306-283) — the wired executable caller for
+    # Worker-ref consumption lane () — the wired executable caller for
     # worker-ref-consume.sh, which had ZERO call sites from its landing
-    # (g-306-264, 2026-08-06) until 2026-08-13: workers pushed carrier refs and
+    # (, 2026-08-06) until 2026-08-13: workers pushed carrier refs and
     # nothing ever SHOWED them to the reducer, so completed framework work
     # stranded invisibly while main re-implemented it from scratch — measured
-    # re-do with quality regression (g-115-5945 N6), backlog regrowth ~35
+    # re-do with quality regression ( N6), backlog regrowth ~35
     # real-work commits/day (N3). This phase is reducer-only by the worker
     # phase split, so the report runs exactly where consumption decisions live.
     # Throttled on a marker mtime (iteration-push FETCH_HEAD idiom) because the
@@ -4902,7 +4938,7 @@ do_productivity_check() {
     # GROUND producer below for the same reason. --check prints the per-ref
     # report plus a LOUD banner when an outstanding TIP breaches depth/age
     # thresholds. Advisory and fail-open; it deliberately files NO goals — the
-    # ACTING lane is the recurring consume/disposition world goal (g-306-283
+    # ACTING lane is the recurring consume/disposition world goal (
     # shape b), so this hook is the between-runs visibility half.
     WR_MARKER="$PROJECT_ROOT/.git/worker-ref-report.last"
     WR_INTERVAL_MIN="${WORKER_REF_REPORT_INTERVAL_MIN:-60}"
@@ -4920,7 +4956,7 @@ do_productivity_check() {
         # retry every iteration) — but it means a FAILED check has already
         # advanced its own cadence, so the failure needs a DURABLE record: the
         # WARN below goes to stderr, which is invisible whenever this script
-        # runs backgrounded (guard-772). F-001 of g-306-287: emit a gate-log
+        # runs backgrounded (guard-772). F-001 of : emit a gate-log
         # row (worker-ref-report-check, fail_open) so a dark visibility path
         # is detectable in meta/gate-firings.jsonl rather than merely
         # un-narrated. Clean passes log nothing (own-cloud append cost — same
@@ -4935,7 +4971,7 @@ do_productivity_check() {
                    >/dev/null 2>&1 || true; }
     fi
 
-    # GROUND producer (g-335-830) — Pattern B domain-overlay seam, same shape as
+    # GROUND producer () — Pattern B domain-overlay seam, same shape as
     # the pipeline-reconcile-gate and outcome-metrics hooks above: CORE stays
     # domain-agnostic and fires the script only if a domain supplies one, so a
     # fresh world with no such script simply never fires.
@@ -4958,20 +4994,20 @@ do_productivity_check() {
             || echo "[iteration-close] WARN: sis-self-summary-post.sh did not deliver (non-fatal; in-world grounding not refreshed this iteration)" >&2
     fi
 
-    # user-signal-refresh (g-001-269) -- the WRITER for user-signal-snapshot.yaml,
+    # user-signal-refresh () -- the WRITER for user-signal-snapshot.yaml,
     # which goal-selector's user_signal_boost criterion reads. Hosted HERE, beside
     # the watchdog tick, deliberately: the consumer's docstring says the snapshot is
     # "refreshed per iteration by the signal-refresh hook in aspirations-precheck",
     # and that LLM-dispatched hook was never built -- so the criterion sat inert
     # with a reader and no writer. An LLM-dispatched refresh would reintroduce the
     # same fragility that left the fresh-eyes cadence 92 goals un-dispatched
-    # (g-001-262); a script-side tick cannot be forgotten under context pressure.
+    # (); a script-side tick cannot be forgotten under context pressure.
     # Running at CLOSE rather than at precheck is intentional and sufficient: the
     # snapshot only needs to be fresh by the NEXT selection, and close is
     # guaranteed-executed where precheck pseudocode is not. Fail-open, sub-second,
     # single file write. See core/scripts/user-signal-refresh.py docstring.
     #
-    # PROVENANCE (g-029-101 -> back-ported UP 2026-07-31, g-115 v2.8.7): this block
+    # PROVENANCE ( -> back-ported UP 2026-07-31, g-115 v2.8.7): this block
     # was born ZDS-LOCAL; the 2026-07-30 mirror-style sync (1df2b2e8) deleted it
     # there and the loss was silent -- the reader kept reading a well-formed
     # snapshot that had simply stopped advancing (frozen ~20h before detection).
@@ -4981,7 +5017,7 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/user-signal-refresh.py")" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
 
-    # Monitor-tick -- FW-1b demoted pure-monitoring probes (g-317-13). Runs each
+    # Monitor-tick -- FW-1b demoted pure-monitoring probes (). Runs each
     # ENABLED probe (allowlist in core/config/monitor-probes.yaml; ships empty =
     # inert) at its own interval_hours, beside the watchdog tick -- same LOCAL-tick
     # pattern, no daemon, no cloud cron (guard-441). A clean probe records a
@@ -4993,25 +5029,25 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/monitor-tick.py")" --tick \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Embedding-index freshness tick (g-306-84) — per-box staleness check for
+    # Embedding-index freshness tick () — per-box staleness check for
     # the retrieval embedding index. Silent no-op while embedding_blend_enabled
     # is false (one YAML read) or the index is absent (this tick never builds
-    # one; the initial build is the SessionStart hook's job, g-306-574, via
+    # one; the initial build is the SessionStart hook's job, , via
     # embedding-index-freshness.py --session-start). When the blend is live
     # and a corpus source is newer than the index — rb, guardrails, OR the
-    # knowledge tree (_tree.yaml + node .md bodies, added g-115-3763) — spawns
+    # knowledge tree (_tree.yaml + node .md bodies, added ) — spawns
     # `embedding-index-build.py --update` DETACHED (incremental — re-embeds
     # changed docs only). The debounce is success-aware: 10 min after an update
     # that landed, 6h after one that did not. The daemon's /v1/retrieve runs
-    # the same tick (g-115-3684). Same LOCAL-tick
+    # the same tick (). Same LOCAL-tick
     # rationale as agent-watchdog above: the index is per-box daemon cache,
     # so a world-scoped recurring goal (runs on ONE box per firing) cannot
     # keep every box fresh. Fail-open: never delays loop continuation.
     python3 "$(_winpath "$SCRIPT_DIR/embedding-index-freshness.py")" \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Cold-snapshot cadence tick (g-115-5279) — replaces recurring goal
-    # g-115-4317, which burned a whole LLM iteration weekly to run one command.
+    # Cold-snapshot cadence tick () — replaces recurring goal
+    # , which burned a whole LLM iteration weekly to run one command.
     # Only the TRIGGER moved: cold-snapshot.sh / cold_snapshot.py are untouched.
     #
     # READ THE CADENCE COMMENT ON ITS NEIGHBOURS BEFORE COPYING THIS ONE. Every
@@ -5028,14 +5064,14 @@ do_productivity_check() {
     # Returns immediately: it decides, claims, and spawns the actual snapshot
     # DETACHED, so a multi-minute walk+compress+upload never becomes the loop's
     # iteration time. Fail-open like its neighbours. On any non-ok verdict the
-    # run files an Investigate — g-115-4317's verification required exactly that,
+    # run files an Investigate — 's verification required exactly that,
     # and retiring the goal moves the obligation rather than dropping it.
     python3 "$(_winpath "$SCRIPT_DIR/cold-snapshot-tick.py")" --tick \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
     # Housekeeping tick (P1, 2026-08-21) — per-box temp-purge + scratchpad-GC
     # cadence. Root cause it fixes: the mechanical purge was scheduled through
-    # the goal scorer, which ranks janitorial work last BY DESIGN (g-115-3319:
+    # the goal scorer, which ranks janitorial work last BY DESIGN (:
     # the open drain goal sat at rank #120/151 for weeks while pressure grew
     # 18x). Only the TRIGGER moved (cold-snapshot precedent above):
     # temp-drain-purge.sh + its guards are untouched, and the LLM drain stays
@@ -5048,7 +5084,7 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/housekeeping-tick.py")" --tick --source iteration-close \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Stale-sentinel canary (g-115-717) — defense-in-depth for Cat C sentinels
+    # Stale-sentinel canary () — defense-in-depth for Cat C sentinels
     # (bash writer + SKILL-only consumer). Detects sentinels set continuously
     # across N canary runs without being cleared (consumer SKILL likely bypassed)
     # and files an Investigate goal. Threshold: stale_sentinel.threshold_iterations
@@ -5058,25 +5094,25 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/stale-sentinel-canary.py")" --quiet \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Cadence-stale canary (g-115-2986) — defense-in-depth for the g-115-2984
+    # Cadence-stale canary () — defense-in-depth for the 
     # cadence battery, one level below the sentinel canary. The battery makes the
     # registered cadence CHECKS un-skippable, but the DISPATCH (invoking the ritual skill
     # on a printed '▸ CADENCE FIRE' line) stays LLM-orchestrated. This canary
     # counts a cadence that keeps FIRING (its check returns exit 0) across N canary
     # runs without its dispatch stamp advancing — a skipped dispatch, the
-    # felt-sense-starvation class (g-115-2982) — and files an Investigate.
+    # felt-sense-starvation class () — and files an Investigate.
     # Threshold: stale_cadence.threshold_iterations in core/config/aspirations.yaml
     # (default 3). Fail-open: any error is non-fatal and routed to
     # iteration-close-stderr.log. --quiet suppresses the JSON when nothing fired.
     python3 "$(_winpath "$SCRIPT_DIR/cadence-stale-canary.py")" --quiet \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # Signal-liveness canary (g-318-156 outcome 3) — the THIRD member of the
+    # Signal-liveness canary ( outcome 3) — the THIRD member of the
     # canary family. The two above ask whether a RITUAL is being skipped; this
     # one asks whether an INSTRUMENT can still report at all. A detector that has
     # silently lost the ability to produce a non-clear answer renders identically
     # to one reporting all-clear, so nothing downstream can tell them apart —
-    # the g-318-156 class. Counts consecutive DEAD verdicts per registered signal
+    # the  class. Counts consecutive DEAD verdicts per registered signal
     # and files an Investigate at threshold; an assertion that cannot be
     # EVALUATED resets the counter and never fires (always-ALARM is the same
     # defect as always-CLEAR). First registered signal is agent-watchdog's own
@@ -5090,14 +5126,14 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/signal-liveness-canary.py")" --quiet \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
-    # History-store vacuum tick (g-115-2792-b; design g-115-2792-a) — cadence
+    # History-store vacuum tick (-b; design -a) — cadence
     # for _history_store.vacuum, which had NO caller (measured .history 8.1G =
     # 98% of WORLD_PATH). 24h time-gated + per-box locked + BACKGROUNDED so the
     # ~114k-file walk never blocks iteration close. Archive-before-delete
     # (Decision 3): orphan payloads copy to a lifecycle-exempt REMOTE graveyard
     # + are verified before any local unlink; archive/verify failure aborts
     # WITHOUT deleting. Lands SAFE (history_vacuum.apply defaults false =>
-    # enumerate+report only) until g-115-2792-c runs the positive control and
+    # enumerate+report only) until -c runs the positive control and
     # flips apply=true. Same LOCAL-tick + fail-open (`|| true`) + stderr-sink
     # contract as the sibling ticks above. Uses the .sh wrapper (sources
     # _paths.sh, backgrounds its own run). Config: aspirations.yaml § history_vacuum.
@@ -5106,22 +5142,22 @@ do_productivity_check() {
 
     # Aspirations hot-store eviction tick (2026-08-14, operator-directed S3
     # cost-down). Daily per-box cadence for aspirations-evict-completed.py,
-    # which had NO call site (g-115-5771) while its target file was 54.4
-    # GB/day of whole-object PUT churn (g-358-02). Same LOCAL-tick +
+    # which had NO call site () while its target file was 54.4
+    # GB/day of whole-object PUT churn (). Same LOCAL-tick +
     # fail-open (`|| true`) + stderr-sink contract as the vacuum tick above;
     # 24h stamp + per-box lock + backgrounded inside the wrapper. Config:
     # aspirations.yaml § aspirations_eviction (age_days 3, operator-approved).
     bash "$SCRIPT_DIR/aspirations-evict-tick.sh" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
 
-    # Composite goal-queue store orphan-collection tick (g-358-202 U15a). Starts
+    # Composite goal-queue store orphan-collection tick ( U15a). Starts
     # composite_gc_runner.py in the background at most once per
-    # composite_gc_tick.interval_minutes on this box. It OBSERVES only: the
-    # wrapper never passes --apply and this call passes no argument at all. One
-    # caller is enough (the pass is fleet-single-flight), so the reducer-only
-    # productivity-check suffices. Same LOCAL-tick + fail-open (`|| true`) +
-    # stderr-sink contract as the ticks above. Config: aspirations.yaml §
-    # composite_gc_tick.
+    # composite_gc_tick.interval_minutes on this box. The wrapper passes --apply,
+    # which deletes only where the environment names the delete flag; this call
+    # passes no argument at all. One caller is enough (the pass is fleet-single-
+    # flight), so the reducer-only productivity-check suffices. Same LOCAL-tick +
+    # fail-open (`|| true`) + stderr-sink contract as the ticks above. Config:
+    # aspirations.yaml § composite_gc_tick.
     bash "$SCRIPT_DIR/composite-gc-tick.sh" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
 
@@ -5146,25 +5182,25 @@ do_productivity_check() {
         } >>"$orphan_log" 2>&1
     } || true
 
-    # iteration-push MOVED to the TOP of this phase (g-115-2915, 2026-07-22):
+    # iteration-push MOVED to the TOP of this phase (, 2026-07-22):
     # the durability-critical push now runs BEFORE the ~16-script maintenance
     # battery, not after it, so a slow battery can no longer SIGTERM the terminal
     # Bash before the push lands. See the "Durability-critical push FIRST" block
     # right after the productivity-check echo above for the full rationale.
 
-    # Iteration-anchor cleanup (g-115-206 follow-up — bravo session-58 reflection).
+    # Iteration-anchor cleanup ( follow-up — bravo session-58 reflection).
     # productivity-check is the canonical terminal phase, so the iteration anchor
     # MUST be gone before the next iteration starts. Previously this rm was
     # LLM-discretionary in the loop digest's Phase 12; an autocompact between
     # productivity-check and the LLM-driven rm would leave the anchor stale, and
     # postcompact-restore would treat the stale anchor as an authoritative
     # "in-flight goal" claim — observed at start of session 59 iter-recovery
-    # (g-255-03 anchor showed phase=selected while disk truth showed
+    # ( anchor showed phase=selected while disk truth showed
     # status=completed). Moving the rm into iteration-close.sh makes anchor
     # cleanup script-enforced. The LLM-driven rm in the loop digest stays as
     # defense-in-depth (idempotent — file already gone is rm's success path).
     # SSOT pattern: matches rb-254 (last_maintain_at), guard-155 (cadence
-    # timestamps), and g-248-75 tree-encoding-drift-gate where bash became
+    # timestamps), and  tree-encoding-drift-gate where bash became
     # the single writer/cleaner for previously LLM-discretionary state.
     rm -f "$AGENT_DIR/session/iteration-checkpoint.json"
 
@@ -5188,7 +5224,7 @@ do_productivity_check() {
     # always exit 0, one line normally; loud banner only when >= 1 iteration
     # closed since the precheck last started.
     bash "$SCRIPT_DIR/precheck-gap-check.sh" 2>/dev/null || true
-    # STATE-MISMATCH LANDING (g-357-51). agent-state left RUNNING under this
+    # STATE-MISMATCH LANDING (). agent-state left RUNNING under this
     # loop — a recovery-gate yank (2026-09-01: live rate-limited reducers were
     # demoted mid-iteration) or a /stop from another window. The landing script
     # first tries recovery-yank-reverse.sh for THIS sid; when it cannot reverse,
@@ -5220,7 +5256,7 @@ do_productivity_check() {
     fi
     echo "[iteration-close] A Bash echo or text summary as the terminal action kills the loop (see .claude/rules/return-protocol.md)."
 
-    # Imperative-fired tracer (g-115-1126): independent observability lane confirming
+    # Imperative-fired tracer (): independent observability lane confirming
     # the ITERATION COMPLETE imperative above reached this code path. A future
     # silent-loop-death investigation can grep core/logs/imperative-fires.jsonl to
     # confirm the imperative fired this iteration. Append-only, fail-open (|| true) —
@@ -5232,7 +5268,7 @@ do_productivity_check() {
         >> "$CORE_ROOT/logs/imperative-fires.jsonl" 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 }
 
-# --------------------------- phase: recover (g-284-06) ---------------------------
+# --------------------------- phase: recover () ---------------------------
 # Detects split-brain between iteration-checkpoint.json intent_state and
 # aspirations.jsonl status for the anchored goal. Two recovery paths:
 #
@@ -5312,7 +5348,7 @@ print("")
     if [[ "$_status" == "completed" ]]; then
         # Case B — forward-recover. Finish the transition.
         echo "[iteration-close] recover: forward-recovery for $_gid (intent=complete, status=completed, finishing transition to committed)" >&2
-        # Scope to $_gid, NOT $GOAL_ID (g-306-161). do_recover derives the goal
+        # Scope to $_gid, NOT $GOAL_ID (). do_recover derives the goal
         # entirely from the checkpoint and never reads $GOAL_ID — --phase recover
         # is invoked by the loop on re-entry and by /start --recover, neither of
         # which need pass --goal, so $GOAL_ID here is empty or belongs to some
@@ -5327,10 +5363,10 @@ print("")
         bash "$SCRIPT_DIR/team-state-clear-in-flight.sh" --agent "$AGENT" --if-goal "$_gid" \
             || echo "[iteration-close] WARN: team-state-clear-in-flight failed during recovery" >&2
         # --if-goal "$_gid", NOT "$GOAL_ID" — same scoping rule as the
-        # clear-in-flight call above, and for the same g-306-161 reason. Here it
+        # clear-in-flight call above, and for the same  reason. Here it
         # is also a compare-and-swap against the very checkpoint this branch read
         # its verdict from: if anything re-anchored the file since, the write is
-        # refused rather than stamping a goal we never probed (g-357-109).
+        # refused rather than stamping a goal we never probed ().
         _checkpoint_update "$_gid" --set "intent_state=committed"
     else
         # Case A — roll back. Aspirations didn't catch the completion.
@@ -5338,7 +5374,7 @@ print("")
         # do_recover's "INTENT_COMPLETE" trigger so subsequent recover invocations
         # are no-ops. The next iteration's verify runs normally.
         echo "[iteration-close] recover: split-brain detected for $_gid (intent=complete, status=${_status:-unknown}) — rolling back intent" >&2
-        # --if-goal "$_gid", NOT "$GOAL_ID" (g-306-161 / g-357-109) — see the
+        # --if-goal "$_gid", NOT "$GOAL_ID" ( / ) — see the
         # forward-recovery branch above. A rollback is the destructive half, so
         # the scoping matters most here.
         _checkpoint_update "$_gid" --set "intent_state=rolled_back"
@@ -5370,7 +5406,7 @@ esac
 
 # --------------------------- dispatch ---------------------------
 # trap-on-EXIT ensures phase-end fires even when the phase body errors under set -e.
-# g-284-04: ALSO emit recovery instructions on rc != 0, by calling
+# : ALSO emit recovery instructions on rc != 0, by calling
 # _print_recovery_instructions BEFORE the phase-end marker. Both run under
 # the same EXIT trap; recovery prints first so the operator sees the
 # retry command at the bottom of stderr.

@@ -26,7 +26,7 @@ MIND_AGENT=<owner> bash core/scripts/aspirations-claim.sh <goal-id> <self> --sou
 
 ## The deadlock this caused, and why it looked structural
 
-`g-115-8762` (bravo, cc-05, 2026-09-03) measured 7 cross-agent candidates from 4
+`g-115-8762` (bravo, 2026-09-03) measured 7 cross-agent candidates from 4
 different owners, all refused, and concluded "there is no way to express 'resolve
 in alpha's queue, claim as bravo'" — proposing a new queue-owner argument. The
 measured matrix tested four call forms and **omitted the one that works**: env
@@ -44,7 +44,7 @@ Two documents made that omission near-inevitable, which is why the fix is in bot
 An agent following the instruction exactly, then reading the error text, is told
 the remaining variable is one it has already set.
 
-## The measurement that falsified it (echo, cc-03, 2026-09-03)
+## The measurement that falsified it (echo, 2026-09-03)
 
 One goal, one variable changed, three probes — all non-mutating (every one ends
 in a refusal, and the refusal text names where the queue resolved):

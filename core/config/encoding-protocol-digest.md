@@ -123,6 +123,19 @@ write, and was age-evicted after 120 min).
    write (Edit → T21 → explicit set); collapsed 2026-05-12 to single
    source of truth.
 
+   NEAR THE READ CAP, START A TOPIC CHILD. From 80% of the Read cap (tree.yaml
+   `distill_token_ratio` of `distill_token_cap`) one write may add at most 600
+   bytes to a node, and no dated section (a heading or line-start bold run
+   carrying a goal id, a date, "refresh" or "verified values"); at the cap it
+   may not grow the node at all. Put that content in the child of the node
+   whose topic it measures, an existing one or a new one. One command writes
+   a new child, registers it and lists it in the node's `## Children`:
+   `tree-add-child-node.sh --parent <key> --key <child-key> --summary '<line>'
+   --poignancy <1-10>`, the markdown on stdin (`--help`). A correction in
+   place and a short decision rule (step 7) still go to the node itself.
+   `tree-growth-gate.sh` (PreToolUse) refuses the write otherwise and prints
+   the full command; `decision-rules-append.sh` applies the same bound.
+
 7. DECISION RULES — if a clear IF-THEN rule emerged from execution:
        echo '{"if": "<observable condition>", "then": "<specific action>"}' \
          | bash core/scripts/decision-rules-append.sh \
@@ -237,8 +250,8 @@ the skill — the exact drift this digest exists to prevent):
    on a string — so such an entry can never auto-resolve, never age, never
    reach the ceiling that retires it. It lives forever while BOTH sweeps
    report success: the rb-5650 / guard-1802 looks-like-coverage-delivers-none
-   shape. Measured across three boxes: 1 string (cc-01 2026-07-30), 2 (cc-02
-   07-31), 4 of 14 (cc-05 08-08) — it grows, it is not a one-off slip.
+   shape. Measured across three boxes: 1 string (box A 2026-07-30), 2 (box B
+   07-31), 4 of 14 (box C 08-08) — it grows, it is not a one-off slip.
    Coerce before anything else:
        IF isinstance(entry, str):
            entry = {node_key: null, reason: entry, priority: "medium",
@@ -295,7 +308,7 @@ the skill — the exact drift this digest exists to prevent):
    knowledge_debt is NOT in item_stale_minutes, so wm-prune's
    array-item gate is unreachable for this slot — resolved entries
    otherwise live forever.
-6. DEDUP BY node_key ON WRITE-BACK (g-115-4021, measured cc-05 2026-08-08).
+6. DEDUP BY node_key ON WRITE-BACK (g-115-4021, measured 2026-08-08).
    Exact-record dedup does NOT bound this slot and reads as clean while
    failing: 10 of 14 entries there were FIVE node_keys each appearing TWICE,
    identical except for embedded counters that only ever RISE

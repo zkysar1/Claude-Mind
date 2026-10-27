@@ -873,11 +873,11 @@ def probe_goal_record(goal_id):
     """
     paths = [WORLD_ASPS]
     for d in sorted(_agents_root().iterdir()):
-        #  (bravo scope addendum, cc-05): gate on the QUEUE FILE,
+        #  (bravo scope addendum): gate on the QUEUE FILE,
         # not local-paths.conf. These scans enumerate which agents' aspiration
         # queues exist; on a multi-resident box the conf exists on ONE dir only
         # (the resident agent's), so the conf-gate made every PEER queue
-        # invisible (measured cc-05: 4 of 5) — a target completed in a peer
+        # invisible (measured on a fleet box: 4 of 5) — a target completed in a peer
         # queue read as None (false "affects target not found", re-opening
         # rb-1150) and its converted ids were invisible to dedup. A dir holds
         # a queue file iff its agent exists; the conf is orthogonal to that.
@@ -1254,11 +1254,11 @@ def load_converted_ids():
     "what's already converted" view."""
     paths = [WORLD_ASPS]
     for d in sorted(_agents_root().iterdir()):
-        #  (bravo scope addendum, cc-05): gate on the QUEUE FILE,
+        #  (bravo scope addendum): gate on the QUEUE FILE,
         # not local-paths.conf. These scans enumerate which agents' aspiration
         # queues exist; on a multi-resident box the conf exists on ONE dir only
         # (the resident agent's), so the conf-gate made every PEER queue
-        # invisible (measured cc-05: 4 of 5) — a target completed in a peer
+        # invisible (measured on a fleet box: 4 of 5) — a target completed in a peer
         # queue read as None (false "affects target not found", re-opening
         # rb-1150) and its converted ids were invisible to dedup. A dir holds
         # a queue file iff its agent exists; the conf is orthogonal to that.
@@ -1309,7 +1309,7 @@ def _title_subject(text, limit=TITLE_SUBJECT_MAX):
     """
     for line in (text or "").splitlines():
         # `-` is decoration at the END of a banner but MEANING at the start of a
-        # line. Measured 2026-09-20 (zeta, cc-02, fresh-eyes probe on this very
+        # line. Measured 2026-09-20 (zeta, fresh-eyes probe on this very
         # helper): a symmetric strip turned the headline "-40% latency after the
         # fix" into "40% latency after the fix", INVERTING a measurement in the
         # one field the selector renders. So a leading `-` run is removed ONLY

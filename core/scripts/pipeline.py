@@ -331,7 +331,7 @@ def validate_formation_quality(rec):
     # `claim` and nothing else, so a record whose prediction lives only in
     # `title`/`position` is refused at the move with no hint that a
     # perfectly good statement is sitting one key away. Measured 
-    # (zeta, cc-02): 22 of 29 discovered records were stuck exactly that
+    # (zeta): 22 of 29 discovered records were stuck exactly that
     # way, all 22 carrying a full falsifiable statement in `position`;
     # repaired by backfilling claim from position. Do not re-add the
     # fallback here — populate `claim` at write time instead (guard-304:

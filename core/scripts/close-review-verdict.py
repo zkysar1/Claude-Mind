@@ -104,7 +104,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -116,6 +115,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _fileops import locked_modify_json  # noqa: E402
+from _runtime_bash import BASH  # noqa: E402
 from gates.closure_evidence import CARRIER_ID_RE, DEFERRED_RE, parse_rows  # noqa: E402
 from gates.residual_work import ACTIVE_STATUSES  # noqa: E402
 from goal_close_risk_tier import named_entities  # noqa: E402
@@ -468,8 +468,9 @@ def route_command(goal_id: str, source: str, reviewer: str, findings: list,
     version of this got wrong. Re-implementing the append here would be a second
     copy that drifts silently when that writer changes.
 
-    bash is resolved to an absolute path rather than passed as a bare argv[0]
-    (guard-580).
+    bash is _runtime_bash.BASH, never a bare argv[0] (guard-580): on Windows
+    that is Git's bin/bash.exe, not the System32 WSL stub, nor the usr/bin
+    binary shutil.which finds, which has no coreutils on a clean PATH (rb-1472).
     """
     body = "\n".join(f"- {f}" for f in findings)
     # The header must not overstate the verdict. An APPROVE_WITH_NOTES released
@@ -488,8 +489,7 @@ def route_command(goal_id: str, source: str, reviewer: str, findings: list,
     else:
         text = (f"close-review REJECT by {reviewer}: the close is blocked until "
                 f"these are reworked and re-reviewed:\n{body}")
-    return [shutil.which("bash") or "/bin/bash",
-            str(SCRIPT_DIR / "goal-field-append.sh"),
+    return [BASH, (SCRIPT_DIR / "goal-field-append.sh").as_posix(),
             "--source", source, goal_id, "progress_note",
             route_marker(findings, verdict), text]
 

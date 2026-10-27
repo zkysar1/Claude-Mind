@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: argparse help text for --applies-to flag cites domain
-# examples (Roblox, AyoAI services, NPC systems) so the user knows what
-# "domain" means at the CLI. The terms are help-text examples, not engine logic.
 """Reasoning bank and guardrails library — constants, validators, and utilities.
 
 Manages two stores:
@@ -22,7 +19,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-# g-276-05: force utf-8 on stdin/stdout/stderr (covers Windows cp1252 fallback
+# : force utf-8 on stdin/stdout/stderr (covers Windows cp1252 fallback
 # when callers bypass the _platform.sh PYTHONIOENCODING=utf-8 shim).
 from _stdio import reconfigure_stdio  # noqa: E402
 reconfigure_stdio()
@@ -49,7 +46,7 @@ def _read_in_flight_goal_id():
     if not agent:
         return None
     try:
-        # g-328-27 sharding: row-first read (world/team-state/agents/<agent>.yaml)
+        #  sharding: row-first read (world/team-state/agents/<agent>.yaml)
         # with core-file residual fallback for un-migrated deployments.
         from _team_state import read_agent_row
         status = read_agent_row(WORLD_DIR, agent,
@@ -80,7 +77,7 @@ RB_VALID_STATUSES = {"active", "retired"}
 # leaker class from re-forming. None is rejected; the missing-field check in
 # validate_rb_record catches absent keys.
 RB_VALID_APPLIES_TO = {"any", "framework", "domain", "specific"}
-# entry_type (g-306-11, BRD Gap 7a-Mind): optional reasoning-bank taxonomy tag.
+# entry_type (, BRD Gap 7a-Mind): optional reasoning-bank taxonomy tag.
 # null (the default) = an ordinary reasoning lesson; "procedure" = a reusable
 # multi-step how-to that `retrieve.sh --entry-type procedure` can target.
 # Additive + null-safe (the rb validator has no unknown-field gate); NO
@@ -99,7 +96,7 @@ RB_DEFAULT_FIELDS = {
     "status": "active",
     "description": "",
     "source_hypothesis": None,
-    "source_goal": None,  # g-240-61: attribution pointer. Auto-populated by
+    "source_goal": None,  # : attribution pointer. Auto-populated by
                           # rb_add from team-state.yaml in_flight.goal_id when
                           # caller omits. Orphan rb entries produced false
                           # zero_learning_velocity signal in aspiration-trajectory.py.
@@ -108,13 +105,13 @@ RB_DEFAULT_FIELDS = {
     "preventive_guardrail": None,
     "experience_ref": None,
     "tags": [],
-    # entry_type (g-306-11): optional reasoning-bank taxonomy. null = ordinary
+    # entry_type (): optional reasoning-bank taxonomy. null = ordinary
     # lesson; "procedure" = reusable multi-step how-to, retrievable via
     # retrieve.sh --entry-type procedure. Additive + null-safe (validator allows
     # null or a value in RB_VALID_ENTRY_TYPES). Mirror of the daemon default in
     # mind_api/src/store_registry.py.
     "entry_type": None,
-    # valid_from / valid_to (g-306-35, BRD Gap 5): optional bi-temporal
+    # valid_from / valid_to (, BRD Gap 5): optional bi-temporal
     # record-level validity interval. null/null (the default) = a record with
     # no explicit validity window (treated as currently-valid by the reader
     # path). On falsification the OLD record gets valid_to=now and a NEW record
@@ -152,11 +149,11 @@ GUARD_REQUIRED_FIELDS = {"id", "rule", "category", "trigger_condition", "source"
 GUARD_DEFAULT_FIELDS = {
     "status": "active",
     "experience_ref": None,
-    "trigger_pattern": None,  # g-247-01: optional regex/string pattern for
+    "trigger_pattern": None,  # : optional regex/string pattern for
                               # grep-detectable guardrails. Was silently dropped
                               # for guard-332 and guard-337 until this field and
                               # the GUARD_KNOWN_FIELDS gate landed.
-    # valid_from / valid_to (g-306-35, BRD Gap 5): optional bi-temporal validity
+    # valid_from / valid_to (, BRD Gap 5): optional bi-temporal validity
     # interval (see RB_DEFAULT_FIELDS for semantics). Added to GUARD_DEFAULT_FIELDS
     # so they flow into GUARD_KNOWN_FIELDS automatically (the unknown-field gate
     # is `set(GUARD_DEFAULT_FIELDS.keys())` | ...), keeping the additive field
@@ -182,7 +179,7 @@ GUARD_DEFAULT_FIELDS = {
     },
 }
 
-# g-247-01: strict allowlist for guardrail fields. Fields outside this set are
+# : strict allowlist for guardrail fields. Fields outside this set are
 # rejected at add/update with a loud error naming the field — silent drops were
 # masking caller bugs (guard-332 + guard-337 trigger_pattern lost; reflect-on-
 # outcome pseudocode ships `description` which currently vanishes). Rule of
@@ -215,7 +212,7 @@ GUARD_KNOWN_FIELDS = (
                                      # Forces inclusion in B.1 candidate list.
         "retirement_date",      # ISO date — set when status flips to retired
         "retirement_reason",    # short string — why this entry was retired
-        "encoded_by",           # agent name — g-306-109. SOURCE WRITER is the
+        "encoded_by",           # agent name — . SOURCE WRITER is the
                                 # daemon: endpoints/store.py::append via
                                 # StoreSpec.author_field. Mirrored here because
                                 # this allowlist and the daemon's are a
@@ -231,7 +228,7 @@ GUARD_KNOWN_FIELDS = (
                                 # No production caller reaches this validator
                                 # today (daemon-only architecture); the mirror
                                 # is what keeps that still true if one returns.
-        "enforced_by",          # g-306-572. The gate(s) that mechanically check
+        "enforced_by",          # . The gate(s) that mechanically check
                                 # the rule: a string or a list of strings; null /
                                 # absent / "" / [] = honor-system. Allowlisted
                                 # WITHOUT a default, as encoded_by is (a default
@@ -255,7 +252,7 @@ UTILIZATION_COUNTERS = {
     "times_inferred_helpful", "times_inferred_unknown", "times_cited",
 }
 
-# g-115-4349. A CORRECTION IS A SEPARATE, MONOTONE COUNTER -- NOT A NEGATIVE
+# . A CORRECTION IS A SEPARATE, MONOTONE COUNTER -- NOT A NEGATIVE
 # DELTA. Every layer below the merge already accepts a signed delta
 # (`_utilization_store.record_increment` does `int(delta)`;
 # `utilization-flush.apply_deltas` does `base + delta`), so a `--by -1` looks
@@ -278,7 +275,7 @@ UTILIZATION_CORRECTION_COUNTERS = {
 }
 # times_cited is intentionally excluded from utilization_score — citation during
 # encoding is a weaker signal than explicit times_helpful attestation. Track in
-# parallel for diagnostics per g-001-109 design.
+# parallel for diagnostics per  design.
 
 # RB_ADD_SCHEMA_TEXT and GUARD_ADD_SCHEMA_TEXT removed in H2 Wave 2
 # (2026-05-15): CLI subcommands (rb add, guard add, etc.) migrated to the
@@ -372,7 +369,7 @@ def check_no_duplicate_id(items, rec_id):
 # Helpers: nested field access
 # ---------------------------------------------------------------------------
 
-# set_nested_field now lives in _jsonl_helpers.py (g-240-30) — strict version
+# set_nested_field now lives in _jsonl_helpers.py () — strict version
 # refuses to create phantom parents on typo'd paths. Imported at top of file.
 
 # ---------------------------------------------------------------------------
@@ -409,7 +406,7 @@ def recompute_utilization_score(rec):
     tih = util["times_inferred_helpful"]
     ta = util.get("times_active", 0)
     tc = util.get("times_cited", 0)
-    # Denominator = max(retrievals, credited usages) + 1 (g-115-1959). rb and
+    # Denominator = max(retrievals, credited usages) + 1 (). rb and
     # guardrail entries take DIRECT helpful bumps for context-carried citations
     # (spark strengthen-existing, code-review consultation credit) that never
     # pass a tracked retrieve.sh scan, so th can legitimately exceed rc — under
@@ -446,7 +443,7 @@ def _normalize_tags(rec):
     so every write path normalizes; legacy records auto-heal on next update.
 
     Single source of truth for the casing/separator convention. Without this
-    the LLM authoring an entry can introduce variants (IAUS vs iaus, SSOT vs
+    the LLM authoring an entry can introduce variants (Widget vs widget, SSOT vs
     ssot, work_class vs work-class) that fragment retrieval — same lesson,
     two tags, half the surfacing pressure.
     """
@@ -496,7 +493,7 @@ def validate_utilization(util):
         raise ValueError(f"utilization.utilization_score must be a non-negative number, got: {score!r}")
 
 def _validate_bitemporal(rec) -> None:
-    """Validate optional bi-temporal validity-interval fields (g-306-35, BRD
+    """Validate optional bi-temporal validity-interval fields (, BRD
     Gap 5): valid_from / valid_to. Each is null/absent (the default) or an
     ISO-8601 local-datetime string in the _stamp_now format
     "%Y-%m-%dT%H:%M:%S". When BOTH are present, valid_from must be <= valid_to
@@ -570,7 +567,7 @@ def validate_rb_record(rec, *, skip_id_check=False):
             f"Invalid applies_to: {applies!r} (expected one of {RB_VALID_APPLIES_TO})"
         )
 
-    # entry_type (g-306-11): optional. null/absent = ordinary lesson; otherwise
+    # entry_type (): optional. null/absent = ordinary lesson; otherwise
     # must be a string in RB_VALID_ENTRY_TYPES. isinstance guard precedes
     # membership (B10): a list-valued entry_type would raise TypeError on
     # `list not in set` and 500 the write — short-circuit to a clean ValueError.
@@ -605,7 +602,7 @@ def validate_guard_record(rec, *, skip_id_check=False):
     if missing:
         raise ValueError(f"Missing required fields: {missing}")
 
-    # g-247-01: reject unknown fields loudly instead of silently dropping them.
+    # : reject unknown fields loudly instead of silently dropping them.
     # Caller's JSON must match GUARD_KNOWN_FIELDS — any extra field raises here.
     # See the GUARD_KNOWN_FIELDS definition for the policy on extending the set.
     unknown = set(rec.keys()) - GUARD_KNOWN_FIELDS
@@ -633,7 +630,7 @@ def validate_guard_record(rec, *, skip_id_check=False):
     exp_ref = rec.get("experience_ref")
     if exp_ref is not None and not EXPERIENCE_REF_RE.match(exp_ref):
         raise ValueError(f"Invalid experience_ref format: {exp_ref!r} (expected exp-SLUG)")
-    # enforced_by (g-306-572): optional. Every CLEARED shape (null, "", []) and the
+    # enforced_by (): optional. Every CLEARED shape (null, "", []) and the
     # never-set one are valid (rb-10037: presence-gating this check would make a
     # deliberately cleared field invalid); only a wrong TYPE is refused, loudly
     # (guard-3433). Kept verbatim in mind_api/src/store_registry.py.

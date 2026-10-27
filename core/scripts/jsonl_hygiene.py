@@ -522,7 +522,7 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
         window = min(len(oldest_keys), len(arch))
         overlap = 0
         # TWO-TIER, not a descending scan over every k ( occurrence 52,
-        # zeta, hostname cc-02, uname -r 6.8.0-139-generic, 2026-09-19). The old
+        # zeta, uname -r 6.8.0-139-generic, 2026-09-19). The old
         # `for k in range(window, 0, -1)` slice-compared at every k, so it was
         # O(window**2) with the COMMON case -- overlap 0 -- as its WORST case,
         # because nothing breaks early. Measured here: world/changelog.jsonl at

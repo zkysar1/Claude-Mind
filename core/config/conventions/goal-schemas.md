@@ -1171,7 +1171,7 @@ before.
 pull_signal: null                            # default - no pull, no boost
 pull_signal:
   set_at: "2026-08-17T23:00:00"              # REQUIRED, naive ISO (TZ=UTC fleet-wide)
-  by: "alpha/cc-07"                          # who/where set it, for audit
+  by: "alpha/box-a"                          # who/where set it, for audit
   reason: "carrier ref, 4 framework files"   # what materialized, one line
 ```
 
@@ -1184,7 +1184,7 @@ score in a post-scoring pass, recorded as `breakdown.pull_boost` and
 `raw.pull_signal_age_hours`.
 
 **Boost sizing is measured, not chosen** (guard-1895 (2)). `exploration_noise` is
-~U(0, 1.210) applied to 99.6% of candidates (measured cc-07, 1163 candidates,
+~U(0, 1.210) applied to 99.6% of candidates (measured, 1163 candidates,
 2026-08-17), with 44 candidates inside one noise width of the deterministic top.
 Any lift smaller than the noise width changes almost nothing WHILE LOOKING LIKE A
 FIX. The default clears the noise plus the 2-point acceptance gap, and stays
@@ -1263,7 +1263,7 @@ bash core/scripts/pull-signal-set.sh --goal <goal-id> --clear
 
 # The raw writes it performs (valid only because `pull_signal` is now registered
 # in _goal_fields.py — before that both of these were refused):
-aspirations-update-goal.sh <goal-id> pull_signal '{"set_at":"2026-08-17T23:00:00","by":"alpha/cc-07","reason":"carrier ref, 4 framework files"}'
+aspirations-update-goal.sh <goal-id> pull_signal '{"set_at":"2026-08-17T23:00:00","by":"alpha/box-a","reason":"carrier ref, 4 framework files"}'
 aspirations-update-goal.sh <goal-id> pull_signal null        # the CLEAR — null, never key removal
 ```
 

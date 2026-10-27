@@ -594,7 +594,7 @@ def test_project_goals_emits_exactly_three_keys_and_no_internal_field() -> None:
         goal_id="g-369-70",
         asp_id="asp-369",
         outcome_note="dynamo table prod-accounts on cc-02 holds 110 vin_ keys",
-        defer_reason="human_blocked: waiting on user",
+        defer_reason="human_blocked: waiting on example-owner",
         participants=["agent", "user"],
         claimed_by="zeta",
         priority="HIGH",
@@ -1438,3 +1438,212 @@ def test_handle_inputs_present_is_the_rule_both_handle_functions_apply():
             assert present == bool(kp.item_handle("node", "acme", secret, env)), (secret, env)
     assert kp.handle_inputs_present(" ", "env-1"), "the secret is taken as given, unstripped"
     assert not kp.handle_inputs_present("s3cret", " \t"), "a blank environment_id is absent"
+
+
+# ── what the resident filed itself () ──────────────────────────────
+# The sidecar's note tools (bin/note-hypothesis.sh, note-guardrail.sh, note-tree.sh) write the
+# topic slug as the category and file the note under intelligence/<slug>.md. The category
+# allowlist is the set of top-level names of the exposed tree, so it never held a slug, and the
+# category cut alone hid everything the resident filed. The records below are what the tools
+# write, field for field (Ayoai-Environment-Server ops/mind-sidecar/scripts/bootstrap.sh at
+# origin/dev 7fe8863e, "Plant the three knowledge tools"); change them together.
+
+_SLUG = "honeybee-quorum-dispersion"  # the top-level name of no tree node
+_GUARD_TEXT = "Cite two sources before relying on a scout count."
+_HYP_TEXT = "Do scouts reach quorum before the swarm moves?"
+
+
+def _vessel_tree() -> list[dict[str, object]]:
+    """The tree a vessel holds after one note-tree.sh call: the seeded roots, and the note under
+    intelligence/, whose top-level name is ``intelligence`` and not its slug."""
+    return [
+        {"key": "intelligence", "category": "world/knowledge/tree/intelligence.md"},
+        {"key": "execution", "category": "world/knowledge/tree/execution.md"},
+        {"key": "system", "category": "world/knowledge/tree/system.md"},
+        {"key": _SLUG, "category": f"world/knowledge/tree/intelligence/{_SLUG}.md"},
+    ]
+
+
+def _filed_hypothesis(**over: object) -> dict[str, object]:
+    """A pipeline row as note-hypothesis.sh writes it: a ``prediction`` and a ``title``, no
+    ``claim`` and no ``source``."""
+    rec: dict[str, object] = {
+        "id": "2026-10-14_do-scouts-reach-quorum", "title": _HYP_TEXT, "prediction": _HYP_TEXT,
+        "stage": "discovered", "horizon": "short", "type": "exploration", "confidence": 0.5,
+        "position": f"open question captured while researching {_SLUG}",
+        "formed_date": "2026-10-14T02:30:00", "category": _SLUG,
+    }
+    rec.update(over)
+    return rec
+
+
+def _filed_guardrail(**over: object) -> dict[str, object]:
+    """A guardrail as note-guardrail.sh writes it, once the store has added its id and status."""
+    rec: dict[str, object] = {
+        "id": "guard-2", "status": "active", "category": _SLUG, "source": "autonomous-research",
+        "rule": _GUARD_TEXT, "trigger_condition": f"when researching {_SLUG}",
+    }
+    rec.update(over)
+    return rec
+
+
+def _filed_lesson(**over: object) -> dict[str, object]:
+    """A lesson claiming the same provenance. No tool writes a lesson yet, so this is the mark a
+    writer would stamp, not a record observed in a store."""
+    rec: dict[str, object] = {
+        "id": "rb-2", "applies_to": "domain", "category": _SLUG, "source": "autonomous-research",
+        "title": "Scout counts differ by season", "failure_lesson": "Counted once in spring.",
+    }
+    rec.update(over)
+    return rec
+
+
+def _shown(*, hypotheses=(), guardrails=(), lessons=(), tree=None, secret="", env="") -> ProjectedBundle:
+    return project(
+        tree_nodes=_vessel_tree() if tree is None else tree, reasoning=list(lessons),
+        guardrails=list(guardrails), hypotheses=list(hypotheses), redactor=Redactor(),
+        item_handle_secret=secret, environment_id=env,
+    )
+
+
+def _counts3(bundle: ProjectedBundle) -> tuple[int, int, int]:
+    c = bundle.counts()
+    return c["hypotheses"], c["guardrails"], c["lessons"]
+
+
+def test_what_the_resident_filed_under_a_topic_slug_is_exposed() -> None:
+    """The fix's fixture. All three kinds, under a slug that matches no tree node, are shown;
+    a seeded guardrail outside the allowlist, with no mark, is not."""
+    assert _SLUG not in domain_categories(_vessel_tree()), "premise: the slug is not in the allowlist"
+    seeded = {"id": "guard-1", "status": "active", "category": "framework-seeded", "rule": "Seeded."}
+    bundle = _shown(hypotheses=[_filed_hypothesis()], guardrails=[_filed_guardrail(), seeded],
+                    lessons=[_filed_lesson()])
+    assert [h["statement"] for h in bundle.hypotheses] == [_HYP_TEXT]
+    assert [g["rule"] for g in bundle.guardrails] == [_GUARD_TEXT]
+    assert [x["title"] for x in bundle.lessons] == ["Scout counts differ by season"]
+
+
+@pytest.mark.parametrize("source", [None, "", "g-326-85", "user-correction",
+                                    "autonomous-research-2", ["autonomous-research"]])
+def test_an_entry_without_the_resident_mark_stays_hidden(source) -> None:
+    """Fail closed: the same records with any other ``source`` (and no tool phrase) are hidden.
+    The marked records are shown in the same call, so a zero here is not an empty projection."""
+    assert _counts3(_shown(hypotheses=[_filed_hypothesis()], guardrails=[_filed_guardrail()],
+                           lessons=[_filed_lesson()])) == (1, 1, 1)
+    bundle = _shown(
+        hypotheses=[_filed_hypothesis(source=source, position="formed by the loop")],
+        guardrails=[_filed_guardrail(source=source)], lessons=[_filed_lesson(source=source)],
+    )
+    assert _counts3(bundle) == (0, 0, 0)
+
+
+def test_the_birth_plant_stays_hidden_though_the_note_tool_stamped_it() -> None:
+    """The provisioner plants its guardrail through note-guardrail.sh, so it carries the stamp,
+    and its rule names the goal that planted it. Only that citation keeps it hidden."""
+    rule = "A mind PERCEIVES its environment; it does not READ it. (g-373-14)"
+    plant = _filed_guardrail(id="guard-15", category="environment-perception", rule=rule)
+    assert kp.is_resident_authored("guardrail", plant) is False
+    assert _counts3(_shown(guardrails=[plant])) == (0, 0, 0)
+    # The control: the same record without the goal id is shown, so the id is what hid it.
+    assert kp.is_resident_authored("guardrail", {**plant, "rule": rule.replace(" (g-373-14)", "")})
+    # A hypothesis or a lesson that cites a framework goal is hidden the same way.
+    assert not kp.is_resident_authored("hypothesis", _filed_hypothesis(prediction="See g-12-3."))
+    assert not kp.is_resident_authored("lesson", _filed_lesson(failure_lesson="Planted by g-12-3."))
+
+
+@pytest.mark.parametrize("category", [None, "", "  ", "system", "system/hooks",
+                                      "world/knowledge/tree/system/x.md"])
+def test_a_marked_entry_with_no_category_or_a_framework_category_stays_hidden(category) -> None:
+    assert kp.is_resident_authored("guardrail", _filed_guardrail()), "positive control"
+    for kind, rec in (("guardrail", _filed_guardrail(category=category)),
+                      ("hypothesis", _filed_hypothesis(category=category)),
+                      ("lesson", _filed_lesson(category=category))):
+        assert kp.is_resident_authored(kind, rec) is False, kind
+    absent = _filed_guardrail()
+    del absent["category"]
+    assert kp.is_resident_authored("guardrail", absent) is False
+
+
+def test_a_hypothesis_is_recognised_by_the_phrase_its_note_tool_writes() -> None:
+    """Pipeline rows carry no ``source``, so the tool's own ``position`` is the mark: 13 of 13
+    rows of the oldest resident store carry it and 0 of the 279 framework rows do."""
+    assert "source" not in _filed_hypothesis()
+    assert kp.is_resident_authored("hypothesis", _filed_hypothesis()) is True
+    formed = {"id": "2026-09-30_x", "category": _SLUG, "claim": "A formed claim.",
+              "position": "YES it holds", "stage": "active"}
+    assert kp.is_resident_authored("hypothesis", formed) is False
+    for near in ("Open question captured while researching x", "open question captured",
+                 f" open question captured while researching {_SLUG}"):
+        assert kp.is_resident_authored("hypothesis", _filed_hypothesis(position=near)) is False, near
+    # The phrase marks a hypothesis only: a guardrail whose position says it is not marked.
+    assert kp.is_resident_authored("guardrail", _filed_guardrail(
+        source="x", position="open question captured while researching x")) is False
+
+
+def test_a_forgotten_resident_hypothesis_stays_hidden() -> None:
+    forgotten = _filed_hypothesis(**{kp.FORGOTTEN_FIELD: "2026-10-20T00:00:00+00:00"})
+    assert _counts3(_shown(hypotheses=[_filed_hypothesis()]))[0] == 1, "positive control"
+    assert _counts3(_shown(hypotheses=[forgotten]))[0] == 0
+
+
+@pytest.mark.parametrize("status", ["retired", "", None, "Active"])
+def test_a_marked_guardrail_the_resident_no_longer_follows_stays_hidden(status) -> None:
+    assert _counts3(_shown(guardrails=[_filed_guardrail()]))[1] == 1, "positive control"
+    assert _counts3(_shown(guardrails=[_filed_guardrail(status=status)]))[1] == 0
+
+
+@pytest.mark.parametrize(("applies_to", "shown"), [
+    ("domain", 1), ("any", 1), ("framework", 0), ("specific", 0), (None, 0)])
+def test_a_marked_lesson_still_needs_a_domain_applies_to(applies_to, shown) -> None:
+    assert _counts3(_shown(lessons=[_filed_lesson(applies_to=applies_to)]))[2] == shown
+
+
+def test_a_member_edit_successor_of_a_resident_guardrail_stays_shown() -> None:
+    """The applier retires the rule the member corrected and adds a ``member-edit`` successor in
+    the same category. It is the member's own words, so a goal id in them does not hide it
+    (the published text still passes the redactor, which strips the id)."""
+    retired = _filed_guardrail(status="retired")
+    successor = _filed_guardrail(id="guard-3", source=kp.MEMBER_EDIT_SOURCE,
+                                 rule="My own rule, as in g-12-3.", tags=["member-edit", "supersedes:guard-2"])
+    assert [g["rule"] for g in _shown(guardrails=[retired, successor]).guardrails] == [
+        "My own rule, as in ."]
+    for category in ("", "system/hooks"):
+        assert kp.is_resident_authored("guardrail", {**successor, "category": category}) is False
+
+
+def test_what_the_resident_filed_is_addressable_and_the_plant_is_not() -> None:
+    """Visible == addressable (rb-10157): the handle a published row carries resolves, and the
+    hidden plant's well-formed handle resolves to nothing."""
+    hyp, guard = _filed_hypothesis(), _filed_guardrail()
+    plant = _filed_guardrail(id="guard-15", category="environment-perception", rule="Perceive. (g-373-14)")
+    wired = _shown(hypotheses=[hyp], guardrails=[guard, plant], secret=_HANDLE_SECRET, env=_ENV)
+    assert (len(wired.hypotheses), len(wired.guardrails)) == (1, 1)
+
+    def resolve(handle: str):
+        return kp.resolve_item_handle(
+            handle, tree_nodes=_vessel_tree(), hypotheses=[hyp], guardrails=[guard, plant],
+            secret=_HANDLE_SECRET, environment_id=_ENV)
+
+    assert resolve(str(wired.hypotheses[0]["handle"])) == ("hypothesis", hyp["id"])
+    assert resolve(str(wired.guardrails[0]["handle"])) == ("guardrail", guard["id"])
+    hidden = kp.item_handle("guardrail", "guard-15", _HANDLE_SECRET, _ENV)
+    assert hidden, "non-empty by construction, so the None below tests the exposure cut"
+    assert resolve(hidden) is None
+
+
+def test_the_resident_mark_does_not_depend_on_the_derived_allowlist() -> None:
+    """guard-5157: the allowlist is computed from the tree, so a tree that cannot be read used to
+    empty every other store with it. A marked entry must not be one of them."""
+    real = {"id": "guard-9", "status": "active", "category": "marine-biology/method", "rule": "Unmarked."}
+    tree = [{"key": "reefs", "category": "marine-biology/reefs"}]
+    healthy = _shown(guardrails=[real, _filed_guardrail()], tree=tree)
+    assert [g["rule"] for g in healthy.guardrails] == ["Unmarked.", _GUARD_TEXT], "positive control"
+    hollow = _shown(guardrails=[real, _filed_guardrail()], tree=[])
+    assert [g["rule"] for g in hollow.guardrails] == [_GUARD_TEXT]
+
+
+def test_an_unknown_kind_or_an_empty_entry_is_never_resident_authored() -> None:
+    assert kp.is_resident_authored("guardrail", _filed_guardrail())
+    for kind in ("node", "", "Guardrail", "reasoning", "pipeline"):
+        assert kp.is_resident_authored(kind, _filed_guardrail()) is False, kind
+    assert kp.is_resident_authored("guardrail", {}) is False

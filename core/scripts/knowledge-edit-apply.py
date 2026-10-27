@@ -11,6 +11,13 @@ glue for the same reason: the real work is done by pieces that already exist.
   member's text, and refuses any write to a field the exposure predicate reads;
 * each kind's writer below lands the text where the resident reads it on its next run.
 
+A node lives in one of the tree layouts the export reads (``knowledge/tree`` and ``tree``).
+``resolve_item`` names it in the record's ``layout``, and every write about the note goes to that
+layout: its page, its index entry, a forget's retained record. The retained record names it under
+``restore.layout``, which an undo and the erase read, so they find the page in the directory it
+was in whichever layout is first by then (g-374-951). A record with no layout name was written
+before layouts were named, and is settled against the first layout with an index, as it always was.
+
 WHAT LANDS, PER KIND
   node        The ``.md`` body is replaced. The front matter is kept line for line apart
               from ``last_updated`` and ``last_update_trigger`` (type direct_correction,
@@ -221,9 +228,26 @@ def _export_redactor(export, world: Path):
 # --- node -------------------------------------------------------------------
 
 
+def _layout_tree_dir(export, world: Path, layout) -> Path | None:
+    """The tree directory the layout called ``layout`` is, in this world, or ``None``.
+
+    A note lives in one layout, and every write about it (its page, its index entry, the
+    retained copy of a forget, the restore of an undo, the erase) goes to THAT directory
+    (g-374-951). No name means a record that predates layouts being named, and it is settled
+    where every writer used to work: the first layout with an index. A name this world cannot
+    resolve is ``None``, never the first layout: acting on the wrong tree is the defect.
+    """
+    if not layout:
+        return export._resolve_tree_dir(world)
+    return export.tree_dir_for_layout(world, layout)
+
+
 def _node_file(export, world: Path, record: dict) -> tuple[Path, Path] | None:
-    """``(tree_dir, path)`` of the node's ``.md``, kept inside the tree, or ``None``."""
-    tree_dir = export._resolve_tree_dir(world)
+    """``(tree_dir, path)`` of the node's ``.md``, kept inside the tree, or ``None``.
+
+    ``record`` is the node :func:`knowledge-export.resolve_item` returned, which names the
+    layout it was read from."""
+    tree_dir = _layout_tree_dir(export, world, record.get("layout"))
     if tree_dir is None:
         return None
     path = export.node_body_path(tree_dir, str(record.get("category") or ""))
@@ -302,8 +326,9 @@ def _bump_index_last_updated(tree_dir: Path, key: str, today: str) -> None:
     """Bump the node's ``last_updated`` in the index, the date the published bundle carries.
 
     The same change ``tree-front-matter-sync.py`` makes after a tool edit, through the same
-    locked writer, but on the index this world actually has (``_resolve_tree_dir``), so the
-    sidecar layout is covered. Best effort: the body is the edit itself.
+    locked writer, but on the index of the layout the node lives in (``tree_dir``, from
+    :func:`_node_file`), so the sidecar layout is covered. Best effort: the body is the edit
+    itself.
     """
     from _fileops import locked_modify_yaml  # noqa: PLC0415 - keeps the dry run light
 
@@ -728,11 +753,11 @@ def undo_refusal(export, world: Path, record: dict, queued_at: str = "") -> str 
         return _hypothesis_undo_refusal(export, world, record)
     if record.get("kind") == "guardrail":
         return _guardrail_undo_refusal(export, world, record)
-    tree_dir = export._resolve_tree_dir(world)
+    restore = record.get("restore") or {}
+    tree_dir = _layout_tree_dir(export, world, restore.get("layout"))
     nodes = _mapping_nodes(tree_dir) if tree_dir else None
     if nodes is None:
         return "index_unsupported"
-    restore = record.get("restore") or {}
     path = _restore_path(export, tree_dir, restore)
     if path is None:
         return "not_addressable"  # a record that names no file inside the tree is as good as none
@@ -820,9 +845,12 @@ def _forget_node(export, world: Path, item_id: str, record: dict, retention_dir:
             live = earlier is not None and knowledge_retention.is_live(earlier)
             undo_until = earlier.get("undo_until") if live else None
         else:
+            # The layout the page lives in goes into the record (): an undo and the erase
+            # run up to 30 days later, when the first layout with an index may be another one.
             retained = knowledge_retention.build_record(
                 "node", item_id, page, now=knowledge_retention.now_utc(),
-                restore={"index_entry": entry, "parent": parent, "parent_position": position})
+                restore={"index_entry": entry, "parent": parent, "parent_position": position,
+                         **({"layout": record["layout"]} if record.get("layout") else {})})
             knowledge_retention.write_record(retention_dir, retained)
             undo_until = retained["undo_until"]
     except (OSError, ValueError) as exc:
@@ -848,8 +876,8 @@ def _forget_node(export, world: Path, item_id: str, record: dict, retention_dir:
 
 def _undo_node(export, world: Path, item_id: str, record: dict, retention_dir: str) -> dict | None:
     """Undo a soft forget: restore the retained page to its file, then its entry to the index."""
-    tree_dir = export._resolve_tree_dir(world)
     restore = record.get("restore") or {}
+    tree_dir = _layout_tree_dir(export, world, restore.get("layout"))
     content = knowledge_retention.retained_content(record)
     path = _restore_path(export, tree_dir, restore)
     if path is None or content is None:

@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: reads Lodestar graveyard S3 identifiers from config and
-# drives the S3-archived history-store GC; the cloud identifiers are functional.
-#
-# History-store vacuum cadence tick (g-115-2792-b; design g-115-2792-a in
+# History-store vacuum cadence tick (-b; design -a in
 # world/knowledge/tree/system/history-store-gc-cadence.md).
 #
 # The CAS-delta .history store's GC (_history_store.vacuum) had NO caller;
@@ -19,7 +16,7 @@
 # concurrent vacuums when multiple agents share one box's .history.
 #
 # SAFE landing: history_vacuum.apply defaults false, so the backgrounded run
-# ENUMERATES + reports only (no archive, no delete) until g-115-2792-c runs the
+# ENUMERATES + reports only (no archive, no delete) until -c runs the
 # positive control and flips apply=true.
 set -uo pipefail
 

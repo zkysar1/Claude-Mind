@@ -174,10 +174,6 @@ if [ ! -f "$AGENT/session/working-memory.yaml" ]; then
     echo "  Initialized working memory"
 fi
 
-cat > "$AGENT/session/pending-questions.yaml" << 'EOF'
-questions: []
-EOF
-
 # Set persona active via session script (uses MIND_AGENT env var)
 bash "$CORE_ROOT/scripts/session-persona-set.sh" true
 

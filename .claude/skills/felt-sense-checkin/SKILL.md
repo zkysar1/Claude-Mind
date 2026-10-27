@@ -191,7 +191,7 @@ rather than left downstream of it.)
 
 > **The dated readings that used to live here — every box, kernel, count,
 > composition and tally, verbatim — moved to
-> `core/config/felt-sense-readings.md` on 2026-08-19 (g-115-5766).**
+> `world/readings/felt-sense-readings.md` on 2026-08-19 (g-115-5766).**
 > Nothing was deleted; 91,652 B of snapshots had pushed this file to 146,036 B
 > against a 65,536 B injection ceiling, so the skill was arriving TRUNCATED and a
 > third of the series was unreachable by the ritual that appends to it. Read the
@@ -244,7 +244,7 @@ rather than left downstream of it.)
 > Readings of 141, 180 and 201 rows have returned 2, 1 and 0 mutable. Do not read
 > the ownership gates' correct refusal as an empty queue.
 >
-> **7. RECORD `hostname` AND `uname -r` VERBATIM, NEVER A NICKNAME.** "cc-04" has
+> **7. RECORD `hostname` AND `uname -r` VERBATIM, NEVER A NICKNAME.** A nickname has
 > named at least two different machines. A reading you cannot attribute is a
 > reading you cannot trust.
 
@@ -379,7 +379,7 @@ FOR each goal in the in-progress / pending-with-agent-participants query:
     # branches above both require claimed_by to be SET, so a record whose NAME
     # was cleared while its SID survived falls straight through to the final IF
     # and is authorized for mutation by the `claimed_by is null` disjunct.
-    # Measured 2026-08-19 (echo, hostname cc-03, uname -r 6.8.0-137-generic,
+    # Measured 2026-08-19 (echo, uname -r 6.8.0-137-generic,
     # own-cloud) on the pending+agent query: 11 rows carry claimed_by_sid and 2
     # of them carry NO claimed_by — g-326-281 (sid 0a35f258, claimed_at
     # 2026-08-15T16:59:30, executed_by bravo) and g-335-1264 (sid 2d2bbb96,
@@ -563,8 +563,8 @@ string yields per-character pseudo-ids that resolve to nothing, so an
 "every dependency is terminal" test is silently TRUE and releases a
 correctly-blocked goal. Full measurement + the normalizer: **guard-5479**,
 whose trigger names THIS phase. Written here because the guard predicted its
-own recurrence "one field over" and it recurred here on 2026-09-01 (zeta,
-cc-02) — the guard was read only afterward, at pre-apply consult.
+own recurrence "one field over" and it recurred here on 2026-09-01 (zeta)
+— the guard was read only afterward, at pre-apply consult.
 
 Measured the same window: `g-250-03-c` had `blocked_by: ['g-250-127']` where
 g-250-127 was `completed` — a genuinely stale dependency edge — while its
@@ -626,7 +626,7 @@ A STRING REF IS NOT A WEDGE, AND UNREADABLE-HERE IS NOT MALFORMED-IN-THE-STORE.
 This gate's verdict describes THIS lane's reading, not the record's validity —
 and because the posture is deliberately pessimistic, promoting it into a defect
 claim manufactures false-POSITIVE repair work. Measured 2026-08-07 (alpha,
-hostname cc-04, `uname -r` 6.8.0-136-generic): `g-335-902` carried
+`uname -r` 6.8.0-136-generic): `g-335-902` carried
 `blocker_ref: 'g-335-935'` — a bare string duplicating its own `blocked_by[0]`.
 Gate 3 correctly skipped it. The next three inferences were all FALSE, and one
 probe killed all three: `blocked-signal-resolution-check.py` declares the field
@@ -668,7 +668,7 @@ RECORD aged out. It says nothing about whether the premise cleared. So:
    reflex window (guard-2427): a short re-gate schedules the next false
    positive rather than resolving anything.
 
-Measured 2026-08-04 (zeta, cc-02): `g-250-124` carried `blocked_by: []` and
+Measured 2026-08-04 (zeta): `g-250-124` carried `blocked_by: []` and
 `defer_reason: None`, so its infrastructure `blocker_ref` was the SOLE signal;
 it expired at 12:27 and precheck reported `all_resolved / ttl_expired` ten
 minutes later. The canonical re-probe returned 12 of 12 sessions non-clean
@@ -678,7 +678,7 @@ Gates 1-3 alone this goal was an unblock candidate. Encoded as `guard-2620`;
 `guard-2427` covers the narrower case where the expiry conflicts with a
 `human_blocked:` defer.
 
-FOLLOW-UP, same goal, 7 days on (2026-08-11, echo, `hostname` cc-03, `uname -r`
+FOLLOW-UP, same goal, 7 days on (2026-08-11, echo, `uname -r`
 **6.8.0-137-generic**, own-cloud) — folded here rather than given its own block,
 because a reader who meets the goal today will not find the shape described
 above. As of that date **`g-250-124` carried `blocked_by: ['g-250-345']`**, with
@@ -688,7 +688,7 @@ it. The block was re-stated in terms that are still true, not re-gated, which is
 the remedy this section prescribes observed landing on the case that motivated it.
 
 ⚠ **THIS BLOCK CALLED THAT READING THE "END STATE" UNTIL 2026-08-30, AND IT WAS
-NOT ONE.** Re-measured that day (bravo, cc-05, `uname -r` 6.8.0-137-generic) with
+NOT ONE.** Re-measured that day (bravo, `uname -r` 6.8.0-137-generic) with
 the canonical reader (`aspirations-query.sh --goal-field id g-250-124 --full`,
 guard-5460): `blocked_by: []`, `blocker_ref: None`, and a single
 `precondition_unmet:` defer set 2026-08-29T23:27:06 naming a checkable premise
@@ -860,7 +860,7 @@ the lane is made of. So before writing a finding:
   re-run with `--lane <your own vertical>`." The default is no longer a
   literal — `lane_source` now reports `derived-from-strategic-focus` and the
   derived set already spans the verticals the old rider told you to add by
-  hand (measured same day, zeta/cc-02: `[asp-326, asp-335, asp-350,
+  hand (measured same day, zeta: `[asp-326, asp-335, asp-350,
   asp-362]`). So re-running with "your own vertical" now re-measures what the
   default already covered. **READ `lane_source` FIRST and let it pick the
   second run**: `derived-from-strategic-focus` → the second run is
@@ -877,7 +877,7 @@ the lane is made of. So before writing a finding:
   last-write-wins, so retrospective windowing erases earlier recurring closes
   and its output must not be pasted into a durable node as history. Take ONE
   live point and append it; the hand-recorded points are the only real series.
-  Measured 2026-08-05 (zeta, cc-02 / Linux 6.8.0-136-generic): a hand-rolled
+  Measured 2026-08-05 (zeta, Linux 6.8.0-136-generic): a hand-rolled
   9-point "trend" over `completed_at` + `completed_by` read 39.3% (68/173) and
   rising, and was one edit away from being filed as a correction to self.md.
   The canonical script at the same instant read **19.1% (38/199)** default /
@@ -890,7 +890,7 @@ the lane is made of. So before writing a finding:
   dominates my work".** It computes exactly `lane > infra` (`share()` in that
   script), so it is silent about `other`, and `other` is where a whole product
   vertical can sit. Product work is `lane + other`. Measured 2026-08-11 (echo,
-  `hostname` cc-03, `uname -r` 6.8.0-137-generic), 7d: lane 76, infra 78,
+  `uname -r` 6.8.0-137-generic), 7d: lane 76, infra 78,
   other 40 — `ordering_ok: False` on a window where product (116) exceeds
   infra (78) by half again. Reporting that boolean as pain would have been
   false in the direction that matters. The script's own `share()` comment

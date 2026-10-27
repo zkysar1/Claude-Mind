@@ -305,3 +305,45 @@ def test_coverage_detective_reports_rc2_when_the_world_root_is_unresolvable():
         sys.meta_path.remove(blocker)
         if saved is not None:
             sys.modules["_paths"] = saved
+
+
+def test_coverage_allowlist_keys_a_world_sender_the_same_on_every_layout(tmp_path):
+    """`world/scripts/<name>` exempts a world sender whether the world directory sits
+    inside the project tree (relative form `.mind-data/world/scripts/<name>`) or outside it
+    (the out-of-tree fallback form), and exempts nothing under core/.
+
+    The control comes first: with no entry the scan MUST report the sender, otherwise the
+    "exempt" legs below would pass vacuously on a scan that cannot see it.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "_cov_alias_probe", CORE_SCRIPTS / "notification-routing-coverage.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    project = tmp_path / "project"
+    body = 'email_script = SCRIPTS / "email-send.sh"\n'
+    layouts = {
+        "world inside the project": project / ".mind-data" / "world" / "scripts",
+        "world outside the project": tmp_path / "elsewhere" / "world" / "scripts",
+    }
+    for root in layouts.values():
+        root.mkdir(parents=True)
+        (root / "fleet-only-sender.py").write_text(body)
+    core_root = project / "core" / "scripts"
+    core_root.mkdir(parents=True)
+    (core_root / "fleet-only-sender.py").write_text(body)
+
+    mod.SCRIPT_DIR = core_root
+    key = "world/scripts/fleet-only-sender.py"
+    for label, root in layouts.items():
+        mod._roots = lambda root=root: ([root], [])
+        mod.ALLOWLIST = {}
+        assert len(mod.scan()["findings"]) == 1, "control: the scan must see the sender (%s)" % label
+        mod.ALLOWLIST = {key: "reason"}
+        assert mod.scan()["findings"] == [], "the world key must exempt it (%s)" % label
+
+    mod._roots = lambda: ([core_root], [])
+    mod.ALLOWLIST = {key: "reason"}
+    found = mod.scan()["findings"]
+    assert [f["file"] for f in found] == ["core/scripts/fleet-only-sender.py"], (
+        "a world key must never exempt a core file that shares its basename")

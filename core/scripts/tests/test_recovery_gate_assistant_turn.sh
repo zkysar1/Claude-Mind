@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: framework recovery infra; stub names are core script literals
-#
 # WIRING proof for the assistant-turn liveness veto in recovery-gate Path D
-# (g-115-6253). test_assistant_turn_freshness.py proves the PROBE; this proves
+# (). test_assistant_turn_freshness.py proves the PROBE; this proves
 # the GATE — that the shipped `_check_wedged_loop` actually consults it and
 # branches on its rc. guard-1943: a green suite certifies the FUNCTION, never
 # the WIRING, and those are two different things here — the probe could be
@@ -36,7 +34,7 @@
 #      mean the probe died BEFORE its own emit (module-level ImportError, a
 #      syntax error, python3 off the hook's PATH), and Python exits 1 for all
 #      of those — landing on the "proceed to recovery" branch. Found by the
-#      g-115-6253 fresh-eyes review AFTER the other 92 tests were green, because
+#       fresh-eyes review AFTER the other 92 tests were green, because
 #      none of them exercises module import. Pair with scenario 2, which is the
 #      guard-2175 success-path control for the same clause.
 #   6. probe emits NON-JSON text on an unknown rc -> NO recovery. The Store-stub

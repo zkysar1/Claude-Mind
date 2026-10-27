@@ -53,7 +53,7 @@ _NOT_A_SENDER = (
 
 # Senders that legitimately do NOT call the gate. Each needs a REASON, and the
 # reason is the point: an allowlist of bare paths becomes a place to hide a
-# regression. Both entries below are load-bearing and were measured.
+# regression. Every entry below is load-bearing and carries the reason it is exempt.
 ALLOWLIST = {
     "core/scripts/user-blocker-escalation-check.py": (
         "carries explicit recorded categories (user-digest / info) instead. Its "
@@ -63,6 +63,13 @@ ALLOWLIST = {
     "core/scripts/inbox-alert-age-check.py": (
         "routed, but via its own _routing_decision helper rather than the shared "
         "decide_and_log — it was the reference implementation and predates it."),
+    "world/scripts/zakpod1-thermal-mail.py": (
+        "a fleet-mailbox-only sender: its recipient is hard-set to the fleet's own "
+        "alert mailbox and never the user, so the user routing gate does not apply, "
+        "and the user-outreach ledger must NOT record it (a row there would make a "
+        "later user-facing mail on the same subject look like a duplicate and be "
+        "suppressed). It writes its own audit row per send instead. World senders "
+        "are keyed `world/scripts/<name>` whatever the box's layout (see scan())."),
 }
 
 _ROUTED_MARKERS = (
@@ -148,7 +155,10 @@ def scan():
 
             if any(m in src for m in _ROUTED_MARKERS):
                 continue
-            if rel in ALLOWLIST:
+            # A world sender is keyed "world/scripts/<name>" on every box: under the
+            # project tree its relative form carries the world directory's own name.
+            if rel in ALLOWLIST or (not rel.startswith(("core/", ".claude/"))
+                                    and "world/scripts/%s" % path.name in ALLOWLIST):
                 continue
             findings.append({"file": rel,
                              "why": "invokes a user-email transport with no "

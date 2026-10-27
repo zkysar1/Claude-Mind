@@ -274,7 +274,7 @@ def collect_journal_skill_dates(skill_names):
     # nothing post-relocation; the agents/ glob-drift bug class, CLAUDE.md sync-list).
     for journal_path in agents_root().glob("*/journal.jsonl"):
         # MEMBERSHIP read (). A peer's journal mirror and store can each
-        # hold lines the other lacks (1 of 5 diverged on cc-02, ), and a
+        # hold lines the other lacks (1 of 5 diverged on a fleet box, ), and a
         # missing line can drop a skill's only journal corroboration, which feeds
         # the silent verdict. The union repeats every line both copies share, so
         # exact repeats are dropped: `sources["journal"]` is reported as a raw
@@ -390,7 +390,7 @@ def collect_companion_script_dates(skill_names, forged_skills, agents_base=None)
     # ROSTER + AUTHORITATIVE READ (), replacing the former
     # agents_root().glob("*/session/execution-diary.jsonl"). The glob enumerated
     # by what the local read-through cache happened to hold, so on a cold box it
-    # silently covered a SUBSET of the fleet (measured cc-02: 1 of 5) — and once
+    # silently covered a SUBSET of the fleet (measured on a fleet box: 1 of 5) — and once
     # warm it covered everyone while serving STALE bytes (measured same box, same
     # day: 5 of 5 enumerated, 4 of 5 diverged from S3). Either way this source
     # under-reports invocations, which inflates silently_undertriggering — the

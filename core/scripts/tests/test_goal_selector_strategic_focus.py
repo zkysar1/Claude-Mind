@@ -135,11 +135,11 @@ def test_unparseable_prose_warns_instead_of_boosting_nothing_silently(
     loop audits team-state prose, so this stderr line is the only signal.
     """
     focus({"strategic_focus": {"primary": "prioritise asp 335, the product lane",
-                               "set_by": "user"}})
+                               "set_by": "example-owner"}})
     assert gs.load_strategic_focus()["aspirations"] == set()
     err = capsys.readouterr().err
     assert "names no asp-NNN" in err
-    assert "user" in err, "the warning must name who set the directive"
+    assert "example-owner" in err, "the warning must name who set the directive"
 
 
 def test_absent_focus_does_not_warn(focus, capsys):

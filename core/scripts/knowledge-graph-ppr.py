@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework knowledge-graph retriever; the entity-ID prefixes
-#   (rb-, guard-, node:, cat:, tag:) are framework record identifiers and the
-#   graph's own pseudo-node namespaces -- functional data, not domain examples.
 """knowledge-graph-ppr.py -- Personalized PageRank over the Mind knowledge-graph.
 
 Reads the triple-store built by knowledge-graph-build.py (meta/knowledge-graph.jsonl),
@@ -19,7 +16,7 @@ retrieve.sh; child 4 (g-306-45) validates multi-hop retrieval.
 
 MIND-SCOPED -- READ THIS BEFORE EXTENDING.
   This ranks the Mind FRAMEWORK's OWN symbolic record graph (rb-/guard-/g-/node-keys
-  and their cross-references). It is NOT the NPC behavior pipeline's all-MiniLM-L6-v2
+  and their cross-references). It is NOT the product behavior pipeline's all-MiniLM-L6-v2
   sentence embeddings (a separate product-side artifact). No neural embedding is
   involved: PPR here is a purely structural/lexical ranking over inspectable record
   identifiers, deterministic and reproducible (the framework's design value:
@@ -78,7 +75,7 @@ _PSEUDO_PREFIXES = ("cat:", "tag:")
 # restart keeps mass LOCAL to the query entities (the HippoRAG-family choice for
 # PPR-based retrieval): the seed ranks highest and scores decay monotonically with
 # hop-distance, while multi-hop neighbors still receive proportional mass. Verified
-# on the fixture graphs in test_knowledge_graph_ppr.py (g-306-43). tol/max_iters bound
+# on the fixture graphs in test_knowledge_graph_ppr.py (). tol/max_iters bound
 # the power iteration -- at ~12k nodes it converges well under the cap, and the cap
 # guarantees a hard upper bound on work (event-loop safety).
 _DEFAULT_DAMPING = 0.5
@@ -265,7 +262,7 @@ def compute(
     # iterable (generator expression) would be exhausted by the first pass,
     # silently zeroing matched_seeds / meta['personalized'] while the PPR ranking
     # itself stayed correct -- an inconsistency a downstream caller reading
-    # meta['personalized'] would be misled by (fresh-eyes review of g-306-43).
+    # meta['personalized'] would be misled by (fresh-eyes review of ).
     seeds = list(seeds or [])
     triples = load_triples(path=path, include_retracted=include_retracted)
     adjacency, out_weight = build_adjacency(triples, include_retracted=include_retracted)

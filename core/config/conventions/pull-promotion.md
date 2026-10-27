@@ -160,7 +160,7 @@ state in, runs `run-full-suite.sh` **there**, and tears the worktree down in a
 **Why.** `run-full-suite`'s `INVALID (tree-moved)` outranks every other verdict
 and voids the whole run, and HEAD moves under a ~40-minute C4 for reasons that
 have nothing to do with the adoption — the adopting Mind's **own** loop is
-enough. Measured 2026-09-02 on coach's box (zc-03): the adopt commit landed at
+enough. Measured 2026-09-02 on coach's box: the adopt commit landed at
 22:14Z, the loop's `iteration-push` merge landed on top by 22:16Z while chunk 00
 was still executing. The verdict was going to come back tree-moved, and
 `rollback()` — a `git reset --hard <pre_sha>` — would have taken every
@@ -411,7 +411,7 @@ never touched. The loop writes its governed stores (the goal queue, the
 changelog, the journal) continuously through the ~40-minute C4 suite, and every
 one of those uncommitted writes went with the reset.
 
-Measured 2026-09-02 on zc-03 while adopting v2.12.48: the plan's disjointness
+Measured 2026-09-02 on coach's box while adopting v2.12.48: the plan's disjointness
 step REPORTED 3 dirty tracked store files and proceeded — correctly, since
 disjoint work cannot be clobbered by the *copy*. But "not clobbered by the copy"
 is not "safe": a red or voided verdict routes the tree through rollback, and
@@ -439,7 +439,7 @@ independently:
    `framework_paths()`, never re-declared. When that set cannot be resolved,
    rollback REFUSES rather than widening back to the tree.
 
-The two are not redundant. Mutation-proved on cc-13 (g-360-17): reverting only
+The two are not redundant. Mutation-proved on a fleet box (g-360-17): reverting only
 `--soft` to `--hard` reds the store-survival test, the end-to-end red-verify
 test, and the source pin — the checkpoint alone does not save the content,
 because a hard reset to the pre-adopt sha discards the checkpoint commit too.
@@ -489,11 +489,11 @@ over GitHub using the fleet token already provisioned per
 on the staging repo** — the pull side never pushes upstream, so a write scope is
 an unnecessary blast radius.
 
-The staging repo is `https://github.com/zkysar1/Claude-Mind` (locator, per
-`encode-stable-facts.md`; measured 2026-09-05 as a git-fed downstream
-deployment's `origin` fetch URL, and the repo a second downstream deployment was
-hand-pointed at). A checkout whose `origin`
-fetch URL is this repo is the GIT-FED shape of §h.
+The staging repo is `Claude-Mind`; its full URL is a deployment locator, recorded
+in the deployment's own `world/conventions/` (per `encode-stable-facts.md`;
+measured 2026-09-05 as a git-fed downstream deployment's `origin` fetch URL, and
+the repo a second downstream deployment was hand-pointed at). A checkout whose
+`origin` fetch URL is this repo is the GIT-FED shape of §h.
 
 Failure behaviour is FAIL-CLOSED and non-escalating: if the fetch cannot
 authenticate, the adoption **does not start** — do not fall back to an
@@ -694,7 +694,7 @@ noticing an exit-2 mid-task is work that gets discarded under time pressure.
 ### The transport EXISTS — do not build a second one
 
 `core/scripts/cross-world-inject-goal.sh` injects a goal into a sibling world's
-queue. Measured 2026-08-28 (zeta, cc-02): fully built, with a non-hand caller
+queue. Measured 2026-08-28 (zeta): fully built, with a non-hand caller
 already in the tree (`unblock-parent-status-sweep.py`). Siblings present and
 working: `peer-board-post.sh`, `peer-retrieve.sh`, `cross-world-post.sh`,
 `peer-surface.sh`. The environment registry already carries every sibling world,
@@ -752,7 +752,7 @@ the drifted files, never one goal per file.
 The chain says a downstream Mind does not develop the framework — "Omni refuses
 dev work" — and until 2026-08-30 that sentence was the whole enforcement. It
 does not survive a small model. Measured that day on the small-model test-bed
-deployment (zc-03): a Body
+deployment: a Body
 executing `/curriculum-gates` used its edit tool three times on
 `.claude/skills/curriculum-gates/SKILL.md` to write its step RESULTS under the
 step headings ("Gates evaluated: configured=false, all_passed=false, gates=[]

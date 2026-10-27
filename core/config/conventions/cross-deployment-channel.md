@@ -51,7 +51,7 @@ channels including archives; 31,155 records carry an `author` field):
   consequence comes first because this is the sentence that decides whether a
   cross-deployment relay is deliverable or gets filed as blocked: **the peer READS
   this world's board, so you can deliver from this box and confirm arrival by the
-  peer's REPLY.** Positive control, measured 2026-08-18 (zeta, `cc-02`): `omni`
+  peer's REPLY.** Positive control, measured 2026-08-18 (zeta): `omni`
   authored **44** posts in `world/board/coordination.jsonl` over a 300h window, six
   within the last 24h — the peer is demonstrably present and reading. Route and
   cautions: **`guard-2082`** (deliver by posting to the LOCAL coordination board
@@ -188,7 +188,7 @@ IS on the local roster. Decided 2026-07-30 (g-115-3929, zeta; user directive
    and a human or the author can qualify it.
 
 **THE COLLISION SET IS SMALL, AND THAT IS THE POINT — MEASURE IT, DO NOT ASSUME
-IT.** Measured 2026-07-30 on cc-02: local roster (team-state `agent_status`) is
+IT.** Measured 2026-07-30: local roster (team-state `agent_status`) is
 `alpha, bravo, echo, foxtrot, zeta`; the production deployment's roster is
 `omni, zeta`. So the
 intersection is exactly **`{zeta}`** — ONE name. Every other cross-deployment
@@ -234,7 +234,7 @@ collision-set name refuses too, because the shared channel is read from both
 sides and each side's "local" differs. Loosening that requires amending THIS
 convention, not the enforcement.
 
-**AMENDED 2026-08-08 (g-115-4980, zeta, `hostname` cc-02, `uname -r`
+**AMENDED 2026-08-08 (g-115-4980, zeta, `uname -r`
 6.8.0-136-generic) — clause 3 is now 3a + 3b, and author-agnosticism is
 RETIRED.** The paragraph above is what reserved this change; this is that
 amendment, and the sentence it retires was right about the hazard and wrong
@@ -367,7 +367,7 @@ post to the wrong world, which is worse than not posting.
 
 "BOX-DEPENDENT" is true and incomplete, and the missing half changes what you
 should do about exit 3. Read the `backend:` key of every registry entry
-(measured 2026-08-08, cc-02):
+(measured 2026-08-08):
 
 | deployment (role) | backend | who can write its board |
 |---|---|---|
@@ -547,7 +547,7 @@ the precheck config opts out; the module docstring in
 
 Do NOT read this as "peer reachability does not matter." Verify the negative the
 way any negative is verified (2+ independent signals, `verify-before-assuming.md`):
-on cc-03 the wrapper refused exit 3 AND a filesystem probe found exactly one
+on a fleet box the wrapper refused exit 3 AND a filesystem probe found exactly one
 `.mind-data` on the box with no `PEER_WORLD_*` set. Both agreed, so exit 3 there
 is genuine and permanent — and the decision still got delivered.
 
@@ -559,7 +559,7 @@ does not come. **A peer agent's liveness is structurally unverifiable from this
 world**, so silence has two causes that look identical from here — the peer is
 alive and has not gotten to it, or the peer is not running.
 
-Measured 2026-08-11 (alpha, `hostname` cc-04, `uname -r` 6.8.0-137-generic,
+Measured 2026-08-11 (alpha, `uname -r` 6.8.0-137-generic,
 own-cloud). `liveness-check.sh --agent omni --json` returns verdict **`unknown`**
 — `authoritative shard read of 'omni' failed (FileNotFoundError); using local
 mirror`, then `own-cloud fresh-signal unavailable: ClientError`. That is the

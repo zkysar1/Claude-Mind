@@ -314,9 +314,11 @@ def test_the_lane_never_masks_a_broader_failure(monkeypatch, capsys):
     assert out["per_body"]["all_proven"] is False                # but still reported
 
 
-def test_only_the_composite_entry_opts_in():
-    """Opt-in per store: the other cutovers keep their verdicts byte for byte."""
-    assert scc.STORES["composite"]["per_body_carriers"] is True
-    for name, cfg in scc.STORES.items():
-        if name != "composite":
-            assert not cfg.get("per_body_carriers"), name
+def test_only_the_entries_that_chose_the_lane_opt_in():
+    """Opt-in per store: the other cutovers keep their verdicts byte for byte. The set is
+    explicit, so a store joins by a decision rather than by copying an entry: composite
+    (U23) and deletion_record (tree-conservation Phase 3 item 3b, registered with it)."""
+    opted = {name for name, cfg in scc.STORES.items() if cfg.get("per_body_carriers")}
+    assert opted == {"composite", "deletion_record"}
+    for name in opted:
+        assert scc.STORES[name]["per_body_carriers"] is True, name

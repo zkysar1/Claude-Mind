@@ -148,7 +148,7 @@ STORES = {
     # Seam = last reader commit (unit 4-8 + item-1 set all ancestors of it).
     #
     # The 7 reader-API symbols, measured across all 17 consumers at origin/main
-    # (2026-08-21, cc-02): load_counters 12/17, utilization_of 12/17,
+    # (2026-08-21): load_counters 12/17, utilization_of 12/17,
     # store_paths 4/17, load_all_counters 3/17, counters_path 1/17,
     # segment_name 1/17. NO SINGLE SYMBOL EXCEEDS 12 — which is precisely why a
     # set is required rather than preferred: the one-symbol model cannot express
@@ -312,6 +312,42 @@ STORES = {
             "core/scripts/worker_stall.py",
             "mind_api/src/endpoints/aspirations_write.py",
         ],
+    },
+    # Tree-conservation plan, Phase 3 item 3: world/deletions.jsonl, the record of
+    # deliberate deletes. This entry gates an ACTION, not a writer flag: world-delete.sh
+    # --apply deletes store objects, and a box whose sync predates the record reads "store
+    # copy absent" as new local content and pushes its copy straight back (guard-7748). So
+    # --apply refuses until this reads SAFE, and `flag` names that action, for reporting.
+    #
+    # Seam = 4113607360, where owncloud_sync.py's push lane CALLS
+    # _deletion_record.withhold_push. Its parent 6d2c720a97 already honored the record, but
+    # with the reader defined in owncloud_sync.py itself, and the call predicate matches a
+    # `def name(` line as well as a call: reverting the call there still read as routed
+    # (probed). 4113607360 moved the reader out, so the call is the only match.
+    #
+    # seam_symbols: withhold_push, call kind only. HONORS_DELETION_RECORD is the obvious
+    # token and is deliberately NOT declared: a name-kind spec keeps matching a file whose
+    # call was reverted (guard-6244; see _symbol_spec). Nor is clear_copies: a consumer
+    # passes on ANY one declared symbol, so the pull side's call would carry a file whose
+    # push-side call was reverted, and the push side is the half that resurrects.
+    #
+    # Consumers: owncloud_sync.py alone. Every push of a store-absent file goes through its
+    # _sync_one, the sweep and the real-time hook lane alike, and the daemon's sweep thread
+    # runs the same module. _deletion_record.py is not a consumer: it DEFINES the seam, so
+    # its own def line would satisfy the predicate whatever the file held.
+    #
+    # per_body_carriers: the hazard is per BOX (a Body on pre-seam code pushes the file
+    # back), as with the composite entry. With no live Body anywhere this reads UNSAFE
+    # (no_live_bodies), so --apply waits for a running fleet: the conservative direction
+    # for a delete. A box that runs a daemon but no Body is invisible to every lane here
+    # (the U23 floor), so SAFE does not cover it.
+    "deletion_record": {
+        "seam_commit": "4113607360b7ef1ec8bae15fb177fdb09263801e",
+        "field": "deletion_record_seam",
+        "flag": "world-delete.sh --apply",
+        "per_body_carriers": True,
+        "seam_symbols": ["withhold_push"],
+        "consumers": ["core/scripts/owncloud_sync.py"],
     },
 }
 
@@ -709,9 +745,9 @@ def evaluate_roster(roster: dict, proofs: dict, field: str,
     # read SAFE off a sibling Body's attestation — and SAFE is read as
     # permission to flip the writer, usually from this very box.
     #
-    # Measured on cc-07: 27 commits behind with a merge wedge, missing
+    # Measured on a fleet box: 27 commits behind with a merge wedge, missing
     # f258c5693 (a consumer fix belonging to THIS goal), verdict SAFE, alpha
-    # "proven" by 1b7af213e — a commit authored on cc-04. The harm is the one
+    # "proven" by 1b7af213e — a commit authored on another fleet box. The harm is the one
     # the guidance string already names: "a peer without the readers sees
     # partial data and reports it as the full window."
     #

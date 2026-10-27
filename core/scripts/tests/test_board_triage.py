@@ -57,6 +57,16 @@ def pin_storage_backend(monkeypatch):
     monkeypatch.setenv("STORAGE_BACKEND", "local")
 
 
+@pytest.fixture(autouse=True)
+def no_live_takeover_leases(monkeypatch):
+    """These tests plant their own board. An aged planted post would make scan
+    and dispose read the real takeover leases (g-115-12248-d), so the read is
+    stubbed to "no lease anywhere"; the takeover tests in
+    test_board_ask_aging.py plant their own."""
+    monkeypatch.setattr(board_triage, "_takeover_records",
+                        lambda: ([], 4.0))
+
+
 @pytest.fixture()
 def local_roster():
     """A small local roster for testing."""
@@ -757,7 +767,7 @@ def _run_dispose(monkeypatch, planted, rec, post, flags, diaries=None):
     io["mark_handled"] = planted.mark_handled
     monkeypatch.setattr(board_triage, "_read_post_by_id",
                         lambda channel, msg_id, since: post)
-    monkeypatch.setattr(board_triage, "_real_io", lambda: io)
+    monkeypatch.setattr(board_triage, "_real_io", lambda agent=None: io)
     monkeypatch.setattr(board_triage, "_get_local_roster",
                         lambda: {"alpha", "bravo", "zeta"})
     monkeypatch.setattr(board_triage, "_get_environment_id",
@@ -846,6 +856,56 @@ class TestPlantedBoard:
             assert _run_dispose(monkeypatch, planted_board, IORecorder(),
                                 post, flags) == 2
         assert planted_board.handled_ids() == set()
+
+    def test_a_cc_only_agent_may_close_a_peer_work_ask_without_filing(
+            self, planted_board, budget_dir, monkeypatch):
+        # Decision (4), -a -> -d: the post names alpha and
+        # only cc's zeta, so zeta closing it files nothing (the pair  and
+        #  was two goals for one ask, 51 s apart), while DO_NOW stays out.
+        for n, flags in enumerate((
+                ["--disposition", "FYI"],
+                ["--disposition", "NOTED_NOT_FILING", "--reason", "alpha owns it"])):
+            post = _make_post("msg-cc%d" % n, "agent-x@other-env",
+                              ptype="request", text="@alpha (cc @zeta) go",
+                              tags=["requires_action_by:alpha"])
+            rec = IORecorder()
+            assert _run_dispose(monkeypatch, planted_board, rec, post,
+                                flags) == 0
+            assert rec.goals_filed == [] and rec.replies == []
+        assert planted_board.handled_ids() == {"msg-cc0", "msg-cc1"}
+        post = _make_post("msg-cc2", "agent-x@other-env", ptype="request",
+                          tags=["requires_action_by:alpha"])
+        assert _run_dispose(monkeypatch, planted_board, IORecorder(), post,
+                            ["--disposition", "DO_NOW", "--touches",
+                             "records"]) == 2
+
+    def test_the_named_addressee_still_needs_a_goal_for_a_peer_work_ask(
+            self, planted_board, budget_dir, monkeypatch):
+        # The control that makes the cc-only relaxation a distinction: with the
+        # tag naming zeta itself, FYI and NOTED_NOT_FILING stay refused.
+        post = _make_post("msg-nm1", "agent-x@other-env", ptype="request",
+                          tags=["requires_action_by:alpha",
+                                "requires_action_by:zeta"])
+        for flags in (["--disposition", "FYI"],
+                      ["--disposition", "NOTED_NOT_FILING", "--reason", "x"]):
+            assert _run_dispose(monkeypatch, planted_board, IORecorder(),
+                                post, flags) == 2
+        assert planted_board.handled_ids() == set()
+
+    def test_is_cc_only_reads_the_routing_tags(self):
+        mk = lambda tags: _make_post("msg-x", "agent-x@other-env",  # noqa: E731
+                                     ptype="request", tags=tags)
+        assert board_triage.is_cc_only(
+            mk(["requires_action_by:alpha"]), "zeta") is True
+        assert board_triage.is_cc_only(
+            mk(["requires_action_by:alpha", "zeta"]), "zeta") is True
+        assert board_triage.is_cc_only(
+            mk(["requires_action_by:zeta"]), "zeta") is False
+        assert board_triage.is_cc_only(
+            mk(["requires_action_by:alpha", "requires_action_by:zeta"]),
+            "zeta") is False
+        assert board_triage.is_cc_only(mk([]), "zeta") is False
+        assert board_triage.is_cc_only(mk(["zeta"]), "zeta") is False
 
     @pytest.mark.parametrize("touch", ["code", "money", "production",
                                        "owner-approval"])
@@ -1221,6 +1281,20 @@ class TestSkillMirror:
                              self._block()).group(1))
         assert said == board_triage.DO_NOW_BUDGET
 
+    def test_the_aging_lane_row_names_commands_the_engine_has(self, capsys):
+        # -d: a finding sends a model to the lane's tier-table row, and the
+        # row names the command to run. It must name a subcommand that parses, or the
+        # row sends a model to a dead command.
+        with pytest.raises(SystemExit):
+            board_triage._build_parser().parse_args(["take", "--help"])
+        assert "--msg-id" in capsys.readouterr().out
+        text = (self.ROOT / ".claude/skills/aspirations-precheck/SKILL.md"
+                ).read_text(encoding="utf-8")
+        row = next(line for line in text.splitlines()
+                   if line.startswith("| 0.5b.2c |"))
+        assert "board-triage.sh scan" in row
+        assert "board-triage.sh take --msg-id" in row
+
     def test_a_worker_body_never_reaches_the_block(self):
         worker = (self.ROOT / ".claude/skills/worker-loop/SKILL.md"
                   ).read_text(encoding="utf-8")
@@ -1421,7 +1495,7 @@ class TestDoNowClaim:
         io["mark_handled"] = planted_board.mark_handled
         monkeypatch.setattr(board_triage, "_read_post_by_id",
                             lambda channel, msg_id, since: posts[msg_id])
-        monkeypatch.setattr(board_triage, "_real_io", lambda: io)
+        monkeypatch.setattr(board_triage, "_real_io", lambda agent=None: io)
         monkeypatch.setattr(board_triage, "_get_local_roster",
                             lambda: {"alpha", "bravo", "zeta"})
         monkeypatch.setattr(board_triage, "_get_environment_id",

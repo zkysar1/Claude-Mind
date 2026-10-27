@@ -264,23 +264,10 @@ IF "create-aspiration: no viable aspirations found" in blocked_idle_attempts:
 
     signals = []
 
-    # S1. Pending-questions the user hasn't answered in >24h
-    # (g-115-11656: the pre-fix text aged by `asked_at` alone — a field most
-    # entries do not carry, so S1 counted at most 1 of 26 live questions on
-    # ZDS. Age now comes from the sweep's OWN fallback chain via its `stale`
-    # subcommand: created, created_at, date, asked_at, logged_at — the same
-    # _age_days its staleness heuristics use, so the two can't drift.)
-    IF file exists agents/<agent>/session/pending-questions.yaml:
-        Bash: core/scripts/pending-questions-sweep.sh stale --pq-path agents/<agent>/session/pending-questions.yaml
-        For each entry in the returned JSON `entries` (status=pending, aged by
-        the fallback chain, older than 24h):
-            signals.append({
-                "kind": "pending_question",
-                "id": entry["id"],
-                "title": "Follow up on " + entry["id"] + ": " + entry["question"][:60],
-                "origin_signal": "pending_question:" + entry["id"],
-                "category": "coordination",
-            })
+    # S1. (retired, g-115-13149 u7b-1c) An unanswered owner question is already a
+    # goal: the owner sees it in the digest and user-blocker-escalation-check
+    # (precheck 0.5b.1c) ages it. A "Follow up on <question>" goal here would open a
+    # second channel for one job, so this scan files nothing for questions.
 
     # S2. Coordination-board posts tagged me that I haven't addressed
     # board-read.sh only supports --channel/--since/--author/--tag/--type/--last/--json

@@ -99,7 +99,7 @@ _AGENT_DIR_ALLOWLIST_FILES = frozenset({
 # These live INSIDE allowlisted dirs (session/, sessions/<sid>/), so every
 # check above approves them: the agent-dir allowlist admits the whole
 # `session` dir, and the sessions/<sid> branch below approves any path under a
-# bound SID dir as sanctioned scratch. Measured 2026-08-30 (coach, zc-03): a
+# bound SID dir as sanctioned scratch. Measured 2026-08-30 (coach): a
 # reducer hand-authored agents/coach/session/body-heartbeat-<sid>.json with the
 # Write tool, in the wrong shape, after a script correctly refused. Bash was
 # already fenced (bash-store-write-guard refuses cp/mv/redirect into governed
@@ -507,8 +507,8 @@ def main():
                         )
                         emit_deny(virtual_cruft_reason)
             # Framework files are promotion-delivered on a deployment whose
-            # registry entry names a `framework_origin` (2026-08-30, coach@
-            # zc-03: a small-model Body wrote its step RESULTS into a SKILL.md
+            # registry entry names a `framework_origin` (2026-08-30, coach:
+            # a small-model Body wrote its step RESULTS into a SKILL.md
             # under the step headings — the skill file as a worksheet; nothing
             # refused it because framework paths are agent-editable on the dev
             # origin and "downstream refuses dev work" was honor-system). The
@@ -737,6 +737,18 @@ def main():
                 if other:
                     emit_advisory(cross_agent_advisory(
                         tool_name, file_path, agent, other, sid, agent_dir_norm))
+            # Deleted-path redirect (tree-conservation plan, item 4). world/deletions.jsonl
+            # replaces the retirement stub that used to sit at an old path and point onward,
+            # so its pointer reaches the model here. Advisory, never a deny: a restore or a
+            # deliberate re-creation is legitimate. The Read lane is context-reads.py's gate.
+            if label == "WORLD_PATH" and target != root:
+                try:
+                    from _deletion_record import redirect_note
+                    note = redirect_note(root, target[len(root) + 1:], tool_name)
+                except Exception:
+                    note = None
+                if note:
+                    emit_advisory(note)
             approve_no_mutation()
 
     # --- Block: target is absolute AND outside all configured roots ---

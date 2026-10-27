@@ -9,7 +9,7 @@ The bash sweeper at `core/scripts/orphan-root-sweep.sh` Scan 4 calls
 `_orphan_root_helpers.is_mode_d_cruft` so the predicate is the single
 source of truth. These tests pin the predicate against regression.
 
-See world/knowledge/tree/system/system-constraints-loop/external-path-resolution-cruft.md
+See world/knowledge/tree/system/system-constraints-loop/platform-path-and-invocation/external-path-resolution-cruft.md
 Mode D + rb-939 + guard-554 for the diagnostic protocol after detection.
 """
 

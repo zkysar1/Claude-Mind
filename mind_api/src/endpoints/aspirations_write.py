@@ -2013,11 +2013,30 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str
             # the stronger per-call override when present.
             goal["intended_agent"] = handoff_to
         else:
+            def _lane_veto(agent):
+                # : the claim gate's own question, asked at filing
+                # time, so a category route never stamps an owner whose standing
+                # lane rule forbids this goal. Fail open and loud (guard-1977);
+                # the try also wraps the argument evaluation (guard-3001).
+                try:
+                    return bool(_lane_pin_eval(
+                        agent, goal,
+                        world_dir=getattr(ctx.paths, "world", None),
+                        meta_dir=getattr(ctx.paths, "meta", None),
+                        caller="aspirations-add-goal",
+                    ).get("would_block"))
+                except Exception as _lv_err:
+                    print(f"[daemon add-goal] WARN: lane-rule veto raised, "
+                          f"keeping the category route for {agent}: "
+                          f"{type(_lv_err).__name__}: {_lv_err}", file=sys.stderr)
+                    return False
+
             route_result = _cap_route_eval(
                 goal.get("title", "") or "",
                 category=goal.get("category", "") or "",
                 description=goal.get("description", "") or "",
                 route_to=route_to,
+                lane_veto=_lane_veto,
             )
             ia = route_result.get("intended_agent")
             if ia in _valid_intended_agents():
@@ -10424,7 +10443,10 @@ _BATCH_STR_FIELDS = frozenset({
     # test_update_goal_fields.py fails the day one does.
     "outcome_class", "key_finding", "completed_by_role", "completed_by_harness",
     "commit_sha"})
-# verify_verdict is the close's one structured stamp: a JSON object, replaced whole.
+# verify_verdict is the close's one structured stamp: a JSON object, replaced whole, or
+# null to clear it (). A recurring goal reuses its id every occurrence, so a
+# close that harvests no verdict must be able to drop the previous occurrence's; null,
+# never key removal, as for pull_signal below.
 _BATCH_DICT_FIELDS = frozenset({"verify_verdict"})
 # pull_signal is CLEAR-ONLY here: its producer sets it through update_goal, and a
 # close only nulls it (null, never key removal -- ).
@@ -10446,8 +10468,8 @@ def _batch_field_problem(name: str, value: Any) -> Optional[str]:
         if not isinstance(value, str) or not value:
             return f"{name!r} must be a non-empty string, got {value!r}"
     elif name in _BATCH_DICT_FIELDS:
-        if not isinstance(value, dict) or not value:
-            return f"{name!r} must be a non-empty JSON object, got {value!r}"
+        if value is not None and (not isinstance(value, dict) or not value):
+            return f"{name!r} must be a non-empty JSON object or null (clear), got {value!r}"
     elif value is not None:
         return f"{name!r} can only be cleared (null) here, got {value!r}"
     return None

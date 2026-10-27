@@ -11,7 +11,7 @@ that ratio is a property of the CONTENT, not of the cap. Do not carry it to
 another file.
 
 Measured on `world/knowledge/tree/system/program-alignment-health.md`:
-**2.48 B/token** (99,564 B → 40,171 tokens, bravo/cc-05, 2026-08-12) and
+**2.48 B/token** (99,564 B → 40,171 tokens, bravo, 2026-08-12) and
 **2.51 B/token** (77,690 B → 30,937 tokens, zeta, 2026-08-09) — two boxes,
 two sizes, agreeing. At that density 25k tokens is ~62k bytes, so the 4 B/tok
 figure understates tokens ~1.6x. It is not a rounding error: a pre-read

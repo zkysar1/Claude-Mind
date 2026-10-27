@@ -1,8 +1,7 @@
-# domain-leak-exempt: algorithm comments cite literal test strings
-# ("cannot access EFS", "insufficient_session_data") that anchor the
-# rb-389 means-vs-ends distinction and the iter-15..17 misroute series.
-# Those strings ARE the regression fixtures — genericizing them would
-# lose the reasoning anchors future maintainers need.
+# domain-leak-exempt: the capability matrix emits deployment literals as result
+# labels (game-session RUN-mode strings) and its comments quote the incident strings
+# that anchor the rb-389 means-vs-ends distinction. The labels are structural residue,
+# not pedagogy: moving the domain rows to a world overlay is tracked by g-115-13053.
 """Capability gate logic — daemon-safe extraction (PR 7a/5).
 
 Automated guard against routing infrastructure blockers to the user.

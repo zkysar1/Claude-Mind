@@ -40,10 +40,10 @@ Usage:
   python mind_api/scripts/provision_aws.py                 # dry-run (uses STORAGE_* from .env.local)
   python mind_api/scripts/provision_aws.py --apply         # create/verify resources + user + policy
   python mind_api/scripts/provision_aws.py --apply --mint-key   # also mint scoped keys -> .env.local
-  python mind_api/scripts/provision_aws.py --bucket zds-own-cloud-data --lock-table zds-locks \
-      --sessions-table zds-sessions --legacy-bucket lodestar-data \
-      --legacy-lock-table lodestar-locks --legacy-sessions-table lodestar-sessions \
-      --legacy-aspirations-table lodestar-aspirations --apply   # N4 migration dual-grant
+  python mind_api/scripts/provision_aws.py --bucket example-bucket --lock-table example-locks \
+      --sessions-table example-sessions --legacy-bucket example-legacy-bucket \
+      --legacy-lock-table example-legacy-locks --legacy-sessions-table example-legacy-sessions \
+      --legacy-aspirations-table example-legacy-aspirations --apply   # N4 migration dual-grant
 """
 import argparse
 import json

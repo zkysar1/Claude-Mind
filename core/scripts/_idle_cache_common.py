@@ -111,7 +111,7 @@ def authoritative_earliest_wake_at(now, *, backend=None,
 
     # --- ETag short-circuit () --------------------------------
     # Each source below is a FULL unconditional S3 get_object straight to
-    # memory. Measured 2026-08-26 on cc-05: world/aspirations.jsonl is
+    # memory. Measured 2026-08-26 on a fleet box: world/aspirations.jsonl is
     # 19,882,815 B and agents/<a>/aspirations.jsonl 113,422 B, and BOTH
     # cycle-caches (dry-idle-cycle-cache.py:381, quiescence-cycle-cache.py:311)
     # call this every loop iteration on every agent on every box -- ~40 MB of

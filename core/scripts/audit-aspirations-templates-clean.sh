@@ -39,10 +39,8 @@ if not blocklist_path.is_file():
     print(f'ERROR: blocklist missing at {blocklist_path}', file=sys.stderr)
     sys.exit(2)
 
-terms = [
-    ln.strip() for ln in blocklist_path.read_text(encoding='utf-8').splitlines()
-    if ln.strip() and not ln.startswith('#')
-]
+from _domain_terms import effective_terms  # static file + registry ids derived at run time ()
+terms = effective_terms(PROJECT_ROOT)
 
 targets = [
     PROJECT_ROOT / 'core' / 'config' / 'agent-aspirations-initial.jsonl',

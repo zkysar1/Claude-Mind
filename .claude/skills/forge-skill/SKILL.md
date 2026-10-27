@@ -289,7 +289,7 @@ core/config/rationale/forge-skill-gates.md.
      it is what makes the amendment SURVIVE: `merge_forged_skills` resolves same-name conflicts
      WHOLE-RECORD, and an amendment (no new field, no bumped date) can lose to an untouched peer
      via a `_canon` tiebreak. `amended_at` is tier 0 of `_merge_forged_skill` (guard-1153).
-     Rationale (the cc-05 10-to-6 loss): core/config/rationale/forge-skill-gates.md.
+     Rationale (the 10-to-6 loss): core/config/rationale/forge-skill-gates.md.
    - **Verify the row landed** — do not assume. `bash core/scripts/backend-cat.sh
      head world/forged-skills.yaml` prints the authoritative size/version plus a
      `[match]`/`[DRIFT]` verdict, then re-read the row. Two rows were lost this way while

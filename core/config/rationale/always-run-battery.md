@@ -9,13 +9,13 @@ that prints findings only, and why a quiet run is not the same as a clean one.
 The five standalone always-run lanes (0.5b.1b inbox-alert-age, 0.5b.1c
 user-blocker-escalation, 0.5b.2 dependency-timeout, 0.5b.2b handoff-aging,
 0.5g.7 completed-not-closed-drain) emit **22,752 B** of JSON between them on a
-quiet iteration — measured cc-07, 2026-08-17. The battery collapses that to
+quiet iteration — measured 2026-08-17. The battery collapses that to
 ~285 B by printing FINDINGS ONLY: **98%**.
 
 That number is the whole argument, because of where these lanes live.
 `aspirations-precheck/SKILL.md` is 172 KB / 2,695 lines / 50 phases, and the
 per-iteration skill text the loop is asked to reload is ~631 KB — more than one
-context window. Measured on the reducer (cc-04, session ed59f154, 25h):
+context window. Measured on the reducer (session ed59f154, 25h):
 `Skill(aspirations)` re-entered 52 times, `Skill(aspirations-precheck)` invoked
 **12 times (23%)**. After each compaction the loop runs the always-run calls it
 *remembers* — two or three — and selects. The rest of the lanes are dark.

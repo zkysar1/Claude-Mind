@@ -229,7 +229,7 @@ def test_matcher_reuses_kg_ppr_substrate_by_code_path():
     code_only = "\n".join(code_lines).lower()
     # Embedding-LIBRARY fingerprints -- these never appear in legitimate KG+PPR code.
     # (The bare word "embedding" is deliberately NOT a token: it shows up in honest
-    # "no NPC embeddings" documentation-of-absence -- e.g. the CLI --description --
+    # "no neural embeddings" documentation-of-absence -- e.g. the CLI --description --
     # so guarding on it would false-positive on the contract's own statement. The
     # affirmative KG+PPR code path is proven by the 3 substrate imports above plus
     # test_matcher_invokes_real_ppr_compute's compute() spy.)

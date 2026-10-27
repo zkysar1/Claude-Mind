@@ -193,6 +193,69 @@ def _box_id() -> str:
         return "unknown"
 
 
+def _lane_pin_box_local_surface(agent_name: str, world_dir) -> Optional[str]:
+    """The `work_surface` stamp for a goal this filer addresses to ONE box.
+
+    g-115-10627. A box-local goal that names an intended_agent is work only
+    that agent's box can do. When that agent is lane-PINNED, the claim gate
+    (gates/lane_pin.py) reads the goal's title+category against the pin's
+    columns; an UNSTAMPED goal in a framework category trips the out-of-lane
+    column and the claim REFUSES — the one agent whose box can perform the
+    repair cannot claim the goal that only its box can close (measured:
+    g-115-10505, g-115-12285: 12 days unclaimed at HIGH, eventually only via
+    an audited override of a user-directed pin).
+
+    The gate's remedy (g-115-10225) is a declared `work_surface` tag joined
+    EXACTLY against the vocabulary the pin's in-lane column already carries.
+    This helper draws the tag from that same vocabulary rather than inventing
+    one — it parses the live registry with the gate's own parser
+    (lane_pin.parse_pins, the SSOT the claim-time join uses) and returns an
+    in-lane phrase of the intended agent's pin that names a box-local
+    surface (a MULTI-WORD item containing the word `box`, the framework's
+    own term for a machine — the tag must be an item the gate's exact-join
+    can actually land; see the candidate filter below). The live pin
+    carries TWO such items (measured 2026-10-22:
+    "bridge/box-local fixes only" AND "wsl/oom box infra"); the filers here
+    file BOX-LOCAL goals ("the remedy must run on this box"), so a phrase
+    containing `box-local` wins, and within a tier the shortest phrase — the
+    most specific declared item, and a stable pick if the registry later
+    carries several. No pin, no readable registry, or no such phrase -> None
+    and the goal files UNSTAMPED, byte-identical to pre-g-115-10627:
+    g-115-10225 deliberately makes an unstamped goal behave exactly as today,
+    which is what keeps the widening delta measurable (guard-2201).
+
+    A stamp drawn from the IN-lane column can never refuse a claim: it adds
+    in-lane evidence at best, or lands both columns (ambiguous -> allow).
+    It cannot turn a legal claim into an illegal one, so it is safe to apply
+    unconditionally to box-local filings.
+    """
+    try:
+        from gates import lane_pin as lp
+        reg_path = Path(world_dir) / lp.REGISTRY_RELPATH
+        text = reg_path.read_text(encoding="utf-8", errors="replace")
+        pins = lp.parse_pins(text)
+        for pin in pins:
+            if str(pin.get("agent") or "").lower() != str(agent_name or "").lower():
+                continue
+            # Multi-word items only. A declared tag joins the gate EXACTLY
+            # against the column's phrases and tokens, and a one-word item
+            # can only ever be a TOKEN — one the parser may have dropped
+            # (too short, a roster name, or _GENERIC). A stamp that would
+            # join to nothing reads as a fix that isn't one, so the helper
+            # never emits it; a multi-word phrase is always a phrase the
+            # join lands.
+            cands = [ph for ph in (pin.get("in_phrases") or ())
+                     if "box" in ph and len(ph.split()) > 1]
+            if not cands:
+                return None
+            local = [ph for ph in cands if "box-local" in ph]
+            pool = local or cands
+            return sorted(pool, key=len)[0]
+        return None
+    except Exception:  # noqa: BLE001 — a stamp must never kill the filing
+        return None
+
+
 def read_text_safe(p: Path) -> Optional[str]:
     """Read a file as text. Returns None if missing or unreadable."""
     try:
@@ -1752,7 +1815,7 @@ class MirrorWedgeProbe(Probe):
     # written False ONLY on the `healthy` branch below, so while a wedge
     # PERSISTS it never writes the negative and the cache can never invalidate
     # -- a latch by guard-4870's definition ("a store written ONLY inside its
-    # own fire condition"). That is how cc-04 reached consecutive_wedged=981
+    # own fire condition"). That is how a fleet box reached consecutive_wedged=981
     # with fired=true and ZERO open wedge goals: the covering goal was gone, the
     # box stayed wedged, and `not self.fired` short-circuited BEFORE
     # _file_wedge_goal()'s own open_goal_exists() dedup could ever run. The box
@@ -1896,7 +1959,7 @@ class MirrorWedgeProbe(Probe):
         # (_origin_signal) is already BOX-scoped, but the title was only
         # AGENT-scoped, so ONE agent running on TWO boxes produced two
         # byte-identical titles for two genuinely different wedges — a reader
-        # could not tell which box to repair, and cc-04's wedge was
+        # could not tell which box to repair, and a fleet box's wedge was
         # indistinguishable from any other alpha wedge in a title scan.
         # guard-860 ("keep run-specific identifiers OUT of titles") points the
         # OTHER way and does not apply: its hazard is a SHARED id causing a
@@ -1952,6 +2015,14 @@ class MirrorWedgeProbe(Probe):
                 # is why these aged for 7-17 days instead of closing.
                 "intended_agent": self.ctx.agent_name,
             }
+            # : declare the artifact surface in the pin's own
+            # vocabulary so a lane-PINNED intended agent can claim this goal
+            # WITHOUT an audited override of a user-directed pin. None (no
+            # pin, no readable registry, no box-local term) leaves the goal
+            # unstamped — byte-identical to pre- (guard-2201).
+            surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
+            if surface:
+                body["work_surface"] = surface
             from _runtime_bash import BASH as _bash
             # --override-duplication (): this probe ALREADY owns exact
             # box-scoped dedup via open_goal_exists(origin_signal) above (at most
@@ -3183,7 +3254,7 @@ class GitDriftProbe(Probe):
             # on _disk_used_pct has always said "host filesystem" but the breach
             # string did not, and the breach string is what becomes the filed
             # goal's TITLE. Measured 2026-08-19 by omni (ZDS /529) and
-            # re-confirmed on cc-06 2026-08-23 (905G/694G/174G/80%, same device
+            # re-confirmed on a fleet box 2026-08-23 (905G/694G/174G/80%, same device
             # as zakbox1): the LXD pool is shared by 16 containers, and one
             # agent's whole footprint is ~31G. So a goal reading "disk=81.3%"
             # filed into a container's queue is UNDISCHARGEABLE BY CONSTRUCTION:
@@ -3339,6 +3410,13 @@ class GitDriftProbe(Probe):
                 # (the  lesson MirrorWedgeProbe carries).
                 "intended_agent": self.ctx.agent_name,
             }
+            # : same declared-surface stamp as the wedge filer —
+            # this goal's category (framework-infrastructure) trips a pin's
+            # out-of-lane column, and only the named agent's box can run the
+            # remedy. None leaves the goal unstamped (guard-2201).
+            surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
+            if surface:
+                body["work_surface"] = surface
             from _runtime_bash import BASH as _bash
             _override_reason = (
                 "GitDriftProbe owns exact box-scoped dedup via "
@@ -4415,7 +4493,7 @@ class InfraComponentProbe(Probe):
 WORKER_SAFE_PROBES = frozenset({
     "daemon-health", "clock-skew", "freshness", "mirror-wedge", "memory-headroom",
     # git-drift joins the worker set deliberately, and the incident record is the
-    # argument: cc-07 forked at 342 ahead and cc-08 held 223 unpushed commits, and
+    # argument: one worker box forked at 342 ahead and another held 223 unpushed commits, and
     # neither box was the reducer. A worker Body has the same checkout, the same
     # host disk, and pushes its own carrier ref — so this probe is not merely
     # SAFE there, it is where the condition it detects actually accumulates

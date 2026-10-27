@@ -134,7 +134,7 @@ BELIEF_WRITER_SCRIPTS = (
 TREE_WRITE_SUBCOMMANDS = ("add", "edit", "set", "decompose", "maintain")
 
 #: Exec wrappers that run the command after them (guard-6760's set, plus sudo).
-#: A writer behind one was a silent pass: measured over cc-02's real Bash calls,
+#: A writer behind one was a silent pass: measured over a fleet box's real Bash calls,
 #: 172 belief-writer invocations sat behind ``timeout N`` alone (rb-9764 is the
 #: same miss in zak-code's preflight).
 _EXEC_WRAPPERS = ("timeout", "env", "nice", "nohup", "xargs", "sudo")

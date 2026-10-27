@@ -233,7 +233,7 @@ measured the options the goal named and rejected both:
 2. **Cross-harness (measured on both).** On zakcode the PreToolUse
    hook does NOT fire for subagent tool calls, so layer 2 sees subagent
    calls unmarked. On a Claude Code box the hook fires for subagent calls
-   too (MEASURED 2026-10-19, cc-02, Claude Code 2.1.287, g-115-12750: an
+   too (MEASURED 2026-10-19, Claude Code 2.1.287, g-115-12750: an
    Explore subagent's Bash call carried MIND_SID and CLAUDECODE and no
    MIND_SUBAGENT_ROLE, identical to the parent's own call), so layer 2
    reads such a call as marked and ALLOWS it. Layer 2 therefore has no

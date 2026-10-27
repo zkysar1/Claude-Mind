@@ -196,7 +196,11 @@ def test_each_retry_re_reads_the_local_carrier(tmp_path, monkeypatch):
     _use(monkeypatch, be)
 
     assert bcc.push(p) is True
-    assert be.store["sid-r-fastlane.jsonl"].decode("utf-8").endswith(late)
+    sent = be.store["sid-r-fastlane.jsonl"]
+    assert b"appended during the backoff" in sent
+    assert sent == p.read_bytes(), (
+        "compare with the local bytes, not with `late`: a text-mode append "
+        "writes CRLF on Windows, as production record_local does (g-115-12958)")
 
 
 # --------------------------------------------------------------------------

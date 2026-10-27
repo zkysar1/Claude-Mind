@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: the S3 list/ETag semantics below are the SUBJECT, not an
-# incidental cloud reference. This tool exists to produce and compare integrity
-# baselines for the own-cloud object tier, so naming the protocol it reads is
-# the whole point.
-"""Own-cloud store enumerator and manifest differ (g-372-06).
+"""Own-cloud store enumerator and manifest differ ().
 
 Produces the integrity baseline a store migration is verified against, and
 compares a destination against it. Two modes:
@@ -19,7 +15,7 @@ repo produced such a manifest; ``owncloud_sync``/``owncloud_backend`` paginate
 for their own purposes but emit no durable baseline.
 
 THE CLIENT IS PRODUCTION'S CLIENT. Like ``object-store-conformance.py``, this
-does not build its own boto3 client -- it constructs an ``OwnCloudBackend`` and
+does not build its own SDK client -- it constructs an ``OwnCloudBackend`` and
 uses ``backend.s3`` / ``backend.bucket``. So the endpoint override, the scoped
 credentials and the retry/timeout Config are production's, and pointing the tool
 at a candidate store is exactly the g-372-01 switch:
@@ -383,7 +379,7 @@ def cmd_copy(args) -> int:
                 # LastModified of the migration that wrote it, which is newer
                 # than the AWS original it came from — so every multipart object
                 # re-copies on every run, forever. Measured 2026-09-16 (bravo,
-                # cc-13, g-372-24): 615 objects / 19.8 GiB "to copy" against a
+                # ): 615 objects / 19.8 GiB "to copy" against a
                 # true delta of 423 objects / 0.85 GiB. Size equality is NOT
                 # content verification (guard-6371) and this mode does not claim
                 # it is: it is the right predicate for an append-only archive,
@@ -399,7 +395,7 @@ def cmd_copy(args) -> int:
             return "copied", size, None
 
         try:
-            # CARRY ContentEncoding AND Metadata (g-372-21, 2026-09-14 window).
+            # CARRY ContentEncoding AND Metadata (, 2026-09-14 window).
             # `upload_fileobj` sends the BODY and nothing else, so before this a
             # gzip-encoded object landed at the destination with no
             # `ContentEncoding: gzip` -- every later reader got compressed bytes

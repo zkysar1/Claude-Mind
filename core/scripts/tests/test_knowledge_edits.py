@@ -87,3 +87,23 @@ def test_the_forget_marker_is_a_field_no_edit_may_write(monkeypatch) -> None:
     assert plan_knowledge_edit("hypothesis", _HYP, "edit", "x").refusal == "forbidden_field"
     # Positive control: an untouched kind still plans normally under the same patch.
     assert plan_knowledge_edit("guardrail", _GUARD, "edit", "x").ok
+
+
+def test_the_provenance_fields_the_exposure_cut_reads_are_fields_no_edit_may_write(monkeypatch) -> None:
+    """: the cut also lets in what the resident filed, on ``source`` and a hypothesis's
+    ``position``. An edit that wrote either could hide the item it just corrected, so both are in
+    the table and held to the same runtime check."""
+    assert {"source", "position"} <= ke.EXPOSURE_READ_FIELDS
+    for field in ("source", "position"):
+        monkeypatch.setitem(ke.EDIT_FIELDS, "hypothesis", field)
+        assert plan_knowledge_edit("hypothesis", _HYP, "edit", "x").refusal == "forbidden_field", field
+    # Positive control: the kind not patched still plans.
+    assert plan_knowledge_edit("guardrail", _GUARD, "edit", "x").ok
+
+
+def test_the_rule_is_read_for_a_goal_id_but_is_not_in_the_table() -> None:
+    """The one read the table cannot list: a guardrail edit writes ``rule``, so naming it would
+    refuse every guardrail edit. The edit is safe because it lands as a ``member-edit`` successor,
+    which the cut lets in before it reads any text (knowledge_projection.is_resident_authored)."""
+    assert "rule" not in ke.EXPOSURE_READ_FIELDS
+    assert plan_knowledge_edit("guardrail", _GUARD, "edit", "Corrected.").writes == {"rule": "Corrected."}

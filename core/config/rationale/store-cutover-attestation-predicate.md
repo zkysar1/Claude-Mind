@@ -4,8 +4,8 @@ Referenced from `core/scripts/store-cutover-check.py` (`_prove_commit`,
 `_symbol_report`, `_local_report`). Records the DECISION taken in g-358-23 on
 what a box must prove before a store cutover flag may flip, and why.
 
-Decision date 2026-08-21 (zeta, cc-02). Status: **IMPLEMENTED 2026-08-22**
-(zeta, cc-02) — prerequisite `_calls_symbol` fix in g-358-27, the tier itself
+Decision date 2026-08-21 (zeta). Status: **IMPLEMENTED 2026-08-22**
+(zeta) — prerequisite `_calls_symbol` fix in g-358-27, the tier itself
 in g-358-28. See § Implementation route for the per-step record and the
 post-implementation measurement.
 
@@ -13,7 +13,7 @@ post-implementation measurement.
 
 `store-cutover-check.py` refuses to flip a cutover flag until every live box is
 proven reader-capable. For `STORES['utilization']` the gate has been UNSAFE and
-is close to unsatisfiable: measured 2026-08-20 on cc-07, 3 boxes attested and 2
+is close to unsatisfiable: measured 2026-08-20 on a fleet box, 3 boxes attested and 2
 (echo, foxtrot) did not — **both of them actually reader-capable**, blocked by
 62 insertions in `core/scripts/retrieve.py` containing zero seam tokens
 (unrelated `_BLEND_STATS` work from g-115-6860). Consumer churn on origin/main
@@ -100,7 +100,7 @@ tell which predicate carried a verdict. Never silently equate the two.
 ## Why a symbol SET, not a symbol — measured
 
 Checked all 17 registered `utilization` consumers at `origin/main` against the
-7 reader-API symbols (2026-08-21, cc-02):
+7 reader-API symbols (2026-08-21):
 
 | symbol | consumers calling it |
 |---|---|
@@ -200,7 +200,7 @@ kept the g-358-05 worker from redesigning it in-flight). Order matters:
 1. Fix `_calls_symbol`'s two false-negatives (alias resolution via `ast`;
    call-vs-name declaration). **Prerequisite** — without it the new tier is
    unsatisfiable. This is future-proofing for `gate_firings`, NOT a live
-   repair: measured 2026-08-21 (cc-02), all 3 of its consumers call
+   repair: measured 2026-08-21, all 3 of its consumers call
    `firings_paths(` directly — no alias, no bare-constant reference — so its
    live symbol report is correct today. An earlier draft of this line said
    `gate_firings` "gains correctness for free", which implied a latent
@@ -212,7 +212,7 @@ kept the g-358-05 worker from redesigning it in-flight). Order matters:
 4. Re-measure the `utilization` gate verdict on the same 5-box fleet and
    confirm echo/foxtrot attest for a stated reason rather than by luck.
 
-### Implementation record (g-358-28, 2026-08-22, zeta, cc-02)
+### Implementation record (g-358-28, 2026-08-22, zeta)
 
 Steps 1-3 landed as specified. Step 4 was measured, and its result needs the
 caveat below rather than a bare "SAFE".
@@ -249,7 +249,7 @@ item 3, observed doing exactly what it was designed to do.
 **Re-measure before quoting any of this.** The 2.9 consumer-commits/day figure
 and the fleet's byte-alignment are both DATED observations of a moving repo.
 
-## Downstream fall-through (g-358-226, 2026-09-29, alpha, cc-09)
+## Downstream fall-through (g-358-226, 2026-09-29, alpha)
 
 **The defect.** Every `STORES` entry pins a 40-char seam sha from THIS world's
 history, and a downstream repository fed by the promotion train can never

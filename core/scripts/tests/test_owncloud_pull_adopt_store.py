@@ -83,10 +83,16 @@ def _printer(which: int) -> str:
 
 
 def _render(response: str, adopt_req: str = ""):
-    """Run the shipped single-agent printer the way bash runs it."""
+    """Run the shipped single-agent printer the way bash runs it.
+
+    PYTHONIOENCODING is part of that shape: production inherits UTF-8 stdio
+    (the harness env; the default on Linux). Without it, Windows writes the
+    printer's em dash as cp1252 0x97, the UTF-8 reader thread dies, and
+    stdout comes back None."""
     return subprocess.run(
         [sys.executable, "-"], input=_printer(SINGLE_PRINTER),
-        env={"RESPONSE": response, "ADOPT_REQ": adopt_req, "PATH": "/usr/bin:/bin"},
+        env={"RESPONSE": response, "ADOPT_REQ": adopt_req, "PATH": "/usr/bin:/bin",
+             "PYTHONIOENCODING": "utf-8"},
         capture_output=True, text=True,
     )
 
@@ -230,9 +236,14 @@ def test_adopt_persists_the_baseline_drop_not_only_the_argument():
         "the loop, which silently restores the two-fence no-op"
     )
     block = m.group(1)
-    assert "_save_manifest" in block, (
+    # _commit_manifest persists only what changed against its base (),
+    # so the base must be a copy taken BEFORE the pops: committed against the
+    # popped dict, the drop is no change at all and nothing reaches the disk.
+    assert re.search(r"(\w+) = dict\(manifest\).*?\.pop\(.*?"
+                     r"_commit_manifest\(new_manifest, \1\)", block, re.S), (
         "the drop must be SAVED to the manifest, not only removed in memory — "
-        "the backend's second fence re-reads the file from disk"
+        "the backend's second fence re-reads the file from disk — and committed "
+        "against the copy taken before the pops"
     )
     assert ".pop(" in block, "the drop removes the poisoned key from the manifest"
 

@@ -4,7 +4,7 @@ Referenced from `.claude/skills/aspirations-spark/SKILL.md` → "Worker Spark
 Replay". Why that block drains k GOALS per pass through `wm-drain-goals.sh`
 instead of replaying the whole slot and calling `wm-clear.sh`.
 
-All measurements below are from g-115-10001 (alpha, hostname cc-04, `uname -r`
+All measurements below are from g-115-10001 (alpha, `uname -r`
 6.8.0-139-generic, own-cloud, live fleet, 2026-09-15 .. 2026-09-17) unless
 another box is named.
 
@@ -73,7 +73,7 @@ goal_id in the measured population this is a small, predictable amplification.
 The batch must key on the drain's OWN matcher, which since g-115-10348 is
 `goal_id or goal` (`_entry_goal` in `wm_write.py`). Keying on `goal_id` alone is
 this same sibling-subtraction defect by another route. Measured 2026-09-28
-(alpha, cc-04, g-306-284): a 25-goal batch replayed 49 entries and the drain
+(alpha, g-306-284): a 25-goal batch replayed 49 entries and the drain
 reported `removed: 52`. The 3 unseen entries were `goal`-keyed rows of one batch
 goal. They were recovered from a torn WM temp snapshot and replayed by hand, and
 nothing else would have surfaced them. Compare `removed` with `len(batch)`: they
@@ -123,7 +123,7 @@ and could restore nothing, so the restoring Body's fork predates the clear.
 hazard is a property of `merge_wm`, not of the removal's size, so it must be
 assumed to apply to the drain too. What the bound buys is OBSERVABILITY: at k
 goals per round a restore shows as `removed` and `kept` that do not move across
-consecutive closes, surfacing within one iteration instead of a month. MEASURED 2026-09-17 (alpha, hostname cc-04, uname -r 6.8.0-139-generic,
+consecutive closes, surfacing within one iteration instead of a month. MEASURED 2026-09-17 (alpha, uname -r 6.8.0-139-generic,
 own-cloud): a bounded subtract SURVIVES the merge, and the count-based signal
 stated here is WRONG ON AN ARRIVING LANE. That run drained one goal from
 `spark_capture` — pre-drain 3,200, `removed` 3, `kept` 3,197 — and ten minutes
@@ -165,7 +165,7 @@ the residue is entries carrying neither key.
 
 ## What a second box showed
 
-Measured 2026-09-17T20:3x, bravo, hostname cc-05, `uname -r` 6.8.0-139-generic:
+Measured 2026-09-17T20:3x, bravo, `uname -r` 6.8.0-139-generic:
 `spark_capture` is `[]` — empty — and `working-memory.yaml` is 35,577 B. The
 consumer had run 6 times, recording `worker-spark-replay: checked, 0
 observations` each time. Only alpha carries a `capture-evictions-archive.jsonl`
@@ -213,7 +213,7 @@ as "nothing happened" — it is what makes a later ABSENCE readable. A recorder
 placed only on the fire path is missing exactly on the population you most need
 to account for (guard-2352), so without it a zero-hit grep cannot distinguish
 "the consumer ran and had nothing to replay" from "the consumer never ran at
-all". Measured 2026-08-07 (zeta, cc-02): that exact ambiguity made the question
+all". Measured 2026-08-07 (zeta): that exact ambiguity made the question
 undecidable — zero hits fleet-wide across every journal, experience file and
 execution diary, with no way to tell which zero it was.
 

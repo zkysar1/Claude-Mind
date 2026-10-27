@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework evaluation infra — no domain strings; generic scorers only.
 """Eval harness — the framework's measurement-and-validation substrate (Phase 0 keystone).
 
 IN-CODE INDEX of the evaluative substrate (full set + integration order in
@@ -40,7 +39,7 @@ a skill edit with eval cases, a goal with executable verification criteria, a re
 with scored queries. SkillOpt states the limit directly: the loop "is most directly applicable
 when the target task has automatic verifiers, exact-match metrics, executable checks … For
 open-ended domains where success is subjective, multi-dimensional, or costly to judge, the
-validation gate may require stronger human or model-based evaluation." So in Ayoai-Mind this
+validation gate may require stronger human or model-based evaluation." So in this framework this
 gate cleanly governs the *scorable* self-mods; for subjective ones (a new prose rule, a tree-node
 summary) it degrades to model/human judgment — it does not pretend to a number it cannot earn.
 This is the honest boundary of "earn the keep," not a defect.

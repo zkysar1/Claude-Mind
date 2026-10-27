@@ -209,7 +209,7 @@ def cmd_update(args):
             # merely ACKNOWLEDGED a directive outranked the owner in
             # _merge_strategic_focus and its (possibly stale) `primary` won the
             # scalars. That is a directive-LOSS path, not a cosmetic one.
-            # Measured 2026-08-29 (alpha, cc-04): one ack erased 11.7h of age.
+            # Measured 2026-08-29 (alpha): one ack erased 11.7h of age.
             # guard-1153 already prescribed the correct shape and this IS it —
             # LWW on a timestamp written BY THE SAME MUTATION that writes the
             # value being ordered. An ack does not write `primary`, so it must

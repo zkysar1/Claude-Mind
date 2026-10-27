@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework recovery infra; phase names are execution-diary literals, not domain terms
-"""Wedged-loop detector for recovery-gate Path D (g-328-23).
+"""Wedged-loop detector for recovery-gate Path D ().
 
 Reads the bound agent's ``execution-diary.jsonl`` and reports whether the loop
 is WEDGED: an ``phase_start`` left unclosed (a phase entered but never exited)
@@ -51,7 +50,7 @@ _pcr_spec = importlib.util.spec_from_file_location("phase_cost_report", str(_PCR
 _pcr = importlib.util.module_from_spec(_pcr_spec)
 _pcr_spec.loader.exec_module(_pcr)
 
-# 65, NOT 45 (g-328-25). The configured aspirations.yaml value MUST stay >
+# 65, NOT 45 (). The configured aspirations.yaml value MUST stay >
 # runner_heartbeat.stale_minutes (60): a healthy non-phase-4 phase's local
 # runner-heartbeat ages WITH its phase_start (both stamped near the Phase -0.5
 # -> Phase 0 boundary, no mid-phase re-tick during active work), so making
@@ -138,7 +137,7 @@ def last_diary_activity(diary_path, now):
         return None
     newest = None
     # errors="replace": a line cut mid-codepoint must not raise here. check_wedge turns a raise
-    # into "liveness_veto: unreadable" -> clean, which would hide a real wedge (g-115-12214).
+    # into "liveness_veto: unreadable" -> clean, which would hide a real wedge ().
     with open(diary_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()

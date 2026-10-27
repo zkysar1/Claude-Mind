@@ -32,8 +32,8 @@ from botocore.exceptions import ClientError  # noqa: E402
 from moto import mock_aws  # noqa: E402
 
 BUCKET = "zds-data"
-LOCKS = "zds-locks"
-SESSIONS = "zds-sessions"
+LOCKS = "example-lock-table"
+SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
 ENV_ID = "ayoai-mind"
 
@@ -1972,7 +1972,7 @@ def test_list_runner_claims_access_denied_fails_loud(cloud, monkeypatch):
     from owncloud_backend import OwnCloudPermissionError
     b = _backend(cloud)
     monkeypatch.setattr(b.ddb, "scan", _raiser(_access_denied_error(
-        msg="User is not authorized to perform: dynamodb:Scan on resource: zds-sessions")))
+        msg="User is not authorized to perform: dynamodb:Scan on resource: example-sessions-table")))
     with pytest.raises(OwnCloudPermissionError) as ei:
         b.list_runner_claims()
     msg = str(ei.value)
@@ -2081,14 +2081,16 @@ def test_g115_2178_no_baseline_absent_still_downloads(cloud):
 
 def test_g115_2178_manifest_read_error_fails_closed(cloud, monkeypatch):
     """Route 2: the manifest read raises -> baseline_md5=None via the except ->
-    FAIL CLOSED ('no_clobber'). Monkeypatch owncloud_sync._load_manifest to raise;
-    the lazy `from owncloud_sync import _load_manifest` re-binds the patched name
-    at call time."""
+    FAIL CLOSED ('no_clobber'). Monkeypatch owncloud_sync._load_manifest_strict
+    to raise; the lazy `from owncloud_sync import _load_manifest_strict` re-binds
+    the patched name at call time. The decision reads the strict loader since
+    g-115-13068; the _load_manifest patch stays as a tripwire (guard-6894)."""
     import owncloud_sync
 
     def _boom():
         raise RuntimeError("simulated manifest corruption")
 
+    monkeypatch.setattr(owncloud_sync, "_load_manifest_strict", _boom)
     monkeypatch.setattr(owncloud_sync, "_load_manifest", _boom)
     b = _backend(cloud)
     p, etag = _put_and_local(cloud, b, "world/store.jsonl",

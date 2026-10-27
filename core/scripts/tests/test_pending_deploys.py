@@ -643,11 +643,11 @@ def test_tracker_add_still_records_qualified_repo():
     """
     with tempfile.TemporaryDirectory() as td:
         store = Path(td) / "pd.yaml"
-        ok = _tracker(store, "add", "--repo", "zkysar1/Ayoai-Operator", "--sha", "b" * 40,
+        ok = _tracker(store, "add", "--repo", "example-owner/Ayoai-Operator", "--sha", "b" * 40,
                       "--goal-id", "g-1", "--dir", "/d")
         assert ok.returncode == 0, f"qualified repo must still record: {ok.stderr}"
         rows = json.loads(_tracker(store, "list", "--json").stdout)
-        assert [r["repo"] for r in rows] == ["zkysar1/Ayoai-Operator"], rows
+        assert [r["repo"] for r in rows] == ["example-owner/Ayoai-Operator"], rows
 
 
 def test_tracker_add_refuses_owner_less_repo():

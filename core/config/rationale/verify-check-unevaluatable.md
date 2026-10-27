@@ -98,8 +98,8 @@ stay defaulted. `context-reads.tracker_path` routes to the session's own tracker
 `sessions/<sid>/body-context-reads.txt` whenever that session has a per-session dir
 (every bound session since g-115-11179), and to the agent-wide
 `session/context-reads.txt` otherwise — and for such a session the agent-wide file
-may not exist at all. Measured 2026-09-03 (alpha worker,
-cc-07), same turn, one query: the value `framework-verification`, written by that
+may not exist at all. Measured 2026-09-03 (alpha worker),
+same turn, one query: the value `framework-verification`, written by that
 session's own `retrieve.sh`, answered rc=1 without the flag and rc=0 with it, while
 the agent-wide tracker was absent entirely. A Q4 that dropped the session id would
 report every citation on every worker Body as unretrieved — wrong in the ALARM
@@ -121,7 +121,7 @@ skill has always said in as many words that those "are not the same answer". But
 `phase_progress.q4_passed` could only ever be `true` or `false`, so a Body that
 correctly read a SKIPPED verdict as non-blocking wrote `q4_passed: true` — and
 from that record no later reader can tell a verified provenance pass from a run
-that verified nothing. Measured 2026-09-11 (alpha, cc-08) across asp-115's 77
+that verified nothing. Measured 2026-09-11 (alpha) across asp-115's 77
 worker closures: 44 carry a `q4_passed` key, 35 of those carry a bare `true`
 whose pass-vs-skipped meaning is UNRECOVERABLE — and the tri-state tally reports
 `skipped=0`, not because no Q4 was ever skipped but because no record could
@@ -167,12 +167,12 @@ whether THIS session retrieved the source a claim cites. A fold, digest or
 extraction exists to carry text it deliberately does not re-derive, so a whole-file
 sample grades the carried clauses too, and the better the fold preserves
 load-bearing text, the more of it trips `decorative-citation`. Measured 2026-09-10
-(alpha worker Body, cc-10, g-335-1537): 5 of 48 clusters sampled, 2 decorative,
+(alpha worker Body, g-335-1537): 5 of 48 clusters sampled, 2 decorative,
 both on clauses carried forward verbatim from earlier runs by other agents. Paying
 the check literally means re-fetching the sources of every prior run, so under the
 whole-file sample no fold could ever close.
 
-THE DISPOSITION (decided 2026-10-13, zeta, hostname cc-02, uname -r
+THE DISPOSITION (decided 2026-10-13, zeta, uname -r
 6.8.0-142-generic): carried text is OUT of Q4 scope, and what the folder wrote is
 IN. The sampler recognises carried text by a diff, never by a mark.
 `--authored-against BASELINE` is the non-git twin of `--authored-since` (which
@@ -192,7 +192,7 @@ break the no-override stance that guard-6180 and this goal defend: carried text 
 excluded by measurement, never by waiver. Moving folds to a different check was
 rejected because a fold's own header and summary are claims like any other.
 
-Measured the same day on a fold-shaped artifact (hostname cc-02): unscoped, the
+Measured the same day on a fold-shaped artifact: unscoped, the
 carried line is a blocking `decorative-citation` and the fold's own archive pointer
 is an advisory `unadjudicable-citation`. With the baseline the carried line is not
 graded and the pointer stays advisory (guard-6848), so only carried text ever
@@ -225,7 +225,7 @@ assertion signal and no source token. Code carries all three without making a cl
 string constants that mirror a hook's output, assert f-strings, date literals, and
 shell redirects whose `dev/null` reads as a tree-node key. The one edit that clears
 such a finding is a change to correct code. Three of the goal's recorded artifacts,
-run 2026-10-13 (alpha worker Body, hostname cc-07, uname -r 6.8.0-142-generic) with
+run 2026-10-13 (alpha worker Body, uname -r 6.8.0-142-generic) with
 the scope switched off and on over the same session state:
 
 | artifact | scope off | scope on |

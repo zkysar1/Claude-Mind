@@ -1,279 +1,160 @@
 #!/usr/bin/env python3
-"""pending-questions-close — safely close a pending question in ANY agent's
-``session/pending-questions.yaml`` via the authoritative storage backend, under
-a lock. This is the cross-agent CLOSE half that g-353-03 (fleet pending-question
-triage) found MISSING: the triage could READ any agent's questions from the
-authoritative store, but had no safe way to CLOSE a cross-agent one — a raw
-put_object clobbers a live sharded file (no lock, own-cloud race).
+"""pending-questions-close -- close a pending question: the goal that carries it.
 
-Safety model (why this is not a clobber):
-  * ``get_backend()`` picks LocalBackend or OwnCloudBackend by ``STORAGE_BACKEND``.
-  * ``acquire_lock(path)`` serializes writers (DDB conditional-put on own-cloud,
-    file-lock local), so a concurrent writer cannot interleave.
-  * The read-modify-write happens UNDER the lock: ``read_text`` fetches the FRESH
-    authoritative content, we flip exactly one question's status, PRESERVE every
-    other entry, and ``write_text`` puts it back — then re-read to VERIFY.
-  * The pre-image of the closed record is emitted in the output JSON
-    (archive-before-overwrite: the prior status/answer is recoverable).
+QUESTIONS ARE GOALS (g-115-13149). A question filed through pending-questions-add.sh is
+a goal (origin_signal ``pending_question:<id>``), so ``--id`` is looked up THERE. The
+closer appends a one-line ``CLOSED by <who> at <ts>: <rationale>`` to the goal's
+outcome_note (appended, not replaced: a goal's note may already hold text) and completes
+the goal through aspirations-complete-by.sh, which stamps ``completed_by`` with the real
+closing agent (``MIND_AGENT``). ``--answered-by`` is free text and rides only in the
+note: complete-by would register it as an agent name. The write is read back from the
+goal store. Idempotent: an already-terminal question goal is a no-op success.
 
-Idempotent: an already-terminal question is a no-op success.
-Handles both on-disk shapes: a bare list, and a dict ``{questions: [...]}``.
-YAML round-trip uses ``safe_dump`` (drops comments — same limitation as the
-canonical writer ``pending-questions-add.sh``; pending-questions.yaml carries no
-load-bearing comments).
+NO GOAL CARRIES THE ID -> exit 3 ``not_found`` and nothing is written. This script no
+longer edits an agent's legacy question file (u7b-2 removed that branch; it was the
+cross-agent close g-353-03 found missing, and a goal is shared state, so the id alone
+finds it). An entry still in that file becomes a goal when its owner's migration lane
+runs (pending-questions-migrate.sh --apply, an always-run precheck lane), and this
+close works from then on.
 
-Exit codes: 0 closed/already-terminal/dry-run · 2 input/shape error ·
-3 file-or-question not found · 4 lock failure · 5 wrote-but-verify-failed ·
-6 write conflict persisted after retry (own-cloud If-Match CAS rejected the
-stale write — no clobber, safety intact; the caller should re-run).
+A GOAL-BACKED ANSWER IS NOT AN ANSWER STORE (guard-6282, guard-5868). Terminal goals are
+evicted 72 h after closing with no recovery, so ``--amend`` is refused on a goal. A
+stale answer that a later reader trusts can drive a revert of shipped work, and the
+amend branch that guarded against it (superseded_answers) went with the YAML: record the
+new decision on the decisions channel instead, which is the durable home.
+
+Exit codes: 0 closed/already-terminal/dry-run · 2 input error (``--amend`` on a terminal
+goal, no MIND_AGENT) · 3 no goal carries the id · 4 goal store unreadable · 5 a goal
+write failed or did not verify.
 """
 import argparse
 import datetime
 import json
 import os
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-try:
-    import yaml  # type: ignore
-except ImportError:
-    print(json.dumps({"error": "pyyaml_missing"}))
-    sys.exit(2)
-
-from storage_backend import get_backend  # type: ignore
-
-# : sourced from the shared vocabulary module, NOT re-inlined here.
-#
-# This is the CLOSER's set: "finished, stop asking". It is a strict superset of
-# the sweep's SWEEP_SETTLED, by exactly {answered, agent_answered} -- the states
-# this script writes, which are finished for the asker but still owe the sweep's
-# canonicalisation pass. That difference is intentional and pinned by a test; it
-# is NOT the accidental disagreement this goal was filed about.
-#
-# Widened by this goal to also cover `retired` and `superseded`, which were absent
-# here, so the closer would try to re-close an already-retired question.
-from _pending_question_status import CLOSED_STATUSES as TERMINAL  # noqa: F401
+from _runtime_bash import bash_cmd  # type: ignore  # guard-580/581
+from _pending_question_goal import (  # type: ignore
+    ORIGIN_PREFIX as ORIGIN, close_line, question_status)
 
 
-def _find(qs, qid):
-    for i, q in enumerate(qs):
-        if isinstance(q, dict) and str(q.get("id")) == str(qid):
-            return i, q
-    return None, None
+SCRIPTS = Path(__file__).resolve().parent
 
 
-def _split(doc):
-    """Return (is_dict_shape, questions_list). Tolerates bare list OR
-    dict{questions:[...]}."""
-    if isinstance(doc, dict):
-        return True, (doc.get("questions") or [])
-    return False, (doc or [])
+def _sh(script, *argv):
+    """Run a sibling wrapper script. Returns (rc, stdout, stderr). Tests replace this."""
+    r = subprocess.run(bash_cmd((SCRIPTS / script).as_posix(), *argv),
+                       capture_output=True, text=True, timeout=120)
+    return r.returncode, r.stdout, r.stderr
 
 
-def close_question(agent, qid, answered_by, rationale, dry_run, pq_path=None,
-                   amend=False):
-    if pq_path:
-        path = Path(pq_path).resolve()
-    else:
-        from _paths import agent_dir  # type: ignore
-        path = Path(agent_dir(agent)) / "session" / "pending-questions.yaml"
-    res = {"agent": agent, "id": qid, "path": str(path)}
-    be = get_backend()
-    # Lock a DERIVED .lock path, NOT the resource itself. LocalBackend.acquire_lock
-    # does O_CREAT|O_EXCL on the LITERAL path passed (the caller owns the .lock
-    # derivation, per storage_backend.py); passing the resource path would make the
-    # lock create/unlink the very file being protected — observed as a lock timeout
-    # on an existing file, then release_lock deleting it. OwnCloudBackend maps the
-    # same lock_path onto a DDB lock-table key, so the derivation is correct there too.
-    lock_path = path.with_suffix(".lock")
+def _goals_for(qid):
+    """Every goal carrying this question's origin_signal: (rows, "") or (None, why)."""
+    rc, out, err = _sh("aspirations-query.sh", "--goal-field", "origin_signal",
+                       ORIGIN + qid, "--full")
+    if rc != 0:
+        return None, (err or out).strip()[:300]
     try:
-        be.acquire_lock(lock_path, timeout=15)
-    except Exception as e:  # lock unavailable — never write without it
-        res.update(action="lock_failed", error=f"{type(e).__name__}: {e}")
+        rows = json.loads(out)
+    except ValueError:
+        return None, "non-JSON result: " + out.strip()[:200]
+    if not isinstance(rows, list):
+        return None, "result was not a list"
+    return [g for g in rows
+            if isinstance(g, dict) and g.get("origin_signal") == ORIGIN + qid], ""
+
+
+def close_goal(qid, answered_by, rationale, dry_run, amend):
+    """Close the goal that IS question ``qid``. Returns (result, exit code).
+
+    Exit 3 when no goal carries the id. An unreadable goal store is exit 4, never 3:
+    this is a writer, and "no goal found" read off a dead store would report a
+    question missing while its goal exists.
+    """
+    goals, why = _goals_for(qid)
+    res = {"id": qid, "store": "goal"}
+    if goals is None:
+        res.update(action="goal_store_unreadable", error=why)
         return res, 4
-    # Read-modify-write-verify, retried once on an If-Match ConflictError
-    # (). Own-cloud's CAS fence rejects a stale write when the object
-    # changed under our lock (a non-lock-respecting writer or the sync layer
-    # bumped the ETag between our read and write); we re-read the FRESH
-    # authoritative content and re-apply the flip — a no-op success if the
-    # interleaving writer already closed this question. The lock (held across
-    # attempts) serialises lock-respecting writers; this absorbs the fence's
-    # defense-in-depth rejection. Bounded to one retry; a persistent conflict
-    # returns exit 6, never an uncaught traceback that crashes main().
-    def _cycle():
-        try:
-            content = be.read_text(path)
-        except Exception as e:
-            res.update(action="read_failed", error=f"{type(e).__name__}: {e}")
-            return res, 3
-        try:
-            doc = yaml.safe_load(content)
-        except Exception as e:
-            res.update(action="yaml_error", error=f"{type(e).__name__}: {e}")
+    if not goals:
+        res.update(action="not_found",
+                   error="no goal carries origin_signal %s%s. A question still in an agent's "
+                         "legacy session/pending-questions.yaml becomes a goal when its owner's "
+                         "migration lane runs (pending-questions-migrate.sh --apply); this "
+                         "script no longer edits that file." % (ORIGIN, qid))
+        return res, 3
+    live = [g for g in goals if question_status(g.get("status")) == "pending"]
+    g = (live or goals)[0]
+    gid = g.get("goal_id") or g.get("id")
+    src = g.get("source") or "world"
+    cur = str(g.get("status", "")).lower()
+    res["goal_id"] = gid
+    if question_status(cur) != "pending":
+        if amend:
+            res.update(action="amend_unsupported_on_goal", status=cur,
+                       error="a goal-backed answer does not outlive the goal (terminal goals "
+                             "are evicted 72 h after closing): record the new decision on the "
+                             "decisions channel (guard-6282, guard-5868)")
             return res, 2
-        is_dict, qs = _split(doc)
-        if not isinstance(qs, list):
-            res.update(action="unexpected_shape")
-            return res, 2
-        idx, q = _find(qs, qid)
-        if q is None:
-            res.update(action="not_found")
-            return res, 3
-        cur = str(q.get("status", "pending")).lower()
-        expect_hist_len = None  # set by the amend branch; read by the verify below
-        if cur in TERMINAL and not amend:
-            res.update(action="already_terminal", status=cur)
-            return res, 0  # idempotent
-        if cur in TERMINAL and amend:
-            # AMEND (). A terminal pending-question is an ANSWER STORE, not
-            # an archive (guard-6282): the next reader treats it as the authoritative
-            # record of a user-set decision. When the GOVERNING decision POSTDATES the
-            # stored answer (guard-5868), leaving the superseded text in place can
-            # drive a revert of already-shipped work — measured on
-            # -ayoai-welcome-email-vinheim-cta, resolved 2026-09-15 by an
-            # agent-side reclaim whose answer the owner overturned on 2026-09-17.
-            # Without this branch an rc=0 `already_terminal` is NOT evidence the
-            # amendment was recorded, and there was no other write path.
-            # NON-DESTRUCTIVE BY CONSTRUCTION: the prior answer is appended to
-            # `superseded_answers` before the new one is written, so amending never
-            # destroys the record it corrects.
-            if not rationale:
-                res.update(action="amend_needs_rationale", status=cur)
-                return res, 2
-            prior = {k: q.get(k) for k in
-                     ("status", "answer", "answered_by", "resolved_at") if k in q}
-            prior["superseded_at"] = datetime.datetime.now().strftime(
-                "%Y-%m-%dT%H:%M:%S")
-            prior["superseded_by"] = answered_by
-            hist = q.get("superseded_answers")
-            if not isinstance(hist, list):
-                hist = []
-            hist.append(prior)
-            q["superseded_answers"] = hist
-            expect_hist_len = len(hist)
-            res["amended"] = True
-            res["superseded"] = prior
-        # archive-before-overwrite: capture the pre-image of the record we touch
-        res["pre_image"] = {k: q.get(k) for k in
-                            ("id", "status", "question", "text", "default_action")
-                            if k in q}
-        now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")  # naive UTC (TZ=UTC)
-        # An amend corrects the recorded ANSWER, not the DISPOSITION. Forcing
-        # "answered" here would promote an amended `retired` question into
-        # DISCHARGES_A_BLOCKER (CLOSED_STATUSES - {"retired"}, whose exclusion is
-        # load-bearing) — a side effect --amend never advertised. Measured
-        # 2026-09-17 across all five agents: 179 resolved / 17 answered /
-        # 13 pending / 1 retired, so this is a live single-record exposure, not a
-        # theoretical one. The CLOSE path still writes "answered"; only an amend
-        # preserves the terminal status it found.
-        new_status = cur if res.get("amended") else "answered"
-        q["status"] = new_status
-        q["answered_by"] = answered_by
-        q["resolved_at"] = now
-        if rationale:
-            q["answer"] = rationale
-        qs[idx] = q
-        if is_dict:
-            doc["questions"] = qs
-            out = doc
-        else:
-            out = qs
-        new_content = yaml.safe_dump(out, sort_keys=False, allow_unicode=True,
-                                     default_flow_style=False)
-        if dry_run:
-            res.update(action=("would_amend" if res.get("amended")
-                               else "would_close"),
-                       status=new_status, dry_run=True)
-            return res, 0
-        be.write_text(path, new_content)
-        # verify from the authoritative store (re-read under the same lock)
-        vdoc = yaml.safe_load(be.read_text(path))
-        _, vqs = _split(vdoc)
-        _, vq = _find(vqs if isinstance(vqs, list) else [], qid)
-        ok = (vq is not None
-              and str(vq.get("status", "")).lower() == new_status.lower())
-        # An AMEND targets an ALREADY-TERMINAL question, and `answered` is itself
-        # a terminal status — so for the common amend the predicate above was
-        # TRUE BEFORE the write and proves nothing. MEASURED 2026-09-17 (zeta,
-        # cc-02): with write_text suppressed, this returned rc=0 / verified=true
-        # / action=amended while the stored answer was unchanged — the exact
-        # "an rc=0 is not evidence an amendment was recorded" hole the --amend
-        # branch was added to close, reappearing one level down.
-        # Verify instead on evidence that can only exist POST-write: the
-        # preservation field must have grown to its expected length (guard-6693 —
-        # read a pre-change field BACK rather than trusting it was written), and
-        # the stored answer must be the one just supplied.
-        # This makes amend's verification exactly as strong as close's already
-        # is and no stronger: the close path carries the same own-cloud
-        # stale-read exposure today (guard-6433), so no new false-negative class
-        # is introduced here.
-        if ok and res.get("amended"):
-            vh = vq.get("superseded_answers")
-            ok = isinstance(vh, list) and len(vh) == expect_hist_len
-            if ok and rationale:
-                ok = str(vq.get("answer", "")) == str(rationale)
-        res.update(action=("amended" if res.get("amended") else "closed"),
-                   status=new_status, verified=bool(ok))
-        return res, (0 if ok else 5)
-
-    # LocalBackend.conflict_error is () (empty tuple) → the except below matches
-    # nothing in local mode, so the retry is a transparent single pass there.
-    conflict_cls = be.conflict_error
+        res.update(action="already_terminal", status=cur)
+        return res, 0
+    agent = os.environ.get("MIND_AGENT", "").strip()
+    if not agent:
+        res.update(action="no_agent",
+                   error="MIND_AGENT is not set; complete-by needs the closing agent's name")
+        return res, 2
+    now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")  # naive UTC (TZ=UTC)
+    note = close_line(answered_by, now, rationale)
+    # archive-before-overwrite: the pre-image of what this close touches
+    res["pre_image"] = {k: g.get(k) for k in ("status", "outcome_note", "defer_reason") if k in g}
+    if dry_run:
+        res.update(action="would_close", status="completed", dry_run=True, note=note)
+        return res, 0
+    fd, tmp = tempfile.mkstemp(suffix=".txt")
     try:
-        for attempt in range(2):  # one retry on an If-Match conflict
-            try:
-                return _cycle()
-            except conflict_cls:
-                if attempt >= 1:
-                    res.update(action="conflict", error="If-Match rejected "
-                               "after retry — object changed under lock")
-                    return res, 6
-                try:
-                    be.refresh(path)  # drop stale cached ETag before re-read
-                except Exception as e:
-                    try:  # report, never raise — note_swallowed_backend_error ()
-                        from storage_backend import note_swallowed_backend_error
-                        note_swallowed_backend_error("refresh", path, e)
-                    except Exception:
-                        pass
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(note)
+        rc, out, err = _sh("goal-field-append.sh", "--source", src, gid, "outcome_note",
+                           "pq-close-" + qid, "--value-file", Path(tmp).as_posix())
     finally:
-        try:
-            be.release_lock(lock_path)
-        except Exception as e:
-            print(f"warning: release_lock failed: {type(e).__name__}: {e}",
-                  file=sys.stderr)
+        os.unlink(tmp)
+    if rc != 0:
+        res.update(action="write_failed", step="outcome_note", error=(err or out).strip()[:300])
+        return res, 5
+    rc, out, err = _sh("aspirations-complete-by.sh", gid, agent, "--source", src)
+    if rc != 0:
+        res.update(action="write_failed", step="complete", error=(err or out).strip()[:300])
+        return res, 5
+    # verify from the goal store, not from the write echo
+    after, _ = _goals_for(qid)
+    seen = next((x for x in (after or []) if (x.get("goal_id") or x.get("id")) == gid), None)
+    ok = (seen is not None and str(seen.get("status", "")).lower() == "completed"
+          and note in str(seen.get("outcome_note", "")))
+    res.update(action="closed", status="completed", verified=bool(ok))
+    return res, (0 if ok else 5)
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Safely close a pending question "
-                                 "in an agent's pending-questions.yaml.")
-    ap.add_argument("--agent", help="agent whose question to close "
-                    "(resolved via agent_dir; omit if --pq-path given)")
+    ap = argparse.ArgumentParser(description="Close a pending question: the goal carrying it.")
+    ap.add_argument("--agent", help="accepted for existing callers; the goal is found by id, "
+                    "across agents")
     ap.add_argument("--id", required=True, help="pending-question id to close")
     ap.add_argument("--answered-by", required=True,
                     help="who is closing it, e.g. bravo-on-behalf-of-user")
     ap.add_argument("--rationale", default="",
-                    help="one-line closure rationale (stored as answer)")
-    ap.add_argument("--pq-path", default=None,
-                    help="explicit path override (test hook); must be under a "
-                    "configured root")
+                    help="one-line closure rationale (rides in the goal's note)")
     ap.add_argument("--dry-run", action="store_true",
                     help="report what would change without writing")
     ap.add_argument("--amend", action="store_true",
-                    help="rewrite the answer of an ALREADY-TERMINAL question "
-                    "(requires --rationale). The prior answer is preserved "
-                    "under `superseded_answers`, never destroyed. Use only "
-                    "when the governing decision POSTDATES the stored answer "
-                    "(guard-5868); a resolved question is an answer store a "
-                    "later reader trusts (guard-6282).")
+                    help="refused (exit 2) on a terminal goal: its answer would not outlive "
+                    "the goal. Record the new decision on the decisions channel "
+                    "(guard-6282, guard-5868).")
     args = ap.parse_args()
-    if not args.agent and not args.pq_path:
-        print(json.dumps({"error": "need --agent or --pq-path"}))
-        sys.exit(2)
-    res, code = close_question(args.agent or "?", args.id, args.answered_by,
-                               args.rationale, args.dry_run, args.pq_path,
-                               args.amend)
+    res, code = close_goal(args.id, args.answered_by, args.rationale, args.dry_run, args.amend)
     print(json.dumps(res, ensure_ascii=False))
     sys.exit(code)
 

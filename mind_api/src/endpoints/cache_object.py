@@ -78,12 +78,22 @@ _MAX_OBJECT_BYTES = int(os.environ.get("MIND_API_CACHE_MAX_OBJECT_BYTES", str(25
 
 _LOCK = threading.Lock()
 
+# The eviction walk (rglob + stat of every entry) is single-flight and throttled,
+# never once per store. At the cap EVERY miss used to start one, and under fleet
+# traffic (hundreds of GETs a minute) the walks piled up: each holds a list of
+# every entry, so threads, RSS and GIL contention climbed together until requests
+# took minutes (; py-spy 2026-10-26: 90 of 92 stalled threads were in
+# this walk, on a 37k-file tree that costs 1.5 s to walk).
+_EVICT_MIN_INTERVAL_S = 30.0
+_EVICT_LOCK = threading.Lock()  # try-lock only: a caller that loses the race returns, never waits
+_evict_last_start = float("-inf")  # time.monotonic() of the last walk start; written under _EVICT_LOCK
+
 # Counters. guard-3992: a cache whose effectiveness is measured later must
 # expose its own coverage, or a zero is indistinguishable from "never ran".
 _STATS = {
     "hits": 0, "misses_fetched": 0, "misses_unfetchable": 0,
     "bad_request": 0, "bytes_served": 0, "bytes_fetched": 0,
-    "evictions": 0, "started_at": time.time(),
+    "evictions": 0, "evict_walks": 0, "evict_skipped": 0, "started_at": time.time(),
     # : superseded-version reclaim. Entries are addressed by
     # (key, etag), so every write to a high-churn key mints a NEW entry and
     # strands the old one — dead by construction, because a caller only ever
@@ -126,6 +136,33 @@ def _entry_path(root: Path, key: str, etag: str) -> Path:
 
 
 def _evict_if_oversize(root: Path) -> None:
+    """Start an eviction walk unless one is running or one started recently.
+
+    Called from every store, so doing nothing must be cheap: a clock comparison
+    and a non-blocking lock attempt, no filesystem I/O. The lock is a try-lock, so
+    a thread that loses the race returns at once and nobody queues behind a walk
+    (the guard-1965 hazard is waiters blocked across I/O). The cap is therefore
+    enforced to within _EVICT_MIN_INTERVAL_S of stored bytes, not exactly; each
+    walk still evicts back under _MAX_BYTES. `evict_walks` / `evict_skipped` make
+    the throttle's coverage readable (guard-3992)."""
+    global _evict_last_start
+    if (time.monotonic() - _evict_last_start >= _EVICT_MIN_INTERVAL_S
+            and _EVICT_LOCK.acquire(blocking=False)):
+        try:
+            now = time.monotonic()
+            if now - _evict_last_start >= _EVICT_MIN_INTERVAL_S:
+                _evict_last_start = now
+                with _LOCK:
+                    _STATS["evict_walks"] += 1
+                _evict_walk(root)
+                return
+        finally:
+            _EVICT_LOCK.release()
+    with _LOCK:
+        _STATS["evict_skipped"] += 1
+
+
+def _evict_walk(root: Path) -> None:
     """Oldest-first eviction to bring the tree back under _MAX_BYTES.
 
     Fail-quiet toward NOT evicting: an OSError here must never fail a request

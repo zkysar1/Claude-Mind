@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: capability tokens (aws/gpu/product-runtime) are functional
-# identifiers of machine resources, not domain examples.
-"""Per-runner capability model for goal-selector (g-115-1740).
+"""Per-runner capability model for goal-selector ().
 
 A capability-constrained runner -- a box lacking ML deps / product runtime / GPU /
 aws / a live studio session that OTHER agents in the fleet DO have -- must not keep
@@ -44,7 +42,7 @@ KNOWN_CAPABILITIES = frozenset({
     "gpu",              # a usable GPU (VRAM reclaim, local inference)
     "git-push",         # this runner can push commits (not a read-only clone)
     "studio-session",   # a live product Studio session -- see note in _probe_default_capabilities
-    "win32",            # a Windows runner (g-115-8826) -- platform-probed, never hand-declared
+    "win32",            # a Windows runner () -- platform-probed, never hand-declared
 })
 
 # Tokens that ARE in KNOWN_CAPABILITIES but that NO probe ever asserts, so a box
@@ -96,7 +94,7 @@ def _probe_default_capabilities():
     # Product runtime: the sibling product repo (AGENT_WRITE_PATH) present + a dir.
     try:
         awp = os.environ.get("AGENT_WRITE_PATH")
-        # AGENT_WRITE_PATH may name SEVERAL roots separated by ';' (g-321-05
+        # AGENT_WRITE_PATH may name SEVERAL roots separated by ';' (
         # multi-root, 2026-06-07); local-paths.conf documents it as
         # ';'-separated and REQUIRED-quoted. This probe was written for the
         # single-root form and never updated, so Path() was called on the WHOLE
@@ -104,7 +102,7 @@ def _probe_default_capabilities():
         # added on exactly the boxes that DO have the product repo. The failure
         # was silent AND INVERTED: the capability filter hid product goals from
         # the runners best able to run them, presenting as a mysterious
-        # not_my_lane rather than a probe bug (g-115-3078; observed on alpha's
+        # not_my_lane rather than a probe bug (; observed on alpha's
         # multi-root host, which reported product-runtime ABSENT while holding
         # two product roots).
         # Split semantics deliberately mirror _path_roots.compute_allowed_roots
@@ -118,7 +116,7 @@ def _probe_default_capabilities():
             caps.add("product-runtime")
     except Exception:
         pass
-    # win32: this runner is a Windows box (g-115-8826). PLATFORM-PROBED, never
+    # win32: this runner is a Windows box (). PLATFORM-PROBED, never
     # hand-declared per box -- that is the whole point. The originating incident
     # was a goal declaring `win32` while the token was not in KNOWN_CAPABILITIES
     # and no probe asserted it, so it was filtered out on every runner in the
@@ -133,7 +131,7 @@ def _probe_default_capabilities():
     except Exception:
         pass
     # git-push: default-PRESENT. A wrongly-claimed git-push only affects goals
-    # that EXPLICITLY require it (rare), and a read-only clone (e.g. zeta@cc-02
+    # that EXPLICITLY require it (rare), and a read-only clone (e.g. zeta on a fleet box
     # Option-2) opts out via `runner_capabilities.lacks: [git-push]`. Probing a
     # real push (dry-run) would be a network side effect on the selection hot
     # path -- deliberately avoided; the config override is the authoritative

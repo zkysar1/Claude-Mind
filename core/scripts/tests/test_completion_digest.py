@@ -208,6 +208,122 @@ def test_new_asks_are_marked_and_corrected_hypotheses_listed(world, monkeypatch)
     assert "## What we got wrong" in md and "The cache is always warm" in md
 
 
+# ---- the hypothesis window key () --------------------------------------------------------
+# The window is resolved_at >= since, with no widening. outcome_date is date-only and caller-supplied, so it
+# is only the fallback, and a date-only key is placed only when its whole day is on one side of `since`; a
+# record the window cannot place is counted apart as unplaceable, never folded into either side
+# (core/config/conventions/pipeline.md "Resolution Timestamps", guard-6828).
+T = datetime(2026, 8, 16, 14, 30, 0)  # a window that opens mid-day
+D = T.date().isoformat()
+_SEC = timedelta(seconds=1)
+_DAY = timedelta(days=1)
+
+
+def _hyp_gather(world, monkeypatch, records, since=T):
+    import subprocess as sp
+
+    def fake_bash(script, *args, timeout=60):
+        if script.endswith("pipeline-read.sh") and "--stage" in args:
+            return sp.CompletedProcess(args, 0, json.dumps(records), "")
+        return None
+    monkeypatch.setattr(cd, "_bash", fake_bash)
+    return cd.gather(world, "alpha", since, NOW, 10)
+
+
+_WINDOW_CASES = [
+    ("resolved_at a second before since, outcome_date on since's day",
+     {"resolved_at": (T - _SEC).isoformat(), "outcome_date": D}, "out"),
+    ("resolved_at a second after since",
+     {"resolved_at": (T + _SEC).isoformat()}, "in"),
+    ("resolved_at after since, outcome_date two days earlier",
+     {"resolved_at": (T + _SEC).isoformat(), "outcome_date": (T - 2 * _DAY).date().isoformat()}, "in"),
+    ("resolved_at exactly at since",
+     {"resolved_at": T.isoformat(), "outcome_date": D}, "in"),
+    ("no resolved_at, outcome_date is since's own day",
+     {"outcome_date": D}, "unplaceable"),
+    ("no resolved_at, outcome_date two days before since",
+     {"outcome_date": (T - 2 * _DAY).date().isoformat()}, "out"),
+    ("no resolved_at, outcome_date the day after since's day",
+     {"outcome_date": (T + _DAY).date().isoformat()}, "in"),
+    ("no resolved_at, FULL-timestamp outcome_date after since",
+     {"outcome_date": (T + _SEC).isoformat()}, "in"),
+    ("no resolved_at, FULL-timestamp outcome_date before since",
+     {"outcome_date": (T - _SEC).isoformat()}, "out"),
+    ("tz-aware resolved_at after since",
+     {"resolved_at": (T + _SEC).isoformat() + "+00:00"}, "in"),
+    ("tz-aware resolved_at before since",
+     {"resolved_at": (T - _SEC).isoformat() + "+00:00"}, "out"),
+    ("neither field", {}, "unplaceable"),
+]
+
+
+@pytest.mark.parametrize("label, fields, verdict", _WINDOW_CASES, ids=[c[0] for c in _WINDOW_CASES])
+def test_hypothesis_window_keys_on_resolved_at_and_never_widens(world, monkeypatch, label, fields, verdict):
+    hyp = _hyp_gather(world, monkeypatch, [{"id": "h", "title": "t", "outcome": "CONFIRMED", **fields}])["hyp"]
+    got = (hyp["window_confirmed"], hyp["window_corrected"], hyp["window_unplaceable"])
+    assert got == {"in": (1, 0, 0), "out": (0, 0, 0), "unplaceable": (0, 0, 1)}[verdict]
+
+
+def test_a_window_opening_at_midnight_places_a_date_only_key_on_that_day(world, monkeypatch):
+    # The whole day is at or after `since`, so nothing about it is ambiguous.
+    midnight = datetime(2026, 8, 16, 0, 0, 0)
+    rec = {"id": "h", "title": "t", "outcome": "CONFIRMED", "outcome_date": D}
+    hyp = _hyp_gather(world, monkeypatch, [rec], since=midnight)["hyp"]
+    assert (hyp["window_confirmed"], hyp["window_unplaceable"]) == (1, 0)
+
+
+def test_what_we_got_wrong_uses_the_same_window_key_as_the_counts(world, monkeypatch):
+    recs = [{"id": "old", "title": "resolved before the window", "outcome": "CORRECTED",
+             "resolved_at": (T - _SEC).isoformat(), "outcome_date": D},
+            {"id": "new", "title": "resolved inside the window", "outcome": "CORRECTED",
+             "resolved_at": (T + _SEC).isoformat(), "outcome_date": D}]
+    hyp = _hyp_gather(world, monkeypatch, recs)["hyp"]
+    assert (hyp["window_corrected"], [c["id"] for c in hyp["corrected"]]) == (1, ["new"])
+    assert hyp["corrected"][0]["at"] == D
+
+
+def test_non_scoreable_outcomes_are_neither_counted_nor_called_unplaceable(world, monkeypatch):
+    recs = [{"id": "u1", "title": "t", "outcome": "UNRESOLVABLE", "outcome_date": D},
+            {"id": "u2", "title": "t", "outcome": "EXPIRED"}]
+    hyp = _hyp_gather(world, monkeypatch, recs)["hyp"]
+    assert (hyp["window_confirmed"], hyp["window_corrected"], hyp["window_unplaceable"]) == (0, 0, 0)
+
+
+def test_without_a_window_every_scoreable_record_counts_and_none_is_unplaceable(world, monkeypatch):
+    recs = [{"id": "a", "title": "t", "outcome": "CONFIRMED", "resolved_at": "2026-01-01T00:00:00"},
+            {"id": "b", "title": "t", "outcome": "CORRECTED"}]  # no date at all
+    hyp = _hyp_gather(world, monkeypatch, recs, since=None)["hyp"]
+    assert (hyp["window_confirmed"], hyp["window_corrected"], hyp["window_unplaceable"]) == (1, 1, 0)
+
+
+def test_unplaceable_is_printed_beside_the_window_count_in_both_twins(world, monkeypatch):
+    recs = [{"id": "in", "title": "t", "outcome": "CONFIRMED", "resolved_at": (T + _SEC).isoformat()},
+            {"id": "day", "title": "t", "outcome": "CONFIRMED", "outcome_date": D}]
+    data = _hyp_gather(world, monkeypatch, recs)
+    md = cd.render(data, agent="alpha", since=T, now=NOW, notes="", max_items=10)
+    html = cd.render_html(data, agent="alpha", since=T, now=NOW, notes="", max_items=10)
+    assert "1 hypotheses confirmed / 0 corrected this window (+1 unplaceable);" in md
+    assert "+1 unplaceable" in html
+    clean = _hyp_gather(world, monkeypatch, recs[:1])
+    assert "unplaceable" not in cd.render(clean, agent="alpha", since=T, now=NOW, notes="", max_items=10)
+    assert "unplaceable" not in cd.render_html(clean, agent="alpha", since=T, now=NOW, notes="", max_items=10)
+
+
+def test_the_occurrence_131_window_prints_the_reports_count_not_the_previous_windows_tail(world, monkeypatch):
+    #  reading 11: the window opened 2026-10-21T19:18:39. Thirteen records (9 CONFIRMED / 4 CORRECTED)
+    # had been resolved earlier that day, each with the date-only outcome_date 2026-10-21; the digest printed
+    # 15 / 6 where the report read 6 / 2 on resolved_at.
+    since = datetime(2026, 10, 21, 19, 18, 39)
+    tail = [{"id": f"t{i}", "title": "t", "outcome": "CORRECTED" if i < 4 else "CONFIRMED",
+             "resolved_at": datetime(2026, 10, 21, 13, 45, i).isoformat(), "outcome_date": "2026-10-21"}
+            for i in range(13)]
+    inside = [{"id": f"w{i}", "title": "t", "outcome": "CORRECTED" if i < 2 else "CONFIRMED",
+               "resolved_at": datetime(2026, 10, 22, 8, 0, i).isoformat(), "outcome_date": "2026-10-22"}
+              for i in range(8)]
+    hyp = _hyp_gather(world, monkeypatch, tail + inside, since=since)["hyp"]
+    assert (hyp["window_confirmed"], hyp["window_corrected"], hyp["window_unplaceable"]) == (6, 2, 0)
+
+
 def test_cost_hook_slot_feeds_the_spend_card_and_failures_omit_it(world):
     _write(world, [{"id": "asp-8", "title": "Cost", "status": "active", "goals": [_goal("g-8-1", "pending")]}])
     (world / "scripts").mkdir()
@@ -911,3 +1027,71 @@ def test_a_failed_line_count_names_itself_and_the_other_silent_causes_stay_silen
     assert "line count of aspirations.jsonl failed" in err and exc_type.__name__ in err, \
         f"the count's failure must name itself and its class on stderr, got {err!r}"
     assert "fallback read" not in err, "the count's text must differ from the fallback's"
+
+
+# ── A question filed as a goal is listed ONCE, as a question ( u3c) ──────────
+# pending-questions-add.sh files a question as a user-participant goal parked human_blocked.
+# The reader now returns it as an open question, so without a filter the digest listed it a
+# second time under "Needs you" goals and a third time under Blocked.
+
+def _question_goal(gid, qid, **kw):
+    g = _goal(gid, "pending", participants=["agent", "user"], user_leg_scope="architecture-decision",
+              origin_signal=cd.pqg.ORIGIN_PREFIX + qid, title="Question: should we ship it?", age_d=2,
+              defer_reason="human_blocked: waiting on the owner's answer or override of pending "
+                           "question %s; the default action stands meanwhile" % qid,
+              description="Owner question (legacy id %s), %s.\n\nQUESTION: should we ship it?"
+                          % (qid, cd.pqg.DESCRIPTION_MARKER))
+    g.update(kw)
+    return g
+
+
+def _reader_returning(qid):
+    rows = [{"id": qid, "agent": "alpha", "status": "pending", "question": "should we ship it?",
+             "default_action": "ship it", "created": (NOW - timedelta(days=2)).isoformat()}]
+
+    def fake(script, *args, **kw):
+        if str(script).endswith("pending-questions-read.sh"):
+            return _Ran(json.dumps(rows))
+        return None
+
+    return fake
+
+
+def _question_world(world, monkeypatch, *extra):
+    monkeypatch.setattr(cd, "_bash", _reader_returning("pq-x"))
+    _write(world, [{"id": "asp-1", "title": "Ship it", "status": "active", "goals": [
+        _goal("g-1-1", "pending", participants=["agent", "user"], user_leg_scope="credential", age_d=10),
+        _goal("g-1-3", "pending", defer_reason="human_blocked: needs your GUI click", age_d=5),
+        _question_goal("g-1-9", "pq-x"), *extra]}])
+    return cd.gather(world, "alpha", SINCE, NOW, 10)
+
+
+def test_a_question_goal_is_listed_once_as_a_question_and_not_as_a_goal(world, monkeypatch):
+    data = _question_world(world, monkeypatch)
+    assert [n["id"] for n in data["needs"]] == ["g-1-1", "g-1-3"]
+    assert [q["id"] for q in data["pqs"]] == ["pq-x"]
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "- Needs you: **2** goal(s) + **1** open question(s)" in md
+    assert "g-1-9" not in md and md.count("should we ship it?") == 1
+
+
+def test_a_question_goal_is_not_counted_as_blocked_work(world, monkeypatch):
+    data = _question_world(world, monkeypatch)
+    assert [b["id"] for b in data["blocked"]] == ["g-1-3"]
+
+
+def test_the_html_twin_does_not_list_it_twice_either(world, monkeypatch):
+    data = _question_world(world, monkeypatch)
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "g-1-9" not in html and html.count("should we ship it?") == 1
+
+
+def test_a_follow_up_that_shares_the_origin_is_still_a_goal_that_needs_you(world, monkeypatch):
+    # The all-blocked scan files "Follow up on <question>" under the same origin_signal. It is
+    # ordinary work parked on the owner, not the question, so it keeps its place in the lists.
+    follow_up = _goal("g-1-8", "pending", origin_signal="pending_question:pq-x", age_d=1,
+                      title="Follow up on pq-x: should we ship it?",
+                      defer_reason="human_blocked: waiting on the answer to pq-x")
+    data = _question_world(world, monkeypatch, follow_up)
+    assert "g-1-8" in [n["id"] for n in data["needs"]]
+    assert "g-1-8" in [b["id"] for b in data["blocked"]]

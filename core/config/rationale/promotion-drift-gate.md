@@ -1,4 +1,3 @@
-<!-- domain-leak-exempt: deployment names are functional (promotion chain between Mind instances) -->
 # Rationale: Pre-Overwrite Drift Gate
 
 Referenced from `.claude/rules/promotion-cycle.md` § Pre-Overwrite Drift Gate.

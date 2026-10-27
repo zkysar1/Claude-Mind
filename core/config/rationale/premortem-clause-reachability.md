@@ -31,7 +31,7 @@ retrievable guardrail keeps failing to prevent and a structural clause catches.
 
 ## (f) Two-sided reachability — two shapes, both measured
 
-**Founding case: a one-sided ESCAPE CLAUSE** (g-115-3629, bravo, cc-05, 2026-08-04,
+**Founding case: a one-sided ESCAPE CLAUSE** (g-115-3629, bravo, 2026-08-04,
 resolving `2026-07-28_strategic-focus-banner-shifts-realized-lane-mix`). The record
 pre-registered "if zeta-eligible asp-335 candidates stayed <= 3 for the window, record
 UNRESOLVABLE, NOT CORRECTED". Well-formed, genuinely reachable, correctly measured at
@@ -79,7 +79,7 @@ pointed at the branch that did not happen.
 
 ## (g) Sample provenance
 
-Measured g-335-422 (alpha, cc-04, 2026-08-05, resolving
+Measured g-335-422 (alpha, 2026-08-05, resolving
 `2026-07-29_hover-only-reason-recurs-without-a-static-check`). The sample gate was met and
 exceeded: 23 merged PRs, 164 CI runs all green, plus an independent per-commit replay across
 all 23 merged tree states in a detached worktree, 23/23 green. CORRECTED at confidence 0.45
@@ -110,7 +110,7 @@ about an expectation derived from the artifact under test.
 
 ## (h) Substrate survival
 
-Measured g-115-4798 (echo, cc-03, `uname -r` 6.8.0-136-generic, 2026-08-05, resolving
+Measured g-115-4798 (echo, `uname -r` 6.8.0-136-generic, 2026-08-05, resolving
 `2026-08-03_batch-secret-write-was-uniform`). Formed 2026-08-03T15:22:22 with a
 well-specified channel: `gh run list` on 4 named repos, requiring `createdAt` past a stated
 threshold AND a non-empty conclusion, with explicit CONFIRMED / CORRECTED / UNRESOLVABLE

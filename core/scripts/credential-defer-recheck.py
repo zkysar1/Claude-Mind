@@ -270,7 +270,7 @@ def main() -> None:
         key = _extract_env_key(defer_reason)
         if key is None:
             # A MISS HERE IS ABOUT THIS SWEEP'S KEY-SPACE, NOT ABOUT THE ITEM
-            # (, rb-7289). Measured on cc-05: scanned 17, eligible 17,
+            # (, rb-7289). Measured on a fleet box: scanned 17, eligible 17,
             # skipped_no_key 16 — every one of them reported "human-only defer".
             # Classifying the SAME population through the shared vocabulary in
             # gates/defer_scope.py found 7 of 7 credential-lane defers KEYABLE,

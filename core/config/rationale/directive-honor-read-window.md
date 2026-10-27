@@ -28,8 +28,8 @@ the majority of each directive's life. That is `reclaim-routed-work.md` rule 7 e
 the reader's predicate is narrower than the population the creating gate makes — and it
 is invisible because the correct operation of both halves produces it.
 
-Measured (zeta, cc-02, 2026-09-20): 24h returned 2 directives, 96h returned 12, seven of
-the ten extra still active by their own `expires:`. Re-measured (echo, cc-03,
+Measured (zeta, 2026-09-20): 24h returned 2 directives, 96h returned 12, seven of
+the ten extra still active by their own `expires:`. Re-measured (echo,
 2026-09-21T17:09): 24h → 4, 96h → 14.
 
 ## Why widening ALONE would be a regression

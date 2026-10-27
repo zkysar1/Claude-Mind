@@ -21,7 +21,10 @@ core/config/conventions/promotion-runbook.md Phase 4):
 Both hand-runs of this triage (v2.8.10, 2026-08-01: 18/18 at the staging
 hop, 108/108 at the prod hop) reached zero unexplained residue; this tool
 is that procedure made deterministic. It is READ-ONLY: no repo mutation,
-no world access, no daemon.
+no world access, no daemon. It therefore applies the manifest's own
+transformations only: the scrub rules held in the world overlay
+(core/scripts/_seed_local_overlay.py) are not applied, so a flagged file that
+carries a token one of them rewrites reads AUTHORED here. Confirm those by hand.
 
 Usage:
   py -3 core/scripts/promotion-plan-triage.py \

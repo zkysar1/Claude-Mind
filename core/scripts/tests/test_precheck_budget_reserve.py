@@ -25,7 +25,7 @@ M = _load()
 def test_stale_retrospection_reserved_in_tight():
     # tight-zone base decision = drop; retrospection sweep; staleness 8 >= 8
     d, r, last = M.reserve_decision(
-        "drop", "zone-drop:tight", "pending-questions-sweep",
+        "drop", "zone-drop:tight", "parent-supersession-sweep",
         cur_iter=10, last_retro_iter=2)
     assert d == "run", "stale retrospection must win over the tight-zone drop"
     assert r.startswith("retrospection-reserved"), r
@@ -71,7 +71,7 @@ def test_running_non_retrospection_does_not_stamp():
 def test_exactly_at_threshold_reserves():
     # boundary: staleness == threshold -> reserve
     d, r, last = M.reserve_decision(
-        "drop", "zone-drop:tight", "pending-questions-sweep",
+        "drop", "zone-drop:tight", "parent-supersession-sweep",
         cur_iter=8, last_retro_iter=0, threshold=8)
     assert d == "run"
 
@@ -79,7 +79,7 @@ def test_exactly_at_threshold_reserves():
 def test_below_threshold_does_not_reserve():
     # boundary: staleness == threshold-1 -> NOT reserved
     d, r, last = M.reserve_decision(
-        "drop", "zone-drop:tight", "pending-questions-sweep",
+        "drop", "zone-drop:tight", "parent-supersession-sweep",
         cur_iter=7, last_retro_iter=0, threshold=8)
     assert d == "drop"
 

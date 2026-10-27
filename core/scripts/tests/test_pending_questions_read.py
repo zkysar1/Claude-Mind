@@ -6,8 +6,8 @@ through instead of hand-rolling a naive top-level `status == "pending"` scan.
 A naive scan silently SKIPS entries nested inside a `{questions: [...]}` wrapper
 element (shapes A and B) — the invisibility bug this reader eliminates.
 
-The reader MUST flatten the same on-disk container shapes its sibling
-pending-questions-sweep.py::_load_questions reads (rb-1786):
+The reader IS the canonical flattener of the on-disk container shapes (rb-1786;
+the sweep that once held that role is retired, g-115-13149 u7b). It must read:
 
     shape A:   {"questions": [ {...}, ... ]}            dict wrapper
     shape B:   [ {"questions": [ {...}, ... ]}, ... ]   list with wrapper element
@@ -65,6 +65,9 @@ def _env(**overrides) -> dict:
     that test silently stop testing what it names.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_")}
+    # The wrapper exports PQ_SCRIPT_DIR to its heredoc; _run_fleet runs the extracted
+    # heredoc without the wrapper, so it needs the same variable (guard-6998).
+    env.setdefault("PQ_SCRIPT_DIR", str(CORE_SCRIPTS))
     env.update(overrides)
     return env
 
@@ -174,8 +177,31 @@ def test_no_filter_returns_all():
         assert set(_ids(out)) == {"pq-1", "pq-2"}
 
 
-# --- missing file: NORMAL empty state → [] + exit 0 (matches canonical
-#     _load_questions; a missing pending-questions.yaml is not an error).
+# --- the canonical flatten pinned BY VALUE. The lock-step copies (migrate, the defer join)
+#     are compared against this reader, so it needs an oracle that does not move with
+#     them. `empty` and `junk` are shapes only the retired sweep's tests used to pin. ---
+
+def test_every_container_shape_flattens_to_these_ids():
+    cases = {
+        "A": ({"questions": [{"id": "pq-1"}, {"id": "pq-2"}]}, ["pq-1", "pq-2"]),
+        "B": ([{"questions": [{"id": "pq-1"}]}, {"questions": [{"id": "pq-2"}]}], ["pq-1", "pq-2"]),
+        "C": ([{"id": "pq-1"}, {"id": "pq-2"}], ["pq-1", "pq-2"]),
+        "mixed": ([{"questions": [{"id": "pq-1"}]}, {"id": "pq-2"}], ["pq-1", "pq-2"]),
+        "empty": (None, []),
+        "junk": ([1, "x", {"nope": 1}, {"id": "pq-3"}], ["pq-3"]),
+        "A-nondict-entries": ({"questions": [1, {"id": "pq-1"}, "x"]}, ["pq-1"]),
+        "A-without-the-key": ({"other": [{"id": "pq-9"}]}, []),
+    }
+    for name, (doc, expected) in cases.items():
+        with tempfile.TemporaryDirectory() as tmpd:
+            pq = Path(tmpd) / "pq.yaml"
+            _write(pq, doc)
+            rc, out = _run(pq, "--no-goals")
+            assert rc == 0 and _ids(out) == expected, (name, rc, out)
+
+
+# --- missing file: NORMAL empty state → [] + exit 0 (a missing
+#     pending-questions.yaml is not an error).
 #      fresh-eyes-code self-review corrected this from exit 2. ------
 
 def test_missing_file_returns_empty_exit_0():

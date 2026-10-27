@@ -197,7 +197,8 @@ def test_plan_lists_no_dest_entry_as_an_orphan(tmp_path):
 # (c) GATE SCOPE — end to end, through the real script
 # ─────────────────────────────────────────────────────────────────────────────
 GATE_FILES = ("domain-leak-check.sh", "_domain_leak_marker.py", "_seed_engine.py",
-              "_seed_transforms.py", "_exec_bits.py", "_peer_registry.py",
+              "_seed_local_overlay.py",  # imported by _seed_engine at load ()
+              "_seed_transforms.py", "_exec_bits.py", "_peer_registry.py", "_domain_terms.py",
               "_python_launcher.sh")
 TERM = "Widgetron"
 CLEAN = "CLEAN: No domain terms found in framework files."
@@ -218,6 +219,9 @@ def project(tmp_path):
 
 
 def _gate(root: Path, env=None):
+    # This project's own registry id is never derived as a peer (); ENVIRONMENT_ID names it,
+    # as it does on a real box.
+    env = dict(os.environ if env is None else env, ENVIRONMENT_ID=OWN)
     r = subprocess.run([BASH, str(root / "core" / "scripts" / "domain-leak-check.sh")],
                        capture_output=True, text=True, timeout=300, env=env)
     return r.returncode, r.stdout, r.stderr
@@ -287,6 +291,27 @@ def test_gate_scope_survives_crlf_from_py(project, tmp_path):
     assert rc == 1, out + err
     assert f"LEAK: '{TERM}'" in out
     assert f"not shipped: {REG}/{OWN}.yaml (1 hit(s))" in out
+
+
+def test_gate_derives_a_peer_registry_id_at_run_time(project):
+    """: the shipped blocklist names no deployment, yet a registry peer's id is a blocked
+    term. Positive control through the real script: the id appears in a shipped file."""
+    _registry(project, "peer-zz")
+    _write(project, "core/config/shipped-note.md", "mentions peer-zz\n")
+    rc, out, err = _gate(project)
+    assert rc == 1, out + err
+    assert "LEAK: 'peer-zz'" in out
+
+
+def test_gate_without_the_derivation_helper_is_loud_and_scans_the_static_list_only(project):
+    """The helper is part of the gate. A copy without it must SAY the registry ids are not derived,
+    never read as a clean full scan."""
+    _registry(project, "peer-zz")
+    _write(project, "core/config/shipped-note.md", "mentions peer-zz\n")
+    (project / "core" / "scripts" / "_domain_terms.py").unlink()
+    rc, out, err = _gate(project)
+    assert "LEAK: 'peer-zz'" not in out
+    assert "_domain_terms.py" in err and "NOT derived" in err
 
 
 def test_gate_reads_a_crlf_blocklist(project):

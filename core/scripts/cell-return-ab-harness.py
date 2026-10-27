@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework cell-return A/B harness; the entity-ID prefixes
-#   (rb-, guard-, g-, cat:, tag:, node:) are framework record identifiers and the
-#   knowledge-graph's pseudo-node namespaces -- functional data, not domain examples.
 """cell-return-ab-harness.py -- A/B compare baseline vs cell-return-boosted selection.
 
 g-306-50 (BRD Gap 17, child D/4 of g-306-16). Sibling to ppr-blend-ab-harness.py

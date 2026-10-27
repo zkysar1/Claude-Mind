@@ -134,11 +134,38 @@ case "$file_path" in
         # uncommitted-edits-record.sh call, ). The script can look up
         # the in-flight goal for trigger.source via $agent. Each step is
         # conditional — never aborts the hook.
+        #
+        # Layer A reports on stderr, and an exit-0 hook's stderr never reaches
+        # the model (guard-1680): with it discarded, a REFUSED sync (scalar
+        # last_update_trigger, malformed YAML) or a failed write left the node's
+        # last_updated and the _tree.yaml index stale with no signal at the edit
+        # (the drift check sees some of them later, as index_stale; ,
+        # guard-2600). So capture it (Layer A prints nothing on stdout) and hand
+        # it over as PostToolUse additionalContext. The routine
+        # "FRONT-MATTER-SYNC: <path> — last_updated→<date> ..." confirmation is
+        # dropped so a healthy edit stays as quiet as before; the filter names
+        # that healthy shape rather than the failures, so any message it does
+        # not recognise is surfaced, never swallowed.
 
-        MIND_SID="$session_id" MIND_AGENT="$agent" \
+        layer_a_err=$(MIND_SID="$session_id" MIND_AGENT="$agent" \
             python3 "$CORE_ROOT/scripts/tree-front-matter-sync.py" \
             --file "$file_path" \
-            --virtual-path "$virtual_path" >/dev/null 2>&1
+            --virtual-path "$virtual_path" 2>&1 >/dev/null)
+        if [ -n "$layer_a_err" ]; then
+            MSG="$layer_a_err" python3 -c "
+import json, os
+keep = [ln for ln in os.environ['MSG'].splitlines()
+        if not (ln.startswith('FRONT-MATTER-SYNC: ')
+                and 'last_updated' + chr(0x2192) in ln)]
+if keep:
+    print(json.dumps({
+        'hookSpecificOutput': {
+            'hookEventName': 'PostToolUse',
+            'additionalContext': '\n'.join(keep),
+        }
+    }))
+" 2>/dev/null || true
+        fi
         ;;
 esac
 

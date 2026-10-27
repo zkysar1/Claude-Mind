@@ -1,4 +1,4 @@
-<!-- domain-leak-exempt: IAUS selector design spec uses NPC as functional domain terminology — this file documents porting the Ayoai NPC IAUS shape into the MIND goal-selector; NPC is a concrete artifact name, not an example -->
+<!-- domain-leak-exempt: IAUS is the framework goal-selector's own feature name, not a deployment reference (blocklist-vs-name decision tracked by g-115-13054) -->
 # IAUS Refactor Design — MIND goal-selector (BRD Gap 8)
 
 Design deliverable of g-306-31 (decomposed from g-306-12). Specifies how to
@@ -7,9 +7,9 @@ goal selector (`core/scripts/goal-selector.py`). The implementation is the
 sibling Apply goal g-306-32 (behind a flag); the A/B + flagged cutover is
 g-306-33.
 
-**SCOPE**: the MIND selector ONLY. The NPC-behavior IAUS
+**SCOPE**: the MIND selector ONLY. The product's agent-behavior IAUS
 (`world/conventions/iaus-tuning-schema.md`, ConsolidatedMemory) is DONE and is
-NOT touched by this work. This design reuses the NPC IAUS's *response-curve
+NOT touched by this work. This design reuses that IAUS's *response-curve
 math* as a proven template; it does not modify it.
 
 Risk class: BRD Gap 8 is Tier-1, M-L, **risk R1** — `goal-selector.py` is a
@@ -45,7 +45,7 @@ veto-by-zero.
 
 ## 2. Target IAUS model
 
-### 2a. Response curves (reused from NPC IAUS)
+### 2a. Response curves (reused from the product IAUS)
 
 Each consideration's raw input `x` is normalized to `[0,1]` via the proven
 curve `response = clamp(m·(x − c)^k + b, 0.0, 1.0)`:
@@ -55,7 +55,7 @@ curve `response = clamp(m·(x − c)^k + b, 0.0, 1.0)`:
 | `c` | inflection shift | 0.0–1.0 | primary tuning target |
 | `m` | slope steepness | 1–50 | higher = sharper transition |
 | `k` | amplitude/exponent | 0.5–3.0 | scales output |
-| `b` | floor | 0.0–0.4 | min output; **never b=0.5 with logistic** (NPC bug) |
+| `b` | floor | 0.0–0.4 | min output; **never b=0.5 with logistic** (source-system bug) |
 
 Raw inputs must first be scaled to a known domain before the curve (e.g.,
 priority HIGH/MED/LOW → 1.0/0.6/0.3; recurring overdue_ratio already ~[0,N] →
@@ -220,7 +220,7 @@ decision is made.
 
 ## Cross-references
 
-- `world/conventions/iaus-tuning-schema.md` — the NPC IAUS response-curve math
+- `world/conventions/iaus-tuning-schema.md` — the product IAUS response-curve math
   reused here (NOT modified).
 - `core/scripts/goal-selector.py` `score_goal()` — the additive scorer being
   replaced behind a flag.

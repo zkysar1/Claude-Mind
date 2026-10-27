@@ -7,8 +7,8 @@ local-paths.conf, no .mind-data/, no agents/ dir — `_paths.WORLD_DIR` is None
 (the deliberate hard-cut anti-cruft design, _paths.py:215) and the agents root
 does not exist. Module-level derivations from either used to TypeError /
 FileNotFoundError at import, killing the daemon before it could serve the very
-init endpoints that would have CREATED the world (measured on a zc-03
-/opt/coach-mind clone, 2026-08-21).
+init endpoints that would have CREATED the world (measured on a
+client-mind clone, 2026-08-21).
 
 Fix shape being pinned here, per module:
   - _agents: cross-agent root scans tolerate an absent agents root (OSError →

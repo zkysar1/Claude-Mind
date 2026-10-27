@@ -57,10 +57,6 @@ OUT of scope (intentional — too false-positive-prone):
 
 SAFETY: fail open on ANY error. Empty stdout + exit 0 = approve. Same
 contract as path-resolution-hook.py.
-
-# domain-leak-exempt: this hook inspects bash command text — the regex
-# tokens it uses (mkdir/touch/cp/mv/tee/heredoc patterns) are the hook's
-# detection contract, not accidental domain bleed.
 """
 
 import os
@@ -76,7 +72,7 @@ from hook_helpers import (  # noqa: E402
     emit_deny,
     stdin_json_or_approve,
 )
-# Root resolution is SHARED with path-resolution-hook.py (g-115-3338) so the
+# Root resolution is SHARED with path-resolution-hook.py () so the
 # two surfaces cannot drift. These five were duplicated verbatim in both hooks
 # — verified semantically identical before consolidating.
 from _path_roots import (  # noqa: E402
@@ -154,16 +150,16 @@ PATTERNS_LAST_ARG = [
     # mv [-flags] <src> <dst>
     (r'\bmv\s+' + FLAG_TOKENS + r'(?:' + PATH_CHARS + r'+\s+)+(["\']?)(' + PATH_CHARS + r'+)\1(?=\s|[;&|]|$)', 2),
     # install [-flags] <src> ... <dst> — same last-arg destination shape as cp/mv
-    # (g-115-3345). `install -m 644 src dst` parses because FLAG_TOKENS eats
+    # (). `install -m 644 src dst` parses because FLAG_TOKENS eats
     # `-m ` and the mode `644` is then absorbed by the src repetition group.
     (r'\binstall\s+' + FLAG_TOKENS + r'(?:' + PATH_CHARS + r'+\s+)+(["\']?)(' + PATH_CHARS + r'+)\1(?=\s|[;&|]|$)', 2),
     # dd ... of=<path> — the destination is NOT positional, so no last-arg
-    # pattern can reach it (g-115-3345). Bounded to one command segment so a
+    # pattern can reach it (). Bounded to one command segment so a
     # later `of=` on the far side of a `;` cannot be attributed to this dd.
     (r'\bdd\s+[^;&|\n]*?\bof=(["\']?)(' + PATH_CHARS + r'+)\1',                 2),
     # >  <path> or >> <path> or >| <path>   (file redirect, leading whitespace
     # required so 1>/2>/&> don't match). `>|` is bash's force-clobber form and
-    # is a plain write — the `\|?` is the whole fix for it (g-115-3345).
+    # is a plain write — the `\|?` is the whole fix for it ().
     (r'(?<=\s)>>?\|?\s*(["\']?)(' + PATH_CHARS + r'+)\1',                       2),
 ]
 
@@ -182,7 +178,7 @@ _PATH_TOKEN_RE = re.compile(r'^' + PATH_CHARS + r'+$')
 # `(?<!<)` + `(?!<)` exclude the HERESTRING `<<<`. Without them the regex still
 # matches at the SECOND `<` of `<<<` (consuming chars 2-3), so `cat <<< "hello"`
 # read as a heredoc opened by the delimiter `hello`. Found by fresh-eyes probe
-# F-2 (g-115-3338); see the terminator-exists guard in strip_heredoc_bodies for
+# F-2 (); see the terminator-exists guard in strip_heredoc_bodies for
 # the other half of the same defect class.
 _HEREDOC_OPEN_RE = re.compile(
     r'(?<!<)<<-?(?!<)\s*(?:"([^"]+)"|\'([^\']+)\'|([A-Za-z_][A-Za-z0-9_]*))')
@@ -211,7 +207,7 @@ def strip_heredoc_bodies(cmd):
         if '<<' not in cmd:
             return cmd
         lines = cmd.split('\n')
-        # TERMINATOR-EXISTS GUARD (fresh-eyes probe F-1, g-115-3338). `<<` is
+        # TERMINATOR-EXISTS GUARD (fresh-eyes probe F-1, ). `<<` is
         # also bash/python/C LEFT-SHIFT, and `1 << n` matches the opener regex
         # with delimiter `n`. Before this guard, `py -3 -c 'x = 1 << n'` on line
         # 1 silently swallowed EVERY later line — so a following
@@ -281,7 +277,7 @@ def strip_payload_spans(cmd):
             # quotes. `echo 'o'` blanked the 'o' of "echo" and left the payload
             # intact ("ech  'o'"); `printf 'p'` corrupted "printf". Harmless
             # today (a 1-2 char payload is never a path token) but wrong, and
-            # the offsets are exact. Fresh-eyes probe F-3, g-115-3338.
+            # the offsets are exact. Fresh-eyes probe F-3, .
             grp = 1 if m.group(1) is not None else 2
             start, end = m.span(grp)
             if start < 0 or end <= start:
@@ -304,10 +300,10 @@ _QUOTED_SPAN_RE = re.compile(
 # command text, so it must be rescanned rather than skipped. Everything else
 # receiving a quoted argument (remote-exec wrappers like efs-ssh.sh/ssh, and
 # ordinary tools taking prose like `git commit -m` or `--summary "..."`) is
-# either not-local or not-executed, so its quoted span is DATA. (g-115-3349)
+# either not-local or not-executed, so its quoted span is DATA. ()
 # BOTH halves of this pattern are load-bearing, and a looser first draft
 # re-enabled the very FP class this allowlist exists beside (found by the
-# same-iteration fresh-eyes review of g-115-3349):
+# same-iteration fresh-eyes review of ):
 #   * the shell name must be its OWN token, not a filename suffix. `\bsh\b`
 #     matches the `sh` in `efs-ssh.sh` (the `.` before it IS a word boundary),
 #     so a remote-exec wrapper re-entered the allowlist.
@@ -340,7 +336,7 @@ def _in_span(pos, spans):
 
 
 def _span_context(pos, cmd, spans):
-    """How THIS machine's shell treats the text at `pos` (g-115-10588).
+    """How THIS machine's shell treats the text at `pos` ().
 
     None when `pos` is unquoted. "data" inside a quoted argument, which the
     shell hands to a program without running it: always inside single quotes,
@@ -370,7 +366,7 @@ def _span_context(pos, cmd, spans):
     return None
 
 
-# CLIs whose argv runs INSIDE a container (g-115-10588). Matched anywhere
+# CLIs whose argv runs INSIDE a container (). Matched anywhere
 # outside quotes, not only at command position. guard-6850 asks for command
 # position so that a DETECTOR does not miss wrapped invocations; this predicate
 # can only SUPPRESS matches, so its failure directions are reversed. A missed
@@ -417,7 +413,7 @@ def container_exec_regions(cmd, spans):
     return regions
 
 
-# `sed -i` target extraction (g-115-3345). Deliberately NOT a regex. The target
+# `sed -i` target extraction (). Deliberately NOT a regex. The target
 # is a positional arg that FOLLOWS an expression which routinely contains
 # slashes, spaces, quotes and even `;`, so every regex candidate measured
 # against the 60,507-call corpus leaked expression fragments as paths
@@ -527,13 +523,13 @@ def extract_targets(cmd, _depth=0):
     # Local-exec allowlist: rescan the quoted argument as command text. Bounded
     # recursion — a nested `bash -c "bash -c ..."` is legitimate but must not
     # loop; depth 2 covers observed shapes and terminates unconditionally.
-    # Only a shell this machine's shell will start is rescanned (g-115-10588).
+    # Only a shell this machine's shell will start is rescanned ().
     # Inside a quoted argument it is data for another program: in
     # `ssh host 'bash -lc "cp /a /b"'` the cp runs on the far host, and
     # rescanning it anyway turned the remote payload into a local write. The
     # exception is a `$( )` or backtick inside double quotes, which this
     # machine's shell runs first. That is the `"$(bash -c 'source ...')"`
-    # idiom: 14 of the 16 in-span matches in one box's corpus (cc-09, 50,128
+    # idiom: 14 of the 16 in-span matches in one box's corpus (50,128
     # calls, 2026-09-24), each of which a bare in-span check would have
     # silently stopped rescanning.
     if _depth < 2:
@@ -600,12 +596,12 @@ def main():
     # Fast filter: skip commands that can't possibly create files.
     # MUST list every verb extract_targets can extract, or that verb's support
     # is unreachable in production while its unit-level extraction tests pass
-    # (g-115-3345; guard-3448 — a gate is only as broad as its entry points).
+    # (; guard-3448 — a gate is only as broad as its entry points).
     # `\s>` already admits the `>|` clobber form, so it needs no entry here.
     if not re.search(r'(mkdir|touch|tee|cp|mv|sed|install|\bdd\b|\s>)', cmd):
         approve_no_mutation()
 
-    # --- Harness-scratchpad deny (g-115-8761) --------------------------------
+    # --- Harness-scratchpad deny () --------------------------------
     # Placed HERE, above PROJECT_ROOT / agent / conf resolution, for the same
     # reason the Write-side branch sits above them: a scratchpad target is
     # categorically out of bounds, so the deny must fire even in an unbound
@@ -674,7 +670,7 @@ def main():
     # hook alike). Detection is the closure: this hook fires before every
     # write-shaped Bash call, so one isdir here surfaces the stray within a
     # tool call or two of its creation regardless of the lane that made it.
-    # Measured cost of the gap: the asp-370 SDLC charter sat at repo-root
+    # Measured cost of the gap: the  SDLC charter sat at repo-root
     # world/ for ~7h, foundationally blocking the aspiration fleet-wide,
     # while every local read of it succeeded (own-cloud reads never consult
     # S3 for a path outside the cache). Advisory, not deny — the current
@@ -686,8 +682,8 @@ def main():
     #
     # COLLECTED, not emitted here: emitting exits the hook, and until 2026-09-23
     # it did, so a stray dir switched off every deny below for every Bash call.
-    # Measured on zc-03: coach-mind has carried a stray world/ and meta/ since
-    # 2026-09-04, and coach got this advisory 38 times today while no Bash deny
+    # Measured on a client box: client-mind has carried a stray world/ and meta/ since
+    # 2026-09-04, and its agent got this advisory 38 times today while no Bash deny
     # could fire. _finish() emits what was collected; a deny still wins.
     advisories = []
     if conf_present:
@@ -748,7 +744,7 @@ def main():
     if not targets:
         _finish()
 
-    # Check each target. A cross-agent write (g-375-04) is only RECORDED here and
+    # Check each target. A cross-agent write () is only RECORDED here and
     # advised after the loop, so a deny for any target in the same command wins.
     cross_hit = None
     for verb, raw_path in targets:
@@ -757,7 +753,7 @@ def main():
         # A bare `raw_path[1] == ":"` also matched ordinary Python/shell
         # comparisons that leak in as redirect captures — `if count > 0:`
         # yields the token `0:`, which then read as an absolute drive path.
-        # Measured 2026-07-26 (g-115-3338): 3 of 4 surviving out-of-root
+        # Measured 2026-07-26 (): 3 of 4 surviving out-of-root
         # candidates over 11,554 real Bash calls were this exact `0:` shape.
         # Harmless while the only check is is_new_toplevel (a bogus drive is
         # under no governed root), but it becomes a live refusal the moment an
@@ -821,7 +817,7 @@ def main():
 
         # --- Block: write target is absolute AND outside all allowed roots ---
         # Tool-surface parity with path-resolution-hook.py's closing branch
-        # (g-115-3338). Without this, the identical write was refused on the
+        # (). Without this, the identical write was refused on the
         # Edit surface and approved on the Bash surface minutes later.
         #
         # Scoped to WRITE INTENT only. An Edit is a write by definition, so a
@@ -845,7 +841,7 @@ def main():
             continue
         if any(is_under(target_norm, root) for _, root in allowed_roots):
             continue
-        # DENY — restored by g-115-3349 after the two false-positive classes
+        # DENY — restored by  after the two false-positive classes
         # that forced the advisory downgrade were bounded by the span rule in
         # extract_targets() (see its docstring for the design and the rejected
         # alternative).

@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: fleet-provisioning recipe. The object-store binary name,
-# the bucket, the bind address and the fleet credential surface are FUNCTIONAL
-# domain tokens here (the script stands up the basement object store that the
-# own-cloud tier cuts over to — asp-372 Phase 1, g-372-07). This is the
-# sanctioned marker use per domain-free-examples.md "Marker Restriction" and
-# the domain-recipe-seed-purity.md decision (domain-touching provisioning code
-# lives in core/ under the marker and travels in the seed), the same precedent
-# as provision-from-vault.sh.
-#
 # minio-standup.sh — stand up the Phase 1 object store (MinIO, single node,
 # single drive) on the storage host, idempotently, from the staged binaries.
 #
@@ -39,15 +30,15 @@
 #      lifecycle rule expiring NONCURRENT versions after $NONCURRENT_EXPIRE_DAYS
 #   9. fleet identity: a scoped policy (this bucket only) + a user whose
 #      access/secret pair is the fleet's EXISTING scoped pair — because the
-#      own-cloud backend builds its S3 and DynamoDB clients from ONE credential
-#      session and DynamoDB stays on the incumbent cloud in Phase 1a
+#      own-cloud backend builds its object-store and table-store clients from ONE credential
+#      session and the table store stays on the incumbent cloud in Phase 1a
 #      (runbook §13.5), the flip may change ONLY the endpoint, never the keys
 #  10. verify: `mc admin info`, `mc ls` of the bucket, policy attached
 #
-# CREDENTIAL POLICY (decided 2026-09-11, g-372-07): the fleet user on this
+# CREDENTIAL POLICY (decided 2026-09-11, ): the fleet user on this
 # store IS the scoped pair every box already carries in MIND_AWS_*. That is
 # not a shortcut — it is forced by owncloud_backend.py building both clients
-# from one boto3 Session, and it adds no trust boundary: the storage host is
+# from one SDK session, and it adds no trust boundary: the storage host is
 # the LXD host of every container and already owns their .env.local files.
 #
 # INPUTS (env):
@@ -55,8 +46,9 @@
 #   MINIO_BIND_ADDR      bind IPv4 (default: this host's tailnet IPv4 from `tailscale ip -4`)
 #   MINIO_PORT           default 9000;  MINIO_CONSOLE_ADDR default 127.0.0.1:9001
 #   MINIO_DATA_DIR       default /srv/objects
-#   MINIO_BUCKET         default zds-own-cloud-data (same name as the incumbent
-#                        bucket so STORAGE_S3_BUCKET never changes at the flip)
+#   MINIO_BUCKET         REQUIRED, no default: the incumbent bucket's name (the
+#                        STORAGE_S3_BUCKET value), so STORAGE_S3_BUCKET never changes at the
+#                        flip. Export it ahead of the script on the ssh stream, like the keys.
 #   MINIO_STAGE_DIR      default /opt/minio-stage (holds minio, mc, minio.new.sha256sum)
 #   NONCURRENT_EXPIRE_DAYS  default 7 (incumbent is 14; disk churn budget — see runbook)
 #   MINIO_ALIAS          default zakbox1
@@ -81,7 +73,7 @@ done
 : "${MINIO_PORT:=9000}"
 : "${MINIO_CONSOLE_ADDR:=127.0.0.1:9001}"
 : "${MINIO_DATA_DIR:=/srv/objects}"
-: "${MINIO_BUCKET:=zds-own-cloud-data}"
+: "${MINIO_BUCKET:?MINIO_BUCKET is required - export the incumbent bucket name (the STORAGE_S3_BUCKET value) ahead of this script}"
 : "${MINIO_STAGE_DIR:=/opt/minio-stage}"
 : "${NONCURRENT_EXPIRE_DAYS:=7}"
 : "${MINIO_ALIAS:=zakbox1}"

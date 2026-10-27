@@ -29,12 +29,10 @@ they don't stop work to ask permission for every choice.
 **Rules:**
 - Make the best decision you can with available information. Act on it. Continue.
 - For significant decisions (architectural choices, deployment strategies, trade-off
-  calls), log the decision for user review using ONE of these mechanisms:
-  1. **Pending question** (`agents/<agent>/session/pending-questions.yaml`) with status `pending`,
-     the decision already executed as `default_action`, and `question` framed as
-     "I decided X because Y — override if you disagree."
-  2. **User-participant goal** with `participants: [user]` — for decisions
-     that need deeper user review.
+  calls), log the decision for user review as a **user-participant goal**, filed with
+  `pending-questions-add.sh`: the decision already executed as `--default-action`, the
+  question framed as "I decided X because Y — override if you disagree." This is the
+  only mechanism: a goal syncs on every backend, the old per-box question file did not.
 - The user reviews these retroactively. If they disagree, they'll tell you.
 - NEVER block on a decision. The cost of a reversible wrong call is far lower
   than the cost of stopping the loop to ask.

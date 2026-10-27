@@ -172,7 +172,7 @@ warranted when the available backlog is thin.
    reader checking the number finds nothing and reads this block as stale).
    Those two are the only sites of `secondary` in the whole codebase and BOTH
    are readers: `strategic_focus.secondary` has ZERO writers (measured
-   2026-09-20, bravo/cc-05: 0 hits across core/scripts + core/config +
+   2026-09-20, bravo: 0 hits across core/scripts + core/config +
    .claude + mind_api, against a positive control of 21 for
    `strategic_focus.primary`), and the schema at
    `core/config/conventions/coordination.md:855-860` does not declare it.

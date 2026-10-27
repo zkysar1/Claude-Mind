@@ -162,7 +162,7 @@ def test_meter_classifies_the_sweep_as_deferrable_not_the_default():
     meter = (SCRIPTS / "aspirations-precheck-budget-meter.sh").read_text(encoding="utf-8")
     deferrable_arm = [
         ln for ln in meter.splitlines()
-        if ln.lstrip().startswith("pending-questions-sweep|")
+        if ln.lstrip().startswith("recurring-precondition-sweep|")
     ]
     assert len(deferrable_arm) == 1, "could not locate sweep_tier()'s deferrable case arm"
     assert "strategic-scan-cadence" in deferrable_arm[0], (

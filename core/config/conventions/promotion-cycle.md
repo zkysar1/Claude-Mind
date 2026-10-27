@@ -72,7 +72,7 @@ labelled "promoted from Ayoai `g-115-2205`" and already present in the dev
 source). Its 582 "target-ahead" files are 100% seed-transform artifacts, not
 prod-origin improvements. Both drain tools (`promotion-content-diff.sh`,
 `promotion-preflight.py`) need `--source <downstream-clone> --target <dev>`; the
-clone IS obtainable (`gh repo clone zkysar1/Claude-Mind` — Claude-Mind is
+clone IS obtainable (`gh repo clone <owner>/Claude-Mind` — Claude-Mind is
 PUBLIC), which corrected the earlier "no cross-box access" premise — but with the
 clone in hand there was nothing genuine to reconcile up. The mechanism stands
 ready for any FUTURE downstream-origin improvement; today Phase 3c is

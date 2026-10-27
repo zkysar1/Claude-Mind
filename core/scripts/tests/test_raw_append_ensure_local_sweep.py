@@ -31,9 +31,11 @@ is a sweep that can drift to always-clean (guard-1943).
 
 ESCAPE HATCH. A genuinely machine-local append (nothing under a governed root)
 does not need the call. Mark that line `# raw-append-guard-exempt: <reason>` and
-the sweep skips it with the reason on the record. There are ZERO such sites
-today; the hatch exists so a future one is opted out with a stated reason rather
-than by loosening the predicate.
+the sweep skips it with the reason on the record. The one known site is the
+world changelog append in endpoints/hooks_eval.py (machine-local end to end;
+g-115-12620 marker decision, progress_note marker
+g12620-marker-decision-alpha-20261022); the hatch exists so any further one is
+opted out with a stated reason rather than by loosening the predicate.
 
 Run: py -3 -m pytest core/scripts/tests/test_raw_append_ensure_local_sweep.py -v
 """

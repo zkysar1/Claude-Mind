@@ -51,57 +51,71 @@ def _to_bash_path(p) -> str:
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from _bash_helpers import BASH as GIT_BASH  # noqa: E402
+from _hermetic_env import hermetic_env, scratch_dir  # noqa: E402
 
 
 def _run_spawn(extra_exports: str) -> str:
     """Source the real _runtime.sh, stub the leaves, run the REAL rt_spawn,
-    and return the spawned child's captured environment (env(1) output)."""
-    tmp = Path(tempfile.mkdtemp(prefix="rt-spawn-scrub-"))
-    capture = tmp / "captured.env"
-    fake = tmp / "fake-python3"
-    # The fake launcher stands in for `python3 -m mind_api.src`: it ignores
-    # its args and dumps the environment rt_spawn handed it.
-    fake.write_text(
-        "#!/bin/bash\n"
-        f'env > "{_to_bash_path(capture)}"\n',
-        encoding="utf-8", newline="\n",
-    )
-    fake.chmod(0o755)
-    harness = (
-        "set -uo pipefail\n"
-        f'export PROJECT_ROOT="{_to_bash_path(PROJECT_ROOT)}"\n'
-        # RT_DIR before source: RT_SPAWN_LOG derives from it at source time.
-        f'export RT_DIR="{_to_bash_path(tmp)}/rt"\n'
-        f'source "{_to_bash_path(RUNTIME_SH)}"\n'
-        "rt_daemon_kill() { :; }\n"
-        f'rt_python_launcher() {{ echo "{_to_bash_path(fake)}"; }}\n'
-        + extra_exports
-        + "rt_spawn\n"
-        # rt_spawn backgrounds + disowns the child — poll for the capture.
-        "for _ in $(seq 1 50); do\n"
-        f'  [ -s "{_to_bash_path(capture)}" ] && break\n'
-        "  sleep 0.1\n"
-        "done\n"
-        f'cat "{_to_bash_path(capture)}"\n'
-    )
-    with tempfile.NamedTemporaryFile(
-        "w", suffix=".sh", delete=False, newline="\n"
-    ) as fh:
-        fh.write(harness)
-        script = fh.name
-    try:
-        r = subprocess.run(
-            [GIT_BASH, _to_bash_path(script)],
-            capture_output=True, text=True, timeout=30,
-            cwd=str(PROJECT_ROOT),
+    and return the spawned child's captured environment (env(1) output).
+
+    The harness runs under hermetic_env(), never the runner's own environment:
+    the capture file holds whatever the child inherited, and the runner's
+    credentials must not reach disk (g-115-12877). The scratch dir is removed
+    on exit."""
+    with scratch_dir("rt-spawn-scrub-") as tmp:
+        capture = tmp / "captured.env"
+        fake = tmp / "fake-python3"
+        # The fake launcher stands in for `python3 -m mind_api.src`: it ignores
+        # its args and dumps the environment rt_spawn handed it.
+        fake.write_text(
+            "#!/bin/bash\n"
+            f'env > "{_to_bash_path(capture)}"\n',
+            encoding="utf-8", newline="\n",
         )
-        assert r.returncode == 0, f"harness failed:\n{r.stdout}\n{r.stderr}"
-        assert r.stdout.strip(), (
-            f"empty env capture — fake launcher never ran:\n{r.stderr}"
+        fake.chmod(0o755)
+        harness = (
+            "set -uo pipefail\n"
+            f'export PROJECT_ROOT="{_to_bash_path(PROJECT_ROOT)}"\n'
+            # RT_DIR before source: RT_SPAWN_LOG derives from it at source time.
+            f'export RT_DIR="{_to_bash_path(tmp)}/rt"\n'
+            f'source "{_to_bash_path(RUNTIME_SH)}"\n'
+            "rt_daemon_kill() { :; }\n"
+            f'rt_python_launcher() {{ echo "{_to_bash_path(fake)}"; }}\n'
+            + extra_exports
+            + "rt_spawn\n"
+            # rt_spawn backgrounds + disowns the child — poll for the capture.
+            "for _ in $(seq 1 50); do\n"
+            f'  [ -s "{_to_bash_path(capture)}" ] && break\n'
+            "  sleep 0.1\n"
+            "done\n"
+            f'cat "{_to_bash_path(capture)}"\n'
         )
-        return r.stdout
-    finally:
-        os.unlink(script)
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".sh", delete=False, newline="\n"
+        ) as fh:
+            fh.write(harness)
+            script = fh.name
+        env = hermetic_env()
+        # The scenario is rt_spawn poked by a pytest parent (the incident). The
+        # marker also makes the settings overlay stand down, so the stub above is
+        # never called with `-c` ahead of the real spawn and the capture stays a
+        # single dump.
+        env["PYTEST_CURRENT_TEST"] = (
+            "core/scripts/tests/test_runtime_spawn_env_scrub.py::_run_spawn (call)"
+        )
+        try:
+            r = subprocess.run(
+                [GIT_BASH, _to_bash_path(script)],
+                capture_output=True, text=True, timeout=30,
+                cwd=str(PROJECT_ROOT), env=env,
+            )
+            assert r.returncode == 0, f"harness failed:\n{r.stdout}\n{r.stderr}"
+            assert r.stdout.strip(), (
+                f"empty env capture — fake launcher never ran:\n{r.stderr}"
+            )
+            return r.stdout
+        finally:
+            os.unlink(script)
 
 
 def _env_keys(captured: str) -> set:
@@ -202,4 +216,13 @@ def test_git_repo_override_vars_scrubbed():
         "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_PREFIX", "GIT_COMMON_DIR",
     )}
     assert not leaked, f"git repo-override vars leaked into daemon env: {leaked}"
+    assert "PATH" in keys, "sanity: capture missing PATH -- harness broken"
+
+
+def test_harness_env_carries_no_inherited_secret(monkeypatch):
+    """: captured.env holds whatever the spawned child inherited, so
+    the runner's own environment must never reach this harness."""
+    monkeypatch.setenv("ACME_API_KEY", "pin-needle")
+    keys = _env_keys(_run_spawn(""))
+    assert "ACME_API_KEY" not in keys, "the runner's environment reached the child"
     assert "PATH" in keys, "sanity: capture missing PATH -- harness broken"

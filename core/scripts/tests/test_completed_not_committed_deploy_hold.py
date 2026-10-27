@@ -38,7 +38,7 @@ def _pr(number=53, hours_old=143.9):
     return {
         "state": "OPEN",
         "number": number,
-        "url": f"https://github.com/zkysar1/Vinheim-Web-App/pull/{number}",
+        "url": f"https://github.com/example-owner/Vinheim-Web-App/pull/{number}",
         "title": "fix(watch): CSP allow :443 ALB watchUrl",
         "created_at": (NOW - dt.timedelta(hours=hours_old)).isoformat(
             timespec="seconds") + "Z",
@@ -150,11 +150,11 @@ def test_malformed_hold_value_does_not_reclassify():
 # ------------------------------------------------------------------ _pr_repo
 
 @pytest.mark.parametrize("url,expected", [
-    ("https://github.com/zkysar1/Vinheim-Web-App/pull/53", "Vinheim-Web-App"),
+    ("https://github.com/example-owner/Vinheim-Web-App/pull/53", "Vinheim-Web-App"),
     ("https://github.com/o/Ayoai-Environment-Server/pull/268",
      "Ayoai-Environment-Server"),
     ("", None),
-    ("https://github.com/zkysar1/Vinheim-Web-App", None),
+    ("https://github.com/example-owner/Vinheim-Web-App", None),
     ("not a url", None),
 ])
 def test_pr_repo_extraction(url, expected):

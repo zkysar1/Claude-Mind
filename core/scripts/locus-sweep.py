@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # domain-leak-exempt: LOCUS_RE literally enumerates this deployment's box and
-# host names (cc-NN, LAPTOP-*, DESKTOP-*, roblox studio) because the whole point
-# is to recognise them in free text. The terms are DATA powering the classifier,
-# not engine logic.
+# host names (cc-NN, LAPTOP-*, DESKTOP-*, studio) because the whole point is to
+# recognise them in free text, and the defer strings it emits name the studio
+# application (L266, L329). DATA powering the classifier: moving it to a world
+# overlay is tracked by g-115-13053, which answers g-115-10025.
 """Measure the LOCUS-bound share of the deferred-goal queue — read-only.
 
 WHAT A LOCUS CONSTRAINT IS: a blocker about WHERE work can happen (a named box,

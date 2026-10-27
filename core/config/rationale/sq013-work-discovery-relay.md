@@ -72,6 +72,61 @@ the probe is a separate, earlier check that does not care who completed the work
 Whether the gate should discriminate by SID rather than agent-name is a distinct
 question and is not settled here.
 
+## Why the corpus must carry every status, and why the probe names the list
+
+(g-115-10748.) The fix above added completed and skipped and stopped at four
+statuses. The queue has nine (`aspirations.VALID_GOAL_STATUSES`). Measured
+2026-10-25: the nine-status corpus held 5240 distinct goals and the
+prescribed four-status one omitted 1044 of them (19.9%): 1021 candidate, 21
+superseded, 2 blocked. The candidate tier is where Idea, Investigate, Maintain
+and Fix filings land, so it is the population a restated relay is most likely to
+be owned by. g-115-13153 duplicated g-115-13147, and g-115-12951 duplicated
+g-115-12792, for exactly that reason.
+
+The defect had two halves, and widening the query alone changed nothing. The
+probe classified eight statuses and `candidate` was not one of them, so
+`_owner_window` returned None for a candidate owner even when the corpus carried
+it (echo, 2026-10-25: 1,029 candidate goals fed, the relay still read FILE;
+flipping that one goal to pending in a copy gave DECLINE). `decomposed`, which
+the lifecycle treats as terminal, was missing too.
+
+The list now has ONE home. `sq013-dedup-probe.py --corpus-statuses` prints the
+statuses the probe classifies and the callers expand it into `--goal-status`
+instead of typing a list: a hand-typed list is what drifted three times
+(completed, then candidate, then decomposed; guard-4938 amendments), and it is
+also the shorter spelling in a hot-path-budgeted skill. The wrapper refuses an
+unfiltered call ("at least one filter is required"), so a bare `--full` is not an
+alternative. One test pins the probe's classification to the lifecycle's own
+status sets, so a status added there fails until someone decides what it means
+for ownership; another pins every prescribed call site to the expansion.
+
+Feeding the candidate tier has a cost the status list alone does not show. A
+token is RARE when its document frequency is at or below `n // RARE_DF_DIVISOR`.
+The candidate tier is ungroomed intake (`aspirations.py`: filed, not yet groomed
+into the executable queue) that restates the established goals' vocabulary,
+duplicates of each other included (the thing this probe hunts), so counting it
+raises the df of the very tokens an owner shares with a relay. Replayed over the
+300 most recent real relays in the eviction archive (2026-10-25, same
+code and same `now`), the nine-status corpus gained 7 owners and LOST 4 the
+four-status corpus had found, and a lost owner is the permanent, invisible
+direction (guard-5147). The gates, read off the four relays, show three
+pathways. `sampler` went from df 19 to 27 while the ceiling only went from 20 to
+26, so it turned common: that left one relay with no rare token at all, and
+dropped a second from two rare tokens to one, which raises the coverage floor
+from 0.30 to 0.40. And two weak owners sat 0.002 and 0.006 above the 0.30
+coverage floor and slipped under it as the idf mass moved.
+`DF_EXEMPT_STATUSES = ("candidate",)` keeps the tier out of df, n and avgdl while
+it still OWNS: the same replay lost 0 and gained 10, and no relay that declined
+before now files. When the exempt tier is all there is, the population falls
+back to every owner; without that n is 0, the corpus reads as inert (every token
+rare) and a collision live IDF files becomes a false DECLINE. The exemption and
+its fallback each have a test that goes red without them.
+
+Still outside this probe: a goal already EVICTED (the census path above), a
+relay worded with no shared token (guard-1204), and the write-time
+goal-duplication gate, which carries the same status limit and is a separate
+decision owned by g-115-12162.
+
 ## Cross-references
 
 - guard-5176 — a dedup/ownership probe run before filing must scan

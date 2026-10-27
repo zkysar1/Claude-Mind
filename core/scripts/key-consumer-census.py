@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: --help examples name real framework field keys
-# (blocker_ref, last_active) for traceability to the incidents that
-# motivated this tool. The logic is key-agnostic.
 """key-consumer-census.py — tabulate every WRITER vs every READER of a field key.
 
 Mechanizes "Rule 1 — census before edit" from the knowledge-tree node
-`system/system-constraints-loop/producer-consumer-key-drift.md`.
+`system/system-constraints-loop/schema-and-field-contracts/producer-consumer-key-drift.md`.
 
 THE PROBLEM IT SOLVES. When a producer and a consumer disagree on a field
 name, the observation ("writer emits `x`, reader reads `y`") is SYMMETRIC — it
@@ -109,7 +106,7 @@ _refscan = _load_ref_scan()
 # domain wrappers that read the same keys.
 _EXTRA_REPO_GLOBS = ("mind_api/**/*",)
 
-# A SMELL threshold, not a correctness boundary (g-115-3982). _REPO_GLOBS in
+# A SMELL threshold, not a correctness boundary (). _REPO_GLOBS in
 # goal-reference-scan is hardcoded to the two FRAMEWORK prefixes, so aiming this
 # tool at a repo without them walks almost nothing. Any real corpus is in the
 # hundreds; single digits means the scan was MISAIMED, not that the key is absent.
@@ -221,7 +218,7 @@ def census(keys, project_root=None, include_narration=False, scope=None,
     """
     # `is not None`, not truthiness — must agree with the extra_roots test 10
     # lines down or an empty-string project_root takes the live-store branch
-    # here and the hermetic branch there (g-115-3705 informs item).
+    # here and the hermetic branch there ( informs item).
     base = Path(project_root) if project_root is not None else PROJECT_ROOT
     # HERMETICITY: only reach the live external stores when scanning the REAL
     # project root. An explicit project_root means a caller (a test) has built a
@@ -239,7 +236,7 @@ def census(keys, project_root=None, include_narration=False, scope=None,
 
     rows = []
     unreadable = 0
-    # CORPUS ACCOUNTING (g-115-3982). The `unreadable` counter below already
+    # CORPUS ACCOUNTING (). The `unreadable` counter below already
     # embodies the principle -- "a dropped file is exactly the thing a reader
     # must know about" -- but it was never applied to the corpus SIZE, so a
     # scan of an EMPTY corpus and a scan that genuinely found nothing printed
@@ -255,7 +252,7 @@ def census(keys, project_root=None, include_narration=False, scope=None,
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            # F2 (g-115-3705): fail-open, but never SILENT. This tool's whole
+            # F2 (): fail-open, but never SILENT. This tool's whole
             # contract is enumeration COMPLETENESS, so a dropped file is
             # exactly the thing a reader must know about. _is_scannable
             # already filters directories, so the one live population here is
@@ -401,7 +398,7 @@ def main() -> int:
     print(f"{len(rows)} live hits across {len(table)} files "
           f"({len(writers)} with writes, {len(readers)} with reads)\n")
 
-    # F1 (g-115-3705): the docstring on census() offers this warning as the
+    # F1 (): the docstring on census() offers this warning as the
     # STATED MITIGATION for leaving --scope optional; it shipped without it.
     # Thresholds match the measured failure: the first ground-truth run
     # returned 3,781 hits across 732 files and buried its own table.
@@ -415,7 +412,7 @@ def main() -> int:
 
     width = max((len(f) for f in table), default=10)
     width = min(width, 62)
-    # Key columns size to their widest CELL, not a fixed 14 (g-115-3611). Adding
+    # Key columns size to their widest CELL, not a fixed 14 (). Adding
     # ` xN` pushed the widest cell from ~18 to ~28 chars, and the fixed pad was
     # already narrower than that. With one key the overflow is invisible (the
     # cell ends the line), but this tool exists to compare TWO spellings, and
@@ -433,7 +430,7 @@ def main() -> int:
         for k in args.keys:
             roles = table[f].get(k)
             # `WRITE x4` not `WRITE` — the multiplicity is the whole point when
-            # this table is read to enumerate edit sites (g-115-3611). A bare
+            # this table is read to enumerate edit sites (). A bare
             # role name renders a 4-site file identically to a 1-site file.
             cells.append(f"{_fmt_roles(roles):<{kw}}")
         print(f"{f[:width]:<{width}}  " + "  ".join(cells))

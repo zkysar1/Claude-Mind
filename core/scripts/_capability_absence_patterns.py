@@ -1,5 +1,3 @@
-# domain-leak-exempt: regex patterns enumerate the capability-absence claim
-# family — functional detector patterns, not pedagogical examples.
 """Single source of truth for the capability-absence claim pattern family.
 
 A capability-absence claim asserts that something CANNOT be done, does not

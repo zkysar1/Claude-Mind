@@ -190,8 +190,14 @@ def _stage_root(tmp: Path, *, with_session_dir: bool,
 
 def _tick(root: Path, agent_dir: Path, *,
           sid: str | None, args: tuple[str, ...] = (),
-          harness_env: dict | None = None) -> subprocess.CompletedProcess:
+          harness_env: dict | None = None,
+          extra_env: dict | None = None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
+    if extra_env is not None:
+        # Environment the TEST decides (e.g. GIT_CEILING_DIRECTORIES pinning git
+        # discovery to the staged root). Applied after the harness drop below so
+        # it can never be silently overridden.
+        env.update(extra_env)
     if harness_env is not None:
         # The harness variables rt_judge_provenance reads (). The
         # launching shell's own are dropped first, so the test, not the box it
@@ -632,6 +638,108 @@ def test_carrier_without_an_origin_main_ref_is_written_with_an_empty_main_base()
         assert doc["main_base"] == ""
         assert doc["sid"] == SID and doc["ts"]
         assert "main_base not published" in r.stderr, r.stderr[-400:]
+
+
+# A `git` that models native git.exe under an inherited MSYS_NO_PATHCONV=1
+# (). With conversion off, the `/c/...` root a Git-Bash script holds
+# reaches git.exe literally, so every PATH ARGUMENT (`-C <dir>`, `--git-dir=<dir>`)
+# fails to resolve with the message the host logged, while discovery from the
+# working directory is untouched. Measured on the host (read-only repro, same
+# bash, only the variable differing): `git -C /c/<root> merge-base HEAD origin/main`
+# -> "fatal: not a git repository (or any of the parent directories): .git" rc 128
+# with the variable set, the 40-hex SHA without it. The shim reproduces that split
+# on a box that has no MSYS to toggle.
+_PATH_ARGUMENT_HOSTILE_GIT = '''for a in "$@"; do
+  case "$a" in
+    -C|--git-dir=*)
+      echo "fatal: not a git repository (or any of the parent directories): .git" >&2
+      exit 128;;
+  esac
+done
+exec "$REAL_GIT" "$@"'''
+
+
+def _hostile_git(tmp: Path) -> tuple[dict, Path]:
+    """(env, shim): the PATH and REAL_GIT that put the shim first, and its path."""
+    bindir = tmp / "hostile-git-bin"
+    bindir.mkdir()
+    _stub(bindir / "git", _PATH_ARGUMENT_HOSTILE_GIT)
+    return ({"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+             "REAL_GIT": shutil.which("git")}, bindir / "git")
+
+
+def test_main_base_is_published_by_a_git_that_cannot_resolve_a_path_argument():
+    """ — the CAUSE, pinned. On the Windows host every tick published
+    `main_base: ""` because the Body's process had inherited MSYS_NO_PATHCONV=1,
+    so `git -C "$PROJECT_ROOT"` handed native git the literal `/c/...` root and
+    git changed into the drive-relative `C:\\c\\...` tree instead (a regrown
+    phantom with no .git), then reported "not a git repository". `cd` is a bash
+    builtin: MSYS resolves the root itself and git inherits the real working
+    directory, so no path argument crosses the boundary.
+
+    The first two assertions are the POSITIVE CONTROL (guard-2387): they prove
+    the shim rejects the old call shape and passes the new one, so the carrier
+    assertion cannot go green because the shim never bit."""
+    import json
+
+    if shutil.which("git") is None:
+        import pytest
+        pytest.skip("git unavailable")
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp = Path(tmpd)
+        root, adir = _stage_root(tmp, with_session_dir=True, state="IDLE")
+        base, head = _git_root_with_origin_main(root)
+        assert base != head
+        env, shim = _hostile_git(tmp)
+
+        shim_env = {**os.environ, **env}
+        old_shape = subprocess.run(
+            bash_cmd(str(shim), "-C", str(root), "merge-base", "HEAD", "origin/main"),
+            env=shim_env, capture_output=True, text=True, timeout=60)
+        assert old_shape.returncode == 128 and "not a git repository" in old_shape.stderr, (
+            f"the shim must reject the path-argument shape or this test proves nothing. "
+            f"rc={old_shape.returncode} stderr={old_shape.stderr[-300:]}")
+        cwd_shape = subprocess.run(
+            bash_cmd(str(shim), "merge-base", "HEAD", "origin/main"),
+            cwd=str(root), env=shim_env, capture_output=True, text=True, timeout=60)
+        assert cwd_shape.returncode == 0 and cwd_shape.stdout.strip() == base, (
+            f"the shim must pass a working-directory call through. "
+            f"rc={cwd_shape.returncode} out={cwd_shape.stdout[-200:]} err={cwd_shape.stderr[-200:]}")
+
+        r = _tick(root, adir, sid=SID, extra_env=env)
+        c = _carrier(adir)
+        assert c.exists(), f"no carrier written. stderr={r.stderr[-400:]}"
+        doc = json.loads(c.read_text(encoding="utf-8"))
+        assert doc["main_base"] == base, (
+            f"main_base must come from the working directory, not from a path argument "
+            f"git cannot resolve. doc={doc} stderr={r.stderr[-400:]}")
+        assert "main_base not published" not in r.stderr, r.stderr[-400:]
+
+
+def test_core_hooks_path_is_published_by_a_git_that_cannot_resolve_a_path_argument():
+    """ — the SAME cause at the second `git -C "$PROJECT_ROOT"` site.
+    Under the inherited variable the hooksPath read returned nothing (rc 1, no
+    error: outside a repository `git config --get` just finds no key) and the tick
+    published `<host>:(unset)` for a box whose real value is `core/githooks` —
+    a wrong value that reads like the visible failure value. Measured on the host
+    in the same repro as the main_base call."""
+    if shutil.which("git") is None:
+        import pytest
+        pytest.skip("git unavailable")
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp = Path(tmpd)
+        root, adir = _stage_root(tmp, with_session_dir=True, state="IDLE")
+        _git_root_with_origin_main(root)
+        subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", "core/githooks"],
+                       check=True)
+        env, _shim = _hostile_git(tmp)
+        r = _tick(root, adir, sid=SID, extra_env=env)
+        stamp = adir / "session" / "hookspath-published"
+        assert stamp.exists(), f"the hooksPath publish never ran. stderr={r.stderr[-400:]}"
+        published = stamp.read_text(encoding="utf-8")
+        assert published.endswith(":core/githooks"), (
+            f"the published value must be the repository's own core.hooksPath, not "
+            f"'(unset)'. published={published!r}")
 
 
 # --- 7. the IDLE refusal is NOT stop-scoped () -------------------

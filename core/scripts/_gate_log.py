@@ -82,7 +82,7 @@ _SPOOL_NAME = "gate-firings.spool.jsonl"
 
 # Store-composition seam (). The spool above fixed the WRITE-FREQUENCY
 # axis of own-cloud write amplification; the OBJECT-SIZE axis is untouched.
-# Measured 2026-07-31 (cc-04): the shared store is 44.75MB/127k records and is
+# Measured 2026-07-31 (a fleet box): the shared store is 44.75MB/127k records and is
 # re-PUT whole on every iteration-close flush -- ~42MB written to add ~1KB, an
 # amplification near 42,000:1, producing 26,610 S3 versions / 968 GB, which is
 # 65% of the entire bucket and 2.2x aspirations.jsonl + reasoning-bank.jsonl

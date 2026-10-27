@@ -1,7 +1,8 @@
 ---
 # domain-leak-exempt: this skill's pseudocode includes verification-grep examples that
-# enumerate the EXACT sentinel patterns (Ayoai-Mind, ZakNoCloud, user, AyoAI,
-# AYOAI_, X-Ayoai-) the framework wants to find at the destination post-transplant.
+# enumerate the EXACT sentinel patterns (Ayoai-Mind, AyoAI, AYOAI_, X-Ayoai-, plus the
+# deployment's own tokens, read from the world overlay at run time) the framework wants
+# to find at the destination post-transplant.
 # Treating them as patterns to transform would cause double-rename + scanner-self-leak
 # (see fresh-eyes review 2026-05-19). file_replace / inline_edit ARE still applied.
 name: seed
@@ -178,7 +179,7 @@ destination, applying transformations at copy time.
   - If `--fresh-git`: `Bash: rm -rf <dest>/.git && git -C <dest> init`
   - Else: preserve existing `.git/`.
   - If `--commit`: `Bash: git -C <dest> add -A && git -C <dest> commit -m "Seed transplant from <source> at <ISO-timestamp>" -m "size-budget-override: framework seed plant — hot-path files track the upstream versions"` (the second `-m` is the g-115-6470 hot-path size-budget trailer: a plant may legitimately grow the destination's hot-path files to the upstream sizes, and its `commit-msg` hook refuses growth without it)
-
+  - Before that `git add -A` (g-115-13015): `Bash: bash core/scripts/confidentiality-scan.sh --gate <dest> --source <source>`. Exit 12 (private data in the tree) or 13 (no readable verdict) REFUSES the commit with nothing staged, and nothing overrides it (`core/config/conventions/confidentiality-scan.md`). The scan also reads the deployment's own sentinels from the world overlay as an optional term source (g-115-13016); an absent list is a declared zero in its summary. The commit carries a neutral noreply author and committer identity.
 **Step 12**: Run post-copy actions.
   For each entry in `manifest.post_copy_actions`:
   - `type: command` → execute via Bash at `run_at` location (source or destination)
@@ -231,8 +232,9 @@ Runs 8-check verification on an existing destination. No copy.
   Confirms Python 3.10+, PyYAML, bash 4+ at destination.
 
 **Step 7**: Path self-reference scan.
-  `Bash: grep -rn "Ayoai-Mind\|ZakNoCloud\|user" <dest>/.claude/settings.json <dest>/CLAUDE.md <dest>/README.md`
-  Any hit → WARN.
+  `Bash: bash core/scripts/seed-path-self-reference-scan.sh <dest>`
+  The scan's sentinel list is the framework tokens plus the deployment's own tokens, which it
+  reads from the world overlay at run time (`core/scripts/_seed_local_overlay.py`). Any hit → WARN.
 
 **Step 8**: Report (structured PASS/FAIL/WARN summary).
   Output: counts + per-item detail. Final Bash echo.

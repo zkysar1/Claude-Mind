@@ -190,7 +190,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 # still said so. An instrument that comes back CLEAR on that input has stopped being
 # able to report, which is the whole defect class.
 #
-# EVERY ROW BELOW WAS DRIVEN IN BOTH DIRECTIONS BEFORE IT WAS WRITTEN (alpha/cc-08,
+# EVERY ROW BELOW WAS DRIVEN IN BOTH DIRECTIONS BEFORE IT WAS WRITTEN (alpha,
 # 2026-09-13); the per-assertion docstrings carry the numbers. Outcome 1 of the goal
 # asks for "a positive control run, not a reading of the code", and a registry row
 # whose predicate was never driven both ways is itself an always-reports-clear
@@ -206,7 +206,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 # count restated beside its list goes stale silently. Count the entries.
 #   heartbeat-tick.sh's agent-state=IDLE refusal (exit 2). It is the last of the ten
 #        product-path gates  named, and the only one left unrowed. Measured
-#        2026-09-24 (bravo, cc-05) from the script:
+#        2026-09-24 (bravo) from the script:
 #        - The refusal runs only AFTER two daemon-routed team-state publishes,
 #          core_hooks_path and retrieval_index. Each fires whenever the agent dir
 #          lacks a fresh, equal stamp.
@@ -235,14 +235,14 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #        reading the verdict line.
 #   V-8  `closure-evidence-write.sh`. CANNOT via its exit code, by CONTRACT: it always
 #        exits 0 and its header tells callers not to branch on rc. CAN via stdout, where
-#        its never-clobber decline is announced (observed live, alpha cc-10, marker
+#        its never-clobber decline is announced (observed live, alpha, marker
 #        alpha-unit5-cc10-verify-close-instrument-chain-20260912T2310). The same case as
 #        S-5/V-5: a stable design property, not something that can go dead.
 #   V-7  `dependent-unblock.sh`. CANNOT: when the audit-trail stamp (unblocked_by,
 #        unblocked_summary) fails, `skipped[]` stays empty, and the only trace is
 #        stamp_ok=false inside a success row. Measured twice (same marker as V-8). This is
 #        a write-side defect, not a liveness question: follow-up .
-#   F9   The worker deep-close delivery pair. Alpha measured both halves on cc-07
+#   F9   The worker deep-close delivery pair. Alpha measured both halves on a fleet box
 #        (marker g318156-close-gates-verdict-uncommitted-residual-alpha-cc07-20260913):
 #        - gates/uncommitted_work.py, called from the daemon's _uncommitted_work_eval in
 #          aspirations_write.py. CAN: UW-1..UW-6 were driven both ways. But
@@ -256,7 +256,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #        of its own and is held in aged-trigger triage .
 #   V-10 `wm-read.sh` called with a flag it does not accept. CANNOT on 2026-09-12: the
 #        call returned a clean empty. REPAIRED since, by . Re-probed 2026-09-24
-#        (bravo, cc-05):
+#        (bravo):
 #          `--slot <name>` -> rc=2, 0 B stdout, 318 B stderr
 #          positional      -> rc=0 and the value
 #        A caller that drops stderr AND ignores rc still reads empty. That is the
@@ -270,7 +270,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #       its population, shown by a 52-goal census.
 #     gates/residual_work.py (RW-1..5). It has no auto-override path, so its refusal
 #       still reaches deep closes.
-#       Alpha, cc-07; markers g318156-seven-gate-verdicts-alpha-cc07-20260914 and F9's.
+#       Alpha; markers g318156-seven-gate-verdicts-alpha-cc07-20260914 and F9's.
 #     `verify-check-eval.sh` (V-6). The reference shape: `all_passed: null` is its own
 #       third value for "nothing was verified". Caveat: string checks read as
 #       checks_total 0, and `has_string_checks` is what tells them apart.
@@ -292,7 +292,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #   not liveness: CREATE_BLOCKER reaches the gate by honor system only.
 #   core/config/execute-protocol-digest.md names just the bare add-goal command at Phase
 #   4.0 and 4.1e (re-read 2026-09-24).
-#   WRITER-WITHOUT-READER family, swept 2026-09-24 (bravo, cc-05; marker
+#   WRITER-WITHOUT-READER family, swept 2026-09-24 (bravo; marker
 #   bravo-g318156-writer-without-reader-family-cc05-20260924). A store whose writer is
 #   live but that NO DECISION reads is this canary's class seen from the other side. Its
 #   non-clear answers are written and reach nobody, so the fleet always reads it as clear.
@@ -318,7 +318,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #       goal-selector-anomalies, defer-drift-metrics, precheck-eval-log,
 #       post-state-update-suppressions. Members that already have owner goals:
 #       , , , .
-#     THE FOUR DETECTOR-SHAPED HITS, VERDICTED (alpha, cc-10, 2026-09-24; each read from
+#     THE FOUR DETECTOR-SHAPED HITS, VERDICTED (alpha, 2026-09-24; each read from
 #     the STORE OF RECORD via backend-cat, not the local cache). NONE gets a row: per the
 #     family rule above, a liveness row watches the WRITER, and for a writer-without-reader
 #     store the writer is not the defect — the missing DECISION-READER is.
@@ -366,7 +366,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #         (learning-philosophy: an unconsumed ATTRIBUTOR reduces, unlike an unconsumed
 #         detector which wires). [appended:alpha-g318156-four-detector-verdicts-cc10-20260924]
 #     SCANNERS-NARROWER-THAN-CREATING-GATE family (guard-1802 class), swept 2026-09-24
-#     (alpha, cc-10). The class: a scanner whose predicate EXCLUDES the population its
+#     (alpha). The class: a scanner whose predicate EXCLUDES the population its
 #     creating gate produces reports clean forever (a zero-run and a clean queue are
 #     identical output). Audited lane-P's two SIBLING reclaim auditors by POSITIVE CONTROL
 #     (live run, not code reading), asking rule-7's two questions — is the predicate narrower
@@ -379,7 +379,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #         re-opens structured-prefix defers (measured  at 18.6d -> category-b), so
 #         the authority-end blindness (guard-5518) is bounded, not permanent. Reads the same
 #         store the gate writes -> no wrong-store variant.
-#       pending-questions-sweep.py (lane Q). HEALTHY. Its own prior narrowing bug is already
+#       pending-questions-sweep.py (lane Q; deleted by  u7b-1c, this reading is history). HEALTHY. Its own prior narrowing bug is already
 #         FIXED (: TERMINAL_STATUSES widened from {resolved,superseded} to include
 #         `retired`, which had kept retired questions eligible for staleness flagging forever).
 #         Live --all-agents: 67 entries -> 21 actionable (16 needs_transition + 2 likely_stale
@@ -399,7 +399,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #       likely_resolved) is relayed via sq-013.
 #       [appended:alpha-g318156-scanner-narrowing-verdict-cc10-20260924]
 #     RATCHET/AUDIT-BASELINES CADENCE-LIVENESS family (goal-count-keyed, self-acting
-#     cadences), swept 2026-09-24 (alpha, cc-10). GAP FOUND, relayed via sq-013. This is
+#     cadences), swept 2026-09-24 (alpha). GAP FOUND, relayed via sq-013. This is
 #     the family the goal names ("throughput-proportional clocks ... never instrumented"),
 #     but for the LIVENESS question — NOT the latency tradeoff learning-philosophy already
 #     rules on (do not convert these to wall-clock). Verified by FOUR independent signals
@@ -420,7 +420,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #     goal_cadence of completed goals. Relayed for the reducer to file. Structural gap (the
 #     class exists), not a measured active failure.
 #     [appended:alpha-g318156-ratchet-cadence-liveness-gap-cc10-20260924]
-#     DETECTORS-WHOSE-CONSUMER-WAS-RETIRED family, swept 2026-09-25 (bravo, cc-05). MEASURED
+#     DETECTORS-WHOSE-CONSUMER-WAS-RETIRED family, swept 2026-09-25 (bravo). MEASURED
 #     ZERO for the defect shape: no store has a writer that still runs after its
 #     decision-reader was removed. Each of the five orphan-shaped candidates in the census
 #     screen resolves as follows:
@@ -460,7 +460,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #     [appended:bravo-g318156-retired-consumer-family-cc05-20260925]
 #   /forge-skill Step-3 "memory tree cross-check" ("Forged skills map to categories at
 #     EXPLOIT+", SKILL.md:546-547). CANNOT produce a non-clear answer — NO INPUT SOURCE.
-#     Measured 2026-09-25 (alpha, cc-10): no field records a forged-skill->tree-category
+#     Measured 2026-09-25 (alpha): no field records a forged-skill->tree-category
 #     mapping, so the cross-check enumerates 0 pairs and prints "below EXPLOIT: 0" as a
 #     clean pass regardless of the true state. world/forged-skills.yaml 0/92 carry
 #     `category`; meta/skill-gaps.yaml `gaps` 0/244 carry `category`; two independent
@@ -473,7 +473,7 @@ def _assert_watchdog_prev_state() -> tuple[bool | None, str]:
 #     [appended:alpha-g318156-forge-skill-step3-noinput-cc10-20260925]
 #   aspiration-trajectory plateau/velocity detection (evolve Step 1.5,
 #     aspiration-trajectory.py). CANNOT reliably produce a non-clear answer for an
-#     aspiration whose completions were EVICTED. Measured 2026-09-25 (alpha, cc-10):
+#     aspiration whose completions were EVICTED. Measured 2026-09-25 (alpha):
 #     velocity is computed from completed_goals_count = completed goals still in the
 #     LIVE record, but completed goals evict (guard-4748) while the durable
 #     progress.completed_goals counter survives.  durable completed_goals=346
@@ -737,7 +737,7 @@ def _gate_trigger_assertion(script_name: str, args: tuple[str, ...], trigger_hin
             # byte-identical to a crash, an ImportError, or a missing gate file").
             # The discriminator is the PAYLOAD, and this file already knows that — see
             # _assert_query_read_channel, whose whole docstring is "THE DISCRIMINATOR IS
-            # THE BYTE COUNT". Measured here the same way (echo/cc-03 2026-09-21,
+            # THE BYTE COUNT". Measured here the same way (echo 2026-09-21,
             # fresh-eyes on 's commits): all five rc-shaped gates refusing
             # their real must-trip input -> rc=1 with 720/796/861/721/6903 stdout bytes
             # and ZERO stderr; the same gate with one bad import -> rc=1 with ZERO
@@ -788,7 +788,7 @@ def _gate_trigger_assertion(script_name: str, args: tuple[str, ...], trigger_hin
 # (schema_probe): a statistical-negation failure_reason with no schema_probe_evidence.
 # Two distinct non-silent evidence entries pass check 2; type "resource" skips checks
 # 4-6; no affected_skills leaves check 1 nothing to check. Measured against the real
-# gate (echo/cc-03 2026-09-23): rc=1, failing_count 1, the failing check schema_probe.
+# gate (echo 2026-09-23): rc=1, failing_count 1, the failing check schema_probe.
 # The same payload with a non-statistical reason returned rc=0.
 BLOCKER_STAT_NEG_PAYLOAD: dict = {
     "type": "resource",
@@ -1189,6 +1189,40 @@ def _swakeup_fixture_still_must_deny(payload: dict) -> "str | None":
             "moved under the fixture — fix this row's payload, not the gate")
 
 
+def _swakeup_probe_payload() -> dict:
+    """V-7's must-deny payload, extracted so the registry row stays one readable
+    line AND the pin that reads what this row drives (test_signal_liveness_canary
+    class "V-7 payload completeness", g-115-11015) reads the REAL payload, not a
+    copy — a copy would drift against the row, the exact class this goal fixes.
+    Same extraction reason as V-5's _marker_placement_probe_payload.
+
+    THE PAYLOAD IS FIELD-COMPLETE (g-115-11015), and that is the fix, not
+    decoration. The gate orders its checks argument-first: an ARM missing
+    `noop` or `reason` is refused by the g-115-10755 / g-115-10936 field checks
+    on a harness whose marker is present BEFORE the prompt check can answer.
+    With the field-incomplete payload this row used to carry ({prompt,
+    delaySeconds} only), a slash check dead in the gate's wiring or prompt read
+    fell through to the noop check and was DENIED THERE — a deny for a different
+    reason that a deny-asserting row reads as green (guard-1082: never let a
+    refusal test pass on a coarse signal). Completing the payload makes the
+    field checks pass in a healthy gate, so a slash-check death falls all the
+    way to approve_no_mutation — empty stdout — which is THIS row's DEAD shape.
+    Measured 2026-10-22 (alpha, zc-10) both directions on the real gate:
+    complete payload, healthy -> rc 0, deny on the slash reason; real module
+    with is_bad_slash_prefix stubbed False, payload on real stdin -> rc 0,
+    0 stdout bytes (the row reads DEAD).
+    """
+    return {
+        "tool_name": "ScheduleWakeup",
+        "tool_input": {
+            "prompt": "/aspirations loop",
+            "delaySeconds": 600,
+            "noop": False,
+            "reason": "liveness-canary probe (must deny: slash prefix)",
+        },
+    }
+
+
 # V-6's fixture depends on ONE fact about the capability corpus: that
 # commit-and-push is still catalogued as agent-provisionable. Pinned as literal
 # constants rather than derived from the probe args, deliberately — a derivation
@@ -1405,7 +1439,7 @@ def _findings_gate_assertion(insight: str):
 
 # The notification-routing-gate row's must-suppress input ( unit 5): a
 # fleet-handleable category, and text that matches no HUMAN_ONLY_PATTERNS class. Measured
-# against the real gate (bravo/cc-05 2026-09-23): rc=1, a 131-byte "SUPPRESS: ..." stdout,
+# against the real gate (bravo 2026-09-23): rc=1, a 131-byte "SUPPRESS: ..." stdout,
 # empty stderr. The fixture check reads the category and text out of THIS tuple.
 ROUTING_GATE_PROBE_ARGS: tuple = (
     "--category", "info",
@@ -1482,7 +1516,7 @@ def _routing_suppress_line(out: str):
 
 # The domain-suite-gate row's must-refuse fixture ( unit 6): a throwaway world
 # whose only test module imports a module that does not exist, so its suite cannot
-# COLLECT. Measured against the real gate (bravo/cc-05 2026-09-23): rc=1 in 0.3s, one
+# COLLECT. Measured against the real gate (bravo 2026-09-23): rc=1 in 0.3s, one
 # stdout JSON line with decision "block" and reason "domain suite could not COLLECT (rc=2:
 # ...)", and the retained log landed in the probe's own DOMAIN_SUITE_LOG_DIR.
 DOMAIN_SUITE_UNCOLLECTABLE_MODULE = "zzz_canary_uncollectable_module"
@@ -2509,7 +2543,7 @@ SIGNALS: list[dict] = [
         "evidence": "stdout permissionDecision for a must-deny PreToolUse payload (the rc cannot tell)",
         # FIRST use of the hook-shaped factory, and the reason it exists. The measured
         # four-case table that put this row on stdout rather than rc, preserved from the
-        # plain function this replaced (alpha/cc-07 2026-09-13, all four driven in one
+        # plain function this replaced (alpha 2026-09-13, all four driven in one
         # pass) — it is the EVIDENCE for the contract choice and must not be lost in the
         # move:
         #     must-deny payload          -> rc=0, 1242 stdout bytes, decision "deny"
@@ -2547,7 +2581,7 @@ SIGNALS: list[dict] = [
         ),
         "evidence": "rc of a must-trip failure_reason ('commit and push', intended user)",
         # FIFTH reuse of the rc-shaped helper, and it was verified to FIT rather than
-        # assumed: driven both ways on alpha/cc-07 2026-09-13, a must-block reason returns
+        # assumed: driven both ways on alpha 2026-09-13, a must-block reason returns
         # rc=1 with a populated `matches`, and a genuinely-human one ("a physical hardware
         # token inserted by a person") returns rc=0 with `matches: []`. That two-way
         # discrimination is what the marker-placement row could NOT get from rc, which is
@@ -2597,8 +2631,7 @@ SIGNALS: list[dict] = [
         # this defect. One row, one argument-driven predicate.
         "assertion": _hook_gate_deny_assertion(
             "schedule-wakeup-gate.py",
-            {"tool_name": "ScheduleWakeup",
-             "tool_input": {"prompt": "/aspirations loop", "delaySeconds": 600}},
+            _swakeup_probe_payload(),
             "every slash-prefix prompt it exists to refuse",
             fixture_check=_swakeup_fixture_still_must_deny,
         ),

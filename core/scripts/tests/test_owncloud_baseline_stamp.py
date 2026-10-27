@@ -195,9 +195,10 @@ def test_concurrent_different_path_stamps_both_survive(cloud, tmp_path, monkeypa
     writing different files could both load the SAME manifest snapshot and
     each save only its own key -> last-writer-wins silently dropped the other
     thread's baseline (re-arming that key's stale-baseline no_clobber window).
-    The module-level _MANIFEST_STAMP_LOCK serializes the RMW.
+    owncloud_sync._manifest_lock() serializes the RMW (g-115-10677; it replaced
+    the thread-only _MANIFEST_STAMP_LOCK).
 
-    A start-barrier + a sleep injected into _load_manifest force the interleave
+    A start-barrier + a sleep injected into the stamp's manifest read force the interleave
     window the lock must close: WITH the lock the 2nd thread blocks on the lock
     before it can load, so it sees the 1st thread's save and unions its own key;
     WITHOUT the lock both threads load the stale snapshot and one entry is lost.
@@ -216,14 +217,14 @@ def test_concurrent_different_path_stamps_both_survive(cloud, tmp_path, monkeypa
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.write_bytes(body)
 
-    real_load = owncloud_sync._load_manifest
+    real_load = owncloud_sync._load_manifest_strict
 
     def _slow_load():
         m = real_load()
         time.sleep(0.2)  # hold the load->save window open to force the interleave
         return m
 
-    monkeypatch.setattr(owncloud_sync, "_load_manifest", _slow_load)
+    monkeypatch.setattr(owncloud_sync, "_load_manifest_strict", _slow_load)
 
     start = threading.Barrier(2)
     errors = []
@@ -246,7 +247,7 @@ def test_concurrent_different_path_stamps_both_survive(cloud, tmp_path, monkeypa
     m = _read_manifest(tmp_path)
     assert b._rel(p1) in m and b._rel(p2) in m, (
         "both concurrent different-path stamps must survive the RMW; "
-        f"manifest keys={list(m)} (a missing key => _MANIFEST_STAMP_LOCK "
+        f"manifest keys={list(m)} (a missing key => _manifest_lock "
         "regression)")
 
 

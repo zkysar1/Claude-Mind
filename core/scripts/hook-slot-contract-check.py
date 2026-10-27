@@ -119,7 +119,7 @@ GATE_RE_PREFIX = r"(?:test\s+-f|\[\[?\s+-f)\s+[\"\']?[^\"\'\s]*conventions/"
 # bash and which legitimately express the same absence-handling three other ways.
 # Grading pseudocode against a bash syntax rule reported 3 of 3 such rows as
 # "breaks every fresh world" when ALL THREE were measured returning rc=0 with the
-# slot absent (zeta, cc-02, 2026-09-07):
+# slot absent (zeta, 2026-09-07):
 #   domain-calendar     generation_phase_gate.py -> decision:"fail-open", rc=0
 #   commons-retrieval   load-conventions.sh <absent name> -> rc=0, 0 bytes
 #   outcome-observation outcome-observation-run.sh on a bare fresh world -> rc=0

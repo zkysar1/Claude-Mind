@@ -441,6 +441,10 @@ Agents MUST use scripts (never direct Edit/Write) for:
 
 ### Cross-Agent Direct Edit: Sanctioned Exception for `agents/<agent>/session/pending-questions.yaml`
 
+**Legacy entries only.** A question filed as a goal (`pending-questions-add.sh`) is shared state like any
+goal and closes through `pending-questions-close.sh`: no exception applies. This section covers the
+YAML entries the per-box migration has not converted yet, and goes with them (g-115-13149 u7).
+
 The general rule "cross-agent communication routes through the board, not direct file
 writes" (see `path-resolution.md` cross-agent section) has ONE sanctioned exception:
 **cross-agent resolution of `agents/<agent>/session/pending-questions.yaml` entries via
@@ -450,17 +454,16 @@ directive across all three agents).
 
 Why this is safe:
 - `pending-questions.yaml` is gitignored at `.gitignore:81 */session/`
-- `pending-questions-sweep.py` is **read-only unless an apply flag is passed**
-  (its docstring is the SoT). This line read "read-only by design" until
-  2026-08-10; that was false from the moment `--apply` shipped, and the safety
-  argument here rested on it. The writers are `--apply` (verdict=auto_resolve)
-  and `--apply-cleanup` (verdict=needs_transition), both atomic via
-  tempfile + os.replace. Neither runs without being asked, so the argument still
-  holds for the READ path — but a caller passing an apply flag IS a writer and
-  must be counted as one.
-- The runner only writes pending-questions.yaml during rare consolidation Step 2.8;
-  same-second concurrent writes between an observer and runner are extremely rare
-- The file is small (kB-scale) and append-mostly; read-modify-write races are tolerable
+- The YAML has exactly one writer: the per-box migration (`pending_questions_migrate.py`),
+  locked and read-back verified; test_pending_questions_yaml_writers.py pins the set. The
+  closer's transitional branch (`pending_questions_close.py`) was the second writer until
+  g-115-13149 u7b-2 removed it, and the pending-questions sweep was deleted by u7b-1c (it
+  had been read-only since u6; before that its `--apply` writers made "read-only by design"
+  false from 2026-08-10).
+- The runner writes it only through the migration lane (once per entry, at the precheck);
+  same-second concurrent writes between an observer and the runner are extremely rare
+- The file is small (kB-scale) and nothing appends to it any more (entries are only
+  flipped); read-modify-write races are tolerable
 
 What the editor MUST do:
 - Preserve the file's existing YAML structure (bravo=flat list, alpha=nested list,
@@ -529,7 +532,7 @@ reducer-only, but step 3 runs on every Body**, because `goal-selector.py` reads
 prior phase, and `worker-loop` calls `goal-selector.sh` like any other Body. The
 board-reading half and the board-*acting* half are different halves.
 
-Measured 2026-08-17 (zeta, `hostname` cc-02, `uname -r` 6.8.0-137-generic) on a
+Measured 2026-08-17 (zeta, `uname -r` 6.8.0-137-generic) on a
 live 1,228-candidate selector run: **21 candidates carried `directive_boost=1.5`**
 — exactly the goals targeted by the standing directive in force at the time. The
 key is present-and-`0.0` on the untargeted candidates including rank 1, so the
@@ -1107,8 +1110,8 @@ never writes a body row. **No SID means no row at all** — an unkeyed body row 
 not be cleared by its owner.
 
 So a consumer reading only `in_flight` does not see "the last claimer"; on a
-worker-executed goal it sees **nothing**. Measured 2026-08-16 (zeta, `hostname`
-cc-02, `uname -r` 6.8.0-137-generic, own-cloud, live 5-agent fleet, two reads 22
+worker-executed goal it sees **nothing**. Measured 2026-08-16 (zeta,
+`uname -r` 6.8.0-137-generic, own-cloud, live 5-agent fleet, two reads 22
 min apart): `in_flight` **null for all five agents** while `in_flight_bodies`
 carried **7 live claims** (alpha 5, bravo 2). Same shape measured 2026-08-10 on
 four agents (guard-997's corrected mechanism clause). Workers now execute most

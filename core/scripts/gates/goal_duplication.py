@@ -79,6 +79,7 @@ from _dt import parse_naive_iso  # type: ignore  (shared tzinfo-stripping naive-
 # : board channels are read through the path-list seam, never by
 # hardcoding `<channel>.jsonl`. See `_board_channel_records` below.
 from _board_paths import channel_paths, read_paths  # type: ignore
+from _pending_question_goal import ORIGIN_PREFIX as _QUESTION_ORIGIN  # type: ignore  (: an owner question is a goal)
 from _target_state import (  # type: ignore
     _FILE_PATH_RE,
     _resolve_search_roots,
@@ -474,7 +475,7 @@ def _extract_signals(goal: dict):
     # blocked is to write WEAKER verification, or to reach for the override by
     # habit, which erodes the audit value of every override in the ledger.
     #
-    # SCOPE CORRECTED FROM THE FILING (measured 2026-08-11, alpha/cc-08, over
+    # SCOPE CORRECTED FROM THE FILING (measured 2026-08-11, alpha, over
     # the 845  goals carrying a non-empty checks list). The goal proposed
     # excluding paths that appear only inside `verification.checks[].command`.
     # That field barely exists: of 1,669 check elements, 1,572 (94.2%) are plain
@@ -1069,8 +1070,8 @@ def _check_partner_in_flight(goal, file_paths, keywords, self_agent,
         # running-session-id equals MIND_SID, and for every OTHER Body it takes
         # a mutually exclusive branch writing `in_flight_bodies.<sid>` instead.
         # So a partner running as a WORKER Body was invisible here, and this
-        # check's peer set silently emptied. Measured 2026-08-16 (zeta, hostname
-        # cc-02, uname -r 6.8.0-137-generic): the reducer surface carried 1 live
+        # check's peer set silently emptied. Measured 2026-08-16 (zeta,
+        # uname -r 6.8.0-137-generic): the reducer surface carried 1 live
         # claim fleet-wide while the per-Body surface carried 6 more (alpha 5,
         # bravo 1) — this check saw 1 of 7. Earlier the same day it saw 0 of 7.
         # THE EXPOSURE SCALES WITH BODY-PARALLELISM, NOT TIME: a single-Body
@@ -1146,8 +1147,8 @@ def _check_partner_in_flight(goal, file_paths, keywords, self_agent,
     # WHY THIS CHECK'S FALSE POSITIVES COST THE MOST: a recent_completions FP
     # blocks against FINISHED work and merely annoys; a partner_in_flight FP
     # blocks against LIVE work, so it reads as a claim conflict and agents
-    # defer to it instead of overriding. Measured 2026-08-12 (alpha, hostname
-    # cc-04, uname -r 6.8.0-137-generic) over meta/gate-firings.jsonl for
+    # defer to it instead of overriding. Measured 2026-08-12 (alpha,
+    # uname -r 6.8.0-137-generic) over meta/gate-firings.jsonl for
     # ts 2026-08-10..12, attributed by the extra.failing_checks field: 53
     # blocks named partner_in_flight as SOLE cause and only 8 were overridden
     # (15%), against 47 sole-cause recent_completions blocks of which 27 were
@@ -1201,7 +1202,7 @@ def _check_partner_in_flight(goal, file_paths, keywords, self_agent,
         # recur constantly and are therefore cluster-common vocabulary. This
         # corpus is 1-5 LIVE partner titles, where a shared compound means a
         # partner has that exact scope loaded RIGHT NOW. Measured 2026-08-12
-        # (alpha, hostname cc-04, uname -r 6.8.0-137-generic) by extracting real
+        # (alpha, uname -r 6.8.0-137-generic) by extracting real
         # tokens through _extract_signals:
         #   TRUE POSITIVE  (this file's own gate test CASE 1, genuine duplicate
         #     work): hits = ['execution-diary', 'observer-session'] — compounds,
@@ -1889,6 +1890,23 @@ def _check_target_state(goal: dict, agent_name: str, project_root: Path):
             ),
             "matches": [],
         }
+    # Owner-question skip (). pending-questions-add.sh files a question as a goal
+    # whose description NAMES that script and the fields it sets (outcome_note, defer_reason,
+    # human_blocked), and the script contains every one of them, so this check read each
+    # question as already implemented: measured live 2026-10-24, a plain question scored
+    # 3/3 identifiers (hit_ratio=1.0) and was refused. The work such a goal carries is the
+    # owner's answer, which no file can already contain. Twin of the READ- and REMOVAL-intent
+    # skips above: identifiers present are not completion evidence here.
+    if str(goal.get("origin_signal") or "").startswith(_QUESTION_ORIGIN):
+        return {
+            "name": "target_state",
+            "passed": True,
+            "reason": (
+                "skipped (owner question goal — the work is the owner's answer, "
+                "which no target file can already contain; g-115-13149)"
+            ),
+            "matches": [],
+        }
     # NOTE: _target_state._resolve_search_roots reads MIND_AGENT env when
     # agent_name is empty/None. CLI sets env so this matches legacy. Daemon
     # callers MUST pass a non-empty agent_name explicitly; empty/None will
@@ -2553,7 +2571,7 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
     # demotion, no lineage exemption. An identical title is the one duplicate
     # signal that needs no corroboration, and it is precisely how a small
     # model re-files the same goal minutes after filing it: measured
-    # 2026-08-28 (coach, zc-03, 27B local model) —  was filed with a
+    # 2026-08-28 (coach, 27B local model) —  was filed with a
     # byte-identical title+description to pending  and PASSED, because
     # Strategy 2's prose branch demotes keyword-only overlap and research
     # prose carries no directory-qualified paths. Completed goals are
@@ -2720,8 +2738,8 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
     # exact match is duplicate evidence only when a SPECIFIC co-signal
     # corroborates it (the same has_specific predicate Strategy 2 applies).
     #
-    # Measured 2026-08-15 (bravo) and re-measured live 2026-09-15 (alpha,
-    # cc-04) against the world queue: a synthetic goal about greenhouse
+    # Measured 2026-08-15 (bravo) and re-measured live 2026-09-15 (alpha)
+    # against the world queue: a synthetic goal about greenhouse
     # humidity sensors was REFUSED as a duplicate of a credential-blocker goal,
     # on a shared `user_directed:<directive>` key alone, with file_path_hits
     # empty and keyword_hits empty. One directive legitimately produces N

@@ -171,7 +171,7 @@ reaches only the model, so a catalog assertion is still ungateable.
 same-name conflict WHOLE-RECORD, and an amendment bumps no `forged_date` and adds
 no FIELD, so without the stamp it falls to a `_canon` lexicographic tiebreak and
 can lose DETERMINISTICALLY to an untouched peer copy — every write path reporting
-success while nothing lands. Measured cc-05 2026-07-28 (g-115-3506 → g-115-3638):
+success while nothing lands. Measured 2026-07-28 (g-115-3506 → g-115-3638):
 a 4-trigger addition lost 10-to-6 via the Edit tool, a plain python write, AND
 `OwnCloudBackend.write_text`, and was byte-identical with the merge arguments
 swapped, so retrying could never win. `amended_at` is tier 0 of

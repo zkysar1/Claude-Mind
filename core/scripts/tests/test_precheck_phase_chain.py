@@ -235,7 +235,7 @@ def test_the_parser_is_not_vacuous():
     targets = _drop_targets()
     assert len(targets) > 10, f"drop-branch parser found only {len(targets)} branches"
     ids = [p for p, _, _ in phases]
-    for expected in ("0.5b.5", "0.5b.8.5", "0.5b.13", "0.5b.14", "0.5c", "0.5c.1"):
+    for expected in ("0.5b.6", "0.5b.8.5", "0.5b.13", "0.5b.14", "0.5c", "0.5c.1"):
         assert expected in ids, f"phase {expected} vanished from the chain"
 
 

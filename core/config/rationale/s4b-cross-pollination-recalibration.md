@@ -1,7 +1,7 @@
 # Why S4b samples by category and scores utilization_score_v2
 
 Rationale for Phase S4b of `.claude/skills/aspirations-strategic-scan/SKILL.md`.
-Recalibrated 2026-08-30 (g-115-3853; alpha, hostname cc-08, uname -r
+Recalibrated 2026-08-30 (g-115-3853; alpha, uname -r
 6.8.0-137-generic). Read this before changing the S4b sample or predicate.
 
 ## The old defect
@@ -12,7 +12,7 @@ retrievals, so the sample was selected by the very variable that guarantees the
 predicate passes: a low use-count measured AGE, not transferability. The signal
 fired identically whether or not a transfer opportunity existed.
 
-First measured 2026-08-14 (echo, cc-03) at 10/10. Re-measured on the live store
+First measured 2026-08-14 (echo) at 10/10. Re-measured on the live store
 2026-08-30: the old predicate admits **100.0% at every window size — 10, 50,
 100, 200 and 400** — so widening the sample was never a fix.
 

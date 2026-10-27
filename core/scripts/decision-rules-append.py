@@ -12,6 +12,11 @@ Contract (matches core/config/conventions/decision-rules.md):
   for the staleness check to count toward drift-detection
 - Non-empty stdin: emit one line per rule: `▸ DECISION RULE: {appended|skipped}: {title}`
 - Final line: `decision_rules_count=<total> appended=<N> skipped=<M>`
+- Near the Read cap the append is bounded by the tree-growth gate's own rule
+  (_tree_growth_bound): a refused append writes nothing, prints
+  `▸ DECISION RULE: refused (tree-growth <rule>): {title}` per rule, the gate's
+  reason and where the rules go, ends `... appended=0 skipped=<M> refused=<N>`,
+  and exits 1. A bound that cannot be evaluated never blocks the append.
 """
 
 import argparse
@@ -30,6 +35,7 @@ from _stdio import reconfigure_stdio  # noqa: E402
 reconfigure_stdio()
 
 from _paths import PROJECT_ROOT, AGENT_DIR  # noqa: E402
+from _tree_growth_bound import check as growth_bound  # noqa: E402
 from tree import resolve_node_path  # noqa: E402
 
 SECTION_HEADING = "## Decision Rules"
@@ -54,7 +60,7 @@ def _stamp_front_matter(node_path):
     WHY THE STAMP WAS MISSING HERE AND NOWHERE ELSE. The canonical stamper is
     tree-front-matter-sync.py, wired in .claude/settings.json as a PostToolUse
     hook on Write|Edit|MultiEdit. This script writes the node with a direct
-    Python `write_text()`, which is not a tool call, so no hook has ever fired
+    Python write, which is not a tool call, so no hook has ever fired
     for it. The consumer was never wrong and must NOT be widened — its
     docstring is correct that an unread node must not be credited, and
     fail-opening it would credit genuinely foreign edits.
@@ -291,7 +297,13 @@ def main():
               file=sys.stderr)
         sys.exit(1)
 
-    body = node_path.read_text(encoding="utf-8")
+    # Bytes in and out keep the node's own line endings: a text-mode round-trip
+    # rewrites every line of an LF node as CRLF on Windows (guard-7127) and every
+    # CRLF line as LF elsewhere (rb-12950), and the growth bound below measures
+    # the node in its own line endings.
+    raw_body = node_path.read_bytes()
+    crlf = b"\r\n" in raw_body
+    body = raw_body.decode("utf-8").replace("\r\n", "\n")
     existing_rules = extract_existing_rules(body)
 
     appended = []
@@ -310,16 +322,9 @@ def main():
             skipped.append(formatted)
             continue
         appended.append(formatted)
-        print(f"▸ DECISION RULE: appended: {formatted}")
 
     if not appended:
         print(f"decision_rules_count={len(existing_rules)} appended=0 skipped={len(skipped)}")
-        return
-
-    if args.dry_run:
-        print(f"▸ DRY-RUN: would write {len(appended)} rule(s) to {args.node_path}")
-        print(f"decision_rules_count={len(existing_rules) + len(appended)} "
-              f"appended={len(appended)} skipped={len(skipped)}")
         return
 
     new_body = insert_rules(body, appended)
@@ -327,7 +332,35 @@ def main():
     # (). Only fires when the node already carries a stamp; see
     # stamp_session for why the no-stamp case is deliberately left alone.
     new_body = stamp_session(new_body, os.environ.get("MIND_SID", "").strip())
-    node_path.write_text(new_body, encoding="utf-8")
+
+    # This write is not a tool call, so tree-growth-gate.py never sees it: ask the
+    # gate's own rule here. Fail open, as the gate does (guard-141).
+    try:
+        refused = growth_bound(node_path, new_body)
+    except Exception as e:  # noqa: BLE001
+        refused = None
+        print(f"WARN: tree-growth bound not evaluated ({e}); appending unbounded",
+              file=sys.stderr)
+    if refused:
+        for r in appended:
+            print(f"▸ DECISION RULE: refused (tree-growth {refused[0]}): {r}")
+        print(refused[1])
+        print("These rules go to the child of this node that covers their topic: re-run "
+              "with --node-path set to its file. With no such child, start one with the "
+              "command above, giving it the refused rules under a `## Decision Rules` heading.")
+        print(f"decision_rules_count={len(existing_rules)} appended=0 "
+              f"skipped={len(skipped)} refused={len(appended)}")
+        sys.exit(1)
+    for r in appended:
+        print(f"▸ DECISION RULE: appended: {r}")
+
+    if args.dry_run:
+        print(f"▸ DRY-RUN: would write {len(appended)} rule(s) to {args.node_path}")
+        print(f"decision_rules_count={len(existing_rules) + len(appended)} "
+              f"appended={len(appended)} skipped={len(skipped)}")
+        return
+
+    node_path.write_bytes((new_body.replace("\n", "\r\n") if crlf else new_body).encode("utf-8"))
     _stamp_front_matter(node_path)
     print(f"decision_rules_count={len(existing_rules) + len(appended)} "
           f"appended={len(appended)} skipped={len(skipped)}")

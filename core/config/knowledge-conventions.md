@@ -43,11 +43,11 @@ containing their children at depth N+1. Retrieval descends to D_retrieval=4.
 Structural depth may extend to D_max=20 for fine-grained storage.
 ```
 
-**Capability Levels** gate what operations are permitted per category AND what growth operations are allowed:
-- `EXPLORE` (<0.30): research-only, no active hypotheses, no SPLIT
-- `CALIBRATE` (0.30-0.60): hypotheses allowed, System 2 mandatory, SPROUT allowed
-- `EXPLOIT` (0.60-0.80): full hypotheses, System 1 available, SPLIT/MERGE allowed
-- `MASTER` (>0.80): fast evaluation, strategy teaching, all growth ops + skill forging
+**Capability Levels** gate what operations are permitted per category AND what growth operations are allowed. A node's level graduates from its own `confidence` against `core/config/tree.yaml` `domain_health.competence_mapping`, the single source for these cut-offs (`tree.py` `_graduate_node_level`; values below read 2026-10-21):
+- `EXPLORE` (confidence below 0.50): research-only, no active hypotheses, no SPLIT
+- `CALIBRATE` (0.50 to below 0.75): hypotheses allowed, System 2 mandatory, SPROUT allowed
+- `EXPLOIT` (0.75 to below 1.0): full hypotheses, System 1 available, SPLIT/MERGE allowed
+- `MASTER` (1.0): fast evaluation, strategy teaching, all growth ops + skill forging
 
 **Compression Protocol**: Findings flow upward through all levels with depth-dependent compression — deeper levels compress more aggressively per the Random Tree Model (Zhong et al., PRL 2025). A parent at depth D compresses its children's content at ratio `10 * 1.5^(D - 2)`: depth-2 parent compresses L3→L2 at ~10:1, depth-3 at ~15:1, depth-4 at ~22:1, depth-5 at ~34:1. Top levels use fixed ratios: L2→L1 ~25:1, L1→L0 ~50:1 (not formula-derived). Recall saturates at K^(D-1)=64 items per retrieval pass. Promotion triggers: child→parent on every article update (SPLIT when article_count > 3), parent→grandparent on capability level change, L1→L0 on domain-level strategy shift. Tree growth operations are defined in `/tree` skill (`/tree maintain` sub-command).
 

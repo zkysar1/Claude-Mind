@@ -116,7 +116,7 @@ Read any related knowledge articles that informed the hypothesis
 
 IF hypothesis record has `experience_ref` field:
     # THE REF IS SHARED; THE STORE IT POINTS INTO IS PER-AGENT (g-306-263, measured
-    # 2026-08-08 echo/cc-03). The pipeline is world state, so `--unreflected` hands ANY
+    # 2026-08-08 echo). The pipeline is world state, so `--unreflected` hands ANY
     # agent ANY author's record — but experience-read.sh resolves against the BOUND
     # agent's store. Reflecting on a partner's record therefore returns
     # `{"error": "not_found"}` (rc=1) for a record that exists and is readable. Measured:
@@ -124,7 +124,7 @@ IF hypothesis record has `experience_ref` field:
     # agent's — 43 of 46 (93.5%) unresolvable from that binding. So resolve the OWNER
     # first; the bare call is correct only for your own records.
     # `resolved_by` IS NOT THE OWNER — it is the LAST fallback and it is usually the
-    # WRONG agent (measured 2026-08-08, echo/cc-03, reflecting
+    # WRONG agent (measured 2026-08-08, echo, reflecting
     # 2026-07-31_recurring-monitors-lack-cross-run-state). An `experience_ref` on a
     # hypothesis record points at a `type: hypothesis_formation` experience, written
     # by whoever FORMED the hypothesis. `resolved_by` names whoever RESOLVED it —
@@ -440,10 +440,7 @@ ELSE:
     # Propose: single occurrence, needs reinforcement before applying
     echo '{"date":"<today>","type":"add","target":"{target_convention}","proposed_step":<proposed_step JSON>,"source":"reflect-on-outcome","source_hypothesis":"{hypothesis.id}","source_guardrails":[],"reinforcement_count":1,"confidence":0.6,"status":"pending"}' >> $WORLD_DIR/conventions/convention-changes.jsonl
     # Create pending question for user awareness
-    Write to agents/<agent>/session/pending-questions.yaml:
-        question: "Convention learning: Propose adding step to {target_convention}.md — '{proposed_step.title}'. Source: hypothesis {hypothesis.id} correction. Will auto-apply after reinforcement."
-        default_action: "Will add after 2+ reinforcing signals from reflect/replay/evolve"
-        status: pending
+    Bash: pending-questions-add.sh --id pq-conv-{hypothesis.id} --question "Convention learning: Propose adding step to {target_convention}.md — '{proposed_step.title}'. Source: hypothesis {hypothesis.id} correction. Will auto-apply after reinforcement." --default-action "Will add after 2+ reinforcing signals from reflect/replay/evolve"
     Log: "CONVENTION ROUTING: proposed new step for {target_convention} — '{proposed_step.title}' (pending reinforcement)"
 ```
 

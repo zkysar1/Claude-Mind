@@ -83,7 +83,7 @@ TERMINAL_STATUSES = frozenset(
 
 # THE STATUSES A LIVE CLAIM ACTUALLY SITS AT. This module shipped scanning
 # `status == "in-progress"` ALONE, which is the shape the 2026-09-04 incident
-# wore — and the fleet stopped producing it. Measured 2026-09-12 (zeta, cc-02,
+# wore — and the fleet stopped producing it. Measured 2026-09-12 (zeta,
 # uname -r 6.8.0-139-generic): `in-progress` is ZERO across all 3058 records
 # (histogram pending 2657 / blocked 21 / completed 315 / skipped 65), while ten
 # non-terminal goals carried `claimed_by` — six pending, four blocked, held by

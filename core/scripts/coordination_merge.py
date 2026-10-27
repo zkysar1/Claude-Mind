@@ -3578,6 +3578,89 @@ def _merge_tree_maintenance(ma, mb):
     return merged
 
 
+def _iso_day(value) -> Optional[str]:
+    """The YYYY-MM-DD a stamp starts with (a str, date or datetime), else None."""
+    day = str(value)[:10] if value is not None else ""
+    digits = day[:4] + day[5:7] + day[8:]
+    ok = len(day) == 10 and day[4] + day[7] == "--" and digits.isascii() and digits.isdigit()
+    return day if ok else None
+
+
+def _growth_days(log) -> Tuple[Dict[str, set], Dict[str, str]]:
+    """One side's tree_growth_log as merge_tree's deletions read it: ({key: the days of
+    its PRUNE rows}, {key: the latest day any other row names it, as its node or among
+    its children}). A row whose date is not an ISO day counts for neither."""
+    prunes: Dict[str, set] = {}
+    touched: Dict[str, str] = {}
+    for e in log if isinstance(log, list) else []:
+        day = _iso_day(e.get("date")) if isinstance(e, dict) else None
+        if day is None:
+            continue
+        if e.get("op") == "PRUNE":
+            if e.get("node"):
+                prunes.setdefault(str(e["node"]), set()).add(day)
+            continue
+        kids = e.get("children") if isinstance(e.get("children"), list) else []
+        for k in [e.get("node")] + kids:
+            if k and day > touched.get(str(k), ""):
+                touched[str(k)] = day
+    return prunes, touched
+
+
+def _last_touch(node, key: str, touched: Dict[str, str]) -> Optional[str]:
+    """The latest day the holder touched `key`: the node's last_updated, its progression
+    and calibration stamps and each per-field amendment stamp (edits g-115-1683 keeps off
+    last_updated), and its growth-log rows naming the key (a reparent stamps nothing
+    else). None when the node is not a dict or its last_updated is not an ISO day: such a
+    key is never dropped."""
+    if not isinstance(node, dict) or _iso_day(node.get("last_updated")) is None:
+        return None
+    amended = node.get("amended_fields")
+    stamps = [node.get("last_updated"), node.get("progression_updated_at"),
+              node.get("calibration_updated_at"), touched.get(key)]
+    stamps += list(amended.values()) if isinstance(amended, dict) else []
+    return max(d for d in map(_iso_day, stamps) if d)
+
+
+def _unseen_prunes(nodes_a: Dict[str, dict], nodes_b: Dict[str, dict], log_a, log_b) -> set:
+    """The node keys merge_tree drops before its key union: the deletions a union cannot
+    express (guard-1072). A key held by ONE side goes when the other side's log has a
+    PRUNE row for it that the holder's log lacks, dated no earlier than the holder's last
+    touch of the node (_last_touch): the holder never saw that removal and has not
+    touched the node since, so its copy is a stale one coming back (2 of the 5
+    PRUNE-logged keys had come back, 2026-10-23). Only a PRUNE row drops a key: a side
+    that merely lacks keys (a stub, a truncated copy) drops nothing (guard-7566). A key
+    that a node of the merged index names as its parent stays, so nothing is orphaned.
+    Limits. Rows and stamps carry days, so a touch on the removal's own day counts as
+    before it: the removal wins that day, over a same-day edit or a key minted again that
+    day. A holder whose log already holds the PRUNE row counts as having seen it and keeps
+    the key: a key an older daemon unioned back, or one kept to hold up a child that later
+    went, stays until it is removed again. Symmetric in (a, b), so the merge stays
+    commutative."""
+    (pa, ta), (pb, tb) = _growth_days(log_a), _growth_days(log_b)
+    drop = set()
+    for key in set(nodes_a) ^ set(nodes_b):
+        node, held, other, touched = ((nodes_a[key], pa, pb, ta) if key in nodes_a
+                                      else (nodes_b[key], pb, pa, tb))
+        unseen = other.get(key, set()) - held.get(key, set())
+        touch = _last_touch(node, key, touched) if unseen else None
+        if touch is not None and touch <= max(unseen):
+            drop.add(key)
+    parents: Dict[str, str] = {}
+    if drop:
+        for k in set(nodes_a) | set(nodes_b):
+            a, b = nodes_a.get(k), nodes_b.get(k)
+            n = (_merge_tree_node(a, b) if isinstance(a, dict) and isinstance(b, dict)
+                 and a.get("parent") != b.get("parent") else (a if isinstance(a, dict) else b))
+            if isinstance(n, dict) and n.get("parent") is not None:
+                parents[k] = str(n["parent"])
+    while True:
+        held_up = {p for k, p in parents.items() if k not in drop} & drop
+        if not held_up:
+            return drop
+        drop -= held_up
+
+
 def merge_tree(local: bytes, remote: bytes) -> bytes:
     """Field-level reconcile of two _tree.yaml documents — the 4th and highest-
     blast-radius both-diverged freeze shape (g-001-313; ~966KB / ~1140-node tree).
@@ -3585,7 +3668,10 @@ def merge_tree(local: bytes, remote: bytes) -> bytes:
     top-level key rides along), then each field below overrides with its natural
     merge:
       - nodes               : _merge_tree_nodes_map (a per-node field merge + b
-                              parent-authoritative structural rebuild)
+                              parent-authoritative structural rebuild), after
+                              dropping each key the other side's PRUNE row says
+                              was removed and the holder has not touched since
+                              (_unseen_prunes)
       - tree_growth_log     : order-preserving union by (op, node, date) identity,
                               emitted in chronological (date, op, node) order
       - last_updated        : strictly-newer wins (monotonic index stamp)
@@ -3620,7 +3706,9 @@ def merge_tree(local: bytes, remote: bytes) -> bytes:
     # nodes: a/b per-node + structural reconcile
     na = a.get("nodes") if isinstance(a.get("nodes"), dict) else {}
     nb = b.get("nodes") if isinstance(b.get("nodes"), dict) else {}
-    out["nodes"] = _merge_tree_nodes_map(na, nb)
+    drop = _unseen_prunes(na, nb, a.get("tree_growth_log"), b.get("tree_growth_log"))
+    out["nodes"] = _merge_tree_nodes_map({k: v for k, v in na.items() if k not in drop},
+                                         {k: v for k, v in nb.items() if k not in drop})
     # tree_growth_log: order-preserving chronological union
     out["tree_growth_log"] = _tree_growth_log_union(
         a.get("tree_growth_log"), b.get("tree_growth_log"))
@@ -3703,6 +3791,36 @@ def _cost_snapshot_generated_at(data: bytes):
 
 def merge_cost_snapshot(local: bytes, remote: bytes) -> bytes:
     ta, tb = _cost_snapshot_generated_at(local), _cost_snapshot_generated_at(remote)
+    if _newer(ta, tb):
+        return local
+    if _newer(tb, ta):
+        return remote
+    return local if local >= remote else remote
+
+
+# --- strategic-scan-world-snapshot.json : whole-file snapshot -> newest wins --
+# (.) Sibling of cost-snapshot.json above, kept as its own pair so the
+# pinned cost handler stays untouched. strategic_scan_world.py rebuilds the WHOLE
+# object from world stores (tree summary + world aspirations), so it is a
+# snapshot, not a record set: nothing to union, no removal path to resurrect
+# (guard-1816), and every writer describes the SAME subject (the world at one
+# instant, no per-box field), so the later reading supersedes the earlier one.
+# The writer publishes at most once per cadence window, but two boxes can still
+# land a write on one object in the same minute; with no handler that is class
+# (b) fence-only and the 412 is a permanent wedge (governed-store-write-classes.md).
+# Staleness is read from computed_at INSIDE the file, never from mtime, so writing
+# the winner cannot extend the window (guard-1871). An equal computed_at falls to
+# a raw-byte tiebreak that is a function of CONTENT, never of role (guard-907).
+def _scan_world_snapshot_computed_at(data: bytes):
+    try:
+        doc = json.loads(data.decode("utf-8-sig"))
+    except Exception:  # noqa: BLE001 — a torn / unparseable side sorts oldest
+        return None
+    return doc.get("computed_at") if isinstance(doc, dict) else None
+
+
+def merge_strategic_scan_world_snapshot(local: bytes, remote: bytes) -> bytes:
+    ta, tb = _scan_world_snapshot_computed_at(local), _scan_world_snapshot_computed_at(remote)
     if _newer(ta, tb):
         return local
     if _newer(tb, ta):
@@ -4875,6 +4993,9 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # (; a CRLF/LF split alone froze it for 539 sweeps). Writers read per
     # rb-245 -- rationale at merge_cost_snapshot.
     "cost-snapshot.json": merge_cost_snapshot,
+    # strategic-scan world snapshot (): whole-file snapshot -> newest
+    # computed_at wins; rationale at merge_strategic_scan_world_snapshot.
+    "strategic-scan-world-snapshot.json": merge_strategic_scan_world_snapshot,
     # forged-skills registry (): keyed dict union under skills: —
     # append-mostly rows (retirement = status field, never deletion), so a
     # row on either side survives; same-name divergence -> whole-record
@@ -4970,6 +5091,19 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # classifies a world file as MACHINE-LOCAL in `owncloud_sync`, which would
     # keep each box's corrections to itself and make this registration moot.
     "utilization-corrections.jsonl": merge_append_only_jsonl,
+    # the fleet deletion record, world/deletions.jsonl (tree-conservation plan
+    # Phase 3, 2026-10-22): one row per world file deleted on purpose. A delete
+    # does not stick without it: the sweep reads "S3 absent" as new local content
+    # and pushes it, so a peer's stale copy re-creates the file (guard-7748). Any
+    # box may delete, so unregistered it would safe-freeze on the first
+    # both-diverged conflict (rb-3150 class) and the boxes would disagree on what
+    # was deleted.
+    #
+    # Append-only BY CONSTRUCTION (guard-1816), registered ahead of its writer:
+    # the store is new, its one writer (the deletion command) only appends, and a
+    # restore is a NEW row, never an edit or a removal. Never cap or rotate it
+    # either: a row that leaves this file stops protecting its delete.
+    "deletions.jsonl": merge_append_only_jsonl,
     # per-agent skill-invocation telemetry ledger (-e). Its SIBLING
     # store, the per-date health ledger, cannot appear in this basename-keyed
     # table at all -- see the third path-pattern branch in merge_handler_for.
@@ -5461,8 +5595,10 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # reconcile a/b + top-level assembly c ->  COMPLETE. A running daemon
     # picks this up on its next normal restart; until then it keeps the prior
     # no-handler safe-freeze behavior. The merge is strictly better than that
-    # whole-file default (it never drops a side's tree edits), so a mixed-fleet
-    # activation window cannot corrupt worse than the status quo.
+    # whole-file default (it drops a node key only where the other side's PRUNE row
+    # removed it and the holder has not touched it since that day: _unseen_prunes),
+    # so a mixed-fleet activation window cannot corrupt worse than the status quo. A
+    # key an older daemon unioned back stays until it is removed again.
     "_tree.yaml": merge_tree,
 }
 

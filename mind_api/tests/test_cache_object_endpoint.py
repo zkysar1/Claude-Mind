@@ -80,6 +80,9 @@ def _reset_stats():
     for k in list(_co._STATS):
         if k != "started_at":
             _co._STATS[k] = 0
+    # The eviction throttle is module state too: without this reset the first test
+    # that stores anything would silence every later test's eviction walk.
+    _co._evict_last_start = float("-inf")
     yield
 
 
@@ -438,3 +441,84 @@ def test_stats_expose_the_reclaim_separately_from_evictions(ctx_factory):
     assert payload["superseded_purged"] == 1
     assert payload["superseded_bytes_reclaimed"] == 4
     assert payload["evictions"] == 0, "a superseded purge must not read as an eviction"
+
+
+# --- eviction: single-flight and throttled () ---------------------
+
+def _fill(root, sizes):
+    """Files with strictly increasing mtimes, returned oldest-first."""
+    paths = []
+    for i, size in enumerate(sizes):
+        p = root / f"{i:02d}" / f"e{i}"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * size)
+        os.utime(p, (1_000 + i, 1_000 + i))
+        paths.append(p)
+    return paths
+
+
+def test_eviction_walk_removes_oldest_first_until_under_the_cap(tmp_path, monkeypatch):
+    """The walk itself had no coverage at all (the 21 tests above never reached
+    it, because the 4 GiB cap is never crossed). This pins oldest-first by mtime."""
+    monkeypatch.setattr(_co, "_MAX_BYTES", 250)
+    paths = _fill(tmp_path, [100, 100, 100, 100])  # 400 bytes against a 250 cap
+    _co._evict_if_oversize(tmp_path)
+    assert [p.exists() for p in paths] == [False, False, True, True]
+    assert _co._STATS["evictions"] == 2
+    assert _co._STATS["evict_walks"] == 1
+
+
+def test_a_second_call_inside_the_interval_does_not_walk_again(tmp_path, monkeypatch):
+    """The stall: at the cap every store started a full-tree walk, and under fleet
+    traffic they piled up. Inside the interval a call must do nothing even though
+    the tree is over the cap, and it must say so in its counters (guard-3992)."""
+    monkeypatch.setattr(_co, "_MAX_BYTES", 250)
+    _fill(tmp_path, [100, 100, 100, 100])
+    _co._evict_if_oversize(tmp_path)
+    late = tmp_path / "zz" / "late"
+    late.parent.mkdir(parents=True)
+    late.write_bytes(b"y" * 300)  # over the cap again
+    os.utime(late, (500, 500))  # the oldest entry, so any walk evicts it first
+
+    _co._evict_if_oversize(tmp_path)
+    assert late.exists(), "inside the interval the call must not walk"
+    assert _co._STATS["evict_walks"] == 1 and _co._STATS["evict_skipped"] == 1
+
+    # guard-2903 sensitivity control: the same tree IS evicted once the interval has passed.
+    monkeypatch.setattr(_co, "_evict_last_start", float("-inf"))
+    _co._evict_if_oversize(tmp_path)
+    assert not late.exists()
+    assert _co._STATS["evict_walks"] == 2
+
+
+def test_a_walk_in_progress_is_never_waited_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(_co, "_MAX_BYTES", 250)
+    paths = _fill(tmp_path, [100, 100, 100, 100])
+    assert _co._EVICT_LOCK.acquire(blocking=False)  # stands in for a walker mid-walk
+    try:
+        t = threading.Thread(target=_co._evict_if_oversize, args=(tmp_path,))
+        t.start()
+        t.join(timeout=5)
+        assert not t.is_alive(), "a caller that loses the race must return, not queue"
+    finally:
+        _co._EVICT_LOCK.release()
+    assert all(p.exists() for p in paths)
+    assert _co._STATS["evict_walks"] == 0 and _co._STATS["evict_skipped"] == 1
+
+    # Sensitivity control: with the lock free the same call walks and evicts.
+    _co._evict_if_oversize(tmp_path)
+    assert _co._STATS["evict_walks"] == 1
+    assert not paths[0].exists()
+
+
+def test_a_failed_walk_releases_the_lock(tmp_path, monkeypatch):
+    """A lock left held would disable eviction for the life of the process and let
+    the cache grow without bound, with no error to show for it."""
+    def boom(_root):
+        raise RuntimeError("walk failed")
+
+    monkeypatch.setattr(_co, "_evict_walk", boom)
+    with pytest.raises(RuntimeError):
+        _co._evict_if_oversize(tmp_path)
+    assert _co._EVICT_LOCK.acquire(blocking=False), "a failed walk must not leave the lock held"
+    _co._EVICT_LOCK.release()

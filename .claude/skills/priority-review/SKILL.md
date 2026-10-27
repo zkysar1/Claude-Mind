@@ -53,8 +53,7 @@ ranking changes flow naturally from either entry point.
      For each aspiration, sum the scores of its eligible (pending/in-progress) goals
      Sort aspirations by: aggregate score (descending)
 
-4. Read agents/<agent>/session/pending-questions.yaml
-   Check for any entries with type: "priority-review" AND status: "pending"
+4. Bash: pending-questions-read.sh --type priority-review --status pending
    Note their IDs for Phase 4 consumption
 
 5. OHS-delta rollup per aspiration (g-245-03)
@@ -193,10 +192,8 @@ For each priority change:
 After all updates:
 
 ```
-IF any pending question has type: "priority-review" AND status: "pending":
-  Read agents/<agent>/session/pending-questions.yaml
-  Update matching entries: set status to "answered", add answer field with summary of changes
-  Write back the file via Edit
+FOR EACH pending priority-review question noted above:
+  Bash: pending-questions-close.sh --agent {agent} --id {pq.id} --answered-by user --rationale "{summary of changes}"
 ```
 
 ## Phase 5: Confirm and Record
@@ -220,7 +217,7 @@ Bash: echo "priority-review phase documented"
 
 - **Called by**: User (`/priority-review`), `/respond` (priority directive routing)
 - **Calls**: `load-aspirations-compact.sh`, `aspirations-read.sh`, `agent-aspirations-read.sh`, `goal-selector.sh`, `aspirations-update.sh`, `agent-aspirations-update.sh`, `board-post.sh`, `journal-add.sh`
-- **Reads**: `agents/<agent>/session/pending-questions.yaml`, world aspiration compact data, agent aspiration data
+- **Reads**: `pending-questions-read.sh` (priority-review questions), world aspiration compact data, agent aspiration data
 - **Modifies**: Aspiration priorities in world queue (via `aspirations-update.sh`) and/or agent queue (via `agent-aspirations-update.sh`), pending-questions status, decisions board, journal
 
 ## Return Protocol

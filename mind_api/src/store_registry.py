@@ -269,7 +269,7 @@ GUARD_VALID_STATUSES = {"active", "retired"}
 # MEDIUM/LOW), and until  nothing enforced it: `severity` appeared in
 # GUARD_KNOWN_FIELDS as a NAME allowlist only, so any string passed straight
 # through. A one-time case migration therefore re-accumulated — 198 lowercase
-# records measured 2026-08-09 on cc-07, spread evenly across every day since
+# records measured 2026-08-09 on a fleet box, spread evenly across every day since
 # (~28/day), sourced from many goals rather than one guilty writer. There is no
 # single caller to fix; the write is the only chokepoint.
 GUARD_VALID_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")

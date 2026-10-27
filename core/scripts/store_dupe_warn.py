@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework store-hygiene infra — generic text similarity, no domain strings.
 """store_dupe_warn — ADVISORY add-time near-duplicate warning for the memory stores.
 
 Built for g-115-3223 (which unblocked g-115-3035, closed deep with verification:null
@@ -123,7 +122,7 @@ STORES = {
     },
 }
 
-# refuse_threshold (g-115-6948): the ENFORCEMENT tier above the advisory
+# refuse_threshold (): the ENFORCEMENT tier above the advisory
 # `threshold`. Past it the daemon append REFUSES with a pointer to the existing
 # entry (409 near_duplicate; body field allow_near_dup:true / wrapper
 # --allow-near-dup bypasses). Calibrated from the full gate-firings history
@@ -195,7 +194,7 @@ def format_warning(store: str, label: str, nearest_id: str, similarity: float,
     )
 
 
-# ── Semantic tier (g-306-574 unit C) ─────────────────────────────────────────
+# ── Semantic tier ( unit C) ─────────────────────────────────────────
 # STRICTLY ADVISORY and fail-open, exactly like the lexical tier: it can add a
 # second advisory line, and nothing in it can change the return code, refuse an
 # add, or even suppress the lexical line. The model in _dupe_semantic_thresholds
@@ -352,7 +351,7 @@ def check(record: dict, store: str, corpus: Optional[List[Tuple[str, str]]] = No
         # line on stderr from EITHER tier is `pass` — "trigger matched, fired
         # but did not block" is the taxonomy's definition of an advisory, and
         # the semantic tier is a trigger of this same gate. Recording a
-        # line-emitting call as `noop` would be the g-115-3093 misdescription
+        # line-emitting call as `noop` would be the  misdescription
         # class (the record says "no trigger matched" while a warning sits in
         # the caller's stderr). Silence from both tiers is `noop`; nothing in
         # `semantic` can block, and the extra fields keep the two tiers
@@ -438,7 +437,7 @@ def check(record: dict, store: str, corpus: Optional[List[Tuple[str, str]]] = No
 
 def refuse_check(record: dict, store: str,
                  corpus: List[Tuple[str, str]]) -> Optional[dict]:
-    """ENFORCEMENT-tier check (g-115-6948): dict verdict when `record` crosses
+    """ENFORCEMENT-tier check (): dict verdict when `record` crosses
     the store's refuse_threshold against `corpus`, else None.
 
     PURE — corpus is required (the daemon caller already holds the store's
@@ -482,7 +481,7 @@ def refuse_check(record: dict, store: str,
 # KEEP/DROP semantics; this helper uses nearest()+threshold semantics, so every
 # inherited record would misreport what happened. A wrong firing record is worse
 # than no firing record, because it reads as authoritative to the retirement
-# evaluator. (g-115-3626)
+# evaluator. ()
 GATE_ID = "store-dupe-warn"
 
 
@@ -499,7 +498,7 @@ def _emit(detail: dict, store: Optional[str]) -> None:
         d = dict(detail)
         decision = d.pop("decision", "fail_open")
         # Forward `gate_error` as its OWN top-level field rather than leaving it
-        # in `extra` (g-001-339). gate-retirement-eval's remediation text for a
+        # in `extra` (). gate-retirement-eval's remediation text for a
         # fail_open reads verbatim "Inspect the gate_error field on those
         # firings and fix" — so a diagnostic parked in `extra` is invisible to
         # the exact instruction that sends a reader looking for it. Measured
@@ -530,9 +529,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         body = sys.stdin.read()
         if not body.strip():
-            # EMPTY STDIN IS NOT A GATE INVOCATION — emit nothing (g-115-3797).
+            # EMPTY STDIN IS NOT A GATE INVOCATION — emit nothing ().
             # Identical class to the `--help` SystemExit discriminated below,
-            # and the same phantom-signal shape g-115-3626 fixed there. Every
+            # and the same phantom-signal shape  fixed there. Every
             # caller is `printf '%s' "$BODY" | store_dupe_warn.py --store <s>`
             # where BODY="$(cat)", so running any *-add.sh with no stdin (an
             # agent checking the interface, a script whose heredoc did not
@@ -581,7 +580,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         # with code 0 — and logging that as fail_open manufactures a phantom
         # signal: gate-retirement-eval routes any fail_open to `investigate`,
         # so a human simply reading the usage text would file a spurious
-        # investigation. That is the g-115-3093 blind-spot class (a decision
+        # investigation. That is the  blind-spot class (a decision
         # label that misdescribes what happened) reappearing one layer down,
         # and it was caught by fresh-eyes on this file, not by a test.
         # A help/clean exit is not a gate invocation at all — emit nothing.
@@ -592,7 +591,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     except Exception as exc:
         # gate_error carries the INFORMATIVE TAIL — never a raw format_exc()
-        # (g-001-339). `_gate_log._truncate` keeps the HEAD (`s[:200] + "..."`),
+        # (). `_gate_log._truncate` keeps the HEAD (`s[:200] + "..."`),
         # and a traceback's head is its banner plus the OUTER frames, so 200
         # chars of one is spent before reaching the exception type and message,
         # which sit at the very END. Passing format_exc() here would therefore

@@ -86,6 +86,22 @@ include:
       - "scripts/migrate-to-phase-2-6.sh"
       - "scripts/migrate-to-phase-2-6.py"
       - "scripts/migrate-argv-to-stdin.py"
+      # Deployment readings and baselines ledgers (g-115-13016): dated per-box, per-goal
+      # measurements (hostnames, kernel strings, fleet provenance) that every cadence
+      # ritual appends to. They are data, not framework, and a plant carried each box's
+      # new rows downstream. Relocated OUT of core/config on 2026-10-22 (g-115-10047):
+      # they now live in the deployment's world/ storage root (world/readings/,
+      # gitignored), so a plant can no longer ship them from the source tree — the
+      # excludes remain to protect DESTINATIONS that still carry pre-move copies at the
+      # old path (neither overwritten nor deleted: _seed_engine._DEPLOYMENT_LEDGER_FILES).
+      # A NEW core/config/*-readings.md or *-baselines.md must be listed here too;
+      # test_seed_deployment_ledgers_excluded.py fails until it is.
+      - "config/completion-report-coverage-readings.md"
+      - "config/felt-sense-readings.md"
+      - "config/fresh-eyes-shard-readings.md"
+      - "config/replay-instrument-readings.md"
+      - "config/run-full-suite-baselines.md"
+      - "config/strategic-scan-readings.md"
 
   - path: "mind_api/src/"
     type: directory
@@ -433,68 +449,17 @@ transformations:
     applies_to: ["**/*.md", "**/*.py", "**/*.sh", "**/*.yaml"]
     reason: "Brand name in prose and code comments. Extended from .md-only after fresh-eyes review 2026-05-19 found 3 .py files (audit-applies-to.py, gates/capability_route.py, gates/scaffolded_exploration.py) leaking 'AyoAI' in docstrings."
 
-  - id: G5
-    type: global_regex
-    pattern: 'C:[/\\]+ZakNoCloud[/\\]+GitHub[/\\]+Ayoai-Mind'
-    replacement: '<PROJECT_ROOT>'
-    applies_to: ["**/*"]
-    reason: "Hardcoded source repo path"
-
-  - id: G5b
-    type: global_regex
-    pattern: 'C:[/\\]+ZakNoCloud[/\\]+GitHub[/\\]+Claude-Mind'
-    replacement: '<DESTINATION_REPO>'
-    applies_to: ["**/*"]
-    reason: "Claude-Mind path used in /seed skill's user-facing example commands (e.g., `/seed plant C:\\ZakNoCloud\\GitHub\\Claude-Mind`)."
-
-  - id: G5c
-    type: global_regex
-    pattern: 'C:[/\\]+ZakNoCloud[/\\]+GitHub[/\\]+[A-Za-z0-9_-]+'
-    replacement: '<REPO_ROOT>'
-    applies_to: ["**/*"]
-    reason: "Catch-all for other repos under the same parent dir (Ayoai-Environment-Server, Ayoai-Public-Web-App, etc. — referenced in pedagogical examples in run-full-suite-after-deep-code.md and elsewhere)."
-
-  - id: G6
-    type: global_regex
-    pattern: 'C:[/\\]+Users[/\\]+user'
-    replacement: '<USER_HOME>'
-    applies_to: ["**/*"]
-    reason: "Hardcoded user home path"
-
-  - id: G6b
-    type: global_regex
-    pattern: 'ZakNoCloud'
-    replacement: '<WORKSPACE>'
-    applies_to: ["**/*"]
-    reason: "Bare 'ZakNoCloud' token — user-specific workspace dir name appears in many MSYS/Windows path examples in docstrings/comments. No word-boundary — also catches malformed bug forms like 'C:ZakNoCloudGitHub' (test_journal_tree_cite_scan.py:170 documents this failure mode where backslash-escape consumes the separator)."
-
-  - id: G6c
-    type: global_regex
-    pattern: '\bZachary\b'
-    replacement: 'user'
-    applies_to: ["**/*"]
-    reason: "Bare 'user' token — catches remaining references after G6 (e.g., 'user's home dir' in prose, or path forms without C:/Users prefix)."
-
-  - id: G7
-    type: global_regex
-    pattern: 'owner@example.com'
-    replacement: ''
-    applies_to: ["**/*"]
-    reason: "Email leak (defense in depth — main location in excluded dir)"
-
-  - id: G8
-    type: global_regex
-    pattern: 'alert@ayoai\.com'
-    replacement: 'alert@example.com'
-    applies_to: ["**/*"]
-    reason: "Coordination alert email — coordination.md:383,389"
-
-  - id: G8b
-    type: global_regex
-    pattern: '\bayoai\.com\b'
-    replacement: 'example.com'
-    applies_to: ["**/*"]
-    reason: "Lowercase ayoai.com domain mentions — catches operator.ayoai.com, agents@ayoai.com, and other survivors of G4/G8 (fresh-eyes review 2026-05-19 surfaced gap). G8 runs first to handle alert@ specifically; this is the generic catch-all."
+  # ---------------------------------------------------------------------------
+  # Deployment-local scrub rules (g-115-13016). The patterns that name the owner, the workspace
+  # directory and the mail domain are not in this file, because a rule that names what it removes
+  # ships what it removes. They live in <world>/config/seed-local-scrub.yaml, which no plant carries.
+  # The engine expands this placeholder in place (core/scripts/_seed_local_overlay.py), so the rules
+  # keep their order, between G4 and G9. An absent overlay applies none and says so on stderr.
+  # ---------------------------------------------------------------------------
+  - id: LOCAL
+    type: local_overlay
+    overlay: seed-local-scrub
+    reason: "Rules whose patterns name the deployment's owner, workspace and mail domain, held in the world overlay so this manifest ships none of them."
 
   - id: G9
     type: global_regex

@@ -209,7 +209,7 @@ def test_runner_claims_scan_accessdenied_returns_actionable_hint(monkeypatch):
     acquire/heartbeat/release trio does not Scan, so a pre-FR-7 IAM policy leaves
     exactly this read denied — the operator hitting the fleet-health endpoint
     needs to be told what to grant. Regression guard for the observed
-    ayoai-mind-dev-creds-vs-zds-sessions AccessDenied case.
+    ayoai-mind-dev-creds-vs-sessions-table AccessDenied case.
 
     Calls runner_claims() directly with a mocked own-cloud backend whose
     list_runner_claims raises an AccessDenied-on-Scan error (no real AWS)."""
@@ -232,7 +232,7 @@ def test_runner_claims_scan_accessdenied_returns_actionable_hint(monkeypatch):
             raise Exception(
                 "An error occurred (AccessDeniedException) when calling the "
                 "Scan operation: User: arn:aws:iam::0:user/x is not authorized "
-                "to perform: dynamodb:Scan on resource: table/zds-sessions")
+                "to perform: dynamodb:Scan on resource: table/example-sessions-table")
 
     monkeypatch.setattr(storage_backend, "get_backend", lambda: _DeniedBackend())
 

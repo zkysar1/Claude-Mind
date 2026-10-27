@@ -118,7 +118,7 @@ stores:
     # legitimately lack it — far below the look_back=10 ANY-record threshold. The
     # field is still ALLOWED in records (callers can set it); it's just not
     # required for drift-clean status. Consumers that depend on it
-    # (chronic-friction-aggregator.py L132, pending-questions-sweep.py L227,
+    # (chronic-friction-aggregator.py L132,
     # aspiration-trajectory.py L57+) tolerate its absence with `.get("source_goal", "")`
     # patterns.
     stale_fields: {}

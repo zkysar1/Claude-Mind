@@ -690,8 +690,8 @@ def test_detect_empty_inputs():
 # brandx-svc-NN), which is what puts it outside the [:3] budget — the live
 # shape, where the deliverable repo sat at index 7. 'orbital-checkout-app'
 # shares NO token with the domain that serves it, so the token pass cannot
-# reach it by accident; that is the live example.com ->
-# Zak-Data-Solutions-Web-App relationship, and it is why a domain map is
+# reach it by accident; that is the live landing-domain ->
+# web-app-repo relationship, and it is why a domain map is
 # needed rather than a smarter tokenizer.
 _LEAKY_FLEET = (
     [f"brandx-svc-{i:02d}" for i in range(11)]

@@ -383,11 +383,11 @@ skip this skill entirely and pay nothing.
 ## Verification
 
 ```bash
-STORAGE_BACKEND=local py -3 -m pytest core/scripts/tests/test_close_review_verdict_producer.py -q
+STORAGE_BACKEND=local py -3 -m pytest core/scripts/tests/test_close_review_verdict_producer.py
 # The delivery probe block in check 1, run line by line on a fixture origin:
-py -3 -m pytest core/scripts/tests/test_fresh_eyes_close_delivery.py -q
+py -3 -m pytest core/scripts/tests/test_fresh_eyes_close_delivery.py
 # close-review-inputs.py, which builds the check 1 and check 2 inputs:
-py -3 -m pytest core/scripts/tests/test_close_review_inputs.py -q
+py -3 -m pytest core/scripts/tests/test_close_review_inputs.py
 ```
 
 ## Chaining

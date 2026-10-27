@@ -97,7 +97,7 @@ def _is_documentation_only_path(fp):
 # PATH; this keys on the path's POSITION in the prose, which is the only thing
 # that separates "the doc I am editing" from "the doc I am citing as evidence".
 #
-# Measured 2026-08-02 (echo, cc-03 / Linux 6.8.0-136-generic), variables
+# Measured 2026-08-02 (echo, Linux 6.8.0-136-generic), variables
 # isolated one at a time against the production call shape:
 #   V0  "...`sym`... See <conv>.md"   -> target=[<conv>.md] ids=[sym] ratio 1.0 BLOCK
 #   V1  drop the symbol only          -> PASS

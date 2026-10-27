@@ -218,7 +218,7 @@ def _active_agents(project_root: Path) -> tuple:
 
 # Process-level cache. audit() runs on the add-goal WRITE path
 # (aspirations_write._file_routing_audit_investigate), so an uncached probe
-# would tax every goal filing. MEASURED 2026-08-30 (echo, cc-03): a single
+# would tax every goal filing. MEASURED 2026-08-30 (echo): a single
 # liveness-check is ~1500ms cold / ~133ms warm, so a 5-agent sweep is ~1.5s
 # cold. The TTL below samples 72x finer than the 6h dormancy threshold it is
 # reading, so the cache cannot mask a state change that matters.

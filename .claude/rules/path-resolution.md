@@ -77,6 +77,6 @@ an `init-*.sh` script; once it exists, writes pass.
 
 - `core/config/conventions/external-paths.md` — resolution priority, script
   APIs, and the moved mechanism/incident record
-- `world/knowledge/tree/system/system-constraints-loop/external-path-resolution-cruft.md`
-  — concrete cruft catalogue, IDs, and dates
+- tree node `external-path-resolution-cruft` — concrete cruft catalogue, IDs,
+  and dates
 - CLAUDE.md "Agent-dir Resolution" + `core/config/conventions/agent-dir-resolution.md`

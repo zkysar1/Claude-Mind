@@ -493,7 +493,7 @@ def main(argv):
         return 0
 
     # MACHINE_ID is the same SSOT owncloud_backend.from_env reads. Measured
-    # present in the agent shell on cc-02 (2026-08-05) — but heartbeat-tick.sh,
+    # present in the agent shell on a fleet box (2026-08-05) — but heartbeat-tick.sh,
     # this module's ONLY caller, grep-resolves STORAGE_BACKEND from .env.local
     # precisely because that variable is NOT exported into the agent shell, and
     # nothing guarantees MACHINE_ID is exported on every box either. Falling back
@@ -503,7 +503,7 @@ def main(argv):
     # covered (guard-1760), and a fence that does nothing on some boxes does not
     # fix a fleet-wide split-brain. The third rung — the local claim writer's own
     # default — is what makes the fence discriminating on local-backend boxes,
-    # which never set MACHINE_ID at all (coach/zc-03, 2026-08-28).
+    # which never set MACHINE_ID at all (coach, 2026-08-28).
     self_machine = resolve_self_machine(Path(__file__).resolve().parents[2] / ".env.local")
 
     t_stepdown = load_stepdown_seconds(scripts_dir.parent / "config" / "aspirations.yaml")

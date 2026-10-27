@@ -113,7 +113,7 @@ def _scoring_side(sf):
 
 
 def _record(primary, rationale="", secondary=None):
-    sf = {"primary": primary, "rationale": rationale, "set_by": "user"}
+    sf = {"primary": primary, "rationale": rationale, "set_by": "example-owner"}
     if secondary is not None:
         sf["secondary"] = secondary
     return {"strategic_focus": sf}

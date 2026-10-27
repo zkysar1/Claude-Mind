@@ -356,7 +356,7 @@ explicit elimination of competing hypotheses, structured outcome.
 
 > "Tree encoding for WSL-bash subprocess trap: appended one Decision Rule
 > + one Verified Value to
-> `world/knowledge/tree/execution/ayoai-development-patterns/framework-patterns/framework-guardrails-and-gates.md`
+> `world/knowledge/tree/execution/ayoai-development-patterns/framework-patterns/correctness-and-safety/framework-guardrails-and-gates.md`
 > (165 → 169 lines). Cross-linked to g-115-178 MSYS sweep and FE-001/FE-002/
 > FE-003 fresh-eyes findings."
 

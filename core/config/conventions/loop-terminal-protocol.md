@@ -71,7 +71,7 @@ under `capability-routing-enforcement` for honor-system rules:
 
 | Layer | Defense | Artifact |
 |-------|---------|----------|
-| **A** — tactical (LLM remembers) | This rule + the tree node below | `.claude/rules/return-protocol.md`, `world/knowledge/tree/system/system-constraints-loop/return-protocol-vs-explanatory-style.md` |
+| **A** — tactical (LLM remembers) | This rule + the tree node below | `.claude/rules/return-protocol.md`, `world/knowledge/tree/system/system-constraints-loop/loop-and-session-lifecycle/return-protocol-vs-explanatory-style.md` |
 | **B** — automated gate | `/start` refuses mode=autonomous + Explanatory style at session entry | `world/scripts/output-style-mode-guard.sh` (Layer-B gate, exit 2 refused / 3 override+audit) |
 | **C** — preventive observability | Stop hook flags trailing-text patterns post-hoc with specific diagnostic | `world/scripts/trailing-text-detector.py` (4 sub-patterns: insight_block HIGH, phase_summary HIGH, next_step_narration MEDIUM, trailing_prose LOW) |
 | **D** — recurring audit | 24h transcript scan via the detector, files Investigate on hit | `g-115-315` (recurring under asp-115, interval 24h) |
@@ -79,7 +79,7 @@ under `capability-routing-enforcement` for honor-system rules:
 Wiring goals: `g-115-316` (HIGH, Idea — Layer-B into /start Phase 0.6),
 `g-115-317` (MEDIUM, Idea — Layer-C into stop-hook.sh).
 
-See `world/knowledge/tree/system/system-constraints-loop/return-protocol-vs-explanatory-style.md`
+See `world/knowledge/tree/system/system-constraints-loop/loop-and-session-lifecycle/return-protocol-vs-explanatory-style.md`
 for the full incident shape, decision procedure, and diagnostic signature.
 
 ## 4. ScheduleWakeup platform facts and the deadman's fail-safe property (moved from `schedule-wakeup-correctness.md`)

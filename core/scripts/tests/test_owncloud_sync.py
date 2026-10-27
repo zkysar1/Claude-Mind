@@ -1877,8 +1877,9 @@ def test_materialize_firmware_no_clobber_unpushed_local(tmp_path, monkeypatch):
     local = world / "scripts" / "edit.sh"
     local.parent.mkdir(parents=True)
     local.write_bytes(b"LOCAL UNPUSHED EDIT")
-    monkeypatch.setattr(_mod, "_load_manifest",
-                        lambda: {"world/scripts/edit.sh": {"mtime": 0, "md5": _md5(b"ORIGINAL")}})
+    # The baseline goes in the manifest FILE: the pass reads it strictly
+    # (), and a patched _load_manifest went inert (guard-6894).
+    _mod._save_manifest({"world/scripts/edit.sh": {"mtime": 0, "md5": _md5(b"ORIGINAL")}})
     stats = _mod.materialize_firmware(be, tmp_path)
     assert stats["local_ahead_skipped"] == 1
     assert stats["pulled"] == 0
@@ -2038,8 +2039,9 @@ def test_pull_bootstrap_no_clobber_unpushed_local(tmp_path, monkeypatch):
     local = world / "program.md"
     local.parent.mkdir(parents=True, exist_ok=True)
     local.write_bytes(b"LOCAL UNPUSHED EDIT")
-    monkeypatch.setattr(_mod, "_load_manifest",
-                        lambda: {"world/program.md": {"mtime": 0, "md5": _md5(b"ORIGINAL")}})
+    # The baseline goes in the manifest FILE: the pass reads it strictly
+    # (), and a patched _load_manifest went inert (guard-6894).
+    _mod._save_manifest({"world/program.md": {"mtime": 0, "md5": _md5(b"ORIGINAL")}})
     stats = _mod.pull_bootstrap(be, only_root="world")
     assert stats["local_ahead_skipped"] == 1
     assert stats["pulled"] == 0
@@ -2389,6 +2391,59 @@ def test_conflict_streaks_surface_after_threshold(tmp_path, monkeypatch):
     streaks = __import__("json").loads(
         _mod._conflict_streaks_path().read_text())
     assert str(node) not in streaks
+
+
+def test_scoped_sweep_keeps_out_of_scope_streaks_and_markers(tmp_path, monkeypatch):
+    """: an agents-scoped sweep (the /stop flush, ?agent=) walks one
+    agent dir, so it must leave a world wedge's streak and alert marker as it
+    found them. Its whole-map write used to drop both, restarting the count
+    and re-arming an alert already posted."""
+    roots = _build_tree(tmp_path)
+    be = FakeBackend(roots)
+    _prime_baselines(be, monkeypatch, tmp_path)
+    posts = []
+    monkeypatch.setattr(_mod, "_post_conflict_alert",
+                        lambda path, streak: posts.append(path) or True)
+    node = tmp_path / "world" / "knowledge" / "node.md"
+    node.write_bytes(b"local divergent edit")
+    os.utime(node, ns=(2_000_000_000_000_000_000,) * 2)
+    be.s3[str(node)] = b"peer divergent edit"
+
+    def streaks():
+        return __import__("json").loads(_mod._conflict_streaks_path().read_text())
+
+    n = _mod._CONFLICT_ALERT_THRESHOLD
+    for _ in range(n):
+        _mod.sweep(be, only_root=None, dry_run=False, use_manifest=True, full=False)
+    before = streaks()
+    assert before[str(node)] == n
+    assert str(node) in before[_mod._CONFLICT_ALERTED_KEY]
+    assert posts == [str(node)]
+    _mod.sweep(be, only_root="agents", dry_run=False, use_manifest=True,
+               full=True, only_agent="alpha")
+    assert streaks() == before, "the agents-scoped sweep never walked world/"
+    _mod.sweep(be, only_root=None, dry_run=False, use_manifest=True, full=False)
+    assert streaks()[str(node)] == n + 1
+    assert posts == [str(node)], "one alert per episode, not one per scoped flush"
+
+
+def test_agent_scoped_sweep_keeps_a_sibling_agents_streak(tmp_path, monkeypatch):
+    """The scope narrows agents/ to the one agent the sweep walked, as the walk
+    does, so an alpha flush leaves bravo's wedge streak alone (g-115-13023)."""
+    roots = _build_tree(tmp_path)
+    bravo = tmp_path / "agents" / "bravo" / "self.md"
+    bravo.parent.mkdir(parents=True, exist_ok=True)
+    bravo.write_bytes(b"bravo identity")
+    be = FakeBackend(roots)
+    _prime_baselines(be, monkeypatch, tmp_path)
+    bravo.write_bytes(b"local divergent edit")
+    os.utime(bravo, ns=(2_000_000_000_000_000_000,) * 2)
+    be.s3[str(bravo)] = b"peer divergent edit"
+    _mod.sweep(be, only_root=None, dry_run=False, use_manifest=True, full=False)
+    _mod.sweep(be, only_root="agents", dry_run=False, use_manifest=True,
+               full=True, only_agent="alpha")
+    streaks = __import__("json").loads(_mod._conflict_streaks_path().read_text())
+    assert streaks == {str(bravo): 1}
 
 
 if __name__ == "__main__":

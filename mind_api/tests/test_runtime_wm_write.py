@@ -1009,3 +1009,43 @@ def test_daemon_archive_evicted_captures_is_ONE_write_for_N_rows(tmp_path, monke
     assert [r["entry"] for r in calls[0][1]] == rows, (
         "every evicted row must reach the archive, in eviction order — "
         "archive-before-delete is only honoured if the batch is complete")
+
+
+def test_append_promotion_advisory_is_emitted_on_the_daemon_path(running_daemon, capsys):
+    """ F1, pinned at the DISPATCH, not the function.
+
+    The normalizer itself is unit-pinned in
+    core/scripts/tests/test_spark_capture_normalize.py against BOTH twins. What
+    was never pinned was the LIVE path's ADVISORY: the daemon's append_slot
+    reached the normalizer but discarded its return value and printed nothing,
+    so in production the rate of worker key improvisation — the thing the
+    normalizer is a workaround FOR — was unobservable exactly where it happens,
+    while the CLI fallback (the wrong twin) logged faithfully. A test that
+    exercised only the function would pass with the daemon still silent.
+
+    The daemon runs in-process under a thread, so its stderr is this process's
+    stderr and capsys captures it. This appends through the REAL endpoint with
+    a deviant content key and asserts the stored entry was normalized AND the
+    advisory was emitted on the daemon's existing channel
+    (`[wm_write] WARN:` to stderr, the _read_yaml convention read before
+    copying) — so a regression that re-discards the return value, drops the
+    print, or reroutes it fails here, not in production.
+    """
+    project_root, port = running_daemon
+    gid = "g-999-06"
+    body = {"goal_id": gid, "category": "test",
+            "lesson": "y" * 60, "sq_trigger": None}
+    status, resp = _post(port, "/v1/wm/append", {"slot": "spark_capture"},
+                         json.dumps(body))
+    assert status == 200, resp
+    entries = _read_wm(project_root / "agents" / "alpha")["slots"]["spark_capture"]
+    mine = [e for e in entries if e.get("goal_id") == gid]
+    assert mine, entries
+    assert mine[-1]["observation"] == "y" * 60, (
+        "the entry was not normalized at the write chokepoint — the "
+        "daemon's append gate no longer reaches the normalizer")
+    err = capsys.readouterr().err
+    assert "[wm_write] WARN:" in err, (
+        f"the daemon path emitted no promotion advisory — F1's defect is "
+        f"back: the CLI twin logs, the LIVE path does not. stderr: {err!r}")
+    assert "promoted 'lesson' -> 'observation'" in err, err

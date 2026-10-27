@@ -150,7 +150,7 @@ def _presence_tick_pre_tool(ctx, env: dict) -> Result:
 _LOCK_WAIT_S = 0.25
 _LOCK_POLL_S = 0.005
 
-# The goal_id read parses the whole team-state core file (116 KB, about 48 ms of pure-Python YAML on cc-09)
+# The goal_id read parses the whole team-state core file (116 KB, about 48 ms of pure-Python YAML on a fleet box)
 # and the agent's row beside it. Done per call in this process it would hold the interpreter lock that long
 # on every tool call of every Body. The answer is a function of those two files, so it is kept while neither
 # changes (inode, size and mtime_ns of each) and for at most the TTL, as a bound on a rewrite that left all

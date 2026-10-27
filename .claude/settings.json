@@ -48,10 +48,12 @@
     "PRODUCTIVITY_SNAPSHOTS_SEGMENTED": "1",
     "OWNCLOUD_GZIP_STORES": "ayoai-mind",
     "OWNCLOUD_COMPOSITE_STORES": "ayoai-mind",
+    "OWNCLOUD_COMPOSITE_GC": "ayoai-mind",
     "UTILIZATION_COUNTERS_SPOOLED": "1",
     "TREE_RETRIEVAL_SPOOLED": "1",
     "RETRIEVAL_TRACE_SEGMENTED": "1",
-    "BOARD_SEGMENTED_CHANNELS": "coordination"
+    "BOARD_SEGMENTED_CHANNELS": "coordination",
+    "MALLOC_ARENA_MAX": "2"
   },
   "skillListingBudgetFraction": 0.05,
   "hooks": {
@@ -137,6 +139,11 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/silent-zero-gate.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/leading-wildcard-grep-gate.sh",
             "timeout": 15
           },
           {
@@ -236,6 +243,11 @@
           },
           {
             "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-growth-gate.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
             "timeout": 15
           }
@@ -306,6 +318,11 @@
           },
           {
             "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-growth-gate.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
             "timeout": 15
           }
@@ -373,6 +390,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-growth-gate.sh",
+            "timeout": 15
           },
           {
             "type": "command",

@@ -391,9 +391,8 @@ signal_liveness:
 #                aspirations-precheck-budget-meter.sh is the SSOT. It had
 #                drifted three lanes short before  added the fourth;
 #                re-derive from the case arm rather than trusting this list.)
-#   deferrable:  pending-questions-sweep (0.5b.5), recurring-precondition-sweep
-#                (0.5c), fresh-eyes-cadence (0.5e), fresh-eyes-program-cadence
-#                (0.5e.5), strategic-scan-cadence (0.5e.9),
+#   deferrable:  recurring-precondition-sweep (0.5c), fresh-eyes-cadence (0.5e),
+#                fresh-eyes-program-cadence (0.5e.5), strategic-scan-cadence (0.5e.9),
 #                felt-sense-cadence (0.5f), l1-skew-cadence (0.5g),
 #                health-regression-cadence (0.5h), curriculum-cadence (0.5i),
 #                evolution-cadence (0.5j), defer-drift-check (0.5b.10),
@@ -1878,6 +1877,20 @@ handoff_aging:
   sender_decay_hours: 4              # partner-silence window for full penalty decay (sender side)
   partner_active_threshold_min: 30   # if partner last_active within this, penalty stays full
 
+# --- BOARD-ASK AGING (-d) ---
+# The clock for a board post addressed to an agent that the agent has not
+# handled. Consumed by board_ask_aging.load_config() (the aging lane
+# board-ask-age-check, Phase 0.5b.2c, and board-triage.sh take). Keep the ladder
+# ordered: aging < takeover < window <= lookback, or the whole block is refused
+# and the coded defaults (the numbers below) run, with a stderr note.
+board_ask_aging:
+  aging_hours: 4                     # unhandled this long: surfaced to its addressee
+  takeover_hours: 8                  # unhandled this long: any agent may take it under a unit_claim lease
+  window_hours: 72                   # older than this is a drain, counted not alarmed (board-triage scan --since default)
+  lookback_hours: 336                # how far back the lane reads, to count what is past the window
+  max_report: 10                     # rows per list in the lane payload; counts stay exact
+  digest_cooldown_hours: 4           # one shared `ask-aged` digest on the board per this window
+
 # --- CRITICAL-BLOCKER SURFACE (, bravo US-07) ---
 # Boost candidates that ARE a high-downstream-unlock bottleneck recorded in
 # world/team-state.yaml critical_blockers[] (written by aspirations-consolidate
@@ -3105,7 +3118,7 @@ history_vacuum:
   # NO delete — fail-safe). Flipped ONLY after four independent proofs the
   # pipeline is safe: (1) 11/11 test_history_vacuum_archive.py (run()
   # orchestration + ordering + every abort path, LocalDirArchiver); (2) direct
-  # real-S3 put+GET+md5-match against zds-own-cloud-data (stronger than the
+  # real-S3 put+GET+md5-match against the env's own data bucket (stronger than the
   # S3Archiver head-size check); (3) full real-S3 end-to-end via the PRODUCTION
   # code path (synthetic orphan: reachable-survives + archived + deleted +
   # restored+content-verified, and the cloud SDK's default credential chain
@@ -3133,18 +3146,20 @@ history_vacuum:
   # s3 = production (REMOTE graveyard; Decision 3 forbids a local archive on the
   # near-full disk). local = test/dev only.
   archiver: s3
-  # graveyard_bucket: this env's OWN own-cloud data bucket (per
-  # core/config/environments/ayoai-mind.yaml -> bucket: zds-own-cloud-data).
-  # It is NOT "lodestar-data" — that bucket never existed (-c
-  # HeadBucket 404 + full `aws s3 ls`); the topology is per-env buckets
-  # (one own-cloud data bucket per deployment, named in its registry entry),
-  # not a shared "lodestar-data". The graveyard rides a lifecycle-SAFE prefix in this
+  # graveyard_bucket: EMPTY on purpose. The value is this env's OWN own-cloud data bucket,
+  # derived at run time from STORAGE_S3_BUCKET (history_vacuum_archive.load_config); the
+  # registry entry names it per deployment (core/config/environments/<env>.yaml -> bucket),
+  # so no deployment's bucket name ships in this framework-tier file (owner directive
+  # 2026-10-21, ). A non-empty value here, or --graveyard-bucket, still wins.
+  # The topology is per-env buckets (one own-cloud data bucket per deployment), never a
+  # shared one (-c HeadBucket 404 + full `aws s3 ls`). The graveyard rides a
+  # lifecycle-SAFE prefix in this
   # bucket: the only lifecycle rule that could expire data is
   # NoncurrentVersionExpiration(14d; was 90d until 2026-07-31), which touches ONLY overwritten
   # (noncurrent) versions — graveyard objects are write-once with unique
   # date/run-id keys, so they stay CURRENT forever and no clock touches them
   # (there is no current-version Expiration rule). Verified .
-  graveyard_bucket: zds-own-cloud-data
+  graveyard_bucket: ""
   graveyard_prefix: ayoai-mind/graveyard/history
   # A vacuum lock dir older than this is presumed dead (backgrounded run
   # crashed before rmdir) and reclaimed, so GC is never wedged forever.
@@ -3201,12 +3216,12 @@ aspirations_eviction:
 # core/scripts/composite-gc-tick.sh, called from iteration-close.sh
 # productivity-check beside the eviction tick above, starts
 # core/scripts/composite_gc_runner.py in the background at most once per
-# `interval_minutes` on this box. The tick OBSERVES: it never passes --apply, and
-# this block has no key that could. Deleting needs a reviewed edit to the tick
-# plus the environment's delete flag (design record and flip checklist:
-# core/config/rationale/aspirations-store-segmentation.md). While the composite
-# flags are unset the runner makes no store call, so `enabled: true` is the
-# shipped state and `enabled: false` is the kill switch. Only a literal boolean
+# `interval_minutes` on this box. The tick passes --apply, and that alone deletes
+# nothing: the runner deletes only on a box whose environment also names the
+# delete flag, and this block has no key for either (design record and flip
+# checklist: core/config/rationale/aspirations-store-segmentation.md). While the
+# composite flags are unset the runner makes no store call, so `enabled: true` is
+# the shipped state and `enabled: false` is the kill switch. Only a literal boolean
 # true enables; any other value, a missing block or an unreadable file reads as
 # disabled.
 composite_gc_tick:

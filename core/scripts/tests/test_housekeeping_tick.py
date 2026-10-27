@@ -403,19 +403,56 @@ def test_do_run_unbound_with_injected_purge_cmd_still_runs_lane_a(tmp_path, monk
 
 # ── helpers ─────────────────────────────────────────────────────────────────
 
-def test_has_top_receipt_shapes(tmp_path):
+def test_lane_b_keeps_receipts_through_the_one_shared_predicate(tmp_path, monkeypatch):
+    # Receipt keep decisions use ONE predicate (, findings B6/B7): Lane B
+    # calls temp_decisions.is_receipted_dir and keeps no copy of its own. Pinned by
+    # identity and by the call (rb-6371): an equal-but-separate copy agrees on every
+    # name the day it is written and drifts after.
+    import temp_decisions
+    assert HK.temp_decisions is temp_decisions
+    assert not hasattr(HK, "_has_top_receipt")
+    root, s_old, s_cited, s_rcpt, s_new, p_empty, p_other = _fixture_root(tmp_path)
+    real, asked = temp_decisions.is_receipted_dir, []
+    monkeypatch.setattr(temp_decisions, "is_receipted_dir",
+                        lambda p: asked.append(Path(p).name) or real(p))
+    out = HK.run_lane_b(True, CFG, scratch_root=root, cited_blob="")
+    assert out["sessions_kept_receipt"] == [s_rcpt.name]
+    assert {s_old.name, s_rcpt.name} <= set(asked)
+
+
+def test_receipt_predicate_shapes(tmp_path):
+    import temp_decisions
     d = tmp_path / "d"
     d.mkdir()
-    assert HK._has_top_receipt(d) is False
+    assert temp_decisions.is_receipted_dir(d) is False
     (d / "receipt.json").write_text("{}", encoding="utf-8")   # lowercase producer shape
-    assert HK._has_top_receipt(d) is True
+    assert temp_decisions.is_receipted_dir(d) is True
+    m = tmp_path / "m"
+    m.mkdir()
+    (m / ".archive-marker").write_text("", encoding="utf-8")  # Lane B ignored this before 
+    assert temp_decisions.is_receipted_dir(m) is True
 
 
-def test_has_top_receipt_not_nested(tmp_path):
+def test_receipt_predicate_not_nested(tmp_path):
+    import temp_decisions
     d = tmp_path / "d"
     (d / "sub").mkdir(parents=True)
     (d / "sub" / "RECEIPT.md").write_text("x", encoding="utf-8")
-    assert HK._has_top_receipt(d) is False, "receipt must be TOP-level (Lane 3 idiom)"
+    assert temp_decisions.is_receipted_dir(d) is False, "receipt must be TOP-level (Lane 3 idiom)"
+
+
+def test_receipt_predicate_any_suffix_but_anchored(tmp_path):
+    # RECEIPT.* is a glob, so a slugged RECEIPT.<event>.md is a receipt; the
+    # single-extension regex read it as unreceipted (). The anchor
+    # still rejects names that only contain the word (guard-2860).
+    import temp_decisions
+    cases = {"RECEIPT.worktree-cleanup-20261018.md": True, "receipt.tar.gz": True,
+             "old-receipt-notes.txt": False, "receipts.csv": False, "my-receipt.json": False}
+    for i, (name, want) in enumerate(cases.items()):
+        d = tmp_path / f"d{i}"
+        d.mkdir()
+        (d / name).write_text("x", encoding="utf-8")
+        assert temp_decisions.is_receipted_dir(d) is want, name
 
 
 def test_project_slug_transform():

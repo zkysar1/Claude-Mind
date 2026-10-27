@@ -38,27 +38,27 @@ PROCESS**, which no process-liveness check sees.
 correction is the point.** From g-306-239's filing (2026-08-06) until now the
 gap rested on the grep alone (this file had 0 mentions of ScheduleWakeup) and
 this line read "**no worker text-death has ever been observed**". That is now
-FALSE. An alpha WORKER Body on cc-07 (SID d1aec55b, goal g-250-351) died on a
+FALSE. An alpha WORKER Body on a fleet box (SID d1aec55b, goal g-250-351) died on a
 trailing-text turn-end and was resurrected by its own net — so the failure mode
 is real, the net WORKS, and neither half was known before. The net's LATENCY is
 the residual defect: armed at `delaySeconds=600`, it delivered **6h49m** later.
 That latency finding is owned by **g-115-6629** — do not re-file it. What this
-file owes a reader is only the corrected fact: cite THIS incident, not cc-08.
+file owes a reader is only the corrected fact: cite THIS incident, not the auth-loss one.
 
-## Why cc-08 is not the regression scenario (the auth-loss retraction)
+## Why the originally cited outage is not the regression scenario (the auth-loss retraction)
 
-The cc-08 retraction below still stands and is still load-bearing — a witnessed
+The auth-loss retraction below still stands and is still load-bearing — a witnessed
 text-death does not retroactively make an auth-loss stall into one, and the
 `CTX: 0%/0% [fresh]` tell is how you tell them apart. g-306-239 was originally
-filed citing a cc-08/foxtrot outage as the measured instance; that attribution
+filed citing a foxtrot outage as the measured instance; that attribution
 was **retracted
-before any work began** — cc-08 had lost its Claude Code LOGIN and sat at an idle
+before any work began** — that box had lost its Claude Code LOGIN and sat at an idle
 prompt because it could not authenticate. The tell is `CTX: 0%/0% [fresh]`: a
 text-death PRESERVES context, so a fresh context means a session restart, not a
 return-protocol violation. Re-login resumed the loop immediately, which a
 text-death would not do.
 
-So: do NOT use cc-08 as the regression scenario, and do NOT expect this net to
+So: do NOT use the auth-loss outage as the regression scenario, and do NOT expect this net to
 prevent an auth-loss stall — ScheduleWakeup cannot fire a turn when the CLI has
 no valid login. The sibling DETECTION gap (worker stalls are invisible to the
 watchdog, whose `--tick` has exactly one caller in `iteration-close.sh`, which
@@ -112,7 +112,7 @@ The full cells, with their history, were:
 
 **A PARK — Phase 0.5 rc=1 (reducer gone, g-306-291) or Phase 1 no eligible goal (supply gone, g-353-73), park not expired.** **`ScheduleWakeup(<park-resume prompt>, 3600, noop=false, reason="park re-poll")` ALONE, as the last call, with NO `Skill(worker-loop)` after it.** This is the one terminal shape that is neither the pair nor a bare echo, and the asymmetry is deliberate in both directions. No Skill: re-entering now would re-run the poll that just said "no reducer" and spin. No 600s net either — **the platform keeps ONE pending wakeup (replace-slot), so the park poll IS the net**; arming both would leave whichever came second, and a 600s worker-net firing on a parked Body is the wedge the resurrection prompt now branches for explicitly. A park turn that forgets to arm is indistinguishable from a close and needs exactly the human `/start` this change exists to remove — and in THAT case only, the previous unit's 600s net is still in the slot (unreplaced, precisely because this turn never armed over it) and becomes a real backstop rather than a nuisance: `deadman-directive.sh` teaches it to read `parked` as RESUMABLE and re-arm at 3600 (pinned by `test_worker_prompt_treats_parked_as_resumable_not_closed`). On a park that DOES arm correctly there is no 600s net left to worry about — the 3600s poll replaced it. The stop-hook worker-net stands down on the parked manifest (`gate=worker-net-body-parked`), so this turn-end is ALLOWed rather than BLOCKed into a sentinel ceremony that would durably close the Body.
 
-**A close path — an EXPIRED park (the Phase 1 sentinel just touched) or a user stop.** Bash echo stating the close reason. **Do NOT arm the net here** — the turn genuinely ends; stop-hook Phase 2B consumes the sentinel and stages the WM. A net armed by the PREVIOUS work unit is still pending and will fire ~600s later; that firing is benign because THREE layers read the DURABLE closure record, `sessions/<SID>/body-manifest.yaml` `body_state`: the resurrection prompt checks it FIRST and declines to resume (and does not re-arm) when it is in the CLOSED SET — `closed-pending-merge` / `merged` / `closed-stale`, NOT merely "not `active`", since `parked` is non-active and resumable; Phase -0's closure gate refuses a work unit on the same read; and the stop-hook worker-net stands down on it (`gate=worker-net-body-closed`). The `body-closing` SENTINEL cannot serve this purpose — close-body-on-genuine CONSUMES it on every genuine-close branch, so after a completed close its absence is indistinguishable from "no close ever happened". (The pre-2026-08-09 prompt read exactly that as "resume", and the worker-net BLOCKed every post-close turn-end into a second sentinel ceremony — measured cc-08 04:39→04:49.) This is the worker's equivalent of the reducer's safe landing (whose resurrected turn self-aborts at Phase -1.5 on `agent-state != RUNNING`).
+**A close path — an EXPIRED park (the Phase 1 sentinel just touched) or a user stop.** Bash echo stating the close reason. **Do NOT arm the net here** — the turn genuinely ends; stop-hook Phase 2B consumes the sentinel and stages the WM. A net armed by the PREVIOUS work unit is still pending and will fire ~600s later; that firing is benign because THREE layers read the DURABLE closure record, `sessions/<SID>/body-manifest.yaml` `body_state`: the resurrection prompt checks it FIRST and declines to resume (and does not re-arm) when it is in the CLOSED SET — `closed-pending-merge` / `merged` / `closed-stale`, NOT merely "not `active`", since `parked` is non-active and resumable; Phase -0's closure gate refuses a work unit on the same read; and the stop-hook worker-net stands down on it (`gate=worker-net-body-closed`). The `body-closing` SENTINEL cannot serve this purpose — close-body-on-genuine CONSUMES it on every genuine-close branch, so after a completed close its absence is indistinguishable from "no close ever happened". (The pre-2026-08-09 prompt read exactly that as "resume", and the worker-net BLOCKed every post-close turn-end into a second sentinel ceremony — measured 04:39→04:49.) This is the worker's equivalent of the reducer's safe landing (whose resurrected turn self-aborts at Phase -1.5 on `agent-state != RUNNING`).
 
 ## Cross-references
 

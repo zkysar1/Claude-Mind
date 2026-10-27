@@ -849,8 +849,8 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
     # WORLD is where the producer writes now (claim-EXEMPT, so a worker's push
     # actually lands); LEGACY is the claim-fenced agent-tree path every
     # pre- box wrote to, which still holds real unmerged payload
-    # (measured first-person: cc-09 13 files / 26,975,224 B / 4 Bodies, cc-08
-    # 21 / 14,336,845 / 6, cc-10 10 / 1,230,605 / 3). Scanning both means no box
+    # (measured first-person: box A 13 files / 26,975,224 B / 4 Bodies, box B
+    # 21 / 14,336,845 / 6, box C 10 / 1,230,605 / 3). Scanning both means no box
     # migrates in lockstep and nothing already staged is stranded.
     legacy_staged_dir = state_dir / _STAGED_DIRNAME
     world_staged = bm.world_staged_dir(state_dir.parent)
@@ -899,7 +899,7 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
         # worker's push can have delivered); the legacy triple is SHADOWED and
         # is deleted only on the SAME disposition as the copy that was actually
         # read — never as a standalone delete, which is what
-        # archive-before-delete.md forbids here: cc-08 established the staged
+        # archive-before-delete.md forbids here: box B established the staged
         # triple is some Bodies' SOLE SURVIVING TRACE (none of its six staged
         # SIDs still has a session dir).
         in_world = name in world_names

@@ -34,8 +34,8 @@ import _fileops  # noqa: E402
 from storage_backend import reset_backend_for_tests  # noqa: E402
 
 BUCKET = "zds-data"
-LOCKS = "zds-locks"
-SESSIONS = "zds-sessions"
+LOCKS = "example-lock-table"
+SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
 ENV_ID = "ayoai-mind"
 

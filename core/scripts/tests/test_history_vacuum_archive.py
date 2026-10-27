@@ -417,3 +417,28 @@ def test_legacy_gate_key_present_in_config():
     cfg = hva.load_config()
     assert "drain_legacy_dirs" in cfg
     assert isinstance(cfg["drain_legacy_dirs"], bool)
+
+
+def test_graveyard_bucket_is_derived_from_the_environment_not_shipped(monkeypatch):
+    # : a deployment's bucket name must not ship in the framework-tier config.
+    # The shipped value is empty and load_config derives the env's own bucket from
+    # STORAGE_S3_BUCKET; with that unset the S3 archiver refuses to build (fail-safe, no delete).
+    import yaml
+    from _paths import CONFIG_DIR
+    shipped = yaml.safe_load((CONFIG_DIR / "aspirations.yaml").read_text(encoding="utf-8"))
+    assert not shipped["history_vacuum"].get("graveyard_bucket"), "a bucket name shipped in core config"
+
+    monkeypatch.setenv("STORAGE_S3_BUCKET", "example-bucket")
+    cfg = hva.load_config()
+    assert cfg["graveyard_bucket"] == "example-bucket"
+
+    monkeypatch.delenv("STORAGE_S3_BUCKET")
+    cfg = hva.load_config()
+    assert cfg["graveyard_bucket"] == ""
+    args = type("A", (), {"archiver": "s3", "graveyard_bucket": "", "graveyard_prefix": "p/x"})()
+    try:
+        hva._make_archiver(cfg, args)
+    except SystemExit as exc:
+        assert "STORAGE_S3_BUCKET" in str(exc)
+    else:
+        raise AssertionError("an S3 archiver was built without any bucket")

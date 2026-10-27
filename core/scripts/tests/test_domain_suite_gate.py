@@ -107,13 +107,15 @@ def test_it_says_it_is_running_the_suite_before_it_starts(tmp_path):
     assert rc == 0
     (line,) = _announced(err)
     assert "domain script(s) changed since the claim" in line and "tests/test_green.py" in line
-    assert "Expect up to 15 min." in line  # no earlier run to go by
+    # The literal is the pin on DEFAULT_TIMEOUT (1500 s, ): it must read as
+    # the budget the gate really has, and callers quote it as the long-call warning.
+    assert "Expect up to 25 min." in line  # no earlier run to go by
     assert isinstance(_baseline(world)["seconds"], int)
 
     rc, _doc, err = _run(tmp_path, world, "--since", OLD)
     assert rc == 0
     (line,) = _announced(err)
-    assert "Expect up to 15 min; the last run on this box took under a minute." in line
+    assert "Expect up to 25 min; the last run on this box took under a minute." in line
 
 
 def test_a_noop_announces_no_suite(tmp_path):
@@ -624,6 +626,41 @@ def test_iteration_close_calls_the_gate_before_the_status_write():
     assert "--override-domain-suite)" in src, "iteration-close.sh must accept --override-domain-suite"
     # The recovery hint carries the override so a refused close can be retried verbatim.
     assert '--override-domain-suite \\"$OVERRIDE_DOMAIN_SUITE\\"' in src
+
+
+def test_the_gates_budget_stays_under_the_bound_its_caller_puts_on_the_close():
+    # The OUTWARD ordering (, guard-7289, guard-1737 step 5). The gate runs
+    # inside the close, and a close backgrounded without a timeout is killed by its caller
+    # at 30 min. A budget that is not below that bound lets the harness kill the close with
+    # no WARN and no verdict, after the verify has already mutated loop state (guard-7431).
+    # 1800 s shipped once for exactly this reason (43bad5f8ea, corrected in d0bc8ed1cb), and
+    # the literal pin in test_it_says_it_is_running_the_suite_before_it_starts moved with
+    # it, so the RELATION is pinned here on its own.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("domain_suite_gate_t_budget", GATE)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(CORE_SCRIPTS))
+    spec.loader.exec_module(mod)
+    callers_bound_s = 30 * 60  # a backgrounded Bash call's default
+    # The close's own work around the gate. A deep close runs verify as its own call (about
+    # 20 s, measured with the gate a noop), but recurring-close.sh runs verify, state-update,
+    # learning-gate and productivity-check in ONE process, and the first three took 156 s
+    # (, 2026-10-22, from its execution diary). The push is untimed.
+    close_work_s = 240
+    assert mod.DEFAULT_TIMEOUT + close_work_s <= callers_bound_s, (
+        f"DEFAULT_TIMEOUT={mod.DEFAULT_TIMEOUT} s leaves under {close_work_s} s of the "
+        f"{callers_bound_s} s a backgrounded close gets from its caller (guard-7289)")
+    # The close must not carry a second copy of the budget: DEFAULT_TIMEOUT is the one in force.
+    # The slice runs from the array's assignment to the end of the call statement, so a
+    # --timeout on either side of "${_dsg_args[@]}" is seen, and the end search starts at the
+    # assignment so a reorder raises instead of slicing nothing.
+    src = (CORE_SCRIPTS / "iteration-close.sh").read_text(encoding="utf-8")
+    start = src.index("_dsg_args=(")
+    call = src[start:src.index("_dsg_rc=$?", start)]
+    assert '"${_dsg_args[@]}"' in call, "the slice must reach where the array is expanded into the gate's argv"
+    assert "--timeout" not in call, (
+        "iteration-close.sh passes --timeout to the gate: DEFAULT_TIMEOUT is then not the "
+        "budget in force, and the relation above no longer bounds it (guard-7289)")
 
 
 def test_bad_since_is_a_usage_error_not_a_block(tmp_path):

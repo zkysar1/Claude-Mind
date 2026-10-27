@@ -145,7 +145,7 @@ _N3_ALLOWED_EXACT = frozenset({
     # Both widened in mind_api/tests/test_owncloud_sync_controls.py this change;
     # measured blast radius of the widening was exactly these two keys across all
     # 24 endpoint modules, zero collateral (guard-1562/guard-2499).
-    # Not academic: measured live on cc-03 2026-09-07, the cache sat at 4.28 GB
+    # Not academic: measured live on a fleet box 2026-09-07, the cache sat at 4.28 GB
     # against a 4.29 GB cap (99.65%) with 1290 evictions in 2.42h holding
     # hit_ratio at 0.60, on a box with 118G free — i.e. the one control that
     # relieves the thrash was unreachable through .env.local, the documented
@@ -161,7 +161,7 @@ _N3_ALLOWED_EXACT = frozenset({
     # block reaches Claude Code's own Bash calls but NOT a detached daemon. So
     # every CLI read saw the flag ON while the daemon that performs every write
     # saw it OFF — the flip never took effect where the writes happen.
-    # MEASURED 2026-09-15 on cc-09: daemon pid 745 (parent=init) carried 20 env
+    # MEASURED 2026-09-15 on a fleet box: daemon pid 745 (parent=init) carried 20 env
     # keys and 10 of settings.json's 12 were absent, this one among them;
     # `spooled_enabled()` returned False in that env and True in a Bash call,
     # positive-controlled both directions. Consequence: increments took the
@@ -560,6 +560,7 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
     def _loop():
         try:
             import owncloud_sync
+            import _deletion_record
             from storage_backend import get_backend
         except Exception as e:  # noqa: BLE001 — import broke: disable, don't churn
             print(f"[owncloud-sync] import failed; mirror sweep disabled: {e}",
@@ -616,18 +617,34 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
                 # still reports instead of staying silent. ()
                 # stale-pull ( Gap B) added: own-cloud heals
                 # local==baseline+S3-moved caches instead of skipping them.
+                # version-adopt (): a both-diverged mirror holding a
+                # retained store version, adopted from the store; -unfinished is
+                # a repair a mid-repair edit or a failed pull left to next tick.
+                # manifest-saves-lost (): baseline stamps this process
+                # lost to a lock timeout or an unreadable manifest since the last
+                # tick; a lost stamp is how a file wedges (guard-7421).
                 if (stats.get("pushed") or stats.get("errors")
                         or stats.get("conflicts") or stats.get("diverged_skipped")
-                        or stats.get("stale_pulled")):
+                        or stats.get("stale_pulled") or stats.get("version_adopted")
+                        or stats.get("version_adopt_incomplete")
+                        or stats.get("manifest_saves_lost")):
                     print(f"[owncloud-sync] pushed {stats.get('pushed', 0)}, "
                           f"conflict-skip {stats.get('diverged_skipped', 0)}, "
                           f"conflict-persistent {len(stats.get('conflict_persistent') or [])}, "
                           f"stale-pull {stats.get('stale_pulled', 0)}, "
                           f"stale-skip {stats.get('stale_skipped', 0)}, "
+                          f"version-adopt {stats.get('version_adopted', 0)}, "
+                          f"version-adopt-unfinished {stats.get('version_adopt_incomplete', 0)}, "
                           f"nobaseline-reconcile {stats.get('nobaseline_reconciled', 0)}, "
+                          f"manifest-saves-lost {stats.get('manifest_saves_lost', 0)}, "
                           f"conflicts {stats.get('conflicts', 0)}, "
                           f"errors {stats.get('errors', 0)} "
                           f"(scanned {stats.get('scanned', 0)})", file=sys.stderr)
+                # Deletion record (tree-conservation Phase 3 item 3): pushes
+                # withheld for files deleted on purpose, new content at such a path.
+                _dl = _deletion_record.summary(stats)
+                if _dl:
+                    print(f"[owncloud-sync] deletion record: {_dl}", file=sys.stderr)
             except Exception as e:  # noqa: BLE001 — a bad tick never kills the thread
                 print(f"[owncloud-sync] sweep error (retry next tick): {e}",
                       file=sys.stderr)
@@ -670,6 +687,11 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
                               f"errors {pstats.get('errors', 0)} "
                               f"(scanned {pstats.get('scanned', 0)})",
                               file=sys.stderr)
+                    # Deletion record: copies of files deleted on purpose that
+                    # this box dropped (or, while gated off, would drop).
+                    _dl = _deletion_record.summary(pstats)
+                    if _dl:
+                        print(f"[owncloud-pull] deletion record: {_dl}", file=sys.stderr)
                 except Exception as e:  # noqa: BLE001 — pull must never kill the thread
                     print(f"[owncloud-pull] pull-sweep error (retry next cycle): {e}",
                           file=sys.stderr)

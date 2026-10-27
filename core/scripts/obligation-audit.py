@@ -128,7 +128,7 @@ def _parse_abbreviations(section: str) -> list[tuple[str, str]]:
 # same runtime: `state` and `learn` return True on `context_budget.zone == tight` with
 # budget_zone == "tight", while `state-update` and `learning-gate` return False. So the
 # "false abbreviation claims" this module files Investigate goals about were its own false
-# positives — both live rows on cc-05 claimed zone==tight with runtime_zone=="tight", which
+# positives — both live rows on a fleet box claimed zone==tight with runtime_zone=="tight", which
 # both `state` and `learn` explicitly allow.
 # Per rb-1915, the normalizer is a TOTAL function onto the schema vocabulary: a label with
 # no alias passes through unchanged and still fails at `if not spec`, so an unrecognised
@@ -231,7 +231,7 @@ def _validate_claim(phase: str, condition: str, budget_zone: str,
         return False, f"claim says routine but checkpoint says {outcome_class}"
     if condition == "context_budget.zone == tight":
         # SOURCE-NEUTRAL WORDING IS LOAD-BEARING, not a style choice (fresh-eyes
-        # 2026-09-21, zeta/cc-02). This module tallies `failure_reason` into ONE
+        # 2026-09-21, zeta). This module tallies `failure_reason` into ONE
         # Counter and renders it as the `BY REASON:` breakdown of the goal it
         # files, so the reason is a CATEGORY KEY. The twin reads its zone from the
         # claim banner and this one from the runtime budget; wording the key by

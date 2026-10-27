@@ -141,6 +141,15 @@ seed_needed() {
 # creates it lazily too; this line makes it a first-class world dir and
 # documents the intent. NOT a "sessions"-flavoured basename, for the same
 # _EXCLUDE_DIRS reason recorded just above for telemetry/session-records.
+# readings/ — the six dated readings/baselines ledgers (strategic-scan,
+# felt-sense, fresh-eyes-shard, replay-instrument, completion-report-coverage,
+# run-full-suite baselines). They LEFT core/config on 2026-10-22 ():
+# per-box measurement DATA, not framework, so they ship in no seed and are
+# gitignored with the rest of world/. The cadence skills append to them via
+# the world/ virtual prefix, and the L1 new-top-level-entry hook refuses a
+# write to a first segment that does not exist at write time — so this line
+# (run on every box, additive-backfilled for existing worlds, )
+# makes the dir a first-class world dir and the appends land.
 mkdir -p \
     "$WORLD/conventions" \
     "$WORLD/config" \
@@ -148,7 +157,8 @@ mkdir -p \
     "$WORLD/knowledge/patterns" \
     "$WORLD/knowledge/strategies" \
     "$WORLD/telemetry/session-records" \
-    "$WORLD/body-carriers"
+    "$WORLD/body-carriers" \
+    "$WORLD/readings"
 
 echo "  Created directory structure"
 
@@ -268,6 +278,27 @@ sources:
     releases_url: ""  # https://raw.githubusercontent.com/<org>/<frontier>/main/RELEASES.json
   seed:
     releases_url: ""  # https://raw.githubusercontent.com/<org>/<seed>/main/RELEASES.json
+EOF
+fi
+
+# Seed scrub rules that name this deployment's owner, workspace and mail domain ().
+# Does NOT travel with the seed: a rule that names what it removes ships what it removes. The
+# engine expands the manifest's `local_overlay` placeholder from this file. Per-file guard: a
+# populated overlay is never clobbered on reseed.
+if seed_needed "$WORLD/config/seed-local-scrub.yaml"; then cat > "$WORLD/config/seed-local-scrub.yaml" << 'EOF'
+# Deployment-local seed scrub rules (WORLD overlay). Read by core/scripts/_seed_local_overlay.py,
+# which expands core/config/seed-manifest.yaml's `local_overlay` placeholder in place.
+# Empty = a plant from this deployment scrubs nothing of this kind.
+# rules: global_regex entries, same schema as the manifest's transformations, for example
+#   - id: L1
+#     type: global_regex
+#     pattern: 'Example-Owner'
+#     replacement: 'user'
+#     applies_to: ["**/*"]
+rules: []
+# sentinels: literal tokens a clean plant must not contain; seed-path-self-reference-scan.sh
+# (seed-verify check 7) reads them at run time.
+sentinels: []
 EOF
 fi
 echo "  Seeded world/config/ stub overlay files (empty defaults)"
@@ -569,6 +600,15 @@ echo "  Initialized team-state.yaml"
 if seed_needed "$WORLD/changelog.jsonl"; then
     touch "$WORLD/changelog.jsonl"
     echo "  Created changelog.jsonl"
+fi
+
+# --- 10b. Deletion record ---
+# One row per world file deleted on purpose (tree-conservation plan, Phase 3).
+# Unlike changelog.jsonl it SYNCS and is merge-registered (line union), so every
+# box holds every row. Append-only: never cap or rotate it.
+if seed_needed "$WORLD/deletions.jsonl"; then
+    touch "$WORLD/deletions.jsonl"
+    echo "  Created deletions.jsonl"
 fi
 
 # --- Done ---

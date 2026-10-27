@@ -284,7 +284,7 @@ def load_rows_authoritative_with_provenance(world_dir):
                         "roster": PROV_LOCAL_MIRROR})
     d = rows_dir(world_dir)
     # Roster from S3 unioned with local: discovers peers whose shard the local
-    # mirror never pulled (echo/zeta on cc-04) which load_rows cannot see.
+    # mirror never pulled (echo/zeta on a fleet box) which load_rows cannot see.
     names = set(local)
     roster = PROV_AUTHORITATIVE
     try:

@@ -43,9 +43,9 @@ Bash: `session-state-get.sh` → read output:
 4. Surface 1-2 pending questions or user goals (Step 4b)
 5. Process directives (Steps 5-7.5) if applicable
 6. **NEVER ask the user a question and wait for a response.** If you need user
-   input, write a pending question to `agents/<agent>/session/pending-questions.yaml`
-   (with `default_action` describing what you'll do autonomously) or create a
-   goal with `participants: [user]`. Then immediately continue to step 7.
+   input, file it as a goal with `participants: [user]` via `pending-questions-add.sh`
+   (with `default_action` describing what you'll do autonomously). Then
+   immediately continue to step 7.
 7. **Re-enter the loop**: `Skill('aspirations') with args='loop'`
    This is NOT optional. This Skill() call MUST be your FINAL action.
    NEVER produce text-only output after steps 4-6 without calling this.
@@ -240,7 +240,7 @@ mode's no-write contract is preserved.
 
 Bash: `bash core/scripts/pending-questions-read.sh --type priority-review --status pending`
 (Shape-tolerant reader — flattens the dict-wrapper / list-with-wrapper / bare /
- mixed on-disk shapes via _load_questions, rb-1786. Do NOT hand-roll a naive
+ mixed on-disk shapes in its own flatten, rb-1786. Do NOT hand-roll a naive
  top-level scan of the raw YAML: it silently SKIPS wrapper-nested entries,
  g-115-3039.)
 IF the returned JSON array is non-empty (a `type: priority-review`, `status: pending` entry exists):
@@ -273,8 +273,9 @@ IF the returned JSON array is non-empty (a `type: fresh-eyes-review`, `status: p
 - For the returned entries (excluding `type: priority-review` already surfaced above),
   weave 1-2 into conversation naturally
 - Or append: "By the way, I had a question: {question}"
-- When user answers, update status to `answered` and record the answer.
-  After status transitions to `answered` or `superseded`: `Bash: session-signal-set.sh pq-resolved`
+- When user answers, close it, never hand-edit: `Bash: bash core/scripts/pending-questions-close.sh --agent {pq.agent} --id {pq.id} --answered-by {who} --rationale "{answer}"`.
+  A closed goal is evicted 72 h later: encode an answer worth keeping now (`core/config/conventions/learning-routing.md`).
+  After it closes as answered or superseded: `Bash: session-signal-set.sh pq-resolved`
   (wakes any aspirations loop currently in blocked-sleep backoff; non-blocking)
 - **Stale user-gate clear (rb-2516 / g-115-1693).** If the answered pq was a
   user-DECISION question that gated a parked goal -- its `context` or
@@ -295,9 +296,9 @@ IF the returned JSON array is non-empty (a `type: fresh-eyes-review`, `status: p
 
 ### User Goal Reminders
 
-- Run `load-aspirations-compact.sh` → IF path returned: Read it
-  (compact data has IDs, titles, statuses, priorities, participants — no descriptions/verification)
-  Filter for goals with `participants` containing `user`
+- Run `load-aspirations-compact.sh` → IF path returned: Read it (IDs, titles, statuses,
+  priorities, participants)
+  Filter for goals with `participants` containing `user`, except a question's `carrier_goal`
 - Mention relevant ones in context
 - Occasionally: "There are {N} items waiting for your input — ask me about them anytime."
 
@@ -1283,24 +1284,11 @@ plumbing.
 
 ## Pending Questions Queue Format
 
-When the agent needs user input during autonomous operation, it writes to `agents/<agent>/session/pending-questions.yaml` instead of blocking:
-
-```yaml
-questions:
-  - id: pq-001
-    date: "YYYY-MM-DD"
-    context: "goal or skill context"
-    question: "What the agent needs to know"
-    default_action: "What the agent will do autonomously"
-    status: pending  # pending | answered | superseded
-    answer: null
-Bash: echo "respond phase documented"
-```
-
-- **pending**: awaiting user response (agent proceeds with default_action)
-- **answered**: user provided an answer (agent incorporates on next loop iteration)
-- **superseded**: agent resolved the situation before user answered
-- ID format: `pq-NNN` (zero-padded 3-digit, monotonically increasing)
+When the agent needs user input during autonomous operation it files a goal instead of blocking:
+`pending-questions-add.sh` creates a user-participant goal keyed `origin_signal pending_question:<id>` and the
+agent proceeds with its `default_action`. Never add to `agents/<agent>/session/pending-questions.yaml` (legacy:
+existing entries are still read and closed). Status: **pending** (awaiting the user), **resolved** (answered,
+via `pending-questions-close.sh`), **retired** (superseded or withdrawn).
 
 ## Return Protocol
 

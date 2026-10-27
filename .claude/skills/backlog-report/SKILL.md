@@ -47,9 +47,8 @@ Run these in parallel where possible:
    → Parse JSON → store as blocked_data
 
 4. Pending questions (user review items)
-   Read: agents/<agent>/session/pending-questions.yaml
-   → Parse YAML → filter status == "pending" → store as pending_questions[]
-   → IF file missing or empty: pending_questions = []
+   Bash: pending-questions-read.sh --status pending
+   → Parse JSON → store as pending_questions[]
 
 5. Active hypotheses
    Bash: pipeline-read.sh --stage active
@@ -80,7 +79,9 @@ Run these in parallel where possible:
      # ONLY to the "Goals Needing You" surface in section 3b — completed
      # records remain queryable via aspirations-read.sh for audit.
      ACTIONABLE_STATUSES = {"pending", "in-progress", "deferred", "blocked"}
-     all_user_goals = [g for g in <all goals> if "user" in g.participants]
+     # a question goal is listed once, as a question (read step 4), so it is not a "goal needing you" too
+     all_user_goals = [g for g in <all goals> if "user" in g.participants
+                       and g.goal_id not in {q.carrier_goal for q in pending_questions}]
      user_goals = [g for g in all_user_goals if g.status in ACTIONABLE_STATUSES]
      # Counts for the render-time note (used in section 3b):
      total_user_routed = len(all_user_goals)
@@ -347,7 +348,7 @@ Do NOT instead add `agents/<agent>/BACKLOG.md` to `allowed_path()` in the
 scanner. That blinds the scanner to every FUTURE secret rendered into this file,
 which is the same laundering path with the alarm switched off.
 
-MEASURED 2026-08-12 (alpha, hostname cc-04, uname -r 6.8.0-137-generic), which
+MEASURED 2026-08-12 (alpha, uname -r 6.8.0-137-generic), which
 is why this step exists: `world/aspirations.jsonl` carried **8 distinct
 real-shaped AWS access key ids** (plus AWS's published documentation-placeholder
 key id, deliberately not reproduced here — writing that literal into this file
@@ -413,8 +414,8 @@ Aspirations:
 Blocked: {N} goals, {B} bottlenecks
 Hypotheses: {H} ready to test
 
-Read agents/<agent>/session/pending-questions.yaml
-IF any entry has type: "priority-review" AND status: "pending":
+Bash: pending-questions-read.sh --type priority-review --status pending
+IF the array has entries:
   Bash: echo "Priority review pending — run /priority-review to reorder"
 
 Full report written to: {absolute_path_to_agents/<agent>/BACKLOG.md}

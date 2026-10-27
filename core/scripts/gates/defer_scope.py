@@ -73,7 +73,7 @@ SENTINEL = "UNKNOWN"
 # The shared scope superset. Every lane's subset is drawn from here, so a
 # token means the same thing in all four lanes.
 #
-# Derived from the LIVE defer corpus on 2026-08-09 (bravo, hostname cc-05,
+# Derived from the LIVE defer corpus on 2026-08-09 (bravo,
 # uname -r 6.8.0-136-generic), not invented: the 17 credential-lane eligible
 # defers and the precondition lane's free-form population were read and
 # grouped. Tokens that already existed in VALID_USER_LEG_SCOPES were REUSED
@@ -144,7 +144,7 @@ _PATTERNS = (
     # supporting evidence for an unrelated block, so the citation is not the
     # prohibition (guard-2860). Removing it was necessary and not sufficient.
     # Measured over all 41 non-terminal defers carrying a defer_reason (bravo,
-    # hostname cc-05, uname -r 6.8.0-136-generic, 2026-08-09), the surviving
+    # uname -r 6.8.0-136-generic, 2026-08-09), the surviving
     # alternation won on 4 and was WRONG on all 4 — zero true positives:
     #     'must not'   an ssh-unreachable block; the phrase is in a
     #                            note saying a future sweep must not kill this

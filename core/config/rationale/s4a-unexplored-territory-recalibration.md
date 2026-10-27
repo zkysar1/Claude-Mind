@@ -14,8 +14,8 @@ information:
 
 | date | box | reading |
 |---|---|---|
-| 2026-08-11 | zeta, cc-02, 6.8.0-136-generic | 57 of 65 = **88%** |
-| 2026-09-06 | echo, cc-03, 6.8.0-138-generic | 60 of 72 = **83.3%** |
+| 2026-08-11 | zeta, 6.8.0-136-generic | 57 of 65 = **88%** |
+| 2026-09-06 | echo, 6.8.0-138-generic | 60 of 72 = **83.3%** |
 
 Same non-discriminating signature `g-115-1410` removed from S2a (93%) and S2b (96%);
 S4a was left out of that pass. Under `max_signals_per_scan: 10` a permanently-firing
@@ -63,7 +63,7 @@ been updated within the window.** No goal categories are read, so outcome 1 of
 g-115-3996 ("no longer differences tree node keys against goal category strings") is
 satisfied structurally rather than by tuning.
 
-Measured on the live tree (echo, cc-03, 6.8.0-138-generic, 2026-09-06, 1576 nodes /
+Measured on the live tree (echo, 6.8.0-138-generic, 2026-09-06, 1576 nodes /
 72 L2 roots):
 
 | window | flagged | share |

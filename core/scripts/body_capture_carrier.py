@@ -531,7 +531,7 @@ def read_carriers(state_dir, backend, world_dir=None, skipped=None) -> dict:
         # pending-body-merges/` location, in ADDITION to the world root.
         #
         # This block first said the legacy read was omitted "deliberately", on
-        # two premises. MEASURED FROM cc-09 AGAINST THE AUTHORITATIVE STORE the
+        # two premises. MEASURED FROM A FLEET BOX AGAINST THE AUTHORITATIVE STORE the
         # same day (alpha worker Body, SID 2fda1f3e, `uname -r`
         # 6.8.0-138-generic, own-cloud), BOTH ARE FALSE:
         #
@@ -539,7 +539,7 @@ def read_carriers(state_dir, backend, world_dir=None, skipped=None) -> dict:
         #      there." The store holds FOUR legacy carriers for alpha —
         #      1dc6fc35 (713,285 B), 9a35daca (669,705 B), cd5fd3b9 (784,595 B),
         #      d1aec55b (1,551,282 B) = 3,718,867 B / 1,632 flagged entries —
-        #      and 9a35daca is the cc-08 Body whose close logged
+        #      and 9a35daca is the Body whose close logged
         #      `result=marked-push-failed` on 2026-09-01. Newest store write
         #      2026-08-27T16:59:39Z, independently reproducing 's
         #      "frozen since 08-27" from a different box. (WHY those pushes

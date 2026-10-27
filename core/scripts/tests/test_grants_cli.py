@@ -49,7 +49,7 @@ def _rows(path):
 
 
 FIRST = {"from_env": "alpha-base", "to_env": "vinheim-env",
-         "approved_by": "user", "approved_at": "2026-09-06T22:00:00",
+         "approved_by": "example-owner", "approved_at": "2026-09-06T22:00:00",
          "scope": "/"}
 
 
@@ -132,7 +132,7 @@ def test_a_cycle_is_refused_at_creation(tmp_path, capsys):
     rc, _ = _run(["--store", p, "add"], json.dumps(FIRST), capsys)
     assert rc == 0
     back = {"from_env": "vinheim-env", "to_env": "alpha-base",
-            "approved_by": "user", "approved_at": "2026-09-06T22:00:00"}
+            "approved_by": "example-owner", "approved_at": "2026-09-06T22:00:00"}
     rc, out = _run(["--store", p, "add"], json.dumps(back), capsys)
     assert rc == 2
     assert any(v.startswith("G4") for v in out["violations"])

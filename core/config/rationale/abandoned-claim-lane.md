@@ -86,7 +86,7 @@ Three defects, all in the wrapper, all invisible to a unit-tested pure predicate
 `--reason` must accompany `--reason-kind`, apply must not be gated on output
 mode, and the marker must appear in both.
 
-Found and fixed 2026-09-05 (echo, cc-03) on the lane's second live run, against
+Found and fixed 2026-09-05 (echo) on the lane's second live run, against
 a real finding: `g-326-280` (HIGH) had sat `in-progress` under bravo's claim for
 **63.9 h** with no in-flight row, while bravo was alive and in flight on a
 different goal — the "alive agent holding an abandoned claim" case above, seen a

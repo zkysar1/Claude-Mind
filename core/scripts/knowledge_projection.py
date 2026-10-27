@@ -1,6 +1,3 @@
-# domain-leak-exempt: projection redaction patterns enumerate framework id shapes
-# (rb-/guard-/g- ids, *.sh/*.py) as REGEXES to strip them from kid-facing output —
-# they are functional, not illustrative. All domain/agent specifics are INJECTED.
 """KnowledgeProjection — the durable-store analogue of zak-code's SafeEventProjection.
 
 Transforms the Mind's accumulated knowledge stores (tree nodes, reasoning-bank
@@ -24,6 +21,11 @@ leave the box (PEARL §10.3). Two filters, then redaction:
      CATEGORY against the domain allowlist — an ALLOWLIST, never a denylist, so an
      untagged framework entry fails CLOSED (suppressed) rather than leaking. A
      guardrail must also be one the resident still follows (:func:`is_active_guardrail`).
+   - What the resident filed ITSELF (:func:`is_resident_authored`) is shown whatever its
+     category. The note tools write the topic slug as the category and no tree node
+     carries a slug as its top-level name, so the category cut alone hid all of it
+     (g-374-947). The way in is a positive provenance mark, not a looser category rule:
+     an entry without one still fails CLOSED.
 
 2. Redaction — every exposed string passes through :func:`redact`: filesystem paths →
    ``[path]``, known agent names → "the agent", framework ids (rb-N / guard-N / g-N-N /
@@ -56,9 +58,36 @@ from dataclasses import dataclass, field
 #: single reliable "this is cognitive plumbing" signal (path-segment based).
 FRAMEWORK_TREE_ROOT = "system"
 
+#: The three domain headings a provisioned vessel's tree is seeded with, each an empty
+#: ``<name>.md`` beside the index, next to the framework root's own ``system.md`` (listed on
+#: two seeded vessels, 2026-10-26). They exist whether or not the resident ever wrote a note,
+#: so a count that includes them reads 3 on a vessel that has learned nothing. Only the
+#: exporter's tree count of what a vessel holds (``knowledge-export.py``, ) leaves
+#: them out; the exposure cut itself still treats them as ordinary domain nodes.
+SEEDED_TREE_ROOTS: tuple[str, ...] = ("execution", "intelligence", "performance")
+
 #: reasoning-bank ``applies_to`` values that represent domain learning (exposed). Every
 #: other value ("framework", "specific", or missing) is suppressed — fail closed.
 _EXPOSED_APPLIES_TO = frozenset({"domain", "any"})
+
+#: ``source`` the resident's note tools stamp on every guardrail they file, and that any
+#: hypothesis or lesson may carry to claim the same provenance. A POSITIVE mark: the
+#: framework's own writers put a goal id or a method in ``source``, and this value is on
+#: none of the 7,291 guardrails and 12,967 lessons of the framework corpus (measured
+#: 2026-10-24), so no framework entry carries it by accident.
+RESIDENT_SOURCE = "autonomous-research"
+
+#: ``source`` the member-edit applier stamps on the successor it writes when a member
+#: corrects a guardrail (``knowledge-edit-apply.py`` TRIGGER_SOURCE; a test ties the two
+#: names together). The successor is the member's own text in the category of a rule the
+#: member could already see, so it stays shown. Without this a correction would vanish
+#: from the member's own view the moment it landed.
+MEMBER_EDIT_SOURCE = "member-edit"
+
+#: The ``position`` the hypothesis note tool writes. Pipeline rows carry no ``source``, so
+#: this prefix is how a hypothesis filed without a stamp is recognised: 13 of 13 rows of
+#: the oldest resident store (2026-08) carry it and 0 of the 279 framework rows do.
+_RESIDENT_HYPOTHESIS_POSITION = "open question captured while researching "
 
 #: Front-matter keys of an agent ``self.md`` that may reach a customer. An ALLOWLIST,
 #: fail-closed like every other cut in this module: a key absent from this set is
@@ -109,7 +138,7 @@ _GOAL_HANDLE_HEX = 16
 #: agent directory, not from the world stores, so it is non-zero on a world whose four
 #: knowledge stores all failed to project. Folding it into that check would let a
 #: genuinely broken export pass the very gate that exists to catch it — the failure
-#: g-368-34 built the refusal for, and the one guard-5144 records 13 sidecars living in.
+#:  built the refusal for, and the one guard-5144 records 13 sidecars living in.
 KNOWLEDGE_COUNT_KEYS: tuple[str, ...] = ("tree", "hypotheses", "guardrails", "lessons")
 
 #: Cap on the projected purpose text. A self.md runs 44-55 KB; the identity statement
@@ -152,11 +181,14 @@ PROGRAM_EXPOSED_FM_FIELDS = frozenset({"created", "last_updated"})
 #: is not the filter -- the markers are.
 _PROGRAM_PURPOSE_CAP = 1200
 
+#: A framework goal id (g-NNN-NN). Named because :func:`is_resident_authored` reads it too.
+_GOAL_ID_RE = re.compile(r"\bg-\d+-\d+\b")
+
 #: Framework-id shapes stripped from any exposed string. These are internal handles
 #: (reasoning-bank / guardrail / goal ids, script filenames) — noise and mild leakage
 #: to a kid. Order matters: strip compound ids before bare tokens.
 _ID_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bg-\d+-\d+\b"),             # goal ids g-NNN-NN
+    _GOAL_ID_RE,                              # goal ids g-NNN-NN
     re.compile(r"\b(?:rb|guard|sig|sa|bel|sq|asp|pt|trans)-\d+\b", re.IGNORECASE),
     # Source/config filenames, incl. an optional :NNN line suffix (e.g. Driver.java:1718).
     # A code-file reference is never legitimate kid-facing domain content, so stripping it
@@ -349,7 +381,7 @@ _ABS_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|/)[\w.\-\\/]{2,}")
 
 #: A whole token that is prose, not a path: two plain words (letters only) joined by one slash
 #: ("and/or", "dev/main", "TCP/IP") or a run of numbers ("9/30/2026", "3/4"). The loose pattern
-#: above used to turn these into "and[path]" and "9[path]" (measured 2026-09-30, g-335-1726: 897
+#: above used to turn these into "and[path]" and "9[path]" (measured 2026-09-30, : 897
 #: of 1,162 editable-size wiki bodies on one box), and a row so altered cannot be corrected by
 #: its member (:func:`is_unredacted`). A two-word directory ("core/scripts") has the same shape as
 #: "dev/main", so it is kept whole too. A digit, hyphen or underscore is what an identifier
@@ -477,6 +509,63 @@ def is_exposed_by_category(entry: Mapping[str, object], allow: frozenset[str]) -
     return bool(tl) and tl in allow
 
 
+#: The stored text of a stamped record that is read for a framework goal id, per kind. A
+#: guardrail's ``rule`` is read although a member edit "writes" it, because an edit lands
+#: as a retired record plus a ``member-edit`` successor, and the successor never reaches
+#: this probe (see :func:`is_resident_authored`). A hypothesis edit writes ``claim`` in
+#: place, so ``claim`` is deliberately not read.
+_PROVENANCE_PROBE_FIELDS: dict[str, tuple[str, ...]] = {
+    "guardrail": ("rule",),
+    "hypothesis": ("title", "prediction"),
+    "lesson": ("title", "content", "failure_lesson"),
+}
+
+
+def cites_framework_goal(kind: str, entry: Mapping[str, object]) -> bool:
+    """Whether the stored text of ``entry`` names a framework goal id (``kind`` as in
+    :func:`is_resident_authored`; any other kind reads no text and returns False)."""
+    return any(
+        _GOAL_ID_RE.search(str(entry.get(f) or "")) for f in _PROVENANCE_PROBE_FIELDS.get(kind, ())
+    )
+
+
+def is_resident_authored(kind: str, entry: Mapping[str, object]) -> bool:
+    """Whether the resident filed ``entry`` itself, so it is shown whatever its category.
+
+    ``kind`` is ``"guardrail"``, ``"hypothesis"`` or ``"lesson"``; any other kind is
+    refused, as is an entry with no category or one under the framework subtree. The note
+    tools write the topic slug as the category, which no tree node carries as its
+    top-level name, so :func:`is_exposed_by_category` alone hid everything the resident
+    filed (g-374-947: the one lever run surfaced 1 of 2 hypotheses and 1 of 3 guardrails).
+    A POSITIVE provenance mark keeps the cut fail-closed: an entry with none of them stays
+    hidden exactly as before. Any one of these marks is enough:
+
+    - ``source`` is :data:`RESIDENT_SOURCE`, which the guardrail note tool stamps.
+    - ``source`` is :data:`MEMBER_EDIT_SOURCE`: the successor of a guardrail the member
+      corrected, which carries the category of the rule the member could see.
+    - a hypothesis' ``position`` begins with the phrase its note tool writes.
+
+    A stamp is not enough when the record's own text cites a framework goal id. The
+    provisioner plants its birth guardrail through the SAME note tool, so that rule
+    carries the stamp too, and it names the goal that planted it (its idempotency marker).
+    It is cognitive plumbing, and a research note never cites a framework goal. The text
+    is read for stamped records only: a ``member-edit`` successor is the member's own
+    words and returns before the probe, so no edit can move an item out of the set.
+    """
+    probe = _PROVENANCE_PROBE_FIELDS.get(kind)
+    category = top_level_category(str(entry.get("category") or ""))
+    if probe is None or not category or category == FRAMEWORK_TREE_ROOT:
+        return False
+    source = str(entry.get("source") or "").strip()
+    if source == MEMBER_EDIT_SOURCE:
+        return True
+    filed = source == RESIDENT_SOURCE or (
+        kind == "hypothesis"
+        and str(entry.get("position") or "").startswith(_RESIDENT_HYPOTHESIS_POSITION)
+    )
+    return filed and not cites_framework_goal(kind, entry)
+
+
 def is_active_guardrail(entry: Mapping[str, object]) -> bool:
     """A guardrail the resident still follows: ``status`` is exactly ``"active"``.
 
@@ -490,13 +579,13 @@ def is_active_guardrail(entry: Mapping[str, object]) -> bool:
 
 
 #: The field a member's forget stamps on a hypothesis record, holding the UTC instant of the
-#: forget (g-335-1726). A pipeline record is never deleted and its lifecycle only moves
+#: forget (). A pipeline record is never deleted and its lifecycle only moves
 #: forward, so a forgotten hypothesis stays where it is with its statement blanked, and this
 #: marker is what takes it out of the exposed set.
 FORGOTTEN_FIELD = "forgotten_at"
 
 #: The field a member's undo stamps on a hypothesis record, holding the UTC instant the undo
-#: began (g-335-1726 u7a). It never decides what is shown: :func:`is_forgotten` reads only the
+#: began ( u7a). It never decides what is shown: :func:`is_forgotten` reads only the
 #: marker above. It exists so the pipeline merge can order an undo against a stale copy of the
 #: forget it reversed. A record whose marker was cleared carries no trace of the forget, so
 #: without this stamp a copy that still holds the forget cannot be told from a newer one.
@@ -510,6 +599,35 @@ def is_forgotten(entry: Mapping[str, object]) -> bool:
     rather than showing it.
     """
     return bool(entry.get(FORGOTTEN_FIELD))
+
+
+def exposure_candidate(kind: str, entry: Mapping[str, object]) -> bool:
+    """Whether the exposure design means a member to see ``entry``, before the gate under test.
+
+    ``kind`` is ``"guardrail"``, ``"hypothesis"`` or ``"lesson"``; any other kind is False.
+    Only the cuts that are by design apply: the lifecycle one (a guardrail still active, a
+    hypothesis not forgotten, a lesson scoped to the domain), a real category (the framework
+    subtree and an untagged record are hidden on purpose), and no framework goal id in the
+    stored text (:func:`cites_framework_goal`: the provisioner's birth guardrail is one).
+    The category allowlist and the provenance mark are left out ON PURPOSE. They are the
+    gate :func:`exposure_counts` measures, and applying them here would make every gap zero
+    by construction.
+    """
+    if kind == "guardrail":
+        live = is_active_guardrail(entry)
+    elif kind == "hypothesis":
+        live = not is_forgotten(entry)
+    elif kind == "lesson":
+        live = is_exposed_reasoning(entry)
+    else:
+        return False
+    category = top_level_category(str(entry.get("category") or ""))
+    return (
+        live
+        and bool(category)
+        and category != FRAMEWORK_TREE_ROOT
+        and not cites_framework_goal(kind, entry)
+    )
 
 
 # ── projections (shape-preserving) ───────────────────────────────────────────
@@ -609,7 +727,7 @@ def _goal_id_of(goal: Mapping[str, object]) -> str:
 
 
 def handle_inputs_present(secret: str, environment_id: str) -> bool:
-    """Whether a box holding these two values can key ANY handle (g-335-1726).
+    """Whether a box holding these two values can key ANY handle ().
 
     The provisioning half of the emptiness guard :func:`goal_handle` and :func:`item_handle`
     both apply, as one rule: the secret counts as given unstripped, and ``environment_id``
@@ -671,7 +789,7 @@ def goal_handle(goal_id: str, secret: str, environment_id: str = "") -> str:
     return hmac.new(key.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:_GOAL_HANDLE_HEX]
 
 
-#: The knowledge-item kinds a member can address (g-335-1726): a wiki node, a hypothesis
+#: The knowledge-item kinds a member can address (): a wiki node, a hypothesis
 #: and a guardrail. The same three stores :func:`project` exposes by one predicate.
 KNOWLEDGE_ITEM_KINDS = ("node", "hypothesis", "guardrail")
 
@@ -964,13 +1082,76 @@ def _exposed_knowledge(
     member can SEE and what a member can ADDRESS are one set by construction (rb-10157,
     the same tie :func:`_exposed_goal` makes for goals). A guardrail is cut by status as
     well as category, so a superseded rule leaves both sets. A hypothesis is cut by its
-    forgotten marker as well as category, so a forgotten one leaves both.
+    forgotten marker as well as category, so a forgotten one leaves both. An entry the
+    resident filed itself is let in by :func:`is_resident_authored` whatever its category,
+    and does not depend on ``allow``: a tree that cannot be read empties the allowlist
+    and used to take every other store down with it (guard-5157).
     """
     nodes = [n for n in tree_nodes if is_domain_tree_node(str(n.get("category") or n.get("file") or ""))]
     allow = domain_categories(nodes)
-    hyps = [h for h in hypotheses if is_exposed_by_category(h, allow) and not is_forgotten(h)]
-    guards = [g for g in guardrails if is_active_guardrail(g) and is_exposed_by_category(g, allow)]
+    hyps = [
+        h for h in hypotheses
+        if (is_exposed_by_category(h, allow) or is_resident_authored("hypothesis", h))
+        and not is_forgotten(h)
+    ]
+    guards = [
+        g for g in guardrails
+        if is_active_guardrail(g)
+        and (is_exposed_by_category(g, allow) or is_resident_authored("guardrail", g))
+    ]
     return nodes, allow, hyps, guards
+
+
+def _is_exposed_lesson(entry: Mapping[str, object], allow: frozenset[str]) -> bool:
+    """THE exposure predicate for a reasoning-bank entry, given the domain allowlist.
+
+    Read by :func:`project`, which publishes these lessons, and by :func:`exposure_counts`,
+    which measures what this cut leaves out.
+    """
+    return is_exposed_reasoning(entry) and (
+        is_exposed_by_category(entry, allow) or is_resident_authored("lesson", entry)
+    )
+
+
+def exposure_counts(
+    *,
+    tree_nodes: Iterable[Mapping[str, object]],
+    hypotheses: Iterable[Mapping[str, object]],
+    guardrails: Iterable[Mapping[str, object]],
+    reasoning: Iterable[Mapping[str, object]],
+) -> dict[str, dict[str, int]]:
+    """Per record store, what it holds against what :func:`project` publishes ().
+
+    Returns ``{"hypotheses"|"guardrails"|"lessons": {"present": n, "exported": m}}``.
+    ``present`` counts the records :func:`exposure_candidate` keeps; ``exported`` counts those
+    the projection publishes, taken from the same predicates the projection runs
+    (:func:`_exposed_knowledge`, :func:`_is_exposed_lesson`) so the two cannot disagree about
+    what is exposed. A record the projection publishes but the by-design cuts do not keep (an
+    allowlisted-category guardrail that cites a goal id) is not counted on either side.
+    ``present - exported`` is what the gate dropped from a live, real-category record.
+
+    The three stores only: the tree is a directory of files, so the exporter counts it from
+    disk (``knowledge-export.py``).
+    """
+    hypotheses, guardrails, reasoning = list(hypotheses), list(guardrails), list(reasoning)
+    _nodes, allow, hyps, guards = _exposed_knowledge(tree_nodes, hypotheses, guardrails)
+    published = {
+        "hypotheses": {id(h) for h in hyps},
+        "guardrails": {id(g) for g in guards},
+        "lessons": {id(r) for r in reasoning if _is_exposed_lesson(r, allow)},
+    }
+    out: dict[str, dict[str, int]] = {}
+    for store, kind, records in (
+        ("hypotheses", "hypothesis", hypotheses),
+        ("guardrails", "guardrail", guardrails),
+        ("lessons", "lesson", reasoning),
+    ):
+        held = [r for r in records if exposure_candidate(kind, r)]
+        out[store] = {
+            "present": len(held),
+            "exported": sum(1 for r in held if id(r) in published[store]),
+        }
+    return out
 
 
 def _with_handle(
@@ -1051,7 +1232,7 @@ def project(
                 # fields — an ISO date carries no secret and no agent name, so passing it
                 # through the redactor would only risk mangling it.
                 # Consumer: a client rendering "what changed since your last visit"
-                # (g-335-1146). No client can compute that without a per-node date,
+                # (). No client can compute that without a per-node date,
                 # and the bundle-level generated_at/age_seconds describe the EXPORT, not
                 # the node. Emitted as "" when absent so the field's presence never
                 # implies a real timestamp — a consumer must treat "" as unknown, not old.
@@ -1061,7 +1242,7 @@ def project(
         _with_handle(bundle.tree[-1], "node", _node_key(n), item_handle_secret, environment_id)
         # A body the reader cut at its cap is not the stored body, so it is never offered
         # for correction: the member would replace the whole page with an edit of its first
-        # part, which the applier refuses (view_truncated). g-335-1726 finding 7.
+        # part, which the applier refuses (view_truncated).  finding 7.
         if not n.get("body_truncated"):
             _with_unredacted(bundle.tree[-1], body, redactor)
     for h in hyps:
@@ -1093,8 +1274,9 @@ def project(
         # class/constant/method identifiers in their prose that the id/path redaction does
         # not strip, and they are exactly the "cognitive plumbing" §10.3 suppresses. The
         # category allowlist (fail-closed, same as guardrails/hypotheses) is the reliable
-        # "learned about its research" signal; the intersection is the safe cut.
-        if is_exposed_reasoning(r) and is_exposed_by_category(r, allow):
+        # "learned about its research" signal; the intersection is the safe cut. The one
+        # other way in is the resident's own provenance mark, and applies_to still applies.
+        if _is_exposed_lesson(r, allow):
             bundle.lessons.append(
                 {
                     "title": redactor(str(r.get("title") or "")),
@@ -1152,6 +1334,13 @@ __all__ = [
     "domain_categories",
     "is_exposed_reasoning",
     "is_exposed_by_category",
+    "is_resident_authored",
+    "cites_framework_goal",
+    "exposure_candidate",
+    "exposure_counts",
+    "SEEDED_TREE_ROOTS",
+    "RESIDENT_SOURCE",
+    "MEMBER_EDIT_SOURCE",
     "is_active_guardrail",
     "FORGOTTEN_FIELD",
     "RESTORED_FIELD",

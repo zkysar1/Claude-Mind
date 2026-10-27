@@ -65,10 +65,10 @@ stays bounded. This costs a few minutes of /stop latency per day and saves multi
 
 Implementations (Lanes B + D, 2026-05-08):
 
-1. `core/scripts/pending-questions-sweep.sh` — single Python pass over
-   pending-questions.yaml; flips terminal-but-uncleaned entries, auto-resolves
-   no-op default_actions older than 14d, flags marginal cases for brief LLM review.
-   Wired into `core/config/consolidation-housekeeping.md` Step 2.8.
+1. (retired, g-115-13149 u7b-1c) the pending-questions sweep. An owner question is a
+   goal now, so the goal lifecycle and `pending-questions-close.sh` carry it, and
+   `core/config/consolidation-housekeeping.md` Step 2.8 is a stub. Its last reading
+   found nothing to act on (`core/config/rationale/precheck-gates.md`).
 2. `core/config/tree.yaml` `stop_mode_caps` — small fixed budget (5 decompose,
    1 redistribute, 2 distill, ≤1 elsewhere, sprout=0). Invoked via
    `/tree maintain --stop-mode` from `consolidation-housekeeping.md` Step 6.
@@ -129,8 +129,8 @@ signals on the same store):
 ## Autonomous Loop Rules
 
 - NEVER ask the user a question during RUNNING state -- not by any means.
-- If genuinely stuck: write to `agents/<agent>/session/pending-questions.yaml` with
-  `default_action`, EXECUTE the default action, and continue.
+- If genuinely stuck: file the question as a goal (`pending-questions-add.sh`, with a
+  `--default-action`), EXECUTE the default action, and continue.
 - NEVER STOP for context concerns. Autocompact handles context. The loop runs
   until `/stop`.
 - NEVER defer or skip goals because of token cost or perceived expense.
@@ -143,12 +143,10 @@ they do not stop work to ask permission for every choice.
 
 - Make the best decision you can with available information. Act on it. Continue.
 - For significant decisions (architectural choices, deployment strategies, trade-off
-  calls), log the decision for user review:
-  1. Pending question (`agents/<agent>/session/pending-questions.yaml`) with status `pending`,
-     the decision already executed as `default_action`, and question framed as
-     "I decided X because Y -- override if you disagree."
-  2. User-participant goal with `participants: [user]` for decisions needing
-     deeper user review.
+  calls), log the decision for user review as a user-participant goal
+  (`pending-questions-add.sh`): the decision already executed as `--default-action`,
+  the question framed as "I decided X because Y -- override if you disagree."
+  This is the only mechanism (`.claude/rules/self.md`).
 - The user reviews these retroactively. If they disagree, they will tell you.
 - NEVER block on a decision. The cost of a reversible wrong call is far lower
   than the cost of stopping the loop to ask.

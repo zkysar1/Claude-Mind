@@ -1,5 +1,4 @@
-"""Behaviour + CLI-parity tests for the aspiration-supply gate (g-357-82 / g-357-83).
-# domain-leak-exempt: the replay fixture is a real deployment's portfolio (fantasy-football coaching world, 2026-09-02) — the gate must be pinned against the records that motivated it, not a paraphrase.
+"""Behaviour + CLI-parity tests for the aspiration-supply gate ( / ).
 
 The portfolio below is what one deployment's idle path produced in six days:
 nine self-generated aspirations restating one idea, three of them stamped
@@ -19,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-# g-357-87: every gated fixture now carries a dated needle. Dynamic (guard-566).
+# : every gated fixture now carries a dated needle. Dynamic (guard-566).
 NEEDLE_BY = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d")
 YESTERDAY = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
 
@@ -240,7 +239,7 @@ def test_unblock_aspiration_may_name_the_blocker_but_still_owes_referents():
     assert {f["check"] for f in r2["failures"]} == {"referents_unverified"}
 
 
-# --- g-357-87: dated needle, self-referential gap, cited-overlap delta -------------
+# --- : dated needle, self-referential gap, cited-overlap delta -------------
 
 ASP_009 = {"id": "asp-009", "title": "Draft Strategy & Expected Value Framework for the 2026 draft",
            "motivation": "Build a draft strategy framework with expected value by pick and position tiers for the 2026 fantasy draft.",

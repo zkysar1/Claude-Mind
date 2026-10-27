@@ -32,6 +32,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import _seed_transforms as xform  # noqa: E402
+from _seed_local_overlay import expand_local_overlays  # noqa: E402  ()
 from _exec_bits import (  # noqa: E402  (; index-level carry + verify )
     carry_exec_bit, carry_index_exec_bits, index_exec_map, verify_index_exec_bits,
 )
@@ -57,6 +58,10 @@ def load_manifest(path: Path) -> dict:
         m = yaml.safe_load(f)
     if not isinstance(m, dict):
         raise ValueError(f"Manifest at {path} is not a YAML mapping")
+    # Rules whose patterns name the deployment's owner live in a world-local overlay, not in the
+    # shipped manifest; expand its placeholder here so every reader of the list sees the same rules.
+    if isinstance(m.get("transformations"), list):
+        m["transformations"] = expand_local_overlays(m["transformations"])
     return m
 
 
@@ -774,12 +779,31 @@ _ORPHAN_SCAN_SKIP_TOP = {
                             # this hardcoded name surviving future layout renames.
 }
 
+# Dated readings and baselines ledgers (): per-box measurements (hostnames,
+# kernel strings, fleet provenance) appended by cadence rituals. They LEFT core/config
+# on 2026-10-22 () — they now live in the deployment's world/ storage root
+# (world/readings/, gitignored), so a plant can no longer ship them from the source
+# tree. This list is the LEGACY-DESTINATION preservation: a plant destination that
+# still carries a pre-move copy at the old path keeps it (never overwritten, never
+# swept as an orphan). promotion-preflight.DEPLOYMENT_LOCAL repeats this list because
+# the preflight does not import the engine; test_seed_deployment_ledgers_excluded.py
+# pins all three together.
+_DEPLOYMENT_LEDGER_FILES = frozenset({
+    "core/config/completion-report-coverage-readings.md",
+    "core/config/felt-sense-readings.md",
+    "core/config/fresh-eyes-shard-readings.md",
+    "core/config/replay-instrument-readings.md",
+    "core/config/run-full-suite-baselines.md",
+    "core/config/strategic-scan-readings.md",
+})
+
 # ── Unified deployment-local preservation (single source of truth) ──
 # Files that legitimately differ per deployment and MUST survive transplant.
 # Union of the three previously-independent lists (orphan-preserve, verify-
 # leak-check, promotion-preflight DEPLOYMENT_LOCAL). Consulted by BOTH
 # do_clean_cruft and do_remove_orphans via _is_preserved_at_dest.
 _DEPLOYMENT_LOCAL_FILES = {
+    *_DEPLOYMENT_LEDGER_FILES,
     ".env.local",
     ".claude/settings.local.json",
     "CLAUDE.md",
@@ -843,6 +867,40 @@ def _is_preserved_at_dest(rel: str, extra_tops=frozenset()) -> bool:
         if rel == op_dir or rel.startswith(op_dir + "/"):
             return True
     return False
+
+
+def _validate_registry_removals(entries) -> list:
+    """Normalize an explicit list of registry entries to REMOVE at a destination.
+
+    The seed no longer carries deployment registry entries (g-373-124) and the orphan
+    sweep preserves the ones already at a destination, so an entry that reached a
+    destination before the filter existed stayed there for good (g-115-13016). This
+    list is the operator's way to retire one: every entry must be a deployment registry
+    entry (`core/config/environments/<name>.yaml`, not the generic local.yaml), and
+    anything else raises, so a typo or a hostile list can never delete another path.
+    Blank lines and `#` comment lines are skipped.
+    """
+    out = []
+    for raw in entries or ():
+        rel = str(raw).strip().replace("\\", "/")
+        if not rel or rel.startswith("#"):
+            continue
+        if not is_deployment_registry_entry(rel):
+            raise ValueError(
+                "not a deployment registry entry (core/config/environments/<name>.yaml, "
+                "except the generic local.yaml): %r" % rel)
+        if rel not in out:
+            out.append(rel)
+    return out
+
+
+def read_registry_removals(path) -> list:
+    """Read the operator's removal list (one repo-relative path per line).
+
+    A missing or unreadable file RAISES: an operator who named a list expects it applied,
+    and an empty fallback would let the plant proceed as though nothing was asked.
+    """
+    return _validate_registry_removals(Path(path).read_text(encoding="utf-8").splitlines())
 
 
 def _read_conf_path_key(conf: Path, want_key: str):
@@ -1082,7 +1140,7 @@ def _living_dest_preserve_predicate(dest_root: Path, source_skill_names=None):
 
 
 def do_remove_orphans(dest_root: Path, manifest: dict, source_root: Path,
-                      dry_run: bool = False) -> dict:
+                      dry_run: bool = False, registry_removals=()) -> dict:
     """Remove files at destination that are NOT in the manifest-resolved include set.
 
     Semantics: destination = mirror of (manifest ∩ source). Files that exist at
@@ -1107,12 +1165,21 @@ def do_remove_orphans(dest_root: Path, manifest: dict, source_root: Path,
     Note `do_backup()` does not cover this case — it archives the manifest
     include-set, i.e. the files that get OVERWRITTEN, never the ones deleted here.
 
+    `registry_removals` (g-115-13016) names deployment registry entries the operator
+    wants GONE from the destination. They are the one case where a preserved path is
+    swept: each goes through the same archive-verify-receipt-delete sequence as any
+    orphan, and nothing else about preservation changes. Validated by
+    _validate_registry_removals (raises on any non-registry path). The result gains
+    "explicit_registry_removals": the listed entries that were present at the dest.
+
     Returns {"removed": [...], "kept_preserved_count": <int>, "dry_run": bool,
-    "archive": {"archived", "path", "verified", "count", "bytes", "failures"}}
+    "archive": {"archived", "path", "verified", "count", "bytes", "failures"},
+    "explicit_registry_removals": [...]}
     — note the preserved paths are returned as a COUNT, not a list (callers
     needing the preserved sublist must recompute it; see do_plan §5).
     """
     expected = set(resolve_include_set(manifest, source_root))
+    explicit_removals = set(_validate_registry_removals(registry_removals))
 
     # Destination-owned skill protection (omni orphan-removal guard, 2026-06-06).
     # The destination may carry forged/domain skills absent from the source
@@ -1149,6 +1216,12 @@ def do_remove_orphans(dest_root: Path, manifest: dict, source_root: Path,
         try:
             rel = str(path.relative_to(dest_root)).replace("\\", "/")
         except ValueError:
+            continue
+        # An explicitly listed registry entry is swept even though it is preserved
+        # (). It can never be in `expected`: the seed carries no deployment
+        # registry entries (walk_include_entry), and the list is validated to those.
+        if rel in explicit_removals:
+            candidates.append(rel)
             continue
         if _is_preserved_at_dest(rel, store_tops):
             preserved.append(rel)
@@ -1264,6 +1337,7 @@ def do_remove_orphans(dest_root: Path, manifest: dict, source_root: Path,
                          "destination = manifest AND source).",
             "enumerated": len(candidates),
             "archived_verified": len(verified_rels),
+            "explicit_registry_removals": sorted(explicit_removals & set(candidates)),
             "failures": failures,
             "entries": entries,
             "restore": {
@@ -1320,7 +1394,8 @@ def do_remove_orphans(dest_root: Path, manifest: dict, source_root: Path,
                 pass
 
     return {"removed": sorted(removed), "kept_preserved_count": len(preserved),
-            "dry_run": dry_run, "archive": archive}
+            "dry_run": dry_run, "archive": archive,
+            "explicit_registry_removals": sorted(explicit_removals & set(candidates))}
 
 
 # ============================================================================
@@ -1728,7 +1803,7 @@ def _cruft_protection_class(rel: str, forged_prefixes: set,
 
 
 def do_plan(source_root: Path, dest_root: Path, manifest: dict,
-            living_prod: bool = False) -> dict:
+            living_prod: bool = False, registry_removals=()) -> dict:
     """Read-only blast-radius plan for a prospective seed-plant to *dest_root*.
 
     Returns a JSON-serializable dict with six sections + a verdict. NEVER
@@ -1872,7 +1947,8 @@ def do_plan(source_root: Path, dest_root: Path, manifest: dict,
     # forged-skill-wipe class closed by commit 3e3a7a5d7). Note a skill can be
     # BOTH preserved here (orphan sweep) AND deletable in §2 (a cruft pattern
     # matches it and --living-prod was not passed) — two distinct sweep steps.
-    orphan = do_remove_orphans(dest_root, manifest, source_root, dry_run=True)
+    orphan = do_remove_orphans(dest_root, manifest, source_root, dry_run=True,
+                               registry_removals=registry_removals)
     real_orphans = orphan.get("removed", [])
     # Itemize every dest skill dir orphan-removal preserves though it is absent
     # from the source include set: registry-forged AND SKILL.md-present
@@ -2096,12 +2172,19 @@ def _parse_args():
     sp.add_argument("--preserve-deployment-local", action="store_true",
                     help="Guard deployment-local and domain files from deletion")
 
+    # Validate-only: lets the plant refuse a bad removal list BEFORE it mutates anything.
+    sp = sub.add_parser("check-registry-removals")
+    sp.add_argument("--remove-registry-entries", dest="remove_registry_entries", required=True)
+
     sp = sub.add_parser("remove-orphans")
     sp.add_argument("--manifest", required=True)
     sp.add_argument("--source", default=str(PROJECT_ROOT))
     sp.add_argument("--dest", required=True)
     sp.add_argument("--dry-run", action="store_true",
                     help="Report orphans without deleting")
+    sp.add_argument("--remove-registry-entries", dest="remove_registry_entries", default=None,
+                    help="File listing deployment registry entries (one repo-relative path per "
+                         "line) to remove at the destination; archived before deletion")
 
     sp = sub.add_parser("verify-completeness")
     sp.add_argument("--manifest", required=True)
@@ -2154,6 +2237,9 @@ def _parse_args():
                     help="Model the preservation clean-cruft applies with --living-prod")
     sp.add_argument("--json", dest="as_json", action="store_true",
                     help="Emit the raw plan dict instead of the rendered report")
+    sp.add_argument("--remove-registry-entries", dest="remove_registry_entries", default=None,
+                    help="Model the removal of the registry entries listed in this file "
+                         "(see remove-orphans)")
 
     return p.parse_args()
 
@@ -2168,6 +2254,18 @@ def main():
         manifest_path = (PROJECT_ROOT / manifest_path).resolve()
 
     manifest = load_manifest(manifest_path) if manifest_path else None
+
+    # Explicit registry-entry removals (). Read ONCE and fail loudly: a list the
+    # operator named that cannot be read or holds a non-registry path stops the run at rc 2
+    # before anything is mutated.
+    registry_removals = []
+    removals_file = getattr(args, "remove_registry_entries", None)
+    if removals_file:
+        try:
+            registry_removals = read_registry_removals(removals_file)
+        except (OSError, ValueError) as exc:
+            print("ERROR: --remove-registry-entries %s: %s" % (removals_file, exc), file=sys.stderr)
+            sys.exit(2)
 
     if args.cmd == "build-plan":
         plan = build_plan(manifest, source_root)
@@ -2190,9 +2288,12 @@ def main():
         result = do_clean_cruft(dest_root, manifest, source_root=source_root,
                                 preserve_deployment_local=pdl)
         print(json.dumps(result, indent=2))
+    elif args.cmd == "check-registry-removals":
+        print(json.dumps({"entries": registry_removals}, indent=2))
     elif args.cmd == "remove-orphans":
         result = do_remove_orphans(dest_root, manifest, source_root,
-                                   dry_run=args.dry_run)
+                                   dry_run=args.dry_run,
+                                   registry_removals=registry_removals)
         print(json.dumps(result, indent=2))
     elif args.cmd == "verify-completeness":
         result = do_verify_completeness(dest_root, manifest, source_root)
@@ -2234,7 +2335,8 @@ def main():
             print(json.dumps({"count": len(files), "files": files}, indent=2))
     elif args.cmd == "plan":
         plan = do_plan(source_root, dest_root, manifest,
-                       living_prod=getattr(args, "living_prod", False))
+                       living_prod=getattr(args, "living_prod", False),
+                       registry_removals=registry_removals)
         if getattr(args, "as_json", False):
             print(json.dumps(plan, indent=2))
         else:

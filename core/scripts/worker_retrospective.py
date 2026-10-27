@@ -169,7 +169,7 @@ ENC_REPLAY_PRIORITY = "standard_deferred"
 # `encoding_capture` has NO enforced schema -- many Bodies append whatever key
 # they like -- so a literal single-key read silently drops every entry that used
 # a different name, and the drop is invisible because the survivors replay
-# normally. Measured on the live 936-entry slot (alpha worker, cc-07,
+# normally. Measured on the live 936-entry slot (alpha worker,
 # 2026-08-24): 804 carry `fact`; 125 (13.4%) do NOT and were dropped by the
 # single-key read. The chain below recovers 97 of those 125.
 #
@@ -199,7 +199,7 @@ ENC_PROSE_KEYS = ("fact", "content", "body", "observation", "note", "insight",
 ANCHOR_RECORD_MAX = 25
 
 # Narrative fields, in preference order. exp_capture is heterogeneous in the
-# live slot (measured cc-08 2026-08-10: 8 of 12 entries carry the Phase-3.6
+# live slot (measured 2026-08-10: 8 of 12 entries carry the Phase-3.6
 # shape, 4 carry a looser {summary,note,lesson,outcome,what_worked,what_failed}
 # shape), so the lane reads whichever is present instead of assuming one.
 EXP_NARRATIVE_FIELDS = ("execution_summary", "summary", "note", "lesson", "outcome")

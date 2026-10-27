@@ -173,7 +173,7 @@ the ratchet below exist. **WATCH after the first week: if overrides run at more
 than a handful per day, the caps are being treated as a toll rather than a
 signal — tighten the refusal text or add per-file ceilings then, not before.**
 
-### WATCH RESULT — week one, measured 2026-08-25 (g-115-6639, bravo, cc-05)
+### WATCH RESULT — week one, measured 2026-08-25 (g-115-6639, bravo)
 
 **Verdict: keep the mechanism as built. Do NOT add per-file ceilings.**
 
@@ -260,7 +260,7 @@ re-seeding on regression as the anti-pattern that defeats a ratchet, and
 `coordination_merge.merge_audit_baselines` merges `baseline` by MIN, so a hand
 re-seed reads STABLE locally and is silently reverted at the next merge.
 
-Measured 2026-09-16 (echo, cc-03): the entire +6,780 B Tier-1 regression was
+Measured 2026-09-16 (echo): the entire +6,780 B Tier-1 regression was
 door 2 — `.claude/rules/perception-reaction.md` newly adopted (+6,222 B,
 g-373-09) plus the vessel-sidecar exception block in
 `.claude/rules/stop-hook-compliance.md` (+1,123 B, g-373-16) — against **0**

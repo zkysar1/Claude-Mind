@@ -199,9 +199,12 @@ def _sweep(be, monkeypatch, owned, tmp_path, *,
     """Defaults reproduce the pre- call shape EXACTLY, so the four
     tests below that omit the keywords are byte-for-byte unaffected."""
     monkeypatch.setattr(ocs, "_owned_agents", lambda be=None: owned)
+    # The pass reads _load_pass_manifest (); the old patch stays as a
+    # tripwire (guard-6894).
+    monkeypatch.setattr(ocs, "_load_pass_manifest", lambda *a, **k: {})
     monkeypatch.setattr(ocs, "_load_manifest", lambda: {})
     monkeypatch.setattr(ocs, "_save_manifest", lambda m: None)
-    monkeypatch.setattr(ocs, "_update_conflict_streaks", lambda s: None)
+    monkeypatch.setattr(ocs, "_update_conflict_streaks", lambda s, **kw: None)
     monkeypatch.setattr(ocs, "propagate_temp_moves",
                         lambda *a, **k: {"agents_checked": 0})
     return ocs.sweep(be, only_root=only_root, dry_run=False,

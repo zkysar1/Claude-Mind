@@ -71,8 +71,8 @@ __all__ = [
 #
 # WHY A GATE AT ALL, measured twice by two independent methods: the published board is
 # roughly a third to a half the agent's own maintenance backlog mis-tagged as product
-# work (129/377 = 34% by category, zeta cc-02 2026-08-30; 178/344 = 51.7% by title
-# prefix, alpha cc-04 2026-09-04). Read-only that is cosmetic. With write verbs attached
+# work (129/377 = 34% by category, zeta 2026-08-30; 178/344 = 51.7% by title
+# prefix, alpha 2026-09-04). Read-only that is cosmetic. With write verbs attached
 # a member can pause the fleet's own upkeep believing it is roadmap.
 #
 # The field name is GENERIC on purpose. A hardcoded lane or aspiration id here would be a

@@ -90,7 +90,6 @@ Companion scripts (rb-428 family):
     - defer-recheck.py — explicit dep-chain narrative defers
     - precondition-defer-recheck.py — structured precondition_unmet
     - monitor-stale-check.py — Monitor proc-NNN goals past current run_dir
-    - pending-questions-sweep.py — source_goal-completed lifecycle
 
 Exit: always 0 (reporting tool, fail-open). Returns JSON:
     {
@@ -454,7 +453,7 @@ def _mark_superseded(source, goal_id, sibling_ids, metrics_path=None,
     # sweep-mutation visibility surface (), reads this log, so the one
     # case where a mutation ACTUALLY LANDED was the one case it could not see.
     #
-    # Measured on this world 2026-08-31 (alpha, cc-08) before the fix: the log
+    # Measured on this world 2026-08-31 (alpha) before the fix: the log
     # held 2189 rows, ALL of type run_summary — `grep -c 'g-[0-9]'` returned 0,
     # so no goal was named anywhere in it, ever. 117 of those runs were
     # mode=apply with candidates>0, i.e. 117 attempted mutations with zero

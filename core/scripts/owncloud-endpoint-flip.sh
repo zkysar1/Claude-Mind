@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: fleet cutover recipe (asp-372 Phase 1, g-372-08). The
-# object-store endpoint env key, the DR-family key names and the health-field
-# names are FUNCTIONAL tokens here, the sanctioned marker use per
-# domain-free-examples.md "Marker Restriction" — same precedent as
-# minio-standup.sh and cold-snapshot-target-provision.sh.
-#
 # owncloud-endpoint-flip.sh — flip THIS box's object-store endpoint (runbook
 # §13.7 FLIP / §14.2 row B6), revert it, or show where the box stands.
 #
@@ -15,13 +9,13 @@
 # WHAT A FLIP IS. One line in .env.local — STORAGE_S3_ENDPOINT_URL=<url> — plus
 # a daemon restart (guard-1556: a running process never re-reads its env). The
 # bucket name is reused on the basement store, the lock tables stay on the
-# incumbent cloud (g-372-01: the override is S3-only) and the credential pair is
-# the same (same-pair policy, g-372-07 / g-372-16), so nothing else changes.
+# incumbent cloud (: the override is S3-only) and the credential pair is
+# the same (same-pair policy,  / ), so nothing else changes.
 # REVERT is the mirror: PUT BACK WHAT WAS THERE, restart. --to parks the pre-flip
 # value in mind_api/state/owncloud-endpoint-preflip and --revert restores it,
 # falling back to deleting the line only when the capture is empty (there was no
 # line before the flip) or absent (nothing captured — an older build, or a
-# hand-edit). Before g-372-39 --revert always DELETED, so on a box carrying an
+# hand-edit). Before  --revert always DELETED, so on a box carrying an
 # explicit endpoint a flip/revert cycle silently moved the box off its configured
 # route onto the regional default and still reported ok:true. The incumbent bucket
 # is kept read-only for 30 days for exactly this reason (§14.2 row B7).
@@ -39,7 +33,7 @@
 #   P1 STORAGE_BACKEND=own-cloud on this box.
 #   P2 the DR family is present: COLD_SNAPSHOT_S3_BUCKET + both COLD_SNAPSHOT_AWS_*
 #      keys — without it the first weekly DR tick after the flip REFUSES
-#      (refused-colocated), by design (g-372-16).
+#      (refused-colocated), by design ().
 #   P3 `cold-snapshot.sh --print-target` prints a [target] line — proves the
 #      guard-bearing cold_snapshot.py is on this box. A stale checkout loses it
 #      SILENTLY (cc-14, 2026-09-11: 294 commits behind, Aug-5 file, no guard).
@@ -88,7 +82,7 @@ ENV_FILE="$ROOT/.env.local"
 [ -f "$ENV_FILE" ] || { echo "owncloud-endpoint-flip: $ENV_FILE not found" >&2; exit 1; }
 KEY=STORAGE_S3_ENDPOINT_URL
 HOST="$(hostname)"
-# Where --to parks the PRE-FLIP value so --revert can put it back (g-372-39).
+# Where --to parks the PRE-FLIP value so --revert can put it back ().
 # Machine-local daemon state, NOT beside .env.local: a sidecar at the repo root
 # is a NEW top-level entry, which check-repo-root-entries correctly refuses at
 # commit time, and that refusal strands the box's push lane behind a staged index.
@@ -130,7 +124,7 @@ daemon_health() {
     if [ -z "$body" ] || ! printf '%s' "$body" | grep -q '"ok"'; then
         tok="$(_get MIND_API_TOKEN)"
         # The token goes to curl as a config on stdin, never as a header argument: an
-        # argument sits in /proc/<pid>/cmdline for the life of the call (g-374-42).
+        # argument sits in /proc/<pid>/cmdline for the life of the call ().
         [ -n "$tok" ] && body="$(curl -s -m 8 -K - "http://127.0.0.1:$port/v1/admin/health" <<AYOCFG || true
 header = "Authorization: Bearer $tok"
 AYOCFG
@@ -148,7 +142,7 @@ print(s(d.get("pid")) + "|" + s(d.get("storage_backend")) + "|" + s(d.get("stora
 
 cold_target() {
     # The guard-5551 [target] line, resolved and printed on stderr WITHOUT any
-    # enumeration or hashing (--print-target, g-372-35). This used to call
+    # enumeration or hashing (--print-target, ). This used to call
     # --dry-run, which prints the same line and THEN hashes the whole working
     # set: budgeted 10-25s, measured >630s and still running on a large box, so
     # --status (the advertised SAFE READ-ONLY query) did not return at all.
@@ -242,7 +236,7 @@ if [ "$ACTION" = flip ]; then
         log "DRY-RUN: would write $KEY=$URL to $ENV_FILE (currently '${current:-<unset>}'), restart the daemon, verify V1-V3"
         printf '{"ok": true, "dry_run": true, "host": "%s", "action": "flip", "endpoint": "%s", "current": "%s", "cold_target": "%s"}\n' "$HOST" "$URL" "$current" "${ct//\"/\'}"; exit 0
     fi
-    # Park the PRE-FLIP value so --revert can restore it (g-372-39). Written
+    # Park the PRE-FLIP value so --revert can restore it (). Written
     # only on the path that actually changes the file — the already-true exit
     # above and the dry-run exit both return before here, so neither records a
     # capture for a flip that never happened.

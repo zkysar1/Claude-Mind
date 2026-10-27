@@ -150,7 +150,7 @@ _MERGE_DRIVERS = [
      '{"id": "exp-base"}\n{"id": "exp-O"}\n',
      '{"id": "exp-base"}\n{"id": "exp-T"}\n',
      "exp-O", "exp-T"),
-    ("git-merge-append-ledger.sh", "core/config/replay-instrument-readings.md",
+    ("git-merge-append-ledger.sh", "world/readings/replay-instrument-readings.md",
      "# readings\nbase line\n",
      "# readings\nbase line\nours reading A\n",
      "# readings\nbase line\ntheirs reading B\n",

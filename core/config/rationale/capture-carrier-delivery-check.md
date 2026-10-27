@@ -16,7 +16,7 @@ only that the store write returned without raising. It is an attempt, not a
 delivery. The one failure message is printed once per daemon process, into the
 daemon's log.
 
-Measured on cc-07 (2026-09-12): the daemon log recorded the carrier push failing
+Measured on a fleet box (2026-09-12): the daemon log recorded the carrier push failing
 on a lost race (`ConflictError`). The carrier then stayed unchanged for 53
 minutes, across two work units. Every `wm-append` in that window returned rc=0
 and every goal closed clean. Whether each of those appends was flagged was not
@@ -28,7 +28,7 @@ wedged the lane should be the one told.
 
 The goal first proposed "carrier mtime before and after one append". That
 measures the local append, and the local append succeeds whether or not the push
-lands. On cc-07 the local file and the store copy were identical, and both were
+lands. On that box the local file and the store copy were identical, and both were
 stale, so no local reading could have caught it.
 
 Byte comparisons against the store fail too, in the other direction. `backend-cat.sh
@@ -49,7 +49,7 @@ The stamp is left out on purpose (g-306-554). wm-append stamps `_item_ts` at
 write time, so an entry corrected in place keeps its old stamp while its
 re-delivery gets a new one. With the stamp in the key, a corrected capture stayed
 "undelivered" on every later unit of its Body even after its text reached the
-store. Measured on Body e494793d (cc-10, 2026-09-28): "undelivered: 3 of 32 ... the
+store. Measured on Body e494793d (2026-09-28): "undelivered: 3 of 32 ... the
 local carrier holds 0 of them" after three verbatim re-appends. A check that
 cannot clear gets ignored, like one that cannot fail. Only the match drops the
 stamp. The carrier still holds, and the consumer still dedups, the verbatim entry.
@@ -60,7 +60,7 @@ A Body's working memory starts life as a byte copy of the agent-wide WM. That
 copy includes the flagged capture entries the reducer had already merged, and
 this Body never appended any of them, so none are in its carrier.
 
-Measured on cc-09 (2026-09-14, alpha, SID 7593d753): the Body WM held 1,395
+Measured on a fleet box (2026-09-14, alpha, SID 7593d753): the Body WM held 1,395
 flagged capture entries, and 1,245 of them came from the fork. A check without
 the subtraction reported 1,245 missing on a carrier that was healthy. With the
 fork baseline (`forked-wm-baseline.yaml`, immutable from the fork on)

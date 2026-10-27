@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: docstring-only references to literal incident strings
-# ("cannot access EFS") are kept for traceability. The decision logic lives
-# in gates/capability.py — same exemption applies there.
 """Capability Gate CLI — thin wrapper around core/scripts/gates/capability.py.
 
 PR 7a/5 extracted the decision logic + side effects into
@@ -156,7 +153,7 @@ def main(argv=None) -> int:
         else:
             print(f"Evidence error: {result['evidence_error']}")
             print(f"Reason: {result['reason']}")
-        # Mirror to stderr (g-115-3094 item c). The diagnostic above is complete
+        # Mirror to stderr ( item c). The diagnostic above is complete
         # and actionable, but it was STDOUT-only: measured 2026-07-30, this branch
         # wrote 320 bytes to stdout and 0 to stderr. A caller that surfaces only
         # stderr -- which is the norm for a wrapper that captures stdout as the
@@ -188,7 +185,7 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
 
-    # ADVISORY, never a refusal (g-115-6588 / guard-1412). Printed to stderr on
+    # ADVISORY, never a refusal ( / guard-1412). Printed to stderr on
     # BOTH output modes because the JSON branch below is consumed as machine
     # data by cmd_update_goal -- an advisory added to that payload alone would
     # be parsed and dropped. The exit code is untouched: the defer still writes.

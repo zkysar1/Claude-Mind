@@ -309,7 +309,7 @@ def cmd_register(args):
     # untracked -- stop-hook Gate 2.6 then does not hold the turn open for it.
     # The systematically-exposed population is RECURRING goals: a deterministic
     # job id collides with its OWN orphaned row from the previous cycle every
-    # time (measured , alpha/cc-04 2026-08-30: an 8.8h-old STOPPED row
+    # time (measured , alpha 2026-08-30: an 8.8h-old STOPPED row
     # with a confirmed-dead pid swallowed the registration of a live suite, and
     # the ONLY tell was register saying rc=0 while has-pending said rc=1).
     # Three cases, because they want opposite answers and the old code gave all

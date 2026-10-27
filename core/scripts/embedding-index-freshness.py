@@ -103,7 +103,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # module constant so tests can monkeypatch them away: sweeping the real repo
 # from inside the function made every consumer test time-dependent -- red for
 # exactly 1h after ANY commit touching these roots (measured 2026-08-21,
-# cc-13: a convention refreshed at 08:31 by a fleet merge vs a fixture index
+# a convention refreshed at 08:31 by a fleet merge vs a fixture index
 # aged to 08:12 flipped the REFUSE-case test to would_spawn=True).
 _FRAMEWORK_MD_ROOTS = (
     SCRIPT_DIR.parent.parent / ".claude" / "rules",

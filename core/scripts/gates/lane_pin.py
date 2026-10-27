@@ -619,12 +619,16 @@ def _read_registry(world_dir) -> Optional[str]:
 
 def evaluate(agent, goal, *, registry_text=None, world_dir=None,
              override_lane_pin: Optional[str] = None,
-             meta_dir=None) -> dict:
+             meta_dir=None, caller: str = "aspirations-claim") -> dict:
     """Run the gate. See module docstring for the contract.
 
     `registry_text` short-circuits the file read (tests, and any caller that
     already holds the registry). When it is None the registry is read from
     `world_dir`; when that is also None the gate no-ops.
+
+    `caller` labels this call's gate-firing telemetry. It defaults to the claim
+    site; a caller that is not a claim passes its own label so its evaluations
+    are not counted as claim attempts (g-115-13281).
     """
     allow = {"would_block": False, "fired": False, "reason": "no-pin",
              "pin_id": None, "verdict": "no-pin", "evidence": [],
@@ -699,7 +703,7 @@ def evaluate(agent, goal, *, registry_text=None, world_dir=None,
                 # Both columns match — the pin does not settle this goal.
                 # ALLOW: a false refusal wedges a claim, a false allow only
                 # leaves the Layer-A honor system where it already was.
-                _gate_log(GATE_ID, "noop", caller="aspirations-claim",
+                _gate_log(GATE_ID, "noop", caller=caller,
                           payload={"pin_id": pin["id"], "agent": agent_name,
                                    "verdict": "ambiguous",
                                    "in": in_hits[:3], "out": out_hits[:3]},
@@ -710,7 +714,7 @@ def evaluate(agent, goal, *, registry_text=None, world_dir=None,
                         "evidence": out_hits[:4] + in_hits[:4], "override": None}
 
             if override_lane_pin:
-                _gate_log(GATE_ID, "override", caller="aspirations-claim",
+                _gate_log(GATE_ID, "override", caller=caller,
                           payload={"pin_id": pin["id"], "agent": agent_name,
                                    "out": out_hits[:3]},
                           override_reason=override_lane_pin,
@@ -720,7 +724,7 @@ def evaluate(agent, goal, *, registry_text=None, world_dir=None,
                         "verdict": "out-of-lane", "evidence": out_hits[:4],
                         "override": override_lane_pin}
 
-            _gate_log(GATE_ID, "block", caller="aspirations-claim",
+            _gate_log(GATE_ID, "block", caller=caller,
                       payload={"pin_id": pin["id"], "agent": agent_name,
                                "out": out_hits[:3]},
                       meta_dir=meta_dir, agent_name=agent_name)

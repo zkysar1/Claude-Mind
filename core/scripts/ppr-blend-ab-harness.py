@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework retrieval A/B harness; entity-ID prefixes
-#   (rb-, guard-, node:) are framework record identifiers, not domain examples.
 """ppr-blend-ab-harness.py -- A/B compare baseline vs PPR-blended Mind retrieval.
 
 g-306-44 (BRD Gap 1b+1c, child 3/4 of g-306-15). Runs the unified retrieval

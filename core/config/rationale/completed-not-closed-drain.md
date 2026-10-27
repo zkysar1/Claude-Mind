@@ -10,8 +10,8 @@ Until g-375-146 the drain closed a row with `aspirations-complete-by.sh --key-fi
 plus an `outcome_class` write. complete-by runs no gate, so every check in `do_verify`
 (the domain-suite gate, the closure-evidence gate, close-review checks A and B, the
 candidate refusal, the uncommitted-work gate on the status write) skipped every drained
-close. Measured 2026-10-06 on hostname cc-14 (rb-12914's method, the gate-firing log in
-the 60 s before each close): the cc-04 reducer's closes of goals other sessions executed
+close. Measured 2026-10-06 on a fleet box (rb-12914's method, the gate-firing log in
+the 60 s before each close): the reducer's closes of goals other sessions executed
 carried zero do_verify firings. A close-review gate switched on for the minds' own
 sessions would therefore have left the drain as a way around it, so the drain now closes
 the way every other close does, and `verify` stays the only writer of a close
@@ -46,7 +46,7 @@ assume so take a drain branch, and every gate still runs:
 
 The closure-evidence gate (g-375-05) refuses a completed close unless the note carries
 one `OUTCOME <n>: MET — <value>. Source: ...` row per verification outcome. Census of
-the drain population in the world queue, 2026-10-06 on hostname cc-14, with each gate's
+the drain population in the world queue, 2026-10-06 on a fleet box, with each gate's
 verdict function called directly (no gate firing logged):
 
 | Population | Closure evidence | Check B | Close-risk tier |

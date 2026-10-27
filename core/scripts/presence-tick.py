@@ -178,7 +178,7 @@ def main() -> int:
     # (). bash-agent-inject.py ticks it only before Bash calls, so a
     # Body in a long Read/Edit/Grep stretch read as dead: at 3-8 min per model
     # call such a stretch lasts hours, and the stranded-claim sweep released
-    # zc-05's live claim mid-work (2026-09-29 04:42). Same decision, stamp and
+    # a worker box's live claim mid-work (2026-09-29 04:42). Same decision, stamp and
     # interval as the Bash hook (_shared_tick.maybe_tick), so the two hooks
     # tick a Body at most once per interval between them. full_allowed=False:
     # this process runs with STORAGE_BACKEND=local (presence-tick.sh). The
@@ -189,7 +189,7 @@ def main() -> int:
     # or break the presence record below.
     # At PreToolUse the same decision ticks a call's START. A tick only after a
     # call left a long non-Bash call unticked from its first second to its last:
-    # on zc-02 (2026-09-30) a 10-min model call chose deep_think, which ran about
+    # on a fleet box (2026-09-30) a 10-min model call chose deep_think, which ran about
     # 28.5 min, and the carrier aged 38.6 min while the Body worked.
     try:
         import _shared_tick

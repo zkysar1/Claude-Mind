@@ -27,7 +27,7 @@ question is identical in each: *could I do this now?*
 
 | Lane | Surface | The reclaim action |
 |---|---|---|
-| **Q — open questions** | `agents/<agent>/session/pending-questions.yaml`, status `pending` | Close it with evidence, or close it because the executed `default_action` stood unchallenged. |
+| **Q — open questions** | Legacy `pending-questions.yaml` entries; filed as goals they are lane P | Close it with evidence, or because the executed `default_action` stood unchallenged. |
 | **P — user-participant goals** | Non-terminal goals whose `participants` include `user` | Drop `user` from participants, or close the goal outright if it is already satisfied or moot. |
 | **B — blocked / deferred goals** | `status: blocked`, or any non-null `defer_reason` | Clear the defer / unblock, or re-state the block in terms that are still true. |
 

@@ -149,7 +149,7 @@ live positive control:
 3. **That fallback path no longer exists.** `wm-read.sh` is DAEMON-ONLY as of
    2026-05-14, no Python CLI fallback (`.claude/rules/no-python-cli-fallback.md`).
    So the daemon's stated reliance on it is stale by ~100 days.
-4. Live positive control (zeta, `hostname` cc-02, `uname -r` 6.8.0-137-generic):
+4. Live positive control (zeta, `uname -r` 6.8.0-137-generic):
    `wm-read.sh known_blockers` returned rc=0 and produced **zero** `slot_meta`
    change — no `known_blockers` entry was even created.
 
@@ -267,8 +267,8 @@ manifest baseline is skipped as `local_ahead`, with exit 0 and `pulled=0`, and t
 mirror stays stale. CW1a used to call that "the safer failure" and forked the stale
 copy. Its command now folds `local_ahead>0` into `CW1A_FRESH_RC=3`, which routes here.
 Measured shapes:
-- 2026-09-17 cc-09: local 5.8 MB != baseline != store 13.5 MB, with the store moving under a live reducer.
-- 2026-09-28 cc-08: local 2,023,198 B (md5 8c8e57c1) != baseline 08ae6a83 (the poisoned baseline cc-09 and cc-13 also carry) != store 12,417,711 B (292fecee). The old command printed rc=0 there; the new one prints 3.
+- 2026-09-17 box A: local 5.8 MB != baseline != store 13.5 MB, with the store moving under a live reducer.
+- 2026-09-28 box B: local 2,023,198 B (md5 8c8e57c1) != baseline 08ae6a83 (the poisoned baseline box A and box C also carry) != store 12,417,711 B (292fecee). The old command printed rc=0 there; the new one prints 3.
 
 `local != baseline` alone does not prove the store is the side to keep (header of
 `owncloud-pull.sh --adopt-store`). So classify first:

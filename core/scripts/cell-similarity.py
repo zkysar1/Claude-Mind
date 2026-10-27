@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework cell-similarity matcher; the entity-ID prefixes
-#   (rb-, guard-, g-, sig-, node:, cat:, tag:) are framework record identifiers and
-#   the knowledge-graph's own pseudo-node namespaces -- functional data, not domain
-#   examples.
 """cell-similarity.py -- KG+PPR cell matching for the Go-Explore archive.
 
 Given a query Mind state, return the most-similar archived cell
 (core/scripts/cells-archive.py, g-306-47) using the Mind knowledge-graph +
 Personalized PageRank substrate (knowledge-graph-build.py + knowledge-graph-ppr.py,
-g-306-42/43/44) -- NOT the product NPC pipeline's sentence embeddings.
+g-306-42/43/44) -- NOT the product's behavior-pipeline sentence embeddings.
 
 BRD Gap 17, child 2/4 of g-306-16 (g-306-48). Consumes child 1/4 (g-306-47, the
 cell archive). Mirrors the g-306-43 PPR-module child's composition pattern: a thin
@@ -18,7 +14,7 @@ MIND-SCOPED -- READ THIS BEFORE EXTENDING.
   Similarity here is computed over the framework's OWN symbolic record graph
   (rb-/guard-/g-/node-keys and their cross-references) via Personalized PageRank.
   NO neural embedding is involved -- this is deliberately the symbolic,
-  deterministic, inspectable alternative to the product NPC pipeline's
+  deterministic, inspectable alternative to the product behavior pipeline's
   all-MiniLM-L6-v2 cell-reuse cascade (a SEPARATE product-side artifact; see tree
   node cell-reuse-algorithm, whose `embedding-similarity` entity is the product
   path, NOT this one). The two never share storage, vocabulary, or code.
@@ -290,7 +286,7 @@ def match(query_state, *, category=None, agent=None, cells_dir=None, graph_path=
 def main(argv=None):
     ap = argparse.ArgumentParser(
         description="Most-similar archived cell to a query Mind state via KG+PPR "
-                    "(no NPC embeddings)."
+                    "(no neural embeddings)."
     )
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--query", help="Query state signature (any text; record ids are extracted).")

@@ -241,7 +241,7 @@ def _goal_live_status(goal_id, source):
     # : the field that distinguishes "in flight" from "deliberately
     # parked" WITHOUT the status changing. A deferred goal stays `pending`, so a
     # status-only check reports it resumable — and that is the path that produced
-    # this defect's first incident (defer on cc-04, ). The second
+    # this defect's first incident (defer on a fleet box, ). The second
     # incident's release-then-skip half was terminal and already caught.
     if primary_goal:
         result["defer_reason"] = (primary_goal.get("defer_reason") or "").strip() or None
@@ -684,7 +684,7 @@ def main():
     # goal anchor, loop state, completed-goal list, execution diary and reasoning
     # snapshot. That satisfied the old pin (it preceded the ACTION line) and the
     # failure kept happening anyway: FOUR consecutive compaction resumes on
-    # alpha/cc-04 opened on a batched Bash entry-protocol call instead of the
+    # alpha opened on a batched Bash entry-protocol call instead of the
     # re-arm (2026-09-11 x2, 2026-09-12, 2026-09-13, the last one first-person).
     # "Before ACTION" is not the contract that matters; "before anything the
     # reader can act on" is — so it goes above the goal anchor too, which is the

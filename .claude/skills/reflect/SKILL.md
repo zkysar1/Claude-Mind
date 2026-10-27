@@ -291,7 +291,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # changelog, alert logs, pipeline) is a DATED HISTORICAL LOG, so a fix that
    # landed mid-window leaves pre-fix entries sitting in it that read exactly
    # like current state. The micros are the fix-date index that disambiguates.
-   # MEASURED 2026-08-19 (echo, cc-03, fire #104): mining backpressure
+   # MEASURED 2026-08-19 (echo, fire #104): mining backpressure
    # rollback_history first produced a HIGH finding + guardrail + filed goal
    # asserting roi_history and adversarial_review counters were being reverted
    # live. Micro #8 in this very slot — outcome CONFIRMED, resolved
@@ -308,7 +308,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # the OLDEST stale goals, and each KEEP writes a progress_note datapoint, which
    # refreshes `last_modified`. So the next pass evaluates a DISJOINT trio; it does
    # not repeat the last one.
-   # Measured 2026-09-29, zeta, cc-02 (fire #117):
+   # Measured 2026-09-29, zeta (fire #117):
    #   - Echo's 09:0x trio (g-115-3369 / 4278 / 4693) had already left the stale set.
    #   - A pass 5h later evaluated g-115-3496 / 7120 / 5320, and found g-115-5320's
    #     damaged set narrowed from 4 to 2.
@@ -322,7 +322,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # nothing here said it was known (rb-7613; guard-1984 — a guardrail cannot
    # outvote the instrument it guards, which is why this lives HERE).
    #
-   # MEASURED 2026-08-22 (echo, hostname cc-03, uname -r 6.8.0-137-generic), on
+   # MEASURED 2026-08-22 (echo, uname -r 6.8.0-137-generic), on
    # the live payload — 418 records, 1,232,091 bytes:
    #   by STAGE   : archived 417, resolved 1
    #   by OUTCOME : UNRESOLVABLE 187, EXPIRED 183, none 47, CONFIRMED 1
@@ -350,13 +350,13 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # RUN IT. Do not read a number off this comment — it was 0 on 2026-08-19,
    # 1 on 2026-08-22 (2026-08-09_prose-mandate-rate-generalizes, CONFIRMED,
    # stage=resolved, resolved_by zeta 6 min before that pass reached this step),
-   # and 0 again on 2026-08-23 (echo, cc-03; payload 418, all stage=archived,
+   # and 0 again on 2026-08-23 (echo; payload 418, all stage=archived,
    # UNRESOLVABLE 188 / EXPIRED 183 / none 47, conservation 418),
-   # and 1 again on 2026-09-11 (echo, cc-03; payload 581, archived 578 /
+   # and 1 again on 2026-09-11 (echo; payload 581, archived 578 /
    # resolved 3, UNRESOLVABLE 204 / EXPIRED 328 / none 48 / CONFIRMED 1 —
    # 2026-08-12_deploy-identity-can-create-lambda-functions, resolved_by bravo
    # 23 min before that pass reached this step).
-   # AND 11 ON 2026-09-16 (echo, cc-03, fire #134) — AN ORDER OF MAGNITUDE
+   # AND 11 ON 2026-09-16 (echo, fire #134) — AN ORDER OF MAGNITUDE
    # ABOVE EVERY PRIOR READING, AND ABOVE THE 0-1 THIS BLOCK TEACHES YOU TO
    # EXPECT. Reconciled against an INDEPENDENT instrument in the same
    # iteration: after that pass reflected the 2 CORRECTED, iteration-close's
@@ -375,7 +375,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # and file NO tenth goal. A large control reading is not automatically a
    # large amount of work.
    #
-   # ⚠ AND 0 ON 2026-09-17 (echo, cc-03, fire #137) — WHICH FALSIFIED THE REGIME
+   # ⚠ AND 0 ON 2026-09-17 (echo, fire #137) — WHICH FALSIFIED THE REGIME
    # CLAIM THIS PARAGRAPH USED TO MAKE, ON A PRE-REGISTERED FALSIFIER. The 09-16
    # edit read "the fleet resolves in BATCHES, so a quiet-box expect-zero and a
    # busy-fleet expect-one BOTH under-predict it" — a standing regime inferred
@@ -436,7 +436,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # completeness tool must not report what it declined to look at as coverage):
    #   pipeline-read.sh --stage archived   -> outcome in {CONFIRMED,CORRECTED} AND not reflected
    #   pipeline-read.sh --stage resolved   -> same predicate
-   # Measured 2026-08-23 (echo, cc-03), with the rb-245 schema probe FIRST so the
+   # Measured 2026-08-23 (echo), with the rb-245 schema probe FIRST so the
    # zeros are genuine absences and not misspelled-field artifacts:
    #   archived: 1279 records, `reflected` present 1279/1279, 823 scoreable
    #             (CONFIRMED 463 + CORRECTED 360) -> 0 unreflected
@@ -446,7 +446,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # RUN THE THREE SURFACES AS THREE SEPARATE CALLS, EACH AGGREGATED IN-PROCESS.
    # Piping all three into one parser TRUNCATES and dies as a JSON error that is
    # one read away from being scored as a clean zero. Measured 2026-09-13 (echo,
-   # cc-03, uname -r 6.8.0-139-generic, fire #131): `--stage archived` alone is
+   # uname -r 6.8.0-139-generic, fire #131): `--stage archived` alone is
    # 8,892,028 bytes of stdout for 1678 records; the 3-in-1 pipe cut off at
    # 3,376,687 bytes and raised `Unterminated string starting at line 41572`.
    # That is guard-2236's mirror arriving through a NEW door — output SIZE rather
@@ -477,7 +477,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # the DIAGNOSIS was wrong — the code had changed under it. A stale mechanism
    # and a wrong mechanism call for opposite responses (re-date vs re-derive),
    # so name which one you found. That reading also described the PAYLOAD, not
-   # the PREDICATE: fire #112 (2026-08-24, echo, cc-03) got 419 rows from the
+   # the PREDICATE: fire #112 (2026-08-24, echo) got 419 rows from the
    # same predicate — 418 archived + 1 resolved, the resolved row closed that
    # morning and not yet 3 days old. A stage histogram tells you what is IN the
    # store; only the source tells you what the predicate COVERS. Print the
@@ -493,7 +493,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # with no correctness impact on learning.
    #
    # ⚠ THE SENTENCE ABOVE IS DEPLOYMENT-SCOPED, NOT UNIVERSAL — it describes the
-   # lane measured on echo/cc-03, and it is MEASURED FALSE on at least one peer.
+   # lane measured on echo's box, and it is MEASURED FALSE on at least one peer.
    # A PEER DEPLOYMENT (msg-20260921-114220-omni-3317 §B7) reports 197 of 197
    # terminal-outcome records carrying `reflected` there, with --unreflected a
    # genuine []. Not reproduced here; the figures above stay correct for the box
@@ -586,7 +586,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      Parse JSON: seeded, guardrail_signals[], signature_signals[], window_start, notes
      # READ `notes` FIRST — it is the ONLY channel that distinguishes a genuine
      # clean from a degraded run, and both render as `signature_signals: []`
-     # (g-115-4974, measured 2026-08-04 echo/cc-03). The script fails SAFE on an
+     # (g-115-4974, measured 2026-08-04 echo). The script fails SAFE on an
      # unreadable weakness-report.yaml: it computes without a baseline, sets
      # baseline_updated=false so it will not clobber recoverable content, and says
      # so — in `notes`, which this parse list did not name, so nothing downstream
@@ -650,7 +650,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      #
      # ⛔ THIS SOURCE IS INERT, AND ITS ZERO IS STRUCTURAL — DO NOT RE-DERIVE IT.
      # `relative_advantage` IS NOT A FIELD ON EXPERIENCE RECORDS. Measured
-     # 2026-08-22 (echo, cc-03): the key is present on 0 of 20 recent records and
+     # 2026-08-22 (echo): the key is present on 0 of 20 recent records and
      # no similarly-named key exists anywhere in the schema, which is
      # {archived, archived_date, category, content_path, created, goal_id,
      #  hypothesis_id, id, reasoning_chain, retrieval_stats, summary, type,
@@ -673,7 +673,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      # EITHER source alone satisfies >= 2 as soon as it has two items, and the
      # gate is not an AND across sources at all - rb-7831 AND-threshold shape
      # describes the SOURCES going inert, never the counting.
-     # MEASURED fire #132 (echo, cc-03, uname -r 6.8.0-139-generic): signature
+     # MEASURED fire #132 (echo, uname -r 6.8.0-139-generic): signature
      # signals 0, backpressure rollbacks inside 14d FOUR -> len(signals)=4, gate
      # OPEN on source 4 alone with source 1 contributing nothing. So "passes
      # routinely end at 1 signal" is not a property of the gate; it is a property
@@ -704,7 +704,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      # baseline dependency — and was kept at the g-115-2022 merge.)
      # THE TIMESTAMP KEY IS `rolled_back_at`. There is NO `timestamp` key on a
      # rollback row, so a filter on `timestamp` matches nothing and reports a
-     # confident "0 within 14d". Measured 2026-09-25 (echo, cc-03): 0 by
+     # confident "0 within 14d". Measured 2026-09-25 (echo): 0 by
      # `timestamp`, 3 by `rolled_back_at` (mc-1220, mc-1287, mc-1359), on 50/50
      # rows carrying the key (guard-3459).
      FOR EACH rollback in result.rollback_history WHERE rollback.rolled_back_at within last 14d:
@@ -855,7 +855,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      # ⛔ KNOWN AND OWNED: THE RATE IS STRUCTURALLY 1.0. DO NOT RE-DERIVE IT OR
      # FILE A GOAL FOR IT. The log's only producer (log_reflection_quality in
      # utilization-feedback.py) is handed helpful items only, so every row reads
-     # helpful=true. Measured at fire #118 (zeta, cc-02, 2026-09-30): 279 of 279
+     # helpful=true. Measured at fire #118 (zeta, 2026-09-30): 279 of 279
      # rows helpful, no `type` field, cap 500. So "the loop" above never closes:
      # no type can fall below 1.0. Owner: g-115-7398. Run the bookkeeping, and
      # attach a fresh count there instead of rediscovering this (rb-7613).
@@ -871,7 +871,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      # Staleness check: heavily-used nodes that haven't been updated recently
      #
      # READ `_tree.yaml`, NOT `tree-read.sh --summary` (g-115-4110, measured
-     # 2026-07-30 on cc-02 / Linux 6.8.0-136-generic). --summary exposes exactly
+     # 2026-07-30 on Linux 6.8.0-136-generic). --summary exposes exactly
      # eight fields — file, summary, depth, capability_level, confidence,
      # last_updated, article_count, children — and `retrieval_count` is NOT among
      # them, so a lint driven off --summary evaluates `retrieval_count > 10`
@@ -889,7 +889,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      # note was written to fix, reproduced one layer down. A correction can carry
      # the defect forward in a new costume: this one was right about the FILE and
      # wrong about the SHAPE, so following it literally still returns zero.
-     # Measured cc-02 2026-08-16 (zeta, uname -r 6.8.0-137-generic): as `.values()`,
+     # Measured 2026-08-16 (zeta, uname -r 6.8.0-137-generic): as `.values()`,
      # retrieval_count present on 1407/1407, 1265 at rc>10, 980 stale >14d.
      Bash: world-cat.sh knowledge/tree/_tree.yaml   # d["nodes"] is a DICT of node objects
      #
@@ -901,11 +901,11 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      # backlog stays visible without being transcribed.
      stale = [(k, n) for k, n in nodes.items() if n.retrieval_count > 10 and days_since(n.last_updated) > 14]
      Log: "▸ Tree lint: {len(stale)} stale high-retrieval nodes (of {len(hi)} with rc>10) — flagging top 5"
-     # CHECK THE CAP FIRST (echo, cc-03, 2026-09-23, g-001-01 i520). knowledge_debt is
+     # CHECK THE CAP FIRST (echo, 2026-09-23, g-001-01 i520). knowledge_debt is
      # capped at core/config/memory-pipeline.yaml working_memory_pruning.array_limits.knowledge_debt
      # (NESTED, like config.K_max below: there is no top-level array_limits, so a top-level
      # lookup returns None -- this line said array_limits.knowledge_debt until 2026-09-29,
-     # when echo/cc-03 followed it literally in g-001-01), and a
+     # when echo followed it literally in g-001-01), and a
      # wm-append into a FULL slot silently evicts the oldest unflagged entry, whatever
      # its priority. Measured: 5 appends into a 15/15 slot evicted a HIGH debt and a
      # hand-written framework contradiction, to make room for 5 lint flags that this
@@ -919,7 +919,7 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
      # Cross-reference discovery: nodes that share entities but aren't linked
      Bash: world-cat.sh knowledge/tree/_tree.yaml  # entity_index
      # EXPECT EMPTY, and read that as "this sub-step is inert", not "no shared
-     # entities exist". Measured cc-02 2026-08-16: entity_index has 0 entries and
+     # entities exist". Measured 2026-08-16: entity_index has 0 entries and
      # cross_references 0, against 1407 nodes — so nothing populates it and the
      # join below has no input. Said here so the next reader does not investigate
      # why a correctly-guarded step produced nothing.

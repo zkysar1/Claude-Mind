@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # domain-leak-check.sh — Scan core framework files for domain-specific terms.
-# Usage: bash core/scripts/domain-leak-check.sh [--verbose] [--core-only] [--ignore-case]
+# Usage: bash core/scripts/domain-leak-check.sh [--verbose] [--core-only] [--ignore-case] [--hostnames] [--hostnames-only]
 #
 # Reads terms from core/config/domain-term-blocklist.txt (case-sensitive by
 # default; --ignore-case matches case-insensitively).
@@ -14,6 +14,23 @@
 # Short acronym terms (S3, , NPC, jose) match more loosely under -i, which is
 # the guard-2610 class -- another reason this stays opt-in until the backlog is
 # triaged per term.
+#
+# --hostnames is REPORT SCOPE as well (, guard-1426): it adds the box-hostname
+# class (the cc-NN and zc-NN series) to the scan. Hostnames are class C in
+# core/config/rationale/domain-term-classes.md -- fine as dated provenance in a ledger or a
+# goal note, a leak in a rule, script, convention or config prose -- and no registry lists
+# them, so the class is a pattern, not a term. Every term is handed to grep -w as a BASIC
+# regex, so a bracket class needs no new matcher. Opt-in, not the default: the backlog is
+# filed with counts first, and blocking applies to ADDED lines only after that.
+#
+# --hostnames-only () is the MEASUREMENT form of --hostnames, for the hostname
+# ratchet: it implies --hostnames and runs the two hostname patterns ALONE, so a reading is
+# the hostname count and nothing else. It skips the blocklist and derived terms, the
+# marker-misplacement audit, and the gate-log firings (the patterns are not blocklist terms,
+# so a block firing under them would read to the retirement evaluator as a blocklist entry
+# catching a leak). The seed scope, the hit output and the exit code are those of --hostnames,
+# plus one MEASURED line naming the patterns: a gate that never heard of the flag ignores it
+# and prints a clean zero, and that line is how a caller tells such a run from a clean one.
 # Excludes forged skills: world/forged-skills.yaml --exclude-dir, PLUS a
 # `forged: true` front-matter fallback for forged skills absent from that list
 # (). Scans all if the registry is unavailable.
@@ -45,6 +62,8 @@ VERBOSE=false
 CORE_ONLY=false
 STAGED=false
 IGNORE_CASE=false
+HOSTNAMES=false
+HOSTNAMES_ONLY=false
 
 for arg in "$@"; do
   case "$arg" in
@@ -58,6 +77,10 @@ for arg in "$@"; do
     --staged) STAGED=true ;;
     # --ignore-case (): report-scope case-insensitive matching.
     --ignore-case) IGNORE_CASE=true ;;
+    # --hostnames (): report-scope box-hostname class, see the header.
+    --hostnames) HOSTNAMES=true ;;
+    # --hostnames-only (): the hostname patterns alone, for the ratchet.
+    --hostnames-only) HOSTNAMES=true; HOSTNAMES_ONLY=true ;;
   esac
 done
 
@@ -203,6 +226,10 @@ GREP_CASE=()
 # && list return 1 and the script exits -- on the DEFAULT path, for every caller.
 if [[ "$IGNORE_CASE" == true ]]; then GREP_CASE=(-i); fi
 
+# The box-hostname class (), one BRE per series. ONE list, read by the term stream
+# below and by the MEASURED line, so what a measurement run says it measured is what it measured.
+HOSTNAME_PATTERNS=('cc-[0-9][0-9]' 'zc-[0-9][0-9]')
+
 while IFS= read -r term; do
   # A CRLF checkout (core.autocrlf=true on Windows) leaves a CR on every line;
   # `read` keeps it, so "term\r" matched nothing and the scan printed CLEAN
@@ -300,14 +327,36 @@ while IFS= read -r term; do
       # (term, dir) pair so retirement-evaluator sees exactly which
       # blocklist entries are actually catching leaks vs which are dead
       # weight.
-      bash "$SCRIPT_DIR/gate-log.sh" domain-leak-check block \
+      # --hostnames-only is a measurement run: no firing under a pattern that is not a
+      # blocklist term (). `||`, never `&&`: see the GREP_CASE note above.
+      [[ "$HOSTNAMES_ONLY" == true ]] || bash "$SCRIPT_DIR/gate-log.sh" domain-leak-check block \
         --caller "domain-leak-check.sh:scan-loop" \
         --trigger "$term" \
         --extra-json "{\"decision_path\":\"leak-found\",\"dir\":\"${dir#"$PROJECT_ROOT/"}\",\"count\":$count}" \
         2>/dev/null || true
     fi
   done
-done < "$BLOCKLIST"
+done < <(
+  # The static file plus the peer deployment ids derived from the registry at run time
+  # (). An absent helper (a hermetic copy of this script) means the static file
+  # alone, the pre-derivation behaviour; a helper that exists but FAILS is loud, then
+  # falls back to the static file.
+  if [[ "$HOSTNAMES_ONLY" == true ]]; then
+    :   # a measurement run (): the two hostname patterns below are the whole term stream
+  elif [[ -f "$SCRIPT_DIR/_domain_terms.py" ]]; then
+    $PYLAUNCH "$NATIVE_ROOT/core/scripts/_domain_terms.py" "$NATIVE_ROOT" \
+      || { echo "WARNING: _domain_terms.py failed; scanning the static blocklist only" >&2; cat "$BLOCKLIST"; }
+  else
+    echo "WARNING: _domain_terms.py missing; scanning the static blocklist only (registry ids NOT derived)" >&2
+    cat "$BLOCKLIST"
+  fi
+  # Report scope (): the box-hostname class, one BRE per series. The leading
+  # newline guards a blocklist whose last line has none; the loop skips an empty line.
+  if [[ "$HOSTNAMES" == true ]]; then
+    printf '\n'
+    printf '%s\n' "${HOSTNAME_PATTERNS[@]}"
+  fi
+)
 
 # --- Phase 5.6: Marker-misplacement scan ---
 # The `domain-leak-exempt:` marker is reserved for executable code (scripts,
@@ -387,11 +436,12 @@ scan_misplaced_markers() {
 # (the marker-placement-gate.sh PreToolUse hook already blocks new misplaced
 # markers at edit time, so re-auditing the whole tree on every commit is
 # redundant AND defeats --staged's hot-path speed). Full-tree runs (no
-# --staged: /verify-learning, manual, CI) still perform it.
-if [[ "$STAGED" == false && "$CORE_ONLY" == false && -d "$PROJECT_ROOT/.claude/skills" ]]; then
+# --staged: /verify-learning, manual, CI) still perform it. --hostnames-only skips it
+# too: that run measures one pattern class and reports nothing else ().
+if [[ "$STAGED" == false && "$HOSTNAMES_ONLY" == false && "$CORE_ONLY" == false && -d "$PROJECT_ROOT/.claude/skills" ]]; then
   scan_misplaced_markers "$PROJECT_ROOT/.claude/skills" "SKILL.md"
 fi
-if [[ "$STAGED" == false && -d "$PROJECT_ROOT/core/config/conventions" ]]; then
+if [[ "$STAGED" == false && "$HOSTNAMES_ONLY" == false && -d "$PROJECT_ROOT/core/config/conventions" ]]; then
   scan_misplaced_markers "$PROJECT_ROOT/core/config/conventions" "*.md"
 fi
 
@@ -402,6 +452,12 @@ if [[ $MISPLACEMENT_FOUND -eq 1 ]]; then
   echo "See .claude/rules/domain-free-examples.md § 'Marker Restriction'."
   echo "Allowlist additions live in core/scripts/marker-placement-gate.py ALLOWLIST."
   FOUND=1
+fi
+
+# Measurement form (): say what was measured, before the SCOPE report so the
+# verdict line stays last. See the --hostnames-only note in the header.
+if [[ "$HOSTNAMES_ONLY" == true ]]; then
+  echo "MEASURED: hostname patterns only: ${HOSTNAME_PATTERNS[*]}"
 fi
 
 # Scope report (): the denominator and what the scope excluded, on
@@ -429,7 +485,7 @@ if [[ $FOUND -eq 0 ]]; then
   # pre-commit suite's latency. Staged-mode denominator = git commit count;
   # full-tree runs (/verify-learning, manual, CI) are rare and keep the noop
   # so the retirement evaluator retains invocation totals for deliberate audits.
-  if [[ "$STAGED" == false ]]; then
+  if [[ "$STAGED" == false && "$HOSTNAMES_ONLY" == false ]]; then
     bash "$SCRIPT_DIR/gate-log.sh" domain-leak-check noop \
       --caller "domain-leak-check.sh:exit-clean" \
       --trigger "no-leaks" \

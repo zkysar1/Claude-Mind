@@ -771,7 +771,7 @@ def enumerate_carriers(agents_root: Path) -> "tuple[List[Dict[str, Any]], Dict[s
     """
     # NOTE the two-step listing, and do NOT collapse it back to one broad walk.
     # The first version paginated `<env>/agents/` whole and filtered keys after
-    # listing. Measured cc-02 2026-08-06: 47,519 objects LISTED to retrieve 9
+    # listing. Measured 2026-08-06: 47,519 objects LISTED to retrieve 9
     # carriers -- 5,280x amplification, ~48 round-trips, on the reducer's
     # per-iteration tick, in a function whose docstring promises to be fast.
     # One delimited call for the roster plus one EXACT-prefix list per agent
@@ -1122,7 +1122,7 @@ def scan(
         # not read it as an alarm on its own. (a) Carriers of Bodies that DIED
         # before this field existed: nothing rewrites a dead Body's carrier, so
         # those stay unknown forever and are genuinely unjudgeable -- measured 4
-        # on cc-07 at rollout, aged 3.6 to 12.5 days. (b) A LIVE Body whose
+        # on a fleet box at rollout, aged 3.6 to 12.5 days. (b) A LIVE Body whose
         # carrier lacks the field, which does mean the writer is not reaching
         # that box -- heartbeat-tick.sh restamps every cycle, so a live Body's
         # carrier is unknown only if the writer is absent or failing.

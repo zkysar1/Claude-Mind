@@ -14,6 +14,7 @@ must NOT. A filter that passes only the first half is indistinguishable from
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -46,6 +47,19 @@ def test_a_terminal_absent_record_is_expected_not_an_alarm():
     pre = {"g-2": {"status": "completed", "title": "t"}}
     expected, alarm = mra._classify_absent(pre, ["g-2"])
     assert len(expected) == 1 and alarm == []
+
+
+def test_every_terminal_goal_status_is_terminal_here():
+    """A pruned superseded goal read as LOSS while the goal store calls it closed."""
+    tree = ast.parse((SCRIPTS / "aspirations.py").read_text(encoding="utf-8"))
+    goal_terminal = next(ast.literal_eval(n.value) for n in tree.body
+                         if isinstance(n, ast.Assign)
+                         and getattr(n.targets[0], "id", "") == "TERMINAL_GOAL_STATUSES")
+    assert goal_terminal <= mra.TERMINAL, goal_terminal - mra.TERMINAL
+    pre = {"g-3": {"status": "superseded", "title": "t"},
+           "g-4": {"status": "decomposed", "title": "t"}}
+    expected, alarm = mra._classify_absent(pre, ["g-3", "g-4"])
+    assert len(expected) == 2 and alarm == []
 
 
 # ── filter 5: precondition_unmet auto-clears, human_blocked does not ──────

@@ -267,7 +267,7 @@ IF outcome_class == "deep":
 
 IF outcome_class != "routine" AND source == "world":
     # Determine who created the goal. `filed_by_agent` is the field that
-    # actually carries the creating AGENT — measured 2026-08-11 (zeta, cc-02)
+    # actually carries the creating AGENT — measured 2026-08-11 (zeta)
     # over all 4,196 asp-115 goals: filed_by_agent 95.9% present and holding
     # real agent names (alpha 1148 / bravo 943 / zeta 912 / echo 482 /
     # foxtrot 381 / omni 103 / delta 47), `created_by` present on **0**, and
@@ -335,7 +335,7 @@ IF outcome_class != "routine":
         # MECHANIZED, not prose (g-115-4879). This line used to read only
         # "Follow each Step in the convention." — and a hook whose invocation
         # is prose does not fire. Measured: core/logs/outcome-observation-runs.jsonl
-        # was ABSENT on cc-05 and independently on cc-07, on both boxes while
+        # was ABSENT on box A and independently on box B, on both boxes while
         # core/logs/ was live and writable, so this slot had never produced a
         # single audit entry on either.
         #

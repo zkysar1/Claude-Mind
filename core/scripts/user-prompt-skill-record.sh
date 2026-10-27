@@ -10,7 +10,7 @@
 # the user-invocation path. Without it, every "unknown" row from the
 # PreToolUse hook is actually model-invoked.
 #
-# Knowledge tree: world/knowledge/tree/system/system-constraints-loop/skill-telemetry-signal-master-plan.md
+# Knowledge tree: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md
 #
 # Fail-open: any failure here must NOT block the user prompt from being
 # processed. The hook returns 0 unconditionally.

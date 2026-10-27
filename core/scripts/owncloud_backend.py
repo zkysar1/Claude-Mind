@@ -301,14 +301,6 @@ def _coordination_merge_handler(path):
         return None
 
 
-# g-001-41: serialize _stamp_manifest_baseline's load+mutate+save. Per-path
-# daemon locks do not cover the SHARED manifest, so two in-process backend
-# threads stamping DIFFERENT paths could last-writer-wins-drop each other's
-# entry. In-process only — the cross-PROCESS sweep collision is already accepted
-# by contract (see the _stamp_manifest_baseline docstring). Restored g-115-2179.
-_MANIFEST_STAMP_LOCK = threading.Lock()
-
-
 class NoClaimError(Exception):
     """A write targeted an agent dir this machine does NOT hold the live runner
     claim for (g-115-8028). Structurally different from ConflictError: no retry
@@ -427,7 +419,7 @@ def runner_token_fingerprint(token: Optional[str]) -> Optional[str]:
 
 
 class RunnerClaim(NamedTuple):
-    """One ``zds-sessions`` row projected for ownership resolution. The dynamic
+    """One sessions-table row projected for ownership resolution. The dynamic
     ``_owned_agents()`` resolver (design §3) consumes these by attribute
     (``c.agent`` / ``c.machine_id`` / ``c.agent_state`` / ``c.heartbeat_at``).
     ``heartbeat_at`` is epoch-seconds as ``int`` — 0 when the row was never
@@ -1044,7 +1036,7 @@ class OwnCloudBackend:
         "caller proceeds exactly as it did before this feature existed".
 
         OFF BY DEFAULT. Enabled only when OWNCLOUD_OBJECT_CACHE names a base
-        URL (e.g. http://10.63.163.202:34915). The URL *is* the flag, so there
+        URL (e.g. http://192.0.2.10:34915). The URL *is* the flag, so there
         is no separate on/off switch that could disagree with the address it
         points at, and the kill switch is one `unset`.
 
@@ -1962,10 +1954,11 @@ class OwnCloudBackend:
                 # OTHER file _put leaves self._etags untouched so a stale
                 # IfMatch 412s and the RMW conflict-retries -- the
                 # freeze-on-genuine-conflict that protects the unpushed write
-                # from a silent clobber. (Multipart ETags reach "no_clobber"
-                # ONLY via this same unpushed-writes gate now; multipart-with-
-                # local==baseline returns "download" so its fence refreshes --
-                # see _overwrite_decision, 2026-07-02 freeze fix.)
+                # from a silent clobber. (A multipart ETag reaches "no_clobber"
+                # the same two ways as any other -- local != baseline, or a
+                # baseline that cannot be READ; multipart with local == baseline
+                # or no baseline returns "download" so its fence refreshes --
+                # see _overwrite_decision, 2026-07-02 freeze fix, g-115-13154.)
                 self._diverged_keys.add(key)
                 return local
             # decision == "download" -> fall through to the pull below.
@@ -2041,28 +2034,29 @@ class OwnCloudBackend:
 
         Fail-open by contract: a stamp failure WARNs and never fails the PUT
         (the stale-baseline window then simply persists until the next sweep —
-        exactly the pre-fix behavior). Concurrency: _save_manifest is atomic
-        (tmp + os.replace) and the manifest is a machine-local skip-cache, never
-        the SSOT; a concurrent sweep save can drop this stamp (whole-file
-        last-writer-wins), which only re-opens the window until that sweep's own
-        stamp — never worse than pre-fix. Two in-process backend threads
-        stamping DIFFERENT paths are serialized by _MANIFEST_STAMP_LOCK
-        (g-001-41) around the load+mutate+save, so a same-process interleave can
-        no longer drop a peer thread's baseline; only the cross-PROCESS sweep
-        collision remains accepted. Lazy import mirrors _overwrite_decision
-        (keeps owncloud_sync off the backend's import path).
+        exactly the pre-fix behavior). Concurrency (g-115-10677): the
+        read-modify-write holds owncloud_sync._manifest_lock(), a lock file
+        beside the manifest that every manifest writer takes, in this process
+        and in others, and the bulk writers save through a merge that keeps
+        entries written after they loaded. This docstring used to accept that a
+        concurrent sweep save could drop the stamp as "never worse than
+        pre-fix". It was worse: the sweep put back the older value it had read
+        mid-walk, and the next edit wedged the file (bravo, cc-05, 2026-09-23).
+        The read raises instead of reading an unreadable manifest as empty, so
+        a stamp never shrinks the manifest to its one entry. Lazy import mirrors
+        _overwrite_decision (keeps owncloud_sync off the backend's import path).
 
         RESTORED 2026-07-14 (g-115-2179). Deleted as collateral by the c5814933
         origin-checkout — see stranded-checkout-check.sh."""
         try:
-            from owncloud_sync import _load_manifest, _save_manifest
+            from owncloud_sync import (_load_manifest_strict, _manifest_lock,
+                                       _save_manifest)
             local = self._local(path)
-            # g-001-41: serialize load+mutate+save so a concurrent backend
-            # thread stamping a DIFFERENT path cannot last-writer-wins-drop
-            # this entry (per-path daemon locks do not cover the shared
-            # manifest). In-process lock; see _MANIFEST_STAMP_LOCK above.
-            with _MANIFEST_STAMP_LOCK:
-                m = _load_manifest()
+            # g-001-41 / g-115-10677: one load+mutate+save under the lock every
+            # manifest writer holds (per-path daemon locks do not cover the
+            # shared manifest, and the other writers include other processes).
+            with _manifest_lock():
+                m = _load_manifest_strict()
                 entry = {"md5": hashlib.md5(body).hexdigest()}
                 if record_mtime:
                     entry = {"mtime": local.stat().st_mtime_ns, **entry}
@@ -2074,6 +2068,11 @@ class OwnCloudBackend:
             _LOG.warning(
                 "manifest baseline stamp failed for %s: %s (stale-baseline "
                 "window persists until next sweep)", path, e)
+            try:  # counted for the sweep summary (g-115-13067)
+                from owncloud_sync import _note_manifest_save_lost
+                _note_manifest_save_lost()
+            except Exception:  # noqa: BLE001 — counting is best-effort
+                pass
 
     def _overwrite_decision(self, path: PathLike, local: Path, etag: str,
                             remote_plain_md5: Optional[str] = None) -> str:
@@ -2098,17 +2097,18 @@ class OwnCloudBackend:
                        surfaced loudly via _LOG.warning; the caller (L637) flags the
                        key diverged so a following _put reconciles.
           "download"   safe (or freeze-avoiding) to pull S3 over local: local ==
-                       baseline and S3 moved (a peer/other machine wrote), there is
-                       no manifest baseline (ABSENT, not a read failure -- the
+                       baseline and S3 moved (a peer/other machine wrote), or there
+                       is no manifest baseline (ABSENT, not a read failure -- the
                        DELIBERATE S3-authoritative first-pull policy, matching
                        _pull_one's no-baseline branch and preserving force_fresh
                        cache-coherence; the backend's own write path does NOT
                        populate owncloud_sync's persistent manifest, so absence is
-                       the common pre-sweep state), OR the S3 ETag is multipart
-                       (uncomparable by md5 -- for the large S3-authoritative shared
-                       stores a fleet-wide freeze is worse than a rare stale-keep,
-                       so a multipart object pulls to refresh the fence even without
-                       a baseline; 2026-07-02 fix, without which IfMatch froze).
+                       the common pre-sweep state). A multipart S3 ETag (uncomparable
+                       by md5) takes the same two routes as any other and has no
+                       branch of its own: it pulls to refresh the fence when the
+                       baseline equals local or is ABSENT (2026-07-02 fix, without
+                       which IfMatch froze), and it keeps local when the baseline
+                       cannot be READ (g-115-13154).
 
         FAIL-CLOSED (g-115-2178, rb-3422): a data-protection guard whose failure
         mode is OVERWRITE is not a guard. When the baseline cannot be READ (import
@@ -2120,22 +2120,22 @@ class OwnCloudBackend:
         manifest entry) is NOT a failure -- it is the tested S3-authoritative
         first-pull path above (over-failing THAT closed broke peer-update
         visibility -- test_refresh_no_baseline_pulls_s3_authoritative). The other
-        deliberate fail-OPENs: an UNREADABLE local (OSError) -> "download" (a local
-        we cannot read cannot be preserved; S3 is the only recovery source), and
-        multipart (freeze-avoidance) -> "download"."""
+        deliberate fail-OPEN: an UNREADABLE local (OSError) -> "download" (a local
+        we cannot read cannot be preserved; S3 is the only recovery source).
+        Multipart is not a fail-OPEN: it fails closed on an unreadable baseline
+        like any other ETag form (g-115-13154, rb-100255)."""
         try:
             local_md5 = hashlib.md5(local.read_bytes()).hexdigest()
         except OSError:
             return "download"  # cannot preserve an unreadable local; S3 recovers
         # Lazy import: keep owncloud_sync (heavy) off the backend's import path
-        # and reuse its manifest-format + ETag helpers as the single source of
+        # and reuse its manifest-format helpers as the single source of
         # truth (sys.modules-cached after first use; no import cycle because
         # owncloud_sync does not import this module at top level).
         try:
-            from owncloud_sync import (_load_manifest, _manifest_entry,
-                                       _etag_is_multipart)
+            from owncloud_sync import _load_manifest_strict, _manifest_entry
         except Exception:
-            # (g-115-2178) FAIL CLOSED: without the manifest/ETag helpers we
+            # (g-115-2178) FAIL CLOSED: without the manifest helpers we
             # cannot verify local == baseline, so we cannot prove an S3 pull is
             # safe. Overwriting an unverifiable local can PERMANENTLY lose an
             # unpushed-not-yet-committed record (rb-3422). Keep local + surface
@@ -2157,31 +2157,25 @@ class OwnCloudBackend:
         # (the backend's own write path does not populate owncloud_sync's
         # persistent manifest) and MUST stay "download" -- failing it closed
         # broke force_fresh peer-update visibility
-        # (test_refresh_no_baseline_pulls_s3_authoritative).
+        # (test_refresh_no_baseline_pulls_s3_authoritative). The read is STRICT
+        # (g-115-13068): the lenient _load_manifest maps an unparseable or
+        # unreadable manifest to {}, which this except never saw, so a corrupt
+        # manifest read as ABSENT and returned "download" over unpushed edits.
         baseline_read_failed = False
         try:
             _mtime, baseline_md5 = _manifest_entry(
-                _load_manifest().get(self._rel(path)))
+                _load_manifest_strict().get(self._rel(path)))
         except Exception:
             baseline_md5 = None
             baseline_read_failed = True  # route 2: the manifest read RAISED
         if baseline_md5 is not None and local_md5 != baseline_md5:
             return "no_clobber"  # unpushed local writes -> local is authoritative
-        if _etag_is_multipart(etag):
-            # (2026-07-02 fleet-wide-freeze fix) A multipart S3 ETag is
-            # uncomparable to a local md5, but reaching HERE guarantees local ==
-            # baseline: the gate above already returned "no_clobber" for
-            # local != baseline (unpushed local writes -> rb-2096 protection).
-            # So S3 is authoritative and safe to pull -- identical to the
-            # no-baseline "download" policy on the next line. The prior
-            # "no_clobber" here was over-conservative and CAUSED A FLEET-WIDE
-            # WRITE FREEZE: it never refreshed the in-process fence (self._etags),
-            # so _put kept sending IfMatch(stale) and every write to a
-            # multipart-stored file (e.g. the ~8MB world/aspirations.jsonl)
-            # 412'd DETERMINISTICALLY forever. "download" pulls S3 and adopts the
-            # current ETag as the fence, curing the freeze; the baseline gate
-            # above still protects unpushed local writes (rb-2096 intact).
-            return "download"
+        # ORDER IS LOAD-BEARING (g-115-13154, rb-100255): this check sits ABOVE
+        # every branch that argues from "the baseline was read". After a failed
+        # read baseline_md5 is None, so the compare gate above never fired and
+        # nothing is known about local, whatever the ETag form. A multipart
+        # shortcut used to sit here and returned "download", replacing unpushed
+        # local edits with the store copy.
         if baseline_read_failed:
             # (g-115-2178) FAIL CLOSED on a baseline-read FAILURE -- the manifest
             # read RAISED (or, above, owncloud_sync failed to import). We have NO
@@ -2205,9 +2199,16 @@ class OwnCloudBackend:
                 "protect possibly-unpushed writes (g-115-2178/rb-3422)",
                 self._rel(path), local_md5)
             return "no_clobber"
-        return "download"  # local == baseline and S3 moved (peer wrote), OR no
-                           # baseline (ABSENT: S3-authoritative first pull, matching
-                           # _pull_one) -> safe to adopt S3
+        # Reaching here, the baseline was READ and equals local (nothing is
+        # unpushed) or it is ABSENT (S3-authoritative first pull, matching
+        # _pull_one); a FAILED read returned above. A multipart ETag, uncomparable
+        # to a local md5, takes this path too and needs no case of its own: its
+        # old "no_clobber" never refreshed the in-process fence (self._etags), so
+        # _put kept sending IfMatch(stale) and every write to a multipart-stored
+        # file 412'd forever (2026-07-02 fleet-wide freeze). "download" pulls S3
+        # and adopts the current ETag as the fence; unpushed edits (rb-2096)
+        # already left through the compare gate above.
+        return "download"
 
     def read_bytes(self, path: PathLike, *, force_fresh: bool = False) -> bytes:
         local = self._refresh(path, force_fresh)
@@ -3442,7 +3443,7 @@ class OwnCloudBackend:
         WITHOUT raising — ``/stop`` must never fail because its claim was already
         gone. Returns ``True`` iff THIS call performed the RUNNING→IDLE
         transition. IAM: an ``UpdateItem`` (state→IDLE), covered by the existing
-        ``zds-sessions`` ``UpdateItem`` grant; the row persists at IDLE (NOT a
+        sessions-table ``UpdateItem`` grant; the row persists at IDLE (NOT a
         ``DeleteItem``)."""
         try:
             self.ddb.update_item(

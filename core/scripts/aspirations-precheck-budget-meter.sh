@@ -45,6 +45,7 @@
 #   always-run:  tree-debt-gate, experience-archival-gate, evolution-finalize-gate,
 #                fresh-eyes-code-gate, dependency-timeout-check,
 #                inbox-alert-age-check, handoff-aging-check,
+#                board-ask-age-check, pending-questions-migrate,
 #                directive-mix-check,
 #                user-blocker-escalation-check
 #                (the last two are the notification-age safety gates — escalate
@@ -87,7 +88,7 @@
 #                despite sitting among the deferrable sweeps: it exists because
 #                a 5-day recurring-lane blind spot went unnoticed, so it must
 #                not be the first thing dropped; )
-#   deferrable:  pending-questions-sweep, recurring-precondition-sweep,
+#   deferrable:  recurring-precondition-sweep,
 #                parent-supersession-sweep, unblock-parent-status-sweep,
 #                defer-drift-check, reason-less-blocked-check,
 #                blocked-signal-resolution-check, dependency-cycle-check,
@@ -156,11 +157,11 @@ now_ms() {
 # Section PB check that asserts the SKILL.md tier table matches.
 sweep_tier() {
     case "$1" in
-        tree-debt-gate|experience-archival-gate|evolution-finalize-gate|fresh-eyes-code-gate|dependency-timeout-check|inbox-alert-age-check|handoff-aging-check|user-blocker-escalation-check|directive-mix-check|completed-not-closed-drain|world-script-crlf-check|close-phase-skip-check|inbound-drain)
+        tree-debt-gate|experience-archival-gate|evolution-finalize-gate|fresh-eyes-code-gate|dependency-timeout-check|inbox-alert-age-check|handoff-aging-check|user-blocker-escalation-check|directive-mix-check|completed-not-closed-drain|world-script-crlf-check|close-phase-skip-check|inbound-drain|board-ask-age-check|pending-questions-migrate)
             echo "always-run" ;;
         aspirations-recover-recurring|monitor-stale-check|precheck-eval|blocker-recheck|defer-recheck|defer-citation-parity-check|defer-scope-coverage|precondition-defer-recheck|recurring-starvation-check)
             echo "medium" ;;
-        pending-questions-sweep|recurring-precondition-sweep|parent-supersession-sweep|unblock-parent-status-sweep|routing-audit-target-status-sweep|credential-defer-recheck|defer-drift-check|reason-less-blocked-check|blocked-signal-resolution-check|dependency-cycle-check|hypothesis-terminal-goal-check|locus-sweep|reclaim-defer-audit|reclaim-user-participant-audit|human-blocked-defer-join|self-blocked-defer-sweep|phantom-goal-audit|hardcoded-scope-audit|closed-against-own-note-check|fresh-eyes-cadence|fresh-eyes-program-cadence|fresh-eyes-tree-cadence|strategic-scan-cadence|felt-sense-cadence|l1-skew-cadence|scar-tissue-cadence|completed-not-closed-cadence|health-regression-cadence|curriculum-cadence|evolution-cadence|stalled-goal-ratchet|abandoned-claim-check|check-stderr-json-merge|check-uncommitted-edits-log-freshness|role-multiplier-coverage-audit|verify-rb-type-parity|hand-command-audit|check-agents-parent-dir-sync|fromisoformat-idiom-guard|hook-slot-contract-check|narrative-clobber-audit|guardrail-pair-audit|dropped-field-audit|unchecked-write-ratchet|tree-last-updated-drift-check|goal-field-census-ratchet|check-tests-no-live-agent-wm|embedded-python-audit|tree-adjudication-scan|displaced-id-audit|repo-hygiene-sweep|domain-term-ratchet)
+        recurring-precondition-sweep|parent-supersession-sweep|unblock-parent-status-sweep|routing-audit-target-status-sweep|credential-defer-recheck|defer-drift-check|reason-less-blocked-check|blocked-signal-resolution-check|dependency-cycle-check|hypothesis-terminal-goal-check|locus-sweep|reclaim-defer-audit|reclaim-user-participant-audit|human-blocked-defer-join|self-blocked-defer-sweep|phantom-goal-audit|hardcoded-scope-audit|closed-against-own-note-check|fresh-eyes-cadence|fresh-eyes-program-cadence|fresh-eyes-tree-cadence|strategic-scan-cadence|felt-sense-cadence|l1-skew-cadence|scar-tissue-cadence|completed-not-closed-cadence|health-regression-cadence|curriculum-cadence|evolution-cadence|stalled-goal-ratchet|abandoned-claim-check|check-stderr-json-merge|check-uncommitted-edits-log-freshness|role-multiplier-coverage-audit|verify-rb-type-parity|hand-command-audit|check-agents-parent-dir-sync|fromisoformat-idiom-guard|hook-slot-contract-check|narrative-clobber-audit|guardrail-pair-audit|dropped-field-audit|unchecked-write-ratchet|tree-last-updated-drift-check|goal-field-census-ratchet|check-tests-no-live-agent-wm|embedded-python-audit|tree-adjudication-scan|displaced-id-audit|repo-hygiene-sweep|domain-term-ratchet|domain-leak-marker-ratchet|domain-leak-hostname-ratchet)
             echo "deferrable" ;;
         *)
             # Unknown sweep name — surface to stderr so a missing registration

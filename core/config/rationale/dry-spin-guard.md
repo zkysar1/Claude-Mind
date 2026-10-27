@@ -19,7 +19,7 @@ to all_blocked and then wrote **nothing** is, at loop entry, byte-for-byte
 indistinguishable from a productive cycle — so the loop does the only thing left
 and reloads the full ~75-minute all-blocked handler.
 
-That is not hypothetical. Measured on coach (the staging deployment, zc-03) 2026-09-03
+That is not hypothetical. Measured on coach (the staging deployment) 2026-09-03
 02:10Z, the third all-blocked cycle of the night: the pane reported *"Step B7.2
 yield complete — ScheduleWakeup armed for 600s"* and `[x] 23 Step B7.2`, while
 the state read one minute later showed `consecutive_blocked_sleeps=0`,
@@ -96,7 +96,7 @@ The guard reads loop_state through `wm-read.sh`, **not** through
 the canonical reader. That reader goes through `_rt.wm_read`, and the **python**
 daemon client does not send the `X-Mind-Sid` header the **shell** client sends
 (`_runtime.sh` rt_curl). The daemon needs that header to resolve a Body's
-per-session WM. Measured 2026-09-04 (cc-07), same endpoint, same query:
+per-session WM. Measured 2026-09-04, same endpoint, same query:
 
 ```
 bash   rt_call GET /v1/wm/read?slot=loop_state&json=1   -> {"goals_completed": 82, ...}

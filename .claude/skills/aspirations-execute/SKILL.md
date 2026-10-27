@@ -35,9 +35,9 @@ push/deploy; the loop handles selection.
 
 For significant judgment calls (architecture choices, deploy strategy,
 trade-offs), pick the safer/simpler option when unsure, then log one
-`pq-NNN` entry in `agents/<agent>/session/pending-questions.yaml` framing it as
+`pq-NNN` question goal (`pending-questions-add.sh`) framing it as
 "I decided {X} because {Y} — override if you disagree" with
-`default_action: "Already executed: {what}"` + `status: pending`. User
+`--default-action "Already executed: {what}"`. User
 reviews retroactively via `/respond` or session recap. Continue immediately.
 
 ---
@@ -413,7 +413,7 @@ IF inbound_signals is non-empty:
 # Origin used to be integrated ONLY at iteration close, so a long iteration
 # read and edited git-tracked code against a tree frozen since the previous
 # close — staleness scaled with goal duration, which is backwards. Measured on
-# cc-03 across 338 integrates (.git/iteration-push.log, 2026-08-01→08-10):
+# 338 integrates (.git/iteration-push.log, 2026-08-01→08-10):
 # 88.0% of inter-integrate gaps exceeded the 10-min fetch interval (median
 # 31.1m, p90 56.0m), and the integrate then found the tree a median of 7
 # commits behind (p90 15, max 145; 29.0% were >=10 behind). That staleness is
@@ -1083,7 +1083,7 @@ echo '<stdin-json>' | bash core/scripts/experience-archive-goal.sh \
 # experience_refs, against the list schema at wm.py:154. That mattered because
 # Phase 9.5-exp's whole predicate is "empty, missing, or null" — a non-empty
 # dict is none of the three, so the experience gate returned PASS on a stale
-# ref from an unrelated goal (measured 3 days stale on cc-03, 11 days on cc-05).
+# ref from an unrelated goal (measured 3 days stale on box A, 11 days on box B).
 # The rule: pipe the value the dotpath NAMES. A dict goes to the PARENT path
 # (`wm-set.sh active_context`), never to the leaf that already names its key.
 echo '["exp-{goal.id}-{goal.skill_name_slug}"]' | Bash: wm-set.sh active_context.experience_refs

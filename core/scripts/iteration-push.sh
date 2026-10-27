@@ -679,7 +679,8 @@ _ip_tick_no_claim() {
 #     On a box with no loop nothing alarms on that yet ().
 # Always exits (soft_exit). Callers reach it only on a probe answer of `noloop`.
 _ip_tick_churn_ff() {
-  local _rec _p _bad="" _rc _out _from _ffrc _corc _i _h _ok=1 _keep
+  local _rec _p _bad="" _rc _out _from _ffrc _corc _i _h _ok=1 _keep _o _err=""
+  local _restamped=0 _untracked=0 _unstaged=0 _failed=0
   local _stf="$GITDIR/iteration-push-tick-status.z"
   local -a _dirty=() _touched=() _before=()
   if [ "$_FF_AHEAD" -gt 0 ]; then
@@ -783,7 +784,35 @@ _ip_tick_churn_ff() {
     soft_exit 1
   fi
   if [ "$_ffrc" -eq 0 ]; then
-    log "ff-only tick: fast-forwarded ${_FF_BEHIND} commit(s) ${_from}..$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'); no loop runs here, so the ${#_touched[@]} modified agents/* file(s) the range touches were set aside and put back byte for byte (g-375-108)"
+    # On a core.autocrlf=true box the fast-forward checks a touched file out with CRLF and
+    # the index records that size; the copy put back keeps the cache's LF bytes. git reads a
+    # size change as modified without comparing content, so a file whose bytes now equal
+    # HEAD's still shows ' M', and neither --refresh nor --really-refresh clears it
+    # (measured 2026-10-22, ). Re-record the stat of each path whose content
+    # matches the index; a path whose content differs stays modified.
+    #
+    # update-index without --refresh hashes the file as it reads it and STAGES that, so a
+    # cache rewrite between the diff and the update-index lands in the index, and every
+    # later tick stops at "something is staged". Each path is re-checked against HEAD and
+    # unstaged if it moved. A path the range deleted comes back untracked, has no entry to
+    # re-stamp, and is skipped. The log counts all four outcomes ().
+    for _p in "${_touched[@]}"; do
+      if [ -z "$(git -C "$REPO" --no-optional-locks ls-files -- "$_p")" ]; then
+        _untracked=$((_untracked + 1)); continue
+      fi
+      git -C "$REPO" -c core.safecrlf=false --no-optional-locks diff --quiet -- "$_p" || continue
+      if ! _o="$(git -C "$REPO" -c core.safecrlf=false update-index -- "$_p" 2>&1)"; then
+        _failed=$((_failed + 1)); _err="$_o"; continue
+      fi
+      if git -C "$REPO" --no-optional-locks diff --cached --quiet -- "$_p"; then
+        _restamped=$((_restamped + 1))
+      elif _o="$(git -C "$REPO" reset -q -- "$_p" 2>&1)"; then
+        _unstaged=$((_unstaged + 1))
+      else
+        _failed=$((_failed + 1)); _err="$_o"
+      fi
+    done
+    log "ff-only tick: fast-forwarded ${_FF_BEHIND} commit(s) ${_from}..$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'); no loop runs here, so the ${#_touched[@]} modified agents/* file(s) the range touches were set aside and put back byte for byte (g-375-108); index re-stamped ${_restamped}, untracked ${_untracked}, unstaged ${_unstaged}, failed ${_failed}${_err:+ (last: $(printf '%s' "$_err" | tail -n 1))} (g-115-13062)"
     soft_exit 0
   fi
   log "ff-only tick: merge --ff-only refused rc=${_ffrc}, and the ${#_touched[@]} agents/* file(s) set aside were put back byte for byte — log only: $(printf '%s' "$_out" | tail -n 1)"

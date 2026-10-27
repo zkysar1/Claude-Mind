@@ -73,8 +73,8 @@ below is retained as a design record so the intent is not lost and so a future
 reader does not mistake its absence for a regression. If this behaviour is wanted
 it must be BUILT; there is nothing here to repair.
 
-MEASURED 2026-08-06 (zeta, hostname cc-02, uname -r 6.8.0-136-generic; g-328-46),
-extending alpha's 2026-08-05 cc-04 measurement, which covered the three
+MEASURED 2026-08-06 (zeta, uname -r 6.8.0-136-generic; g-328-46),
+extending alpha's 2026-08-05 measurement, which covered the three
 diary-archival claims only:
 
 - At measurement time `reasoning_trajectory` occurred exactly TWICE in the whole

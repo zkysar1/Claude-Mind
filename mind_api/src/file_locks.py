@@ -128,7 +128,7 @@ WEDGE_SECONDS = float(os.environ.get("MIND_WRITE_PATH_WEDGE_S", "60") or 60)
 # ─── Bounded acquire () ───────────────────────────────────────────
 #  made the wedge OBSERVABLE (the two dicts above) and deliberately
 # left the acquire unbounded — the comment there still says so. Observability
-# was the right first step and it is not the fix: on cc-04 a wm-prune request
+# was the right first step and it is not the fix: on a fleet box a wm-prune request
 # timed out client-side at RT_CURL_TIMEOUT=90 and from that moment EVERY WM
 # write hung forever while reads returned in 1s through the same daemon
 # (guard-6895). THE CLIENT GIVING UP DOES NOT RELEASE A SERVER-SIDE LOCK, and

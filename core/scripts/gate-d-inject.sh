@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: Gate D injection wrapper — references the GATE_D_* flag
-# namespace and the _gate_d.py companion by design (functional experiment seam).
-#
 # gate-d-inject.sh — Gate D arm assignment + commons-pattern retrieval wrapper.
 # Binding spec: Gate D methodology §4.2 / §9.3 (RATIFIED 2026-06-10). Thin
 # wrapper over _gate_d.py: resolves paths, forwards --goal-id / --goal-text /
@@ -18,20 +15,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # for the _gate_d.py child.
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || true
-# py -3 on Windows, python3 elsewhere: never a bare `py -3` (g-115-11431, guard-1098).
+# py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
 source "$SCRIPT_DIR/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 
-# Corpus resolution (g-115-4631): GATE_D_CORPUS_PATH used to be a native-Windows
+# Corpus resolution (): GATE_D_CORPUS_PATH used to be a native-Windows
 # absolute literal in .claude/settings.json that pointed at THIS repo's frozen
 # corpus artifact. That literal fails on every non-Windows box, silently
-# degrading arm B to no_patterns. The corpus lives at a fixed path relative to
-# this repo (core/config/), so derive it from the repo's own location — the same
-# way SCRIPT_DIR already anchors _gate_d.py. An explicit GATE_D_CORPUS_PATH (env
-# or settings.json) still wins, so the settings var remains a valid override;
-# the frozen name is NOT scanned for dynamically.
-if [[ -z "${GATE_D_CORPUS_PATH:-}" ]]; then
-  GATE_D_CORPUS_PATH="$PROJECT_ROOT/core/config/gate-d-corpus-zds-2026-06-10.jsonl"
+# degrading arm B to no_patterns. The corpus is DEPLOYMENT DATA (original records
+# of the deployment that froze it), so it lives in the world dir's config/ and
+# never in the shipped framework tier (); derive it from WORLD_PATH
+# (set by _paths.sh above). An explicit GATE_D_CORPUS_PATH (env or settings.json)
+# still wins, so the settings var remains a valid override; the frozen name is
+# NOT scanned for dynamically. A deployment without the file (or without
+# WORLD_PATH) stays dormant: _gate_d.py reads an empty/missing path as no_patterns.
+if [[ -z "${GATE_D_CORPUS_PATH:-}" && -n "${WORLD_PATH:-}" ]]; then
+  GATE_D_CORPUS_PATH="$WORLD_PATH/config/gate-d-corpus-zds-2026-06-10.jsonl"
 fi
 export GATE_D_CORPUS_PATH
 

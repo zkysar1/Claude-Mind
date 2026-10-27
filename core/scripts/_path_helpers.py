@@ -49,7 +49,7 @@ def absolutize(value: str, project_root: Path, *, is_windows=None, exists=None) 
          the caller's control.
 
     Per `.claude/rules/path-resolution.md` and
-    `world/knowledge/tree/system/system-constraints-loop/external-path-resolution-cruft.md`.
+    `world/knowledge/tree/system/system-constraints-loop/platform-path-and-invocation/external-path-resolution-cruft.md`.
     """
     value = normalize_msys_path(str(value), is_windows=is_windows, exists=exists)
     # Stage 1: drive-letter detection independent of host OS Path flavor.
@@ -111,7 +111,14 @@ def normalize_msys_path(value: str, *, is_windows=None, exists=None) -> str:
     converted = "{}:/{}".format(m.group(1).upper(), m.group(2) or "")
     if exists is None:
         def exists(p):
-            return Path(p).exists()
+            # Past legacy MAX_PATH a plain stat reports a file that exists as
+            # missing, so a long `/c/...` path was left unconverted. The prefix
+            # is the one _paths._longpath_safe adds (_paths reads config at
+            # import, which this module must not).
+            s = str(Path(p))
+            if len(s) >= 260:
+                s = "\\\\?\\" + s
+            return Path(s).exists()
     return converted if exists(converted) else value
 
 

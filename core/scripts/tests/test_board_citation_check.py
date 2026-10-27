@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: every msg-<date>-<time>-<agent>-<n> literal below is a
-# FIXTURE describing the board-id shape, never a functional identifier.
-"""Pins for board-citation-check.py (g-115-4405).
+"""Pins for board-citation-check.py ().
 
 The defect: /fresh-eyes-review's encode step wrote a board receipt id that was
 never a message into a LIVE tree node. Nothing resolved it, so a plausible-shaped
@@ -177,7 +175,7 @@ def test_fresh_eyes_review_forbids_minting_a_receipt_id():
     skill = (SCRIPT_DIR.parent.parent / ".claude" / "skills"
              / "fresh-eyes-review" / "SKILL.md")
     # Reads the FILE, deliberately. This is the fresh-eyes-review half of the
-    # pair; only its sibling below moved to the corpus (g-115-6689). Pointing
+    # pair; only its sibling below moved to the corpus (). Pointing
     # this one at the verify-learning corpus would make it pass on the
     # sibling's evidence — one canary silently covering two call sites is the
     # exact failure this test's docstring exists to prevent.
@@ -206,7 +204,7 @@ def test_verify_learning_still_calls_the_checker():
     skill = (SCRIPT_DIR.parent.parent / ".claude" / "skills"
              / "verify-learning" / "SKILL.md")
     # Corpus, not the file: the verify-learning check corpus moved to
-    # core/config/verify-learning-checks.jsonl on 2026-08-18 (g-115-6689).
+    # core/config/verify-learning-checks.jsonl on 2026-08-18 ().
     # This canary pins a CALL SITE, and the call site moved with it.
     text = _verify_corpus.corpus_text()
     assert "board-citation-check.py" in text, (

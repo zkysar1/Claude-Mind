@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework curation predicate — reasoning-bank/guardrail utilization fields are framework store schema, not domain data
 """Curation predicate — the active-forgetting seam (single source of truth).
 
 Extracted from ``bulk-retire-dead-entries.py`` (g-336-56) so BOTH the production

@@ -157,6 +157,9 @@ re-reading.
 # the metadata-only half is universal and depth-independent, and is sufficient
 # ALONE. Measured here 2026-08-11: a leaf node, 93,953 bytes, and `--node`
 # returns none of it. Do not re-derive the leaf exemption.
+# UPDATE 2026-10-24 (g-115-398): this node is NO LONGER a leaf. Its Decision Rules,
+# dated passes, HANDOFF and Rollup ledger moved VERBATIM to five children, so the
+# SHARDING half of the defect now applies here too, and (b) below reads the children.
 #
 # Read the FILE. `world/` is external and bare Bash path args are NOT
 # hook-rewritten (path-resolution.md), so $WORLD_PATH must be resolved INSIDE
@@ -175,10 +178,17 @@ re-reading.
   #     until 2026-08-22, by which point DR10, DR11, DR12 had landed and the pass
   #     reading it was adding DR13 — so a reviewer obeying it literally would have
   #     dropped the four rules the series had most recently learned, including the
-  #     one about this exact failure. The awk below already emits the whole block;
-  #     the only thing that can truncate it is a reader who trusts a stale number.
-  #     Do NOT Read the node whole — it sits near the ~25k-TOKEN cap.
-  Bash: source core/scripts/_paths.sh && awk '/^## Decision Rules/{f=1} f&&/^## Verified Values/{exit} f' "$WORLD_PATH/knowledge/tree/system/program-alignment-health.md"
+  #     one about this exact failure. The commands below emit every rule;
+  #     the only thing that can truncate them is a reader who trusts a stale number.
+  #     SPLIT 2026-10-24 (g-115-398): the rules are NO LONGER in the parent. They live
+  #     VERBATIM in its two children, DR1-DR17 and DR18-DR30 (about 26 KB each; new
+  #     rules DR31+ go at the END of the newest child). The awk that stood here prints
+  #     only a navigation note against the parent now, with rc=0. LIST the children
+  #     first, so a third one is read instead of skipped, then cat ONE FILE PER CALL:
+  #     both together are about 52 KB in a single call.
+  Bash: source core/scripts/_paths.sh && ls -l "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-decision-rules-*.md
+  Bash: source core/scripts/_paths.sh && cat "$WORLD_PATH/knowledge/tree/system/program-alignment-health/program-alignment-health-decision-rules-1-17.md"
+  Bash: source core/scripts/_paths.sh && cat "$WORLD_PATH/knowledge/tree/system/program-alignment-health/program-alignment-health-decision-rules-18-30.md"
   # (c) OPTIONAL index only: tree-read.sh --node program-alignment-health. Useful
   #     for retrieval_count / poignancy. NEVER a substitute for (a) or (b).
   → ⚠ DO NOT take "the last 2-3 assessments" BY FILE POSITION. Measured
@@ -258,7 +268,7 @@ Extract for each active aspiration:
     it understates the ratio ~50pp and ALWAYS in the direction that forces
     `act_later` at Phase 5.5.
     ⚠ THE LOADER OFTEN HANDS YOU THE *SUMMARY*, WHERE THE PROJECTION IS EMPTIER
-    STILL. Measured 2026-09-18 (bravo, cc-05): `load-aspirations-compact.sh`
+    STILL. Measured 2026-09-18 (bravo): `load-aspirations-compact.sh`
     returned `aspirations-compact-summary.json` (196,418 B), whose records carry
     a `goals_omitted` flag — the array is elided, so a tally found "1 active
     aspiration with goals" and yielded `completion_health = 0.000` against a true
@@ -286,14 +296,13 @@ Bash: team-state-read.sh --json (reuse cached result from 2.3)
 # longer written here." So nothing writes an sq-012 pending-question any more and
 # this read is structurally zero. It is retained only because a HUMAN or another
 # skill may still file one by hand; the load-bearing drift surface is 2.6b below.
-Read agents/<agent>/session/pending-questions.yaml
+Bash: pending-questions-read.sh --all-agents   # this agent's and every partner's questions
   → capture entries where id starts with 'sq-012' OR tags include 'self_evolution'
     AND created within last 60 days (longer window than fresh-eyes-review since
     program cadence is 4x longer)
-ALSO read <partner_agent>/session/pending-questions.yaml if accessible
 
 # 2.6b Drift signals on the findings board (g-115-1258 — sibling of g-115-1214)
-# pending-questions.yaml (2.6) is not the only drift surface. A program- or
+# Pending questions (2.6) are not the only drift surface. A program- or
 # self-drift finding posted to world/board/findings — by either agent's
 # strategic-scan, fresh-eyes-followup, or cross-agent review — is ALSO a drift
 # signal 2.6 never reads. Same omission rb-1279 caught for fresh-eyes-review
@@ -612,7 +621,7 @@ the skill does NOT end with text output.
   `/tree add`, `/tree edit`, `tree-read.sh`, `reasoning-bank-add.sh`,
   `guardrails-add.sh` (Phase 5.6 encoding)
 - **Reads**: `world/program.md`, `agents/<agent>/self.md`, `<partner>/self.md`
-  (for each partner agent in team-state), `agents/<agent>/session/pending-questions.yaml`,
+  (for each partner agent in team-state), `pending-questions-read.sh`,
   `world/board/findings` (drift signals, Phase 2.6b),
   world aspirations compact, `agents/<agent>/session/working-memory.yaml`
 - **Modifies**: `agents/<agent>/temp/fresh-eyes-program-*.md` (new staging file),

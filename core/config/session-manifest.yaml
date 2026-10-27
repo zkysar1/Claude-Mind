@@ -397,8 +397,8 @@ files:
     required_when_running: false
 
   - file: pending-questions.yaml
-    purpose: async user questions (read by /open-questions, /backlog-report)
-    writer: /respond, /aspirations-execute, /aspirations-spark, /aspirations-evolve
+    purpose: legacy async user questions, drained by the per-box migration into user-participant goals (g-115-13149); read through pending-questions-read.sh
+    writer: pending_questions_migrate.py (flips a migrated entry; the only writer since u7b-2)
     recovery_action: preserve
     sync_tier: continuity
     required_when_idle: false

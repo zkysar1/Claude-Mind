@@ -567,7 +567,7 @@ class SsmRemoteSignatureTest(unittest.TestCase):
     def test_durable_wrappers_are_classified(self):
         for cmd in (
             "bash /w/scripts/efs-ssh.sh sleep 120; echo done",
-            "bash /w/scripts/ssm-run.sh i-04063a4d5a9ded043 'uptime'",
+            "bash /w/scripts/ssm-run.sh i-0aaaaaaaaaaaaaaaa 'uptime'",
         ):
             with self.subTest(cmd=cmd):
                 self.assertEqual(sjs.classify_orphan(cmd, "bash"), "ssm-remote")
@@ -593,7 +593,7 @@ class SsmRemoteSignatureTest(unittest.TestCase):
         """Kept deliberately: other hosts may still be reached by ssh, so
         replacing rather than adding would trade one blind spot for another."""
         self.assertEqual(
-            sjs.classify_orphan("ssh -o Foo=bar ec2-user@10.0.0.1 uptime", "ssh"),
+            sjs.classify_orphan("ssh -o Foo=bar ec2-user@192.0.2.1 uptime", "ssh"),
             "ssh-efs",
         )
 

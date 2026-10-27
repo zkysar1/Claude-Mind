@@ -15,9 +15,12 @@ Acceptance criteria from the goal:
 """
 import json
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
+
+import pytest
 
 import sys
 import pathlib
@@ -43,7 +46,8 @@ PFX = ENVIRONMENT_ID.split("-")[0].upper() + "_"
 VAULT_KEY = PFX + "FLEET_GH_DEPLOYKEY_ADMIN_TOKEN"
 
 
-def _run(tmp_path, *, vault_body, agent="alpha", extra_args=(), mock_state=None):
+def _run(tmp_path, *, vault_body, agent="alpha", extra_args=(), mock_state=None,
+         script=SCRIPT, gh_repo="example-owner/example-repo"):
     ssh_dir = tmp_path / "ssh"
     ssh_dir.mkdir(exist_ok=True)
     vault_file = tmp_path / "vault.txt"
@@ -51,7 +55,11 @@ def _run(tmp_path, *, vault_body, agent="alpha", extra_args=(), mock_state=None)
     env = dict(os.environ)
     env["PROVISION_GH_VAULT_FILE"] = str(vault_file)
     env["SSH_KEY_DIR"] = str(ssh_dir)
-    env["GH_REPO"] = "zkysar1/Ayoai-Mind"
+    # gh_repo=None leaves GH_REPO unset so the run MEASURES the script's own derivation.
+    if gh_repo is None:
+        env.pop("GH_REPO", None)
+    else:
+        env["GH_REPO"] = gh_repo
     # Control the vault-key derivation (). The script does not take
     # VAULT_KEY above as an input — it DERIVES
     # ${VAULT_KEY_PREFIX}_FLEET_GH_DEPLOYKEY_ADMIN_TOKEN, where VAULT_KEY_PREFIX
@@ -85,7 +93,7 @@ def _run(tmp_path, *, vault_body, agent="alpha", extra_args=(), mock_state=None)
     if mock_state is not None:
         env["PROVISION_GH_MOCK_STATE"] = str(mock_state)
     proc = subprocess.run(
-        [BASH, str(SCRIPT), "--agent", agent, *extra_args],
+        [BASH, str(script), "--agent", agent, *extra_args],
         capture_output=True, text=True, env=env, cwd=str(REPO_ROOT),
     )
     return proc, ssh_dir
@@ -232,3 +240,59 @@ def test_readonly_conflict_reports_and_fails(tmp_path):
     proc2, _ = _run(tmp_path, vault_body=vault, mock_state=mock)
     assert proc2.returncode != 0
     assert "READ-ONLY" in proc2.stderr
+
+
+def _checkout_with_script(tmp_path, origin_url):
+    """A scratch git checkout holding a copy of the (self-contained) script, so a test
+    controls which origin remote the script derives its repo from."""
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    if origin_url:
+        subprocess.run(["git", "-C", str(checkout), "remote", "add", "origin", origin_url], check=True)
+    script = checkout / "provision-github-from-vault.sh"
+    shutil.copy(SCRIPT, script)
+    return script
+
+
+@pytest.mark.parametrize("origin_url", [
+    "https://github.com/example-owner/example-repo.git",
+    "https://user:tok@github.com/example-owner/example-repo",
+    "git@github.com:example-owner/example-repo.git",
+    "ssh://git@github.com/example-owner/example-repo.git",
+])
+def test_repo_defaults_to_the_origin_remote_of_the_checkout(tmp_path, origin_url):
+    """GH_REPO unset -> the owner/repo of the script's own checkout origin, whatever the URL shape."""
+    script = _checkout_with_script(tmp_path, origin_url)
+    proc, _ = _run(tmp_path, vault_body=f"{VAULT_KEY}={DUMMY_TOKEN}\n", mock_state=tmp_path / "gh_keys.json",
+                   extra_args=("--dry-run",), script=script, gh_repo=None)
+    assert proc.returncode == 0, proc.stderr
+    assert "to example-owner/example-repo" in proc.stderr
+
+
+@pytest.mark.parametrize("origin_url", [None, "/srv/git/local-repo.git"])
+def test_repo_unresolvable_refuses_before_any_keypair_is_written(tmp_path, origin_url):
+    """No GH_REPO and no owner/repo in the origin (no remote, or a local path) -> exit 2 naming
+    GH_REPO, and nothing generated: a config error must leave no key material behind."""
+    script = _checkout_with_script(tmp_path, origin_url)
+    proc, ssh_dir = _run(tmp_path, vault_body=f"{VAULT_KEY}={DUMMY_TOKEN}\n", mock_state=tmp_path / "gh_keys.json",
+                         script=script, gh_repo=None)
+    assert proc.returncode == 2, proc.stderr
+    assert "set GH_REPO=<owner>/<repo>" in proc.stderr
+    assert not (ssh_dir / "alpha_deploy").exists()
+
+
+def test_malformed_gh_repo_in_the_env_is_refused(tmp_path):
+    """An env GH_REPO that is not owner/repo is refused, not passed into an API path."""
+    proc, ssh_dir = _run(tmp_path, vault_body=f"{VAULT_KEY}={DUMMY_TOKEN}\n", gh_repo="not-a-slug")
+    assert proc.returncode == 2, proc.stderr
+    assert "not-a-slug" in proc.stderr
+    assert not (ssh_dir / "alpha_deploy").exists()
+
+
+def test_dormant_vault_needs_no_repo(tmp_path):
+    """The dormant skip stays exit 0 where no repo can be resolved: only a registration needs one."""
+    script = _checkout_with_script(tmp_path, None)
+    proc, _ = _run(tmp_path, vault_body=f"{PFX}STORAGE_BACKEND=own-cloud\n", script=script, gh_repo=None)
+    assert proc.returncode == 0, proc.stderr
+    assert "DORMANT-BUT-READY" in proc.stderr

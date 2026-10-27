@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: example sibling-repo names (Ayoai-Environment-Server, Ayoai-Roblox-Integration) appear in a comment illustrating the cross-repo commit pattern. The script reads AGENT_WRITE_PATH dynamically and is host-agnostic; only the comment names AyoAI product repos as concrete examples.
-# g-115-746: detect sibling product repos under AGENT_WRITE_PATH and invoke
+# : detect sibling product repos under AGENT_WRITE_PATH and invoke
 # iteration-commit.sh on each. Wraps the cross-repo commit ceremony that
 # iteration-close.sh do_state_update previously skipped (hardcoded to
 # --repo PROJECT_ROOT at core/scripts/iteration-close.sh:709). The hardcoded
 # scope left sibling product repos under AGENT_WRITE_PATH with stale
-# uncommitted product code on deep closures — see the g-115-744 recovery
+# uncommitted product code on deep closures — see the  recovery
 # of f72fd70 (LOGIT zero-clamp fix that sat 3 days because the 2026-05-14
-# g-250-85 close didn't commit the product repo). post-execution.md Step 2
+#  close didn't commit the product repo). post-execution.md Step 2
 # is the canonical mechanism for cross-repo commits but requires explicit
-# LLM-driven invocation that pre-compaction g-250-85 skipped.
+# LLM-driven invocation that pre-compaction  skipped.
 #
 # Reads AGENT_WRITE_PATH from <agent>/local-paths.conf. Direct children
 # that contain a .git/ directory are considered product repos. For each,
@@ -32,7 +31,7 @@
 #   cross_repo_commit_product --goal-id <id> --title "<title>" --outcome <class>
 #
 # Invoked once from iteration-close.sh do_state_update right after the
-# existing PROJECT_ROOT iteration-commit.sh call (g-280-03 wiring) so
+# existing PROJECT_ROOT iteration-commit.sh call ( wiring) so
 # log ordering is mind-repo first, then product repos in directory order.
 
 cross_repo_commit_product() {
@@ -74,7 +73,7 @@ cross_repo_commit_product() {
           | sed 's/^["'\''"]\(.*\)["'\''"]$/\1/')
     [[ -z "$awp" ]] && return 0
 
-    # MULTI-ROOT (g-321-05): $awp may name several write roots separated by ';'
+    # MULTI-ROOT (): $awp may name several write roots separated by ';'
     # (e.g. ".../Ayoai;.../Zak-Data-Solutions") so an agent can commit across
     # more than one product workspace. Split on ';' and enumerate each root.
     # `IFS=';' read -ra` preserves paths containing spaces (only ';' splits).
@@ -83,8 +82,8 @@ cross_repo_commit_product() {
 
     # Enumerate direct children with .git/ under EACH write root. Glob expansion
     # handles spaces; we cap depth at 1 because the product workspace convention
-    # is one repo per top-level directory (Ayoai-Environment-Server, Ayoai-
-    # Roblox-Integration, etc.) — deeper nesting would be a submodule scenario
+    # is one repo per top-level directory (e.g. widget-service, widget-client,
+    # etc.) — deeper nesting would be a submodule scenario
     # outside this helper's scope.
     local write_root repo_dir
     for write_root in "${write_roots[@]}"; do

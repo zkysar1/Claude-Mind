@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: own-cloud infra diagnostic — boto3 references are functional (import probe + S3 head_bucket reachability check), same class as owncloud_backend.py / ready.py (g-328-06)
+# domain-leak-exempt: own-cloud infra diagnostic — boto3 references are functional (import probe + S3 head_bucket reachability check), same class as owncloud_backend.py (g-328-06)
 # bring-up-doctor.sh — ONE-COMMAND fresh-box diagnostic bundle (g-334-02, asp-334).
 #
 # Run this on any box where the Mind bring-up misbehaves (env created, agent

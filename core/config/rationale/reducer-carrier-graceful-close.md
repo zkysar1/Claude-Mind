@@ -26,7 +26,7 @@ by the sync layer, so a peer structurally cannot read a manifest). For the whole
 window between a clean stop and that sweep, the row graded `stalled_no_close`
 and ALERTED. Every clean fleet stop minted a fresh cohort of false live-stalls.
 
-Measured on cc-04 before the change (alpha, Linux 6.8.0-139-generic,
+Measured before the change (alpha, Linux 6.8.0-139-generic,
 2026-09-15): the live reducer's manifest read `role: 'reducer'`,
 `body_state: 'active'`, `forked_wm_hash: null`; its carrier read
 `"body_state":"active"`.
@@ -64,7 +64,7 @@ manifest fixture and transitions nothing the stall classifier reads.
 >
 > ⚠ This paragraph first prescribed *two-or-more closed-state literals on one
 > line*, run from the repo root. **That grep finds 5 of the 7 sites and is the
-> wrong tool** — re-measured 2026-09-15T17:45 (alpha, cc-04) by running it
+> wrong tool** — re-measured 2026-09-15T17:45 (alpha) by running it
 > against this very repo. It requires each literal to be DOUBLE-QUOTED, which
 > assumes every copy is a Python-style quoted list. Two are not: the
 > `stop-hook.sh:488` shell alternation

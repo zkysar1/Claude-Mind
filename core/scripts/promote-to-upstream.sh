@@ -30,7 +30,9 @@
 #     advisory and does not need this flag. ()
 #
 # Exit: 0 success/dry-run-ok; 1 pre-flight/invariant/chain failure (now including
-#   a DO NOT PROMOTE plan verdict); 2 usage error.
+#   a DO NOT PROMOTE plan verdict); 2 usage error; 12 the confidentiality scan
+#   BLOCKED the planted tree (nothing pushed, no PR, no merge); 13 the scan could
+#   not produce a verdict (: a verdict that cannot be read is not a pass).
 # Design: rails A.7 + omni delta M2 (never push/merge from here beyond a PR) +
 # guardrails CW2 (hard invariant) / CW4 (chain order).
 set -euo pipefail
@@ -313,6 +315,7 @@ if [[ $DRY -eq 1 ]]; then
   [[ $DO_PR -eq 1 && $AUTO_MERGE -eq 0 ]] && say "[dry-run] would: push branch '$BRANCH' + gh pr create (does NOT merge — pass --auto-merge to merge in-run)"
   [[ $DO_PR -eq 1 && $AUTO_MERGE -eq 1 ]] && say "[dry-run] would: push branch '$BRANCH' + gh pr create + gh pr merge --merge (--auto-merge ON; merges only when MERGEABLE, then settles the verdict at origin — guard-1897)"
   say "[dry-run] would: seed-verify.sh \"$TARGET\" --expect-commit"
+  say "[dry-run] would: confidentiality-scan.sh --gate on the planted tree (fail-closed: exit 12 BLOCKED / 13 no verdict refuses the push and --auto-merge; a clean verdict goes into the PR body)"
   say "[dry-run] OK — all pre-flight + invariant + preflight checks passed"
   exit 0
 fi
@@ -467,7 +470,17 @@ say "source provenance re-verified at plant time: tree clean and HEAD is the v$L
 
 # --- Step 4b: seed-plant into the target (commits onto the CURRENT branch) --
 say "planting framework into $PLANT_DIR ${LP_FLAG:+(living-prod) }..."
-bash "$SCRIPT_DIR/seed-transplant.sh" "$PLANT_DIR" $LP_FLAG --force --commit || fail "seed plant failed"
+bash "$SCRIPT_DIR/seed-transplant.sh" "$PLANT_DIR" $LP_FLAG --force --commit || {
+  _plant_rc=$?
+  # 12 / 13 are the confidentiality gate's own refusals (seed-transplant Step 12.4,
+  # ). Keep them distinct from a generic plant fault: an operator who
+  # reads exit 1 hunts a plant bug, one who reads 12 fixes the source content.
+  if [[ $_plant_rc -eq 12 || $_plant_rc -eq 13 ]]; then
+    say "REFUSED: the seed plant was stopped by the confidentiality scan (exit $_plant_rc) -- nothing pushed, no PR, no merge"
+    exit $_plant_rc
+  fi
+  fail "seed plant failed"
+}
 
 # --- Step 5: post-promotion verify -----------------------------------------
 # --expect-commit is load-bearing, not decorative (). Without it,
@@ -479,6 +492,42 @@ bash "$SCRIPT_DIR/seed-transplant.sh" "$PLANT_DIR" $LP_FLAG --force --commit || 
 # dirty tree IS the failure; the flag is what lets the verifier say so.
 say "verifying plant at $PLANT_DIR ..."
 bash "$SCRIPT_DIR/seed-verify.sh" "$PLANT_DIR" --expect-commit || fail "post-promotion verify FAILED at $PLANT_DIR"
+
+# --- Step 5.5: confidentiality scan of the tree that is about to leave ()
+# The plant published private data -- client and host names, network and cloud
+# identifiers, personal addresses -- because nothing read the PLANTED tree for it
+# (owner directive 2026-10-21). seed-transplant.sh scans before it commits (its
+# Step 12.4); this is the independent second look at the last point before anything
+# is pushed, and the source of the verdict the PR body carries. FAIL-CLOSED, no
+# override: 12 = BLOCKED, 13 = no readable verdict. Neither pushes, opens a PR or
+# merges, and only the scanner's own exit 0 sets CONF_VERDICT=CLEAN. The verdict
+# names path:line class/rule and never the matched text. Detail:
+# core/config/conventions/confidentiality-scan.md
+say "confidentiality scan of the planted tree at $PLANT_DIR ..."
+_cs_base="${TMPDIR:-/tmp}"
+command -v cygpath >/dev/null 2>&1 && _cs_base="$(cygpath -m "$_cs_base")"
+CONF_MD_FILE="$(mktemp "$_cs_base/promote-confscan-XXXXXX")" \
+  || fail "could not create a temp file for the confidentiality verdict"
+set +e
+bash "$SCRIPT_DIR/confidentiality-scan.sh" --gate "$PLANT_DIR" --source "$PROJECT_ROOT" --pr-body-out "$CONF_MD_FILE"
+CONF_RC=$?
+set -e
+CONF_PR_SECTION="$(cat "$CONF_MD_FILE" 2>/dev/null || true)"
+rm -f "$CONF_MD_FILE"
+CONF_VERDICT="UNSET"
+case $CONF_RC in
+  0)  CONF_VERDICT="CLEAN" ;;
+  12) say "REFUSED: the confidentiality scan BLOCKED the planted tree at $PLANT_DIR (findings above name path:line class/rule, never the matched text) -- nothing pushed, no PR, no merge"
+      exit 12 ;;
+  *)  say "REFUSED: the confidentiality scan could not produce a verdict (exit $CONF_RC) -- a verdict that cannot be read is not a pass; nothing pushed, no PR, no merge"
+      exit 13 ;;
+esac
+# A CLEAN run that left no PR-body section would push a PR with no verdict in it.
+if [[ -z "$CONF_PR_SECTION" ]]; then
+  say "REFUSED: the confidentiality scan reported CLEAN but wrote no verdict section for the PR body -- nothing pushed, no PR, no merge"
+  exit 13
+fi
+say "confidentiality scan: CLEAN"
 
 # --- Step 6: optional PR push (merges ONLY under --auto-merge) -------------
 if [[ $DO_PR -eq 1 ]]; then
@@ -530,9 +579,13 @@ if [[ $DO_PR -eq 1 ]]; then
     # `git push` output is routed to stderr (>&2), NOT suppressed: stdout must
     # carry ONLY the PR URL that `gh pr create` prints, so --auto-merge has
     # something to act on. Silencing it would violate guard-139/guard-1972.
+    # The Step 5.5 verdict rides in the PR body (): a reviewer sees the
+    # scan's counts and the tree digest it was bound to, without any matched text.
+    PR_BODY="Automated framework promotion v$LOCAL ($SELF_ROLE -> $TARGET_ROLE). The agent merges once mergeable + checks pass (user-granted 2026-06-06)."
+    PR_BODY+=$'\n\n'"$CONF_PR_SECTION"
     if PR_RAW="$( cd "$PLANT_DIR" && git push -u origin "$BRANCH" >&2 && \
       "$GH_BIN" pr create --title "Promote framework v$LOCAL from $SELF_ROLE" \
-        --body "Automated framework promotion v$LOCAL ($SELF_ROLE -> $TARGET_ROLE). The agent merges once mergeable + checks pass (user-granted 2026-06-06)." )"; then
+        --body "$PR_BODY" )"; then
       # Take the LAST non-empty stdout line, not the whole capture: gh may print
       # an advisory line before the URL, and a multi-line PR_URL would be passed
       # verbatim to `gh pr view` and fail — turning a healthy PR into a false
@@ -609,7 +662,12 @@ if [[ $DO_PR -eq 1 ]]; then
         fi
       done
 
-      if [[ "$PR_MERGEABLE" != "MERGEABLE" ]]; then
+      if [[ "${CONF_VERDICT:-}" != "CLEAN" ]]; then
+        # Step 5.5 already exits on anything but CLEAN, so this arm is the merge
+        # decision defending itself (): auto-merge never rests on a
+        # verdict that is not in hand, whatever a later edit does to Step 5.5.
+        say "--auto-merge REFUSED: confidentiality verdict is '${CONF_VERDICT:-<unset>}', not CLEAN. PR left OPEN at $PR_URL"
+      elif [[ "$PR_MERGEABLE" != "MERGEABLE" ]]; then
         say "--auto-merge REFUSED: mergeable=$PR_MERGEABLE (expected MERGEABLE). PR left OPEN at $PR_URL"
       elif [[ "${PR_CHECKS:-0}" -gt 0 && "${PR_BAD:-0}" -gt 0 ]]; then
         say "--auto-merge REFUSED: ${PR_BAD} of ${PR_CHECKS} status check(s) not SUCCESS. PR left OPEN at $PR_URL"

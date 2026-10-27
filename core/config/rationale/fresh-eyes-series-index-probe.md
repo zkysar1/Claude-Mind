@@ -19,7 +19,7 @@ NEITHER — an off-by-SEVEN that overwrote six successors' slots — and an orde
 classifier passes VACUOUSLY on the shards with zero `## N=` headings (guard-1922).
 Yours may describe only yours (guard-3487). "Read the TOP" and "read the TAIL"
 have EACH been wrong for some agent at some date. Dated readings, verbatim:
-`core/config/fresh-eyes-shard-readings.md`.
+`world/readings/fresh-eyes-shard-readings.md`.
 
 ## Why the forward-reference exclusion must be case-insensitive
 
@@ -51,7 +51,7 @@ returns EMPTY for alpha and zeta, whose headings carry other text first. Measure
 that day across all five shards, both forms — the union regressed **2 of 5 to
 nothing** while the max-of-both regressed none.
 
-VERIFIED against ground truth 2026-08-18 (zeta, `hostname` cc-02, `uname -r`
+VERIFIED against ground truth 2026-08-18 (zeta, `uname -r`
 6.8.0-137-generic), all five shards, old two-branch vs new three-branch, same run:
 alpha 83→83 · bravo 61→61 · echo 73→73 · foxtrot 57→57 · **zeta 34→79**. Zero
 regressions, zero over-matches, and zeta corrected by **45**.
@@ -65,7 +65,7 @@ regressions, zero over-matches, and zeta corrected by **45**.
 
 A row's own index appears FIRST (in its date cell or at the head of its verdict
 cell); any other `N=` later in the same row is prose referring to a DIFFERENT
-point — including a FORWARD one. Measured 2026-08-18 (zeta, cc-02): a
+point — including a FORWARD one. Measured 2026-08-18 (zeta): a
 max-within-row variant read echo as **74** when echo's newest row is **73**,
 because echo's own N=73 row names N=74 in its body. guard-2653's `handoff to N=`
 filter does not catch that phrasing and cannot be widened to (the forms are
@@ -81,7 +81,7 @@ word — NOT, NEW, NOTE, NEVER, UNCHANGED — ahead of its own index is dropped 
 the max. The failure rate RISES with how eventful the series is, because those
 are exactly the words a lane-definition-change row needs.
 
-MEASURED on the live authoritative zeta shard (echo, `hostname` cc-03, `uname
+MEASURED on the live authoritative zeta shard (echo, `uname
 -r` 6.8.0-139-generic, 2026-09-20, 531,824 B via `backend-cat.sh`):
 rows containing an index token **93**; the sed form extracted **90** (dropped
 N=116 "NEW 4-id lane", N=135 "UNCHANGED from", N=164 "NOT comparable");
@@ -118,8 +118,8 @@ become live the day a shard gains a fence.
 arguments before it is read.** Branch 3 was `awk 'match($0, /N=[0-9]+/) ...'`. Invoked as
 `/fresh-eyes-review --cadence` (the only automatic path: the precheck always passes it) the injected copy read
 `match(--cadence, /N=[0-9]+/)`, which is valid awk (a pre-decrement of an uninitialised variable): exit 0, no
-output, no warning (guard-5508). Measured on the five live authoritative shards (alpha worker Body, `hostname`
-cc-08, `uname -r` 6.8.0-142-generic, 2026-10-03T14:54Z), on-disk form against injected form: alpha 204/204,
+output, no warning (guard-5508). Measured on the five live authoritative shards (alpha worker Body,
+`uname -r` 6.8.0-142-generic, 2026-10-03T14:54Z), on-disk form against injected form: alpha 204/204,
 bravo 200/200, echo 190/190, foxtrot 139/139, **zeta 202/34**. Only zeta is hurt, because only zeta's index lives
 exclusively in table rows (its headings max at 34, a stray prose token); there the injected probe under-reads by
 168 and the next pass would mint N=35 on top of a live row, the collision direction every other defect in this
@@ -137,7 +137,7 @@ comes first. Four recorded rows broke that, in both directions. A backward point
 the PREVIOUS point, which is a collision (zeta N=183, "carried from N=182"; zeta N=200, "the 7 ids of N=199").
 In the field|value layout a value row has no index of its own, so its first `N=` was a forward pointer that
 inflated the answer (alpha N=185; alpha N=195, "carry it to N=196", guard-5784). All four were held off only by a
-write-side convention (`core/config/fresh-eyes-shard-readings.md`), which is honour-system. A row's own index is
+write-side convention (`world/readings/fresh-eyes-shard-readings.md`), which is honour-system. A row's own index is
 the bold `N=k` that OPENS a cell (`| **N=k`, leftmost in the row). Measured on the five live shards, the first
 bold `N=` token of a row opens its cell in 21 of 21 bravo rows, 46 of 46 echo rows, 126 of 126 zeta rows and 4 of
 5 alpha rows; the fifth is the closing `**` of "**Population note:**" followed by " N=201's figures", which is
@@ -232,7 +232,7 @@ documents (`guard-1238` — never probe with a pattern the probe itself contains
 > **One command, unchanged and still correct:**
 > `grep -oE 'N=[0-9]+' <this-file> | sed 's/N=//' | sort -n | tail -1`
 >
-> **SUPERSEDED 2026-08-05 (alpha, cc-04) by the keep-newest-6 rollup below.** The
+> **SUPERSEDED 2026-08-05 (alpha) by the keep-newest-6 rollup below.** The
 > warning this block replaced described **TWO append regions in OPPOSITE orders**
 > (head newest-first N=35…N=8; tail oldest-first N=20…N=30) and told you to page to
 > EOF for the tail. **That tail region no longer exists** — the rollup archived
@@ -317,7 +317,7 @@ documents (`guard-1238` — never probe with a pattern the probe itself contains
 - guard-5322, guard-1876 — a measured verdict about mutable data has a shelf life
 - g-115-6690 — this SKILL.md is over its injection ceiling; g-115-8055 — the
   authoritative-read + write-time-allocation fix
-- `core/config/fresh-eyes-shard-readings.md` — the dated per-shard readings ledger
+- `world/readings/fresh-eyes-shard-readings.md` — the dated per-shard readings ledger
 - `.claude/skills/fresh-eyes-review/SKILL.md` Phase 2.0 — consumer
 - `core/scripts/fresh-eyes-series-n.sh` — the probe (g-115-10980); `core/scripts/tests/test_fresh_eyes_series_n_probe.py` — its pin
 - guard-5508 (positional parameter in a skill body), guard-5784 (forward pointers in a heading or a field row),

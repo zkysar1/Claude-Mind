@@ -6,7 +6,7 @@ inline at the call site.
 
 ## Why `completion_health` excludes single-goal `asp-xw-` imports
 
-Measured 2026-08-06 (bravo, `hostname` cc-05): 27 active world aspirations, 9 of
+Measured 2026-08-06 (bravo): 27 active world aspirations, 9 of
 them single-goal `asp-xw-` cross-world imports -> raw mean **0.5025** vs filtered
 **0.7537**, a 0.25 swing from records that represent no completable work. Each
 such import is one goal wearing an aspiration's clothes: it contributes a hard 0.0

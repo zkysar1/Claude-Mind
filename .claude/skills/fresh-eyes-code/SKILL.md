@@ -235,7 +235,7 @@ FOR EACH finding in findings:
         # documented policy ("if requires_action_by is absent, BOTH agents see it and
         # neither is required to act — skip to avoid duplicate work"). This skill omitted
         # the tag, so its own findings were unroutable by the consumer its own Phase 5
-        # names. Measured 2026-08-07 (alpha, hostname cc-04, uname -r 6.8.0-136-generic)
+        # names. Measured 2026-08-07 (alpha, uname -r 6.8.0-136-generic)
         # over the live findings channel, 5282 records: 1139 fresh-eyes-code posts, 496
         # carrying invalidates|constrains, and only 15 carrying requires_action_by: —
         # so 481 actionable findings were dropped in silence. Counterfactual on a real

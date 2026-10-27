@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: this gate documents concrete repo context (Ayoai-Mind)
-# in its rationale block — references are informative scope notes, not
-# accidental domain bleed (g-115-432, 2026-05-08).
 """Uncommitted-work gate CLI — thin wrapper around core/scripts/gates/uncommitted_work.py.
 
 PR 7a extracted the decision logic into `gates.uncommitted_work.evaluate()`
@@ -13,8 +10,8 @@ callers in aspirations.py and elsewhere are unchanged.
 Rationale and scope (unchanged from the pre-extraction file):
 
     The orphan-code audit on 2026-05-07 (coord msg-20260507-065332-system-4790)
-    found ~20 dirty framework files in Ayoai-Mind plus a 5-day-stale
-    Ayoai-Environment-Processor llm_service.py with 5 source goals all
+    found ~20 dirty framework files in the framework repo plus a 5-day-stale
+    a product repo's llm_service.py with 5 source goals all
     status=completed in the world queue but never shipped to git.
 
     world/conventions/post-execution.md says "commit and push after every
@@ -39,7 +36,7 @@ from gates.uncommitted_work import evaluate
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_ROOT = SCRIPT_DIR.parent
-PROJECT_ROOT = CORE_ROOT.parent  # Ayoai-Mind repo root
+PROJECT_ROOT = CORE_ROOT.parent  # framework repo root
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from _paths import agent_dir as _agent_dir  # noqa: E402

@@ -942,6 +942,17 @@ def test_REGRESSION_analyze_reports_unadjudicable_for_both_citation_styles():
     # fails here loudly instead of silently unpinning the fix).
     toks = source_tokens(text)
     assert ("node-key", "core/githooks/commit-msg") in toks
+    # The absolute citation carries no file extension, so only _NODE_KEY's lowercase
+    # kebab alternative can match it, and a root outside that class (any Windows
+    # checkout: drive colon, uppercase) can never build the token. Skip on the root's
+    # SHAPE, never on the missing token alone: on a root the tokenizer can cross, a
+    # missing token is a tokenizer regression and must still fail below ().
+    import re
+
+    import pytest
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*(?:/[a-z0-9]+(?:-[a-z0-9]+)*)*", prefix):
+        pytest.skip(f"live repo root {prefix!r} is outside the lowercase kebab class "
+                    "the tokenizer can cross, so the absolute citation cannot be built here")
     assert ("node-key", f"{prefix}/core/githooks/commit-msg") in toks
     kinds = sorted(f.kind for f in analyze(
         text, retrieved=lambda k, v: False,

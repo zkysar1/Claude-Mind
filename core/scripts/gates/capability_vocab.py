@@ -89,7 +89,7 @@ GATE_ID = "capability-vocab"
 #
 # WHY A GATE THAT REFUSES MUST ALSO ROUTE. Both measured update-path carriers
 # wrote multi-paragraph PROSE here, and both were solving a REAL problem: a LOCUS
-# constraint ("this needs a live env-server", "this needs cc-04's own-cloud
+# constraint ("this needs a live env-server", "this needs a fleet box's own-cloud
 # mirror") that is otherwise recoverable only from tens of KB of progress_note,
 # re-derived by every arriving agent.  says so in the field itself.
 # A refusal that only lists the seven valid tokens answers none of that and sends

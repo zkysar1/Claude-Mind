@@ -43,6 +43,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parent.parent / "audit-user-to-agent.py"
 
 
@@ -653,3 +655,106 @@ def test_declaration_keyed_grant_is_qualified_so_it_never_auto_drops(tmp_path):
          "aspiration_id": "asp-1", "source": "world"}, grants)
     assert verdict["verdict"] == "grant-qualified"
     assert verdict["grants"] == ["grant-099"]
+
+
+# --------------------------------------------------------------------------
+#  u3d -- an owner question filed as a goal is not a drop candidate.
+#
+# pending-questions-add.sh files a question as ['agent', 'user'] with
+# user_leg_scope architecture-decision, so the drop lane joined it to the grants
+# table. Measured 2026-10-24: all 12 of the lane's actionable goals were questions, each
+# a grant-qualified REVIEW, and five were refused by hand (one ledger row each). A
+# question whose scope sat under an UNQUALIFIED grant would have been recommended for DROP -- the
+# person being asked, removed from their own question. Its user leg IS the answer.
+# --------------------------------------------------------------------------
+
+def _question_goal(gid, qid="pq-x", scope="architecture-decision", **kw):
+    g = _goal(gid, ["agent", "user"], scope=scope, origin=MOD.pqg.ORIGIN_PREFIX + qid,
+              title="Question: should we ship it?",
+              description="Owner question (legacy id %s), %s.\n\nQUESTION: should we ship it?"
+                          % (qid, MOD.pqg.DESCRIPTION_MARKER))
+    g.update(kw)
+    return g
+
+
+def _found(tmp_path, *goals):
+    """Candidates exactly as the real finder emits them, tags included."""
+    p = _write_asp(tmp_path / "aspirations.jsonl", list(goals))
+    return MOD._find_user_participant_goals("world", p)
+
+
+def _both_grants(tmp_path):
+    _write_grants(tmp_path, [GRANT_CARVEOUT, GRANT_CLEAN])
+    return MOD._parse_standing_grants(tmp_path)
+
+
+def test_finder_tags_a_question_goal_and_not_a_follow_up_sharing_its_origin(tmp_path):
+    # The all-blocked scan files "Follow up on <question>" under the question's origin_signal.
+    # It is ordinary work parked on the owner, so it keeps its place in the drop lane.
+    follow_up = _goal("g-fu", ["agent", "user"], scope="architecture-decision",
+                      origin=MOD.pqg.ORIGIN_PREFIX + "pq-x", title="Follow up on pq-x",
+                      description="Ordinary work parked on the answer to pq-x.")
+    # The mirror case: a goal that only QUOTES the writer's description marker, with another origin.
+    quoting = _goal("g-quote", ["agent", "user"], scope="architecture-decision", origin="idea:docs",
+                    description="Fix the labels of goals " + MOD.pqg.DESCRIPTION_MARKER + ".")
+    got = {c["goal"]["id"]: c["question"] for c in _found(
+        tmp_path, _question_goal("g-q"), follow_up, quoting, _goal("g-plain", ["agent", "user"], scope="push"))}
+    assert got == {"g-q": True, "g-fu": False, "g-quote": False, "g-plain": False}   # tagged, none dropped
+
+
+@pytest.mark.parametrize("scope", ["credential-grant", "architecture-decision", "not-a-scope", None])
+def test_a_question_gets_the_question_verdict_whatever_its_scope_and_grants(tmp_path, scope):
+    """credential-grant is covered by an UNQUALIFIED grant (the would-be DROP), architecture-decision
+    is the scope every filed question carries, and the last two are what the branch above the scope
+    checks protects: without it they read `undeclared` and send a reader to backfill a scope on a
+    goal whose user leg is its own question."""
+    grants = _both_grants(tmp_path)
+    (cand,) = _found(tmp_path, _question_goal("g-q", scope=scope))
+    v = MOD._assess_user_leg(cand, grants)
+    assert v["verdict"] == "question"
+    assert "grants" not in v and "grant_qualifiers" not in v
+    assert "lane Q" in v["reason"] and "pq-x" in v["reason"]
+
+
+def test_a_follow_up_sharing_the_origin_is_still_graded_by_the_grants(tmp_path):
+    # The load-bearing negative: a tag keyed on the origin alone would swallow it, and the
+    # lane would stop recommending drops for real work parked under a covering grant.
+    grants = _both_grants(tmp_path)
+    follow_up = _goal("g-fu", ["agent", "user"], scope="credential-grant",
+                      origin=MOD.pqg.ORIGIN_PREFIX + "pq-x", title="Follow up on pq-x",
+                      description="Ordinary work parked on the answer to pq-x.")
+    (cand,) = _found(tmp_path, follow_up)
+    v = MOD._assess_user_leg(cand, grants)
+    assert v["verdict"] == "grant-covered" and v["grants"] == ["grant-021"]
+
+
+def test_json_counts_questions_apart_and_they_are_never_actionable(monkeypatch, tmp_path):
+    goals = _found(tmp_path, _question_goal("g-q1", scope="credential-grant"), _question_goal("g-q2"),
+                   _goal("g-plain", ["agent", "user"], scope="credential-grant"))
+    rc, out = _run_main(monkeypatch, tmp_path, goals, _both_grants(tmp_path), ["--output", "json"])
+    assert rc == 0
+    doc = json.loads(out)
+    assert doc["drop_lane"]["counts"] == {"grant-covered": 1, "question": 2}
+    assert doc["drop_lane"]["actionable"] == 1            # the ordinary goal only
+    assert {v["goal_id"] for v in doc["drop_lane"]["verdicts"] if v["verdict"] == "question"} == {"g-q1", "g-q2"}
+
+
+def test_an_old_refusal_row_on_a_question_goal_is_inert(monkeypatch, tmp_path):
+    # Five questions were refused by hand before this verdict existed. Their ledger rows stay
+    # (the ledger is append-only); the goals must now read `question`, not `previously-refused`.
+    _ledger(tmp_path, [{"goal_id": "g-q1", "run_date": "2026-10-24T21:56:34", "verdict": "keep",
+                        "reason": "a physical session restart only the owner can perform"}])
+    goals = _found(tmp_path, _question_goal("g-q1"))
+    rc, out = _run_main(monkeypatch, tmp_path, goals, _both_grants(tmp_path), ["--output", "json"])
+    doc = json.loads(out)
+    assert doc["drop_lane"]["counts"] == {"question": 1}
+    assert doc["drop_lane"]["suppressed_previously_refused"] == 0
+
+
+def test_the_text_report_names_the_question_group_and_recommends_no_drop_for_it(monkeypatch, tmp_path):
+    goals = _found(tmp_path, _question_goal("g-q1", scope="credential-grant"),
+                   _goal("g-plain", ["agent", "user"], scope="credential-grant"))
+    rc, out = _run_main(monkeypatch, tmp_path, goals, _both_grants(tmp_path), [])
+    assert rc == 0
+    assert "(lane Q, not lane P): 1" in out and "g-q1" in out
+    assert out.count("DROP 'user'") == 1                  # the ordinary goal's group only

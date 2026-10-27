@@ -170,7 +170,7 @@ IF agents/<agent>/session/handoff.yaml EXISTS (auto-continuation / inline restar
         agent whose sessions end by CRASH rather than /stop, no new handoff is
         ever written, so S3 pins the last GRACEFUL stop's copy indefinitely
         while local sessions keep advancing.
-        MEASURED FLEET-WIDE 2026-08-08 (zeta, cc-02, own-cloud) — embedded
+        MEASURED FLEET-WIDE 2026-08-08 (zeta, own-cloud) — embedded
         handoff timestamp vs that agent's journal last_updated, all five
         journals at 2026-08-07: alpha ~2d, bravo ~13d, echo ~11d, foxtrot ~13d,
         zeta ~13d, exists=true for ALL FIVE. Not one agent's quirk.

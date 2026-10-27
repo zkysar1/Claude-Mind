@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework recovery infra; fixture rows are Claude Code transcript literals
-"""Tests for assistant-turn-freshness.py — recovery-gate Path D liveness veto (g-115-6253).
+"""Tests for assistant-turn-freshness.py — recovery-gate Path D liveness veto ().
 
 Every case below was verified RED by mutating the implementation before being
 committed green. The two that matter most are the ones a reader would not

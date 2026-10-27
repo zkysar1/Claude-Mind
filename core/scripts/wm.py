@@ -133,7 +133,7 @@ def wm_lock():
 # reducer-wins at generalize-down, so a Body's tally there is DROPPED on merge
 # (body-merge.py:299, wm.py:1082). Membership here is the READ path — without it
 # resolve_slot looks under slots:, misses, and returns null, which is byte-identical
-# to the answer for a key that does not exist. Measured 2026-08-22 (alpha, cc-04):
+# to the answer for a key that does not exist. Measured 2026-08-22 (alpha):
 # on-disk {exp_capture: 2, sensory_buffer: 45} read back as null. What this counter
 # detects is DATA LOSS, so an unreadable one is worse than none (learning-philosophy).
 TOP_LEVEL_KEYS = {
@@ -209,7 +209,7 @@ ARRAY_SLOTS = {
     # force the reducer to re-derive a classification the executing session
     # already knew — the same argument that separates 3.6 and 3.65.
     # EXPECT THIS SLOT TO BE EMPTY MOST UNITS, and do not read that as breakage.
-    # Measured over one full worker session (alpha, cc-08, 2026-08-11, 5 units):
+    # Measured over one full worker session (alpha, 2026-08-11, 5 units):
     # 0 of 6 spark observations were tree-worthy domain facts — the domain facts
     # that session DID learn (an alarm re-point, a mail-lane bucket scope) flowed
     # through goal records instead. That is the conditional-slot pattern 3.5 and
@@ -390,7 +390,7 @@ def archive_evicted_captures(agent_dir, slot_name, removed_list, reason):
 #
 #  left the APPEND path popping capture victims with no copy anywhere,
 # and on a worker Body that path fires on EVERY capture append once a lane is
-# saturated (measured 2026-09-14 on alpha/cc-08: spark 50/50, exp 20/20, hyp
+# saturated (measured 2026-09-14 on alpha: spark 50/50, exp 20/20, hyp
 # 10/10). It cannot reuse the prune sink above, for two independent reasons:
 # agents/<agent>/ is refused NoClaimError on every box without the runner claim,
 # which is every worker box; and that sink appends through the storage backend,
@@ -478,7 +478,7 @@ def archive_evicted_capture_local(archive_file, slot_name, removed, reason):
 # MISTYPED slot name has always been accepted at rc=0 / HTTP 200, minting a
 # brand-new lane that no consumer iterates and no carrier mirrors. The write
 # reports success and the entry is gone. MEASURED 2026-08-19 (alpha worker Body,
-# hostname cc-08, uname -r 6.8.0-137-generic, own-cloud) across the two live WM
+# a fleet box, uname -r 6.8.0-137-generic, own-cloud) across the two live WM
 # files on that box — ten orphan lanes, against ZERO references anywhere in the
 # tree for any of them:
 #   spark / exp / encoding                 truncations of the *_capture lanes
@@ -563,10 +563,10 @@ def unknown_lane_refusal(slot, lane_exists):
 # : FIFO eviction at cap drops the OLDEST entry first, which is exactly
 # backwards for a capture the worker marked load-bearing — the longer a Body
 # runs, the more certain it is that its most important early finding is the one
-# destroyed. Measured on one ACTIVE Body (alpha, cc-08, 2026-08-15, 21 units):
+# destroyed. Measured on one ACTIVE Body (alpha, 2026-08-15, 21 units):
 # 237 entries evicted (spark 144, exp 74, hyp 19) against caps of 50/20/10,
 # i.e. ~74% of everything spark_capture was ever handed. Second instance of the
-#  measurement (215 on cc-07), so this is the rule, not an outlier.
+#  measurement (215 on a fleet box), so this is the rule, not an outlier.
 #
 # A priority-merge lane whose entries are gone before the lane runs is
 # decorative, which is why the flag has to bite HERE and not only at merge time.
@@ -813,7 +813,7 @@ CADENCE_TRACKER_PATTERNS = (
 # registration in both files and nothing here, so a reset destroyed it while its
 # siblings survived.
 #
-# ┌─ HISTORICAL as of 2026-08-22 (, zeta, cc-02, 6.8.0-137-generic) ─┐
+# ┌─ HISTORICAL as of 2026-08-22 (, zeta, 6.8.0-137-generic) ────────┐
 # │ THE CONSUMER NOW EXISTS. The narrative below is the record of a defect     │
 # │ that has since been FIXED — read it as history, not as current state.      │
 # │ `worker_retrospective.py` RUN_LANES is now ("team_state", "journal",       │
@@ -826,7 +826,7 @@ CADENCE_TRACKER_PATTERNS = (
 # │ is the TOP of the block, and a defect narrative with the fix buried below  │
 # │ reads as a live defect report.                                             │
 # └───────────────────────────────────────────────────────────────────────────┘
-# THAT CONSUMER DOES NOT EXIST — measured 2026-08-15 (alpha worker, cc-07), and
+# THAT CONSUMER DOES NOT EXIST — measured 2026-08-15 (alpha worker), and
 # the sentence above said "its consumer ... runs" in both this file and the
 # wm_write.py twin until then. `encoding_capture` appears 0 times in
 # aspirations-state-update/SKILL.md (71,534 bytes; positive control in that same
@@ -923,7 +923,7 @@ def now_iso():
 
 #: libyaml's C loader when this PyYAML ships it, else the pure-Python one ().
 #: Same SafeConstructor, so the same data; only the scanner differs. Measured on
-#: zc-01 2026-09-23: a 12.5 MB worker working memory took 4.7 s to read through
+#: a fleet box 2026-09-23: a 12.5 MB worker working memory took 4.7 s to read through
 #: the pure-Python loader, and the PreCompact checkpoint reads one twice.
 _SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
@@ -1152,18 +1152,35 @@ def get_pruning_config(config):
 # LLM free to invent an 11th name tomorrow.
 #
 # So the rule below enumerates the CLOSED METADATA set the schema owns and
-# treats every other substantial string as content. That is immune to a new
-# content-key name by construction, which a fallback list is not.
+# treats every other substantial string as content. A fallback list would miss
+# a new content-key name and DROP the observation (its miss fails toward
+# silence); this enumeration promotes it — which is the right trade, since
+# content keys are LLM-invented and open while metadata is schema-owned and
+# closed. CORRECTED 2026-10-20 ( F2): the earlier wording claimed
+# immunity 'by construction', but the enumeration is the DUAL of the guard-3970
+# fallback it replaced, not its absence — a metadata key NOT in this set (a
+# schema growth the enumeration does not see) is PROMOTED INTO `observation`
+# and CORRUPTS the entry, the opposite of the fallback's drop. The pin
+# test_live_producer_keys_are_enumerated in
+# core/scripts/tests/test_spark_capture_normalize.py trips a test instead when
+# the live producer's key set diverges from this set union {observation}.
 _SPARK_CAPTURE_META_KEYS = frozenset({
     "goal_id", "category", "load_bearing", "sq_trigger", "_item_ts",
     # : `goal` is an improvised ROUTING key, not content. Measured
-    # 2026-09-19/20 (zeta cc-02, alpha cc-04): 35 live entries carried `goal`
+    # 2026-09-19/20 (zeta, alpha): 35 live entries carried `goal`
     # in place of `goal_id`, 4 of them with no `observation` at all — with
     # `goal` outside this set, a `goal` value >= _SPARK_CAPTURE_MIN_CONTENT on
     # such an entry would have been promoted INTO `observation` as content.
     # Listing it here closes that hazard; the alias step in the normalizer
     # below closes the routing gap (goal_id-keyed drain + batch selector).
     "goal",
+    #  (progress note 2026-10-15, fourth finding): `source_goal` —
+    # a live relay keyed its routing field under this name (see the normalizer
+    # comment); outside this set a long `source_goal` value would be promoted
+    # INTO `observation` as content, and the goal_id-or-goal drain matcher
+    # could never subtract the entry. In lock-step with the daemon twin
+    # (guard-742); pinned by test_live_producer_keys_are_enumerated.
+    "source_goal",
 })
 _SPARK_CAPTURE_MIN_CONTENT = 40
 
@@ -1189,11 +1206,25 @@ def _normalize_spark_capture_entry(item):
     """
     if not isinstance(item, dict):
         return None
+    #  (progress note 2026-10-15, fourth finding): `source_goal` is
+    # the third routing alias. A live relay (for ) keyed its
+    # routing field `source_goal` — neither `goal_id` nor `goal` — so it
+    # belonged to no replay batch, wm-drain-goals.sh could not subtract it,
+    # and it sat in the slot 7 days, re-derived by hand at every reducer spark
+    # (six hand replays on record). With `source_goal` outside
+    # _SPARK_CAPTURE_META_KEYS a long value on such an entry would ALSO have
+    # been promoted INTO `observation` as content. `goal` still wins when both
+    # are present (measured corpus behavior is unchanged); the provenance is
+    # recorded the same way and the writer's key is kept.
     _goal = item.get("goal")
+    _goal_src = "goal"
+    if not (isinstance(_goal, str) and _goal.strip()):
+        _goal = item.get("source_goal")
+        _goal_src = "source_goal"
     if (not str(item.get("goal_id") or "").strip()
             and isinstance(_goal, str) and _goal.strip()):
         item["goal_id"] = _goal.strip()
-        item["goal_id_normalized_from"] = "goal"
+        item["goal_id_normalized_from"] = _goal_src
     if str(item.get("observation") or "").strip():
         return None  # canonical shape — nothing to do
     best_key, best_val = None, ""

@@ -645,7 +645,7 @@ class Server:
             # its finally already cleared our files"). Clearing pid/port first
             # therefore produced exactly the guard-5681 shape: a live process
             # still holding its port with every file that made it findable
-            # deleted. Measured guard-6154 (echo, cc-03, 2026-09-06): five
+            # deleted. Measured guard-6154 (echo, 2026-09-06): five
             # alive listeners, daemon.pid/parent.pid/port all missing, then
             # seven consecutive bind_failed on the pinned port.
             #

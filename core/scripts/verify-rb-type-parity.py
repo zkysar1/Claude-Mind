@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework check tool — references reasoning-bank type enum + skill paths, no domain terms
 """verify-rb-type-parity.py — assert every reasoning-bank ``type`` prescription in
 ``.claude/skills/*/SKILL.md`` is within ``RB_VALID_TYPES``, read from the validator
 source itself (parity, NOT a hardcoded list — expanding the enum there auto-updates

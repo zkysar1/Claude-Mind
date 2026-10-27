@@ -257,7 +257,7 @@ UNMEASURED_KEY = "_unmeasured_reason"
 # COST IS O(QUEUE) AND BOX-DEPENDENT, so this is a knob rather than a new magic
 # number (guard-3704: a script that times out on one box and is instant on
 # another is usually O(caller state) — measure before rewriting). Measured
-# 2026-09-18: `goal-selector.sh blocked` = 42.3 s on cc-03 (echo, Linux
+# 2026-09-18: `goal-selector.sh blocked` = 42.3 s on a fleet box (echo, Linux
 # 6.8.0-139-generic) against 740 blocked goals / 2,115 candidates; the same call
 # exceeded 180 s on laptop-host (foxtrot, 2026-09-13) on the SAME shared
 # queue. Unlike guard-3704's canonical case the population is NOT a per-caller
@@ -272,7 +272,7 @@ UNMEASURED_KEY = "_unmeasured_reason"
 # its magnitude, so no multiple of it was ever headroom over anything. Rather
 # than re-guess the bound, the call was made to stop doing the work this module
 # discards: `_read_blocked` now passes `--only-reason dependency`, so the
-# selector skips its structured-precondition branch. Profiled on cc-03 (echo,
+# selector skips its structured-precondition branch. Profiled on a fleet box (echo,
 # Linux 6.8.0-139-generic, 2026-09-20): of a 41.0 s run, predicate.evaluate_all
 # was 34.7 s (85%) across 46 serial subprocess spawns at 0.738 s each, all of it
 # feeding classes this module never reads. Measured end-to-end through the
@@ -290,7 +290,7 @@ UNMEASURED_KEY = "_unmeasured_reason"
 # THE SLOW BOX, DECENSORED (, 2026-09-29). Measured by foxtrot on
 # laptop-host (6.18.33.2-microsoft-standard-WSL2), both with NO timeout: the
 # narrowed call above 9,120 ms / 250,605 B, and the full `goal-selector.sh
-# blocked` 143,052 ms / 1,335,733 B (lightly contended). The same day on cc-07
+# blocked` 143,052 ms / 1,335,733 B (lightly contended). The same day on another fleet box
 # (6.8.0-142-generic) the narrowed call took 2,947 ms. So on the slowest measured
 # box the 300 s knob is ~33x the call this module issues, and ~2.1x even the full
 # view it no longer issues.

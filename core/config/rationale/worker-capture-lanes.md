@@ -67,7 +67,7 @@ independently.
 
 CONDITIONAL, like 3.5 and 3.65 — but do NOT expect it to be usually empty. That
 expectation was written into this comment when the lane shipped, on a RETROSPECTIVE
-count (alpha, cc-08, 2026-08-11: 0 of 6 spark observations from the units BEFORE
+count (alpha, 2026-08-11: 0 of 6 spark observations from the units BEFORE
 this lane existed were tree-worthy), and the author's own next three units
 falsified it: 4 encoding_captures in 3 units, on the same box, the same day.
 The retrospective count was biased by construction — those observations were
@@ -122,10 +122,10 @@ It buys two things, and the second is why the field exists at all:
   2. EVICTION EXEMPTION. At cap, wm append FIFO-drops the OLDEST entry — exactly
      the one that has waited longest, i.e. the one a priority lane exists to
      rescue. Flagged entries sort last and are popped last. Measured on ONE
-     active Body (alpha, cc-08, 2026-08-15, 21 units): 237 entries destroyed
+     active Body (alpha, 2026-08-15, 21 units): 237 entries destroyed
      (spark 144, exp 74, hyp 19) against caps of 50/20/10 — ~74% of everything
      spark_capture was handed. Second instance of the g-306-289 measurement
-     (215 on cc-07), so this is the rule, not an outlier.
+     (215 on a fleet box), so this is the rule, not an outlier.
 
 KNOWN COST, ACCEPTED (g-306-361): at saturation an honest UNFLAGGED append
 destroys an unrecoverable peer, a flagged one a carried duplicate. Flag

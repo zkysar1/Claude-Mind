@@ -48,84 +48,15 @@ IF conclusions non-empty:
     # here (race condition), invoke /aspirations-consolidate for full pipeline.
 ```
 
-## Step 2.8: Pending Questions Re-evaluation
+## Step 2.8: Pending Questions Re-evaluation (retired)
 
-Bash-driven sweep replaces the old per-question LLM probe loop. The sweep
-runs in O(N) string/date ops on alpha's data (~milliseconds, not seconds),
-emitting a per-entry verdict the LLM acts on in one short pass.
-
-```
-Bash: pending-questions-sweep.sh sweep
-# Parse JSON output (subcommand, summary, flags, counts, entries[]).
-# Exit 0 = clean (no flags). Exit 1 = flags raised. Exit 2 = input error.
-IF exit_code == 0 OR flags is empty:
-    Report: "Pending questions: clean ({counts.total} entries, no action needed)"
-ELSE:
-    # Apply each verdict. The LLM is responsible for the YAML mutation —
-    # the script is read-only by design (see header docstring).
-    FOR entry in entries:
-        IF entry.verdict == "auto_resolve":
-            Edit agents/<agent>/session/pending-questions.yaml:
-                Set status=resolved, resolution="<entry.reason> (auto-resolved by sweep)",
-                resolved_at=<now>
-        ELIF entry.verdict == "needs_transition":
-            # ACTIONABLE. status=answered with a non-empty answer; only the
-            # status flip is outstanding. Copy the answer into resolution.
-            Edit: status=resolved, resolution="<answer field copied>", resolved_at=<now>
-            # Or discharge the whole batch in one call instead of editing YAML
-            # by hand — the script grew a writer for exactly this class:
-            #   Bash: pending-questions-sweep.sh sweep --apply-cleanup
-            # It preserves the `answer` field and sets status/resolved_at/
-            # resolution only. Kept OUT of plain --apply on purpose: --apply
-            # also runs unattended from precheck, and these entries carry a
-            # real user answer.
-        ELIF entry.verdict == "already_terminal":
-            # INERT. Already terminal with a resolution — NOTHING TO MUTATE.
-            # This class persists by DESIGN and re-classifies here on every
-            # sweep forever, so its count is a steady state, not a backlog.
-            # It shared the `cleanup_only` verdict with needs_transition until
-            # g-115-3753 / g-115-5025: one number covering "work to do" and
-            # "work already done" could report neither, and `cleanup_available`
-            # fired permanently because this half never reaches zero.
-            # Measured cc-07 2026-08-10: 38 cleanup_only was 24 + 14.
-            (no edit)
-        ELIF entry.verdict in {"likely_resolved", "likely_stale"}:
-            # Marginal cases — brief LLM judgment per entry. Read the entry
-            # body, re-check the heuristic's reason against current world
-            # state. Confirm or keep pending.
-            IF confirmed:
-                Edit: status=resolved, resolution="<entry.reason> (confirmed during consolidation)",
-                resolved_at=<now>
-            ELSE: keep status pending (will resurface in next sweep)
-        ELIF entry.verdict == "flag_for_review":
-            # >30d pending. Not auto-resolved. Surface in the report so the
-            # user sees the count of long-pending entries on next /prime.
-            (no edit)
-    IF any status flipped to resolved: Bash: session-signal-set.sh pq-resolved
-    Report: "Pending questions: auto={counts.auto_resolve},
-             needs-transition={counts.needs_transition},
-             already-terminal={counts.already_terminal} (inert),
-             confirmed={count of likely_* the LLM accepted}, kept={count kept pending},
-             review={counts.flag_for_review}, total={counts.total}"
-    # Report the two SEPARATELY. Reporting their sum is the defect: a single
-    # number cannot distinguish a backlog from a steady state, and the inert
-    # half never falls, so the combined figure always read as debt.
-    # `counts.cleanup_only` still exists as their sum for older consumers, but
-    # nothing should key a decision on it.
-```
-
-Sweep heuristics (priority order, from `core/scripts/pending-questions-sweep.py`):
-
-1. `already_terminal` — already-terminal status with non-empty resolution (INERT, nothing to do)
-2. `needs_transition` — status=answered with non-empty answer (ACTIONABLE, just needs the status flip)
-3. `likely_resolved` — agent_answered + 7-day grace expired
-4. `likely_stale` — infra-state question (PID/port/VRAM/etc.) + 14-day age
-5. `likely_stale` — ritual entry (fresh-eyes-*) superseded by newer resolved sibling
-6. `auto_resolve` — pending + no-op default_action + 14-day age (only auto-resolve)
-7. `flag_for_review` — pending > 30 days (catch-all for unbounded growth)
-8. `no_action` — fresh / no signal yet
-
-The script is fail-open: malformed entries yield `no_action` with a reason rather than crashing.
+RETIRED (g-115-13149 u7b-1c). An owner question is a goal, so there is no second
+store to re-evaluate and no sweep to run. The goal lifecycle carries it: lane P
+(`audit-user-to-agent`) grades an open question goal `question`, lane B
+(`audit-deferred-defers`) and `human-blocked-defer-join` read its human_blocked
+defer, `user-blocker-escalation-check` (precheck 0.5b.1c) ages it, and
+`pending-questions-close.sh` closes it. Report this step as `retired`. Why the
+sweep went, with its last reading: `core/config/rationale/precheck-gates.md`.
 
 ## Step 2.9: Experience Distillation (runs on both paths)
 
@@ -345,7 +276,7 @@ CONSOLIDATION CHECKLIST:
   Step 2.6  Experience Archive:    {done}
   Step 2.6  Encoding Weights:      {done|skipped (insufficient data)|skipped (file missing)}
   Step 2.7  Conclusion Quality:    {done|empty}
-  Step 2.8  Pending Questions:     {done|empty|skipped (file missing)}
+  Step 2.8  Pending Questions:     retired (now goals)
   Step 2.9  Experience Distill:    {done|empty}
   Step 3  Journal (structured):    {done}    ← MANDATORY
   Step 4  WM Archive:              {done}    ← MANDATORY

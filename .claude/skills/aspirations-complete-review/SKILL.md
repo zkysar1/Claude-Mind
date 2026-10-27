@@ -143,10 +143,7 @@ IF exit 0:
 ELSE:
     # Validation failed. Evidence insufficient, rationale didn't quote motivation, etc.
     # Do NOT force. Surface to user via open-questions for human review.
-    Read agents/<agent>/session/pending-questions.yaml
-    Append a question: "Phase 7.4 wanted to intent-close {asp.id} but validation failed: {stderr}.
-                       Review evidence and either tighten rationale, complete trailing goals,
-                       or confirm retirement."
+    Bash: pending-questions-add.sh --id pq-intent-close-{asp.id} --aspiration {asp.id} --default-action "Aspiration stays open" --question "Phase 7.4 could not intent-close {asp.id}: {stderr}. Tighten rationale, complete trailing goals, or confirm retirement?"
     Output: "▸ Phase 7.4: {asp.id} rejected by evidence gate — escalated to user"
     RETURN (should_archive = false, goals_added = 0)
 ```

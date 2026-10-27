@@ -10,10 +10,15 @@ reads as EMPTY and its learning is dropped with no error anywhere.
 The fix normalizes at the WRITE CHOKEPOINT rather than adding a reader-side
 fallback chain, because a fallback list is an ENUMERATION CLAIM (guard-3970):
 it asserts those are all the names, and an LLM is free to invent an 11th one
-tomorrow. Enumerating the CLOSED METADATA set the schema owns is immune to a
-new content-key name by construction. `test_promotes_an_invented_key` is the
-fixture that discriminates the two designs -- a fallback implementation fails
-it, this one passes.
+tomorrow. Enumerating the CLOSED METADATA set the schema owns holds against a
+new CONTENT-key name -- an invented key is promoted, never dropped -- but that
+is not immunity: an unknown METADATA key (schema growth the enumeration does
+not see) is promoted INTO `observation` and CORRUPTS the entry, the dual of
+the guard-3970 fallback it replaced (g-115-7812 F2). `test_promotes_an_invented_key`
+discriminates the two designs against invented content keys;
+`test_live_producer_keys_are_enumerated` trips a test instead when the live
+producer key set diverges from the enumeration, so schema growth is caught at
+CI, not at the first corrupted observation.
 
 BOTH TWINS ARE PINNED (guard-742). `core/scripts/wm.py` is the CLI fallback;
 `mind_api/src/endpoints/wm_write.py` is the LIVE daemon path. Patching one
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import re
 import sys
 from pathlib import Path
 
@@ -184,6 +190,122 @@ def test_non_dict_item_is_ignored(normalize):
         assert normalize(junk) is None
 
 
+# ---  F2: the key-set DIVERGENCE PIN ------------------------------
+# F2's probe showed the overclaim: an unknown METADATA key (a schema growth the
+# enumeration does not see) is PROMOTED INTO `observation` and corrupts the
+# entry -- the dual of the guard-3970 fallback it replaced, not its absence.
+# The enumeration is still the right trade (content keys are LLM-invented and
+# open; metadata is schema-owned and closed), but "right trade" is not
+# "immune": schema growth used to corrupt an observation silently. THIS test
+# is the tripwire: it pins the key set of the LIVE producer against
+# _SPARK_CAPTURE_META_KEYS (both twins) union {observation}, so the divergence
+# fails a test instead of a worker's entry.
+#
+# The pin's own literal is the spec -- but a spec that is never checked drifts
+# too, so the literal is cross-checked against the producer's OWN documented
+# shape (worker-loop SKILL.md Phase 3.5's echo line) plus the one documented
+# optional key (load_bearing, worker-loop SKILL.md "load_bearing" section),
+# both read from disk here, never from memory.
+#
+# `source_goal` ( fourth finding, progress note 2026-10-15): a live
+# relay keyed its routing field `source_goal` instead of `goal_id`/`goal`,
+# sitting undrainable for 7 days (six hand replays on record). The twins now
+# alias it into `goal_id` and enumerate it here; both are pinned below.
+
+LIVE_PRODUCER_KEYS = {
+    "goal_id",      # REQUIRED -- body-merge dedups on content hash without it
+    "category",
+    "observation",
+    "sq_trigger",   # ROUTING key on the reducer side, never content
+    "load_bearing", # the ONE documented optional field ()
+    "_item_ts",     # stamped by BOTH append endpoints, not by the writer
+    "goal",         # improvised alias enumerated by  (measured)
+    "source_goal",  # improvised alias enumerated by  (measured)
+}
+# The two ALIAS keys are the pin's teeth against regression to the
+# pre- behavior: they are absent from the producer's documented
+# shape, so only the measured deviations (, this goal's fourth
+# finding) explain their presence -- if the enumeration ever loses one, the
+# twin-parity and alias tests below fail as well.
+_ALIASES = frozenset({"goal", "source_goal"})
+
+
+def _documented_producer_keys():
+    """Read the live producer's own documented key set from worker-loop
+    SKILL.md, so this test's literal cannot drift from the spec silently."""
+    skill = (PROJECT_ROOT / ".claude" / "skills" / "worker-loop" / "SKILL.md").read_text(encoding="utf-8")
+    m = re.search(r"echo '(\{.*?\})' \| bash core/scripts/wm-append\.sh spark_capture", skill)
+    assert m, ("worker-loop SKILL.md's Phase 3.5 spark_capture echo line moved or "
+               "was removed -- update _documented_producer_keys() with the new "
+               "shape deliberately")
+    template = m.group(1).replace('\\"', '"')
+    doc_keys = set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:', template))
+    assert "goal_id" in doc_keys, (
+        f"documented shape lost its REQUIRED goal_id: {sorted(doc_keys)}")
+    # goal_id is REQUIRED (see the set comment above): a template that stops
+    # naming it is a spec change this pin must be updated for, not pass.
+    return doc_keys
+
+
+def test_live_producer_keys_are_enumerated():
+    """Outcome 2, literally: a test FAILS when the live producer key set
+    diverges from _SPARK_CAPTURE_META_KEYS union {observation}."""
+    # Both twins carry the set (guard-742): a divergence on EITHER twin
+    # corrupts an observation -- the daemon one in production. The daemon
+    # carries `frozenset({...})` at module level: lift the SET literal (arg 0
+    # of the call), never the call itself.
+    daemon_set = set(next(
+        ast.literal_eval(node.value.args[0])
+        for node in ast.parse(DAEMON_TWIN.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, "id", None) == "_SPARK_CAPTURE_META_KEYS" for t in node.targets)
+    ))
+    cli_set = set(wm._SPARK_CAPTURE_META_KEYS)
+    assert daemon_set == cli_set, (
+        f"twin sets disagree: daemon={sorted(daemon_set)} cli={sorted(cli_set)}")
+    allowed = LIVE_PRODUCER_KEYS
+    extra = daemon_set - allowed
+    missing = allowed - daemon_set - {"observation"}
+    assert not extra and not missing, (
+        f"live producer key set diverged from the enumeration. "
+        f"daemon extra (would be CORRUPTED if written): {sorted(extra)}; "
+        f"producer keys not enumerated (would be PROMOTED into observation "
+        f"if written without observation): {sorted(missing)}. "
+        f"If this is a SCHEMA GROWTH, add the key to "
+        f"_SPARK_CAPTURE_META_KEYS in BOTH twins and to LIVE_PRODUCER_KEYS "
+        f"above, deliberately.")
+    # The literal is cross-checked against the spec, so the spec can't drift
+    # out from under it either. The documented template names the keys the
+    # WRITER emits; `load_bearing` is the one documented OPTIONAL key
+    # (worker-loop SKILL.md "load_bearing" section) the template does not
+    # carry; `_item_ts` is stamped by the append endpoints, not the writer;
+    # and the two improvised ALIASES are measured deviations, not documented
+    # producer keys. Everything else must match the literal exactly.
+    doc = _documented_producer_keys()
+    derived = doc | {"load_bearing"} | set(_ALIASES)
+    assert derived == allowed - {"_item_ts"}, (
+        f"this test's literal drifted from worker-loop SKILL.md's documented "
+        f"shape: documented+optional+aliases={sorted(derived)}, "
+        f"literal minus endpoint-stamped={sorted(allowed - {'_item_ts'})}. "
+        f"Update LIVE_PRODUCER_KEYS deliberately.")
+
+
+def test_unenumerated_metadata_key_is_the_known_hazard():
+    """F2's probe, pinned as a KNOWN behavior so the hazard is on the record
+    instead of rediscovered: an unenumerated metadata-looking key IS promoted.
+    The enumeration is the right trade, not immunity -- this documents which
+    side the miss falls on, and test_live_producer_keys_are_enumerated is the
+    tripwire that keeps the miss from being live."""
+    item = _entry(body_id="x" * 70)
+    for impl in (wm._normalize_spark_capture_entry, DAEMON_NORMALIZE):
+        case = copy.deepcopy(item)
+        assert impl(case) == "body_id", (
+            "unenumerated metadata key must be PROMOTED -- that is the known "
+            "hazard this pin exists to keep out of the live producer shape")
+        assert case["observation"] == "x" * 70
+        assert case["observation_normalized_from"] == "body_id"
+
+
 # --- ROUTING KEY: `goal` is metadata, and it aliases into `goal_id` ---------
 # . Measured 2026-09-19/20 (zeta cc-02, alpha cc-04): 35 live
 # spark_capture entries carried `goal` in place of `goal_id`, 4 of them with no
@@ -315,11 +437,30 @@ def _cli_append(slot: str, item: dict, monkeypatch):
 
 
 def _slot(name: str):
+    """Return the stored slot, or raise -- never return a stand-in.
+
+    g-115-7812 F3: as written this helper FAILED SOFT. The walk
+    `for part in ("slots", name)` keeps `cur` at whatever object still holds
+    when neither part is present, so on a reshaped WM document it returned
+    the WHOLE DOCUMENT, and a caller asserting `len(stored) == 1` passed on
+    the document itself (a top-level mapping with one or more keys). That is
+    tolerance without a floor: the helper swallowed exactly the shape drift
+    it exists to see. The fix asserts the resolved object is a list and
+    raises naming the document's top-level keys when the walk does not land.
+    """
     data = yaml.safe_load(Path(os.environ["BODY_WM_PATH"]).read_text(encoding="utf-8"))
     cur = data
     for part in ("slots", name):
         if isinstance(cur, dict) and part in cur:
             cur = cur[part]
+    if not isinstance(cur, list):
+        top_keys = sorted(data.keys()) if isinstance(data, dict) else type(data).__name__
+        raise AssertionError(
+            f"walk to slot {name!r} did not land on a list: got "
+            f"{type(cur).__name__}; document top-level keys: {top_keys!r}. "
+            f"Refusing to return a stand-in -- a caller would assert on it "
+            f"and pass (g-115-7812 F3)."
+        )
     return cur
 
 

@@ -132,7 +132,7 @@ FRAMEWORK_PREFIXES = ("core/", ".claude/", "mind_api/")
 # ─── parsing ──────────────────────────────────────────────────────────────
 
 #: The line that signs a worker Body's note, as _body_stamp.stamp_line writes it:
-#: "Auto-signed: alpha worker Body 5af0e4c1, hostname zc-04." Every note writer
+#: "Auto-signed: alpha worker Body 5af0e4c1, hostname box-04." Every note writer
 #: puts it after the text, so it can follow a row directly.
 SIGNATURE_PREFIX = "Auto-signed:"
 

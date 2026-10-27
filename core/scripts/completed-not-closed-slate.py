@@ -394,7 +394,7 @@ def build_slate(rows: List[Dict[str, Any]], agent: str, *, limit: int,
         # `is_drain_candidate` cannot tell a completion note from a PROGRESS note,
         # so a row correctly judged not-cnc re-qualifies the moment its lease
         # lapses -- forever, and no amount of correct disposition removes it.
-        # Measured 2026-08-27 (zeta, hostname cc-02, uname -r 6.8.0-137-generic):
+        # Measured 2026-08-27 (zeta, uname -r 6.8.0-137-generic):
         # the (unattributed) lane served 3 rows, ALL re-serves, 13 prior
         # dispositions between them, every one reaching the same verdict, while
         # 14 never-looked-at rows queued behind them (oldest-first + bounded).
@@ -607,7 +607,7 @@ def render_show(g: Dict[str, Any], *, note_from: int = 0, note_chars: int = 3500
     # progress_note is a SEPARATE field that this reader was blind to until
     # 2026-08-29, and it is frequently NEWER than outcome_note — so a complete,
     # correctly-paged read of outcome_note could still be a read of the stale
-    # half. Measured that day (zeta, cc-02): 's outcome_note (echo,
+    # half. Measured that day (zeta): 's outcome_note (echo,
     # 08-25) argued "NOT RESOLVED, AND DELIBERATELY SO" while its progress_note
     # (foxtrot, 08-27) recorded the measurement as DONE and the verdict as
     # CONFIRMED with full numbers. Disposing on the note this reader showed
@@ -715,7 +715,7 @@ def _render(result: Dict[str, Any]) -> None:
         if pop["mine_noted"]:
             # guard-4719: this branch is reachable by FIVE independent suppressors,
             # so naming one of them unconditionally misreports the cause. Measured
-            # 2026-09-11 (zeta, cc-02): held_back_fresh=0 and note_unchanged=17,
+            # 2026-09-11 (zeta): held_back_fresh=0 and note_unchanged=17,
             # and the line still blamed the age gate — sending a reader to inspect
             # a gate that had held back nothing. Compute the cause instead.
             _sup = [(label, pop.get(key, 0)) for label, key in (
@@ -839,7 +839,7 @@ def main() -> int:
             # where it is loudest: the no-migration choice (holds predating the
             # change carry no note_sha) helps the LONGEST-SERVING rows LAST, so
             # the rows with the most prior holds are the ones whose holds have no
-            # digest at all. Measured 2026-08-28 (zeta, hostname cc-02, uname -r
+            # digest at all. Measured 2026-08-28 (zeta, uname -r
             # 6.8.0-137-generic) while executing : live ledger 81 holds,
             # 6 with note_sha; the three lane rows read holds=6/4/6 with sha=0/0/0
             # and went to #7/#5/#7. Telling that reader to "read the note diff"

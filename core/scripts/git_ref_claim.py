@@ -363,7 +363,7 @@ class GitRefClaimStore:
         # remote that is not a repository, a server-side hook refusal — is NOT a
         # lost race, and reporting it as one turns an auth failure into
         # "another machine owns a live claim" (measured 2026-08-27, a downstream
-        # deployment on zc-03: anonymous-read origin, no push credential, every acquire
+        # deployment on a fleet box: anonymous-read origin, no push credential, every acquire
         # answered HELD while the claim store was empty; the operator's agent
         # spent 103 minutes and destroyed the repo's object store chasing a
         # phantom holder). Fail LOUD with the remote's own words instead.

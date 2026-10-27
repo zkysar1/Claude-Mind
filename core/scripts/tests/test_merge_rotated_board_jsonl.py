@@ -199,7 +199,8 @@ moto = pytest.importorskip("moto")
 boto3 = pytest.importorskip("boto3")
 from moto import mock_aws  # noqa: E402
 
-BUCKET, LOCKS, SESSIONS, REGION = "zds-data", "zds-locks", "zds-sessions", "us-east-2"
+BUCKET, LOCKS, SESSIONS, REGION = ("example-bucket", "example-lock-table",
+                                   "example-sessions-table", "us-east-2")
 
 
 @pytest.fixture

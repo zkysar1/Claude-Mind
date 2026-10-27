@@ -132,6 +132,7 @@ except Exception:                                    # satellite / test boxes
 
 from _dt import parse_naive_iso  # shared tolerant naive-ISO parse ()
 from _fresh_read import read_text_for_membership
+import temp_decisions  # is_receipted_dir: the one receipt predicate ()
 
 ORIGIN_SIGNAL = "investigate:housekeeping-tick"
 SKIP_STREAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-skip-streak"
@@ -200,11 +201,11 @@ def _state_path() -> Path:
     # gate this file owns disengaged on the unbound path at once — THREE, not
     # the two the filing goal named: do_tick's `interval_hours`, Lane D's
     # `transcript_archive_interval_hours`, and Lane E's
-    # `mind_seed_freshness_interval_hours` (measured on cc-04 closing
+    # `mind_seed_freshness_interval_hours` (measured on a fleet box closing
     #  — the post-fix stamp carries all three keys). Nothing errored:
     # an ungated tick is byte-identical to a due one, which is why a
     # gate-by-gate audit would have missed it and a stamp-file read finds it
-    # in one look. Measured on cc-05 over 2026-09-16T11:42..09-17T11:42:
+    # in one look. Measured on another fleet box over 2026-09-16T11:42..09-17T11:42:
     # 57 executed unbound ticks, lane_d on all 57, re-PUTting the one growing
     # transcript for 8,109,400,693 bytes; the BOUND path on the SAME box ran
     # lane_d twice and returned not-due twice. sessionstart-orchestrator.sh
@@ -363,17 +364,6 @@ def _tree_stats(d: Path) -> tuple[int, int, float]:
     return files, total, newest
 
 
-def _has_top_receipt(d: Path) -> bool:
-    """Top-level RECEIPT / RECEIPT.* (case-insensitive) — Lane 3's idiom."""
-    try:
-        for child in d.iterdir():
-            if child.is_file() and re.match(r"(?i)^receipt(\.[^.]+)?$", child.name):
-                return True
-    except OSError:
-        pass
-    return False
-
-
 def build_cited_blob(world_dir=None, agents_root_fn=None) -> str | None:
     """Concatenated text of the durable stores Lane B checks SIDs against.
 
@@ -528,7 +518,7 @@ def run_lane_b(shadow: bool, cfg: dict, scratch_root: Path | None = None,
             # The harness root is PER-UID: `claude-${process.getuid?.()??0}`
             # under CLAUDE_CODE_TMPDIR, else the OS temp dir, read from the CLI
             # source (); a platform with no getuid gets 0. A bare
-            # `claude` root skipped every run on cc-05 (762 of 762) while the
+            # `claude` root skipped every run on a fleet box (762 of 762) while the
             # per-uid root existed. The old bare name stays as the fallback.
             # Never a `claude-*` glob: another uid's root is not this
             # process's to delete.
@@ -588,7 +578,7 @@ def run_lane_b(shadow: bool, cfg: dict, scratch_root: Path | None = None,
                     files, nbytes, newest = _tree_stats(sd)
                     if newest >= sess_cutoff:
                         continue          # fresh tree — live or recent session
-                    if _has_top_receipt(sd):
+                    if temp_decisions.is_receipted_dir(sd):
                         out["sessions_kept_receipt"].append(sd.name)
                         continue
                     if sd.name in cited_blob:
@@ -1223,7 +1213,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         # arms DELETERS and filing deletes nothing. Under the old `if not shadow`
         # this alarm could file nowhere, because every box runs shadow, and the
         # WARN above is invisible when --tick spawns this run with stderr sent to
-        # DEVNULL. It measured stale on 24 of 30 cc-02 ticks and filed nothing.
+        # DEVNULL. It measured stale on 24 of 30 ticks on a fleet box and filed nothing.
         # Its own origin signal, so lane A's 48h dedup no longer swallows it.
         fi = (investigate_fn if investigate_fn is not None
               else file_mind_seed_stale_investigate)

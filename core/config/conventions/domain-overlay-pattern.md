@@ -87,6 +87,7 @@ When you find yourself wanting to hardcode a domain-specific value in
 | `world/config/work-class-mapping.yaml` | `_work_class.py` | Merge: core has 47 framework-universal entries; overlay has 36 domain entries; merged total 83. |
 | `world/config/stale-scanner.yaml` | `world/scripts/stale-jobs-scan.py` | Merge with hardcoded DEFAULT_THRESHOLDS fallback. |
 | `world/config/infra-health-categories.yaml` | `infra-health.py` | Pure-domain. Falls back to legacy `core/config/aspirations.yaml.infra_health.component_categories` for one cycle (empty there now). |
+| `world/config/seed-local-scrub.yaml` | `_seed_local_overlay.py` (expands the seed manifest's `local_overlay` placeholder, called from `_seed_engine.load_manifest`); `seed-path-self-reference-scan.sh` and `confidentiality-scan.py` (`sentinels:`; the scan reads them as an optional term source, so a plant that still carries one refuses at seed-transplant Step 12.4) | Pure-domain: the plant-time scrub rules and sentinel tokens that name this deployment's owner, workspace and mail domain, so the shipped manifest names none of them. Absent = no rule applied, one stderr notice, and the scan declares a zero; present but unreadable = the plant refuses (g-115-13016). |
 
 ## Anti-patterns
 

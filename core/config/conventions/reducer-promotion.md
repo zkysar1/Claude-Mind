@@ -158,7 +158,7 @@ promoted over.
 
 #### Liveness-filter the population, and report what was scanned
 
-Measured 2026-08-16 (zeta, `hostname` cc-02, `uname -r` 6.8.0-137-generic,
+Measured 2026-08-16 (zeta, `uname -r` 6.8.0-137-generic,
 own-cloud) by enumerating every carrier in the authoritative store: **24
 carriers across 5 agents, 7 fresh across 7 distinct hosts, 17 stale** — and
 every one of the 17 belongs to a **dead session**, some 10+ days old. So ~71% of

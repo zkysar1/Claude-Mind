@@ -18,7 +18,7 @@
 #
 # Threshold: 7 days. Override via env STALENESS_DAYS or --days N.
 #
-# Knowledge tree: world/knowledge/tree/system/system-constraints-loop/skill-telemetry-signal-master-plan.md
+# Knowledge tree: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 # py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
@@ -138,7 +138,7 @@ PY
 rc="${rc:-0}"
 if [ "$MODE" = "file-goal" ] && [ "$rc" = "2" ]; then
     title="Investigate: skill-quality.yaml staleness (>${DAYS}d)"
-    desc="Auto-filed by skill-quality-staleness-check.sh. meta/skill-quality.yaml has not been updated in more than ${DAYS} days. Likely cause: Step 8.76 sampling gate excluding current workload (routine outcomes or goal.skill=null). Reference: world/knowledge/tree/system/system-constraints-loop/skill-telemetry-signal-master-plan.md"
+    desc="Auto-filed by skill-quality-staleness-check.sh. meta/skill-quality.yaml has not been updated in more than ${DAYS} days. Likely cause: Step 8.76 sampling gate excluding current workload (routine outcomes or goal.skill=null). Reference: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md"
     if [ -x "$CORE_ROOT/scripts/aspirations-add-goal.sh" ]; then
         # Goal fields go in the JSON BODY on stdin. --title/--description/
         # --priority are hard-rejected CLI flags (exit 2, aspirations-add-goal.sh

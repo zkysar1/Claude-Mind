@@ -445,7 +445,10 @@ def load_config():
             "apply": bool(hv.get("apply", False)),
             "drain_legacy_dirs": bool(hv.get("drain_legacy_dirs", False)),
             "archiver": str(hv.get("archiver", "s3")),
-            "graveyard_bucket": hv.get("graveyard_bucket", ""),
+            # empty config = this env's own data bucket (STORAGE_S3_BUCKET): no
+            # deployment's bucket name ships in the framework-tier config
+            "graveyard_bucket": (hv.get("graveyard_bucket")
+                                 or os.environ.get("STORAGE_S3_BUCKET", "")),
             "graveyard_prefix": hv.get("graveyard_prefix", ""),
             "stale_lock_reclaim_hours": int(hv.get("stale_lock_reclaim_hours", 2)),
         }
@@ -472,7 +475,8 @@ def _make_archiver(cfg, args):
     prefix = args.graveyard_prefix or cfg["graveyard_prefix"]
     if not bucket or not prefix:
         raise SystemExit("archiver=s3 requires graveyard_bucket + "
-                         "graveyard_prefix (config or flags)")
+                         "graveyard_prefix (config or flags; the bucket also derives "
+                         "from STORAGE_S3_BUCKET)")
     return S3Archiver(bucket, prefix)
 
 

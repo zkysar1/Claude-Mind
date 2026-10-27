@@ -270,7 +270,7 @@ def open_store_claims(queue_path, sids):
         with open(queue_path, "r", encoding="utf-8") as fh:
             for line in fh:
                 # Release and close erase the key, so only an aspiration with a live
-                # claim carries it: 12 of zc-05's lines on 2026-10-05.
+                # claim carries it: 12 of a fleet box's lines on 2026-10-05.
                 if "claimed_by_sid" not in line:
                     continue
                 asp = json.loads(line)

@@ -214,7 +214,7 @@ def find_blocks(path, text):
             # begins the body only at the first UNESCAPED newline. Starting at
             # i+1 swallows the continuation line as python line 1 and reports a
             # phantom "SyntaxError ... unexpected indent" on a block bash runs
-            # correctly — verified by running the shape (2026-08-10, cc-05).
+            # correctly — verified by running the shape (2026-08-10).
             # A trailing backslash continues the line only when itself UNESCAPED,
             # i.e. an ODD run of backslashes; `\\` at EOL is a literal backslash.
             # Blast radius measured before the change (guard-1807): exactly 1 of

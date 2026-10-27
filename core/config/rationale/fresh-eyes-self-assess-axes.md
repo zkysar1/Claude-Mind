@@ -7,7 +7,7 @@ Referenced from `.claude/skills/fresh-eyes-review/SKILL.md` Phase 5.5. Why the
 
 ## Why sweeps must neutralize all three axes (guard-3295)
 
-Measured 2026-08-10, zeta N=54, `hostname` cc-02, `uname -r` Linux 6.8.0-136-generic.
+Measured 2026-08-10, zeta N=54, `uname -r` Linux 6.8.0-136-generic.
 
 Several agents adopted a practice of sweeping `confirming_signal_fraction` and
 reporting "ROBUST — returns the same verdict at EVERY value" as evidence the
@@ -31,7 +31,7 @@ a float product `N·(1−confirming)` until g-115-9566; see "The arithmetic went
 integer" below for what moved and what did not.)
 
 ⚠ This line read "`confirming` flips to `no_change` at **0.75**" until 2026-09-01
-(echo, N=120, `hostname` cc-03, `uname -r` 6.8.0-137-generic). 0.75 is only that
+(echo, N=120, `uname -r` 6.8.0-137-generic). 0.75 is only that
 measurement's own `N = 8` sample point, and it contradicted THIS FILE's own
 "Why the `confirming` boundary is an inequality, not a fraction" section below —
 which derives `> 0.50` at `N = 4` and `> 5/7 = 0.7143` at `N = 7`, and says in so
@@ -47,7 +47,7 @@ still-unaddressed at N=119 item 4, corrected here.
 ## Why the third axis went unrecorded for 69 fires
 
 `signal_actionable_score >= 0.40` fires `act_later` ON ITS OWN. It is a plain
-`>=` cutoff, NOT an interval. Measured 2026-08-12 (alpha, N=69, `hostname` cc-04, `uname -r`
+`>=` cutoff, NOT an interval. Measured 2026-08-12 (alpha, N=69, `uname -r`
 6.8.0-137-generic) with `drift` neutralized to 0.05 and `confirming` held at 1.00:
 0.20 / 0.30 / **0.35 → `no_change`**, **0.40** / 0.49 / 0.50 / 0.55 → `act_later`,
 the rationale reading `weak-but-present signal: actionable=<v>` with no other axis
@@ -55,8 +55,8 @@ named. It went unrecorded for 69 fires because this field is scored by hand from
 "how clearly do the signals map to a specific Self edit", and a review that finds
 diffuse signal scores it ~0.20 — so it had never crossed.
 
-**This paragraph read "boundary in (0.35, 0.40]" until echo N=118 (2026-09-01,
-cc-03), and that notation is contradicted by the very measurement in the line
+**This paragraph read "boundary in (0.35, 0.40]" until echo N=118 (2026-09-01),
+and that notation is contradicted by the very measurement in the line
 above it** — 0.20 and 0.30 are recorded here as `no_change` too, so 0.35 was
 never a lower BOUND, only the lowest point alpha happened to sample. An interval
 invites the reader to test one point below it and raise the bound; that is
@@ -83,7 +83,7 @@ guard-3295 does not name. So when neutralizing for ANY sweep, neutralize
 
 ## Why `P >= 2` decides before any belief is read (guard-3390)
 
-Measured 2026-08-11, zeta N=57, `hostname` cc-02, `uname -r` Linux 6.8.0-136-generic.
+Measured 2026-08-11, zeta N=57, `uname -r` Linux 6.8.0-136-generic.
 
 The `confirming_signal_fraction` spec declares `pq_signals + board_signals`
 **never confirming**, so the confirming count can never exceed the belief count
@@ -120,7 +120,7 @@ is usually inert, not usually decisive.
 
 ## The arithmetic went integer (g-115-9566, 2026-09-10)
 
-Measured alpha, `hostname` cc-10, `uname -r` Linux 6.8.0-139-generic.
+Measured alpha, `uname -r` Linux 6.8.0-139-generic.
 
 The two sections below this one describe a helper that no longer exists, and
 they are kept because their measurements are what motivated the change. **Read
@@ -172,14 +172,14 @@ it went, or that precision decided it. The spec gives the quotient and never the
 precision; at `P == 2` that unstated choice *is* the verdict.
 
 **But the rounding is a property of the DISPLAY, at ANY `N`.** Measured 2026-08-12
-(echo, N=54, `hostname` cc-03, `uname -r` Linux 6.8.0-137-generic) at
+(echo, N=54, `uname -r` Linux 6.8.0-137-generic) at
 `P=0, B=4, N=4`, drift neutralized to 0.05: `confirming=0.50` → `act_later`;
 `confirming=0.51` → **`no_change` with the rationale reading `net=2.0@51%conf`**.
 True net is 4·0.49 = 1.96, displayed as 2.0. So a reader auditing a decision from
 its own stated rationale can see the firing threshold printed on a run that did
 not fire. `P == 2` is only where it also happens to decide the verdict.
 
-REPLICATED on a second box 2026-08-12 (bravo, N=43, `hostname` cc-05, `uname -r`
+REPLICATED on a second box 2026-08-12 (bravo, N=43, `uname -r`
 Linux 6.8.0-137-generic): same `P=0, B=4, N=4`, same 0.50 → `act_later` / 0.51 →
 `no_change` pair, byte-identical `net=2.0@51%conf`. Same parameters, not a second
 parameter point — it rules out a one-box parse artifact and says nothing about

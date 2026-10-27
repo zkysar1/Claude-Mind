@@ -172,9 +172,10 @@ no earlier reading from this box (<host>) among the 50 recorded; 50 earlier row(
 - **Read before the append.** The comparison is made inside the lane's lock, before the new
   row is added, so a row is never its own predecessor.
 
-Wired into the four lanes of the precheck deferrable tier that keep a baseline:
-unchecked-write, goal-field-census, stalled-goal and domain-term. A lane with no baseline
-has no history to compare and prints no such line.
+Wired into the lanes of the precheck deferrable tier that keep a baseline (no spelled-out
+count: it goes stale the moment the next lane lands): unchecked-write, goal-field-census,
+stalled-goal, domain-term, domain-leak-marker and domain-leak-hostname. A lane with no
+baseline has no history to compare and prints no such line.
 
 Rollout is order-independent. `hostname` sits inside a history row, which the merge unions by
 content, and a box still on the old code writes rows without it: the lookup skips them and the
@@ -202,7 +203,9 @@ nothing. Why this design: `core/config/rationale/unchecked-write-delta-localisat
 
 ## Integration with /verify-learning
 
-Each baseline gets one check line in `.claude/skills/verify-learning/SKILL.md`:
+Each baseline gets one check in the verify-learning registry,
+`core/config/verify-learning-checks.jsonl` (add it with `bash core/scripts/verify-check-registry.sh
+add`, never inline in SKILL.md, which the injection ceiling truncates). The shape:
 
 ```
 Check: <metric> stable or ratcheted down. Bash: `bash core/scripts/<name>-ratchet.sh`

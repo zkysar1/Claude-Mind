@@ -73,7 +73,7 @@ UNVALIDATABLE = {
 # Flags suppressed on EVERY call site.
 #
 # THE ORIGINAL JUSTIFICATION — "accepted by essentially every wrapper via common
-# plumbing" — IS MEASURABLY FALSE. Measured 2026-08-10 (bravo, hostname cc-05,
+# plumbing" — IS MEASURABLY FALSE. Measured 2026-08-10 (bravo,
 # uname -r 6.8.0-136-generic) over the 467 parseable wrappers actually referenced
 # by a SKILL.md `Bash:` call site, which is the only population this suppression
 # affects:
@@ -83,8 +83,8 @@ UNVALIDATABLE = {
 # describing common plumbing, it is blanket-suppressing the four most frequently
 # typed flags in the codebase, and any real mismatch on them is invisible.
 #
-# THE FOUR ARE NOW REMOVED (, measured 2026-08-11, alpha, hostname
-# cc-08, uname -r 6.8.0-137-generic). The prior note deferred this because
+# THE FOUR ARE NOW REMOVED (, measured 2026-08-11, alpha,
+# uname -r 6.8.0-137-generic). The prior note deferred this because
 # "removing entries here RAISES the finding count" and the FP rate was UNMEASURED.
 # Both premises were tested one flag at a time, patching only this constant and
 # running the real main():

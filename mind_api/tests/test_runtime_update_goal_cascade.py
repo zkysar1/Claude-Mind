@@ -789,6 +789,40 @@ def test_status_terminal_preserves_existing_completed_at(running_daemon):
     assert persisted["completed_at"] == "2026-01-01T00:00:00"
 
 
+def test_status_completed_stamp_is_read_by_the_novelty_clock(running_daemon, monkeypatch):
+    """The Self-Alignment Check's novelty clock must read the stamp the LIVE close path writes.
+
+    Production closes run in this daemon (the wrappers are daemon-only), not in the CLI
+    normalizer that core/scripts/tests/test_work_alignment_novelty.py reads. work-alignment.py
+    once timed completions by a name no writer emitted (g-115-4925), and a seam through the CLI
+    twin alone stays green if this handler renames the stamp. Reads the reader at runtime
+    (guard-1220) and carries a positive control: the same goal with the stamp key renamed must
+    leave the clock blind, so the green reading is not vacuous.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    project_root, port = running_daemon
+    g = _seed_goal(port)
+    code, _ = _update(port, g["id"], "status", "completed")
+    assert code == 200
+    persisted = _read_goal(project_root, g["id"])
+
+    scripts = Path(__file__).resolve().parents[2] / "core" / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    spec = importlib.util.spec_from_file_location("wa_novelty_seam", scripts / "work-alignment.py")
+    wa = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wa)
+
+    asp = {"id": "asp-001", "status": "active", "goals": [persisted]}
+    reading = wa.compute_hours_since_novel([asp], [])
+    assert reading is not None and 0 <= reading < 0.1
+
+    blind = dict(persisted)
+    blind["closed_at"] = blind.pop("completed_at")  # POSITIVE CONTROL
+    assert wa.compute_hours_since_novel([{**asp, "goals": [blind]}], []) is None
+
+
 def test_status_blocked_auto_stamps_blocked_since(running_daemon):
     """Transition into blocked stamps blocked_since when previously unset."""
     project_root, port = running_daemon

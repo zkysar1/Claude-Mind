@@ -94,7 +94,7 @@ re-reading.
   #     below reads. Exclude forward-reference headings ("Handoff to N=k") CASE-
   #     INSENSITIVELY (`-vi`) — they name an entry that does not exist yet
   #     (guard-2653, guard-1922, guard-3487). Dated per-shard readings:
-  #     `core/config/fresh-eyes-shard-readings.md` — APPEND THERE, never here (this
+  #     `world/readings/fresh-eyes-shard-readings.md` — APPEND THERE, never here (this
   #     file is over its injection ceiling; g-115-6690).
   #     ⚠ THE PROBE IS A SCRIPT, `core/scripts/fresh-eyes-series-n.sh` — NEVER INLINE IT
   #     HERE (g-115-10980). A skill body is rewritten with its invocation arguments, so
@@ -130,9 +130,9 @@ re-reading.
   #     a wrong verdict.
   #     Then read the section around that heading/row.
   # (b) The parent's Decision Rules + measurement recipe (load-bearing — see 2.2b
-  #     SOURCE below). The parent is over the Read cap, so grep its headers and
-  #     sed the ranges you need; do NOT Read it whole.
-  Bash: source core/scripts/_paths.sh && grep -n '^#\{2,4\} ' "$WORLD_PATH/knowledge/tree/system/directive-lane-compliance.md"
+  #     SOURCE below). Rules sit in two child files: grep headers and rule starts,
+  #     sed the ranges you need; do NOT Read whole.
+  Bash: source core/scripts/_paths.sh && grep -nE '^(##|[0-9]+\. \*)' "$WORLD_PATH"/knowledge/tree/system/directive-lane-compliance{.md,/*rules-*.md}
   # (c) OPTIONAL index only: tree-read.sh --node directive-lane-compliance. Useful
   #     for child_count / confidence. Never a substitute for (a).
   → **N COMES FROM (a)'s MAX SECTION HEADING, NEVER FROM THE CADENCE GOAL COUNT.**
@@ -230,7 +230,7 @@ Bash: team-state-read.sh --field strategic_focus --json
     perfectly correct, which is what makes the file look like the right source.
   → THE REASON IS STRONGER THAN A MISSING FIELD, and the earlier wording here
     got it wrong in a way that invites the wrong fix (corrected g-115-3622,
-    alpha, cc-07, 2026-08-11 — measured on a live 544-goal compact). Two
+    alpha, 2026-08-11 — measured on a live 544-goal compact). Two
     corrections. FIRST: the compact DOES carry `recurring` (83 goals),
     `lastAchievedAt` (76) and `achievedCount` (76) — this block used to list all
     four fields as absent, which is false for three of them, and it is precisely
@@ -291,12 +291,12 @@ Bash: team-state-read.sh --field strategic_focus --json
 # to ask why the FIRST source was still zero — a compensating second source masks a
 # broken first one indefinitely. Shape: guard-1922 (a signal that is not durably
 # readable retires itself silently, always as a pass); reading duty: guard-1419.
-Read agents/<agent>/session/pending-questions.yaml
+Bash: pending-questions-read.sh
   → SCHEMA (measured, all five agents): every record carries `id, question, status,
     created`; most carry `type` (43 distinct free-text values, ~35% null) and
     `default_action`. `category` is null on 94 of 99. There is NO `tags` key and no
     id convention marking self-evolution. Re-probe before trusting any of this.
-  → This store is the `self.md` Decision Authority mechanism-1 surface: decisions
+  → This store is the `self.md` Decision Authority surface: decisions
     ALREADY EXECUTED, logged as "I decided X because Y — override if you disagree."
     So a self-evolution signal here is a DECISION ABOUT THIS AGENT'S OWN purpose,
     role, lane, or scope — a judgment on the text, not a key match.
@@ -308,10 +308,10 @@ Read agents/<agent>/session/pending-questions.yaml
     ever arises WHILE DOING WORK. Reading it the other way produced 23 consecutive
     false P=0 readings (measurement + direction-of-defect: guard-5433).
   → capture such entries created within the last 30 days, EXCLUDING any whose
-    `status` is already terminal (`resolved`/`answered`/`superseded`) — a CONSUMED
+    `status` is already terminal (`resolved`/`answered`/`superseded`/`retired`) — a CONSUMED
     signal is not change-pressure. This is 2.3b's `--unread-only` (g-115-2486) on
     this surface; without it an actioned decision re-counts toward P every fire for
-    its full 30d window. Measured 2026-09-01 (echo, cc-03, N=121):
+    its full 30d window. Measured 2026-09-01 (echo, N=121):
     `pq-echo-ayoai-public-web-app-scope`, consumed by N=119 (self.md rev 0027), was
     still the ONLY pq_signal — P=1 not 0, and that single stale count DECIDED the
     verdict (evo=5/conf=0.60 → net 2.0000 `act_later`; at P=0, evo=4/conf=0.75 →
@@ -329,7 +329,7 @@ Read agents/<agent>/session/pending-questions.yaml
     records you rejected before recording a zero.
 
 # 2.3b Self-evolution signals on the findings board (g-115-1214)
-# pending-questions.yaml is not the only self-evolution surface. A self-drift
+# Pending questions are not the only self-evolution surface. A self-drift
 # or self_evolution finding posted to world/board/findings — by a partner
 # agent, or by this agent's own strategic-scan / fresh-eyes-followup — is
 # ALSO a self-evolution signal that Phase 2.3 above never read. Incident
@@ -346,7 +346,7 @@ Read agents/<agent>/session/pending-questions.yaml
 # genuinely-pending signals are still caught (line below already documented "the
 # unread finding(s)"); this only aligns the board-read call with that intent.
 Bash: board-read.sh --channel findings --since 30d --unread-only --json
-  → RECORD SHAPE (measured 2026-08-01, bravo N=20, cc-05). Output is JSONL — one
+  → RECORD SHAPE (measured 2026-08-01, bravo N=20). Output is JSONL — one
     object per LINE, not a JSON array; `json.load` on the whole stream raises
     "Extra data". Keys are exactly:
     `author, channel, id, reply_to, session_id, tags, text, timestamp, type`.
@@ -506,7 +506,7 @@ Bash: board-read.sh --channel findings --since 30d --unread-only --json \
 
 # 2.4 Evolution engine output — dev stage, gap analysis, novelty pressure
 # The dev STAGE is NOT in evolution-log.jsonl (schema: {date, event, details};
-# probed 2026-07-30, bravo cc-05). This step once captured current_stage/
+# probed 2026-07-30, bravo). This step once captured current_stage/
 # gap_analysis/interestingness_state here — fields it never had — so it read
 # null every pass, and null read as "no signal" not "wrong file" (rb-245: verify
 # a field exists in one live record before reporting its absence). The same
@@ -580,7 +580,7 @@ FROM the agent_status read in 2.6:
     retracting it. This is `guard-1421`'s rule ("a truncated entry is UNREAD — do
     not tune the slice") on a third store, with `guard-2043`'s mechanism (what you
     cut is what matters, because qualifiers accumulate at the END).
-    Measured 2026-08-06 (alpha N=44, `hostname` cc-04, `uname -r`
+    Measured 2026-08-06 (alpha N=44, `uname -r`
     6.8.0-136-generic) over all four beliefs held about this agent — lengths
     281/337/413/467 chars, **every qualifying clause past char 245** (offsets 247,
     265, 305, 325), so a `[:130]` survey slice showed NONE of them. Read whole,
@@ -952,7 +952,7 @@ the skill does NOT end with text output.
   (Phase 2.6c writer), `self-assess-and-decide.sh`, `journal-add.sh`,
   `board-post.sh`, `/tree add`, `/tree edit`, `tree-read.sh`,
   `reasoning-bank-add.sh`, `guardrails-add.sh` (Phase 5.6 encoding)
-- **Reads**: `agents/<agent>/self.md`, `agents/<agent>/session/pending-questions.yaml`,
+- **Reads**: `agents/<agent>/self.md`, `pending-questions-read.sh`,
   `<meta>/evolution-log.jsonl`, world aspirations compact,
   `agents/<agent>/session/working-memory.yaml`,
   `world/team-state.yaml` `agent_status.<partner>.beliefs` (Phase 2.6b consumer)

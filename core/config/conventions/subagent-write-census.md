@@ -1,6 +1,6 @@
 # Mind-store writer census (g-115-12589 OUTCOME 3)
 
-Measured 2026-10-17 (zc-06, zc box 21305e03e6b030ba), alpha. Scope: every
+Measured 2026-10-17 (zc box 21305e03e6b030ba), alpha. Scope: every
 `core/scripts/*.sh` whose write path reaches a Mind store (92 scripts with a
 `rt_call POST` endpoint call, verified by `grep -l 'rt_call POST' *.sh`).
 
@@ -98,7 +98,7 @@ subprocess has exactly that shape, on a Claude Code box as on a Zak-Code box,
 because the guard's own `CLAUDECODE` marker covers it (the goal text called this
 Zak-Code-specific; the measurement below refutes that).
 
-Measured 2026-10-19 10:06:09-10:34:26 UTC, `hostname` cc-02, `uname -r`
+Measured 2026-10-19 10:06:09-10:34:26 UTC, `uname -r`
 6.8.0-142-generic, Claude Code harness (`CLAUDECODE` present, `ZAKCODE_SESSION`
 absent). A /proc poller recorded environment-variable PRESENCE (names only) for
 every descendant of the `claude` process: 12,289 samples. 2,181 hook-launcher
@@ -135,7 +135,7 @@ harness, not by the script. This confirms what `stop-hook.sh:784-786` states ("M
 is NOT set in the hook environment (it is injected only into Bash tool calls)").
 
 NOT measured: StopFailure and UserPromptExpansion, and any hook subprocess on a
-Zak-Code box (cc-02 has no `zakcode` binary; `which zakcode` is empty).
+Zak-Code box (the measured box has no `zakcode` binary; `which zakcode` is empty).
 
 An unmarked hook-launched call to a guarded entry is refused (exit 3), and the
 refusal is silent where it matters: the Stop-hook callers discard the exit code,
@@ -190,7 +190,7 @@ the real guard behind `_add_goal`.
 ## TEST-SUITE COLLISIONS (g-115-12750) — the guard met the suite before it landed
 
 The first scoped run over the 24 files this change touched (`run-scoped-suite.sh
---changed`, cc-02, `uname -r` 6.8.0-142-generic, harness markers present in the
+--changed`, `uname -r` 6.8.0-142-generic, harness markers present in the
 runner's env) returned `VERDICT: FAIL`: 322 test files selected (18.05% of the
 corpus), 0 unmapped files, 788.6 s, 157 failures in 23 files. A text census of the
 157 failure blocks in the raw log: 74 carry the guard's `REFUSED` line, 53 carry

@@ -3202,7 +3202,7 @@ def _emit_e9_skip_observation(goal_id, new_status, goal):
     # manufactured false alarm: it reads as a hygiene problem ("5 goals skipped
     # blind") when the true count is zero, which trains the reader to discount
     # the buffer. rb-245 class — a zero produced by reading a field the store
-    # does not carry. `pending-questions-sweep.py` already reads
+    # does not carry. The pending-questions sweep (deleted by  u7b-1c) read
     # ("outcome_note", "completion_note", "skip_reason") for the same question,
     # so the correct precedence was already established one file over.
     # ORDER: outcome_note outranks defer_reason because on a SKIPPED goal the

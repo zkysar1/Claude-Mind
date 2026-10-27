@@ -39,8 +39,8 @@ boto3 = pytest.importorskip("boto3")
 from moto import mock_aws  # noqa: E402
 
 BUCKET = "zds-data"
-LOCKS = "zds-locks"
-SESSIONS = "zds-sessions"
+LOCKS = "example-lock-table"
+SESSIONS = "example-sessions-table"
 REGION = "us-east-2"
 ENV_ID = "ayoai-mind"
 # : sync_file now READS the per-box sync manifest (its baseline).

@@ -45,8 +45,8 @@ PURE stdin->stdout — this script does NO store I/O of its own, matching the
 spark-fire-dedup.py convention. The caller supplies the corpus through the
 canonical wrapper so there is exactly one reader of the queue:
 
-    bash core/scripts/aspirations-query.sh \
-         --goal-status pending,in-progress,completed,skipped --full \
+    bash core/scripts/aspirations-query.sh --full --goal-status \
+         "$(py -3 core/scripts/sq013-dedup-probe.py --corpus-statuses)" \
       | py -3 core/scripts/sq013-dedup-probe.py \
             --subject "<the relay observation>" \
             [--census-file <(bash core/scripts/aspirations-read.sh \
@@ -83,6 +83,19 @@ I/O. Coverage is exactly what the caller passes: on 2026-09-28 (cc-09)
 `aspirations-read.sh --source world --active-compact` held 11,879 evicted ids,
 `--source world --archive` 957 more and `--source agent --active-compact` 115.
 
+THE CORPUS HAS A STATUS AXIS TOO (g-115-10748). The wrapper refuses an
+unfiltered call, so the corpus is exactly the --goal-status list the caller
+types, and the probe can score only what it is fed. The four-status list this
+file once prescribed omitted 1044 of 5240 goals (19.9%) when measured on
+2026-10-25: 1021 candidate, 21 superseded, 2 blocked, so a relay owned
+by any of them read FILE. Widening the list alone changed nothing either: a
+candidate owner fed to the probe was still dropped by the status gate in
+_owner_window (echo, 2026-10-25). Both halves are one thing now:
+--corpus-statuses prints every status this probe classifies, the callers above
+expand it, and a test pins the classification to aspirations.VALID_GOAL_STATUSES.
+The candidate tier OWNS but is not counted in df, n or avgdl (DF_EXEMPT_STATUSES):
+counting its 1021 proposals un-qualified 4 of 300 owners the old corpus had found.
+
 PROVENANCE BEFORE SIMILARITY (g-115-11192). A re-delivered relay read FILE
 against the replay bundle that already carried it (6 of the 8 FILEs at the
 2026-09-27 17:40 replay). Not by dilution: the bundle's weight cleared its
@@ -104,8 +117,8 @@ different instructions to the caller.
 BATCH MODE (g-306-458) — the drain shape, satisfying gap-162 by EXTENSION
 ────────────────────────────────────────────────────────────────────────────
 
-    bash core/scripts/aspirations-query.sh \
-         --goal-status pending,in-progress,completed,skipped --full \
+    bash core/scripts/aspirations-query.sh --full --goal-status \
+         "$(py -3 core/scripts/sq013-dedup-probe.py --corpus-statuses)" \
       | py -3 core/scripts/sq013-dedup-probe.py \
             --subjects-file <path-to-json-array-of-capture-records> \
             --positive-control [--census-file <aspiration records>] \
@@ -165,15 +178,26 @@ from datetime import datetime, timedelta
 
 from _goal_census import all_evicted_ids, evicted_status_in
 
-# Terminal statuses a duplicate can hide in. `superseded` and `expired` are
-# included because guard-4938 names them alongside completed/skipped; a goal in
-# any of these states is evidence the work was already considered.
-TERMINAL_STATUSES = ("completed", "skipped", "superseded", "expired")
-OPEN_STATUSES = ("pending", "in-progress", "blocked")
+# EVERY lifecycle status is classified below (a test pins both tuples against
+# aspirations.VALID_GOAL_STATUSES): a status named in neither is dropped by
+# _owner_window, so a corpus that DOES carry such a goal still cannot see it.
+# And the corpus list is not typed by hand: --corpus-statuses prints it, so the
+# query and this classification cannot drift apart ().
+#
+# Terminal statuses a duplicate can hide in. `superseded`, `expired` and
+# `decomposed` are included because guard-4938 names them alongside completed/
+# skipped; a goal in any of these states is evidence the work was already
+# considered.
+TERMINAL_STATUSES = ("completed", "skipped", "superseded", "expired",
+                     "decomposed")
+# `candidate` is the proposed-work tier: aspirations.py keeps it OUT of the
+# terminal set on purpose, and Idea/Investigate/Maintain/Fix filings land there,
+# so a restated relay's owner is usually a candidate.
+OPEN_STATUSES = ("pending", "in-progress", "blocked", "candidate")
 
 # ── batch mode () ────────────────────────────────────────────────
 # TERMINAL, BUT NOT DONE. A `completed` owner is evidence the work HAPPENED, so
-# declining to it is correct. These three are evidence only that someone once
+# declining to it is correct. These four are evidence only that someone once
 # CONSIDERED it — a skipped goal's own outcome_note can assert the OPPOSITE of
 # the observation it is suppressing, and then the decline is a silent, permanent
 # loss (guard-5147: a false DECLINE is the failure direction that never
@@ -181,7 +205,7 @@ OPEN_STATUSES = ("pending", "in-progress", "blocked")
 # survived reading and TWO did not — both cited  (status=skipped),
 # and both were real unowned work, filed afterwards as /.
 # So batch mode never collapses these to a bare DECLINE; it flags them MUST-READ.
-MUST_READ_STATUSES = ("skipped", "superseded", "expired")
+MUST_READ_STATUSES = ("skipped", "superseded", "expired", "decomposed")
 
 # The capture slot has NO schema — workers write whatever key they like
 # (guard-4044). A literal `record["observation"]` read silently drops every
@@ -248,6 +272,17 @@ MIN_IDF_CORPUS = 20
 # LIVE corpus size rather than fixed, for the reason STRUCT_IDF_DF_CEIL gives: a
 # fixed ceiling cannot span corpora of different sizes.
 RARE_DF_DIVISOR = 200
+
+# The candidate tier OWNS but does not COUNT toward df, n or avgdl. It is
+# ungroomed intake that restates the established goals' vocabulary, duplicates of
+# each other included (the thing this probe hunts), so counting it raises the df
+# of the very tokens an owner shares with a relay. Measured 2026-10-25
+# over 300 recent real relays: counting the 1021 candidates lost 4 owners the
+# four-status corpus had found (7 gains); exempting them lost 0 and kept every
+# gain (10) (). Read off the gates: `sampler` went df 19 -> 27 while
+# the rarity ceiling only went 20 -> 26, so it turned common (two relays); two
+# weak owners 0.002 and 0.006 above the 0.30 coverage floor slipped under it.
+DF_EXEMPT_STATUSES = ("candidate",)
 
 # When the SUBJECT itself carries no rare token (subj_rare empty), the `not
 # rare` gate below is vacuous and silently drops true duplicates whose whole
@@ -358,7 +393,7 @@ def _headline(text):
 # The headline cap removed the evidence TAIL, but a coincidental owner can still
 # share one rare token inside the headline itself: 5 of the goal's 9 named false
 # pairs still cleared the weight+rare gates after the cap (measured 2026-09-25,
-# cc-08, live 3,664-goal corpus). Weight cannot separate them, because it grows
+# live 3,664-goal corpus). Weight cannot separate them, because it grows
 # with how much text overlaps: false owners scored 14.6-32.6 while a genuine
 # owner ( for relay 42c6c1e1d4) scored 15.6.
 #
@@ -575,10 +610,10 @@ def terminal_horizon(now, block, error=None):
 
 # ── provenance keys () ────────────────────────────────────────────
 # Token scoring cannot see a replay BUNDLE as the owner of a relay it carries
-# verbatim. At the 2026-09-27 17:40 replay (alpha reducer, cc-04), 6 of 8 FILE
+# verbatim. At the 2026-09-27 17:40 replay (alpha reducer), 6 of 8 FILE
 # verdicts were relays that pending  carries as its [4] [5] [6] [9]
 # [10] [16]. The cause is NOT dilution, as this block first said. Measured at
-# this goal's verify (cc-09, 2026-09-28 corpus of 4088 goals): the bundle holds
+# this goal's verify (2026-09-28 corpus of 4088 goals): the bundle holds
 # every headline token of all six, and its length-normalised weight clears
 # WEIGHT_THRESHOLD (3.76 to 5.60 against 1.5, at length_norm 8.03). What
 # rejects it is the coverage floor, which reads only an owner's first
@@ -594,7 +629,7 @@ def terminal_horizon(now, block, error=None):
 #   relay-header     the record's own (goal_id, _item_ts) against a line that
 #                    CARRIES it. An LLM writes the bundles, not a script, so
 #                    the grammar is the union of the forms measured on the
-#                    eight live bundles (2026-09-28, cc-09):
+#                    eight live bundles (2026-09-28):
 #                      --- [4] RELAY from  (sq=sq-013, ..., 2026-09-02T08:54, box=None) ---
 #                      [W1] WORK RELAY from  (2026-09-04T05:53:53):
 #                      --- [W1a] from  (sq=sq-013, ..., 2026-09-05T08:00:44) ---
@@ -841,10 +876,15 @@ def decide(subject, goals, now, session_start=None,
                              for f in ("title", "description")))
             for g in records]
     titles = [_tokens(g.get("title") or "") for g in records]
-    idf, n = _compute_idf(docs, subj)
+    # df, n and avgdl come from the owners that are NOT DF_EXEMPT; every owner
+    # still gets scored. A corpus of nothing but exempt owners falls back to all.
+    stats = [d for d, g in zip(docs, records)
+             if (g.get("status") or "").strip().lower()
+             not in DF_EXEMPT_STATUSES] or docs
+    idf, n = _compute_idf(stats, subj)
     inert = n < MIN_IDF_CORPUS
     rare_ceil = max(2, n // RARE_DF_DIVISOR)
-    avgdl = (sum(len(d) for d in docs) / float(len(docs))) if docs else 0.0
+    avgdl = (sum(len(d) for d in stats) / float(len(stats))) if stats else 0.0
     # Subject's OWN rare tokens (live IDF only; inert corpora have none by
     # construction). When empty, the `not rare` veto below has no premise to
     # enforce -- see the all-common waiver at the gate.
@@ -986,9 +1026,11 @@ def flatten_proposed_work(val):
     MEASURED SHAPES, not assumed ones (guard-645). Over the live 2,082-record
     capture corpus on 2026-09-21, `proposed_work` occurs in exactly THREE
     records: one `list[dict]` carrying title/detail/priority per item, and two
-    plain `str`. Both are handled; anything else renders empty rather than
-    raising, because one malformed record must never abort the walk
-    (guard-1512).
+    plain `str`. Both are handled; a bare `dict` (the singular one-item form,
+    absent from that corpus — added by g-115-10507) is normalized to its
+    one-item list before the walk so it renders identically; anything else
+    renders empty rather than raising, because one malformed record must never
+    abort the walk (guard-1512).
 
     `priority` is deliberately NOT rendered. It is routing metadata, not
     content, and folding it in would inject the corpus-common token "HIGH" into
@@ -996,6 +1038,8 @@ def flatten_proposed_work(val):
     """
     if isinstance(val, str):
         return val.strip()
+    if isinstance(val, dict):
+        val = [val]
     if not isinstance(val, list):
         return ""
     parts = []
@@ -1276,7 +1320,16 @@ def main(argv=None):
     ap.add_argument("--window-hours", type=float, default=DEFAULT_WINDOW_HOURS)
     ap.add_argument("--now", default=None, help="ISO override, for tests")
     ap.add_argument("--min-overlap", type=int, default=2)
+    ap.add_argument("--corpus-statuses", action="store_true",
+                    help="print the comma-separated goal statuses this probe "
+                         "classifies, i.e. the --goal-status list the corpus "
+                         "query must carry, and exit 0. Reads no stdin "
+                         "(g-115-10748).")
     args = ap.parse_args(argv)
+
+    if args.corpus_statuses:
+        print(",".join(OPEN_STATUSES + TERMINAL_STATUSES))
+        return 0
 
     # Exactly one subject source. Enforced here rather than by
     # required=True on --subject, which would make batch mode unreachable.

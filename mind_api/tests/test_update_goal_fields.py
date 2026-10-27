@@ -14,6 +14,10 @@ and reads each field back. What is pinned here:
   * REFUSALS WRITE NOTHING and list every field in `unwritten`.
   * A field the authoritative store does not carry fails the call and is NAMED:
     exactly the unconfirmed fields, never all of them, never none.
+  * verify_verdict is CLEARABLE (null, key kept) in the same one rewrite as the close's
+    other stamps, replaced whole when a verdict is stamped, and still refused as
+    {} / [] / a string: a recurring goal reuses its id every occurrence, so a close
+    that harvested no verdict must be able to drop the PREVIOUS occurrence's (g-115-9104).
 
 Hermetic: a tmp world, STORAGE_BACKEND=local (mind_api/tests/conftest.py pins it).
 """
@@ -236,6 +240,99 @@ def test_close_stamps_end_state_matches_one_cli_call_per_field(tmp_path, gid):
     assert _goal(api_world, gid)["verify_verdict"] == CLOSE_FIELDS["verify_verdict"]
 
 
+# What a PREVIOUS occurrence of a recurring goal left behind: the goal reuses its id, so this is
+# on the record before the next close starts ().
+STALE_VERDICT = {"q1_passed": True, "q4_verdict": "passed", "q3_scope": "unit", "stale_only": True}
+
+
+def _seed_with_stale_verdict(tmp: Path, *gids: str) -> tuple:
+    world, agent = _seed(tmp)
+    store = _store(world)
+    for asp in store:
+        for g in asp["goals"]:
+            if g["id"] in gids:
+                g["verify_verdict"] = dict(STALE_VERDICT)
+    (world / "aspirations.jsonl").write_text(
+        "".join(json.dumps(a) + "\n" for a in store), encoding="utf-8")
+    return world, agent
+
+
+def test_a_null_clears_the_previous_occurrences_verdict_in_one_rewrite(tmp_path, monkeypatch):
+    """A close that ran no verify harvests no verdict, and the one the previous occurrence
+    left must go: in the SAME single rewrite as the close's other stamps, as null with the
+    key kept (the pull_signal idiom), so readers that test `isinstance(v, dict)` see it gone."""
+    world, agent = _seed_with_stale_verdict(tmp_path, GID)
+    assert _goal(world)["verify_verdict"] == STALE_VERDICT  # positive control: there is something to clear
+    writes, snapshots, rows = _count_rewrites(monkeypatch)
+
+    status, body = _call(world, agent, {"outcome_class": "deep", "verify_verdict": None})
+
+    assert status == 200, body
+    assert body["fields"] == ["outcome_class", "verify_verdict"]
+    assert (len(writes), len(snapshots), len(rows)) == (1, 1, 1)
+    g = _goal(world)
+    assert "verify_verdict" in g and g["verify_verdict"] is None
+    assert g["outcome_class"] == "deep", "the clear must not cost the neighbouring stamp"
+
+
+def test_a_stamped_verdict_replaces_the_previous_one_whole(tmp_path):
+    """The other half of the same guarantee: a verdict that IS harvested must not inherit
+    the previous occurrence's keys."""
+    world, agent = _seed_with_stale_verdict(tmp_path, GID)
+    fresh = {"q1_passed": False}
+
+    status, body = _call(world, agent, {"verify_verdict": fresh})
+
+    assert status == 200, body
+    assert _goal(world)["verify_verdict"] == fresh, "merged with the stale one, not replaced"
+
+
+def test_clearing_a_verdict_the_goal_never_had_is_a_200(tmp_path):
+    """The close clears whenever it harvested nothing; it does not read the goal first, so
+    the common case is a clear over nothing."""
+    world, agent = _seed(tmp_path)
+    assert "verify_verdict" not in _goal(world)
+
+    status, body = _call(world, agent, {"verify_verdict": None})
+
+    assert status == 200, body
+    assert _goal(world).get("verify_verdict") is None
+
+
+@pytest.mark.parametrize("gid", [GID, "g-100-02"])
+def test_clearing_a_verdict_matches_one_cli_call_per_field(tmp_path, gid):
+    """The clear must leave the end state `update-goal <id> verify_verdict null` leaves, on a
+    live goal and on a terminal one (the close's real target)."""
+    cli_world, cli_agent = _seed_with_stale_verdict(tmp_path / "cli", gid)
+    api_world, api_agent = _seed_with_stale_verdict(tmp_path / "api", gid)
+    fields = {"outcome_class": "deep", "verify_verdict": None}
+    env = dict(os.environ, MIND_WORLD=str(cli_world), MIND_META=str(tmp_path / "cli" / "meta"),
+               MIND_AGENT="alpha", MIND_AGENT_DIR=str(cli_agent), STORAGE_BACKEND="local")
+    for name, value in fields.items():
+        proc = subprocess.run(
+            [sys.executable, str(ASP_PY), "--source", "world", "update-goal", gid, name,
+             "null" if value is None else str(value)],
+            env=env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=120)
+        assert proc.returncode == 0, (name, proc.stderr)
+
+    status, body = _call(api_world, api_agent, fields, query={"id": gid, "source": "world"})
+    assert status == 200, body
+
+    def comparable(world):
+        store = _store(world)
+        for a in store:
+            for g in a["goals"]:
+                g.pop("last_modified", None)  # stamped per call, so it differs by seconds
+        return store
+
+    assert comparable(api_world) == comparable(cli_world)
+    # Positive control: the verdict was there before and is null in BOTH now, so equality is
+    # not two stores that both left it alone.
+    for world in (api_world, cli_world):
+        g = _goal(world, gid)
+        assert "verify_verdict" in g and g["verify_verdict"] is None, world
+
+
 def _load_cli():
     sys.path.insert(0, str(REPO_ROOT / "core" / "scripts"))
     spec = importlib.util.spec_from_file_location("aspirations_cli_for_parity", ASP_PY)
@@ -282,6 +379,9 @@ def test_normalizer_is_the_cli_normalizer(status, variant):
     ({"commit_sha": 7}, "invalid_fields", "non-empty string"),
     ({"verify_verdict": {}}, "invalid_fields", "non-empty JSON object"),
     ({"verify_verdict": "passed"}, "invalid_fields", "non-empty JSON object"),
+    # The two shapes most likely to be mistaken for a clear: only a JSON null clears ().
+    ({"verify_verdict": []}, "invalid_fields", "or null (clear)"),
+    ({"verify_verdict": "null"}, "invalid_fields", "or null (clear)"),
     # outcome_note carries update_goal's shrink guard, so it rides the status write, not this route.
     ({"outcome_class": "deep", "outcome_note": "x"}, "invalid_fields", "outcome_note"),
 ])

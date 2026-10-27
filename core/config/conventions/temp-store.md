@@ -52,7 +52,7 @@ used to scatter across `reports/` and ad-hoc locations.
   (c) it is **not retroactive** — the historical backlog is untouched by design
   and is owned separately by g-115-6229, so a still-growing prefix count is
   expected and is not evidence the fix failed.
-  Verified on the owner box by HEAD on a specific key (alpha, `hostname` cc-04,
+  Verified on the owner box by HEAD on a specific key (alpha,
   2026-08-15): present after push → **still present after a local `rm`** (the
   defect, reproduced) → absent after propagate; with `--dry-run` correctly
   reporting `would_delete` without deleting, and out-of-scope / other-agent
@@ -128,8 +128,8 @@ without warning. It WORKS at write time — the file is right there — and the
 failure is silent and delayed. Write the content to `temp/` and cite that, or
 inline the content into the record.
 
-**This is a narrow rule, and the narrowness is measured** (echo, hostname
-`cc-03`, `uname -r` 6.8.0-136-generic, 2026-08-06, own-cloud, 1,435 durable
+**This is a narrow rule, and the narrowness is measured** (echo,
+`uname -r` 6.8.0-136-generic, 2026-08-06, own-cloud, 1,435 durable
 surfaces — world tree + world conventions + world aspirations/reasoning-bank/
 pipeline/guardrails/pattern-signatures + all 5 agent aspiration queues):
 
@@ -367,7 +367,7 @@ rc=0, `gettempdir()` → 129,157 bytes at rc=0.
 
 Two things not to conclude from a quiet run. Non-reproduction is NOT refutation: the
 mechanism needs a sync event to land inside the write window, so a clean A/B is one
-signal about one box at one moment (measured both ways on cc-07, g-115-8914). And the
+signal about one box at one moment (measured both ways on one box, g-115-8914). And the
 NUL-byte check is ONE-DIRECTIONAL — any NULs mean corruption, but zero NULs is not
 evidence against it, since the common variant has a clean prefix, zero NULs and rc=0.
 
@@ -385,7 +385,7 @@ is an IO buffer with no reuse value on exactly the same grounds as an output dum
 once the command has run, the store holds the effect and the buffer holds nothing.
 Name it `.raw` (bulk junk decides it once aged), or write it to `session/scratch/`.
 
-Measured 2026-08-16 (echo, cc-03, g-001-84): 153 of 209 root files in one temp/
+Measured 2026-08-16 (echo, g-001-84): 153 of 209 root files in one temp/
 were one-shot command IO — 84 outputs, correctly `.raw`-named and purgeable, and
 69 inputs named `.json`, which had accumulated over 18 days. The input half is
 STRUCTURALLY STUCK, and that is why this is a convention change and not a naming
@@ -446,7 +446,7 @@ dangerous-rm and PROMPTS for confirmation EVEN under
 `--dangerously-skip-permissions` (the fleet launch mode). An autonomous agent
 cannot answer its own dialog, so the loop looks alive (`agent-state=RUNNING`)
 while hanging at zero progress until a human intervenes — an agent hung 46+ min
-this way (observed 2026-07-09, cc-05). The guarded helper eliminates the whole
+this way (observed 2026-07-09). The guarded helper eliminates the whole
 hand-rolled-rm class: there is exactly one purge path, and it fails loud
 (non-zero exit, deletes nothing) rather than ever issuing a dangerous rm.
 Regression-guarded by `core/scripts/tests/test_temp_drain_purge.sh` (the guard
@@ -474,7 +474,7 @@ Both lanes above were **allow-lists**. Drain matches `.md`/`.json`; purge matche
 eight named extensions plus 0-byte. Everything else is the COMPLEMENT of two
 enumerated sets, so the third class is unbounded *by construction* — not by
 oversight. An extension list can never close it, because its members are
-invented per-goal: measured on `cc-02` 2026-07-31, 70 third-class files carried
+invented per-goal: measured 2026-07-31, 70 third-class files carried
 **21 distinct suffixes**, 8 of them one-offs a single goal made up (`.premutation`,
 `.pre2`, `.mutated`, `.mine`, `.bak-preiam-cutover`, `.12`, `.test`, `.patch`).
 Enumerating those would have been a fresh list, stale on the next goal.
@@ -548,7 +548,7 @@ its citing record.
 
 ### What this measures out to, and the residual defect
 
-On `cc-02` 2026-07-31, of 70 third-class files exactly **one** was genuinely
+On 2026-07-31, of 70 third-class files exactly **one** was genuinely
 un-inlinable (`g-335-258-archive.tar.gz`; the only other binary was `ruff` inside
 a stray vendored virtualenv, a Lane 3 stray-dir case, not a file case). That one
 file is **cited by nothing** — grep across the agent tree, `core/config`,
@@ -602,7 +602,7 @@ none was predicted by the decision above:
    pre-inversion allow-list — never to purge-everything. "Unknown" and "nothing
    is cited" must not render identically when the consumer DELETES on the
    answer. The run reports which happened via `citation_lookup` in its JSON.
-3. **Measured blast radius on the first box (`cc-03`, 2026-07-31):** 252 →
+3. **Measured blast radius on the first box (2026-07-31):** 252 →
    264 would-purge, i.e. **13 files newly exposed** (9 `.jsonl`, 1 `.mjs`,
    1 `.yaml`, 1 `.tsv` — all raw IO dumps), and **1 file newly PROTECTED**
    (`g-335-531-residue-classify.py`, saved by a cited-family wildcard that the
@@ -675,7 +675,7 @@ branch admits anything under a bound SID dir as sanctioned scratch. So both
 surfaces admitted a HAND-AUTHORED write of a file a script owns — right name,
 wrong shape, and every later reader trusts it.
 
-Measured 2026-08-30 (coach, zc-03): after `session-state-set` correctly refused
+Measured 2026-08-30 (coach): after `session-state-set` correctly refused
 RUNNING for a missing liveness carrier, the reducer used the **Write tool** to
 create `agents/coach/session/body-heartbeat-<sid>.json` by hand, with
 `session_id`/`timestamp`/`phase` keys and a 2025 timestamp. Bash was already

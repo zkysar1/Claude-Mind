@@ -80,14 +80,13 @@ license to inline domain examples in rule or convention files.
   examples or sentinel patterns that must NOT be transformed (see
   `.claude/skills/seed/SKILL.md`).
 
-A Layer-B gate `core/scripts/marker-placement-gate.{py,sh}` (Phase 5.7,
-landed 2026-05-20) refuses new `domain-leak-exempt:` introductions in
-these over-applied locations. Override per edit via
-`MARKER_PLACEMENT_OVERRIDE="<justification>"` in the edit content.
-Permanent allowlist entries (files whose primary purpose is to DOCUMENT
-the marker, e.g. `verify-learning/SKILL.md`, `learning-routing.md`) live
-in `core/scripts/marker-placement-gate.py` ALLOWLIST — keep
-`core/scripts/domain-leak-check.sh` ALLOWLIST array in sync.
+A Layer-B gate `core/scripts/marker-placement-gate.{py,sh}` refuses new
+`domain-leak-exempt:` markers in these locations, and in `core/scripts/**` or
+`core/config/**/*.md` when the file hides no blocklist hit or only prose
+(g-115-10050). Override: `MARKER_PLACEMENT_OVERRIDE="<justification>"` in the edit.
+Allowlisted files (they DOCUMENT the marker, e.g. `verify-learning/SKILL.md`,
+`learning-routing.md`) live in `core/scripts/marker-placement-gate.py`
+ALLOWLIST; keep `core/scripts/domain-leak-check.sh` ALLOWLIST in sync.
 
 A Layer-C scanner (`core/scripts/domain-leak-check.sh`) runs the
 audit half: it reports `MARKER MISPLACED: <path>` for any in-scope

@@ -94,7 +94,7 @@ All data comes from framework scripts — no direct JSONL reads.
    # window, so a resolved-only fetch UNDERCOUNTS any multi-day report while
    # staying exact for a same-session one. That split is why this site is the
    # least visible of the four and survived longest. Measured 2026-08-04T03:33
-   # (bravo, hostname cc-05, uname -r 6.8.0-136-generic): of the scoreable
+   # (bravo, uname -r 6.8.0-136-generic): of the scoreable
    # records in each trailing window, `--stage resolved` alone sees 100% at 2d
    # but only 75.9% at 7d and 29.8% at 30d — i.e. a week-long report silently
    # drops a quarter of its own subject matter. (g-115-4866.)
@@ -103,9 +103,9 @@ All data comes from framework scripts — no direct JSONL reads.
    # independent measurements on 2026-08-15, hours apart on different boxes,
    # each carrying its denominator (guard-3542 — a coverage rate over a moving n
    # is meaningless without it):
-   #   bravo, cc-05, 6.8.0-137-generic, 216.1h window: 47 of 199 = 23.6% at 9d.
+   #   bravo, 6.8.0-137-generic, 216.1h window: 47 of 199 = 23.6% at 9d.
    #     Store split at that instant: 50 resolved vs 1,127 archived.
-   #   alpha, cc-08, 6.8.0-137-generic,  48.5h window: 22 of  35 = 62.9% at 2d.
+   #   alpha, 6.8.0-137-generic,  48.5h window: 22 of  35 = 62.9% at 2d.
    #     Store split at that instant: 34 resolved vs 1,148 archived.
    # THE SECOND ONE IS THE LOAD-BEARING DATAPOINT, and it breaks the model the
    # rest of this comment implies. The 2026-08-04 row reads coverage as a
@@ -118,7 +118,7 @@ All data comes from framework scripts — no direct JSONL reads.
    # tightening (2026-08-04: 86 resolved over ~4.5d; 2026-08-15: 50 then 34,
    # both over ~2.3d or less, at a HIGHER resolution rate).
    #
-   # RE-MEASURED 2026-08-18 (echo, cc-03, 6.8.0-137-generic, 15.35h report
+   # RE-MEASURED 2026-08-18 (echo, 6.8.0-137-generic, 15.35h report
    # window). Store split at that instant: 49 resolved vs 1,204 archived.
    #   same-day (2026-08-18):    6 of   6 = 100%
    #   spanning 08-17 (~39h):   27 of  38 = 71.1%
@@ -141,7 +141,7 @@ All data comes from framework scripts — no direct JSONL reads.
    # accumulated by 2026-08-21 and the sixth would have cost more to read than
    # the number is worth (learning-philosophy.md rule 5):
    # > **The dated coverage readings that used to sit here — all 25, verbatim —
-   # > moved to `core/config/completion-report-coverage-readings.md` on 2026-09-11.**
+   # > moved to `world/readings/completion-report-coverage-readings.md` on 2026-09-11.**
    # > Nothing was deleted. They had grown this skill to 68,622 B against a 65,536 B
    # > injection ceiling, so the file was arriving TRUNCATED and the rows below the
    # > cut were unreachable by the ritual that appends to them. **Append new readings
@@ -214,7 +214,7 @@ All data comes from framework scripts — no direct JSONL reads.
      date-only outcome_date only for records with no resolved_at, and count those
      placements separately (guard-4673: a filter on a field with a fallback chain
      must use the chain). A date-only filter on a window that opens mid-day pulls in
-     pre-window records: measured 2026-09-25 (echo, cc-03), 34 scoreable by
+     pre-window records: measured 2026-09-25 (echo), 34 scoreable by
      outcome_date against 29 by resolved_at on one window (ledger row 270).
    → Count confirmed vs corrected
 
@@ -242,7 +242,7 @@ All data comes from framework scripts — no direct JSONL reads.
    #       --stats, which independently reports "3 wrapped-text ... folded")
    #   -1  NONE of the three outputs ends with a trailing newline, and
    #       `wc -l` counts NEWLINES — so every store undercounts by 1
-   # Measured 2026-08-29 (alpha, cc-07): guardrails 5194 real lines / 5191
+   # Measured 2026-08-29 (alpha): guardrails 5194 real lines / 5191
    # records, where wc -l said 5193 because the two errors partially
    # cancelled; reasoning-bank and pattern-signatures were BOTH off by -1,
    # though the goal that filed this had recorded them as delta 0.
@@ -252,8 +252,8 @@ All data comes from framework scripts — no direct JSONL reads.
 8. Pending questions + user goals
    Bash: bash core/scripts/pending-questions-read.sh --status pending
    → JSON array of pending entries. This reader is shape-tolerant (flattens the
-     dict-wrapper / list-with-wrapper / bare / mixed on-disk shapes via the same
-     _load_questions logic the sweep sibling uses, rb-1786). Do NOT hand-roll a
+     dict-wrapper / list-with-wrapper / bare / mixed on-disk shapes in the reader's own
+     flatten, the canonical copy, rb-1786). Do NOT hand-roll a
      naive top-level `status == "pending"` scan of the raw YAML — it silently
      SKIPS entries nested inside a `{questions: [...]}` wrapper (g-115-3039).
    Bash: bash core/scripts/load-aspirations-compact.sh → its printed path is BOUNDED (drops
@@ -264,7 +264,7 @@ All data comes from framework scripts — no direct JSONL reads.
    # ⚠ AND NO completed_date — ON ANY RECORD, INCLUDING THE COMPLETED ONES. So a
    # window-scoped completion count computed from this index returns 0 regardless of
    # actual activity, and the 0 reads as a quiet fleet rather than as a missing field
-   # (rb-245 class). Measured cc-08 2026-08-17: 2,685 goals / 23 aspirations, 694 at
+   # (rb-245 class). Measured 2026-08-17: 2,685 goals / 23 aspirations, 694 at
    # status=completed, and a one-record schema probe of a completed goal shows only
    # title/status/priority/category/participants/skill/discovered_by/filed_by_agent/
    # work_class/id/started — no completion timestamp of any kind, while
@@ -390,7 +390,7 @@ All data comes from framework scripts — no direct JSONL reads.
             #       .gitignore `**/session/`, so there is no history either — the
             #       ONLY detector is the Phase-1 step 1b confirmation against the
             #       report file's mtime + git log, which is why that step exists.
-            #       MEASURED 2026-09-22 (echo, cc-03, g-001-04): marker
+            #       MEASURED 2026-09-22 (echo, g-001-04): marker
             #       2026-09-21T12:40:31 against report mtime 2026-09-22T00:01:33,
             #       commit 67dab07ff4 at 00:03:20 and lastAchievedAt 00:03:10 —
             #       three clocks within two minutes, the marker 11.3h behind.
@@ -405,7 +405,7 @@ All data comes from framework scripts — no direct JSONL reads.
             # while this file was not touched.
             baseline_age_note = None
             # GATE ON THE SNAPSHOT'S MTIME, NOT ITS updated_at — corrected
-            # 2026-08-24 (echo, cc-03) on this assertion's FIRST live run, which
+            # 2026-08-24 (echo) on this assertion's FIRST live run, which
             # is what exposed it. `updated_at` records when the COLLECTOR last
             # wrote world/outcome-metrics.yaml; the snapshot is COPIED from that
             # file at report time, so updated_at is necessarily EARLIER than the
@@ -419,7 +419,7 @@ All data comes from framework scripts — no direct JSONL reads.
             # TAKEN, and it still catches the foxtrot failure case decisively
             # (mtime Aug 21 03:53 vs since 2026-08-22T16:53 = 37h).
             # THE TOLERANCE IS 30 MINUTES, NOT 60s — recalibrated 2026-09-16
-            # (echo, cc-03, run 131) on this gate's SECOND live firing, which is
+            # (echo, run 131) on this gate's SECOND live firing, which is
             # what exposed it. 60s was calibrated on ONE sample whose two writes
             # landed in the same second (20:23:35.714 vs 20:23:35), so the gap
             # looked like zero. It is not: the snapshot is written at PHASE 4 and
@@ -511,7 +511,7 @@ All data comes from framework scripts — no direct JSONL reads.
         #   - the source's shape changed (fields appeared or disappeared).
         # BOTH DIRECTIONS ARE MEASURED, do not treat this as the empty case
         # only: ci 2->0 suppressed the warning on 2026-08-01 (g-001-04 run 74,
-        # 23 goals) and ci 0->6 suppressed it again on 2026-08-06 (alpha, cc-04,
+        # 23 goals) and ci 0->6 suppressed it again on 2026-08-06 (alpha,
         # 55.8h window).
         # KEEP delta_summary HONEST EITHER WAY: still say the field changed, and
         # say why it does not count — a suppressed number that is never printed
@@ -754,7 +754,7 @@ Since: {since_timestamp} ({hours}h {min}m ago)
      communication-clarity rule 6.
      ⚠ "THE WRITER HAS NOT ACCUMULATED YET" IS NO LONGER THE LIKELY CAUSE OF AN
      EMPTY TALLY, and reaching for that phrasing now misreports the fleet. Measured
-     2026-08-22 (alpha worker Body, hostname cc-07, uname -r 6.8.0-137-generic,
+     2026-08-22 (alpha worker Body, uname -r 6.8.0-137-generic,
      own-cloud): 83 of 95 recurring goals carry a run history, and the aggregate is
      652 substantive hits over 1,939 runs = 33.6% -- about one upkeep run in three
      catches something real. An empty tally today points at THIS WINDOW's goal mix,
@@ -766,12 +766,12 @@ Since: {since_timestamp} ({hours}h {min}m ago)
      ⚠ THOSE ROWS ARE A DATED 2026-08-22 CENSUS, CORRECT AS HISTORY, AND LIVE RATES
      HAVE MOVED. Do NOT rewrite them -- three occurrences of g-001-04 have now proposed
      exactly that, and the right repair was always an annotation beside them, which is
-     this line. Re-measured 2026-09-09 (zeta, hostname cc-02, uname -r 6.8.0-138-generic):
+     this line. Re-measured 2026-09-09 (zeta, uname -r 6.8.0-138-generic):
      g-001-04 is 22/76 = 28.9% (last catch 2026-09-06) against its 5/40 = 13% row -- the
      rate more than DOUBLED as the denominator grew, so a low row is not a durable
      property of a goal. Re-measure before quoting any row above.
      ⚠⚠ THE ROW ABOVE IS A CROSS-AGENT COMPARISON, NOT A TIME SERIES — annotated
-     2026-09-10 (echo, cc-03), and this is a mis-ATTRIBUTION from the start, not a figure
+     2026-09-10 (echo), and this is a mis-ATTRIBUTION from the start, not a figure
      that went stale (guard-6138: measure WHEN it went wrong before writing the
      correction). `g-001-04` is a PER-AGENT goal id: five agents each carry their own
      under their own `asp-001` with independent counters. All five dirs read at ONE
@@ -786,7 +786,7 @@ Since: {since_timestamp} ({hours}h {min}m ago)
      OWNING AGENT DIR BESIDE ANY PER-AGENT RATE, AND NEVER COMPARE TWO DATED READINGS
      UNLESS BOTH NAME THE SAME DIR.** (Echo's g-001-04 trap (28) carries the same
      correction from the report side.)
-     ⚠⚠ FLEET BAND RE-MEASURED 2026-09-10 (echo, cc-03): **1,129 hits / 2,878 runs =
+     ⚠⚠ FLEET BAND RE-MEASURED 2026-09-10 (echo): **1,129 hits / 2,878 runs =
      39.2%** across 107 recurring rows, 103 carrying a run history — against the
      2026-08-22 census's 652/1,939 = 33.6%. Two of that census's named landmarks have
      MOVED and the replacements are measured, not inferred: the recorded FLOOR
@@ -911,7 +911,7 @@ the agents' forensic record.
    # PASS THE PHASE-1 VALUE FROM CONTEXT — NEVER re-read last-report-timestamp
    # here. Phase 5 has ALREADY overwritten it, so a re-read returns NOW, the window
    # collapses to 0h and a "Done: 0 goals" digest goes out. Measured 2026-09-02
-   # (zeta, cc-02, 6.8.0-138-generic): the timestamp write and a digest call that
+   # (zeta, 6.8.0-138-generic): the timestamp write and a digest call that
    # re-derived `since` from the file were batched as "independent" — they share
    # disk state, so they were not — and the 0h digest was SENT before the defect
    # was noticed; the corrected send needed --allow-duplicate. Same class as the

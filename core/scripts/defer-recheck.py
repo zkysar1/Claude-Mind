@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: defer-narrative examples in docstring/comments cite
-# concrete domain actions (Roblox Studio etc.) to illustrate the
-# external-user-action defer pattern. The terms are pedagogical, not framework
-# coupling.
 """Defer Recheck — re-examine aged goal defers against live state.
 
 For each goal with defer_reason != null older than --max-age-hours, re-probe
@@ -77,7 +73,7 @@ PROJECT_ROOT = CORE_ROOT.parent
 
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, g-115-3030)
+from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
 # Canonical path + fileop primitives. _paths.WORLD_DIR is the single source
@@ -91,7 +87,7 @@ from _fileops import locked_append_jsonl
 # --- Metrics logging (rb-468 / guard-389 — defer-false-positive rate) -------
 # Appends one record per actual clear plus one per-run summary. Consumers
 # derive "fraction of defers that clear on re-probe" from these events
-# (goal g-241-05 does the decision analysis on or after 2026-05-07).
+# (goal  does the decision analysis on or after 2026-05-07).
 
 def _resolve_metrics_log(cli_path):
     """Resolve the metrics log path.
@@ -125,22 +121,22 @@ def _append_metric(path, record):
 # Two patterns for dependency detection:
 #   STRUCTURED: "blocked_on_dependency: g-NNN-NN" or "dependency: g-NNN-NN"
 #   PROXIMITY:  "g-NNN-NN <blocking-verb>" or "<awaiting-verb> g-NNN-NN"
-# The proximity pattern catches free-form LLM phrasings like "g-238-05 blocked"
-# or "until g-226-19 executes" that predate the structured convention.
+# The proximity pattern catches free-form LLM phrasings like " blocked"
+# or "until  executes" that predate the structured convention.
 # Both patterns collect ALL goal-ids mentioned — the caller checks whether
 # ALL of them are completed before clearing (safer than first-match).
-# THE `(?:-[a-z])?` SUFFIX IS LOAD-BEARING (guard-2414, g-115-4674). Every id
+# THE `(?:-[a-z])?` SUFFIX IS LOAD-BEARING (guard-2414, ). Every id
 # captured here is fed to `by_id.get(...)` — see _extract_dep_ids' callers at
 # L270 and L295 — so a truncated capture does not fail loudly, it looks up a
-# DIFFERENT record and decides on that. Without the suffix, `g-250-03-c`
-# captures as `g-250-03`, which is not a goal at all: by_id returns None, the
+# DIFFERENT record and decides on that. Without the suffix, `-c`
+# captures as ``, which is not a goal at all: by_id returns None, the
 # "all deps completed" test can never pass, and the defer is frozen FOREVER.
-# STATE PLAINLY WHAT THIS FIX DID AND DID NOT DO (g-115-4674 audit, cc-07
+# STATE PLAINLY WHAT THIS FIX DID AND DID NOT DO ( audit,
 # 2026-08-10): it is a LATENT-defect hardening, NOT a live-bug fix. Diffed
 # old-vs-new extraction across all 35 live defer_reasons: the capture set
 # changed on ZERO of them. 4 non-terminal goals DO name a suffixed dependency
-# in their defer text (g-306-126 -> g-306-132-a, g-306-128 -> g-306-119-a,
-# g-326-57 and g-350-63 -> g-250-03-c), and in 2 of those the dependency is
+# in their defer text ( -> -a,  -> -a,
+#  and  -> -c), and in 2 of those the dependency is
 # already completed — but they are frozen because their prose matches NO
 # dependency pattern at all ("no recognized dependency pattern"), which the
 # suffix has nothing to do with. Do not read those two facts as cause and
@@ -149,7 +145,7 @@ def _append_metric(path, record):
 # aspirations.py admits `(-[a-z])?`, an extractor feeding by_id.get() must
 # match the SSOT, and the failure mode when it does not is silent — a
 # truncated id resolves to None and reads as a DELETED dependency
-# ("dep g-306-132 not found in queues"), i.e. a data problem rather than a
+# ("dep  not found in queues"), i.e. a data problem rather than a
 # regex one. That is why this class survives once it does go live.
 DEP_STRUCTURED = re.compile(r"(?:blocked_on_dependency|dependency|depends on):\s*(g-\d+-\d+(?:-[a-z])?)", re.IGNORECASE)
 DEP_PROXIMITY = re.compile(
@@ -158,12 +154,12 @@ DEP_PROXIMITY = re.compile(
     re.IGNORECASE,
 )
 
-# Multi-goal gated-on clause (g-115-342, iter-114). Catches "Gated on g-X
+# Multi-goal gated-on clause (, iter-114). Catches "Gated on g-X
 # <descriptor> + g-Y <descriptor>" form where the "+" or "and" connector
 # joins two or more dependency goal-ids inside a single gating clause.
 # Captures the clause text up to the first period or semicolon; the caller
-# then extracts ALL g-ids within that clause. This handles g-268-10's
-# "Gated on g-268-09 measurement results + g-271-12 BitNet capacity unlock"
+# then extracts ALL g-ids within that clause. This handles 's
+# "Gated on  measurement results +   capacity unlock"
 # narrative — DEP_PROXIMITY would only catch one g-id with a "gated on"
 # alternation, missing the second after the "+" connector.
 DEP_GATED_CLAUSE = re.compile(
@@ -172,17 +168,17 @@ DEP_GATED_CLAUSE = re.compile(
 )
 _GID_RE = re.compile(r"g-\d+-\d+(?:-[a-z])?", re.IGNORECASE)  # suffix load-bearing — see DEP_STRUCTURED note
 
-# Three additional precondition_unmet pattern handlers (g-115-340, iter-110).
+# Three additional precondition_unmet pattern handlers (, iter-110).
 # Catch chronic narrative defers that the dep regexes above can't match:
 #   ELAPSED:  "precondition_unmet: NNh_elapsed_since_g-XXX-YY_<event>" — clears
 #             when cited goal completed AND elapsed >= NN hours.
 #   TIMEGATE: "precondition_unmet: time-gate not_before=YYYY-MM-DD[Thh:mm:ss]" —
-#             RECOGNIZED-ONLY (not auto-cleared). Per g-001-193, narrative
+#             RECOGNIZED-ONLY (not auto-cleared). Per , narrative
 #             time-gates should migrate to the structured `deferred_until`
 #             field consumed by goal-selector. Reporting a recognized
 #             pattern surfaces the migration recommendation; auto-clearing
 #             would short-circuit the structural fix.
-#   STUDIO:   "precondition_unmet: roblox_studio_session_required" —
+#   STUDIO:   "precondition_unmet: domain_session_required" —
 #             RECOGNIZED-ONLY. External user-action gate; cannot auto-clear.
 #             Aggregates count for batched-notification routing.
 PRECON_ELAPSED_RE = re.compile(
@@ -194,15 +190,15 @@ PRECON_TIMEGATE_RE = re.compile(
     re.IGNORECASE,
 )
 PRECON_STUDIO_RE = re.compile(
-    r"precondition_unmet:\s*(roblox_studio_session_required|domain_session_required)",
+    r"precondition_unmet:\s*(domain_session_required|domain_session_required)",
     re.IGNORECASE,
 )
 
-# g-001-271: Studio source freshness pattern. Recognizes defers whose
+# : Studio source freshness pattern. Recognizes defers whose
 # precondition is "Studio has sync'd Lua post-<dep-commit>" — typically with
 # an _AND_ clause naming a Studio-side test-scenario event. The dep portion
 # is agent-checkable via `roblox-studio.sh deploy-state` (compares plugin's
-# POSTed PLUGIN_VERSION against ROBLOX_REPO HEAD short-sha). The _AND_
+# POSTed PLUGIN_VERSION against DOMAIN_REPO HEAD short-sha). The _AND_
 # portion is genuinely Studio-action gated and never auto-clears here.
 #
 # Auto-clear semantics:
@@ -211,7 +207,7 @@ PRECON_STUDIO_RE = re.compile(
 #   - dep present AND completed AND probe.deploy_is_current=true AND
 #     _AND_ clause present → SKIP with "source verified; remaining: <clause>"
 #     (surfaces the actual remaining blocker per .claude/rules/verify-before-
-#     assuming.md and outcome 4 of g-001-271)
+#     assuming.md and outcome 4 of )
 #   - dep missing / incomplete / probe stale / probe inconclusive → SKIP
 #     with explanatory reason naming the failing leg
 PRECON_STUDIO_SOURCE_RE = re.compile(
@@ -221,7 +217,7 @@ PRECON_STUDIO_SOURCE_RE = re.compile(
 )
 
 # Pattern (d) — precondition_unmet: <jsonpath><op><value> [in <source-hint>]
-# JSON-path numeric comparator (g-115-342, iter-114). Resolves the dotted
+# JSON-path numeric comparator (, iter-114). Resolves the dotted
 # jsonpath against a configured data source and clears when the actual value
 # satisfies the operator+value condition. First wired source: processor-run
 # summary (`processor-run.sh summary` returns run_summary.json on stdout).
@@ -229,7 +225,7 @@ PRECON_STUDIO_SOURCE_RE = re.compile(
 # Future sources to consider: pipeline-meta, aspirations-query auto-filer
 # count, etc. — extend `_resolve_jsonpath_source` rather than the regex.
 # OUT OF SCOPE for this handler:
-#   - Free-form prose narratives (g-181-04, g-226-65) — pure narrative is
+#   - Free-form prose narratives (, ) — pure narrative is
 #     not regex-extensible; converting to a structured precondition_unmet
 #     phrasing is the right fix, not regex stretching here.
 #   - Phase-completion gates ("Phase N <name> gate") — separate semantic;
@@ -255,7 +251,7 @@ def _extract_dep_ids(text: str) -> list[str]:
     # Multi-goal "gated on X + Y" clause: capture clause text and extract all
     # g-ids inside (handles connectors like "+", "and", "&"). The clause
     # boundary is period/semicolon/end-of-text — parenthetical g-ids outside
-    # the clause (e.g., "(g-115-330 sibling pattern)") are correctly excluded.
+    # the clause (e.g., "( sibling pattern)") are correctly excluded.
     for cm in DEP_GATED_CLAUSE.finditer(text):
         for gm in _GID_RE.finditer(cm.group(1)):
             ids.append(gm.group(0))
@@ -270,7 +266,7 @@ def _extract_dep_ids(text: str) -> list[str]:
 
 
 def _classify_time_gated_dep(g: dict, by_id: dict) -> dict | None:
-    """Recognize-only (g-115-2098): deferred_until goal whose defer_reason
+    """Recognize-only (): deferred_until goal whose defer_reason
     names dependency goal-ids that have ALL completed.
 
     deferred_until stays authoritative (g-001-193) — this NEVER clears.
@@ -358,9 +354,9 @@ def _try_precon_timegate(reason: str) -> dict | None:
 
 
 def _try_precon_studio(reason: str) -> dict | None:
-    """Pattern (c) — precondition_unmet: roblox_studio_session_required.
+    """Pattern (c) — precondition_unmet: domain_session_required.
 
-    External user-action requirement (user must open Roblox Studio and
+    External user-action requirement (user must open the studio application and
     invoke the smoke test). Cannot auto-clear. Recognized-only so the
     sweep classifies these distinctly from "no recognized dependency
     pattern" and the caller can aggregate count for batched-notification
@@ -370,7 +366,7 @@ def _try_precon_studio(reason: str) -> dict | None:
     if not m:
         return None
     return {"action": "skipped",
-            "reason": ("precon_studio: roblox_studio_session_required — user-action "
+            "reason": ("precon_studio: domain_session_required — user-action "
                        "gate, queue for batched smoke test (no auto-clear)")}
 
 
@@ -379,7 +375,7 @@ def _try_precon_studio_source(reason: str, by_id: dict) -> dict | None:
 
     Recognizes Studio source freshness defers (g-274-18, g-274-23 family).
     Dep portion is agent-checkable via roblox-studio.sh deploy-state which
-    compares plugin's POSTed PLUGIN_VERSION against ROBLOX_REPO HEAD
+    compares plugin's POSTed PLUGIN_VERSION against DOMAIN_REPO HEAD
     short-sha (g-275-08 / rb-711 infrastructure). _AND_ clause names a
     Studio-action gate that this handler cannot resolve — surface it as
     the remaining blocker per outcome 4 of g-001-271.
@@ -406,28 +402,28 @@ def _try_precon_studio_source(reason: str, by_id: dict) -> dict | None:
                 "reason": f"precon_studio_source: dep {dep_id} status={dep.get('status')!r}"}
 
     # Probe Studio plugin freshness inline via urllib + git log. roblox-studio.sh
-    # deploy-state is the canonical wrapper (g-275-08), but subprocess.run from
+    # deploy-state is the canonical wrapper (), but subprocess.run from
     # Python on Windows cannot reliably invoke bash scripts under OneDrive paths
     # — Git Bash subprocess fails to materialize OneDrive Files-On-Demand
     # entries that succeed for direct Python file I/O (verified rc=127 reproduce
     # 2026-05-07). We replicate the script's logic in-process: GET /api/plugin-
-    # version + `git log -1 --format=%h` against ROBLOX_REPO. Same probe shape,
-    # same match policy (g-001-273: layered label / exact / ancestry).
+    # version + `git log -1 --format=%h` against DOMAIN_REPO. Same probe shape,
+    # same match policy (: layered label / exact / ancestry).
     # If `roblox-studio.sh deploy-state` evolves the policy, mirror the change
-    # here. MIRRORED 2026-08-28 (g-326-652): deploy-state renamed its verdict
+    # here. MIRRORED 2026-08-28 (): deploy-state renamed its verdict
     # keys to plugin-scoped names (plugin_deploy_is_current / plugin_file_verified
     # / plugin_content_hash_verified) because the old bare names read as claims
     # about the deployed GameScripts and two readers misread them. NO CODE CHANGE
     # IS NEEDED HERE — this function never parses deploy-state's JSON, it probes
     # /api/plugin-version directly — but the SCOPE the rename makes explicit
-    # applies to this probe verbatim: it proves the AyoBridge PLUGIN is fresh and
+    # applies to this probe verbatim: it proves the bridge PLUGIN is fresh and
     # says NOTHING about the ~145 ServerScriptService.AyoaiServerScripts
     # instances. That matters here specifically because this is the path that
-    # AUTO-CLEARS a roblox_studio_source defer (guard-5050). (Reference: rb-373 deploy-vs-HEAD pattern; g-275-08 plugin-version
-    # POST infrastructure; g-001-273 ancestry-policy refinement.)
+    # AUTO-CLEARS a roblox_studio_source defer (guard-5050). (Reference: rb-373 deploy-vs-HEAD pattern;  plugin-version
+    # POST infrastructure;  ancestry-policy refinement.)
     import urllib.request
     import urllib.error
-    bridge_base = os.environ.get("AYOBRIDGE_BASE", "http://127.0.0.1:28080")
+    bridge_base = os.environ.get("BRIDGE_BASE", "http://127.0.0.1:28080")
     try:
         req = urllib.request.Request(bridge_base + "/api/plugin-version")
         with urllib.request.urlopen(req, timeout=5) as resp:
@@ -439,14 +435,14 @@ def _try_precon_studio_source(reason: str, by_id: dict) -> dict | None:
         return {"action": "skipped",
                 "reason": f"precon_studio_source: bridge probe failed: {e}"}
 
-    roblox_repo_env = os.environ.get("ROBLOX_REPO", "").strip()
+    roblox_repo_env = os.environ.get("DOMAIN_REPO", "").strip()
     if not roblox_repo_env:
         return {"action": "skipped",
-                "reason": "precon_studio_source: ROBLOX_REPO env var not set — required for studio-source check"}
+                "reason": "precon_studio_source: DOMAIN_REPO env var not set — required for studio-source check"}
     roblox_repo = Path(roblox_repo_env)
     if not (roblox_repo / ".git").exists():
         return {"action": "skipped",
-                "reason": f"precon_studio_source: ROBLOX_REPO not found at {roblox_repo} (set ROBLOX_REPO env)"}
+                "reason": f"precon_studio_source: DOMAIN_REPO not found at {roblox_repo} (set DOMAIN_REPO env)"}
     rc, head_out, head_err = _run(["git", "-C", str(roblox_repo), "log", "-1", "--format=%h"])
     if rc != 0 or not head_out.strip():
         return {"action": "skipped",
@@ -461,7 +457,7 @@ def _try_precon_studio_source(reason: str, by_id: dict) -> dict | None:
                 "reason": (f"precon_studio_source: dep {dep_id} complete BUT probe inconclusive "
                            f"(no_plugin_version: {details_reason}, head_sha={head_sha!r})")}
 
-    # Match policy mirrors roblox-studio.sh deploy-state (g-001-273): layered
+    # Match policy mirrors roblox-studio.sh deploy-state (): layered
     # check — goal-id label fast-path, then exact short/long sha startswith,
     # then `git merge-base --is-ancestor` for the bump-then-commit steady
     # state where reported is HEAD's parent. Without ancestry, the bump cycle
@@ -469,7 +465,7 @@ def _try_precon_studio_source(reason: str, by_id: dict) -> dict | None:
     # by 1 and the plugin reports its own bump-time HEAD (now HEAD's parent).
     ancestry_rc = None
     if reported_version.startswith("g-"):
-        # Plugin version is a goal-id label, not a sha. Per g-275-08 design
+        # Plugin version is a goal-id label, not a sha. Per  design
         # this is an info state, not a stale signal — but it ALSO means we
         # can't auto-clear the studio_source defer because we have no SHA
         # to compare. Treat as inconclusive.
@@ -528,7 +524,7 @@ def _try_precon_studio_source(reason: str, by_id: dict) -> dict | None:
                        f"(reported={reported_version!r} != head={head_sha!r})")}
 
 
-# ----- JSON-path source resolution + comparator helpers (g-115-342) ---------
+# ----- JSON-path source resolution + comparator helpers () ---------
 # Sentinel used by _walk_jsonpath to distinguish "missing key" from a real
 # falsy value (None, 0, ""). Module-level so identity comparisons stay cheap.
 _MISSING = object()
@@ -686,7 +682,7 @@ def _run(argv, input_text=None):
     return result.returncode, result.stdout, result.stderr
 
 
-# (g-115-9621) _py deleted with its last caller, _clear_defer, which now routes
+# () _py deleted with its last caller, _clear_defer, which now routes
 # through _rt.aspirations_update_goal. `_run` above STAYS — it is still used for
 # read-only `git log` / merge-base probes, which are not daemon-migrated
 # operations and are the legitimate use of a subprocess here. What must not come
@@ -778,7 +774,7 @@ def _read_archived_goals(source):
         # archive_read_failed, and SILENTLY — the RtError branch above prints a
         # diagnostic, this path prints nothing. That would flip archive_degraded
         # to true on every not-found detail, i.e. the sweep would disown its own
-        # correct verdicts. Caught by fresh-eyes review of this file (g-115-3916);
+        # correct verdicts. Caught by fresh-eyes review of this file ();
         # only the RtError branch above is a real read failure.
         return []
     # ?archive=1 returns a BARE list of aspirations, not the {"aspirations": [...]}
@@ -856,7 +852,7 @@ def main():
     all_goals = _read_goals("world") + _read_goals("agent")
     by_id = {g.get("id"): g for g in all_goals}
 
-    # ARCHIVE INDEX (g-115-3916). Dependency resolution must span BOTH stores:
+    # ARCHIVE INDEX (). Dependency resolution must span BOTH stores:
     # a dep completed inside a since-archived aspiration is absent from every
     # live read above. Folded into the SAME `by_id` so all four existing lookup
     # sites (_classify_time_gated_dep, _try_precon_elapsed,
@@ -892,7 +888,7 @@ def main():
     cleared = 0
     would_clear = []
     details = []
-    time_gated_early = []  # g-115-2098: deps-complete-but-time-gated goal ids
+    time_gated_early = []  # : deps-complete-but-time-gated goal ids
 
     for g in all_goals:
         scanned += 1
@@ -901,7 +897,7 @@ def main():
         # Skip goals that are not pending/in-progress — a completed or blocked
         # goal has defer_reason as historical residue, not a live constraint.
         # Clearing cosmetic-only text has no selection impact.
-        # +candidate — §11b/g-353-82 (world/conventions/goal-intake-management.md):
+        # +candidate — §11b/ (world/conventions/goal-intake-management.md):
         # without this a candidate's defer is never re-probed, so a goal promoted
         # later arrives carrying a stale defer and probe-before-defer.md rule 4
         # silently stops applying to the tier.
@@ -912,8 +908,8 @@ def main():
         # narrative-clearing role is the regex-fallback path for goals without
         # a structured gate; when one IS present, defer_reason is parallel
         # narrative and clearing it would not change selection behavior.
-        # See g-001-193 investigation (2026-04-27) and docstring above.
-        # g-115-2098: before skipping, surface (recognize-only, never clear)
+        # See  investigation (2026-04-27) and docstring above.
+        # : before skipping, surface (recognize-only, never clear)
         # the early-completion case — all cited deps completed but the time
         # gate still holds. See _classify_time_gated_dep.
         if g.get("deferred_until"):
@@ -930,7 +926,7 @@ def main():
         reason = g.get("defer_reason") or ""
         dep_ids = _extract_dep_ids(reason)
         if not dep_ids:
-            # Try the three g-115-340 precondition_unmet pattern handlers
+            # Try the three  precondition_unmet pattern handlers
             # before falling back to "no recognized dependency pattern".
             new_match = _try_new_patterns(reason, by_id)
             if new_match is not None:
@@ -1015,7 +1011,7 @@ def main():
         # All cited deps completed — clearable.
         # dep_origins makes an ARCHIVE-sourced clear visible in the record.
         # Without it this clear is indistinguishable from a live-queue one, and
-        # the whole point of g-115-3916 is that the archive path was invisible.
+        # the whole point of  is that the archive path was invisible.
         entry = {"goal_id": g["id"], "source": g["_source"], "age_hours": round(age_h, 1),
                  "dep_ids": dep_ids,
                  "dep_origins": {d: dep_origin.get(d, "live") for d in dep_ids},
@@ -1076,7 +1072,7 @@ def main():
         # Surface the archive index so a degraded run is never mistaken for a
         # clean one. `archive_indexed` counting 0 with no failure recorded is a
         # real signal too — it means the archive is genuinely empty, not that
-        # the lookup silently reverted to live-only (g-115-3916).
+        # the lookup silently reverted to live-only ().
         "archive_indexed": sum(1 for v in dep_origin.values() if v == "archive"),
         "archive_read_failed": archive_read_failed,
         "metrics_log": str(metrics_path) if metrics_path else None,

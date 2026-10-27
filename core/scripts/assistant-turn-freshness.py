@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework recovery infra; row-type names are Claude Code transcript literals, not domain terms
-"""Assistant-turn liveness probe for recovery-gate Path D (g-115-6253).
+"""Assistant-turn liveness probe for recovery-gate Path D ().
 
 Reports whether the bound agent's runner session emitted an assistant turn
 recently, read from the Claude Code session transcript at
@@ -99,7 +98,7 @@ from _dt import parse_naive_iso  # noqa: E402 -- guard-1398 SSOT, never raises
 DEFAULT_FRESH_MINUTES = 60.0
 
 # 400 KB. Sized from measurement, not guessed: a 400 KB tail of the live 281 MB
-# transcript on cc-02 held 67 assistant rows -- two orders of magnitude more
+# transcript on a fleet box held 67 assistant rows -- two orders of magnitude more
 # than the one needed. A tail that captured ZERO assistant rows would read as
 # "no recent turn" and fail toward RECOVERY, so the margin is deliberate.
 TAIL_BYTES = 400_000

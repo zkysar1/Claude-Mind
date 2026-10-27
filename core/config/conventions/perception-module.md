@@ -527,7 +527,7 @@ it enforces nothing at write time.
 - **`no-perception` is NOT a pass** (guard-1760): nothing arrived, so nothing
   was verified, and an empty transcript must not stand in for a good one.
 - **Shape is the discriminator, not spelling** (g-373-87). Each predicate was
-  once a substring search, and each fired on MENTIONS. Measured on cc-03,
+  once a substring search, and each fired on MENTIONS. Measured on a fleet box,
   100 of 105 frame-bearing transcript records failed, every one a mention: the
   frame quoted in a diff, in a goal title, or in the rule's own example, which
   ships in every seeded vessel's always-loaded rule set. So:

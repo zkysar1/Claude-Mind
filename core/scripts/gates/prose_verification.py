@@ -58,7 +58,7 @@ PROSE_VERIFICATION_MARKERS = ("Verification outcomes:", "Verification checks:")
 # (guard-1802 / rb-5650).
 #
 # THE SET IS MEASURED, NOT GUESSED. Counted over the live 2,990-goal corpus
-# (2026-08-25, alpha worker cc-08): "Acceptance:" 3 hits, "Done when:" 2,
+# (2026-08-25, alpha worker): "Acceptance:" 3 hits, "Done when:" 2,
 # "Exit criteria:" 1 — every one a genuine criteria header. The remaining
 # entries hit ZERO today and are included as the canonical long forms of the
 # same headers, which costs nothing precisely because nothing matches them yet.

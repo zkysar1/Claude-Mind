@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: scanner enumerates timestamp regexes + test-fixture field names by design
 """Time-bomb fixture scanner (guard-566 enforcement, Layer C detective).
 
 A "time-bomb fixture" is a test fixture with a hardcoded absolute ISO

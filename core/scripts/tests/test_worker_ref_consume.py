@@ -927,6 +927,88 @@ def test_content_bearing_merge_still_counts_as_unlanded_work(repo):
     assert data["outstanding"] == 2, "sid-evil and sid-bbbb are both real tips"
 
 
+def _mk_sync_and_evil_refs(work):
+    """The two merge shapes the discriminator separates: a clean sync of main
+    (content-free) and a merge that adds a hand resolution of its own."""
+    base = _git(work, "rev-parse", "HEAD")
+    _advance_main(work)
+    _git(work, "checkout", "-b", "wsync", base)
+    _git(work, "merge", "--no-ff", "--no-edit", "main")
+    sync_sha = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", f"{sync_sha}:refs/workers/alpha/sid-sync")
+    _git(work, "checkout", "-b", "wevil", base)
+    r = _run(["git", "-C", str(work), "merge", "--no-ff", "--no-commit", "main"])
+    assert r.returncode == 0, r.stderr
+    (work / "f.txt").write_text("worker tweak inside the merge\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "merge main (with a resolution of its own)")
+    evil_sha = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", f"{evil_sha}:refs/workers/alpha/sid-evil")
+    _git(work, "checkout", "main")
+    return sync_sha, evil_sha
+
+
+def _remerge_cache(work):
+    return Path(work) / ".git" / "worker-ref-remerge.cache"
+
+
+def test_remerge_verdict_is_cached_by_sha_and_reused(repo):
+    """: the per-merge `git show --remerge-diff` verdict is a pure function of the
+    merge commit, and re-doing it for every merge on every run was ~90% of the time the hourly
+    --check needed (78 of 87 s, 139 calls, on a 12-ref box), so the close's 45 s bound killed it
+    every hour. The verdict is now cached by sha, each line appended as soon as it is known."""
+    work = repo["work"]
+    sync_sha, evil_sha = _mk_sync_and_evil_refs(work)
+    cache = _remerge_cache(work)
+    assert not cache.exists()
+    r = _consume(work, "--json")
+    assert r.returncode == 0, r.stderr
+    by_sid, _ = _refs_by_sid(r.stdout)
+    assert by_sid["sid-sync"]["commits_ahead"] == 0, by_sid["sid-sync"]
+    assert by_sid["sid-sync"]["sync_merges"] == 1, by_sid["sid-sync"]
+    assert by_sid["sid-evil"]["commits_ahead"] == 1, by_sid["sid-evil"]
+    assert by_sid["sid-evil"]["sync_merges"] == 0, by_sid["sid-evil"]
+    # negative AND positive control for what was cached: the discriminator still separates them
+    rows = dict(ln.split() for ln in cache.read_text().splitlines() if ln.strip())
+    assert rows.get(sync_sha) == "0", rows
+    assert rows.get(evil_sha) == "1", rows
+    # the cache is consulted BEFORE recomputing: flip the sync merge's verdict and the report follows
+    cache.write_text(f"{sync_sha} 1\n{evil_sha} 1\n")
+    r2 = _consume(work, "--json")
+    assert r2.returncode == 0, r2.stderr
+    by_sid2, _ = _refs_by_sid(r2.stdout)
+    assert by_sid2["sid-sync"]["commits_ahead"] == 1, by_sid2["sid-sync"]
+    assert by_sid2["sid-sync"]["sync_merges"] == 0, by_sid2["sid-sync"]
+
+
+def test_failed_remerge_show_keeps_legacy_reading_and_is_never_cached(repo, tmp_path):
+    """A `git show --remerge-diff` that FAILS keeps the pre-cache reading (content-free, the old
+    empty-output behaviour) but is NOT written to the cache: caching it would turn a transient
+    failure into a permanent wrong verdict. The next run, with git healthy, recomputes it."""
+    work = repo["work"]
+    sync_sha, evil_sha = _mk_sync_and_evil_refs(work)
+    cache = _remerge_cache(work)
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do [ "$a" = "--remerge-diff" ] && exit 128; done\n'
+        f'exec "{shutil.which("git")}" "$@"\n')
+    (shim / "git").chmod(0o755)
+    broken = {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+    r = _consume(work, "--json", env=broken)
+    assert r.returncode == 0, r.stderr
+    by_sid, _ = _refs_by_sid(r.stdout)
+    assert by_sid["sid-evil"]["commits_ahead"] == 0, "a failed show reads content-free (legacy)"
+    assert by_sid["sid-evil"]["sync_merges"] == 1, by_sid["sid-evil"]
+    assert not cache.exists() or evil_sha not in cache.read_text(), "a failure must not be cached"
+    r2 = _consume(work, "--json")
+    assert r2.returncode == 0, r2.stderr
+    by_sid2, _ = _refs_by_sid(r2.stdout)
+    assert by_sid2["sid-evil"]["commits_ahead"] == 1, "git healthy again: the verdict is recomputed"
+    assert dict(ln.split() for ln in cache.read_text().splitlines()).get(evil_sha) == "1"
+
+
 def _land_same_content_on_main_by_another_route(work):
     """Put sid-bbbb's framework blob on main under a DIFFERENT commit.
 

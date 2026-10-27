@@ -201,8 +201,12 @@ def _classify_mind(paths: list[str]) -> dict:
 # 3. run-full-suite.sh IS THE core/scripts RUNNER, not bare pytest: bare pytest
 #    silently omits core/tests/gates plus the invisible and domain halves.
 MIND_CORE_SUITE_CMD = "bash core/scripts/run-full-suite.sh"
+# No -q: pytest.ini addopts=-q already quiets; the explicit -q makes -qq,
+# which suppresses pytest's final summary line, so a run copied from this
+# command reports dots and an exit code but no count (, nine
+# rediscoveries; the chunk path already omits -q deliberately, ).
 MIND_DAEMON_SUITE_CMD = (
-    'STORAGE_BACKEND=local python -m pytest mind_api/tests -q -m "not daemon_integration"'
+    'STORAGE_BACKEND=local python -m pytest mind_api/tests -m "not daemon_integration"'
 )
 
 

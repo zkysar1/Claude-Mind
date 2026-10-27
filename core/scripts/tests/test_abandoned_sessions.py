@@ -474,8 +474,8 @@ def test_close_body_late_without_a_manifest(tmp_path, pushes):
 def test_close_body_late_mirrors_the_carrier_that_survives_the_reap(tmp_path, pushes):
     """THE POINT OF WIRING THIS INTO THE REAP ( item c).
 
-    cleanup-stale-bindings.sh rm -rf's the session dir, so the manifest it just
-    stamped dies with it. What SURVIVES is the carrier in session/ (singular),
+    cleanup-stale-bindings.sh moves the session dir aside, so the manifest it just
+    stamped leaves with it. What SURVIVES is the carrier in session/ (singular),
     and worker_stall.py reads the CARRIER, not the manifest. If the late close
     did not mirror it, every reap would mint a permanent orphan carrier reading
     `active` that the stall probe counts as a live stall forever.

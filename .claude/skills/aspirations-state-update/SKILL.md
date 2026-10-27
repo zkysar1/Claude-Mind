@@ -129,7 +129,7 @@ After EVERY goal execution (Steps 1-8, plus Steps 8.5, 8.55, and 8.75 for deep o
 # core/logs/outcome-observation-runs.jsonl is the right signal because it is
 # box-local by construction (.gitignore'd, written by the wrapper on EVERY
 # invocation), so its absence or age is genuine evidence about THIS box. Absent
-# ⇒ fire: the hook has never run here, which was true on both cc-05 and cc-07.
+# ⇒ fire: the hook has never run here, which was true on two boxes.
 IF outcome_class == "routine":
     Bash: OBS_LOG="core/logs/outcome-observation-runs.jsonl"; \
           if [ ! -f "$OBS_LOG" ] || \
@@ -421,7 +421,7 @@ IF outcome_class == "routine":
                   # transient scratch: one JSONL line {id, text} per existing node
                   # insight (id = short tag). Overwritten each close.
                   # MUST be agents/<agent>/temp/, NOT session/ (g-115-3347 second
-                  # site, VERIFIED BLOCKED 2026-08-04 by alpha on cc-04 during
+                  # site, VERIFIED BLOCKED 2026-08-04 by alpha during
                   # g-306-183). This line used to say session/, reasoning that
                   # "session/ always exists (L1-clean)" — true about L1 path
                   # resolution, and irrelevant, because session-manifest-write-gate

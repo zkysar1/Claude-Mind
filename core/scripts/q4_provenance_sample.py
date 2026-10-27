@@ -617,7 +617,7 @@ def expressible_predicate(session_id: Optional[str] = None) -> Optional[Callable
             #     the recorder could never have seen. That is the blocking
             #     false positive this goal exists to remove (the measured
             #     specimen class: phantom log groups like
-            #     aws/lambda/agent-inbox, box labels alpha/cc-04, git-ref
+            #     aws/lambda/agent-inbox, box labels alpha/box-04, git-ref
             #     fragments, goal-id-mangled stems, prose word-pairs). The
             #     alarm the old default seemed to protect -- a fabricated
             #     NODE key -- is the same extension-less unresolvable class,

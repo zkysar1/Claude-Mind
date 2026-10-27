@@ -2556,7 +2556,7 @@ def load_recent_class_completions(window_size=20):
                         # DEDUP BY CONSTRUCTION ( F-2): a goal id can
                         # contribute at most ONE row here, because the store keeps a
                         # single completion marker per goal — measured 2026-08-27
-                        # (zeta, cc-02): 948 dated rows, 948 distinct ids, 0 repeats,
+                        # (zeta): 948 dated rows, 948 distinct ids, 0 repeats,
                         # unfiltered population 3130. The journal this replaced
                         # () carried one entry PER FIRING, so
                         # per_goal_saturation.consecutive_threshold > 1 is now
@@ -2601,7 +2601,7 @@ def load_recent_class_completions(window_size=20):
     # also the evidence-grade source guard-138 names (an explicit completion
     # marker, not a journal/experience count).
     #
-    # Measured 2026-07-31 (alpha, cc-04): 3,077 goals carry both a completion
+    # Measured 2026-07-31 (alpha): 3,077 goals carry both a completion
     # marker and a work_class, newest stamped minutes earlier — against a journal
     # window whose newest contributor was 15.7 days old and oldest 50.7.
     # SCOPE: this agent's completions, NOT the fleet's. The window's whole
@@ -2674,7 +2674,7 @@ def load_recent_class_completions(window_size=20):
     # filled entirely from months ago was indistinguishable from a fresh one and
     # was returned as "recent".
     #
-    # CORRECTED IN PLACE 2026-08-28 (, alpha/cc-08). This comment used
+    # CORRECTED IN PLACE 2026-08-28 (, alpha). This comment used
     # to read "`goals_completed` has NO writer anywhere in core/scripts or
     # mind_api". That is FALSE and has been since 2026-04-25 (commit c9b2248d4):
     # `core/scripts/journal-append.sh:257` unions the closing goal id into a
@@ -3118,7 +3118,7 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             #       is produced by own-cloud fenced-PUT reconcile damage
             #       (rb-3636 sub-mechanism B / class ), which nulls
             #       claimed_by while siblings survive. Measured 2026-08-22
-            #       (zeta, cc-02): 7 damaged records live, and the ONE carrying
+            #       (zeta): 7 damaged records live, and the ONE carrying
             #       a non-null sid — , holding alpha's then-active body
             #       SID — was being offered in the candidate list at that
             #       moment. Detector: core/scripts/claim-integrity-check.py.
@@ -3225,7 +3225,7 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                         # ("fire WHEN the carrier arrives", not on the interval).
                         # MEASURED 2026-08-28:  carried a live
                         # pull_signal for 1h50m (producer healthy — set by
-                        # alpha/cc-08 with the carrier ref) and was ABSENT from
+                        # alpha with the carrier ref) and was ABSENT from
                         # BOTH bravo's and alpha's candidate sets, because
                         # la 2.1h < interval 4.45h. Absence, not a low rank:
                         # nothing score-side could have reached it.
@@ -3247,7 +3247,7 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                         #
                         # HISTORY, kept because this block spent two days
                         # asserting the opposite of the code beneath it. At the
-                        # cc-05/cc-07 merge (2026-08-28) the gate deliberately
+                        # cross-box merge (2026-08-28) the gate deliberately
                         # called THIS file's own copy of the arithmetic rather
                         # than the producer's is_live, on the sound reasoning
                         # that apply_pull_boost needs the AGE and is_live returns
@@ -3558,8 +3558,8 @@ def collect_cross_agent_candidates(project_root, agent_dir, agent_name,
     # STORAGE_BACKEND=own-cloud the local tree is a read-through cache
     # (guard-980, rb-2636) -- so a peer's queue here can be arbitrarily behind
     # the authoritative object and this lane scores that snapshot. Measured on
-    # cc-08 2026-09-06: zeta's mirror 2,604 B behind and echo's 30 B behind,
-    # 2 of 5 peer queues; on cc-05 the same zeta mirror sat >5h unchanged while
+    # a fleet box 2026-09-06: zeta's mirror 2,604 B behind and echo's 30 B behind,
+    # 2 of 5 peer queues; on another box the same zeta mirror sat >5h unchanged while
     # an already-terminal peer goal held rank 1 for six consecutive iterations.
     #
     # Reuse refresh_aspiration_caches rather than adding a second reader
@@ -3570,7 +3570,7 @@ def collect_cross_agent_candidates(project_root, agent_dir, agent_name,
     #
     # COST, MEASURED ON THE EXECUTING BOX BEFORE LANDING (this goal's third
     # outcome, which forbids adding a backend fetch on an unmeasured cost).
-    # cc-08, Linux 6.8.0-138-generic, own-cloud: an authoritative round trip per
+    # Linux 6.8.0-138-generic, own-cloud: an authoritative round trip per
     # sibling queue is 560-721 ms (mean ~629, n=5, via backend-cat.sh) against an
     # unpatched goal-selector.sh wall time of 39,844 ms -- ~2.5 s for 4 siblings,
     # ~6.3%. One misdirected iteration costs minutes, so the trade is heavily
@@ -3838,7 +3838,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                 # : `block_reason` is NOT a goal field — jsonl-field-probe
                 # returns field_present:false over COMPLETE samples of both stores, so
                 # this default fired on 100% of explicit_status rows (21 of 21, measured
-                # 2026-09-21 cc-13) and manufactured a phantom "reason-less block" class
+                # 2026-09-21) and manufactured a phantom "reason-less block" class
                 # that no re-probe can ever clear, because there is nothing to re-derive.
                 # The durable reason lives in defer_reason and/or blocked_by. Check 1
                 # PREEMPTS the dependency and deferred renderers below, so an explicitly
@@ -4078,7 +4078,7 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
 
             # 6-COST-SKIP (). Branch 6 is the ONLY expensive step in
             # this cascade: evaluate_all runs one subprocess per command_succeeds
-            # predicate. Profiled 2026-09-20 on cc-03 (Linux 6.8.0-139-generic) —
+            # predicate. Profiled 2026-09-20 on a fleet box (Linux 6.8.0-139-generic) —
             # `goal-selector.sh blocked` took 41.0 s, of which predicate.
             # evaluate_all took 34.7 s (85%) across 46 serial spawns averaging
             # 0.738 s. The production consumer (dependency-timeout-check.py, the
@@ -5157,7 +5157,7 @@ def emit_directive_honor_banner(scored, agent_name, board_path=None):
         # The severity is INVERTED from an ordinary false positive: this banner
         # forbids a silent skip, so the louder it shouts the more likely a
         # reader complies rather than investigates -- and complying means doing
-        # a peer's assigned work. Measured 2026-09-03 on cc-09,
+        # a peer's assigned work. Measured 2026-09-03 on a fleet box,
         # msg-20260903-065244-alpha-5364: tags ['requires_action_by:foxtrot',
         # 'target:', 'action_type:restart-daemon-and-sweep', 'alpha',
         # 'sprint-planning'], text opening '@foxtrot -  needs one leg
@@ -5269,8 +5269,8 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # at overdue_ratio 2.175 = 3.17x interval, ABOVE the starvation detector's own 2.0x
     # threshold, so this term carries zero ordering information across exactly the
     # population that is starved. Reproduced independently on two boxes: 11 of 12 rows
-    # >=2.0x tied at 4.0 spanning 2.12x..97.85x (zeta, cc-02, 527 candidates, 2026-07-30)
-    # and 11 of 41 recurring rows tied at the same ceiling (bravo, cc-05, 827 candidates,
+    # >=2.0x tied at 4.0 spanning 2.12x..97.85x (zeta, 527 candidates, 2026-07-30)
+    # and 11 of 41 recurring rows tied at the same ceiling (bravo, 827 candidates,
     # 2026-08-11). Full derivation in the module docstring; owned by  /
     # , and see the  note at 7b for why the cancellation is exact.
     # DO NOT "fix" the tie by raising or removing urgency_max: the cap is load-bearing
@@ -5345,7 +5345,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # 4.0 and carry the SAME 0.8 weight, so at full class saturation the
         # largest urgency a goal can earn (+3.20) is cancelled to the decimal by
         # the largest penalty it can pay (-3.20) — a net of 0.00 no matter how
-        # overdue it is. Measured live 2026-07-30 (cc-04): every capped row in the
+        # overdue it is. Measured live 2026-07-30 (a fleet box): every capped row in the
         # starved population showed exactly +3.20 - 2.40 = +0.80 at saturation
         # 0.75. Raising urgency_max cannot fix this; it just relocates the
         # cancellation point, which is why prior tuning passes did not move the
@@ -5609,7 +5609,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # makes this clamp SUFFICIENT rather than merely a mitigation. Do not size a
     # future change off the 3.2 figure (fresh-eyes on this very commit, 8d1caf91,
     # first concluded the clamp was insufficient by doing exactly that). Measured
-    # 2026-08-11 (bravo, cc-05) against the live targets product 0.40 / framework
+    # 2026-08-11 (bravo) against the live targets product 0.40 / framework
     # 0.30 / hygiene 0.15 / research 0.15: cbb = min(max_boost, deficit*max_boost*2)
     # with deficit = target - observed, so on the BOOST side observed >= 0 bounds
     # deficit <= target, and the x2 saturation needs deficit >= 0.5 — which NO
@@ -5643,7 +5643,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # inherits all three: no second copy to drift, and stale prose costs nothing here
     # for the same reason it costs nothing there.
     #
-    # Fleet-vantage re-measured 2026-08-11T13:32 (bravo, cc-05, one instant, per the
+    # Fleet-vantage re-measured 2026-08-11T13:32 (bravo, one instant, per the
     # directive's own exit rule):  executable excluding recurring + hypothesis
     # goals reads alpha 0, bravo 0, echo 0, foxtrot 2, zeta 1. Not every agent reads
     # zero, so the directive is LIVE and this clamp has a live subject. It is NOT
@@ -5672,7 +5672,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # non-product competitor can gain is +0.960, which cannot outvote the
     # directive's +1.5 ALONE") evaluated the pair in isolation; the composed
     # total also carries role_affinity, which legitimately OPPOSES the directive
-    # for some agents. Measured (zeta, cc-02 2026-08-12; reproduced cc-07
+    # for some agents. Measured (zeta on a fleet box 2026-08-12; reproduced on another box
     # 2026-08-13 via MIND_AGENT=zeta): framework cbb +1.0×0.8 = 0.800 plus
     # role_affinity delta 0.700 consumed the directive's 1.500 EXACTLY —
     # 9.32 == 9.32, a tie, so the standing user directive decided nothing and
@@ -5954,7 +5954,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # every candidate, `nominees` is empty on every pass, and the floor returns
         # its documented "inert case" forever -- including after BOTH preconditions
         # its own comment names were satisfied (e62c24033 is on origin/main, and 60
-        # goals carry the field). Measured 2026-09-03 (echo, cc-03, Linux
+        # goals carry the field). Measured 2026-09-03 (echo, Linux
         # 6.8.0-138-generic): branch=prefer-reducer-only logged 3x at 6 live workers
         # while 6 stamped goals sat at ranks 28/512/628/633/665/1102, unhoisted.
         # guard-1362 (a field present in the source goal record but absent from the
@@ -6784,7 +6784,7 @@ def apply_drain_lane(scored, config, agent_dir):
     # instruction to claim work the goal's own description orders the worker to
     # release -- emit_drain_lane_banner says verbatim "This IS the sanctioned top
     # pick -- claim it without a deviation code". Measured twice on :
-    # a release_negative on cc-07 2026-08-31, and a worker relay 2026-09-03.
+    # a release_negative on a fleet box 2026-08-31, and a worker relay 2026-09-03.
     #
     # WHY HERE AND NOT IN apply_reducer_only_floor, WHICH IS ALREADY ROLE-AWARE.
     # That floor yields to any prior hoist (`if prior_hoist_fired: yielded`), so
@@ -6816,10 +6816,10 @@ def apply_drain_lane(scored, config, agent_dir):
     # by a non-reducer Body BY SOURCE, because the agent queue sits behind the
     # DDB runner claim that EVERY worker Body structurally lacks (init-world.sh,
     # : "it is every worker Body, always"). Measured twice: the
-    # 2026-09-07 relay (worker cc-08) saw this lane hoist  (score 10.42,
+    # 2026-09-07 relay (a worker box) saw this lane hoist  (score 10.42,
     # source=agent) to index 0 over a 21.86 scorer pick, the banner waive the
     # deviation code, and aspirations-claim.sh refuse it no_claim; re-measured
-    # on a live worker Body 2026-09-26 (this session, cc-02): the lane state
+    # on a live worker Body 2026-09-26 (this session): the lane state
     # file read last_pick_goal_id=, role=worker,
     # role_excluded_reducer_only=0 -- the field-keyed gate excluded nothing.
     # Same shape as the reducer-only defect, one field wider: the banner
@@ -6931,7 +6931,7 @@ def emit_drain_lane_banner(picked, eligible_count, since, k):
     # : the waiver clause below is CONDITIONAL on the goal's own role
     # declaration. It read "claim it without a deviation code" unconditionally,
     # and that sentence was measured instructing worker Bodies onto reducer-only
-    # goals FOUR times ( /replay on cc-08 2026-08-10; , which
+    # goals FOUR times ( /replay on a fleet box 2026-08-10; , which
     # pushes main; and twice since). A banner that waives the deviation code is
     # the strongest claim-permit the selector emits, so emitting it over a
     # reducer-only row actively defeats the role fence rather than merely
@@ -6948,7 +6948,7 @@ def emit_drain_lane_banner(picked, eligible_count, since, k):
     # : the SAME waiver hazard on the ROUTING field. The clause above
     # is conditional on the goal's role declaration; it was UNCONDITIONAL on
     # intended_agent, so this banner printed "claim it without a deviation code"
-    # over a row routed to a LIVE peer. Measured 2026-09-21 (zeta, cc-02, Linux
+    # over a row routed to a LIVE peer. Measured 2026-09-21 (zeta, Linux
     # 6.8.0-139-generic): in one 2418-candidate pool, 106 rows were routed away
     # and exactly ONE carried drain_lane_pick — and it was the only one anything
     # told the reader to claim. The other 105 sat inert as ordinary candidates
@@ -6976,7 +6976,7 @@ def emit_drain_lane_banner(picked, eligible_count, since, k):
             "leave it for the reducer and take the next candidate."
         )
     elif routed_away:
-        # CORRECTED 2026-09-22 (, zeta/cc-02). The clause this
+        # CORRECTED 2026-09-22 (, zeta). The clause this
         # replaces said "you must NOT claim it — abstain (locus-gated)". That
         # was WRONG, and it inverted the mechanism it meant to protect.
         #
@@ -6998,7 +6998,7 @@ def emit_drain_lane_banner(picked, eligible_count, since, k):
         # leave it for the owner is strictly worse than not surfacing it — it
         # consumes the one lane slot AND produces no rescue.
         #
-        # CORRECTED AGAIN 2026-09-23 (, echo/cc-03): the claim is
+        # CORRECTED AGAIN 2026-09-23 (, echo): the claim is
         # CLEAN, so the waiver holds and no --cross-lane ceremony applies. The
         # daemon claim endpoint, the path aspirations-claim.sh takes, has called
         # gates.reallocation_exempt since 2026-09-05 (b2900bcc69, ):
@@ -7452,8 +7452,8 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
         # and a routed-away row can be IN it -- the idle-owner and cadence rescue
         # doors in collect_candidates let one through. The claim can then be
         # refused, and release returns the row to pending, so an unfiltered floor
-        # hoisted the SAME refused row every iteration. Measured 2026-09-23 (zeta,
-        # cc-02): , intended_agent=alpha, claim -> takeover_refused ->
+        # hoisted the SAME refused row every iteration. Measured 2026-09-23 (zeta):
+        # , intended_agent=alpha, claim -> takeover_refused ->
         # release, while alpha alone held the >= threshold live Bodies. Same
         # predicate as the strategic-focus floor, and so the same rule for
         # rescues: they compete on score, never through a floor. The name is
@@ -8293,7 +8293,7 @@ def cmd_select(args):
 
     # The INERT banner belongs in this sidecar too, and it was the one emission
     # missing from it ( built it; nothing wired it here). Measured
-    # 2026-09-22 (echo, cc-03) on ONE run: stderr carried the full INERT banner
+    # 2026-09-22 (echo) on ONE run: stderr carried the full INERT banner
     # while THIS file's banners.strategic_focus read `[]`. That `[]` is exactly
     # the conflation the block comment above says the sidecar exists to prevent
     # -- it cannot distinguish "the pairwise banner had nothing to say" from
@@ -8482,7 +8482,7 @@ def cmd_blocked(args):
             # so such a goal can never reach the dependency branch by construction
             # (the L624 blocker_ref comment records the same preemption from the
             # other side). Rooting it to self made root_bottleneck unable to answer
-            # the one question it exists for: measured cc-13 2026-09-21, 581 of 592
+            # the one question it exists for: measured 2026-09-21, 581 of 592
             # blocked rows rooted to themselves and only 9 roots gated anything,
             # while 20 of 21 explicit_status rows carried a live unmet edge.
             #

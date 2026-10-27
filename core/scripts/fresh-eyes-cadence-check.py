@@ -273,7 +273,7 @@ def main() -> int:
         # contains the block key as a substring (fresh_eyes_program ->
         # last_fresh_eyes_program_review), so they are easy to swap, and the
         # resulting line then reads as "this ritual was retired". Measured
-        # 2026-09-10 (bravo, cc-05): probing `--config-block
+        # 2026-09-10 (bravo): probing `--config-block
         # fresh_eyes_program_review` produced this message and both sibling
         # rituals were recorded as unwired; both are wired and correctly
         # noop'ing (program on the team-aware gate, tree at diff 169 < 200).

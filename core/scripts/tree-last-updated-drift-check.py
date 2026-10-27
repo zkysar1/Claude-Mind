@@ -206,7 +206,7 @@ def cmd_apply():
                 # higher value restores it on the next merge, so the write
                 # cannot survive (rb-7277, guard-3209) -- and on a stale
                 # read-through mirror it can persist and CORRUPT a correct
-                # index (bravo cc-05, 2026-09-30). Fail visibly, not silently:
+                # index (bravo, 2026-09-30). Fail visibly, not silently:
                 # report the row, change nothing.
                 entry = {"key": key, "idx": idx, "fm": fm}
                 captured["index_ahead_not_written"].append(entry)

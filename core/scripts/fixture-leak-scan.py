@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: scanner enumerates test-fixture title/motivation literals by design
 r"""Fixture-leak scanner (guard-955 defense-in-depth, Layer-C detective).
 
 A "fixture leak" is a TEST-fixture record that ended up in a PRODUCTION store.
@@ -100,13 +99,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 # ---------------------------------------------------------------------------
 # Curated fixture signatures. Each entry names a field SCOPE + a match KIND +
 # the literal/pattern. Seeded from the canonical world-writing test
-# (test_asp_id_auto_allocation.py, g-328-29). When a NEW world-writing test is
+# (test_asp_id_auto_allocation.py, ). When a NEW world-writing test is
 # identified (its fixtures could leak the same way), add its distinctive
 # title/motivation strings here. Keep signatures HIGH-CONFIDENCE — strings a
 # real production record would essentially never carry — because the scanner is
 # advisory and a human triages each hit.
 #
-# id-shape (asp-338..343 "minted against production max") is deliberately NOT a
+# id-shape (..343 "minted against production max") is deliberately NOT a
 # signature: a leaked fixture id is indistinguishable from a real asp-NNN id, so
 # the CONTENT (title/motivation/description) is the only reliable signal.
 # ---------------------------------------------------------------------------
@@ -116,8 +115,8 @@ _SCOPE_GOAL_TITLE = "goal_title"
 _SCOPE_GOAL_DESC = "goal_desc"
 
 FIXTURE_SIGNATURES = [
-    # --- test_asp_id_auto_allocation.py (g-328-29) — the canonical incident ---
-    # Motivation "g-328-29 fixture" is the single strongest marker (a real
+    # --- test_asp_id_auto_allocation.py () — the canonical incident ---
+    # Motivation " fixture" is the single strongest marker (a real
     # aspiration would never carry it as its whole motivation).
     {"scope": _SCOPE_ASP_MOTIVATION, "kind": "exact", "value": "g-328-29 fixture",
      "source": "test_asp_id_auto_allocation.py", "confidence": "high"},
@@ -152,7 +151,7 @@ FIXTURE_SIGNATURES = [
 ]
 
 # ---------------------------------------------------------------------------
-# Store-AGNOSTIC record-field signatures (g-115-4371). Unlike FIXTURE_SIGNATURES
+# Store-AGNOSTIC record-field signatures (). Unlike FIXTURE_SIGNATURES
 # above -- which is scoped to the aspiration/goal SHAPE -- each entry here is an
 # exact match on one named field of ANY record in ANY scanned store. That is the
 # right shape for the second leak family, whose record builders live in
@@ -164,11 +163,11 @@ FIXTURE_SIGNATURES = [
 #
 # Why field-exact and not id-shape: a builder called WITHOUT an explicit id gets
 # auto-allocated <prefix>-{max+1} against the PRODUCTION max, so the fixture
-# takes a real next-in-sequence id. Measured g-115-4371: an id-collision probe
+# takes a real next-in-sequence id. Measured : an id-collision probe
 # saw 10 of 25 leaked reasoning-bank rows and 8 of 15 guardrails rows, and its
 # hits were dominated by FALSE positives (tests legitimately name real ids like
-# asp-115). Content is the only reliable signal -- the same conclusion this
-# module's header already drew for asp-338..343, now confirmed on a second family.
+# ). Content is the only reliable signal -- the same conclusion this
+# module's header already drew for ..343, now confirmed on a second family.
 _FIELD_SIGNATURES_SRC_RBGUARD = "mind_api/tests/test_runtime_store_rbguard.py"
 _FIELD_SIGNATURES_SRC_PATSIG = "mind_api/tests/test_runtime_store_patsig_spark.py"
 # `test-cat` / `test-guard` are SHARED house literals, not one file's: measured
@@ -209,7 +208,7 @@ RECORD_FIELD_SIGNATURES = [
 # was HANDLED; re-flagging it every 24h run is pure re-triage noise a reader must
 # dismiss each cycle. Live detection is preserved because a FRESH leak lands with
 # whatever status the leaking test wrote (active, or none at all). Same rule the
-# aspiration scan applies at the aspiration level (g-115-2723).
+# aspiration scan applies at the aspiration level ().
 TOMBSTONE_STATUSES = ("retired", "archived")
 
 # Pre-compile regex signatures once.
@@ -279,9 +278,9 @@ def _scan_aspirations(path: Path, store_label: str) -> list[dict]:
         if not isinstance(asp, dict):
             continue
         asp_id = asp.get("id", "?")
-        # g-115-2723: skip governed tombstones. A retired/archived aspiration is
-        # a leak that was ALREADY handled via aspirations status (the g-328-29
-        # asp-338..349 batch, retired 2026-07-14 per g-115-2056/2063/2145) —
+        # : skip governed tombstones. A retired/archived aspiration is
+        # a leak that was ALREADY handled via aspirations status (the 
+        # ..349 batch, retired 2026-07-14 per /2063/2145) —
         # re-flagging its title/motivation/goals every 24h run is pure re-triage
         # noise a reader must dismiss each cycle. Live-leak detection is
         # PRESERVED: a FRESH leak never carries retired/archived status (it lands
@@ -333,11 +332,11 @@ def _scan_pipeline(path: Path, store_label: str) -> list[dict]:
         # the governed remediation marker it is for an aspiration or an rb/guard
         # row. Skipping it would suppress detection of every fixture that reached
         # archived naturally -- and would make pipeline-archive.jsonl vacuous.
-        # g-115-4371: the record-field pass is what actually catches this store's
+        # : the record-field pass is what actually catches this store's
         # live leak. pipeline.jsonl was in the covered set from day one and still
         # held 7 undetected fixtures (2026-05-14_test-hyp, 2026-07-29_census-a..d,
         # ...) carrying category="test-cat" -- invisible to the title/desc pass
-        # below, which only knows the asp-338..343 family. Being SCANNED is not
+        # below, which only knows the ..343 family. Being SCANNED is not
         # being COVERED when the signature set is a generation behind.
         suspects += _field_suspects(rec, store_label, rid)
         # Pipeline records have no goals/motivation; check their text fields

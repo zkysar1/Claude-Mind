@@ -118,7 +118,7 @@ Bash: load-conventions.sh commons-retrieval → IF path returned: Read it
 # The call now lives INSIDE core/scripts/retrieve.sh, fired by the Step 4 command above.
 # History: the slot shipped 2026-07-26 with this step reading only "Follow each Step in
 # the convention" — prose, real command one indirection away. g-335-666 replaced that
-# with a literal Bash: line here, and the fire rate stayed PARTIAL: cc-02 logged 2
+# with a literal Bash: line here, and the fire rate stayed PARTIAL: a box logged 2
 # invocations while another box logged 0 across three Phase-4 executions. Prose and a
 # Bash: line in a digest are the SAME enforcement class — changing the FORM of an
 # instruction does not change WHO executes it. Do NOT "helpfully" restore a Bash: line
@@ -398,8 +398,8 @@ IF productive:
     #    fence: the box must hold the agent's runner claim. A worker Body on the
     #    reducer's own box holds it and the write lands. A CROSS-BOX worker does
     #    not, and the store returns {"error":"no_claim"} — structural, not a
-    #    race, so do not retry or refresh. Measured: alpha worker on cc-10 with
-    #    the claim live on cc-04. The correct response is the one the error
+    #    race, so do not retry or refresh. Measured: alpha worker on box A with
+    #    the claim live on box B. The correct response is the one the error
     #    itself prescribes — relay the payload to the coordination board for the
     #    claim-holder to execute.
     #    Note what this means for testing: a hermetic test that stubs the store

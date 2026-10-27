@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: the dispatch table names literal AyoAI agent-ledger
-# basenames (experience.jsonl, changelog.jsonl, experience-meta.json, ...) that
-# this git merge driver routes by — they are real repo file names the driver
-# operates on, not illustrative examples.
-"""git merge driver for AyoAI append/RMW agent ledgers (merge=ayoai-ledger).
+"""git merge driver for the framework append/RMW agent ledgers (merge=ayoai-ledger).
 
 Resolves cross-box git conflicts on the record-structured agent ledgers
 RECORD-LEVEL rather than line-level, instead of aborting iteration-push.sh's
@@ -594,7 +590,7 @@ def merge_bytes(pathname: str, ours: bytes, theirs: bytes,
         # %O is load-bearing HERE too, not only in the text-merge fallback: it is
         # the only signal that separates "the peer never had this record" from
         # "the peer DELETED it". An unparseable/absent base degrades to [] , i.e.
-        # exactly the historical union -- the conservative direction (g-115-4357).
+        # exactly the historical union -- the conservative direction ().
         try:
             base_recs = _parse_jsonl(base)
         except ValueError:
@@ -619,8 +615,8 @@ def merge_bytes(pathname: str, ours: bytes, theirs: bytes,
         # they cannot tell "the peer never had this record" from "the peer
         # DELETED it" -- the guard-1068 resurrection class, still live on the
         # two ledger-routed AGENT stores that reach this fall-through rather
-        # than the base-aware branch above (g-115-9132), and on the world and
-        # meta changelog, where only a rotation counts (g-115-11474). Compose
+        # than the base-aware branch above (), and on the world and
+        # meta changelog, where only a rotation counts (). Compose
         # rather than replace: the handler keeps its field-level merge, this
         # restores the delete.
         if _is_agent_ledger_delete_aware(pathname):

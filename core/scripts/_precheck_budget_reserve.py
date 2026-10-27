@@ -21,14 +21,14 @@ duplicate-allowlist rot class g-303-21 / the zeta audit just fixed.
 """
 
 # The retrospection-class deferrable sweeps named in  (bravo session-66
-# #4): pending-questions, parent-supersession, fresh-eyes-review, felt-sense.
-# pending-questions-sweep + parent-supersession-sweep are per-iteration sweeps
-# that EXECUTE when the meter allows them; fresh-eyes-cadence + felt-sense-cadence
+# #4): parent-supersession, fresh-eyes-review, felt-sense (pending-questions
+# retired at  u7b: every owner question is a goal).
+# parent-supersession-sweep is a per-iteration sweep
+# that EXECUTEs when the meter allows it; fresh-eyes-cadence + felt-sense-cadence
 # are the precheck gates for the cadence-gated rituals (they still fire on their
 # own goal-count cadence downstream, but the meter must not be what throttles
 # them under context pressure).
 RETROSPECTION_SWEEPS = frozenset({
-    "pending-questions-sweep",
     "parent-supersession-sweep",
     "fresh-eyes-cadence",
     "felt-sense-cadence",

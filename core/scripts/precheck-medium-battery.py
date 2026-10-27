@@ -119,7 +119,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 # without letting one wedged lane hold loop entry open. Mirrors the always-run
 # battery deliberately. The "precheck-eval run-all is the slowest registered
 # lane at 9.0 s measured" claim that sized it is STALE (): measured
-# 2026-10-20 on zc-07, precondition-defer-recheck is now the slowest lane at
+# 2026-10-20 on a fleet box, precondition-defer-recheck is now the slowest lane at
 # 64.7 s standalone (corpus-scaled: 74-180 s across the fleet's boxes as the
 # goal corpus grew to ~5,000) and precheck-eval is 27.4 s, so the slowest lane
 # has ~1.85x headroom, not the 16x the 9.0 s figure implied -- which does not
@@ -137,7 +137,7 @@ _LANE_TIMEOUT_S = 120
 # precondition-defer-recheck re-derives the deferred-goal population every pass,
 # so it grows with the queue while the 120 s cap does not. On a loaded or slow
 # box the in-battery run crosses 120 s (74-90 s standalone, >120 s in-battery,
-# measured cc-04/cc-02; 180.1 s standalone under 16 live worker bodies on
+# measured on two fleet boxes; 180.1 s standalone under 16 live worker bodies on
 # foxtrot 2026-10-19), and the lane reports BLIND -- a truncation artifact of
 # the bound, not a wrapper break, that reads like an unwired lane (guard-1641 /
 # 2421 / 4093). The override gives the lane enough headroom to finish its worst
@@ -263,7 +263,7 @@ LANES = (
         "apply_flag": True,
         # Same shape as defer-recheck, same reason for excluding `details`
         # (29,983 B measured). NOTE: this lane skips ~97% of its own eligible
-        # population as free-form prose defers (measured 102 of 105 on cc-02).
+        # population as free-form prose defers (measured 102 of 105 on a fleet box).
         # That is L2 evaluability, owned by  -- running the lane does
         # not fix it, and a green report here must not be read as "defers clear".
         # `uncovered_gate_goals` is the other skipped population: goals whose
@@ -313,7 +313,7 @@ LANES = (
         # iteration forever (the guard-4093 lesson blocker-recheck records
         # above: pick the key that means work, never the key that means scope).
         #
-        # MEASURED AT WIRING (echo, cc-03, 2026-09-22, 0.14s over three runs —
+        # MEASURED AT WIRING (echo, 2026-09-22, 0.14s over three runs —
         # it is the cheapest lane in this battery): 134 excluded defers across
         # 5 lanes; precondition 100/13 keyable/87 unkeyable, credential
         # 20/13/7, unrouted 14/0/14, grant reports UNEXAMINED rather than a

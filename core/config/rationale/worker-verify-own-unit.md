@@ -81,7 +81,7 @@ loop said only "do not run verify" and left the goal at in-progress "for the
 reducer to close at generalize-down" — but no reducer lane ever flipped a worker
 goal's status (`worker_retrospective.py` has no close lane; `body-merge.py` only
 NAMES ids), so every worker completion stayed in-progress forever. Measured that
-day (alpha reducer, cc-04): 360 of 361 open alpha claims were finished work nobody
+day (alpha reducer): 360 of 361 open alpha claims were finished work nobody
 closed, held by 7 worker SIDs, 261 by dead Bodies; the parent aspirations never
 completed, no successor goals were generated, and `goal-selector`'s `SKIP_STATUSES`
 hid every one of them from every Body (g-115-6337; guard-4000 class — a KEEP that

@@ -298,7 +298,7 @@ def test_acking_a_directive_does_not_bump_set_at(world: Path):
 
 @pytest.mark.parametrize("sub,val", [("primary", "amended"),
                                      ("rationale", "because"),
-                                     ("set_by", "user")])
+                                     ("set_by", "example-owner")])
 def test_directive_content_writes_STILL_bump_set_at(world: Path, sub: str, val: str):
     """Anti-vacuity twin (guard-1220). A fix that simply stopped stamping
     entirely would pass the test above and silently reintroduce g-115-5294's
@@ -477,7 +477,7 @@ def test_daemon_writer_still_bumps_on_directive_content(tmp_path: Path):
     ("strategic_focus.acknowledged_by", '"alpha"', "append", False),
     ("strategic_focus.primary", "amended", "set", True),
     ("strategic_focus.rationale", "because", "set", True),
-    ("strategic_focus.set_by", "user", "set", True),
+    ("strategic_focus.set_by", "example-owner", "set", True),
     ("strategic_focus", '{"primary": "whole map"}', "set", True),
 ])
 def test_daemon_and_cli_agree_on_the_bump_predicate(

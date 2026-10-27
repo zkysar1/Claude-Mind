@@ -132,8 +132,8 @@ def _load_index(index_dir):
 # is the whole defect this instrument exists to remove: `embedding_blend_enabled`
 # is a git-tracked SHARED flag while the index is a per-box GITIGNORED artifact,
 # so a box with the flag on and no index serves the token baseline forever while
-# the config reads "enabled". Measured 25 days on cc-04 ( filing) and
-# independently on cc-08 the same way (index dir, ~/.ayoai-vendor/py and
+# the config reads "enabled". Measured 25 days on a fleet box ( filing) and
+# independently on another box the same way (index dir, ~/.ayoai-vendor/py and
 # ~/.ayoai-emb all absent). It has bitten the TEST suite too, in this same file:
 # see the  note above, where a test passed for 17 days only because
 # cosine_scores was silently returning {}.

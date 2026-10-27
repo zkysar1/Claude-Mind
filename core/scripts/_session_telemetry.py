@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: this is a framework instrumentation module; contains no
-# product names. Session telemetry records are domain-free lifecycle data.
 """Session telemetry — durable, cross-machine per-session records.
 
 Phase 1 of the session-telemetry design (mind_api/docs/session-telemetry-design.md).
@@ -351,7 +349,7 @@ def write_close(sid, agent, status, ended_reason, mode_at_end=None,
         record["mode_at_end"] = mode_at_end
         record["duration_seconds"] = _duration_seconds(record.get("started_at"), ended_at)
         # The graceful stop's OWN wall clock, distinct from the session's
-        # (g-373-16 unit 9). None when no stop sentinel exists — a crash close
+        # ( unit 9). None when no stop sentinel exists — a crash close
         # or a recovery-gate close never had one, and that absence must stay
         # distinguishable from the -1 "uncomputable" sentinel.
         #
@@ -501,7 +499,7 @@ def _agent_recently_active(agent, cutoff_dt, project_root):
 
 
 def _bump_backlog(summary, machine):
-    """Record ONE unreapable stale record against `machine` (g-115-5114).
+    """Record ONE unreapable stale record against `machine` ().
 
     ``backlog_total`` is incremented HERE rather than summed at the end so that
     every return path carries a total consistent with its two component counts —

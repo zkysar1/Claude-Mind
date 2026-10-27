@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework knowledge-graph extractor; the entity-ID regexes
-#   (rb-NNN, guard-NNN, g-NNN-NN, etc.) are framework record identifiers --
-#   functional pattern data, not illustrative domain examples.
 """knowledge-graph-build.py -- Build the Mind knowledge-graph triple-store substrate.
 
 Reads the Gap-5 bi-temporal records -- reasoning-bank.jsonl, guardrails.jsonl, and
@@ -15,7 +12,7 @@ step. The downstream children build Personalized PageRank over this graph
 
 MIND-SCOPED -- READ THIS BEFORE EXTENDING.
   This is the Mind FRAMEWORK's OWN knowledge graph over its reasoning/guardrail/tree
-  stores. It is NOT, and MUST NOT be conflated with, the NPC behavior pipeline's
+  stores. It is NOT, and MUST NOT be conflated with, the product's behavior pipeline's
   all-MiniLM-L6-v2 sentence embeddings (a separate product-side artifact). The two
   never share storage, vocabulary, or code. This graph indexes the symbolic record
   identifiers (rb-/guard-/g-/sig-/asp-/node-keys) and their cross-references -- a

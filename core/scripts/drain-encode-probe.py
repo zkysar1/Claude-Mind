@@ -120,7 +120,7 @@ GOAL_ID_RE = re.compile(r"\bg-\d{1,3}-\d+\b")  # seq is open-ended: guard-1161
 # mail -- NOT an experience record. Judging them by the experience store asks
 # the wrong store and returns a confident `absent`, which blocks discard
 # forever: 24 of the 49 absent .md under agents/bravo/temp (49%) were this
-# shape (measured 2026-08-12, bravo, cc-05). The direction is fail-safe (a false
+# shape (measured 2026-08-12, bravo). The direction is fail-safe (a false
 # absent over-retains and never destroys), which is why this is a convergence
 # defect rather than a data-loss one.
 _MESSAGE_SCRATCH_RE = re.compile(
@@ -130,7 +130,7 @@ _MESSAGE_SCRATCH_RE = re.compile(
 )
 
 # A goal id in the BODY is usually a CITATION, not the owner -- measured 4 of 4
-# by echo/cc-03 (2026-08-21, ): every first-token id named a goal the
+# by echo (2026-08-21, ): every first-token id named a goal the
 # file was merely referencing, and all 4 files had in fact landed. So prefer the
 # FILENAME, then front-matter `goal_id:`, and treat a body-only id as weak.
 _FM_GOAL_ID_RE = re.compile(r"^goal_id:[ \t]*[\"']?(g-\d{1,3}-\d+)", re.M)  # seq open-ended: guard-1161
@@ -308,7 +308,7 @@ def classify(path):
     # measured ONLY against payloads that already fell through to
     # `unknown_shape`, so placing them last makes the change provably
     # non-regressive -- no payload that classifies today can be re-typed by
-    # them. Populations measured on a live temp root (alpha, cc-04,
+    # them. Populations measured on a live temp root (alpha,
     # 2026-08-24, n=463 unknown_shape dict payloads), pairwise-disjoint
     # (0 payloads matched two predicates):
     #     hypothesis 109   aspiration 44   verification 15
@@ -371,7 +371,7 @@ def probe_goal(payload):
     needle = title[:60]
     # A SHORT needle is a SUBSTRING OF EVERYTHING, and this probe's verdict can
     # authorise a delete -- so refuse to assert instead of matching loosely.
-    # Measured 2026-08-30 (, bravo/cc-05) as the guard-1432 negative
+    # Measured 2026-08-30 (, bravo) as the guard-1432 negative
     # control on this classifier: the SAME payload, title truncated to the 8
     # generic chars 'Resolve ', returned encoded against  -- a
     # DIFFERENT goal than the  the untruncated payload matched. So the

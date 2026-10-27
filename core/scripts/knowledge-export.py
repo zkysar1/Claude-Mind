@@ -1,5 +1,3 @@
-# domain-leak-exempt: store-reader for the projection; reads world/ store schemas and
-# builds the redactor from injected box specifics. No domain terms are hardcoded.
 """knowledge-export — read the Mind's knowledge stores, project them safe, emit a bundle.
 
 The store-I/O wrapper around the pure :mod:`knowledge_projection` core. Reads the tree
@@ -22,7 +20,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,11 +40,14 @@ from _paths import AGENTS_PARENT_DIR
 # Never inherit the caller's storage backend for a non-store write (guard-955, rb-2983).
 from storage_backend import LocalBackend  # noqa: E402
 from knowledge_projection import (  # noqa: E402
+    FRAMEWORK_TREE_ROOT,
     KNOWLEDGE_COUNT_KEYS,
+    SEEDED_TREE_ROOTS,
     ProjectedBundle,
     Redactor,
     _node_key,
     _record_id,
+    exposure_counts,
     handle_inputs_present,
     is_domain_tree_node,
     project,
@@ -69,12 +70,12 @@ _SECRET_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
 #: ⚠ PROVISIONING: this is per-ENVIRONMENT, not per-box. Every box serving one
 #: ``ENVIRONMENT_ID`` must hold the same value, because the export can run on one box and
 #: the resolve on another. Divergent secrets fail closed and SILENTLY (writes resolve to
-#: nothing); no parity check covers this today — see the goal note for g-369-119.
+#: nothing); no parity check covers this today — see the goal note for .
 _GOAL_HANDLE_SECRET_VAR = "KNOWLEDGE_HANDLE_SECRET"
 
 
 def _generated_at() -> str:
-    """Naive ISO 8601 UTC stamp — the bundle's freshness marker (g-335-270).
+    """Naive ISO 8601 UTC stamp — the bundle's freshness marker ().
 
     Without this the served bundle is a PRE-PROJECTED artifact with no age: every
     ``/knowledge/*`` route happily returns whatever the last export wrote, however
@@ -193,31 +194,77 @@ def _read_node_body(tree_dir: Path, file_rel: str) -> tuple[str, bool]:
 #: not drift to be migrated away, it is a second live layout with 402 nodes in it.
 _TREE_LAYOUTS: tuple[tuple[str, ...], ...] = (("knowledge", "tree"), ("tree",))
 
+#: How a retained record NAMES a layout (): its path under the world, ``/``-joined. A
+#: record is read back up to 30 days after it is written, so it carries neither a position (the
+#: order above can change) nor a path to act on (it is data, and a damaged one must not steer a
+#: write). :func:`tree_dir_for_layout` accepts only these strings.
+_TREE_LAYOUT_NAMES: tuple[str, ...] = tuple("/".join(parts) for parts in _TREE_LAYOUTS)
+
+
+def _tree_layouts_present(world_path: Path) -> list[tuple[int, Path]]:
+    """Every layout directory that carries a ``_tree.yaml``, as ``(position, dir)``.
+
+    Position 0 is the framework layout. The INDEX decides, never the directory (g-374-901).
+    """
+    found: list[tuple[int, Path]] = []
+    for i, parts in enumerate(_TREE_LAYOUTS):
+        candidate = world_path.joinpath(*parts)
+        if (candidate / "_tree.yaml").is_file():
+            found.append((i, candidate))
+    return found
+
+
+def _announce_non_conformant(world_path: Path, candidate: Path) -> None:
+    print(
+        f"[knowledge-export] WARNING: tree index found at non-conformant "
+        f"{candidate} (framework layout is {world_path / 'knowledge' / 'tree'}). "
+        f"Exporting it, but every OTHER framework tree reader will read it as EMPTY.",
+        file=sys.stderr,
+    )
+
 
 def _resolve_tree_dir(world_path: Path) -> Path | None:
-    """The directory whose ``_tree.yaml`` this world actually has, or ``None``.
+    """The FIRST layout directory whose ``_tree.yaml`` this world has, or ``None`` ().
 
     Selection is by PRESENCE OF THE INDEX, never by presence of the directory — an empty
     ``knowledge/tree/`` next to a populated ``tree/`` must not shadow it. That is the exact
     regression a "just mkdir the conformant path in the provisioner" fix would have
-    introduced, so the ordering above is load-bearing only as a tie-break between two
-    layouts that BOTH carry an index.
+    introduced, so the ordering above decides which layout wins a key clash in the export,
+    and which layout a retained record that names none is settled against (a record written
+    before layouts were named). The export reads every layout that has an index
+    (:func:`read_tree_nodes`), and each writer (member edit, forget, undo, erase) works on
+    the layout its note lives in (:func:`tree_dir_for_layout`).
 
     Taking the non-conformant branch is announced on stderr: a compatibility fallback that
     is silent is indistinguishable from the empty world it produces, which is the whole
     defect this function exists to end (g-368-34; ``communication-clarity.md`` rule 5 —
     the objection to fallbacks is that they MASK the source of a failure).
     """
-    for i, parts in enumerate(_TREE_LAYOUTS):
-        candidate = world_path.joinpath(*parts)
-        if (candidate / "_tree.yaml").is_file():
-            if i:
-                print(
-                    f"[knowledge-export] WARNING: tree index found at non-conformant "
-                    f"{candidate} (framework layout is {world_path / 'knowledge' / 'tree'}). "
-                    f"Exporting it, but every OTHER framework tree reader will read it as EMPTY.",
-                    file=sys.stderr,
-                )
+    found = _tree_layouts_present(world_path)
+    if not found:
+        return None
+    position, candidate = found[0]
+    if position:
+        _announce_non_conformant(world_path, candidate)
+    return candidate
+
+
+def tree_dir_for_layout(world_path: Path, layout: object) -> Path | None:
+    """The directory the layout called ``layout`` has in this world, or ``None`` ().
+
+    The writers' counterpart of :func:`_resolve_tree_dir`: that one answers "the first layout
+    with an index", this one answers "the layout THIS note lives in". Only a name from
+    ``_TREE_LAYOUT_NAMES`` resolves, and only while that layout still has its index. Anything
+    else is ``None``: an unknown name, a non-string, a path, a layout whose index is gone. A
+    writer that cannot find the tree a note lived in must do nothing; falling back to the first
+    layout would settle the note against a tree it was never in, which is the defect this
+    function exists to end. The non-conformant layout is announced, as
+    :func:`_resolve_tree_dir` announces it.
+    """
+    for position, candidate in _tree_layouts_present(world_path):
+        if layout == _TREE_LAYOUT_NAMES[position]:
+            if position:
+                _announce_non_conformant(world_path, candidate)
             return candidate
     return None
 
@@ -270,10 +317,13 @@ def _degrade(
     return []
 
 
-def read_tree_nodes(
-    world_path: Path, *, status: dict[str, object] | None = None
+def _read_layout_nodes(
+    tree_dir: Path, body_dirs: Sequence[Path], *, status: dict[str, object] | None = None
 ) -> list[dict[str, object]]:
-    """Read ``_tree.yaml`` into node dicts shaped for :func:`project`.
+    """Read ONE layout's ``_tree.yaml`` into node dicts shaped for :func:`project`.
+
+    ``body_dirs`` are the directories a node's ``.md`` is looked for in, in order: this
+    layout first, then any other layout that has an index (see :func:`read_tree_nodes`).
 
     Uses the index-level ``summary`` (already in the tree yaml) and a humanized key for the
     title. ``category`` is taken from the node ``file`` path so the projection's
@@ -298,14 +348,16 @@ def read_tree_nodes(
       of dying and leaving the previous (hollow) bundle in place, where a malformed index
       is byte-indistinguishable from a healthy no-op.
 
+    A third shape, measured after those two: a **list element with no ``key:``** — what a
+    resident writes by hand (``topic:``, ``file:``, ``summary:`` per entry; 12 notes in the
+    internal demo env, g-374-896). Its key is the ``topic:``, else the stem of ``file:``.
+    Without that every such node published ``key ''`` and ``title ''``.
+
     ``status``, when a dict is passed, is populated in place on the degraded path and left
     untouched on the healthy one — so ``status.get("degraded")`` is the caller's test.
     """
-    tree_dir = _resolve_tree_dir(world_path)
-    if tree_dir is None:
-        return []
     tree_yaml = tree_dir / "_tree.yaml"
-    # DEFECT C (g-368-53). The exception classes are deliberate and narrow (guard-373 —
+    # DEFECT C (). The exception classes are deliberate and narrow (guard-373 —
     # never a blanket ``except Exception``, which would mask a bug in this reader as a
     # benign degrade):
     #   * ``yaml.YAMLError``     — the ScannerError/ParserError parent (a stray backtick,
@@ -332,7 +384,7 @@ def read_tree_nodes(
         return _degrade(
             status, tree_yaml, f"index root is {type(data).__name__}, expected a mapping"
         )
-    # DEFECT F1/F3 (g-368-55). The root guard above stopped ONE LEVEL SHORT: ``nodes``
+    # DEFECT F1/F3 (). The root guard above stopped ONE LEVEL SHORT: ``nodes``
     # itself was unguarded, so ``nodes: 42`` and ``nodes: true`` reached ``for n in
     # nodes`` and raised TypeError — the die-instead-of-degrade behaviour DEFECT C was
     # written to eliminate, surviving one level down — while ``nodes: "a-string"``
@@ -361,24 +413,25 @@ def read_tree_nodes(
     if isinstance(nodes, dict):
         items = nodes.items()
     else:  # tolerate a list-of-nodes shape
-        # DEFECT F2 (g-368-55): this generator used to filter with ``if isinstance(n,
+        # DEFECT F2 (): this generator used to filter with ``if isinstance(n,
         # dict)``, which dropped every element BEFORE the string coercion below could
         # reach it — so a list of filename STRINGS (the list analogue of the flat
         # mapping DEFECT B exists to handle) exported zero nodes from a perfectly
         # healthy index. Yield every element and let the ONE coercion + guard in the
         # loop body decide, so the dict and list shapes cannot diverge again.
         items = (
-            (str(n.get("key") or "") if isinstance(n, dict) else "", n) for n in nodes
+            (str(n.get("key") or n.get("topic") or "") if isinstance(n, dict) else "", n)
+            for n in nodes
         )
     for key, node in items:
-        # DEFECT B (g-368-53): a flat ``<key>: "<filename>.md"`` index maps every node to a
+        # DEFECT B (): a flat ``<key>: "<filename>.md"`` index maps every node to a
         # STRING, so the guard below dropped all of them and the export read tree=0 while
         # the index was perfectly healthy. Coerce before the guard, not inside it.
         if isinstance(node, str):
             node = {"file": node}
             # A LIST element carries no mapping key to supply one, so derive it from
             # the filename — the list analogue of what the flat mapping gives for free
-            # (F2, g-368-55). Without this every list-of-strings node falls to
+            # (F2, ). Without this every list-of-strings node falls to
             # ``_okf_safe_key``'s "node" fallback and they collide into
             # node/node-2/node-3 with empty titles, which is "not dropped" only in the
             # narrowest sense. ``key or`` so the dict branch's real key always wins.
@@ -386,11 +439,19 @@ def read_tree_nodes(
         if not isinstance(node, dict):
             continue
         file_rel = str(node.get("file") or "")  # file path → top-level category + body source
+        # A dict with neither ``key:`` nor ``topic:`` still has a file, and the file's stem
+        # is the key the string branch above gives its nodes ().
+        key = key or (Path(file_rel).stem if file_rel else "")
         # Read the full body ONLY for domain nodes (see docstring — framework bodies are
-        # suppressed downstream, so we never even load them).
-        body, body_truncated = (
-            _read_node_body(tree_dir, file_rel) if is_domain_tree_node(file_rel) else ("", False)
-        )
+        # suppressed downstream, so we never even load them). A body missing from this
+        # layout is looked up in the others: the note was written under the other layout's
+        # directory while its index entry sits here, or the reverse.
+        body, body_truncated = "", False
+        if is_domain_tree_node(file_rel):
+            for body_dir in body_dirs:
+                body, body_truncated = _read_node_body(body_dir, file_rel)
+                if body:
+                    break
         out.append(
             {
                 "key": key,
@@ -408,11 +469,148 @@ def read_tree_nodes(
                 # "changed since X" has ONE-DAY granularity and must compare dates, not
                 # timestamps. Treating this as midnight and comparing against an instant
                 # silently drops every same-day change, which for a what-changed view
-                # means hiding exactly the newest learning (g-335-1146).
+                # means hiding exactly the newest learning ().
                 "last_updated": str(node.get("last_updated") or ""),
             }
         )
     return out
+
+
+def _read_tree_layout_nodes(
+    world_path: Path,
+    *,
+    status: dict[str, object] | None = None,
+    warn_multiple: bool = True,
+) -> list[tuple[str, dict[str, object]]]:
+    """Every tree node the world holds, as ``(layout name, node)`` (, ).
+
+    Each layout is read by :func:`_read_layout_nodes`, the framework layout first. A node
+    whose key an EARLIER layout already supplied is dropped (the framework layout wins a
+    clash; keys within one layout are never deduplicated, and an empty key never clashes),
+    and a node whose body is missing from its own layout is looked up in the others. Before
+    this the first index decided and the rest were never read, so a seeded-empty
+    ``knowledge/tree/_tree.yaml`` hid a populated ``tree/``: 164 notes in 11 sidecar
+    vessels and 12 in the internal demo env exported as three root headings (g-374-896).
+
+    The ONE reader behind the export and :func:`resolve_item`. The export drops the layout
+    name (:func:`read_tree_nodes`); the resolver keeps it, so a handle resolves over exactly
+    the nodes the bundle published and a writer is told which layout the note lives in.
+    ``warn_multiple`` is the "several layouts carry an index" notice, which is about the
+    export and is not repeated by a writer.
+    """
+    layouts = _tree_layouts_present(world_path)
+    dirs = [tree_dir for _, tree_dir in layouts]
+    for position, tree_dir in layouts:
+        if position:
+            _announce_non_conformant(world_path, tree_dir)
+    if warn_multiple and len(dirs) > 1:
+        print(
+            f"[knowledge-export] WARNING: {len(dirs)} tree layouts carry an index; the notes of "
+            f"{', '.join(str(d) for d in dirs[1:])} are exported beside those of {dirs[0]}.",
+            file=sys.stderr,
+        )
+    out: list[tuple[str, dict[str, object]]] = []
+    claimed: set[str] = set()  # keys supplied by EARLIER layouts
+    for position, tree_dir in layouts:
+        body_dirs = [tree_dir, *(d for d in dirs if d != tree_dir)]
+        taken: set[str] = set()
+        for node in _read_layout_nodes(tree_dir, body_dirs, status=status):
+            key = str(node["key"])
+            if key and key in claimed:
+                continue
+            out.append((_TREE_LAYOUT_NAMES[position], node))
+            if key:
+                taken.add(key)
+        claimed |= taken
+    return out
+
+
+def read_tree_nodes(
+    world_path: Path,
+    *,
+    status: dict[str, object] | None = None,
+) -> list[dict[str, object]]:
+    """Every tree node the world holds, across the layouts that carry an index ().
+
+    See :func:`_read_tree_layout_nodes`. The nodes are exactly what the bundle publishes: the
+    layout a node was read from is not part of them.
+    """
+    return [node for _layout, node in _read_tree_layout_nodes(world_path, status=status)]
+
+
+def _tree_note_paths(world_path: Path) -> set[str]:
+    """The note files the tree layouts hold, as paths relative to their layout directory.
+
+    A note is a ``.md`` file outside the framework subtree whose name does not start with
+    ``_`` or ``.``, and which is not one of the root headings at the top of a layout: the
+    seeded three (:data:`SEEDED_TREE_ROOTS`) and the framework root's own ``system.md``,
+    which a seeded vessel carries beside them. Both layouts are walked whether or not they
+    carry an index, so a layout of notes with no index counts, and a path both layouts hold
+    counts once. Names only: no file is opened.
+    """
+    found: set[str] = set()
+    for parts in _TREE_LAYOUTS:
+        base = world_path.joinpath(*parts)
+        for dirpath, dirnames, filenames in os.walk(base):
+            rel_dir = Path(dirpath).relative_to(base)
+            at_top = rel_dir == Path(".")
+            # Pruned in place, which is how os.walk is told not to descend.
+            dirnames[:] = [
+                d for d in dirnames
+                if not d.startswith(".") and not (at_top and d == FRAMEWORK_TREE_ROOT)
+            ]
+            for name in filenames:
+                stem, ext = os.path.splitext(name)
+                if ext != ".md" or name.startswith(("_", ".")):
+                    continue
+                if at_top and (stem in SEEDED_TREE_ROOTS or stem == FRAMEWORK_TREE_ROOT):
+                    continue
+                found.add((rel_dir / name).as_posix())
+    return found
+
+
+def measure_exposure_gap(
+    world_path: Path,
+    tree_nodes: Sequence[Mapping[str, object]],
+    hypotheses: Sequence[Mapping[str, object]],
+    guardrails: Sequence[Mapping[str, object]],
+    reasoning: Sequence[Mapping[str, object]],
+) -> dict[str, dict[str, int]]:
+    """What each store holds that the bundle does not carry ().
+
+    ``{store: {"present": n, "exported": m, "gap": n - m}}`` for the stores where ``n > m``,
+    and ``{}`` when the bundle covers everything every store holds. Nothing else can tell a
+    seeded vessel that exports nothing it holds from one that holds nothing: the all-zero
+    refusal in :func:`main` never fires there, because the three seeded roots make
+    ``counts.tree`` 3.
+
+    The tree is counted from disk: ``present`` is the note files under both layouts
+    (:func:`_tree_note_paths`) and ``exported`` is those a node of the bundle names. A note no
+    index lists, or one whose key an earlier layout already took, is held and not exported.
+    The other stores are counted by :func:`knowledge_projection.exposure_counts`.
+
+    Counts only, never an item name or a path. NOT covered: a store line that does not parse
+    (:func:`_read_jsonl` skips it before anything is counted) and a node exported with an
+    empty body.
+    """
+    covered: set[str] = set()
+    for node in tree_nodes:
+        file_rel = str(node.get("category") or "")
+        path = node_body_path(Path(), file_rel)
+        if path is not None and is_domain_tree_node(file_rel):
+            covered.add(path.as_posix())
+    present = _tree_note_paths(world_path)
+    held = {
+        "tree": {"present": len(present), "exported": len(present & covered)},
+        **exposure_counts(
+            tree_nodes=tree_nodes, hypotheses=hypotheses, guardrails=guardrails, reasoning=reasoning
+        ),
+    }
+    return {
+        store: {**c, "gap": c["present"] - c["exported"]}
+        for store, c in held.items()
+        if c["present"] > c["exported"]
+    }
 
 
 def _agent_names(project_root: Path) -> list[str]:
@@ -561,6 +759,7 @@ def build_bundle(
     extra_paths: tuple[str, ...] = (),
     env: dict[str, str] | None = None,
     tree_status: dict[str, object] | None = None,
+    exposure_gap: dict[str, dict[str, int]] | None = None,
 ) -> ProjectedBundle:
     """Read all four stores from ``world_path`` and project them into a safe bundle.
 
@@ -569,6 +768,9 @@ def build_bundle(
     ``None`` so every existing caller is byte-identical; the degraded marker is a
     reporting concern of this I/O layer and deliberately does NOT enter the pure
     :class:`ProjectedBundle`, which describes the projection and not how the read went.
+    ``exposure_gap`` is the same shape of out-parameter: it is filled with
+    :func:`measure_exposure_gap` for the records this call read, and left empty when the
+    bundle carries everything the stores hold.
     """
     env = dict(os.environ if env is None else env)
     redactor = _build_redactor(world_path, project_root, extra_paths, env)
@@ -591,9 +793,14 @@ def build_bundle(
         else ""
     )
     tree_nodes, hypotheses, guardrails = _read_item_stores(world_path, tree_status=tree_status)
+    reasoning = _read_jsonl(world_path / "reasoning-bank.jsonl")
+    if exposure_gap is not None:
+        exposure_gap.update(
+            measure_exposure_gap(world_path, tree_nodes, hypotheses, guardrails, reasoning)
+        )
     return project(
         tree_nodes=tree_nodes,
-        reasoning=_read_jsonl(world_path / "reasoning-bank.jsonl"),
+        reasoning=reasoning,
         guardrails=guardrails,
         hypotheses=hypotheses,
         redactor=redactor,
@@ -604,7 +811,7 @@ def build_bundle(
         goals=_read_goals(world_path),
         goal_handle_secret=handle_secret,
         environment_id=env.get("ENVIRONMENT_ID", ""),
-        # The same guarded secret keys the per-item handles (g-335-1726); item_handle's
+        # The same guarded secret keys the per-item handles (); item_handle's
         # kind component keeps item handles and goal handles apart.
         item_handle_secret=handle_secret,
     )
@@ -643,15 +850,23 @@ def resolve_handle(
 
 
 def _read_item_stores(
-    world_path: Path, *, tree_status: dict[str, object] | None = None
+    world_path: Path,
+    *,
+    tree_status: dict[str, object] | None = None,
+    for_writer: bool = False,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
     """The three member-addressable stores ``(tree_nodes, hypotheses, guardrails)``.
 
     ONE reader for the export and for :func:`resolve_item`, so an item handle resolves
-    over exactly the records the bundle published it from (rb-10157).
+    over exactly the records the bundle published it from (rb-10157). ``for_writer`` is the
+    resolver's view of the same nodes: each carries the name of the layout it was read from
+    under ``layout`` (see :func:`tree_dir_for_layout`), which the published node does not, and
+    the "several layouts carry an index" notice, which is about the export, is not repeated.
     """
+    pairs = _read_tree_layout_nodes(world_path, status=tree_status, warn_multiple=not for_writer)
+    nodes = [{**node, "layout": layout} if for_writer else node for layout, node in pairs]
     return (
-        read_tree_nodes(world_path, status=tree_status),
+        nodes,
         _read_jsonl(world_path / "pipeline.jsonl"),
         _read_jsonl(world_path / "guardrails.jsonl"),
     )
@@ -670,9 +885,16 @@ def resolve_item(
     touching a wiki node, hypothesis or guardrail. ``None`` carries every miss the pure
     resolver refuses — unknown, ambiguous, no longer exposed, unprovisioned secret or
     ``ENVIRONMENT_ID`` — and the caller MUST treat it as "do nothing".
+
+    A wiki node resolves from whichever layout the export published it from (g-374-901), and
+    the record it returns carries that layout's name under ``layout`` (g-374-951): the applier
+    edits, forgets and restores in the directory :func:`tree_dir_for_layout` gives for it, so
+    a note is never settled against a tree it is not in. A hypothesis or guardrail resolves
+    over the same set the bundle published it from, including one whose category only the
+    second layout's tree carries.
     """
     env = dict(os.environ if env is None else env)
-    nodes, hypotheses, guardrails = _read_item_stores(world_path)
+    nodes, hypotheses, guardrails = _read_item_stores(world_path, for_writer=True)
     hit = resolve_item_handle(
         handle,
         tree_nodes=nodes,
@@ -764,7 +986,7 @@ def write_okf_bundle(bundle: ProjectedBundle, out_dir: Path) -> dict[str, int]:
             "key": n.get("key") or stem,
             "title": title,
             # `summary` rides in frontmatter, not only as the body fallback below
-            # (g-115-3266). It is the ONE projected field this writer used to lose:
+            # (). It is the ONE projected field this writer used to lose:
             # a node WITH a body rendered `body` and dropped `summary` entirely, so a
             # consumer had no short description to preview a node by without parsing
             # (and truncating) the article. In frontmatter it is machine-addressable.
@@ -777,7 +999,7 @@ def write_okf_bundle(bundle: ProjectedBundle, out_dir: Path) -> dict[str, int]:
             # first one left behind (test_okf_writer_loses_no_projected_field) rather
             # than by review — the field was invisible to that test until the fixture
             # carried it. Date-only; empty for an undated node, per invariant 5 and
-            # because a consumer must be able to tell "no date" from "old" (g-335-1146).
+            # because a consumer must be able to tell "no date" from "old" ().
             "last_updated": str(n.get("last_updated") or ""),
         }
         # Prefer the full node body (carried end-to-end for the kid-facing wiki); fall back
@@ -869,7 +1091,7 @@ def write_okf_bundle(bundle: ProjectedBundle, out_dir: Path) -> dict[str, int]:
     # index.md — the optional progressive-disclosure index (invariant 7).
     # `generated_at` rides in the frontmatter AND as a visible line: the downloadable
     # wiki outlives the box it came from, so a reader holding an unzipped copy needs
-    # to know how old it is without access to the exporter (g-335-270).
+    # to know how old it is without access to the exporter ().
     # Frontmatter goes through _okf_frontmatter (the same emitter every other concept
     # file uses) rather than hand-built literal lines: safe_dump QUOTES the stamp, so a
     # consumer's yaml.safe_load gets a `str` matching the JSON payload's type. Written
@@ -999,8 +1221,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     meta = os.environ.get("META_PATH")
     tree_status: dict[str, object] = {}
+    exposure_gap: dict[str, dict[str, int]] = {}
     bundle = build_bundle(
-        world, project_root, extra_paths=(meta,) if meta else (), tree_status=tree_status
+        world,
+        project_root,
+        extra_paths=(meta,) if meta else (),
+        tree_status=tree_status,
+        exposure_gap=exposure_gap,
     )
 
     # An all-zero bundle over a world that demonstrably HOLDS knowledge is a broken
@@ -1008,11 +1235,20 @@ def main(argv: list[str] | None = None) -> int:
     # — which is why 17 sidecar envs published empty wikis for weeks with nothing raising a
     # hand. Refuse, loudly, and name the evidence; the caller (knowledge-export.sh) then
     # leaves the previous bundle in place rather than replacing it with nothing. A world
-    # with no stores yet still exports its empty bundle, unchanged (g-368-34).
+    # with no stores yet still exports its empty bundle, unchanged ().
+    # A SEEDED vessel never reaches this refusal: its three seeded roots make counts.tree 3.
+    # What notices a seeded vessel that exports nothing it holds is the exposure gap below.
     _counts = bundle.counts()
-    if not any(_counts[k] for k in KNOWLEDGE_COUNT_KEYS):
+    hollow = not any(_counts[k] for k in KNOWLEDGE_COUNT_KEYS)
+    prior_exists = bool(out_path) and Path(out_path).exists()
+    # A degraded tree read used to come back all-zero, because the category allowlist is
+    # derived from the tree, so the refusal below also kept a half-read tree from replacing
+    # a published bundle. What the resident filed itself is now exposed without the
+    # allowlist (), so a degraded read can come back with counts; it must still not
+    # replace a bundle that has its whole tree.
+    if hollow or (prior_exists and tree_status.get("degraded")):
         evidence = world_store_evidence(world)
-        # WHEN THE REFUSAL EARNS ITS KEEP, AND WHEN IT ONLY SILENCES (g-368-57).
+        # WHEN THE REFUSAL EARNS ITS KEEP, AND WHEN IT ONLY SILENCES ().
         # The refusal and the `degraded` marker below serve DIFFERENT consumers: the
         # refusal protects the PUBLISHED artifact (knowledge-export.sh only ``mv``s on
         # rc=0, so a non-zero rc leaves the last good bundle standing), while the marker
@@ -1034,21 +1270,32 @@ def main(argv: list[str] | None = None) -> int:
         # attempted. There a bundle that names its cause is strictly better than absence,
         # so fall through and let the `degraded` emit below do its job. That is the only
         # behaviour change: a hollow export with a known cause is not an unexplained one.
-        prior_exists = bool(out_path) and Path(out_path).exists()
         if evidence and (prior_exists or not tree_status.get("degraded")):
             cause = (
                 f" CAUSE: {tree_status.get('error')} (at {tree_status.get('path')})."
                 if tree_status.get("degraded")
                 else ""
             )
+            what = "an all-zero bundle" if hollow else "a bundle that lost its tree"
             print(
-                f"[knowledge-export] REFUSING to write an all-zero bundle: {world} holds "
+                f"[knowledge-export] REFUSING to write {what}: {world} holds "
                 f"readable stores {evidence} but the projection produced "
                 f"{bundle.counts()}. This is a broken export, not an empty world. "
                 f"Nothing was written.{cause}",
                 file=sys.stderr,
             )
             return 2
+
+    # Before the format branch, so an OKF run says it too. The export still proceeds: the gap
+    # is a finding about what the stores hold, not a reason to withhold what they yielded.
+    # Counts only (no item name, no path), so the line is as safe in a journal as the bundle.
+    if exposure_gap:
+        held = ", ".join(f"{s} {g['gap']} of {g['present']}" for s, g in exposure_gap.items())
+        print(
+            f"[knowledge-export] WARNING: exposure gap: {held} held in the stores but not "
+            f"exported. Counts only; the JSON bundle repeats them under exposure_gap.",
+            file=sys.stderr,
+        )
 
     if fmt == "okf":
         if not out_dir:
@@ -1065,9 +1312,14 @@ def main(argv: list[str] | None = None) -> int:
     # ABSENT on a healthy export, so a consumer testing ``"degraded" in bundle`` gets a
     # clean signal and no existing reader sees a new key. Second when present, for the
     # same head-of-file reason ``generated_at`` is first: a hollow bundle must say why it
-    # is hollow, or it reads exactly like an honest export of an empty world (g-368-53).
+    # is hollow, or it reads exactly like an honest export of an empty world ().
     if tree_status.get("degraded"):
         payload["degraded"] = [tree_status]
+    # ABSENT on a healthy export, like ``degraded``, and placed before ``counts`` for the same
+    # head-of-file reason: a reader that stops at the head learns the bundle is short of what
+    # the stores hold without opening a store body. Numbers only ().
+    if exposure_gap:
+        payload["exposure_gap"] = exposure_gap
     payload.update(
         {
             "counts": bundle.counts(),

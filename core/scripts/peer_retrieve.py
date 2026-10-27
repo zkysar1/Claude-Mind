@@ -558,7 +558,7 @@ def retrieve(query, self_env=None, self_world=None, registry=None,
     # A limit below 1 stops every lane before it reads its first row, and the
     # result was `status: empty` / `completeness: complete` / rc=0 -- precisely
     # what retrieval-escalation.md Tier 2.5 tells readers is an EARNED negative.
-    # Measured 2026-08-17 (bravo, cc-05) against three reachable worlds holding
+    # Measured 2026-08-17 (bravo) against three reachable worlds holding
     # matching content: `--limit 5` returned 11 matches, and `--limit 0` on the
     # same box, worlds and query rendered "read OK, no matches" for every world,
     # both at rc=0. Refusing is the only honest answer -- there is no result to

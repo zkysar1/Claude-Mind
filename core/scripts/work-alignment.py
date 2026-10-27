@@ -6,7 +6,8 @@ raw metrics. Does NOT make decisions — outputs JSON for the LLM to interpret.
 
 Three core metrics:
   uncovered_priorities: Self priorities not covered by any active aspiration
-  hours_since_novel_goal: hours since last first-time goal completion (achievedCount==0→1)
+  hours_since_novel_goal: hours since the last novel completion (a non-recurring goal that
+                          reached status completed, or a recurring goal's first achievement)
   recurring_ratio: fraction of ranked goals that are recurring
 """
 
@@ -127,19 +128,22 @@ def match_priority(priority, aspirations):
 
 
 def compute_hours_since_novel(aspirations, archive):
-    """Find hours since the last first-time goal completion.
+    """Find hours since the last novel goal completion.
 
-    A 'novel' completion is when achievedCount went from 0 to 1
-    (non-recurring, or first achievement of a recurring goal).
+    A 'novel' completion is a non-recurring goal that reached status 'completed'
+    (timed by `completed_at`, the stamp the close writers emit), or the first
+    achievement of a recurring goal. achievedCount is not consulted for
+    non-recurring goals: the live close writers leave it unset on nearly all.
     """
     latest_novel = None
 
     for asp in aspirations + archive:
         for goal in asp.get("goals", []):
             achieved = goal.get("achievedCount", 0)
-            if achieved == 1 and not goal.get("recurring", False):
-                # Non-recurring completed goal — always novel
-                completed_at = goal.get("completedAt") or goal.get("lastAchievedAt")
+            if goal.get("status") == "completed" and not goal.get("recurring", False):
+                # Non-recurring completed goal — always novel. Status gates it because a
+                # skipped or expired goal is stamped completed_at too and is not new work.
+                completed_at = goal.get("completed_at")
                 if completed_at:
                     try:
                         dt = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))

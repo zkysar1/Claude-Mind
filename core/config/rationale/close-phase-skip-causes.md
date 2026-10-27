@@ -16,8 +16,8 @@ ignore it.
 
 guard-4649: *a caveat in a detector's output is not a filter on the output.*
 Writing the warning into the emitted text does not reduce firings; every reader
-still paid the discrimination cost by hand. Measured on one iteration (alpha,
-cc-04): an 11.1 MB `changelog-read` grep, two diary reads, three record reads
+still paid the discrimination cost by hand. Measured on one iteration (alpha):
+an 11.1 MB `changelog-read` grep, two diary reads, three record reads
 and one falsified hypothesis — to re-derive a cause that had already been
 established seven hours earlier. Two goals (g-115-9180, g-115-9182) are closed
 having each delivered one more paragraph.
@@ -75,7 +75,7 @@ the closing agent's own, and the hypothesis was resolved by that same agent at o
 before that `complete-by`. The CLI half reads the pipeline lazily, only for a close
 whose changelog shape already matches, and fails open to a finding.
 
-Measured 2026-10-11 (zeta, cc-02): g-115-11976 and g-115-12073, resolver goals for
+Measured 2026-10-11 (zeta): g-115-11976 and g-115-12073, resolver goals for
 two hypotheses the same pass resolved CORRECTED (pipeline stamps 02:55:08 and
 03:10:57, `resolved_by` zeta), closed by `complete-by` at 02:56:50 and 03:16:23,
 102 s and 326 s later. The enclosing pass is g-001-02 occurrence 81, whose
@@ -93,7 +93,7 @@ days before the resolution (g-115-11976 carries exactly that row). PROVENANCE OF
 THIS VARIANT: its shape is as REPORTED by foxtrot (2026-10-11: three
 hypothesis-review sub-goals closed by `update-goal outcome_note` then
 `update-goal status`, inside one occurrence of g-001-02); it has NOT been measured
-on cc-02, whose two instances both closed by `complete-by`. The tests model it on
+on the box zeta measured, whose two instances both closed by `complete-by`. The tests model it on
 the measured rows of g-115-11976 with the close typed as a status flip, and say so.
 The drain branch still runs first, so a drain triple is never read as this shape.
 
@@ -121,7 +121,35 @@ state-update is excluded when the same-agent stamp precedes the close and no
 `outcome_class` row exists, and the checker cannot tell that case from a
 resolve-pass close.
 
-### The no-`complete-by` family is EVERY non-recurring goal, not an exceptional shape (measured 2026-09-20, g-369-404, echo/cc-03)
+MEASURED 2026-10-23 (bravo, g-115-12035): "another agent's resolution" is a
+real neighbour, not a hypothetical one. g-115-10991 and g-374-365 were resolver
+goals that bravo closed on 2026-10-04 after ANOTHER agent had resolved the
+hypothesis (pipeline stamps: `resolved_by` zeta at 2026-10-03T23:52:38, closed
+12.45 h later; `resolved_by` alpha at 2026-10-04T15:59:19, closed 1,283 s later).
+Neither was ever claimed. g-115-10991 reads `complete-by` then `outcome_class` 15 s
+apart; g-374-365 reads a lone `complete-by`. The classifier returns sanctioned-self
+(cause 6, CREDIT) for the first with or without the join, because its
+`outcome_class` row fails cause 11's "no `outcome_class` row at all", and
+unclassified for the second; with `resolved_by` forced to bravo the second returns
+sanctioned-disposal. So the only thing keeping g-374-365 a finding is resolver !=
+closer. Both closes owed nothing: the closer ran no iteration, the work sits in the
+resolving agent's iteration, and a `--phase state-update` would book a unit the
+closer did not execute. Both repairs were declined. The records had also been
+evicted (3 days, tree node `goal-id-eviction-shelf-life`), so the check stopped
+naming them and could not be re-run against them; the facts that settled them lived
+on the board, in the pipeline stamps and in the resolvers' journals, not in the
+goal record.
+
+OPEN, NOT DECIDED HERE: whether a close with `resolved_by` != the closer should
+stay a pinned FINDING or join the disposals. n=2 settles these two instances, not
+the class: the population of resolver closes whose `resolved_by` is not the closer
+has not been enumerated. Any change keeps the pinned neighbour test and adds one for
+the decision. No open goal covers it (searched 2026-10-23 by title for "lost
+state-update", "resolver goal" and "resolve-pass", and by content in g-115-12586,
+g-115-12610, g-115-12622 and g-115-12647; the last names `resolved_by` only for the
+same-agent case).
+
+### The no-`complete-by` family is EVERY non-recurring goal, not an exceptional shape (measured 2026-09-20, g-369-404, echo)
 
 Causes 3, 7 and 9 each describe the missing `complete-by` row as evidence that
 the closer took an irregular path — a bare `update-goal status` typed instead of
@@ -134,7 +162,7 @@ what `cmd_complete_by` exists to do — bump `lastAchievedAt`, `achievedCount`,
 the streak pair — is meaningless for a goal that closes once. Its absence is
 therefore a property of RECURRENCE, not of how the close was typed.
 
-Measured on `g-369-404` (echo, cc-03, 2026-09-20): a fully conventional close —
+Measured on `g-369-404` (echo, 2026-09-20): a fully conventional close —
 `claim` 21:09:54, `update-goal status` (in-progress) 21:10:02, three
 `progress_note` appends, then `iteration-close.sh --phase verify` at 21:18:54
 emitting `update-goal status+outcome_note` and `outcome_class` three seconds
@@ -165,7 +193,7 @@ correct path's, for the whole non-recurring population. `guard-5782` is the
 other half of the same split (a RECURRING goal closed through `--phase verify`
 is the error this one is not).
 
-Measured instance of 9: `g-115-10311` (bravo, cc-05, 2026-09-20) — `claim`
+Measured instance of 9: `g-115-10311` (bravo, 2026-09-20) — `claim`
 14:43:13, `update-goal status` 14:54:43, `outcome_class` 14:54:46,
 `outcome_note` 14:54:49, and no `complete-by` row in the goal's entire lifetime
 (positive control: 24,511 goal-id-bearing rows in the 24.1 MB changelog read).
@@ -188,7 +216,7 @@ a close that never skipped.
 
 Only the changelog ORDER survives it. A close that ran writes `complete-by` first
 and `outcome_class` seconds later (rows 1/4/6); a repaired skip can write
-`outcome_class` **first**. Measured: `g-115-10132` (bravo, cc-05, 2026-09-18) —
+`outcome_class` **first**. Measured: `g-115-10132` (bravo, 2026-09-18) —
 `outcome_class` 12:00:24, `complete-by` 12:01:45, 81s apart, same-agent claim
 throughout, `--phase state-update` never run. Two `complete-by` attempts had already
 failed on a peer lock (`write_failed: Could not acquire lock`), and the retry was
@@ -228,7 +256,7 @@ cleared, an execution note carries the work.
 **Do not "repair" a cause-7 row with `--phase state-update`** — that is the
 g-115-8289 remedy for a genuine skip, and applying it to a close that executed no
 iteration corrupts the session counters it is meant to fix. Measured instance:
-`g-326-880`, closed bravo/cc-05 2026-09-11T18:02 while disposing a
+`g-326-880`, closed bravo 2026-09-11T18:02 while disposing a
 user-blocker-escalation finding, reported by this check the next morning as the
 single unattributed close of five.
 
@@ -278,23 +306,23 @@ finding.
 this lane ~4x (`1 of 5` became `4 of 17` on one session). Size it with an
 explicit `--limit`.
 
-Measured no-state-update rates: 10 of 91 (11.0%, cc-05) replicating 10 of 92
-(10.9%, two days earlier); 9 of 130 (6.9%, cc-02). The **sanctioned share
-inverts between boxes** — cc-05 read 8 of 10 sanctioned (true loss 2.2%), cc-02
+Measured no-state-update rates: 10 of 91 (11.0%, box A) replicating 10 of 92
+(10.9%, two days earlier); 9 of 130 (6.9%, box B). The **sanctioned share
+inverts between boxes** — box A read 8 of 10 sanctioned (true loss 2.2%), box B
 read 3 of 9 (true loss 3.8-4.6%). Neither ratio is the fleet's, and "mostly
-false alarms" must not be inherited as a prior: on cc-02 the check's output was
+false alarms" must not be inherited as a prior: on box B the check's output was
 majority true positive.
 
-Reading 2026-10-12 (zeta, cc-02, Linux 6.8.0-142-generic), one session, the 32
+Reading 2026-10-12 (zeta, box B, Linux 6.8.0-142-generic), one session, the 32
 closes its `completed_by_sid` names (`--limit 60` covers all of them; they span
 2026-09-28 to 2026-10-12 by close time — the record's `completed_at`, which only 11
 of the 32 carry, else the changelog's closing row): **4 of 32 uncounted
 (12.5%)**. By cause: 2 resolve-pass closes (cause 11, g-115-11976 and g-115-12073 —
 EXCLUDED by the classifier); 2 closes nested inside another goal's iteration (next
 section, still reported). Lost iterations — a goal whose OWN
-iteration skipped state-update: **0 of the 4**. So the not-lost share on cc-02
+iteration skipped state-update: **0 of the 4**. So the not-lost share on box B
 reads 4 of 4 here (2 of them classified by code, 2 only by forensics) against 3 of 9
-sanctioned on the earlier cc-02 reading: the ratio follows the session's mix of work
+sanctioned on the earlier box B reading: the ratio follows the session's mix of work
 (this one ran a hypothesis review and an Unblock chain), and neither number is a
 prior for the next.
 
@@ -329,6 +357,33 @@ enclosing goal's membership — no time bound. It is a daemon-endpoint change
 (`mind_api/src/endpoints/aspirations_write.py`, the complete-by unit), which is why
 it is not part of the classifier unit above. Design hazards: the anchor is
 body-keyed, and a stale one survives an autocompact that lands between phases.
+
+## Datapoints parked on g-115-12035 when it closed (2026-10-23; peers' readings, not re-verified here)
+
+g-115-12035 was the owner goal for this check's standing findings, so peers appended
+their readings to its progress_note (9.4 KB). A goal record leaves the live store 3
+days after it closes (tree node `goal-id-eviction-shelf-life`), so each shape is
+indexed here with its reporter and its owner, where one exists:
+
+- Relay-sweep closes (`peer-thread-relay-sweep --close-acked`: a `progress_note` then
+  a `status` row 5 to 8 s apart, no iteration): foxtrot 2026-10-15 (g-115-12603,
+  g-115-12605), zeta 2026-10-15 (g-115-12514, g-115-12515). Owners, all candidate:
+  g-115-12586, g-115-12610, g-115-12622.
+- Archived UNRESOLVABLE resolver goals: the pipeline record carries `archived_date`
+  and `outcome_date` but no `resolved_at` or `resolved_by`, so the cause-11 join
+  returns None: bravo 2026-10-21 (g-353-209, the id this check still lists), foxtrot
+  2026-10-22 (g-374-585, g-374-601). Owner: g-115-12441 (candidate).
+- Resolver goals whose record has no `hypothesis_id`, so the join has no key although
+  `resolved_at` precedes the close: alpha 2026-10-22 and 2026-10-23 (g-374-651,
+  g-115-13025). No owner found (g-115-11223 concerns a different checker).
+- Children closed inside an enclosing goal's claim window or pass, with no claim row
+  of their own: bravo 2026-10-16 (g-115-12551, g-115-12552, g-115-12553, inside one
+  pass of a recurring alert-triage goal), zeta 2026-10-23 (g-115-13028, inside
+  g-115-13016's claim). The class is the residue above; no goal for the
+  stamp-at-close-time fix turned up by title ("iteration anchor", "claim window").
+- Not explained by their reporters: foxtrot 2026-10-22 g-374-187 (hypothesis
+  `resolved_by` foxtrot 12 min 27 s before its first close write, still listed as
+  skipped); echo 2026-10-20 g-115-12777 and g-115-5794.
 
 ## Cross-references
 

@@ -232,6 +232,45 @@ def test_composite_seam_goes_red_when_any_one_reader_is_reverted():
                   ("def _read_queue_lines(", "def _read_queue_lines_x(")) == "decode_whole"
 
 
+def test_registry_carries_the_deletion_record_cutover():
+    """Tree-conservation plan, Phase 3 item 3b. world-delete.sh --apply waits for this store
+    and names it by string, so a rename here would leave --apply refused with argparse's
+    'invalid choice' as its only clue. The seam is the commit where owncloud_sync.py CALLS
+    the record's reader: one call-kind symbol, and no name-kind spec (guard-6244)."""
+    from _paths import PROJECT_ROOT
+    cfg = scc.STORES["deletion_record"]
+    seam = cfg["seam_commit"]
+    assert seam.startswith("4113607360")
+    assert len(seam) == 40 and all(c in "0123456789abcdef" for c in seam)
+    assert cfg["field"] == "deletion_record_seam"
+    assert cfg["per_body_carriers"] is True
+    assert scc._symbol_specs(cfg["seam_symbols"]) == [("withhold_push", "call", None)]
+    assert cfg["consumers"] == ["core/scripts/owncloud_sync.py"]
+    for c in cfg["consumers"]:
+        assert (PROJECT_ROOT / c).is_file(), c
+    wd = (PROJECT_ROOT / "core/scripts/world_delete.py").read_text(encoding="utf-8")
+    assert '"--store", "deletion_record"' in wd
+
+
+def test_deletion_record_seam_goes_red_when_the_withhold_call_is_reverted():
+    """Why the reader moved to _deletion_record.py: the call predicate also matches a def
+    line, so with the def beside the call a reverted call still read as routed. Positive
+    control on the file as it sits; reverting the call must leave it unrouted (a def moved
+    back into the file fails here too); an edit beside the call must still route."""
+    from _paths import PROJECT_ROOT
+    path = "core/scripts/owncloud_sync.py"
+    specs = scc._symbol_specs(scc.STORES["deletion_record"]["seam_symbols"])
+    text = (PROJECT_ROOT / path).read_text(encoding="utf-8")
+    assert scc._calls_any_symbol(text, specs, path) == "withhold_push"
+    call = "_deletion_record.withhold_push("
+    assert text.count(call) == 1
+    assert scc._calls_any_symbol(text.replace(call, "_deletion_record.legacy_push("),
+                                 specs, path) is None
+    control = text.replace("HONORS_DELETION_RECORD = True", "HONORS_DELETION_RECORD = 1")
+    assert control != text
+    assert scc._calls_any_symbol(control, specs, path) == "withhold_push"
+
+
 def test_gzip_still_routes_the_raw_reader_that_swapped_to_decode_whole():
     """ U3 swapped aspirations_write's raw decode_response call for decode_whole (the
     codec's decode plus the composite join). Without a scoped spec for it the gzip entry loses

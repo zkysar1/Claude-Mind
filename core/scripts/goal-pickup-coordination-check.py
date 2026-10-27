@@ -39,7 +39,7 @@ working tree is shared (guard-741): with no partner in_flight, uncommitted files
 are this agent's own WIP and flagging them would be a self-false-positive.
 
 WHY SURFACE-BASED, NOT AUTHOR-BASED: every agent in this repo commits under the
-SAME git identity (`zkysar1`); the agent is encoded in the commit-subject SCOPE
+SAME git identity (one shared handle); the agent is encoded in the commit-subject SCOPE
 (`feat(g-115-697): ...`), never in `%an`. So author attribution cannot
 distinguish a partner's commit from the agent's own. Surface overlap (committed
 files ∩ goal-affected paths, or commit-subject keywords ∩ goal-title keywords)

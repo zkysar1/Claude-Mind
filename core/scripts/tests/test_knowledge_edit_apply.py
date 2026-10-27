@@ -557,6 +557,36 @@ def test_a_guardrail_edit_supersedes_the_rule_it_corrects(world, monkeypatch, ca
     assert store.calls[0][2]["allow_near_dup"] is True
 
 
+def test_the_projection_names_the_source_the_applier_stamps():
+    """The cut lets a ``member-edit`` successor in on its source (), so the two names
+    must be one string."""
+    from knowledge_projection import MEMBER_EDIT_SOURCE
+    assert apply_mod.TRIGGER_SOURCE == MEMBER_EDIT_SOURCE
+
+
+def test_a_correction_of_a_guardrail_the_resident_filed_stays_reachable(world, monkeypatch, capsys):
+    """: the guardrail is shown on the resident's mark, not on its category. The
+    successor the applier writes has ``source`` member-edit and the same slug, and it must stay
+    shown, or the correction would vanish from the member's own view the moment it landed."""
+    path = world / "guardrails.jsonl"
+    rows = [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln]
+    rows[0].update(category="scout-quorum", source="autonomous-research")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    old, new = _handle("guardrail", "guard-1"), _handle("guardrail", "guard-3")
+    assert old in {r.get("handle") for r in _bundle(world).guardrails}, "shown on the mark alone"
+
+    monkeypatch.setattr(_rt, "rt_call", _FakeGuardStore(world))
+    assert apply_mod.main(_guard_argv(world)) == 0, capsys.readouterr().err
+    rows = {r.get("handle"): r for r in _bundle(world).guardrails}
+    assert old not in rows and rows[new]["rule"] == "Paint widgets green."
+    # The successor is itself correctable: a second edit from the new view lands the same way.
+    second = apply_mod.main(["--handle", new, "--op", "edit", "--text", "Paint them red.",
+                             f"--base={_base(world, 'guardrail', 'guard-3')}", "--apply"])
+    assert second == 0, capsys.readouterr().err
+    final = {r.get("handle"): r for r in _bundle(world).guardrails}
+    assert new not in final and final[_handle("guardrail", "guard-4")]["rule"] == "Paint them red."
+
+
 def test_an_in_process_caller_reads_the_new_handle_from_its_report(world, monkeypatch, capsys):
     """The drain records this handle for the member, so their list can follow the rule."""
     monkeypatch.setattr(_rt, "rt_call", _FakeGuardStore(world))

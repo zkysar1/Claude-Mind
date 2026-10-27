@@ -12,7 +12,7 @@ These are NOT stop conditions (the loop MUST continue through them):
 - All goals blocked → constraint-aware aspiration generation → evolution gap analysis → research → reflection → wait 5 min only as last resort (precheck reprobes blockers each cycle)
 - API rate limit → cooldown 60s → retry
 - Running out of ideas → reflect, replay, research
-- Wanting to ask a question → pending-questions.yaml, execute default_action, continue
+- Wanting to ask a question → file it as a goal (pending-questions-add.sh), execute default_action, continue
 - Unsure whether to push/deploy → just do it
 - "What should I focus on next?" → the loop selects. Never ask.
 

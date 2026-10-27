@@ -13,8 +13,16 @@
 # Usage:
 #   bash core/scripts/backend-cat.sh cat  <path> [--local]   # store content (--local = mirror as-is)
 #   bash core/scripts/backend-cat.sh list <dir>              # one entry name per line
-#   bash core/scripts/backend-cat.sh head <path>             # backend, exists, version/ETag, size, local-mirror drift
-#   bash core/scripts/backend-cat.sh head <path> --exit-on-drift   # same, but the verdict becomes the EXIT CODE
+#   bash core/scripts/backend-cat.sh head <path>             # backend, exists, version/ETag, size, local-mirror drift, sync baseline
+#   bash core/scripts/backend-cat.sh head <path> --exit-on-drift   # same, but the store-vs-local verdict becomes the EXIT CODE
+#
+# THE BASELINE LINE (). guard-7421 checks THREE copies after each
+# own-cloud write: store, local, and the sync manifest's baseline md5. `head`
+# prints the third beside the other two, with a verdict naming which side moved:
+# AGREE · BASELINE-DIFFERS (store == local; owncloud-flush.sh re-stamps it) ·
+# STORE-AHEAD (local == baseline: the store moved on, nothing of yours is lost) ·
+# LOCAL-AHEAD (store == baseline: your write has not landed) · BOTH-DIVERGED.
+# The exit code still answers store vs local only, so it reads as before.
 #
 # Paths: absolute, `world/...` / `meta/...` virtual prefixes (resolved via
 # _paths.sh — never relative to cwd; see .claude/rules/path-resolution.md),
@@ -114,6 +122,45 @@ else:
 
 b = get_backend()
 
+_THREE_WAY = {
+    "AGREE": "store, local and baseline agree",
+    "BASELINE-DIFFERS": "store and local agree but the baseline is stale: run "
+                        "owncloud-flush.sh before the next edit, or that edit "
+                        "reads both-diverged (guard-7421)",
+    "STORE-AHEAD": "local is the last reconciled state and the store moved past "
+                   "it: nothing of yours is lost, the next sweep or pull brings it",
+    "LOCAL-AHEAD": "the store still holds the last reconciled state: local "
+                   "carries a write that has not landed",
+    "BOTH-DIVERGED": "local and store both moved since the baseline: a wedge "
+                     "(/reconcile-owncloud-conflicts)",
+}
+
+
+def _baseline_leg(st, local_md5, store_eq_local):
+    """The sync manifest's baseline for `resolved` and the three-way verdict:
+    (line to print, verdict key or None). The manifest is keyed by the
+    repo-relative path (world/...), never the absolute one."""
+    from owncloud_sync import _content_matches, _load_manifest_strict, _manifest_entry
+    rel = b._rel(resolved)
+    try:
+        base = _manifest_entry(_load_manifest_strict().get(rel))[1]
+    except (OSError, ValueError) as e:
+        return f"baseline: (sync manifest unreadable: {e.__class__.__name__}: {e})", None
+    if not base:
+        return f"baseline: (no sync-manifest entry for {rel})", None
+    if store_eq_local is None:
+        return f"baseline: md5={base} [three-way n/a: store compare indeterminate]", None
+    if store_eq_local:
+        key = "AGREE" if local_md5 == base else "BASELINE-DIFFERS"
+    elif local_md5 == base:
+        key = "STORE-AHEAD"
+    elif _content_matches(st, base):
+        key = "LOCAL-AHEAD"
+    else:
+        key = "BOTH-DIVERGED"
+    return f"baseline: md5={base} [{key} — {_THREE_WAY[key]}]", key
+
+
 if sub == "cat":
     # Diagnostic reads must be PURE (). read_text(force_fresh=True)
     # routes through _refresh, which (a) downloads S3 INTO the local mirror
@@ -158,6 +205,7 @@ elif sub == "head":
     # Only consulted under --exit-on-drift; the default stays exit 0 so every
     # existing caller of `head` is byte-for-byte unaffected.
     exit_on_drift = os.environ.get("BC_EXIT_ON_DRIFT", "0") == "1"
+    three_way = None
     if b.name == "local":
         print("local:    (local backend — the file IS the store)")
         drift_rc = 0          # drift is unrepresentable here, not merely absent
@@ -215,6 +263,12 @@ elif sub == "head":
                 verdict = "DRIFT — local mirror differs from store"
                 drift_rc = 3
             print(f"local:    size={lst.st_size} md5={local_md5} [{verdict}]")
+            try:
+                line, three_way = _baseline_leg(st, local_md5,
+                                                {0: True, 3: False}.get(drift_rc))
+            except Exception as e:  # the leg is advisory; never mask the compare above
+                line = f"baseline: (lookup failed: {e.__class__.__name__}: {e})"
+            print(line)
         except FileNotFoundError:
             print("local:    (no local mirror file)")
             drift_rc = 4
@@ -222,7 +276,19 @@ elif sub == "head":
             print(f"local:    (probe failed: {e.__class__.__name__}: {e})")
             drift_rc = 4
     if exit_on_drift and drift_rc:
-        if drift_rc == 3:
+        if drift_rc == 3 and three_way == "STORE-AHEAD":
+            # The baseline proves the direction (): the store moved,
+            # this mirror did not. The did-not-land remedy below would push the
+            # stale bytes, and its fence passes on the current ETag.
+            print(
+                "backend-cat: STORE AHEAD OF THE LOCAL MIRROR — not a lost "
+                "write. Local equals the sync baseline, so this box's last write "
+                "landed and a newer store version followed it; the next sweep "
+                "(stale-pull) or owncloud-pull.sh brings it down. Do NOT push the "
+                "local bytes: a fenced mirror_put would pass and DESTROY the newer "
+                "store version.",
+                file=sys.stderr)
+        elif drift_rc == 3:
             # Name the remedy at the point of failure. A caller that only ever
             # sees "rc=3" has to go find guard-4778; the wedge this flag exists
             # to catch stayed unfixed for 4 days precisely because nothing said
@@ -246,4 +312,9 @@ elif sub == "head":
                 "nothing was verified.",
                 file=sys.stderr)
         sys.exit(drift_rc)
+    if exit_on_drift and three_way == "BASELINE-DIFFERS":
+        print("backend-cat: store and local agree but the sync baseline is "
+              "stale — run owncloud-flush.sh before the next edit of this file, "
+              "or that edit reads both-diverged (guard-7421). Exit 0: the mirror "
+              "does match the store.", file=sys.stderr)
 PYEOF

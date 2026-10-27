@@ -84,7 +84,7 @@ TEMP_CITE_RE = re.compile(r"agents/[A-Za-z0-9_-]+/temp/[^\s\"',;)\]`>]*[^\s\"',;
 # exit" — UNREACHABLE while these are counted. It also inflates this ratchet.
 #
 # REJECT the whole match; do NOT exclude the metacharacters from TEMP_CITE_RE's
-# character class. Measured 2026-08-31 (bravo, cc-05) on ONE 60.5 MB / 1659-file
+# character class. Measured 2026-08-31 (bravo) on ONE 60.5 MB / 1659-file
 # corpus snapshot per guard-2201: class-exclusion TRUNCATES at the metacharacter
 # and INVENTS 9 new stub paths (`.../-*.md` -> `.../-`), which
 # look like real paths and are worse than the globs they replace. A post-filter

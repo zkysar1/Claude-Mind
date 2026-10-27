@@ -64,7 +64,7 @@ TESTS_DIR = SCRIPT_DIR / "tests"          # last-resort fallback; see _testpaths
 # already does for the invisible-suite and domain halves. It is a way to run
 # them in a fresh process that has not just executed ~8,000 other tests.
 #
-# WHY, measured 2026-07-31 (cc-02 / Linux 6.8.0-136-generic, own-cloud, live
+# WHY, measured 2026-07-31 (Linux 6.8.0-136-generic, own-cloud, live
 # fleet). mind_api/tests is daemon-heavy: its tests spawn a real daemon and
 # talk to it over HTTP. It sorts LAST, so in the chunk pool it always runs
 # after everything else, and there it fails en masse -- 411 failures at
@@ -109,7 +109,7 @@ DEFERRED_TESTPATHS = set()
 # chunked pytest half alone. That verdict is HONEST about the population it
 # read, which is exactly what makes it dangerous: nothing in its output named
 # what it declined to look at, so a "0 genuine" read as a clean SUITE. Measured
-# 2026-08-02 (, echo, cc-03, 16 chunks): triage printed
+# 2026-08-02 (, echo, 16 chunks): triage printed
 # `2 environmental | 0 genuine` while two shell files in the pytest-invisible
 # half were red, and red SOLO -- genuine. Closing on that verdict ships past
 # real reds. This is guard-1760 (a runner reports what it RAN, never what it
@@ -813,8 +813,53 @@ def _stem_forms(path):
 
 OPEN_STATUSES = ("pending", "in-progress")
 
+# One --full read per open status. 120 s dropped the pending queue on a Windows
+# dev box (2026-10-22: that read took 160 s and returned 29.7 MB, 3,940 goals),
+# and the lookup then printed owner: NONE over a queue it never read
+# (). On Windows the bound does not stop a Git Bash child anyway
+# (guard-4375); it matters where it does.
+OWNERSHIP_QUERY_TIMEOUT_S = 300
 
-def _owning_goals(path, root, tests=()):
+# The open statuses the LAST _owning_goals call could not read, each with why.
+# _print_ownership clears it before each call and names them in its UNKNOWN line.
+_UNSEARCHED_STATUSES = []
+
+
+def _read_open_queues(root):
+    """``(rows per open status, unsearched)``: one --full read per status.
+
+    Split out of `_owning_goals` (g-115-13120) so a caller with many reds reads
+    the queues ONCE: on a Windows dev box the pending read alone took 160 s
+    (2026-10-22), and run-scoped-suite --triage asks about every red. A status
+    that does not answer is named in `unsearched` and contributes no rows.
+    """
+    from _runtime_bash import bash_cmd  # guard-580 (never bare "bash") + guard-581 (.as_posix())
+    queues, unsearched = [], []
+    for status in OPEN_STATUSES:
+        try:
+            r = subprocess.run(
+                bash_cmd(SCRIPT_DIR / "aspirations-query.sh",
+                         "--goal-status", status, "--full"),
+                capture_output=True, text=True, cwd=str(root),
+                timeout=OWNERSHIP_QUERY_TIMEOUT_S)
+        except Exception as exc:
+            unsearched.append("%s (%s)" % (status, type(exc).__name__))
+            continue
+        if r.returncode != 0:
+            unsearched.append("%s (rc=%s)" % (status, r.returncode))
+            continue
+        try:
+            rows = json.loads(r.stdout or "[]")
+        except Exception:
+            unsearched.append("%s (unparseable output)" % status)
+            continue
+        if isinstance(rows, dict):
+            rows = rows.get("goals") or rows.get("results") or []
+        queues.append(rows or [])
+    return queues, unsearched
+
+
+def _owning_goals(path, root, tests=(), queues=None):
     """Open goals in EITHER queue that name this test, in ANY narrative field.
 
     SEARCHING TITLES ALONE IS NOT ENOUGH, and this cost a near-duplicate filing
@@ -910,31 +955,18 @@ def _owning_goals(path, root, tests=()):
     A goal that cites a node id as EVIDENCE (a fixture, a measurement of another
     goal's red) still reads as its owner: token scanning cannot see intent, and
     the reader-side rule guard-6985 stays in force.
+
+    ``queues`` is a `_read_open_queues` result to scan instead of reading again
+    (g-115-13120); None reads them here, as every caller did before.
     """
-    from _runtime_bash import bash_cmd  # guard-580 (never bare "bash") + guard-581 (.as_posix())
     forms = _stem_forms(path)
     full_pat = _form_pattern(forms[0])                       # test_<stem>
     weak_pats = [_form_pattern(f) for f in forms[1:]]        # <stem> -- subsystem-wide
     test_pats = [_form_pattern(t) for t in (tests or ()) if t]
     seen, exact, partial, weak = set(), [], [], []
     rows_scanned = 0
-    for status in OPEN_STATUSES:
-        try:
-            r = subprocess.run(
-                bash_cmd(SCRIPT_DIR / "aspirations-query.sh",
-                         "--goal-status", status, "--full"),
-                capture_output=True, text=True, cwd=str(root), timeout=120)
-        except Exception:
-            continue
-        if r.returncode != 0:
-            continue
-        try:
-            rows = json.loads(r.stdout or "[]")
-        except Exception:
-            continue
-        if isinstance(rows, dict):
-            rows = rows.get("goals") or rows.get("results") or []
-        rows = rows or []
+    status_rows, unsearched = queues if queues is not None else _read_open_queues(root)
+    for rows in status_rows:
         rows_scanned += len(rows)
         for g in rows:
             gid = g.get("goal_id") or g.get("id")
@@ -957,6 +989,14 @@ def _owning_goals(path, root, tests=()):
             elif any(p.search(head) for p in weak_pats):
                 seen.add(gid)
                 weak.append(row)
+    _UNSEARCHED_STATUSES[:] = unsearched
+    if unsearched and not exact:
+        # An open queue went unread (). Without this, one failed status
+        # out of two still printed owner: NONE over the goals that were never
+        # scanned, and a partial or weak hit can be outranked by an exact owner in
+        # the unread queue. rows_scanned 0 is the caller's UNKNOWN branch. An exact
+        # owner found in a queue that DID answer is positive evidence and stands.
+        return [], 0
     # Exact wins outright when it matches ANYTHING; each lower strength is a
     # fallback, never a supplement (guard-1801 -- a shared name is not ownership).
     if exact:
@@ -1113,14 +1153,20 @@ def _print_ownership(path, root, indent="      ", tests=()):
     scanning for "owner:" cannot mistake a file mention for a tracked red
     (g-115-10242). The triage caller keys its buckets on the same strength.
     """
+    del _UNSEARCHED_STATUSES[:]
     owners, rows_scanned = _owning_goals(path, root, tests=tests)
     commits = _recent_commits(path, root)
     if rows_scanned == 0:
         # Not "nobody owns this" -- "nobody was asked". Both failure paths in
         # _owning_goals return an empty list, so without this branch a
         # daemon-unreachable query reads as a clean true negative.
-        print("%sowner: UNKNOWN -- ownership query returned no goals at all "
-              "(instrument failure, not evidence)" % indent)
+        if _UNSEARCHED_STATUSES:
+            print("%sowner: UNKNOWN -- NOT searched, the read did not answer: %s "
+                  "(instrument failure, not evidence)"
+                  % (indent, ", ".join(_UNSEARCHED_STATUSES)))
+        else:
+            print("%sowner: UNKNOWN -- ownership query returned no goals at all "
+                  "(instrument failure, not evidence)" % indent)
         owners = None
     elif owners:
         for gid, status, title, strength in owners:
@@ -1251,7 +1297,7 @@ def triage(out, root, env):
         elif owners:
             # A file mention or a subsystem name is not ownership (guard-1801).
             # Before  these rows suppressed filing exactly like an
-            # owner -- 79 WEAK hits counted as ownership on the 2026-09-10 cc-13
+            # owner -- 79 WEAK hits counted as ownership on the 2026-09-10
             # run while five fixture reds sat unfiled -- so they get their own
             # bucket: neither filed on the instrument's say-so nor suppressed.
             genuine_verify.append((path, [o[0] for o in owners]))
@@ -1881,9 +1927,9 @@ def rotate_prior_logs(out):
 # fleet's live daemon; every daemon-backed
 # test then fails `REFUSED: recycle/spawn requested from inside pytest`: a
 # large, authoritative-looking count that is PURE ENVIRONMENT. Measured as a
-# one-variable pre-registered control (bravo cc-05 2026-09-03: 3 daemon kills +
+# one-variable pre-registered control (bravo 2026-09-03: 3 daemon kills +
 # 12 stale-port errors in the worktree vs 0 and 0 for the SAME suite/commit/box
-# in the main repo); reproduced alpha cc-04 2026-09-04.
+# in the main repo); reproduced alpha 2026-09-04.
 #
 # WHICH PROCESS KILLS IS UNKNOWN (, 2026-09-10). This comment named
 # mind-api-start.sh _sweep_orphan_daemons; that function has had ZERO
@@ -2064,7 +2110,7 @@ def main(argv=None):
     # Chunk logs are exactly that shape: line ~1027 opens the log and holds the fd
     # across a multi-minute subprocess.run(stdout=fh).
     #
-    # Measured 2026-08-17 (alpha, hostname cc-04, uname -r 6.8.0-137-generic,
+    # Measured 2026-08-17 (alpha, uname -r 6.8.0-137-generic,
     # own-cloud). Paired control, same producer and flags, ~1 min apart:
     #   redirect into agents/<agent>/temp/ -> 0 bytes, rc=0
     #   redirect into tempfile.gettempdir() -> 129,157 bytes, rc=0
@@ -2124,7 +2170,7 @@ def main(argv=None):
 
     # ONE run per log dir, always. --triage globs chunk-*.log, so a leftover
     # chunk from an earlier run at a DIFFERENT --chunks count silently joins the
-    # evidence for this one. MEASURED 2026-07-31 (echo, cc-03) on this feature's
+    # evidence for this one. MEASURED 2026-07-31 (echo) on this feature's
     # own first live use: a 16-chunk run left chunk-16..19 behind from a 20-chunk
     # run 7.5h earlier, and --triage read 20 logs for a 16-chunk run. Those four
     # happened to carry no FAILED lines, so the verdict was right by luck -- a
@@ -2246,7 +2292,7 @@ def main(argv=None):
     # computed AT LAUNCH, so a merge landing mid-run hands later chunks paths
     # that may no longer exist -- chunk 00 runs against one tree and the rest
     # against another, and the TOTAL is a mixed-tree number that means nothing.
-    # Measured 2026-08-18 on cc-07: the worker loop's Phase -0.3 pull integrated
+    # Measured 2026-08-18 on a fleet box: the worker loop's Phase -0.3 pull integrated
     # 4 origin commits mid-run, two of them DELETING files the later chunks had
     # already been handed. DETECT, do not prevent: the runner cannot own the
     # loop's pull policy, but it can refuse to certify a run whose tree moved.
@@ -2273,7 +2319,7 @@ def main(argv=None):
         # summary line. _parse_counts then reads (0,0,0) from every chunk log and
         # the whole verdict path silently computes from nothing, while the run
         # still exits 0 and still prints dots to [100%] so it looks healthy.
-        # Measured both directions on cc-02 2026-08-29: with -q, zero lines match
+        # Measured both directions on a fleet box 2026-08-29: with -q, zero lines match
         # "[0-9]+ passed"; without it, "20 passed, 2 warnings in 0.50s".
         # ARGV LENGTH IS A CHUNK'S REAL LIMIT, NOT ITS FILE COUNT ().
         # Windows CreateProcess caps a command line near 32,767 chars, so a
@@ -2603,7 +2649,7 @@ def main(argv=None):
     # nothing -- and the caller cannot tell that silence from a normal red. The
     # analysis is NOT lost: --triage re-reads the chunk logs already on disk and
     # re-runs each failing file solo, recovering the full attribution in ~1min
-    # with no re-run. Measured 2026-08-29 on cc-04 (alpha): the runner exited 1
+    # with no re-run. Measured 2026-08-29 on a fleet box (alpha): the runner exited 1
     # after only its 4 header lines, twice, and --triage then returned
     # "1 environmental | 16 genuine-owned | 0 genuine-UNOWNED" from those same
     # logs. The recovery path existed the whole time and was undocumented AT THE

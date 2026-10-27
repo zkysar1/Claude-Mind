@@ -23,13 +23,21 @@ WHY NO EDIT MAY WRITE A FIELD THE EXPOSURE PREDICATE READS
 ===========================================================
 ``knowledge_projection._exposed_knowledge`` is the single predicate deciding what a
 member can SEE and what a member can ADDRESS (rb-10157). It reads a node's ``category``
-or ``file`` and ``key``, a hypothesis's ``category`` and ``forgotten_at``, and a
-guardrail's ``category`` and ``status``. An edit that wrote one of those could move the item out of the exposed set,
+or ``file`` and ``key``, a hypothesis's ``category``, ``forgotten_at``, ``source`` and
+``position``, and a guardrail's ``category``, ``status`` and ``source``. An edit that wrote one of those could move the item out of the exposed set,
 leaving the member a handle that no longer resolves: the change would be unreachable and
 unrevertable by the person who made it. So an edit writes only the text field, and
 :func:`plan_knowledge_edit` checks its own output against :data:`EXPOSURE_READ_FIELDS` at
 runtime, because the table is what a future editor changes. Leaving the exposed set is
 ``forget``'s whole purpose, and it is the only operation allowed to do it.
+
+One read is deliberately NOT in the table. For a record the resident filed, the predicate
+also reads its text for a framework goal id (a guardrail's ``rule``, a hypothesis's
+``title`` and ``prediction``; ``knowledge_projection.is_resident_authored``). A guardrail's
+``rule`` is the very field an edit changes, so listing it would refuse every guardrail
+edit. It is safe because the edit lands as a retired record plus a ``member-edit``
+successor, which the predicate lets in on its ``source`` before it reads any text, so the
+correction stays reachable. A hypothesis edit writes ``claim``, which the probe never reads.
 
 One store lands an edit by replacement. A guardrail's ``rule`` is immutable, so the
 applier retires the guardrail and adds a successor carrying the new rule in the same
@@ -68,7 +76,9 @@ EDIT_FIELDS: dict[str, str] = {"node": "body", "hypothesis": "claim", "guardrail
 #: The fields ``knowledge_projection._exposed_knowledge`` reads. No edit may write any of
 #: them; see the module docstring. ``forgotten_at`` is the hypothesis marker a forget stamps
 #: (``knowledge_projection.FORGOTTEN_FIELD``; a test ties the two names together).
-EXPOSURE_READ_FIELDS = frozenset({"category", "file", "forgotten_at", "key", "status"})
+EXPOSURE_READ_FIELDS = frozenset(
+    {"category", "file", "forgotten_at", "key", "position", "source", "status"}
+)
 
 #: Longest accepted member text. A wiki page is the longest item, so the cap is sized for
 #: a page rather than for a one-line rule; the transport enforces its own bound upstream.

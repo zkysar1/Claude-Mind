@@ -39,7 +39,7 @@ This sub-skill implements Mode 2 of `/reflect`. It is invoked by the parent `/re
 # BOTH stages are REQUIRED. `--stage resolved` alone is a SURVIVORSHIP FILTER:
 # `resolved` is the small live holding area and records migrate to `archived`
 # as they age, so most scoreable records sit in `archived`. Measured
-# 2026-08-04T03:33 (bravo, hostname cc-05, uname -r 6.8.0-136-generic):
+# 2026-08-04T03:33 (bravo, uname -r 6.8.0-136-generic):
 # resolved 86 vs archived 829 — resolved is 9.4% of the 915-record store.
 # Pattern MINING is the worst possible consumer of that filter: a "recurring
 # pattern" needs 3+ instances (Step 2), and mining 9.4% of the corpus both

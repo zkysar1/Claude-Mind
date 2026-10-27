@@ -156,6 +156,20 @@ def test_store_lane_finds_known_credential_names_not_an_empty_set(box):
     assert r.returncode == 1
 
 
+def test_a_crlf_listing_still_reads_every_agent(box):
+    """The real lister prints with CRLF on Windows (). Written as bytes,
+    so the CR reaches the scanner on every platform: a kept CR turned each
+    agents/<name>/temp lookup into an absence, and the run still read CLEAN."""
+    (box.store / "agents.txt").write_bytes(b"alpha\r\nbravo\r\n")
+    (box.store / "agents__alpha__temp.txt").write_bytes(b".gitkeep\r\n.tok\r\n")
+    (box.store / "agents__bravo__temp.txt").write_bytes(b".probe-pw\r\nx.json\r\n")
+    box.local("alpha", ".gitkeep")
+    r = box.scan()
+    flagged = {m["path"] for m in HIT.finditer(r.stdout)}
+    assert flagged == {"agents/alpha/temp/.tok", "agents/bravo/temp/.probe-pw"}, r.stdout
+    assert "across 2 agent temp dir(s)" in r.stdout
+
+
 def test_agents_without_a_temp_subtree_are_named_not_counted(box):
     _fleet_fixture(box)
     box.local("alpha", ".gitkeep")

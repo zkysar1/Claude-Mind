@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: the S3 verbs below are the SUBJECT of the probe (it
-# proves an object-store endpoint is reachable and writable through the
-# production client), not an incidental cloud reference.
-"""Own-cloud endpoint round-trip probe (g-372-07 outcome 2; g-372-08 outcome 1).
+"""Own-cloud endpoint round-trip probe ( outcome 2;  outcome 1).
 
 Proves, from THIS box and through PRODUCTION'S client, that the object store
 the environment currently selects is reachable and round-trips a write:
@@ -16,7 +13,7 @@ about the bucket). It would fail the very positive control this probe
 exists to provide, while put/head/get/delete under the env prefix succeed.
 
 THE CLIENT IS PRODUCTION'S CLIENT. Like object-store-conformance.py this does
-not build its own boto3 client: it constructs an ``OwnCloudBackend`` via
+not build its own SDK client: it constructs an ``OwnCloudBackend`` via
 ``from_env`` and uses ``backend.s3`` / ``backend.bucket``, so the endpoint
 override (``STORAGE_S3_ENDPOINT_URL``), the scoped credentials and the
 transport Config are exactly what the daemon on this box will use. Selecting

@@ -78,11 +78,12 @@ Measured 2026-09-23 (g-001-04, window since 2026-09-22T11:16:58):
 Coverage: `resolved_at` is present on 167 of 168 scoreable records with `outcome_date` >=
 2026-09-01. The one without it carries `resolved_by` but no `resolved_at`, so it was resolved on a
 path that did not run the stamp. It falls on the measured window's boundary day: a date-floor
-fallback would have counted it and printed 4 CONFIRMED against the +3 delta. The digest builder's
-window key is tracked by g-115-10706.
+fallback would have counted it and printed 4 CONFIRMED against the +3 delta. The digest builder
+(`completion_digest.py`) applies this rule as of g-115-10706 and prints the UNPLACEABLE count beside
+its Learning line.
 
 Non-scoreable outcomes are a different population, and a `resolved_at` window drops most of them.
-Re-measured 2026-09-24 (zeta, cc-02, g-001-04; same `outcome_date >= 2026-09-01` scope, resolved and
+Re-measured 2026-09-24 (zeta, g-001-04; same `outcome_date >= 2026-09-01` scope, resolved and
 archived stages): scoreable 184 of 185 (the same one record); EXPIRED 1 of 54; UNRESOLVABLE 35 of 72.
 - EXPIRED lacks the stamp BY DESIGN. The `archive_sweep` expiry branch (`pipeline_write.py:1550-1590`)
   writes it straight to `archived` as a non-resolution and calls no stamp. Window EXPIRED on
@@ -204,7 +205,7 @@ inferring which sense was meant.
 is the replacement model" and "prediction disconfirmed, nothing replaced". Any
 analysis that reads `CORRECTED` as *"a correction was learned"* over-counts, and
 the two senses are not separable by any field — only by reading
-`outcome_detail`. Measured 2026-09-05 (zeta, cc-02, union of `resolved` +
+`outcome_detail`. Measured 2026-09-05 (zeta, union of `resolved` +
 `archived` = 1,644 records): **52 records (3.2%) carry a hand-written REFUTED
 note**, 30 of them filed `CORRECTED`, written by **all five agents** (alpha 12,
 zeta 10, echo 6, bravo 6, foxtrot 2, +16 unattributed), spanning to that same

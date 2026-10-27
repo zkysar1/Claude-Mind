@@ -177,7 +177,7 @@ The build roadmap's value spine (Steps 2.1-2.3) defines three transitions:
 
 > **THE THREE LINES ABOVE ARE THE DESIGN TARGET. THE BUILT CODE GATES ON A
 > DIFFERENT VARIABLE, SO `COMMONS_POLICY=selective` FIRES NOTHING** (measured
-> 2026-08-27, alpha, cc-07 -- g-368-12). T1+T3+T2 ARE built and wired, in one
+> 2026-08-27, alpha -- g-368-12). T1+T3+T2 ARE built and wired, in one
 > function: `lib/commons/value-spine.ts::ingestWorlds` (Lodestar-Web-App) runs
 > `generalize()` and contributes the output under `channel: 'generalized'`. But
 > its T3 gate is `policyToTier()`, which branches on the literals `'shared'` /
@@ -195,7 +195,7 @@ The build roadmap's value spine (Steps 2.1-2.3) defines three transitions:
 
 `COMMONS_POLICY` is declared in `.env.example` (value `private`) as of
 2026-08-25 -- it was NOT there before that date, though this section claimed it
-was since 2026-06-02. Measured on cc-04: the key was absent from BOTH
+was since 2026-06-02. Measured on one box: the key was absent from BOTH
 `.env.example` and `.env.local`, so the dial could only ever be the fail-closed
 default. Do not re-derive a status claim from this section without re-grepping.
 

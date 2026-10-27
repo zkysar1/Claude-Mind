@@ -72,4 +72,18 @@ _gate goal-claim-commit-gate $PY "$REPO/core/scripts/goal-claim-commit-gate.py" 
 # inside the gate (MERGE_HEAD). Terms: core/config/domain-term-blocklist.txt.
 _gate domain-leak-commit-gate $PY "$REPO/core/scripts/domain-leak-commit-gate.py" --commit-msg-file "$MSG_FILE"
 
+# Gate M4: domain border wall, MARKER-GROWTH half (g-115-10050 outcome 2,
+# 2026-10-22). Refuses a commit that RAISES the number of files claiming the
+# `domain-leak-exempt` marker under the shipped tier — the population M3's
+# wall skips per blocklist term, which grew ~two opt-outs a day uncounted
+# (bravo, cc-13, 2026-09-15). Growth only (guard-1426): removing or swapping
+# opt-outs is always allowed, so the ratchet can only go down. Counts DISTINCT
+# files (the census key in meta/audit-baselines.yaml, unit 1), read from the
+# staged index and HEAD, so a pathspec commit's GIT_INDEX_FILE is seen. Same
+# trailer-and-ledger bypass as M3 — it lives HERE for the same reason:
+#   domain-leak-marker-override: <why a new opt-out is justified>
+# audited to world/override-bypass-ledger.jsonl. Merge commits are skipped
+# inside the gate (MERGE_HEAD).
+_gate domain-leak-marker-growth-gate $PY "$REPO/core/scripts/domain-leak-marker-growth-gate.py" --commit-msg-file "$MSG_FILE"
+
 exit 0

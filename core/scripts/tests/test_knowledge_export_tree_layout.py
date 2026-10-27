@@ -248,3 +248,388 @@ def test_known_cause_hollow_bundle_still_refuses_when_a_prior_bundle_would_be_lo
 
     assert rc == 2, rc
     assert json.loads(out.read_text(encoding="utf-8")) == {"previous": "good"}
+
+
+# --- both layouts at once ()------------------------------------------------
+#
+#  made the exporter find the index in EITHER layout, and selected the first one that
+# has an index. That left the case where BOTH have one: the provisioner seeds the framework
+# layout with the three root headings and no notes, the resident keeps writing into the other
+# layout, and the seed shadowed every note (164 in 11 sidecar vessels, 12 in the internal demo
+# env, ). The export now reads every layout that has an index.
+
+SEED_ROOTS = ("execution", "intelligence", "performance")
+SECRET = "layout-test-secret"
+ENV_ID = "layout-test-env"
+
+
+def _plant_seeded_framework_layout(world: Path) -> Path:
+    """The framework layout as the provisioner seeds it: three root headings, no notes."""
+    tree_dir = world / "knowledge" / "tree"
+    tree_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["nodes:"]
+    for root in SEED_ROOTS:
+        lines += [
+            f"  {root}:",
+            f"    file: {root}.md",
+            f"    summary: Empty - {root} will grow as the resident learns.",
+            "    parent: root",
+            "    children: []",
+        ]
+        (tree_dir / f"{root}.md").write_text(f"# {root.title()}\n\nSeeded root.\n", encoding="utf-8")
+    (tree_dir / "_tree.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return tree_dir
+
+
+def _plant_resident_list_layout(world: Path, topics: list[str]) -> Path:
+    """The other layout as a resident writes it by hand: a LIST of ``topic:`` / ``file:`` /
+    ``summary:`` entries, no ``key:``, each with its article beside the index."""
+    tree_dir = world / "tree"
+    (tree_dir / "intelligence").mkdir(parents=True, exist_ok=True)
+    lines = ["nodes:"]
+    for topic in topics:
+        lines += [
+            f"  - topic: {topic}",
+            f"    file: intelligence/{topic}.md",
+            f"    summary: About {topic}.",
+        ]
+        (tree_dir / "intelligence" / f"{topic}.md").write_text(
+            f"---\ntitle: {topic}\n---\n\nBody of {topic}.\n", encoding="utf-8"
+        )
+    (tree_dir / "_tree.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return tree_dir
+
+
+def _write_index(tree_dir: Path, text: str) -> None:
+    tree_dir.mkdir(parents=True, exist_ok=True)
+    (tree_dir / "_tree.yaml").write_text(text, encoding="utf-8")
+
+
+def test_seeded_framework_index_does_not_hide_a_populated_list_layout(tmp_path: Path) -> None:
+    """The internal demo env's shape: 3 roots in one layout, 12 resident notes in the other.
+
+    Before the fix this exported 3 nodes. The load-bearing halves are the key and title
+    assertions — the list branch read only ``key:``, so lifting the shadow alone published
+    twelve nodes named ''.
+    """
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_seeded_framework_layout(world)
+    topics = [f"note-{i:02d}" for i in range(1, 13)]
+    _plant_resident_list_layout(world, topics)
+
+    nodes = ke.read_tree_nodes(world)
+
+    assert len(nodes) == 15, [n["key"] for n in nodes]
+    assert all(n["key"] and n["title"] for n in nodes), [(n["key"], n["title"]) for n in nodes]
+    assert {n["key"] for n in nodes} == set(SEED_ROOTS) | set(topics)
+    by_key = {n["key"]: n for n in nodes}
+    assert all(f"Body of {t}." in by_key[t]["body"] for t in topics)
+    assert ke.build_bundle(world, _SCRIPTS.parent.parent, env={}).counts()["tree"] == 15
+
+
+@pytest.mark.parametrize("layout", [("knowledge", "tree"), ("tree",)])
+def test_a_single_layout_exports_the_same_nodes_as_before(tmp_path: Path, layout: tuple[str, ...]) -> None:
+    """One layout holding an index is read exactly as it was, and the writers' view of the same
+    nodes differs from the export's by the name of the layout and by nothing else (g-374-951)."""
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_tree(world, *layout)
+
+    nodes = ke.read_tree_nodes(world)
+
+    writer_nodes = ke._read_item_stores(world, for_writer=True)[0]
+    assert writer_nodes == [{**node, "layout": "/".join(layout)} for node in nodes]
+    assert ke._read_item_stores(world)[0] == nodes, "the export's own view carries no layout"
+    assert len(nodes) == 1
+    node = nodes[0]
+    assert node["key"] == "widget-service-latency"
+    assert node["title"] == "Widget service latency"
+    assert node["summary"] == "One measured note about widget-service latency."
+    assert node["body"].strip() == "A note."
+    assert node["category"] == "intelligence/widget-service/latency.md"
+    assert node["last_updated"] == "2026-08-26"
+
+
+def test_the_framework_layout_wins_a_key_clash(tmp_path: Path) -> None:
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_tree(world, "knowledge", "tree")
+    _write_index(
+        world / "tree",
+        "nodes:\n"
+        "  widget-service-latency:\n"
+        "    file: intelligence/widget-service/latency.md\n"
+        "    summary: THE OTHER LAYOUT'S COPY.\n"
+        "  only-in-sidecar:\n"
+        "    file: intelligence/only.md\n"
+        "    summary: Only here.\n",
+    )
+
+    nodes = {n["key"]: n for n in ke.read_tree_nodes(world)}
+
+    assert sorted(nodes) == ["only-in-sidecar", "widget-service-latency"]
+    assert nodes["widget-service-latency"]["summary"] == "One measured note about widget-service latency."
+
+
+def test_entries_with_no_derivable_key_never_clash(tmp_path: Path) -> None:
+    """An empty key is the absence of an identity, so two of them are two nodes."""
+    world = tmp_path / "world"
+    world.mkdir()
+    _write_index(world / "knowledge" / "tree", "nodes:\n  - summary: first keyless entry\n")
+    _write_index(world / "tree", "nodes:\n  - summary: second keyless entry\n")
+
+    nodes = ke.read_tree_nodes(world)
+
+    assert [n["summary"] for n in nodes] == ["first keyless entry", "second keyless entry"]
+
+
+def test_a_list_entry_takes_its_key_from_topic_then_the_file_stem(tmp_path: Path) -> None:
+    world = tmp_path / "world"
+    world.mkdir()
+    _write_index(
+        world / "tree",
+        "nodes:\n"
+        "  - key: explicit-key\n"
+        "    topic: ignored when a key is present\n"
+        "    file: intelligence/a.md\n"
+        "  - topic: Topic Without A Key\n"
+        "    file: intelligence/b.md\n"
+        "  - file: intelligence/stem-only-note.md\n",
+    )
+
+    nodes = ke.read_tree_nodes(world)
+
+    assert [n["key"] for n in nodes] == ["explicit-key", "Topic Without A Key", "stem-only-note"]
+    assert [n["title"] for n in nodes] == ["Explicit key", "Topic Without A Key", "Stem only note"]
+
+
+def test_a_body_missing_from_its_own_layout_is_read_from_the_other(tmp_path: Path) -> None:
+    """The article sits under the other layout's directory, in either direction."""
+    world = tmp_path / "world"
+    world.mkdir()
+    framework = world / "knowledge" / "tree"
+    sidecar = world / "tree"
+    _write_index(framework, "nodes:\n  indexed-here:\n    file: intelligence/here.md\n    summary: s\n")
+    _write_index(sidecar, "nodes:\n  indexed-there:\n    file: intelligence/there.md\n    summary: s\n")
+    (sidecar / "intelligence").mkdir(parents=True)
+    (sidecar / "intelligence" / "here.md").write_text("Written beside the other index.\n", encoding="utf-8")
+    (framework / "intelligence").mkdir(parents=True)
+    (framework / "intelligence" / "there.md").write_text("Written beside the first index.\n", encoding="utf-8")
+
+    bodies = {n["key"]: n["body"].strip() for n in ke.read_tree_nodes(world)}
+
+    assert bodies == {
+        "indexed-here": "Written beside the other index.",
+        "indexed-there": "Written beside the first index.",
+    }
+
+
+def test_a_node_of_the_other_layout_resolves_to_a_record_that_names_its_layout(
+    tmp_path: Path,
+) -> None:
+    """A note the export publishes from either layout resolves, and the record says which layout
+    it lives in, because the writers (edit, forget, undo, erase) work in that directory and must
+    never settle a note against a tree it is not in (g-374-951). Until then a handle to a note of
+    the second layout resolved to nothing: the member saw a note they could not correct or forget."""
+    from knowledge_projection import item_handle
+
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_tree(world, "knowledge", "tree")
+    _plant_resident_list_layout(world, ["resident-note"])
+    env = {"KNOWLEDGE_HANDLE_SECRET": SECRET, "ENVIRONMENT_ID": ENV_ID}
+
+    bundle = ke.build_bundle(world, _SCRIPTS.parent.parent, env=env)
+    published = {row["key"]: row for row in bundle.tree}
+    assert set(published) == {"widget-service-latency", "resident-note"}
+    assert published["resident-note"]["handle"] == item_handle("node", "resident-note", SECRET, ENV_ID)
+    assert all("layout" not in row for row in published.values()), "the layout is not published"
+
+    own = ke.resolve_item(world, item_handle("node", "widget-service-latency", SECRET, ENV_ID), env=env)
+    assert own is not None and own[:2] == ("node", "widget-service-latency")
+    assert own[2]["layout"] == "knowledge/tree"
+    other = ke.resolve_item(world, item_handle("node", "resident-note", SECRET, ENV_ID), env=env)
+    assert other is not None and other[:2] == ("node", "resident-note")
+    assert other[2]["layout"] == "tree"
+    assert ke.tree_dir_for_layout(world, other[2]["layout"]) == world / "tree"
+
+
+def test_a_clashing_key_resolves_to_the_layout_the_export_published_it_from(tmp_path: Path) -> None:
+    """The framework layout wins a key clash in the export, so a handle for that key names it."""
+    from knowledge_projection import item_handle
+
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_tree(world, "knowledge", "tree")
+    _plant_tree(world, "tree")
+    env = {"KNOWLEDGE_HANDLE_SECRET": SECRET, "ENVIRONMENT_ID": ENV_ID}
+
+    hit = ke.resolve_item(world, item_handle("node", "widget-service-latency", SECRET, ENV_ID), env=env)
+
+    assert hit is not None and hit[2]["layout"] == "knowledge/tree"
+
+
+def test_a_hypothesis_whose_category_only_the_other_layout_carries_resolves(tmp_path: Path) -> None:
+    """The exposure allowlist is DERIVED from the tree, so reading the writers' tree from one layout
+    hid every hypothesis whose category only the other layout carries, though the bundle published
+    it. The resolver reads what the bundle published (rb-10157)."""
+    from knowledge_projection import item_handle
+
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_seeded_framework_layout(world)
+    _write_index(world / "tree", "nodes:\n  hive-note:\n    file: honeybees/hive.md\n    summary: About hives.\n")
+    (world / "tree" / "honeybees").mkdir()
+    (world / "tree" / "honeybees" / "hive.md").write_text("Hives hum.\n", encoding="utf-8")
+    hypothesis = {**HYPOTHESIS, "id": "2026-08-26_bees", "category": "honeybees", "claim": "Bees vote on a site."}
+    (world / "pipeline.jsonl").write_text(json.dumps(hypothesis) + "\n", encoding="utf-8")
+    env = {"KNOWLEDGE_HANDLE_SECRET": SECRET, "ENVIRONMENT_ID": ENV_ID}
+
+    handle = item_handle("hypothesis", "2026-08-26_bees", SECRET, ENV_ID)
+    published = {row.get("handle") for row in ke.build_bundle(world, _SCRIPTS.parent.parent, env=env).hypotheses}
+    assert handle in published, "positive control: the bundle publishes it"
+
+    hit = ke.resolve_item(world, handle, env=env)
+    assert hit is not None and hit[:2] == ("hypothesis", "2026-08-26_bees")
+
+
+def test_tree_dir_for_layout_resolves_only_a_known_name_whose_index_exists(tmp_path: Path) -> None:
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_tree(world, "knowledge", "tree")
+    _plant_tree(world, "tree")
+
+    assert ke.tree_dir_for_layout(world, "knowledge/tree") == world / "knowledge" / "tree"
+    assert ke.tree_dir_for_layout(world, "tree") == world / "tree"
+    # A record is data. Anything but a known name is nothing, never a path built from it.
+    for bad in (None, "", "other", "../tree", "/tmp", str(world / "tree"), "tree/", "Tree", 1, ["tree"]):
+        assert ke.tree_dir_for_layout(world, bad) is None, bad
+    (world / "tree" / "_tree.yaml").unlink()
+    assert ke.tree_dir_for_layout(world, "tree") is None, "a layout whose index is gone is not redirected"
+    assert ke.tree_dir_for_layout(world, "knowledge/tree") == world / "knowledge" / "tree"
+
+
+def test_the_non_conformant_layout_is_announced_when_a_writer_is_sent_there(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_tree(world, "tree")
+
+    assert ke.tree_dir_for_layout(world, "tree") == world / "tree"
+    assert "non-conformant" in capsys.readouterr().err
+
+
+def test_two_layouts_are_announced_by_the_export_and_not_repeated_by_a_writer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_tree(world, "knowledge", "tree")
+    _plant_resident_list_layout(world, ["resident-note"])
+
+    ke.read_tree_nodes(world)
+    err = capsys.readouterr().err
+    assert "2 tree layouts carry an index" in err
+    # The notice used to say a member's edit or forget reaches only the first layout. It reaches
+    # the layout the note lives in now, and a notice that says otherwise is a false claim (guard-417).
+    assert "reaches only" not in err
+
+    ke._read_item_stores(world, for_writer=True)
+    assert "tree layouts carry an index" not in capsys.readouterr().err
+
+
+def test_an_unreadable_layout_degrades_the_bundle_without_hiding_the_healthy_one(tmp_path: Path) -> None:
+    """Either order: the healthy layout's notes still export, and ``status`` names the failure."""
+    for broken, healthy in ((("tree",), ("knowledge", "tree")), (("knowledge", "tree"), ("tree",))):
+        world = tmp_path / ("w-" + "-".join(broken))
+        world.mkdir()
+        _plant_tree(world, *healthy)
+        _write_index(world.joinpath(*broken), "{[ this: is: not: valid: yaml")
+        status: dict[str, object] = {}
+
+        nodes = ke.read_tree_nodes(world, status=status)
+
+        assert [n["key"] for n in nodes] == ["widget-service-latency"], broken
+        assert status.get("degraded") is True, broken
+        assert str(world.joinpath(*broken)) in str(status.get("path")), broken
+
+
+def _plant_resident_guardrail(world: Path) -> None:
+    """A rule the resident filed itself, under a topic slug no tree node carries.
+
+    Shaped as the note tool writes it: ``source`` is the mark
+    ``knowledge_projection.is_resident_authored`` reads. Since g-374-947 it is exposed
+    WITHOUT the tree, so a degraded tree read no longer comes back all-zero.
+    """
+    rule = {
+        "id": "guard-1",
+        "rule": "Check the hive entrance before counting scouts.",
+        "category": "honeybee-quorum-dispersion",
+        "status": "active",
+        "source": "autonomous-research",
+    }
+    (world / "guardrails.jsonl").write_text(json.dumps(rule) + "\n", encoding="utf-8")
+
+
+def test_a_degraded_tree_that_still_yields_entries_does_not_replace_a_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal above must not hang on the degraded read coming back all-zero ().
+
+    Until then it did: the category allowlist is derived from the tree, so a tree that
+    could not be read emptied every other store, and "all four counts are zero" stood in
+    for "the tree is broken". Entries the resident filed itself are now exposed without
+    the allowlist, so the same degraded read returns counts, skips the all-zero branch, and
+    would overwrite a bundle that has its whole tree with one that has none.
+
+    The control is what keeps this test from passing for the old reason (guard-6327): a
+    refusal because the bundle was all-zero would satisfy every assertion below, so the
+    fixture is first shown to be degraded AND not all-zero.
+    """
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_malformed_tree(world)
+    _plant_stores(world)
+    _plant_resident_guardrail(world)
+
+    status: dict[str, object] = {}
+    probe = ke.build_bundle(world, tmp_path, tree_status=status)
+    assert status.get("degraded") is True, "the fixture must degrade the tree read"
+    assert probe.counts()["guardrails"] == 1, probe.counts()
+
+    out = tmp_path / "bundle.json"
+    out.write_text('{"previous": "good"}', encoding="utf-8")
+
+    rc = _run_main(monkeypatch, world, out)
+
+    assert rc == 2, rc
+    assert json.loads(out.read_text(encoding="utf-8")) == {"previous": "good"}
+
+
+def test_a_degraded_tree_that_still_yields_entries_publishes_them_when_nothing_is_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other arm of that pair: no previous bundle, so the partial bundle ships.
+
+    It carries what the resident filed and NAMES why its tree is empty. Refusing here
+    would publish nothing at all, which is strictly worse (the reasoning of
+    ``test_known_cause_hollow_bundle_publishes_when_there_is_nothing_to_preserve``).
+    """
+    world = tmp_path / "world"
+    world.mkdir()
+    _plant_malformed_tree(world)
+    _plant_stores(world)
+    _plant_resident_guardrail(world)
+
+    out = tmp_path / "bundle.json"
+    assert not out.exists(), "precondition: nothing to preserve"
+
+    rc = _run_main(monkeypatch, world, out)
+
+    assert rc == 0, rc
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["counts"]["guardrails"] == 1, payload["counts"]
+    assert payload["counts"]["tree"] == 0, payload["counts"]
+    assert payload["degraded"][0].get("error"), "a bundle without its tree must NAME its cause"

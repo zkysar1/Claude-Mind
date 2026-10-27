@@ -31,7 +31,7 @@ The sidecar follows the hoist: `goal-selector.py:6679` takes `top.get("goal_id")
 and `:7146` takes `scored[0]["goal_id"]` — both positional. `scorer-verdict-gate.py`
 (inside `aspirations-claim.sh`) then enforces that value.
 
-## Measurement (echo, cc-03, Linux 6.8.0-139-generic, 2026-09-14T00:0x)
+## Measurement (echo, Linux 6.8.0-139-generic, 2026-09-14T00:0x)
 
 Three consecutive `goal-selector.sh` runs, ~1735 candidates each:
 

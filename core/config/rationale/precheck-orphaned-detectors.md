@@ -8,7 +8,7 @@ correct, and never dispatched. The pseudocode lives in
 ## The invocation shapes are NOT guessable, and the goal that filed this got all three wrong
 
 The filing goal prescribed `--output json` (the shape its deferrable neighbours
-0.5b.10-0.5b.18 use). Measured 2026-08-26 (zeta, cc-02, 6.8.0-137-generic)
+0.5b.10-0.5b.18 use). Measured 2026-08-26 (zeta, 6.8.0-137-generic)
 against each parser BEFORE editing — `rb-538`, verify at the parser whitelist,
 never by analogy with a sibling:
 

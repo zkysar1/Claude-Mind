@@ -60,13 +60,8 @@ def _is_rule_file(file_path: str) -> bool:
 
 def _load_blocklist() -> list[str]:
     try:
-        terms = []
-        for line in BLOCKLIST_PATH.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            terms.append(line)
-        return terms
+        from _domain_terms import effective_terms  # static file + registry ids ()
+        return effective_terms(PROJECT_ROOT)
     except Exception:
         return []
 

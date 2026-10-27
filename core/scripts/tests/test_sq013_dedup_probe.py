@@ -736,6 +736,7 @@ def test_flatten_proposed_work_handles_every_measured_and_malformed_shape():
     cases = [
         ("a plain string", "a plain string"),
         ([{"title": "T", "detail": "D"}], "T D"),
+        ({"title": "T", "detail": "D"}, "T D"),  # bare dict = its one-item list form ()
         ([{"title": "T", "detail": "D", "priority": "HIGH"}], "T D"),  # priority NOT rendered
         (["one", "two"], "one two"),
         ([], ""),
@@ -1686,3 +1687,164 @@ def test_real_bundle_replay_is_the_measured_incident_not_a_green_default(
     is the 17:40 incident reproduced in-fixture."""
     monkeypatch.setattr(sq, "carried_captures", lambda description: [])
     assert [r["verdict"] for r in _carry_rows(monkeypatch)] == ["FILE"] * 7
+
+
+# --- : the STATUS axis of the corpus -----------------------------
+#
+# Two halves, and either alone changes nothing. The prescribed query omitted
+# 1044 of 5240 goals (1021 candidate, 21 superseded, 2 blocked;
+# 2026-10-25), AND the probe's own tuples dropped a candidate owner that WAS fed
+# to it (echo, same day: 1,029 candidates fed and FILE; the one goal flipped to
+# pending and DECLINE). Both halves are pinned below, and the classification is
+# pinned to the lifecycle so a new status cannot be forgotten a fourth time
+# (guard-4938, third amendment). Plain loops and no pytest import, as above:
+# this module is run both by pytest and directly.
+
+import aspirations  # noqa: E402  (the owner of the lifecycle status sets)
+
+STATUS_OWNER = dict(COMPLETED_OWNER, id="g-326-720")
+
+
+def test_an_owner_in_any_lifecycle_status_is_seen_while_control_still_files():
+    """THE BEHAVIOUR, per status. A DECLINE alone cannot tell a probe that sees
+    a status from one that declines everything, so each status is paired with
+    the alien control on the SAME corpus (guard-4166). Dropping a status from
+    the tuples reddens exactly that status's iteration."""
+    for status in sorted(aspirations.VALID_GOAL_STATUSES):
+        owner = dict(STATUS_OWNER, status=status)
+        seen = sq.decide(RELAY, [owner], NOW, SESSION_START)
+        assert seen["decision"] == "DECLINE", (status, seen)
+        assert (seen["cited_goal_id"], seen["cited_status"]) == (
+            "g-326-720", status), (status, seen)
+        control = sq.decide(UNOWNED, [owner], NOW, SESSION_START)
+        assert control["decision"] == "FILE", (status, control)
+
+
+def test_the_probe_classifies_exactly_the_lifecycle_statuses():
+    """A status named in neither tuple is dropped by _owner_window however
+    faithfully the corpus carries it. Pinning the tuples to the lifecycle's own
+    sets makes a NEW status fail here until someone decides what it means for
+    ownership (the pointer_freshness precedent, g-115-12092)."""
+    open_, terminal = set(sq.OPEN_STATUSES), set(sq.TERMINAL_STATUSES)
+    assert open_ | terminal == set(aspirations.VALID_GOAL_STATUSES)
+    assert not open_ & terminal
+    assert terminal == set(aspirations.TERMINAL_GOAL_STATUSES)
+    # terminal but not DONE: every terminal status except the one that is done
+    assert set(sq.MUST_READ_STATUSES) == terminal - {"completed"}
+
+
+def test_corpus_statuses_flag_prints_the_classified_set_and_reads_no_stdin(
+        monkeypatch, capsys):
+    """The query's --goal-status list and the classification are ONE thing: the
+    flag prints the tuples. It must not touch stdin, because callers expand it
+    inside $(...) ahead of the pipe that feeds the corpus."""
+    monkeypatch.setattr(sys, "stdin", None)            # a read would raise
+    assert sq.main(["--corpus-statuses"]) == 0
+    printed = capsys.readouterr().out.strip()
+    assert " " not in printed and "\n" not in printed, printed
+    assert printed.split(",") == list(sq.OPEN_STATUSES + sq.TERMINAL_STATUSES)
+    assert set(printed.split(",")) == set(aspirations.VALID_GOAL_STATUSES)
+
+
+_REPO_ROOT = CORE_SCRIPTS.parent.parent
+_PRESCRIBED_SITES = {                    # file -> corpus pipelines it carries
+    CORE_SCRIPTS / "sq013-dedup-probe.py": 2,
+    _REPO_ROOT / ".claude" / "skills" / "aspirations-spark" / "SKILL.md": 1,
+}
+_EXPANSION = '"$(py -3 core/scripts/sq013-dedup-probe.py --corpus-statuses)"'
+
+
+def _corpus_queries(text):
+    """The query half of every `aspirations-query.sh ... | py -3
+    core/scripts/sq013-dedup-probe.py` pipeline in `text`, with the backslash
+    line continuations folded."""
+    folded = re.sub(r"\s*\\\n\s*", " ", text)
+    return re.findall(r"aspirations-query\.sh([^|\n]*)\|\s*py -3 core/scripts/"
+                      r"sq013-dedup-probe\.py", folded)
+
+
+def test_every_prescribed_corpus_query_expands_the_probes_own_status_list():
+    """The OTHER half. Every place that tells a caller how to feed the probe
+    takes its --goal-status from --corpus-statuses and never from a hand-typed
+    list. The expected counts are the positive control: a scan that finds no
+    pipeline must fail, not pass (guard-2298)."""
+    for path, expected in _PRESCRIBED_SITES.items():
+        queries = _corpus_queries(path.read_text(encoding="utf-8"))
+        assert len(queries) == expected, (path.name, len(queries), queries)
+        for q in queries:
+            assert "--goal-status " + _EXPANSION in q, (path.name, q)
+            assert not re.search(r"--goal-status\s+[a-z]", q), (path.name, q)
+
+
+def test_blocked_or_candidate_only_owner_exits_3_through_main(monkeypatch,
+                                                               capsys):
+    """Outcome 2 end to end: the relay's ONLY owner is a blocked (or candidate)
+    goal -> rc 3 citing it; the alien subject on the same corpus -> rc 0."""
+    args = ["--now", NOW.isoformat(), "--session-start", SESSION_START.isoformat()]
+    for status in ("blocked", "candidate"):
+        corpus = json.dumps([dict(STATUS_OWNER, status=status)])
+        monkeypatch.setattr(sys, "stdin", _FakeStdin(corpus))
+        assert sq.main(["--subject", RELAY] + args) == 3, status
+        out = capsys.readouterr().out
+        assert "g-326-720" in out and status in out, (status, out)
+        monkeypatch.setattr(sys, "stdin", _FakeStdin(corpus))
+        assert sq.main(["--subject", UNOWNED] + args) == 0, status
+        capsys.readouterr()
+
+
+# --- : the candidate tier OWNS but is not counted in df ----------
+#
+# Counting 1021 candidate goals in the document-frequency population raised the
+# df of the tokens an owner shares with a relay faster than it raised the rarity
+# ceiling (n // RARE_DF_DIVISOR), and owners that had qualified on the four-status
+# corpus stopped qualifying: 4 of 300 recent real relays (2026-10-25),
+# against 7 gains. DF_EXEMPT_STATUSES keeps the tier out of df, n and avgdl while
+# it still OWNS: 0 of 300 lost, 10 gains.
+
+def _candidate_cluster(k=4):
+    """k proposals carrying BOTH rare tokens the established owner shares with
+    RELAY. Counted in df they push each past the rarity ceiling (df 1 -> 1+k
+    against a ceiling of 2)."""
+    return [{
+        "id": "g-901-%03d" % i,
+        "status": "candidate",
+        "title": "Idea: pickNearbyPlayer instrumentation follow-up %d" % i,
+        "description": "pickNearbyPlayer instrumentation notes, filed as a proposal.",
+    } for i in range(k)]
+
+
+def test_a_dense_candidate_cluster_cannot_unqualify_an_established_owner():
+    """Control first: the owner is found WITHOUT the cluster. Then the cluster is
+    added and the owner must still be a match, which fails when candidates are
+    counted in df (the tokens stop being rare and the rare gate vetoes)."""
+    base = _big_corpus()
+    assert sq.decide(RELAY, base, NOW, SESSION_START)["decision"] == "DECLINE"
+    with_cluster = sq.decide(RELAY, base + _candidate_cluster(), NOW,
+                             SESSION_START)
+    assert with_cluster["decision"] == "DECLINE", with_cluster
+    assert "g-326-711" in {m["goal_id"] for m in with_cluster["matches"]}, \
+        with_cluster["matches"]
+
+
+def test_a_candidate_owner_is_still_found_at_live_idf_scale():
+    """The exemption must not make the tier un-ownable: with no established
+    owner in the corpus, the cluster itself declines the relay."""
+    only_cluster = _big_corpus(with_owner=False) + _candidate_cluster()
+    r = sq.decide(RELAY, only_cluster, NOW, SESSION_START)
+    assert r["decision"] == "DECLINE", r
+    assert r["cited_status"] == "candidate", r
+    assert sq.decide(UNOWNED, only_cluster, NOW,
+                     SESSION_START)["decision"] == "FILE"
+
+
+def test_a_corpus_of_only_exempt_owners_still_scores_on_live_idf():
+    """The exemption leaves df, n and avgdl to the OTHER tiers; with none, the
+    population falls back to everything. Without that fallback n is 0, the corpus
+    reads as inert (every token rare), and the all-common description collision
+    that live IDF files (test_allcommon_description_collision_still_files)
+    becomes a false DECLINE (guard-5147)."""
+    corpus = [dict(g, status="candidate")
+              for g in _big_corpus(with_owner=False)]
+    assert len(corpus) >= sq.MIN_IDF_CORPUS      # live IDF is expected here
+    r = sq.decide(ALLCOMMON_SUBJECT, corpus, NOW, SESSION_START)
+    assert r["decision"] == "FILE", r

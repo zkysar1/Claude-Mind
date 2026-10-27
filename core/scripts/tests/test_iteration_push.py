@@ -471,25 +471,15 @@ def test_real_repo_union_scope_is_evidence_gated():
         "agents/alpha/changelog.jsonl": "ayoai-ledger",     # pruning
         "agents/alpha/experience.jsonl": "ayoai-ledger",    # archival
         "agents/alpha/aspirations.jsonl": "ayoai-ledger",   # RMW status updates
-        # Multi-writer readings ledgers that had NO routing → exact append-ledger
-        # driver (): union interleaves blocks sharing a line, the
-        # section driver conflicts on appends that open no `## ` section.
-        "core/config/replay-instrument-readings.md": "ayoai-append-ledger",
-        "core/config/completion-report-coverage-readings.md": "ayoai-append-ledger",
-        "core/config/fresh-eyes-shard-readings.md": "ayoai-append-ledger",
-        # The three ROUTED readings ledgers, moved here 2026-09-18 ().
-        # The first two were merge=union and the third merge=ayoai-journal-md;
-        # both routes are wrong for a multi-writer append ledger. union emits a
-        # line two concurrent appends SHARE exactly once and interleaves the
-        # blocks silently (production: merge 10069ea4c0 on strategic-scan-
-        # readings.md, guard-6868), and the section driver conflicts on any
-        # append that opens no `## ` section (28 of 30 replayed pairs on
-        # run-full-suite-baselines.md). Note union's deleted-lines evidence gate
-        # passed all three — it measures whether history was EDITED, not whether
-        # two appends share a line, which formulaic dated blocks always do.
-        "core/config/strategic-scan-readings.md": "ayoai-append-ledger",
-        "core/config/felt-sense-readings.md": "ayoai-append-ledger",
-        "core/config/run-full-suite-baselines.md": "ayoai-append-ledger",
+        # The six readings/baselines ledgers that carried
+        # merge=ayoai-append-ledger here ( routing + 
+        # migration) LEFT the tracked tree on 2026-10-22 (): they now
+        # live in the deployment's world/ storage root (world/readings/,
+        # gitignored by design), and check-attr reports `unspecified` for the
+        # old paths — so they are deliberately absent from this dict. Their
+        # routing history (the union-interleaving defect, merge 10069ea4c0,
+        # guard-6868) survives in .gitattributes' git log; the driver's behavior
+        # stays pinned by test_git_merge_append_ledger.py.
     }
     r = subprocess.run(
         ["git", "-C", str(PROJECT_ROOT), "check-attr", "merge", "--",
@@ -2699,8 +2689,13 @@ def test_ff_only_noloop_puts_back_the_bytes_of_churn_the_range_touches(tmp_path)
 
 def test_ff_only_noloop_cache_bytes_equal_to_upstream_leave_a_clean_tree(tmp_path):
     """Measured on cc-14 2026-10-02 04:45Z: a peer committed the bytes this box's cache
-    held, so the tree came back clean after the fast-forward."""
+    held, so the tree came back clean after the fast-forward.
+
+    core.autocrlf=true is pinned because it is what makes the put-back file read ' M'
+    by size alone (g-115-13040). Unpinned, this test passed with or without the re-stamp
+    on any box whose git leaves autocrlf unset, Linux and CI included (g-115-13062 B3)."""
     origin, a, b = _clone_pair(tmp_path)
+    _must(a, "config", "core.autocrlf", "true")
     _seed_and_sync(a, b, {_STORE: "base\n"})
     _commit_file(b, _STORE, _CACHE_BYTES.decode(), "B: commits the bytes A's cache holds")
     _must(b, "push", "-q", "origin", "main")
@@ -2710,6 +2705,7 @@ def test_ff_only_noloop_cache_bytes_equal_to_upstream_leave_a_clean_tree(tmp_pat
     assert r.returncode == 0, out
     assert "set aside and put back byte for byte (g-375-108)" in out, out
     assert _tip(a) == _origin_tip(origin) and _porcelain(a) == "", out
+    assert "index re-stamped 1, untracked 0, unstaged 0, failed 0 (g-115-13062)" in out, out
     assert (a / _STORE).read_bytes() == _CACHE_BYTES
 
 
@@ -2731,10 +2727,55 @@ def test_ff_only_noloop_brings_back_a_file_the_range_deleted_with_its_directory(
     out = r.stdout + r.stderr
     assert r.returncode == 0, out
     assert "set aside and put back byte for byte (g-375-108)" in out, out
+    # update-index refuses an untracked path with rc 128, which no line recorded (B2).
+    assert "index re-stamped 0, untracked 1, unstaged 0, failed 0 (g-115-13062)" in out, out
     assert _tip(a) == _origin_tip(origin), out
     assert (a / rel).read_bytes() == _CACHE_BYTES
     assert _must(a, "ls-files", "--", rel) == "" and _porcelain(a) == ""
     assert _kept(a) == []
+
+
+def test_ff_only_noloop_never_leaves_a_put_back_path_staged(tmp_path):
+    """B1 (). update-index stages what it reads, so a cache rewrite between
+    the tick's diff and its update-index landed in the index, and every later tick then
+    stopped at "something is staged". A git shim makes that rewrite at exactly that
+    moment; the tick must unstage the path and count it."""
+    origin, a, b = _clone_pair(tmp_path)
+    _must(a, "config", "core.autocrlf", "true")
+    _seed_and_sync(a, b, {_STORE: "base\n"})
+    _commit_file(b, _STORE, _CACHE_BYTES.decode(), "B: commits the bytes A's cache holds")
+    _must(b, "push", "-q", "origin", "main")
+    (a / _STORE).write_bytes(_CACHE_BYTES)
+    real_git = subprocess.run([BASH, "-c", "command -v git"], capture_output=True,
+                              text=True, timeout=30).stdout.strip()
+    assert real_git, "no git on the bash PATH"
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "git").write_text(
+        "#!/usr/bin/env bash\n"
+        'case " $* " in\n'
+        f'  *" update-index -- {_STORE} "*) printf \'a cache rewrite\\n\' >> "{(a / _STORE).as_posix()}";;\n'
+        "esac\n"
+        f'exec "{real_git}" "$@"\n', encoding="utf-8", newline="\n")
+    (shim / "git").chmod(0o755)
+    env = dict(os.environ)
+    for k in ("MIND_SID", "MIND_AGENT", "BODY_WM_PATH"):
+        env.pop(k, None)
+    env.update(_noloop(tmp_path))
+    # Git Bash puts its own bin dirs ahead of an inherited PATH, so a shim placed there
+    # cannot shadow git (guard-4445). Prepend it inside the shell instead, through `pwd`:
+    # a C:/ path would split at its drive colon.
+    r = subprocess.run(
+        [BASH, "-c", 'PATH="$(cd "$1" && pwd):$PATH"; shift; exec bash "$@"', "_", shim.as_posix(),
+         str(PUSH_SH), "--repo", str(a), "--ff-only", "--fetch-interval-min", "0", "--strict"],
+        capture_output=True, text=True, timeout=120, env=env)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert (a / _STORE).read_bytes() == _CACHE_BYTES + b"a cache rewrite\n", (
+        "the shim never fired, so this run proves nothing: " + out)
+    assert _git(a, "diff", "--cached", "--quiet").returncode == 0, "a put-back path was left staged"
+    assert _porcelain(a) == f" M {_STORE}\n", out
+    assert "index re-stamped 0, untracked 0, unstaged 1, failed 0 (g-115-13062)" in out, out
 
 
 def _stage_store(a: Path) -> None:
@@ -2809,7 +2850,10 @@ def test_ff_only_noloop_waits_for_a_person_while_earlier_copies_are_kept(tmp_pat
     r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
     out = r.stdout + r.stderr
     assert r.returncode == 1, out
-    assert f"{kept} holds copies an earlier tick could not put back, so a person looks" in out, out
+    # The script joins .git onto the clone root with '/', so on Windows the printed path mixes
+    # separators; compare with both sides in '/' form ().
+    assert (f"{kept.as_posix()} holds copies an earlier tick could not put back, so a person looks"
+            in out.replace("\\", "/")), out
     assert _tip(a) == before and (a / _STORE).read_bytes() == _CACHE_BYTES, out
     # CONTROL: once a person has dealt with it, the same tick lands.
     kept.rmdir()
@@ -3775,7 +3819,11 @@ def test_store_regression_scan_dry_run_neither_seeds_scans_nor_moves_the_base(tm
 
 def test_store_regression_scan_failure_is_logged_and_never_blocks_the_cycle(tmp_path):
     a, b, idx, arc = _sr_seed(tmp_path)
-    real = shutil.which("python3")
+    # On Windows which() finds no python3: the repo's .python-shim entries carry no PATHEXT
+    # extension. Wrap this interpreter there instead. Git Bash still reaches the stub below,
+    # because no python3 sits in the /mingw64/bin:/usr/bin prefix it puts first (guard-4445:
+    # an injected PATH dir adds a missing tool, it cannot shadow one) ().
+    real = shutil.which("python3") or (Path(sys.executable).as_posix() if os.name == "nt" else None)
     assert real, "no python3 on PATH"
     shim = tmp_path / "shim"
     shim.mkdir()

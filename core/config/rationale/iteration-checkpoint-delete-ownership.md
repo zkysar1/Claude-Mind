@@ -38,7 +38,7 @@ Each is guarded by `[[ -f ... ]]`, so a missing anchor is not an error — it is
 **silent downgrade to "unknown"**, which is the failure shape this framework
 treats as worse than a crash (guard-1760: report what you declined to look at).
 
-## Measured consequence (g-115-5489, zeta, cc-02, 2026-08-22)
+## Measured consequence (g-115-5489, zeta, 2026-08-22)
 
 Following Step 1.1 literally, then calling
 `iteration-close.sh --phase state-update --tree-updated`:

@@ -6,7 +6,7 @@ hazards a code-level read of the merge and write paths turned up. Status: DESIGN
 No segmented writer exists and none is registered. Traceability: g-358-202 (goal
 ids are ephemeral; this record is the durable form), upstream measurements
 g-358-191, key decision by echo 2026-09-21, unblock by bravo 2026-10-02. Measured
-2026-10-02 by an alpha worker Body on cc-09 (6.8.0-142-generic).
+2026-10-02 by an alpha worker Body on a fleet box (6.8.0-142-generic).
 
 ## The cost being removed
 
@@ -321,7 +321,7 @@ Decisions (mine, from those answers; override if you disagree):
   In return no delete markers accumulate and no header the store may ignore is needed.
 - Still open: a sweep between the writer's look at a young object and its head commit (margin-based), so the
   late `composite_gc_restore` stays owed. The U2e probe's residue was listed again on/after 2026-10-10T00:00Z
-  (zeta cc-02 04:07Z; re-verified zc-02 10:23Z, unit zc02-u2e-delete-marker-anomaly-20261010): the 4 noncurrent
+  (zeta 04:07Z; re-verified 10:23Z, unit zc02-u2e-delete-marker-anomaly-20261010): the 4 noncurrent
   versions and 3 of the 4 delete markers expired on the successor's clock, rounded up to midnight UTC
   (rb-11687); the fourth delete marker persists — it is the LATEST entry at its key
   (`asp-probe/tok0.2f33e1492bb2e01e22feb77dcadfb781.jsonl`, version `84a691fe-15c0-4d7c-8174-8baf70414af6`,
@@ -423,8 +423,8 @@ nothing resolves it, so it needs an owner once a runner exists.
 
 ## What the live PUT stream and the live store answered (U9)
 
-Measured 2026-10-03 from cc-08 (load average 4.2 to 5.7 during the probe, one live Body on the box besides the probes)
-against the post-cutover MinIO at 100.64.0.8:9000 (bucket `zds-own-cloud-data`, versioning on), botocore 1.43.39.
+Measured 2026-10-03 from a worker box (load average 4.2 to 5.7 during the probe, one live Body on the box besides the probes)
+against the post-cutover MinIO at 100.64.0.8:9000 (bucket `example-bucket`, versioning on), botocore 1.43.39.
 The live key was only read; every write went to throwaway keys under a store directory that no writer, reader or planner
 names, and each was removed by version (497 versions and markers removed, 0 left in a fresh listing, none left on the host;
 the one residue under that directory is the U2e probe's `asp-probe` entry from 2026-10-02T23:10Z). Evidence, scripts and
@@ -503,7 +503,7 @@ was the only cause in 97 of 97). The per-mutation figures use sorted lists, so t
 
 ## The order exception in the head (U10)
 
-Built and measured 2026-10-03 on cc-08. Code: `core/scripts/_owncloud_composite.py` (`_order_tail`, `_in_head_order`, and the
+Built and measured 2026-10-03 on a worker box. Code: `core/scripts/_owncloud_composite.py` (`_order_tail`, `_in_head_order`, and the
 `tails` handling in `split` and `join`). Tests: `test_owncloud_composite_g358202.py` (51 tests became 76) and
 `test_owncloud_composite_write_g358202.py` (40 became 44). Evidence and scripts: `world/audit-reports/g-358-202/live-head-and-join-probe/`
 (the U10 files are listed in its README).
@@ -578,7 +578,7 @@ residue listing on or after 2026-10-10T00:00Z; and the optional head diet.
 
 ## What the live stream did through the real writer (U11)
 
-Run 2026-10-03T12:12Z to 12:27Z on cc-08 against the live MinIO (endpoint 100.64.0.8:9000, bucket `zds-own-cloud-data`). No code
+Run 2026-10-03T12:12Z to 12:27Z on a worker box against the live MinIO (endpoint 100.64.0.8:9000, bucket `example-bucket`). No code
 changed in this unit. Harness, results and a README block: `world/audit-reports/g-358-202/live-head-and-join-probe/` (the `u11-` files).
 
 **What was run.** `OwnCloudBackend.write_bytes`, the real `_put` and `_store_put`, with `OWNCLOUD_COMPOSITE_STORES` naming one
@@ -653,7 +653,7 @@ optional head diet.
 
 ## The whole-body encode made lazy (U12)
 
-Patched and tested 2026-10-03 on cc-08, then measured against the live MinIO from 14:15:57Z to 14:18:37Z with the U11 harness unchanged
+Patched and tested 2026-10-03 on a worker box, then measured against the live MinIO from 14:15:57Z to 14:18:37Z with the U11 harness unchanged
 (`u11-replay.py`; its run ids keep the `u11-` prefix because its local cleanup guard matches it). Evidence and a README block:
 `world/audit-reports/g-358-202/live-head-and-join-probe/` (the `u12-` files).
 
@@ -731,11 +731,11 @@ gauge at the flip; the post-flip GC runner and the archive pruning rule; outcome
 
 ## The full suite at the U12 head (U13)
 
-Run 2026-10-03 on cc-08 from 15:38:38Z to 16:46:11Z (67.6 min) at HEAD a360f8f888, which carries U1 to U12 and the g-115-10980 commits
+Run 2026-10-03 on a worker box from 15:38:38Z to 16:46:11Z (67.6 min) at HEAD a360f8f888, which carries U1 to U12 and the g-115-10980 commits
 (ancestry checked; origin/main 8ae77392f5 carries none of them). Worker Body, main repo, live daemon not restarted,
 `STORAGE_BACKEND=local`, runner-default 4 chunks, 1,696 files, composite flag off, HEAD equal at launch and at exit. Evidence, a README and
 the run record: `world/audit-reports/g-358-202/u13-full-suite/`; the dated entry headed 2026-10-03T15:38Z is in
-`core/config/run-full-suite-baselines.md`.
+`world/readings/run-full-suite-baselines.md`.
 
 **Result.** `TOTAL: 28187 passed, 33 failed, 0 errors`, `VERDICT: GENUINE`; invisible half 81 of 84 files, domain half 121 of 122
 units. 19 files carry the 33 reds; triage: 3 environmental, 13 genuine-owned, 3 genuine-VERIFY, 0 unowned. None of the 19 is a
@@ -784,7 +784,7 @@ from this code was made against the production store. It answers the first two b
 where the ledger lives, the lock; the late restore). The pruning bullet stands.
 
 **Decisions.** Values marked "choice" are mine, not measurements.
-- *Own process, never the daemon.* `mind_api/state/daemon.log` on cc-08 records eight stop/start pairs on 2026-10-03 up to 18:28 UTC
+- *Own process, never the daemon.* `mind_api/state/daemon.log` on the worker box records eight stop/start pairs on 2026-10-03 up to 18:28 UTC
   (00:41, 03:26, 08:10, 10:23, 11:47, 14:25, 17:20, 18:28; gaps 68 min to 4 h 44 min, mean 2.5 h). The one at 17:20 cut this goal's
   claim write off mid-request (below). A pass hosted in the daemon would be killed that often. Every one of the eight falls 0 to 11 s
   after a HEAD move in the git reflog (five after a `merge ... Fast-forward`, three after this goal's own U6, U8 and U10 commits); the
@@ -860,7 +860,7 @@ happened.
 
 U14 built the runner and left it dark. U15a schedules it, observe-only, and this section fixes the order in which the flip may happen. It
 supersedes U14's "It is dark" sentence and its "Open after U14" paragraph; those stay above as the record of what was known then. Every
-reading below was taken on cc-08 between 2026-10-03T23:45Z and 2026-10-04T00:10Z unless it names another source. "Predicted" marks arithmetic on
+reading below was taken on a worker box between 2026-10-03T23:45Z and 2026-10-04T00:10Z unless it names another source. "Predicted" marks arithmetic on
 measured inputs, never a measurement; what was not run is listed under "Not established".
 
 **What landed (U15a, commit 709dad3066 on the carried worker ref).** `core/scripts/composite-gc-tick.sh`; a `composite_gc_tick` block in
@@ -945,7 +945,7 @@ sys.exit(bad)
 PY
 ```
 
-On 2026-10-03 the log is absent on cc-08 (rc 1, as it must be on a worker) and the documents read `state absent (never written)` and
+On 2026-10-03 the log is absent on the worker box (rc 1, as it must be on a worker) and the documents read `state absent (never written)` and
 `ledger absent (never written)`, rc 0: no pass has ever completed against the live store. The control, the same code over a path that is
 not a composite store, prints `UNREADABLE (not the same as absent): CompositeError ...` for both, rc 3, so the script cannot read an
 unreadable store as an empty one. The present-document branch has no live specimen yet. It was run over the documents `run_pass` itself
@@ -955,7 +955,7 @@ specimen and compare its field names with these before trusting a later read.
 **How long the observe window is, and what to expect in it.** A delete pass needs a grace of at least `GC_GRACE_S` = 14 d, and an
 orphan's clock is the later of its first sighting and its own `last_modified`; no orphan is older than the writer (the live segment
 directory held 0 keys while the writer was off, U2e). So with T0 the time the first box writes a composite head, `deletable` is 0 until
-about T0 + 14 d, and until then an observe pass can be judged on the ledger against arrivals alone. Three 24 h readings of the head key's
+about T0 + 14 d, and until then an observe pass can be judged on the ledger against arrivals alone. U68 (2026-10-21): the ledger's oldest first sighting is 2026-10-08T21:41:00Z, 3.4 d after T0 (2026-10-05T11:37:05, the goal's gate less 14 d), and an orphan's clock never starts before its first sighting, so the first aged orphan is 2026-10-22T21:41:00Z; read each later "T0 + 14 d" in this record (item 6, item 7, the two conditions) as that instant (evidence: audit-reports/g-358-202/u68-arming-gate-readback-20261021/). Three 24 h readings of the head key's
 PUT count exist: 1,516 (2026-09-21, the goal's baseline), 2,895 (2026-10-02, the churn alarm, g-358-228) and 2,315 (2026-10-03, item 4).
 Orphans arrive at about 1.015 per mutation (U11: 203 changed segments over 200 mutations), so 1,540 to 2,938 a day, 2,350 at the latest
 reading (98 an hour, about 390 after the first 4 h pass). A pass deletes at most `GC_MAX_DELETE` = 500 and runs every 4 h, so the cap
@@ -977,7 +977,7 @@ Item 6 follows 5. Item 7 follows 6 and is one commit.
    U3 onward and each agent has made an iteration commit after the merge. The tick, the runner and the writer ride the same merge, so
    this one gate holds the whole list. Pass: rc 0. **Re-read at U22 (2026-10-04T15:15:35Z): rc 0, SAFE.** All five live agents attested by
    derivation (alpha b3601ef26, bravo ff5b834da, echo 5d5fa93ab, foxtrot 722010c34, zeta 92a0ffeb3; ages 0.0 to 0.1 d), `unattested` and
-   `stale` empty, `seam_symbols.ok` complete with `missing` empty, the local box (zc-02) carries the seam. The U20/U21 cause cleared
+   `stale` empty, `seam_symbols.ok` complete with `missing` empty, the local box carries the seam. The U20/U21 cause cleared
    exactly the way it was predicted to: the merge landed and the three unattested agents each made an iteration commit after pulling it.
    **Re-read at U30 (2026-10-05T10:08Z): rc 0, SAFE again, now with the per-Body lane complete** — per_body 18 of 18 proven,
    `all_proven` true, `enumeration_complete` true, `distinct_bases` 6; the UNSAFE `per_body_reader_unproven` of 2026-10-04 (12 of 18 at
@@ -990,11 +990,11 @@ Item 6 follows 5. Item 7 follows 6 and is one commit.
    On 2026-10-03 absent (the runner too; the control, `_owncloud_composite.py`, present). It follows from item 1 and is listed because
    the tick log of item 6 does not exist without it.
 3. **The lifecycle configuration is read, by a principal that can read it.** The fleet principal cannot: `get_bucket_lifecycle_configuration`
-   answered `AccessDenied` (403) from cc-08, and U2e recorded it unreadable on the older store. Archive-before-delete step 2 treats
+   answered `AccessDenied` (403) from the worker box, and U2e recorded it unreadable on the older store. Archive-before-delete step 2 treats
    unreadable as absent, so the read comes from the storage host, as root, through the documented route (`ssh rack`, not `ssh zakbox1`:
    `world/conventions/aws-exit-cutover-runbook.md`, "Reaching the host's shell from a container"):
    ```
-   ssh -o BatchMode=yes rack '[ "$(hostname)" = zakbox1 ] || { echo "wrong host: $(hostname)" >&2; exit 9; }; mc ilm rule ls zakbox1/zds-own-cloud-data --json'
+   ssh -o BatchMode=yes rack '[ "$(hostname)" = zakbox1 ] || { echo "wrong host: $(hostname)" >&2; exit 9; }; mc ilm rule ls zakbox1/example-bucket --json'
    ```
    It reads and changes nothing, and nothing in this checklist adds, edits or removes a rule: a rule change that expires anything is its
    own archive-before-delete question. The host assertion trips on a wrong host (control: expecting another hostname printed
@@ -1032,11 +1032,11 @@ Item 6 follows 5. Item 7 follows 6 and is one commit.
    tr '\0' '\n' < /proc/$(cat mind_api/state/daemon.pid)/environ | grep -E '^(OWNCLOUD_GZIP_STORES|OWNCLOUD_COMPOSITE_STORES|OWNCLOUD_COMPOSITE_GC|ENVIRONMENT_ID)='
    env | grep -E '^(OWNCLOUD_GZIP_STORES|OWNCLOUD_COMPOSITE_STORES|OWNCLOUD_COMPOSITE_GC|ENVIRONMENT_ID)='     # the shell the tick runs in
    ```
-   The gzip line is the positive control: a read that prints it and not the composite line means the composite flag is not set. On cc-08
+   The gzip line is the positive control: a read that prints it and not the composite line means the composite flag is not set. On the worker box
    (daemon read 2026-10-03, shell read 2026-10-04T00:02Z) both commands print `ENVIRONMENT_ID=ayoai-mind` and `OWNCLOUD_GZIP_STORES=ayoai-mind` and no composite line. Pass: the
    composite line is present in the daemon and in the shell of every box, the reducer's included. A commit that touches only
    `.claude/settings.json` restarts no daemon (`mind-api-code-changed.sh` names no settings path): each daemon takes the flag at its next
-   spawn for any other reason, and the reducer's iteration-close shell at its session's next launch (U21; on cc-07 the daemon's starts
+   spawn for any other reason, and the reducer's iteration-close shell at its session's next launch (U21; on a second box the daemon's starts
    were 1.6 h apart at the median and 16.1 h at most over nine days, which is one box).
 6. **Observe passes, read back.** Once the flag has reached the reducer's box and one productivity-check has run (a pass starts within
    about 30 minutes, then every 4 h), read the log and the documents with the two read-backs above. Pass, at the first read and at
@@ -1046,9 +1046,9 @@ Item 6 follows 5. Item 7 follows 6 and is one commit.
    until T0 + 14 d, and the read at T0 + 14 d is the dry run of the first real batch (`deletable` is the smaller of 500 and `aged`).
    (U26: read back at a probe, a to e passed.)
 7. **Before `--apply`**: all of these, then one commit.
-   - U16, the anomaly routing, is in the reducer's tree with the tick (item 2). The rehearsal this bullet used to owe has run twice: from cc-08
+   - U16, the anomaly routing, is in the reducer's tree with the tick (item 2). The rehearsal this bullet used to owe has run twice: from a worker box
      on 2026-10-04, where the real `board-post.sh` and its daemon carried the tick's post (`msg-20261004-024627-alpha-142`, read back by id;
-     "The live post rehearsal (U18)"), and from the reducer's box, cc-03, on 2026-10-08 (`msg-20261008-182214-echo-334`, same readings; "The live
+     "The live post rehearsal (U18)"), and from the reducer's box, on 2026-10-08 (`msg-20261008-182214-echo-334`, same readings; "The live
      post rehearsal from the reducer's box (U33)"). Both ran the tick inline. The backgrounded form `iteration-close.sh` starts was run in U33 with a
      recording poster only, so the real poster inside it is not yet exercised. The procedure and the stand-in runner are in the U18 section; the
      U16 section has the routing itself ("Anomaly routing (U16)").
@@ -1062,12 +1062,13 @@ Item 6 follows 5. Item 7 follows 6 and is one commit.
      this reading. The levers for a wider margin, derived not chosen: 500 / 2 h or 1,000 / 4 h (6,000 a day, 2.04x the peak). The arming
      commit makes the choice.
    - The lifecycle config re-read (item 3), `updatedAt` still 2026-09-28T06:42:33Z, or every rule read again.
-   - At least one read at T0 + 14 d or later showing the first non-zero `deletable`.
+   - At least one read at T0 + 14 d or later showing the first non-zero `deletable`. U68 (2026-10-21): the binding date is the ledger's oldest first sighting plus `GC_GRACE_S`, not a nominal T0. On 2026-10-21 the ledger's oldest is 2026-10-08T21:41:00Z, so the earliest aged orphan is 2026-10-22T21:41:00Z and the first read that can show a non-zero `deletable` is the first pass after it (readings and the read-back script: `audit-reports/g-358-202/u68-arming-gate-readback-20261021/`).
    - The commit itself: it names `ayoai-mind` in `OWNCLOUD_COMPOSITE_GC` (the `env` object in `.claude/settings.json`), adds `--apply` to
      the one runner line of `composite-gc-tick.sh`, and changes `test_the_runner_is_started_with_no_argument_at_all` in
      `core/scripts/tests/test_composite_gc_tick_g358202.py`. That static pin turns red the moment `--apply` is added, so the edit cannot land
      without the test changing in the same commit; naming the flag alone leaves it green and deletes nothing. To disarm, drop either one:
      each alone deletes nothing, and `composite_gc_tick.enabled: false` stops the tick entirely.
+     U68 correction (2026-10-21, repo HEAD 12989c2a69): THREE pins in that test file turn red, not one: `test_the_tick_never_names_apply_outside_a_comment`, `test_the_runner_is_started_with_no_argument_at_all` and `test_the_delete_flag_in_the_environment_still_yields_no_apply` (its `argv == []` assertion holds with the flag set). The tick's header comment ("It never passes --apply") stops being true as well and is edited in the same commit.
    - The deadline: arm within a few passes of T0 + 14 d. Each further day adds about 2,350 names and 0.34 GB to the standing set.
 
 **What the flip will trip (predicted, not observed).** The churn alarm files when a key takes more than 500 versions AND more than
@@ -1098,7 +1099,7 @@ live store has been the MinIO since 2026-09-14).
 U15a's tick logged what the runner printed and posted nothing. The runner never posts: its `post` field is the human line for a delete or an
 anomaly and is `None` otherwise, and "a caller that posts owns the channel and the de-duplication" (U14). Until a caller did, an anomaly during a
 delete pass reached only `core/logs/composite-gc-tick.log` on one box. U16 is that caller: after a pass, `composite-gc-tick.sh` reads the last line
-the runner printed that opens a JSON object (the last line of all until U19) and its exit code, and posts once per condition. The runner is unchanged. Every reading below was taken on cc-08 on
+the runner printed that opens a JSON object (the last line of all until U19) and its exit code, and posts once per condition. The runner is unchanged. Every reading below was taken on a worker box on
 2026-10-04 unless it names another source.
 
 **What the tick does with the runner's result line and exit code.**
@@ -1176,7 +1177,7 @@ have (see "Not established").
   the 61 new tick tests); the scoped tier reads PASS with the tick's test file selected; the Python-CLI-fallback audit is clean over 682 scripts.
 
 **Not established.**
-- The live post path had not run when U16 landed. It has since run once, from cc-08, in "The live post rehearsal (U18)". The U16 tests still use
+- The live post path had not run when U16 landed. It has since run once, from a worker box, in "The live post rehearsal (U18)". The U16 tests still use
   a stand-in poster that follows the board script's contract (rc 0 and a `msg-YYYYMMDD-HHMMSS-<name>` id on stdout); what the rehearsal did not
   cover is listed under that section's own "Not established".
 - What Step B0 does with an `escalation` that has no goal id was not run. Its text extracts a goal id from the tags and files an Investigate when
@@ -1196,7 +1197,7 @@ takes it when that `ttl` is below the contender's own `now`. So a pass still run
 `release_lock` then finds the row someone else's; the backend's own comment on that conditional failure reads "positive proof a peer stole the lock
 while we were inside the critical section" (g-115-8536). The box-local tick lock does not cover it: it reclaims only after 7,200 s. U17 puts the
 bound in the tick and leaves the runner unchanged: the one line that starts it is now
-`timeout -k "$KILL_GRACE_S" "$RUNNER_MAX_S" python3 "$RUNNER" 2>&1`. Every reading below was taken on cc-08 on 2026-10-04 unless it names another source.
+`timeout -k "$KILL_GRACE_S" "$RUNNER_MAX_S" python3 "$RUNNER" 2>&1`. Every reading below was taken on a worker box on 2026-10-04 unless it names another source.
 
 **The numbers.**
 
@@ -1302,9 +1303,9 @@ visits runs from the archive on a later pass (see "The scheduled GC pass (U14)")
   expiry has not been read after a kill.
 - The gap between the bound's clock and the lease's clock was measured on the `inactive` path only. The skew between the boxes' clocks was not
   measured; the 270 s after the KILL is the allowance for both, a choice.
-- `timeout` is GNU coreutils 9.4 on cc-08 (`type -t timeout` reads `file`, in the shell and inside `bash -c`). `iteration-close.sh` already relies on the
+- `timeout` is GNU coreutils 9.4 on the worker box (`type -t timeout` reads `file`, in the shell and inside `bash -c`). `iteration-close.sh` already relies on the
   same bare `timeout N` (at two call sites, for example), and this tick adds `-k`. Where a bare `timeout` resolves to Windows `timeout.exe` the runner line would not start
-  (rb-1470). cc-04's `timeout` was not read.
+  (rb-1470). The reducer box's `timeout` was not read.
 - The runner could trap SIGTERM, print a `terminated` result and release its lease, which would turn a stop from an unknown into a known and free the
   lock at once. It is not built: it touches the runner's pass and its tests, and nothing yet shows a stop happening.
 - A runner that prints a result carrying a `post` and is then stopped is announced by that `post` alone, because the router takes the runner's own post
@@ -1316,7 +1317,7 @@ visits runs from the archive on a later pass (see "The scheduled GC pass (U14)")
 ## The live post rehearsal (U18)
 
 U16's tests post through a stand-in poster, so until U18 the real `board-post.sh`, its daemon and the `coordination` channel had not carried a
-post from the tick. U18 ran the rehearsal that item 7 names, on cc-08 (`uname -r` 6.8.0-142-generic) on 2026-10-04, and changed no code: the run
+post from the tick. U18 ran the rehearsal that item 7 names, on a worker box (`uname -r` 6.8.0-142-generic) on 2026-10-04, and changed no code: the run
 showed nothing to fix. Every reading below is from that run.
 
 **The call shape.** The tick ran inline, with the real config (`composite_gc_tick.enabled: true`), an empty scratch state directory, a stand-in
@@ -1370,7 +1371,7 @@ same condition did not post a second time against the real state file.
 - No change to the tick or its tests: the run showed no defect.
 
 **Not established.**
-- The reducer's box. The run was a worker Body's shell on cc-08, as `alpha`. The reducer runs on cc-04 and starts the tick backgrounded from
+- The reducer's box. The run was a worker Body's shell on a worker box, as `alpha`. The reducer runs on a different box and starts the tick backgrounded from
   `iteration-close.sh`; its daemon and its environment were not exercised. The same run from there is owed once its tree holds the
   tick (item 2).
 - The backgrounded form. `COMPOSITE_GC_TICK_SYNC=1` ran `run_pass` inline. Production runs `( run_pass ) >>"$LOG" 2>&1 </dev/null &`, the same function
@@ -1386,8 +1387,8 @@ The reducer's notes on this goal's carried ref (g-306-284, occurrences 287 to 30
 backend (`owncloud_backend.py`, `_owncloud_composite.py`, `aspirations_write.py`), the scoped tier cannot certify that, and what would change the choice is
 "a full-suite window, or the owner's own full-suite result on g-358-202". Earlier units listed the full suite as owed at closure, which made the wait
 circular: the reducer waits for a result the owner defers until the merge. U19 runs it now, at a tip that is frozen and named by its SHA, so the result says
-exactly what it covers. Every reading below was taken on cc-08 on 2026-10-04 unless it names another source. The run record is
-`world/audit-reports/g-358-202/u19-full-suite/`; the dated entry is in `core/config/run-full-suite-baselines.md`.
+exactly what it covers. Every reading below was taken on a worker box on 2026-10-04 unless it names another source. The run record is
+`world/audit-reports/g-358-202/u19-full-suite/`; the dated entry is in `world/readings/run-full-suite-baselines.md`.
 
 **What was run.** `run-full-suite.sh` at `44f29bf0b5`, which is origin/main `e777c42907` plus the carried commits (39 non-merge commits, 89 with the merges that
 integrated origin/main). They touch 34 files (`git diff --name-only e777c42907 44f29bf0b5`; the list is `carried-34.txt` in the run record). `STORAGE_BACKEND=local`
@@ -1554,7 +1555,7 @@ The flag is read from the process environment (`should_composite` calls `_codec.
 
 `composite_gc_runner.py` deletes orphan segments and writes its state documents; it never writes the head. The grep that found these ranked at least 40 non-test files naming the store beside a write helper. I read the callers of the three above and no others, so the table is a lower bound on lanes, not a count.
 
-**What triggers the daemon's next spawn.** The stale-code respawn (`_runtime.sh`, `rt_check_staleness`) fires when `mind-api-code-changed.sh` says the daemon's code surface changed between the code it loaded and HEAD: `mind_api/src`, `core/scripts/_*.py` and a named list of modules. The word "settings" appears nowhere in that script (0 matches), so a commit that touches only `.claude/settings.json` restarts no daemon by itself; the flag arrives at the next spawn for any other reason. On this box (cc-07) the spawn log holds 65 starts between 2026-09-25T15:43 and 2026-10-04T06:15 with gaps of median 1.64 h, p90 9.0 h and maximum 16.1 h: one box, nine days, every cause of a start counted. The previous settings-env flip (g-358-231, 2026-10-02) states the same outcome in its message: "Mixed state is the steady state: un-pulled boxes keep bumping the index in-request."
+**What triggers the daemon's next spawn.** The stale-code respawn (`_runtime.sh`, `rt_check_staleness`) fires when `mind-api-code-changed.sh` says the daemon's code surface changed between the code it loaded and HEAD: `mind_api/src`, `core/scripts/_*.py` and a named list of modules. The word "settings" appears nowhere in that script (0 matches), so a commit that touches only `.claude/settings.json` restarts no daemon by itself; the flag arrives at the next spawn for any other reason. On the box read the spawn log holds 65 starts between 2026-09-25T15:43 and 2026-10-04T06:15 with gaps of median 1.64 h, p90 9.0 h and maximum 16.1 h: one box, nine days, every cause of a start counted. The previous settings-env flip (g-358-231, 2026-10-02) states the same outcome in its message: "Mixed state is the steady state: un-pulled boxes keep bumping the index in-request."
 
 **What each combination does.** New tests, `core/scripts/tests/test_owncloud_composite_rollback_g358202.py`: two or three backends (own mirror, own fences, own cached head) over one store, each with its own flag state around each call.
 - A process without the flag over a head writes ONE whole object under the head's ETag and sends no segment (`_store_put`, first branch). Every reader tolerates the layout it leaves (`reads_composite` is not env-flagged).
@@ -1591,7 +1592,7 @@ An OFF write keeps 35.1x an ON steady write (mean 336,668 B) and 28.9x U11's mea
 - An option not taken, for the goal's owner: make the layout sticky, so that once the store is a head any process writes composite and the flag only decides whether the first head is created. A mixed fleet would then cost nothing. The price is that unsetting the flag no longer reverts the store, so the rollback lever becomes a separate revert tool. Relayed, not built.
 
 **Not established.**
-- Which boxes carry the flag. Only cc-07 was read (daemon pid 3198322, pid file 06:15, and its shell, 2026-10-04T07:13Z): both print `ENVIRONMENT_ID`, `OWNCLOUD_GZIP_STORES` and `STORAGE_BACKEND` and no composite line, with the gzip line as the positive control. The reducer's box was not read.
+- Which boxes carry the flag. Only one box was read (daemon pid 3198322, pid file 06:15, and its shell, 2026-10-04T07:13Z): both print `ENVIRONMENT_ID`, `OWNCLOUD_GZIP_STORES` and `STORAGE_BACKEND` and no composite line, with the gzip line as the positive control. The reducer's box was not read.
 - The daemon's lock, read-modify-write and refresh path with the flag on, and any lane beyond the three read: the tests and the rehearsal call `write_bytes`, `read_bytes` and `merge_put` directly.
 - A collecting pass against the live store. The dangling-head case is shown in the test double only, and the live store holds no collected segment.
 - Whether the bodies of the 85 rejected segment PUTs cross the network: the hook records the declared body size, and the kept bytes come from the version listing.
@@ -1604,7 +1605,7 @@ An OFF write keeps 35.1x an ON steady write (mean 336,668 B) and 28.9x U11's mea
 
 ## The pre-flip readings (U22)
 
-The record's open list after U21 held three pre-flip readings: gate 1 (UNSAFE at U20's 06:20Z read), a fresh item-4 churn listing (the last was 2026-10-04T00:03Z), and the cap and interval re-derived from the peak against a fresh reading. All three are reads; nothing flips. This unit did them on zc-02 at 15:15Z.
+The record's open list after U21 held three pre-flip readings: gate 1 (UNSAFE at U20's 06:20Z read), a fresh item-4 churn listing (the last was 2026-10-04T00:03Z), and the cap and interval re-derived from the peak against a fresh reading. All three are reads; nothing flips. This unit did them on a fleet box at 15:15Z.
 
 **Gate 1 re-read: SAFE.** `store-cutover-check.sh --store composite`, rc 0 at 2026-10-04T15:15:35Z. Every live agent attested by derivation (alpha b3601ef26, bravo ff5b834da, echo 5d5fa93ab, foxtrot 722010c34, zeta 92a0ffeb3; ages 0.0 to 0.1 d), `unattested` and `stale` empty, `seam_symbols.ok` complete with `missing` empty, the local box carries the seam. The U20/U21 cause — echo, foxtrot and zeta reading `seam_not_ancestor` — cleared exactly as item 1 predicted it would: the merge landed in origin/main and the three unattested agents each made an iteration commit after pulling it. Item 5 (the writer flag per box) is unblocked. Item 2 read alongside: `composite-gc-tick.sh` and `composite_gc_runner.py` both present in origin/main (rc 0).
 
@@ -1621,7 +1622,7 @@ The rate is the windowed column; the population is the whole enumeration. Never 
 
 **The cap and interval, re-derived from the peak (PREDICTED).** The fresh reading (2,110) is under the peak (2,895), so the peak the derivation hangs on is unchanged. Orphan arrival 1.015 per mutation (U11): 2,938 a day at the peak, 2,142 at this reading. The current choice, 500 per pass at 4 h (3,000 a day), is **1.02x the peak and 1.40x this reading** (1.95x the low). Standing set 14 days in: 41,130 names (~5.9 GB) at the peak, 29,990 (~4.4 GB) at this reading, at U11's 145,871 B mean changed segment. The arming commit re-derives from the peak, not the mean, and makes the choice; the levers for a wider margin, derived here and not chosen: 500 / 2 h or 1,000 / 4 h (both 6,000 a day, 2.04x the peak — and a cap-pass at 1,000 has not been timed against its 1,500 s bound, which the U17 reading still owes). The churn alarm's version limb (>500/24 h) and bytes limb (>2 GiB/24 h) both still fire on the head key at this reading.
 
-**Not established.** A window at any other hour of the day: the rate moves 1.9x between days and the peak of the series still stands at 2,895. Nothing in this unit flipped a flag: neither flag name is in `.claude/settings.json` on zc-02, and the GC delete flag and `--apply` remain as they were.
+**Not established.** A window at any other hour of the day: the rate moves 1.9x between days and the peak of the series still stands at 2,895. Nothing in this unit flipped a flag: neither flag name is in `.claude/settings.json` on that box, and the GC delete flag and `--apply` remain as they were.
 
 **Verified.** Both listings exit 0 with both positive controls PASS; the JSON twin agrees with the human listing on every figure. Evidence: `audit-reports/g-358-202/u22-preflip-readings/` under the world store (README indexes the gate read, the two listings and the derivation).
 
@@ -1632,7 +1633,7 @@ the tool that derives that proof per agent. `STORES["composite"]` registers this
 0913fcd2c5 (U3, the last reader commit), flag `OWNCLOUD_COMPOSITE_STORES` (reporting only, and
 unset), consumers the backend, the composite module, the sync layer's `.composite` exclusion
 and the two raw readers of the queue key. It must read SAFE before any environment is named in
-that flag. On 2026-10-03 (cc-08) it read UNSAFE with `origin_main_does_not_call_the_seam_symbols`,
+that flag. On 2026-10-03 it read UNSAFE with `origin_main_does_not_call_the_seam_symbols`,
 because U3 (worker_stall.py and aspirations_write.py) is still on worker refs and not on
 origin/main; bravo, echo, foxtrot and zeta read `seam_not_ancestor`, and alpha was proven from
 its worker ref. That is the right reading for a seam that has not reached main. It clears when
@@ -1664,7 +1665,7 @@ behind, its daemon 15 h old, failed every governed-store write the moment a peer
 quieter. A pre-seam reader reads a composite head as an empty queue (H3), so a Body that has not pulled the seam answers a clean
 wrong answer after the flip.
 
-Measured before any change (evidence set `u23-per-body-reader-proof/`, 17:59Z, cc-08): 19 live Bodies from fresh heartbeat
+Measured before any change (evidence set `u23-per-body-reader-proof/`, 17:59Z): 19 live Bodies from fresh heartbeat
 carriers (a floor, `fleet-live-bodies.sh`), each judged by its own worker ref under the gate's predicate. 7 prove, 8 have no worker
 ref, 4 have a ref whose tip predates the seam. A worker ref is pushed when a Body changes Mind-repo files and a reducer pushes to
 origin/main instead, so no ref is the usual state and a ref goes stale between pushes. "First proving ref wins" therefore proves an
@@ -1719,7 +1720,7 @@ Item 7 asked for the 1,500 s bound (U17) to be read against a timed pass, and U1
 live store. U24 ran it there, on a throwaway store, so nothing the fleet reads or writes was touched. No code changed. The harness, the run
 records and a README are in `u24-timed-gc-pass/` under this goal's audit reports in the world store.
 
-**How.** A throwaway environment id (`g358202-probe-u24-<run>`) under the live MinIO bucket (hostname cc-08, `uname -r` 6.8.0-142-generic,
+**How.** A throwaway environment id (`g358202-probe-u24-<run>`) under the live MinIO bucket (`uname -r` 6.8.0-142-generic,
 2026-10-04T18:49Z to 18:54Z), seeded with the live queue object's own content (stored 11,873,672 B, plain 33,094,793 B). The real writer, with
 the flag naming only the probe id, made 150 edits, each leaving one segment object unreferenced (149 orphans). 40,000 synthetic orphans (8,192 B
 each, valid names with the content's md5 in them, written by 8 threads in 82.7 s) were added so the segment directory, the ledger and the
@@ -1799,7 +1800,7 @@ bytes are at most 1.5 x `versions_total` x 262,144 B; FAIL above 3x that, or wit
 
 ## The real tick, end to end (U26)
 
-Run 2026-10-04T20:26:57Z on cc-07 (evidence `audit-reports/g-358-202/u26-real-tick-end-to-end/`). U14 and U24 drove `run_pass` in-process and U16 and U18 drove the tick's router with a stand-in
+Run 2026-10-04T20:26:57Z on a fleet box (evidence `audit-reports/g-358-202/u26-real-tick-end-to-end/`). U14 and U24 drove `run_pass` in-process and U16 and U18 drove the tick's router with a stand-in
 runner. This run started `bash core/scripts/composite-gc-tick.sh` itself, which started the real runner on the real backend, against a throwaway
 composite store under the live bucket (seeded by the real writer from a synthetic 5.9 MB object, so no goal text was read; a guard refused any call
 outside the probe prefix and its controls were observed refusing). The tick's state directory, the poster and the runner slot were stand-ins; the
@@ -1908,14 +1909,14 @@ and the closing `receipt.update(status=...)`), read from the code and not from a
 
 ## The writer flag (U30)
 
-Committed on an alpha worker ref 2026-10-05 (zc-07): `OWNCLOUD_COMPOSITE_STORES=ayoai-mind` added to the `env` object of
+Committed on an alpha worker ref 2026-10-05: `OWNCLOUD_COMPOSITE_STORES=ayoai-mind` added to the `env` object of
 `.claude/settings.json`, beside `OWNCLOUD_GZIP_STORES`. The flag reaches a box when the reducer merges the ref and that box pulls it, and
 a process takes it at its next start, so the rollout is per box and takes days (U21: a commit that touches only settings.json restarts no
 daemon). The per-box rollout is the rest of item 5; this box carries the flag locally from the commit.
 
 **Why it is landed now.** Item 1's gate has read `UNSAFE per_body_reader_unproven` since U23 (12 of 18 live Bodies proven at 20:51Z, 14 of 18 at
 21:35Z). Re-read at 2026-10-05T10:08Z it reads **rc 0, SAFE**: per_body 18 of 18 proven, `all_proven` true, `enumeration_complete` true,
-`distinct_bases` 6, 142 carriers scanned, 123 stale skipped, 1 closed skipped, local box (zc-07) seam present, all five agents attested by
+`distinct_bases` 6, 142 carriers scanned, 123 stale skipped, 1 closed skipped, local box seam present, all five agents attested by
 derivation with commits of 2026-10-05. U23's lane filled exactly as its prediction said it would ("per_body.bodies_proven should climb toward
 bodies_live over the next merge-and-pull cycle"): the merge of U23's ref landed, the boxes pulled, and their ticks published `main_base`. Item 2
 was re-checked for this flip: `composite-gc-tick.sh` and `composite_gc_runner.py` are both present on origin/main (both `git cat-file -e`
@@ -1938,7 +1939,7 @@ and the T0 + 14 d reading, unchanged.
 **Check.** Per-box read-back of the flag (item 5's commands, the gzip line the positive control); item 6's read at the first read and T0 + 1 d
 and T0 + 14 d; outcome 5's fresh listing after the last box restarts with the flag.
 
-**State at 2026-10-05T21:2xZ (alpha, cc-04), and a corrected premise.** The flag did not stay on a worker ref: the reducer merged it as M1 (4afe5df478a0, 11:21Z) and it reached origin/main at 21:01Z while item 1 read UNSAFE (per_body 17 of 19 proven; unproven alpha 64d80ba1 and bravo 1d2e91a2 on desktop-host, `no_main_base`). "A process takes it at its next start, so the rollout takes days" did not hold for a box whose daemon respawns on HEAD moves: `daemon_overlay_settings_env` (g-358-183) fills a respawned daemon from the working tree's committed settings.json, so this box's daemon carried the flag from its first respawn after the merge, with composite heads in the store from 11:37:07Z (83 of the newest 1,000 versions of the goal-queue object by 21:01:09Z, none a small non-head version). Commit 4b18c2f80c sets the value to the empty string (off), and this box's daemon was respawned with it off at 21:16:25Z. Item 5 is therefore OPEN again: set `ayoai-mind` back only after item 1 reads SAFE, re-read in the same command as the commit. Record: rb-12875, msg-20261005-212330-alpha-606, and the g-358-202 progress_note marker `m1-flag-armed-disarmed-alpha-20261005`.
+**State at 2026-10-05T21:2xZ (alpha), and a corrected premise.** The flag did not stay on a worker ref: the reducer merged it as M1 (4afe5df478a0, 11:21Z) and it reached origin/main at 21:01Z while item 1 read UNSAFE (per_body 17 of 19 proven; unproven alpha 64d80ba1 and bravo 1d2e91a2 on desktop-host, `no_main_base`). "A process takes it at its next start, so the rollout takes days" did not hold for a box whose daemon respawns on HEAD moves: `daemon_overlay_settings_env` (g-358-183) fills a respawned daemon from the working tree's committed settings.json, so this box's daemon carried the flag from its first respawn after the merge, with composite heads in the store from 11:37:07Z (83 of the newest 1,000 versions of the goal-queue object by 21:01:09Z, none a small non-head version). Commit 4b18c2f80c sets the value to the empty string (off), and this box's daemon was respawned with it off at 21:16:25Z. Item 5 is therefore OPEN again: set `ayoai-mind` back only after item 1 reads SAFE, re-read in the same command as the commit. Record: rb-12875, msg-20261005-212330-alpha-606, and the g-358-202 progress_note marker `m1-flag-armed-disarmed-alpha-20261005`.
 
 ## Outcome 3 under design (b): no segment handler, and the seam is pinned (U3b)
 
@@ -1979,7 +1980,7 @@ green after restore, targets byte-identical to HEAD afterwards):
 Create-only segment PUTs and the fenced head are pinned already in
 `test_owncloud_composite_write_g358202.py` (`IfNoneMatch == "*"` on every segment,
 `IfMatch` on the head), against a fake S3 everywhere and against moto where it imports.
-On cc-08's system python the moto variants skip (17 in that file, 15 in the read file)
+On the worker box's system python the moto variants skip (17 in that file, 15 in the read file)
 and the fake-S3 variants pass, so on 2026-10-03 the eight composite test files plus
 the eager-pull and cutover-registry files were also run under a `--system-site-packages`
 venv with moto 5.2.2: 470 passed, 0 skipped. If design (a) or any per-segment merge is
@@ -1995,7 +1996,7 @@ changed (object version, size, a directory listing). Outcome 4 is therefore answ
 acquires bytes or attributes, and by exercising each acquisition class on a store that the real writer wrote and a
 second box read through the real reader. The census is by regex and by reading, not a call graph.
 
-Census (2026-10-03, cc-08, HEAD 1ab47af7e6, non-test code): 172 .py and .sh files name the queue file (219 counting
+Census (2026-10-03, HEAD 1ab47af7e6, non-test code): 172 .py and .sh files name the queue file (219 counting
 md and yaml); 56 files carry a raw-S3 or remote-read signature (get_object, an SDK client import, s3api, aws s3, decode_response,
 backend-cat, efs-ssh); 30 of those also name `aspirations`. Read one by one:
 
@@ -2103,8 +2104,8 @@ inserts there.
 
 ## The live post rehearsal from the reducer's box (U33)
 
-U18 ran the post rehearsal that item 7 names from a worker Body's shell on cc-08 and left one run owed: the same run from the reducer's box, because the
-reducer starts the tick backgrounded from `iteration-close.sh`. U33 ran it on cc-03 (`hostname` cc-03, `uname -r` 6.8.0-142-generic) as `echo`, the
+U18 ran the post rehearsal that item 7 names from a worker Body's shell on a worker box and left one run owed: the same run from the reducer's box, because the
+reducer starts the tick backgrounded from `iteration-close.sh`. U33 ran it on the reducer's box (`uname -r` 6.8.0-142-generic) as `echo`, the
 reducer, from its session shell on 2026-10-08, and changed no code: the run showed nothing to fix. The call shape, the stand-in runner and the order of
 readings are U18's. The stand-in's strings differ from U18's only by saying "from the reducer's box" and naming U33. Every reading below is from that run.
 
@@ -2125,7 +2126,7 @@ readings are U18's. The stand-in's strings differ from U18's only by saying "fro
   empty state directory, and the recording poster in place of the real one so the board would gain nothing. The tick returned 0 in the same second; the
   next call found the log header `rc=0 agent=echo elapsed=0s`, the `posted` route line, the same argv as the inline control, an 834-byte body, and the
   state file holding `aaec6a1faf3c`. The board still held two `composite-gc` messages.
-- The daemon that carried it: cc-03's `mind_api/state/daemon.pid` names pid 3624159, started 18:08:07 (`ps lstart`). U32's 13:14Z read-back was of the daemon before it (pid 2225335,
+- The daemon that carried it: the reducer box's `mind_api/state/daemon.pid` names pid 3624159, started 18:08:07 (`ps lstart`). U32's 13:14Z read-back was of the daemon before it (pid 2225335,
   started 07:37:17, flagless). The new daemon's `/proc` environment, read at 18:25 by counting lines and printing no value, holds one `OWNCLOUD_COMPOSITE_STORES=ayoai-mind`
   line, no empty one, and one `OWNCLOUD_GZIP_STORES=ayoai-mind` line as the positive control. So the post went through a daemon that carries the flag. The respawn's cause was not read.
 - Reaction check, 5 min 30 s after the post (18:27): the last 60 messages on `coordination` (15:06:05 to 18:25:27) include the post. One message follows it, a claim by bravo at 18:25:27 on g-353-92, a recurring product-focus ledger pull;
@@ -2147,6 +2148,44 @@ a second time against the real state file. The backgrounded form runs the same f
   pipe, so a difference is not expected; none was measured.
 - The runner's own post. The stand-in built the line with the runner's functions; the real runner has not yet produced an anomaly on a live store.
 - Whether anyone acts on a post left on the channel for hours (the reaction reading above is minutes, and one unrelated message followed the post in them).
+
+## Item 7 armed (U71)
+
+2026-10-24, zeta (reducer, `uname -r` 6.8.0-142-generic), goal g-374-941. Commit `37808e92a5` (pushed; origin/main at that sha) made the edits item 7 names, in one commit: `OWNCLOUD_COMPOSITE_GC=ayoai-mind` in the `env` object of `.claude/settings.json`, `--apply` on the one runner line of `composite-gc-tick.sh` (now line 260), and the pins. The three test names in item 7 and in U68's correction are the OLD names. They were replaced by `test_exactly_one_code_line_names_apply_and_it_starts_the_runner`, `test_the_runner_is_started_with_apply_and_nothing_else` and `test_the_tick_passes_apply_whether_or_not_the_delete_flag_is_set` (parametrized flags-set and flags-unset: the stub runner's argv is `["--apply"]` in both). The tick header, the `composite_gc_tick` comment in `aspirations.yaml` and the call-site comment in `iteration-close.sh` stopped saying the tick never passes `--apply`.
+
+Cap and interval were left at 500 and 4 h ("The arming commit makes the choice"). U69's measured input stands: the ledger's passes are 4.30 h apart, so the cap deletes about 2,794 names a day, 1.15x the largest first-sighting day (2,426). It is a choice for the first apply, to be widened (500 / 2 h or 1,000 / 4 h) only after a clean first pass has been read.
+
+Read at arming, all 2026-10-24: Gate 1 SAFE, rc 0, 18 of 18 live bodies proven, in the same command as the commit; the live readback at 08:22:56Z (listed 28,020, orphans 27,921, aged 2,643, deletable 500 = 70,266,814 B, undated 0, unknown 0); the lifecycle config through the storage host (`updatedAt` 2026-09-28T06:42:33Z, 5 rules, every one a NoncurrentVersionExpiration, none acting on a current version); an independent read-only review of the delete path, which found no blocking defect (its four residual risks are g-374-942); all 18 test files that touch the composite GC, 1185 passed and 17 skipped (moto cannot age objects). I re-read `owncloud_backend.py` 1439-1559 myself for the flag gate and for the order archive, verify, receipt, delete.
+
+Two corrections to figures earlier units carried. "86 observe passes" is the ledger's 86 distinct first-sighting stamps, fleet-wide and a lower bound; the reducer box's own tick log reads 25 observed, 86 inactive, 282 not-due and 1 not-yet-composite. And the survival of the backgrounded runner past its calling tool call, which the review named as unmeasured, was measured on a fleet box: a 100 s subshell started the way the tick starts the runner wrote its marker 100 s later from a call that had already returned (U24 timed an apply pass at the cap at 19.57 s).
+
+Not run: the full suite. The scoped fast tier PASSES for the executable change (the tick, one test file) and FAILS for the change set that includes the `iteration-close.sh` comment edit (133 files, 12 reds in three files, each owned: g-115-9181, g-115-9714, g-115-8407; 10 of the 12 reproduce at the base commit). The triage prints DOES NOT QUALIFY, so the full suite is owed, and it needs a window in which HEAD does not move. It is logged as a decision, not a claim of green (pending question `pq-g-374-941-full-suite-not-run-for-arming`).
+
+Owed: the first apply pass, read from the shared state (run directory, one receipt, tombstones equal to deleted, archive count, bytes and md5 against the batch); a later reading in which the standing set is below 27,298 (it was 27,921 at 08:22:56Z) and the head key is still 10x or more below 17,577,753,534 B over a fresh 24 h window; and the U25 retained-version re-read after 2026-10-27T00:00Z, taken from the FLAGGED count of `census2.py` and not from the ratio (the ratio falls to 1.5 or below by arrivals alone). g-374-941 was released as a partial unit at 2026-10-24T09:03Z with `deferred_until` 2026-10-24T11:20:00, because the cadence stamp allows no pass before about 10:50:16Z.
+
+### First apply passes read (U72)
+
+**Correction to the owed list above.** It says "tombstones equal to deleted". The apply path writes no tombstone and deletes by version id, so no delete marker is left; the `_pruned/<run>/RECEIPT.json` tombstones belong to the prune executor (U28 to U31) and none exists. The invariant that was read is receipt `deleted` = source keys absent = versions recorded removed, 500 per run, with 0 residue.
+
+2026-10-25T10:47Z to 10:55Z, zeta (reducer, `uname -r` 6.8.0-142-generic), goal g-374-941; every figure below is in the sealed bundle `audit-reports/g-374-941/u72-first-apply-passes-20261025/` (SHA256SUMS). Read-only.
+
+Five apply passes ran between 2026-10-24T15:28:43Z and 2026-10-25T07:57:42Z, each with 500 archived, 500 deleted, 0 restored, 0 skipped and status done: 2,500 objects, 390,139,258 B archived. The first followed the last observe-only pass (10:53:22Z) by 4.59 h, and each of the five first-sighting stamps after it has an apply run directory. Per run: one RECEIPT.json; archive listing bytes equal to the receipt sum; the archive ETag equal to the receipt md5 on 2,500 of 2,500; the source keys all read absent; 0 residual versions or delete markers; none of the names left in the ledger; and the live head names 0 segments the store lacks. A pass took 17.4 to 21.6 s at the cap (archive LastModified to the final receipt PUT), which answers the runner's "NOT ESTABLISHED: pass duration at the delete cap".
+
+Standing set: the ledger reads 27,225 (27,298 pre-arming), down from 28,177 at the 10:53:22Z observe pass: + 1,548 first sighted at the five passes (395, 231, 342, 310, 270) - 2,500 deleted, about -190 a pass. The pass-start listing is the previous ledger plus the arrivals (27,725 at 07:57:42Z), so on that basis it is not yet below 27,298. Head key, fresh 24 h window ending 10:51Z: 1,699 versions, 449,478,385 B = 39.11x below 17,577,753,534 B; head plus segments 843,303,800 B = 20.84x. The oversized head versions (Size >= 471,859 B) number 49, down from 142 (the 93 dated 10-17 are gone), the first step the head-key hypothesis modeled.
+
+Still owed: the listing-basis reading (pass-start orphans below 27,298); U25's re-read after 2026-10-27T00:00Z on the FLAGGED count; the archive prune executor against a live archive (five runs, 3 to 19 h old, now exist); the full suite for the arming change set.
+
+### Fifteen passes, the cap stops binding, and a pre-trigger reading (U73)
+
+2026-10-27T02:22Z to 02:39Z, zeta (reducer, `uname -r` 6.8.0-142-generic), goal g-374-941; every figure below is in the sealed bundle `audit-reports/g-374-941/u73-pre-settle-reads-20261027/` (SHA256SUMS). Read-only on the store, and before the 06:00Z trigger of outcome 5, so it closes nothing.
+
+Fifteen apply passes (2026-10-24T15:28:43Z to 2026-10-27T02:22:08Z): 6,864 archived = 6,864 deleted, 0 restored, 0 skipped, 1,113,009,612 B; 6,864 of 6,864 source keys absent; 0 residual versions or delete markers; no deleted name in the ledger; the live head names 0 segments the store lacks. Outcome 3 now stands on fifteen passes, not five.
+
+Outcome 4 is met on both bases. The ledger reads 25,769 and the pass-end `last_counts.orphans` 26,153, both below 27,298 (the listing basis was not met at U72). The head key in the 24 h window ending 02:24Z is 1,731 versions, 453,771,264 B = 38.74x below 17,577,753,534 B; head plus segments 804,359,520 B = 21.85x. The standing set has reached its grace-bounded steady state (every name first seen in the last 14 d), and the cap stopped binding at the 2026-10-26T13:31:25Z pass: the last four passes deleted 488, 239, 253 and 384, the eleven before exactly 500. U72's falsifier "the ledger rising across two consecutive passes" fired as worded (+106, +109, +89), in the three passes that deleted under the cap, so it does not falsify the cap: a rise separates a too-small cap from arrivals at steady state only while deletable is at or above 500, and that has not held since 13:31:25Z. The largest new-orphan stamp since arming is 473. The cap gives 2,805 names a day against a mean first-sighting day of 1,807 and a peak of 2,426; widening stays a separate decision and nothing here asks for it.
+
+Outcome 5, pre-trigger: the listing taken at 02:24:13Z holds 0 head-key versions of 471,859 B or more (positive control: 21,552 such versions on other keys in the same file), the 32 dated 10-19 are gone, and no retained version has a modeled expiry at or before the listing. The sealed `census2.py` exits 1 on a clean listing (`min()` of an empty list) and cannot print the count; the bundle's `flagged_count.py` counts directly. The criterion's read is the first listing at or after 06:00Z, and it stays owed.
+
+The owed suite is settled by a recorded choice: the fast tier on the executable change PASSES (1 file, 0.05% of the corpus, 0 unmapped); the 18 composite-GC files pass with the delete flag set and unset (1,185 passed, 17 skipped, 0 failed); the hub selection's 12 reds fail solo at HEAD for causes with no path through the comment-only edit of `iteration-close.sh`. The full run is declined, not claimed green.
 
 ## Staged plan
 

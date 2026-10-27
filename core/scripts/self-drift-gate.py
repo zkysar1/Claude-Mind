@@ -64,6 +64,7 @@ import yaml  # Required — tree.py already depends on PyYAML
 from _fileops import locked_append_jsonl  # noqa: E402
 from _paths import agent_dir as _resolve_agent_dir  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  # : Windows-safe bash resolution
+import _pending_question_goal as pqg  # noqa: E402  a question filed through pending-questions-add.sh is a goal ()
 
 
 def _read_local_paths_conf(agent_name):
@@ -432,6 +433,9 @@ def _log_fire(agent_dir, drift_info, result, now):
         pass  # audit trail is advisory
 
 
+_REVIEW_TYPES = {"fresh-eyes-review", "fresh-eyes-program"}
+
+
 def _pending_policy_review(agent_dir):
     """: Return pending review metadata if a fresh-eyes-review or
     fresh-eyes-program question is currently unresolved, else None.
@@ -464,7 +468,6 @@ def _pending_policy_review(agent_dir):
         return None
     if not isinstance(data, list):
         return None
-    _REVIEW_TYPES = {"fresh-eyes-review", "fresh-eyes-program"}
     for q in data:
         if not isinstance(q, dict):
             continue
@@ -473,6 +476,30 @@ def _pending_policy_review(agent_dir):
                 "review_id": q.get("id", ""),
                 "review_type": q.get("type", ""),
                 "created": q.get("created", ""),
+            }
+    return None
+
+
+def _goal_policy_review(agent):
+    """The same probe for a review question filed as a GOAL ().
+
+    A question filed through pending-questions-add.sh lives in the goal store, not in the
+    yaml, so _pending_policy_review never sees it and a pending review would stop
+    suppressing the drift correction. Same rules: only this agent's own review questions,
+    and fail-open on a failed read (rb-395) -- a broken probe must not block normal drift
+    escalation.
+    """
+    rows, err = pqg.fetch_question_goals()
+    if err:
+        return None
+    for g in rows:
+        e = pqg.entry_from_goal(g)
+        if (e and e["status"] == "pending" and e.get("type") in _REVIEW_TYPES
+                and e.get("agent") == agent):
+            return {
+                "review_id": e["id"],
+                "review_type": e["type"],
+                "created": e.get("created", ""),
             }
     return None
 
@@ -540,7 +567,8 @@ def main(argv=None):
     # : probe pending user-facing review ONCE per run (not per-class —
     # the review is agent-wide, not per-work-class). If a fresh-eyes-review or
     # fresh-eyes-program is pending, suppress ALL drift fires until resolved.
-    pending_review = _pending_policy_review(agent_dir)
+    pending_review = _pending_policy_review(agent_dir) or (
+        _goal_policy_review(agent) if drifted else None)
 
     for drift_info in drifted:
         wc = drift_info["work_class"]

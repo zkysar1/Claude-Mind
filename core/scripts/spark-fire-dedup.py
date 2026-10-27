@@ -119,7 +119,7 @@ UNBOUNDED_LOOKBACK = None
 # bounded MAX_BG_CLOSE_DURATION_MIN path, so this is backward-compatible.
 NONRECURRING_PRODUCER = "nonrecurring-state-update"
 
-#  (echo's addendum, cc-03, 2026-08-05). SECOND, INDEPENDENT failure
+#  (echo's addendum, 2026-08-05). SECOND, INDEPENDENT failure
 # mode of `check`, and the one the close_id fix this goal originally prescribed
 # does NOT reach: the fire HAPPENED and was NEVER RECORDED, so every window in
 # the world returns 'fire' — a correct verdict about the RECORD and a wrong one

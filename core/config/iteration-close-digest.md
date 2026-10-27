@@ -48,7 +48,7 @@ Read this once per session. Reference it at each of the three orchestrator phase
    carries an outcome_note, the gate reads THAT note, not the file (guard-4246):
    append the rows BEFORE the first attempt (`goal-field-append.sh --source <src>
    <goal> outcome_note <marker> --value-file <rows>`), because this gate runs after
-   the domain-suite gate (up to 15 min) and every refusal re-pays it (g-115-10146).
+   the domain-suite gate (up to 25 min) and every refusal re-pays it (g-115-10146).
    The refusal prints the fix: append a `(corrected)` row per failing outcome, then
    re-run the same close. `--outcome-note-file <file>`
    rewrites the whole note instead: it REPLACES it, so put the rows above its text.

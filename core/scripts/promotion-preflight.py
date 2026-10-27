@@ -154,6 +154,19 @@ DEPLOYMENT_LOCAL = {
     ".claude/settings.json",             # deployment env/hooks/permission config
     ".claude/settings.local.json",       # constitutional anchor (machine-local)
     ".claude/rules/promotion-cycle.md",  # names THIS deployment's chain position
+    # Dated per-box readings and baselines ledgers (). They left
+    # core/config on 2026-10-22 () — world/readings/ (gitignored) is
+    # their home now — so a destination that still carries a pre-move copy at the
+    # old path legitimately differs from the framework tree; that difference is
+    # deployment-local, never drift. Repeats _seed_engine._DEPLOYMENT_LEDGER_FILES
+    # (this tool does not import the engine); test_seed_deployment_ledgers_excluded.py
+    # pins the two together.
+    "core/config/completion-report-coverage-readings.md",
+    "core/config/felt-sense-readings.md",
+    "core/config/fresh-eyes-shard-readings.md",
+    "core/config/replay-instrument-readings.md",
+    "core/config/run-full-suite-baselines.md",
+    "core/config/strategic-scan-readings.md",
 }
 
 
@@ -902,22 +915,79 @@ def target_history_added_lines(repo_root: Path,
     return added
 
 
-def history_prod_ahead_lines(src_abs: Path, tgt_abs: Path,
-                             added: set[str], cap: int = 5) -> list[str]:
-    """Target-history-added lines still live at the target and absent at the
-    source: authored prod-ahead that a mirror would delete (g-115-10758)."""
+_PLANTED_VIEW_RULES: dict[str, tuple | None] = {}
+
+
+def _planted_view_rules(src_root: Path):
+    """(_seed_transforms module, the SOURCE manifest's transformations), or None.
+
+    g-115-13028: the plant rewrites some lines in transit (goal and aspiration
+    ids in comments, seed-manifest G13/G14), so the line a target holds after a
+    plant, or after a hand edit made to match one, is not in the source's raw
+    text. Loaded once per source. No manifest means no plant rules (None, quiet);
+    any other failure is None with one stderr line, and the raw comparison
+    stands: a miss over-flags and never excuses. Local overlays are NOT
+    expanded -- the verdict must not depend on a file one box has and another
+    lacks (the reason this tool does not import the seed engine either).
+    """
+    key = str(src_root)
+    if key not in _PLANTED_VIEW_RULES:
+        rules = None
+        manifest_path = src_root / "core" / "config" / "seed-manifest.yaml"
+        if manifest_path.is_file():
+            try:
+                import yaml  # lazy -- only this check and the parametric one need it
+                here = str(Path(__file__).resolve().parent)
+                if here not in sys.path:
+                    sys.path.insert(0, here)
+                import _seed_transforms as xform
+                manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+                rules = (xform, list(manifest.get("transformations") or []))
+            except Exception as e:  # noqa: BLE001 -- any failure keeps the raw comparison
+                why = " ".join(str(e).split())[:200]  # one line: YAML errors span several
+                print(f"promotion-preflight: planted view unavailable ({type(e).__name__}: {why}); "
+                      "history_prod_ahead compares raw source lines and may flag lines the "
+                      "plant rewrites", file=sys.stderr)
+        _PLANTED_VIEW_RULES[key] = rules
+    return _PLANTED_VIEW_RULES[key]
+
+
+def planted_view(src_root: Path, rel: str, text: str) -> str | None:
+    """`text` as a plant of `src_root` writes it, or None when that cannot be computed."""
+    loaded = _planted_view_rules(src_root)
+    if loaded is None:
+        return None
+    xform, transformations = loaded
     try:
-        src_set = {ln.strip() for ln in src_abs.read_text(errors="replace").splitlines()}
+        return xform.transform_file(rel, text, transformations, src_root)[0]
+    except Exception:  # noqa: BLE001 -- a rule that cannot run must not excuse a line
+        return None
+
+
+def history_prod_ahead_lines(src_abs: Path, tgt_abs: Path,
+                             added: set[str], cap: int = 5,
+                             planted_view_of=None) -> list[str]:
+    """Target-history-added lines still live at the target and absent at the
+    source: authored prod-ahead that a mirror would delete (g-115-10758).
+
+    planted_view_of(source_text) returns the text a plant writes from it, or
+    None (g-115-13028). A flagged line that text carries is what the plant
+    writes, so a mirror keeps it and nothing is lost. The view is read only
+    when the raw comparison already flagged something, so it can drop flags and
+    never add one."""
+    try:
+        src_text = src_abs.read_text(errors="replace")
         tgt_lines = [ln.strip() for ln in tgt_abs.read_text(errors="replace").splitlines()]
     except OSError:
         return []
-    out: list[str] = []
-    for ln in tgt_lines:
-        if ln and ln in added and ln not in src_set and ln not in out:
-            out.append(ln)
-            if len(out) >= cap:
-                break
-    return out
+    src_set = {ln.strip() for ln in src_text.splitlines()}
+    out = list(dict.fromkeys(ln for ln in tgt_lines if ln and ln in added and ln not in src_set))
+    if out and planted_view_of is not None:
+        planted = planted_view_of(src_text)
+        if planted is not None:
+            src_set |= {ln.strip() for ln in planted.splitlines()}
+            out = [ln for ln in out if ln not in src_set]
+    return out[:cap]
 
 
 def parse_known_criteria(repo_root: Path) -> set[str] | None:
@@ -1257,7 +1327,9 @@ def main() -> int:
     _hist_added = target_history_added_lines(tgt, _plant_sha) if _plant_sha else None
     for _k in list(sa_core) + list(am_core) + list(sa_skills) + list(am_skills):
         if _hist_added and _k in _hist_added:
-            _hist = history_prod_ahead_lines(S[_k], T[_k], _hist_added[_k])
+            _hist = history_prod_ahead_lines(
+                S[_k], T[_k], _hist_added[_k],
+                planted_view_of=lambda text, _k=_k: planted_view(src, _k, text))
             if _hist:
                 history_prod_ahead[_k] = _hist
                 line_level_prod_ahead.setdefault(_k, _hist)

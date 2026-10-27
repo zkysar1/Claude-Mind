@@ -1562,11 +1562,11 @@ def cmd_temp_pressure(args, config, compact):
     # The depth-1 count is a good proxy for the FILE population and a bad one
     # for MASS, and the split is box-dependent — so neither a reader nor a
     # future redesign can reason about temp/ without both numbers side by side.
-    # Measured 2026-09-05 (alpha, cc-09, uname -r 6.8.0-138-generic): local
+    # Measured 2026-09-05 (alpha, uname -r 6.8.0-138-generic): local
     # temp/ held 1,022 files / 443,640,148 B with 811 files / 368,237,093 B at
     # depth 1 — i.e. 79.4% of files AND 83.0% of bytes are depth-1 here, so the
     # "most of the tree is invisible" premise does NOT hold on this box. On
-    # bravo/cc-05 (2026-08-26) it did: ~1.1 GB sat at depth 2+ under drained/.
+    # bravo (2026-08-26) it did: ~1.1 GB sat at depth 2+ under drained/.
     # Both are true; that is exactly why the metric must report the split
     # instead of asserting one shape.
     #
@@ -1677,7 +1677,7 @@ def cmd_temp_pressure(args, config, compact):
         # temp_drain_needed flow — never by filing a second goal.
         stall_age_h = None
         # `existing_goal` comes from the COMPACT — a bounded projection that
-        # carries created_at on ZERO goals (measured 2026-08-22, alpha/cc-04:
+        # carries created_at on ZERO goals (measured 2026-08-22, alpha:
         # 0 of 2919; the summary file omits the goal entirely). So this read
         # was ALWAYS "", fromisoformat("") ALWAYS raised, and the escalation
         # below was UNREACHABLE on every agent and every box from the day it
@@ -1738,7 +1738,7 @@ def cmd_temp_pressure(args, config, compact):
     # caught what that costs: a tree with mass at depth 3 and ZERO depth-1 docs
     # printed a bare "temp-pressure: clean" while 5,000,000 B sat under drained/
     # — which is precisely the shape this metric was added to make visible
-    # (bravo/cc-05, ~1.1 GB under drained/), reappearing on the one surface a
+    # (bravo, ~1.1 GB under drained/), reappearing on the one surface a
     # reader actually reads. The JSON carried it the whole time; that is exactly
     # the invisibility  rejects. Labelled "advisory" inline so it can
     # never be misread as additional drain pressure — the counts are the
@@ -1930,7 +1930,7 @@ def cmd_peer_thread_relay(args, config, compact):
         # 61% undeliverable, across four agents over 8 days, with this sweep
         # reporting "clean" throughout.
         # AND the goal id must be a BARE tag ( sibling, measured
-        # 2026-09-02 alpha/cc-04). build_delivery_index matches GOAL_ID_RE at tag
+        # 2026-09-02 alpha). build_delivery_index matches GOAL_ID_RE at tag
         # START, so `target:<goal-id>` — the framework's dominant goal-id tag
         # idiom, prescribed for directive targeting in aspirations-select Phase
         # 2.07 and mirrored by insight triggers' `affects:<goal-id>` — is
@@ -2331,7 +2331,7 @@ def main():
         # It used to render only the first, which on the production path is the
         # one that essentially never happens: --compact-path is help-texted
         # "(for tests)", so a live run reaching here is ALWAYS the second cause.
-        # Measured 2026-08-12 (bravo, cc-05, uname -r 6.8.0-137-generic, live
+        # Measured 2026-08-12 (bravo, uname -r 6.8.0-137-generic, live
         # 5-agent fleet): a run-all with no --compact-path reported "not
         # auto-rebuilt (explicit --compact-path)" while the world queue had
         # simply been written 1.6m into the detector pass by a partner. Cost ~4

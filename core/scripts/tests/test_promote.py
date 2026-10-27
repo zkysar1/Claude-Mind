@@ -303,10 +303,20 @@ def _setup_promote_source(tmp_path: Path, version: str = "1.0.0", frontier: bool
     # reconcile-not-mirror drift gate into promote Step 3b (real gate, no stub
     # — the fixture source/target are framework-path subsets so it runs CLEAN,
     # and its weights-contract check self-skips: no goal-selector.py in the copy).
+    # confidentiality-scan.{sh,py} + _peer_registry.py are REQUIRED since 
+    # wired the planted-tree scan into promote Step 5.5 (real gate, no stub): it
+    # derives its protected terms from this source's registry and exits 13 without it.
+    # _world_config.py is REQUIRED since : the scan resolves the world dir through it to read
+    # <world>/config/fleet-manifest.yaml (MIND_WORLD pins it, as _run_promote_pr sets), same exit 13 without it.
     for name in ("promote-to-upstream.sh", "_paths.sh", "_release_lib.py",
                  "check-releases-current.sh", "promotion-preflight.sh",
-                 "promotion-preflight.py", "_python_launcher.sh"):
+                 "promotion-preflight.py", "_python_launcher.sh",
+                 "confidentiality-scan.sh", "confidentiality-scan.py", "_peer_registry.py",
+                 "_world_config.py"):
         shutil.copy(CORE_SCRIPTS / name, src / "core" / "scripts" / name)
+    (src / "core" / "config" / "environments").mkdir(parents=True)
+    (src / "core" / "config" / "environments" / "local.yaml").write_text(
+        "environment_id: local\nbackend: local\n", encoding="utf-8")
     (src / "core" / "scripts" / "seed-preflight.sh").write_text(_STUB_OK, encoding="utf-8")
     (src / "core" / "scripts" / "seed-verify.sh").write_text(_STUB_OK, encoding="utf-8")
     (src / "core" / "scripts" / "seed-transplant.sh").write_text(_STUB_TRANSPLANT, encoding="utf-8")

@@ -49,7 +49,7 @@ failure g-115-9717 was filed on.
 
 Under positive-evidence-only the same input reverts nothing, with no extra detector to keep in
 sync. The fix for the degraded case is not a new branch; it is the absence of the branches that
-made it dangerous. Verified live on cc-08, 2026-09-12: the default projection through
+made it dangerous. Verified live on a fleet box, 2026-09-12: the default projection through
 `gs1-ownership.sh` yields `revert: []` with `degraded: true`.
 
 `degraded` is therefore ADVISORY — it tells an operator the projection is wrong, and never
@@ -62,7 +62,7 @@ reached that status by being claimed.
 
 The goal was filed believing the ownership keys are absent from `--full` on some boxes, citing
 `--goal-status pending --full` (2576 rows, keys absent) and a claim-integrity run reporting
-`absent: 2710` of 2710 non-terminal goals. Measured on cc-08 2026-09-12, both censuses sampled
+`absent: 2710` of 2710 non-terminal goals. Measured 2026-09-12, both censuses sampled
 the wrong population:
 
 * `--goal-status pending --full` — 2,674 rows, 21.6 MB: `claimed_by_sid` present on **5**, and

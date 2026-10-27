@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # orphan-root-sweep.sh — Advisory detector for cruft directories at
 # wrong roots produced by external-path-resolution drift (Modes A, B, and D,
-# see world/knowledge/tree/system/system-constraints-loop/external-path-resolution-cruft.md).
+# see world/knowledge/tree/system/system-constraints-loop/platform-path-and-invocation/external-path-resolution-cruft.md).
 # Mode D scan added 2026-05-17 (g-115-756) — single source of truth for
 # Mode D shape detection: core/scripts/_orphan_root_helpers.py.
 # domain-leak-exempt: this script literally uses Ayoai-* directory naming
@@ -276,7 +276,7 @@ else
     echo "orphan-root-sweep: $findings finding(s) — advisory only, no auto-delete"
     printf '%s' "$findings_text"
     echo ""
-    echo "Triage: per world/knowledge/tree/system/system-constraints-loop/external-path-resolution-cruft.md,"
+    echo "Triage: per world/knowledge/tree/system/system-constraints-loop/platform-path-and-invocation/external-path-resolution-cruft.md,"
     echo "Mode A duplicates require manual rm + diff against canonical \$WORLD_DIR/\$META_DIR contents."
     echo "Mode B skeleton dirs (empty) under world-parent can be safely removed once \`find -type f\` confirms emptiness."
     echo "Mode D residue (drive-letter / U+F03A names at PROJECT_ROOT): FIRST follow rb-939 three-probe diagnosis"

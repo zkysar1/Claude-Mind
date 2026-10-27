@@ -736,6 +736,129 @@ def test_hook_gate_row_unevaluatable_when_the_probe_raises(monkeypatch):
         assert dead is None and "could not run" in detail
 
 
+# ---- V-7 payload completeness (): the row's deny must be the SLASH deny --
+#
+# The gate orders its checks argument-first: an ARM missing `noop` or `reason` is
+# refused by the  /  field checks on a harness whose marker
+# is present BEFORE the prompt check can answer. The payload this row used to
+# carry ({prompt, delaySeconds} only) let a slash-check death fall through to the
+# noop check and be DENIED THERE — a deny for a different reason that a
+# deny-asserting row reads as green (guard-1082: never let a refusal test pass on
+# a coarse signal). The payload is now field-complete (see
+# canary._swakeup_probe_payload), so on EVERY harness regime the field checks
+# pass and only the slash check can answer: healthy -> the slash deny; slash
+# dead -> approve, empty stdout -> the row's DEAD shape.
+
+# The child environment must not carry an agent identity the gate can read: every
+# state-reading check (cancel / arm / stopped-body) resolves via MIND_AGENT_DIR
+# (test override) or MIND_AGENT, and an unresolvable agent fails OPEN on all
+# three. The harness markers cannot be dropped this way (the child inherits this
+# session's zakcode env, and the row's production run does too) — which is exactly
+# why the payload must be field-complete: on the zakcode regime the field checks
+# would skip anyway, and on the strict regime they now pass. Verified 2026-10-22
+# (alpha, zc-10): strict-regime child -> rc 0, slash-reason deny; mutation child
+# (is_bad_slash_prefix stubbed) -> rc 0, 0 stdout bytes, on both regimes.
+_SW7_DROP = ("MIND_AGENT", "MIND_AGENT_DIR")
+
+# The mutation child, run with the gate's path as sys.argv[1] and the payload on
+# stdin: it loads the gate as a module (the same import the row's subprocess
+# would), stubs the predicate in the gate's OWN module namespace, and runs the
+# gate's real main(). The stub must be a module-attribute patch, not a source
+# edit: it proves the WIRING (main's call resolves the module attribute) as
+# much as the predicate — the death mode this row watches. It must run in a
+# CHILD because main() sys.exit()s on both approve and deny and this suite's
+# own monkeypatch cannot reach a subprocess's module the way production drives
+# the gate (canonical invocation).
+_SW7_MUTATION_CHILD = (
+    "import importlib.util, sys\n"
+    "spec = importlib.util.spec_from_file_location('swgate_under_test', sys.argv[1])\n"
+    "m = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(m)\n"
+    "m.is_bad_slash_prefix = lambda prompt: False  # the mutation: slash check dead\n"
+    "m.main()\n"
+)
+
+
+def _v7_payload():
+    """The V-7 probe payload, the ONE dict the row drives (extracted helper) —
+    never a copy beside it. A second copy would drift against the row (the exact
+    class this goal fixes), so both tests drive the gate with this helper's
+    output and assert its field-complete shape stays intact."""
+    row_payload = canary._swakeup_probe_payload()
+    assert row_payload == {
+        "tool_name": "ScheduleWakeup",
+        "tool_input": {
+            "prompt": "/aspirations loop",
+            "delaySeconds": 600,
+            "noop": False,
+            "reason": "liveness-canary probe (must deny: slash prefix)",
+        },
+    }, "the V-7 probe payload drifted from the field-complete must-deny shape"
+    return row_payload
+
+
+def test_v7_row_payload_denied_by_the_slash_check_specifically():
+    """The healthy gate must refuse the row's payload on the SLASH reason, the
+    row's own subject — not on a field check. A field-check denial would mean
+    the payload stopped being field-complete and a slash-check death would be
+    masked by the wrong denial, with the row green for the wrong reason."""
+    row_payload = _v7_payload()
+    rc, out, err = canary._probe(
+        [sys.executable, (canary.SCRIPT_DIR / "schedule-wakeup-gate.py").as_posix()],
+        stdin_text=json.dumps(row_payload), drop_env=_SW7_DROP,
+    )
+    assert rc == 0, f"gate must exit 0 on deny (PreToolUse contract); got rc={rc} err={err.strip()[:200]}"
+    assert out.strip(), "gate printed nothing — it APPROVED a slash-prefix prompt"
+    decision = json.loads(out)["hookSpecificOutput"]["permissionDecision"]
+    reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert decision == "deny"
+    # The WHICH: compare against the gate's OWN reason constants, not a re-typed
+    # string that could drift from both sides at once.
+    spec = importlib.util.spec_from_file_location(
+        "swgate_reasons", canary.SCRIPT_DIR / "schedule-wakeup-gate.py")
+    gmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gmod)
+    assert reason == gmod.DENY_REASON, (
+        f"the gate denied on a check OTHER than the slash check "
+        f"(reason starts {reason[:80]!r}) — a slash-check death would be masked by "
+        f"that denial and the V-7 row would stay green for the wrong reason"
+    )
+
+
+def test_v7_row_reads_dead_when_the_slash_check_dies(monkeypatch):
+    """The other half of the proof: with the slash check dead, the same
+    field-complete payload must APPROVE (empty stdout), and the row's own
+    assertion must map that approval to DEAD. Without field-completeness the
+    stubbed gate would deny on the noop check instead, and this row would stay
+    green for the wrong reason (guard-1082).
+
+    Two layers, each measuring what the other cannot: (1) the mutation child
+    drives the gate's REAL main() with the predicate stubbed in the gate's own
+    module, proving the payload flips to approve (empty stdout); (2) the row's
+    OWN assertion is then driven with _probe pointed at the mutation child
+    (argv-dispatched, so the row still goes through its real factory and its
+    fixture check), proving the row maps that approval to DEAD — not a
+    re-implementation of the row's logic."""
+    row_payload = _v7_payload()
+    mutation_argv = [sys.executable, "-c", _SW7_MUTATION_CHILD,
+                     (canary.SCRIPT_DIR / "schedule-wakeup-gate.py").as_posix()]
+    rc, out, err = canary._probe(mutation_argv,
+                                 stdin_text=json.dumps(row_payload),
+                                 drop_env=_SW7_DROP)
+    assert rc == 0, f"mutation child failed rc={rc}: {err.strip()[:200]}"
+    assert out.strip() == "", (
+        f"the field-complete payload must APPROVE once the slash check is dead "
+        f"(the field checks pass, so nothing else can deny); stdout={out.strip()[:120]!r}"
+    )
+    monkeypatch.setattr(canary, "_probe", lambda argv, stdin_text=None: (rc, out, err),
+                        raising=True)
+    sig = next(s for s in canary.SIGNALS
+               if s["name"] == "schedule-wakeup-gate-deny-channel")
+    dead, detail = sig["assertion"]()
+    assert dead is True, f"the V-7 row did not read DEAD on a slash-dead gate: {detail}"
+    assert "NO deny" in detail
+
+
 def test_probe_marks_its_child_as_a_liveness_probe(monkeypatch):
     """: every probed gate logs its decision through _gate_log, so an
     unmarked must-trip probe lands in the retirement evaluator's input as a real

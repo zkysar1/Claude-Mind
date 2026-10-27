@@ -11,7 +11,7 @@ default branch for up to a week BY DESIGN, and the sweep filed an Investigate
 whose prescribed remedy ("merge it") is a guard-5389 charter violation into an
 Amplify auto-deploying PROD target.
 
-Measured 2026-09-05 on zkysar1/Vinheim-Web-App: origin/dev 64 ahead / 0 behind
+Measured 2026-09-05 on example-owner/Vinheim-Web-App: origin/dev 64 ahead / 0 behind
 origin/main, and four goals (g-115-9025/9027/9028/9029) flagged as stranded
 whose commits had all merged to dev via #426/#427/#429/#430. Two of the four
 were independently investigated to the same false-positive verdict by separate

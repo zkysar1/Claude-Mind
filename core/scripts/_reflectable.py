@@ -52,7 +52,7 @@ def count_reflectable(records) -> int:
 # non-empty cannot distinguish "nothing suspect" from "this build has no tell",
 # and a consumer written against the second reading silently loses the guard.
 #
-# TWO SIGNALS, and the measured reason there are two (alpha, cc-07, 2026-08-28,
+# TWO SIGNALS, and the measured reason there are two (alpha, 2026-08-28,
 # over the live+archive union, 1809 records):
 #   fixture-slug-category  — catches 8, ALL 8 genuinely fixtures, 0 false
 #                            positives, and 5/5 of the named  control.
@@ -155,7 +155,7 @@ def annotate_fixture_suspects(records):
 # belongs in the instrument, beside the split it already owns.
 #
 # THE FILTER POINTS BOTH WAYS, AND THE SECOND HALF IS THE ONE THAT PRODUCES
-# WORK. Measured (echo, cc-03, 2026-09-15): an un-split count of 13 was read as
+# WORK. Measured (echo, 2026-09-15): an un-split count of 13 was read as
 # "all bravo's -> bravo is alive -> abstain" across at least two iterations
 # while echo itself owned THREE CORRECTED records in that same queue. The
 # cheapest reading of an un-split number is "someone else's", and nothing ever
@@ -189,7 +189,7 @@ def annotate_fixture_suspects(records):
 # THE STRANDED-OWNER RULE, AND WHY IT IS AN AGE RULE RATHER THAN A DEADLOCK
 # BREAKER. The original framing argued a pure ownership filter hides a live
 # owner's records from everyone else FOREVER and therefore needs a deadlock
-# breaker. That absolute is FALSIFIED (alpha, cc-04, 2026-09-15): over the
+# breaker. That absolute is FALSIFIED (alpha, 2026-09-15): over the
 # resolved stage, 19 records were reflected in one day and the dominant owner
 # reflected TWO OF ITS OWN inside that window, so records are not frozen. What
 # the same measurement does show is a RATE problem -- n=2/day against a 13-deep
@@ -198,13 +198,13 @@ def annotate_fixture_suspects(records):
 #
 # 72h was sized against ONE owner's learn cadence, bravo's  (60h plus a
 # 12h margin), on the premise that a record unreflected at 72h had survived a
-# firing of its owner's drain cadence. That premise MEASURED FALSE (echo, cc-03,
+# firing of its owner's drain cadence. That premise MEASURED FALSE (echo,
 # 2026-09-27, ): learn cadences are per-agent (zeta 2h, echo 6.75h,
 # alpha 168h) and bravo's  had not fired for 272h. So reaching 72h is
 # NOT evidence that the owner neglected the record; never read a reclaimable
 # record as a charge against its owner. The 72h bound survives on another
 # reason: the race guard-5623 prevents sits near resolution. Measured 2026-09-27
-# (echo, cc-03) over the resolved+archived union: of 297 records reflected by
+# (echo) over the resolved+archived union: of 297 records reflected by
 # their own resolver (reflected_date 2026-08-01..09-27), 281 were reflected on
 # the resolution's UTC date, 13 on the next, 1 two dates later and none after
 # (2 more predate their resolved_at: re-resolved). An owner reflecting at 72h

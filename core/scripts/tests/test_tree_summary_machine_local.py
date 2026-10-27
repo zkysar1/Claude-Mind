@@ -86,6 +86,9 @@ def test_pull_sweep_never_hands_the_summary_to_pull_one(tmp_path, monkeypatch):
     what reaches _pull_one (the side effect the exclusion prevents). Asserting
     on the predicate alone would stay green if the call site stopped using it."""
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    # The pass reads _load_pass_manifest (); the old patch stays as a
+    # tripwire (guard-6894).
+    monkeypatch.setattr(ocs, "_load_pass_manifest", lambda *a, **k: {})
     monkeypatch.setattr(ocs, "_load_manifest", lambda: {})
     seen = []
 

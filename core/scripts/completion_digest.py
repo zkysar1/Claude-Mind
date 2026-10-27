@@ -47,6 +47,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from _paths import WORLD_DIR, PROJECT_ROOT, agents_root  # noqa: E402
+import _pending_question_goal as pqg  # noqa: E402  a question is a goal (); it is listed as a question
 
 # The owner-decided park exemption () — the SAME predicate the 72h
 # escalation digest uses. Two consumers put human-gated goals in front of the
@@ -408,7 +409,7 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
                 cluster = [d]
 
     # recurring firings (WORLD + agent queues) in window.
-    # THE WORLD QUEUE WAS MISSING UNTIL 2026-09-18 ( occ103, zeta/cc-02).
+    # THE WORLD QUEUE WAS MISSING UNTIL 2026-09-18 ( occ103, zeta).
     # This loop iterated agent_files ONLY, so every world-level sensor was invisible
     # and the digest published an AGENT-PRIVATE count as a claim about the FLEET --
     # exactly guard-3156. The localisation was clean and is worth keeping: applying
@@ -446,7 +447,7 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             for c in cands:
                 g = c.get("goal") or {}
                 gid = g.get("id")
-                if not gid or gid in seen:
+                if not gid or gid in seen or pqg.is_question_goal(g):
                     continue
                 seen.add(gid)
                 created = _ts(g.get("created_at") or g.get("created"))
@@ -463,7 +464,8 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             if g.get("status") in TERMINAL:
                 continue
             dr = str(g.get("defer_reason") or "")
-            if dr.lower().startswith("human_blocked") and g.get("id") not in seen:
+            if (dr.lower().startswith("human_blocked") and g.get("id") not in seen
+                    and not pqg.is_question_goal(g)):
                 seen.add(g.get("id"))
                 created = _ts(g.get("created_at") or g.get("created"))
                 # An owner-decided park is STILL LISTED — this report is the
@@ -540,6 +542,8 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
         for g in asp.get("goals") or []:
             if g.get("status") in TERMINAL:
                 continue
+            if pqg.is_question_goal(g):
+                continue  # a question waits on the owner by design; "Needs you" lists it as a question
             cause = None
             dr = str(g.get("defer_reason") or "")
             if g.get("status") == "blocked":
@@ -575,26 +579,43 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             hyp_read_ok = True
         except Exception:
             hyp = {}
-    win_conf = win_corr = 0
+    win_conf = win_corr = win_unplaceable = 0
     corrected = []
     r = _bash(str(HERE / "pipeline-read.sh"), "--stage", "resolved", timeout=60)
     if r and r.returncode == 0:
         try:
             for rec in json.loads(r.stdout):
-                od = _ts(rec.get("outcome_date") or rec.get("resolved_at"))
-                if since and (not od or od < since - timedelta(days=1)):
-                    continue
                 o = str(rec.get("outcome") or "").upper()
+                if o not in ("CONFIRMED", "CORRECTED"):
+                    continue
+                # Window on resolved_at (writer-stamped, to the second); outcome_date is date-only and caller-supplied, so it
+                # is the fallback only. A date-only key is placed when its whole day is on one side of `since`; a record the
+                # window cannot place (since's own day, or no date at all) is counted apart, never folded into either side.
+                # No one-day widening (pipeline.md "Resolution Timestamps", guard-6828).
+                key = rec.get("resolved_at")
+                od = _ts(key) if key else None
+                if not od:
+                    key = rec.get("outcome_date")
+                    od = _ts(key) if key else None
+                if since and not od:
+                    win_unplaceable += 1
+                    continue
+                if since and od < since:
+                    if len(str(key)) > 10 or od + timedelta(days=1) <= since:
+                        continue
+                    win_unplaceable += 1
+                    continue
                 if o == "CONFIRMED":
                     win_conf += 1
-                elif o == "CORRECTED":
+                else:
                     win_corr += 1
                     corrected.append({"id": rec.get("id"), "title": rec.get("title") or rec.get("claim") or "",
                                       "at": (od.isoformat() if od else "")[:10]})
         except Exception:
             pass
     corrected.sort(key=lambda c: c["at"], reverse=True)
-    hyp.update({"window_confirmed": win_conf, "window_corrected": win_corr, "corrected": corrected[:5]})
+    hyp.update({"window_confirmed": win_conf, "window_corrected": win_corr, "window_unplaceable": win_unplaceable,
+                "corrected": corrected[:5]})
 
     # ---- fleet pulse -----------------------------------------------------------
     pulse = []
@@ -732,7 +753,8 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
         L.append("- Blocked: **an unknown number of** goal(s) — the aspirations store READ FAILED (see below)")
     h = data["hyp"]
     if h:
-        L.append(f"- Learning: {h.get('window_confirmed', 0)} hypotheses confirmed / {h.get('window_corrected', 0)} corrected this window; lifetime accuracy {h.get('lifetime_pct', '?')}% over {h.get('resolved', '?')}")
+        _unpl = f" (+{h['window_unplaceable']} unplaceable)" if h.get("window_unplaceable") else ""
+        L.append(f"- Learning: {h.get('window_confirmed', 0)} hypotheses confirmed / {h.get('window_corrected', 0)} corrected this window{_unpl}; lifetime accuracy {h.get('lifetime_pct', '?')}% over {h.get('resolved', '?')}")
     if data["pulse"]:
         L.append("- Fleet: " + ", ".join(f"{p['agent']} {'active' if (p['age_h'] is not None and p['age_h'] <= 6) else ('quiet ' + _age_str(p['age_h']))}" for p in data["pulse"]))
     n_new = sum(1 for n in needs if n.get("new"))
@@ -1002,8 +1024,9 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
                        "#dc3545" if (data["blocked_total"] or not _asps_ok) else "#28a745"))
     if h:
         acc = h.get("lifetime_pct")
+        _unpl = f" · +{h['window_unplaceable']} unplaceable" if h.get("window_unplaceable") else ""
         tiles.append(_tile("Learning", f"{h.get('window_confirmed', 0)}✓ {h.get('window_corrected', 0)}✗",
-                           f"lifetime {acc}% of {h.get('resolved', '?')}" if acc is not None else "hypotheses this window"))
+                           (f"lifetime {acc}% of {h.get('resolved', '?')}" if acc is not None else "hypotheses this window") + _unpl))
     if data["pulse"]:
         tiles.append(_tile("Fleet", f"{len(data['pulse']) - len(quiet)}/{len(data['pulse'])}",
                            "all active" if not quiet else "quiet: " + ", ".join(quiet), "#28a745" if not quiet else "#fd7e14"))

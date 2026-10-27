@@ -367,12 +367,11 @@ def derive_candidates(world_dir: Path | None) -> Candidates:
 
 
 def read_blocklist() -> list[str]:
-    terms = []
-    for line in _read(BLOCKLIST_PATH, required=True).splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            terms.append(line)
-    return terms
+    """The EFFECTIVE blocklist: the static file plus the registry ids derived at run time
+    (g-115-10427), so a registry id is blocklisted by construction."""
+    from _domain_terms import effective_terms
+    _read(BLOCKLIST_PATH, required=True)  # a missing file keeps its existing loud failure
+    return effective_terms(PROJECT_ROOT)
 
 
 # ---------------------------------------------------------------------------

@@ -25,7 +25,6 @@ This sweep closes the gap as a companion to the rb-428 family:
     - defer-recheck.py    — explicit dep-chain narrative defers
     - precondition-defer-recheck.py — structured precondition_unmet
     - monitor-stale-check.py — Monitor proc-NNN goals past current run_dir
-    - pending-questions-sweep.py — source_goal-completed lifecycle
     - parent-supersession-sweep.py — sibling decomposition supersession
     - unblock-parent-status-sweep.py — THIS sweep (Layer D parent terminal)
 
@@ -807,7 +806,7 @@ def _provenance_fp_guard(g, parent_id, completed_ts_idx):
             f"(all link priorities since g-115-2674)")
 
 
-# UNIFIED 2026-08-14 (cc-08 merge resolution).  and  are
+# UNIFIED 2026-08-14 (merge resolution on a fleet box).  and  are
 # the SAME guard, discovered independently on two Bodies from the SAME live
 # instance () within hours. Git conflicted on the two function bodies
 # -- the LUCKY case, because it announced itself -- while AUTO-MERGING their two
@@ -831,7 +830,7 @@ def _provenance_fp_guard(g, parent_id, completed_ts_idx):
 # it passed via the broader branch.
 #
 # THAT BARE `[Rr]emainder` BRANCH WAS RETIRED 2026-08-15 (, alpha,
-# hostname cc-07). It was 3 for 3 FALSE POSITIVES on every live instance
+# on a fleet box). It was 3 for 3 FALSE POSITIVES on every live instance
 # hand-checked, and matched ZERO genuine successors -- both real ones match on
 # `[Cc]ase A`. "Remainder" is ordinary English and the matches were ordinary
 # English, in prose about something else entirely:

@@ -9,7 +9,8 @@ own a goal among the active agents (alpha/bravo/zeta) based on:
   Tier 3 (weakest):   description heuristic phrases (apply as bias deltas)
 
 Public API:
-    evaluate(title, *, category="", description="", route_to=None) -> dict
+    evaluate(title, *, category="", description="", route_to=None,
+             lane_veto=None) -> dict
 
 Return shape (matches the legacy CLI's stdout JSON byte-for-byte):
     {
@@ -26,7 +27,9 @@ intended_agent was set on the goal, the result is stamped onto the goal.
 
 Daemon safety:
   - Reads no env directly.
-  - No file I/O — pure classification over the three string inputs.
+  - No file I/O — pure classification over the three string inputs, plus the
+    optional caller-supplied `lane_veto` callback (the caller, not this
+    module, reads the lane-rule registry; g-115-13281).
   - No telemetry (legacy CLI emits none; preserved for byte-equivalence).
 
 NOTE on domain leakage: prefix/category/heuristic tables now live in
@@ -211,7 +214,8 @@ except Exception:
     pass
 
 
-def _classify(title: str, category: str, description: str) -> dict:
+def _classify(title: str, category: str, description: str, *,
+              lane_veto=None) -> dict:
     """Classify goal → {intended_agent, confidence, rationale}.
 
     Three-tier classification:
@@ -221,6 +225,10 @@ def _classify(title: str, category: str, description: str) -> dict:
 
     When Tier 1 + Tier 2 disagree, Tier 1 wins. Description heuristics nudge
     confidence and can override 'either' from Tier 1 if the bias is unambiguous.
+
+    `lane_veto` (optional callable, agent -> bool): True means that agent's
+    standing lane rule forbids this goal, so Tier 2 does not hand it to that
+    agent by category (g-115-13281).
     """
     title_lc = (title or "").strip().lower()
     cat_lc = (category or "").strip().lower()
@@ -244,7 +252,23 @@ def _classify(title: str, category: str, description: str) -> dict:
     if cat_lc in CATEGORY_ROUTES:
         cat_agent, cat_conf, cat_why = CATEGORY_ROUTES[cat_lc]
         rationale_parts.append(f"category({cat_lc!r}): {cat_why}")
-        if best_agent == "either" and cat_agent in active:
+        if (lane_veto is not None and cat_agent in active
+                and (best_agent == "either"
+                     or (best_agent in active and cat_agent != best_agent
+                         and cat_conf >= CATEGORY_VERTICAL_OVERRIDE_CONF))
+                and lane_veto(cat_agent)):
+            # Lane-rule veto (). The two branches below that hand
+            # the goal to the category's owner (assign, vertical override) used
+            # to decide on ownership alone, never asking whether that owner's
+            # standing lane rule forbids THIS goal, so a goal the owner would
+            # refuse at claim time was stamped to them. On a veto the category
+            # does not apply: the goal keeps Tier 1's pick, or 'either' when
+            # Tier 1 found nothing, and Tier 3 still runs.
+            rationale_parts.append(
+                f"  (VETO {cat_agent}: standing lane rule forbids this goal; "
+                f"category {cat_lc!r} not applied)"
+            )
+        elif best_agent == "either" and cat_agent in active:
             best_agent = cat_agent
             best_conf = max(best_conf, cat_conf)
         elif best_agent in active and cat_agent == best_agent:
@@ -317,7 +341,7 @@ def _classify(title: str, category: str, description: str) -> dict:
 
 
 def evaluate(title: str, *, category: str = "", description: str = "",
-             route_to: Optional[str] = None) -> dict:
+             route_to: Optional[str] = None, lane_veto=None) -> dict:
     """Public entry point. See module docstring.
 
     When `route_to` is one of the valid agent names or "either", it bypasses
@@ -325,6 +349,9 @@ def evaluate(title: str, *, category: str = "", description: str = "",
     route_to values are ignored (classifier runs normally) — matches the
     legacy CLI's argparse `choices=` constraint behavior (CLI rejects with
     SystemExit; daemon ignores silently).
+
+    `lane_veto` is passed to `_classify` (see there). It never applies to an
+    explicit `route_to`, which is a deliberate assignment.
     """
     if route_to in _active_agents() or route_to == "either":
         return {
@@ -332,4 +359,4 @@ def evaluate(title: str, *, category: str = "", description: str = "",
             "confidence": 1.0,
             "rationale": f"--route-to override: explicit assignment to {route_to}",
         }
-    return _classify(title, category, description)
+    return _classify(title, category, description, lane_veto=lane_veto)

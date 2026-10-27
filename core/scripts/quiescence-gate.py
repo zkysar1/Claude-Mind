@@ -102,7 +102,7 @@ import _reflectable  # : reflectable-vs-backlog split for --unreflected
 # "-d" (a real completed goal) read as UN-linked and fired a false
 # approved_but_drainable every quiescence cycle (, alpha finding
 # msg-4248 incident 2026-07-25). Still fully anchored so g-prefixed non-goal
-# tags (git-sync, cc-05) do NOT match.
+# tags (git-sync) do NOT match.
 _GOAL_ID_TAG_RE = re.compile(r"^g-(?:\d+-\d+(?:-[a-z])?|xw-\d{8}T\d{6}-\d{2})$")
 
 

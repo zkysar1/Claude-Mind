@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: --help examples name real framework flags (--since) for
-# traceability to the incidents that motivated this tool. The logic is
-# identifier-agnostic.
 """call_shape_census.py — given an IDENTIFIER, enumerate every occurrence in a
 repo and classify each as a LIVE call vs a declaration / usage-string /
 template / doc / comment / test mention (gap-048).

@@ -172,7 +172,16 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
      goal_id, source, status, title) — a None for an unprojected field is
      NOT evidence; read the update echo or a full dump for field values.
      NOTE: goal id field in query output is `goal_id`; archived goals
-     VANISH from live queries (check --archive before concluding absence).
+     VANISH from live queries. Before concluding absence run
+     `aspirations-read.sh --archive` (archived ASPIRATIONS only;
+     aspirations-query.sh has no --archive). A goal evicted from a live
+     aspiration is in neither: git log on the queue file plus
+     `experience-read.sh --goal <id>` settled one on 2026-10-25.
+     NOTE: a groom verdict (move-on-touch) can rehome a goal to asp-378
+     under the SAME id and leave a superseded stub (outcome_note starts
+     "REHOMED"), so `--goal-field id <id> --full` returns TWO rows, stub
+     first: pick the live row by status and outcome_note, never rows[0]
+     (rb-13077; the 2026-10-25 apply logged 5 false FAILs on it).
   2. Closure guards: refuse skip/expire when target is in-progress, is
      terminal, is absent from the live set, or is referenced by any live
      goal's blocked_by (guard-1690). Recurring retire = recurring=false +
@@ -283,7 +292,7 @@ here.
   `goal-selector.sh`, `priority-review-mismatch.sh`, `team-state-read.sh`,
   `liveness-check.sh`, `aspirations-query.sh`, `aspirations-update-goal.sh`,
   `aspirations-add-goal.sh`, `aspirations-update.sh`,
-  `agent-aspirations-update.sh`, `pending-questions-sweep.sh`,
+  `agent-aspirations-update.sh`,
   `audit-user-to-agent.sh`, `audit-deferred-defers.sh`, `board-post.sh`
 - **Modifies**: world + agent aspiration queues (via scripts), pending
   questions, decisions/coordination boards, session-scratch ledger

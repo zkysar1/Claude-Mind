@@ -43,6 +43,27 @@ registry lags the store, and diffing against it alone reports sync-window
 phantoms (see ``_remote_registered``). ``orphans.registry_source`` names the
 baseline the run actually used.
 
+ACCOUNTING (g-115-8956). The raw diffs cannot answer "is any knowledge lost?",
+because they are dominated by files that are unregistered ON PURPOSE (guard-5991:
+judge the residual, never the headline). ``orphans.accounting`` puts every
+unregistered file on either lane, of any extension, in a bucket by its LOCATION or
+RECORDED STATE: ``archive`` (under ``.archive/``), ``receipt``, ``tombstone`` (a
+retirement stub), else ``unaccounted``. It also lists ``registered_tombstone``:
+index entries whose body is a stub and whose retirement the index does not record
+(``valid_to``); recorded ones count as ``retired_key``. Unaccounted files written in the last
+``FRESH_HOURS`` are listed again under ``fresh_unaccounted`` — knowledge landing
+where retrieval cannot see it right now. ``--orphans-only`` runs just this half.
+
+REACHABILITY (g-115-13179). Location says whether a file is a deliberate archive; it does
+not say whether recall can reach it. Measured 2026-10-23, the two disagreed both ways: 48
+restored twin bodies under ``.archive/`` were accounted and linked from nowhere, and 113
+series cuts that a registered ledger links read unaccounted. ``accounting.unlinked`` lists
+every archive, receipt and unaccounted file (stubs excluded; on a box with a store, only
+the store's files) that no REGISTERED body reaches by a markdown link or a backticked
+``.md`` path resolved from that body's directory, or by its path written out from
+``knowledge/tree/``. A link from an unregistered file does not count: retrieval never
+serves that file.
+
 Backend scope: performs remote HEADs ONLY on a remote-synced backend. On the
 local backend the four-bucket body-presence scan is a no-op (the local mirror IS
 authoritative — there is no separate store to compare against), so the tool is
@@ -59,14 +80,19 @@ Read-only: performs remote HEADs and local existence checks; never mutates the
 mirror or the store.
 
 Exit codes: 0 clean run; 1 error; 3 findings present — only when
-``--exit-on-findings``. Findings = desync + at-risk + NON-ARCHIVE orphans
-(``.archive/`` hits are counted, never a finding). A local-backend run can
-still exit 3: its local-lane orphan scan produces real findings.
+``--exit-on-findings``. Findings = desync + at-risk + ``accounting.unaccounted`` +
+``accounting.registered_tombstone``; an errored or absent accounting block is a
+finding too. Archives, receipts and tombstones are counted, never findings, and
+``accounting.unlinked`` is advisory (its ratchet is tree-accounting-ratchet). A
+local-backend run can still exit 3: its local-lane accounting is real.
 """
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -75,6 +101,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _paths import WORLD_DIR, assert_world_dir  # noqa: E402
 from storage_backend import get_backend  # noqa: E402
 from _owncloud_codec import decode_response as _codec_decode_response  # noqa: E402  # 
+from _long_path import long_path  # noqa: E402  # guard-507: file I/O only, never a key
 
 # core/scripts/<this>.py -> parents[2] == PROJECT_ROOT (matches _paths' own
 # derivation). Used only for the rare non-"world/"-prefixed file field.
@@ -165,7 +192,161 @@ def _is_archive_key(rel):
     return ".archive" in rel.split("/")
 
 
-def _scan_orphans_safe(world_dir, project_root, registered_abs, backend):
+# Accounting buckets come from LOCATION or RECORDED STATE, never from wording. A
+# 2026-10-22 negative control found "archived" / "carved" self-descriptions on 27
+# REGISTERED nodes (Archive-Before-Delete Protocol among them), so wording cannot
+# tell a deliberate archive from a node that lost its index entry.
+_TOMBSTONE_KEY = re.compile(
+    r"^(?:status:[ \t]*[\"']?retired-tombstone[\"']?|tombstone:[ \t]*true)[ \t]*$", re.M)
+_RECEIPT_NAME = re.compile(r"(^|[.\-_])receipt([.\-_]|$)", re.I)
+_HEAD_BYTES = 16384
+FRESH_HOURS = 48
+
+# How a registered body reaches another tree file (see REACHABILITY): a markdown link
+# target, a backticked .md path, or a path written out from knowledge/tree/. The last one
+# may end a sentence ("... x.md.") but never runs on into another name ("x.md.bak").
+_MD_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+_TICKED_MD = re.compile(r"`([^`\n]+?\.md)`")
+_TREE_PATH = re.compile(r"knowledge/tree/([^\s`'\"()<>\[\]]+?\.md)(?![\w-]|\.\w)")
+
+
+def _is_tombstone(head):
+    """True when `head` opens with front matter carrying the retirement key that the
+    rb-3640 protocol writes. The key must sit IN the front matter: a live node that
+    discusses tombstones quotes the marker in its body. Measured 2026-10-22 on the
+    live store: this and a substring search over the first 8 KB agree on all 1,416
+    stubs, and one REGISTERED node carries the key."""
+    if not head or not head.startswith("---"):
+        return False
+    end = head.find("\n---", 3)
+    return end != -1 and bool(_TOMBSTONE_KEY.search(head[3:end]))
+
+
+def _verified_head(path, rel, listing, backend, limit=_HEAD_BYTES):
+    """The first `limit` bytes (all of them when None) of a tree file as the STORE holds
+    them, or None.
+
+    The local copy stands in only when the store lists no ETag for it (a file that
+    never reached the store, or a listing without ETags) or when the ETag says it is
+    the same bytes; otherwise the store is read (guard-5930: the mirror is a cache).
+    Measured 2026-10-22: local md5 == store ETag for every node, stub and orphan on
+    this tree, so the store read is the rare path. None means "no verified copy",
+    which the caller must never treat as accounted (rb-9535: the dangerous error of
+    this census is a false clean)."""
+    etag = (listing or {}).get(rel, (None, None))[0]
+    try:
+        data = long_path(path).read_bytes()
+    except OSError:
+        data = None
+    if data is not None and (etag is None or hashlib.md5(data).hexdigest() == etag):
+        return data[:limit].decode("utf-8", "replace").replace("\r\n", "\n")
+    if etag is None:
+        return None
+    try:
+        key = backend._s3_key(path)
+        data = _codec_decode_response(
+            backend.s3.get_object(Bucket=backend.bucket, Key=key), key=key)
+    except Exception:  # noqa: BLE001 - unreadable reads as unaccounted, never accounted
+        return None
+    return data[:limit].decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def _reached(tree_root, rel, body):
+    """The tree-relative paths one body reaches. A link or a backticked path resolves from
+    the body's own directory, so a bare basename names only a file beside the body: two
+    archives can share a basename, and a basename join reports the wrong one (rb-6923)."""
+    base = (tree_root / rel).parent
+    out = set()
+    for target in _MD_LINK.findall(body) + _TICKED_MD.findall(body):
+        target = target.split("#", 1)[0].split("?", 1)[0].strip()
+        if not target or "://" in target or target.startswith(("mailto:", "/")):
+            continue
+        try:
+            out.add(Path(os.path.normpath(os.path.join(str(base), target)))
+                    .relative_to(tree_root).as_posix())
+        except ValueError:
+            pass  # a path out of the tree
+    out.update(_TREE_PATH.findall(body))
+    return out
+
+
+def _account(tree_root, backend, registered_abs, local_files, listing, retired_abs=()):
+    """Bucket every unregistered file on EITHER lane and find registered stubs.
+
+    UNION, never SUM (guard-2625): the lanes see one population from two sides, so
+    a file on both is counted once. `local_files` are resolved paths; `listing` maps
+    a tree-relative key to (etag, last_modified) for the store lane, or is None when
+    there is no store. `_`-prefixed files are the index's own infrastructure.
+
+    A registered body that is a stub is ACCOUNTED as a `retired_key` when its index
+    entry records the retirement (`valid_to` set, `retired_abs`): a removed key is
+    re-added by the own-cloud index merge, so such keys stay registered on purpose
+    (g-358-182). Without `valid_to` the index presents a stub as current knowledge,
+    and the file is listed under `registered_tombstone`.
+
+    `unlinked` (see REACHABILITY) lists the archive, receipt and unaccounted files that no
+    registered body reaches, counting only the store's files when there is a store: the
+    count is MIN-merged across boxes, so it must read the same on each (rb-6062), and a
+    machine-local file never reaches the store. A registered body that exists and could
+    not be read is counted in `link_scan_unreadable`; one absent everywhere reaches nothing.
+    """
+    def rel_of(p):
+        return p.relative_to(tree_root).as_posix()
+
+    def rels(paths):
+        out = set()
+        for p in paths:
+            try:
+                out.add(rel_of(p))
+            except ValueError:
+                pass  # registered outside the tree root
+        return out
+
+    registered, retired = rels(registered_abs), rels(retired_abs)
+    counts = {"archive": 0, "receipt": 0, "tombstone": 0}
+    unaccounted, fresh, kept = [], [], []
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=FRESH_HOURS)
+    for rel in sorted(({rel_of(p) for p in local_files} | set(listing or {})) - registered):
+        name = rel.rsplit("/", 1)[-1]
+        if name.startswith("_"):
+            continue
+        if _is_archive_key(rel):
+            counts["archive"] += 1
+            kept.append(rel)
+            continue
+        if _RECEIPT_NAME.search(name):
+            counts["receipt"] += 1
+            kept.append(rel)
+            continue
+        path = tree_root / rel
+        if _is_tombstone(_verified_head(path, rel, listing, backend)):
+            counts["tombstone"] += 1
+            continue
+        unaccounted.append(rel)
+        when = (listing or {}).get(rel, (None, None))[1]
+        if when is None and long_path(path).exists():
+            when = datetime.fromtimestamp(long_path(path).stat().st_mtime, timezone.utc)
+        if when is not None and when >= cutoff:
+            fresh.append(rel)
+    stubs = [rel for rel in sorted(registered)
+             if _is_tombstone(_verified_head(tree_root / rel, rel, listing, backend))]
+    registered_tombstone = [rel for rel in stubs if rel not in retired]
+    reached, unreadable = set(), 0
+    for rel in sorted(registered):
+        body = _verified_head(tree_root / rel, rel, listing, backend, limit=None)
+        if body is not None:
+            reached |= _reached(tree_root, rel, body)
+        elif rel in (listing or {}) or long_path(tree_root / rel).exists():
+            unreadable += 1  # its links are unknown, so the files it reaches read unlinked
+    unlinked = sorted(rel for rel in kept + unaccounted
+                      if rel not in reached and (listing is None or rel in listing))
+    return {**counts, "retired_key": len(stubs) - len(registered_tombstone),
+            "unaccounted": unaccounted, "fresh_unaccounted": fresh,
+            "fresh_hours": FRESH_HOURS, "registered_tombstone": registered_tombstone,
+            "unlinked": unlinked, "link_scan_unreadable": unreadable}
+
+
+def _scan_orphans_safe(world_dir, project_root, registered_abs, backend, retired_abs=()):
     """Orphans are ADDITIVE — their failure must never discard the primary result.
 
     The four-bucket body-presence classification is this tool's purpose and costs
@@ -180,12 +361,12 @@ def _scan_orphans_safe(world_dir, project_root, registered_abs, backend):
     exactly like a real one (guard-980), and suppression fails CLOSED (guard-487).
     """
     try:
-        return _scan_orphans(world_dir, project_root, registered_abs, backend)
+        return _scan_orphans(world_dir, project_root, registered_abs, backend, retired_abs)
     except Exception as ex:  # noqa: BLE001 - additive direction must not fail the run
         return {"error": f"{ex.__class__.__name__}: {ex}"}
 
 
-def _scan_orphans(world_dir, project_root, registered_abs, backend):
+def _scan_orphans(world_dir, project_root, registered_abs, backend, retired_abs=()):
     """The MIRROR direction: bodies present on a lane but absent from the index.
 
     The four-bucket scan above walks the index and asks "where is this node's
@@ -231,7 +412,10 @@ def _scan_orphans(world_dir, project_root, registered_abs, backend):
     else:
         out["registry_source"] = "local"
 
-    local_md = {p.resolve() for p in tree_root.rglob("*.md")}
+    # long_path for the is_file() probe only: past 259 chars on Windows a plain probe
+    # reads False and the file drops out of this lane (guard-507; 6 nodes on 2026-10-22).
+    local_files = {p.resolve() for p in tree_root.rglob("*") if long_path(p).is_file()}
+    local_md = {p for p in local_files if p.name.endswith(".md")}
     local_orphans = sorted(local_md - registered_abs)
     _local_keys = [p.relative_to(tree_root).as_posix() for p in local_orphans]
     out["local_unregistered"] = [k for k in _local_keys if not _is_archive_key(k)]
@@ -240,19 +424,25 @@ def _scan_orphans(world_dir, project_root, registered_abs, backend):
     if not hasattr(backend, "s3"):
         out["s3_unregistered"] = None  # not probeable without a remote store
         out["s3_unregistered_archived"] = None
+        out["accounting"] = _account(tree_root, backend, registered_abs, local_files, None,
+                                     retired_abs)
         return out
 
     prefix = backend._s3_key(tree_root) + "/"
-    keys, token = [], None
+    objs, token = [], None
     while True:
         kw = {"Bucket": backend.bucket, "Prefix": prefix}
         if token:
             kw["ContinuationToken"] = token
         resp = backend.s3.list_objects_v2(**kw)
-        keys.extend(o["Key"] for o in resp.get("Contents", []))
+        objs.extend(resp.get("Contents", []))
         if not resp.get("IsTruncated"):
             break
         token = resp.get("NextContinuationToken")
+    keys = [o["Key"] for o in objs]
+    listing = {o["Key"][len(prefix):]: ((o.get("ETag") or "").strip('"') or None,
+                                        o.get("LastModified"))
+               for o in objs}
 
     reg_keys = set()
     for p in registered_abs:
@@ -264,10 +454,12 @@ def _scan_orphans(world_dir, project_root, registered_abs, backend):
     _s3_keys = [k[len(prefix):] for k in s3_orphans]
     out["s3_unregistered"] = [k for k in _s3_keys if not _is_archive_key(k)]
     out["s3_unregistered_archived"] = sum(1 for k in _s3_keys if _is_archive_key(k))
+    out["accounting"] = _account(tree_root, backend, registered_abs, local_files, listing,
+                                 retired_abs)
     return out
 
 
-def scan(world_dir, project_root, backend=None, quiet=False):
+def scan(world_dir, project_root, backend=None, quiet=False, orphans_only=False):
     """Audit every file-bearing tree node. Returns a summary dict.
 
     On a local backend: returns {local_noop: True, ...} without any remote HEAD.
@@ -283,6 +475,8 @@ def scan(world_dir, project_root, backend=None, quiet=False):
     nodes = tree.get("nodes", {}) or {}
     registered_abs = {_resolve(n["file"], world_dir, project_root).resolve()
                       for n in nodes.values() if (n or {}).get("file")}
+    retired_abs = {_resolve(n["file"], world_dir, project_root).resolve()
+                   for n in nodes.values() if (n or {}).get("file") and n.get("valid_to")}
 
     if _is_local_backend(b):
         # The four-bucket body-presence scan needs a remote to compare against,
@@ -294,8 +488,11 @@ def scan(world_dir, project_root, backend=None, quiet=False):
             "note": ("local backend — the local mirror IS authoritative; there is "
                      "no separate remote store to audit against. Orphan scan runs "
                      "local-lane only."),
-            "orphans": _scan_orphans_safe(world_dir, project_root, registered_abs, b),
+            "orphans": _scan_orphans_safe(world_dir, project_root, registered_abs, b, retired_abs),
         }
+    if orphans_only:
+        return {"backend": bname, "local_noop": False, "orphans_only": True,
+                "orphans": _scan_orphans_safe(world_dir, project_root, registered_abs, b, retired_abs)}
 
     buckets = {"synced": [], "local_only": [], "cache_miss": [], "desync": [], "probe_error": []}
     no_file = 0
@@ -341,7 +538,7 @@ def scan(world_dir, project_root, backend=None, quiet=False):
         "local_only": buckets["local_only"],   # NEVER-PUSHED AT-RISK (full records)
         "desync": buckets["desync"],            # INDEX-BODY DESYNC (full records)
         "probe_error": buckets["probe_error"],
-        "orphans": _scan_orphans_safe(world_dir, project_root, registered_abs, b),
+        "orphans": _scan_orphans_safe(world_dir, project_root, registered_abs, b, retired_abs),
     }
 
 
@@ -353,44 +550,29 @@ def main(argv=None):
                          "(for cadence alerting)")
     ap.add_argument("--quiet", action="store_true",
                     help="suppress per-N progress to stderr")
+    ap.add_argument("--orphans-only", action="store_true",
+                    help="skip the per-node HEAD scan and run only the orphan diff and "
+                         "its accounting (seconds instead of minutes)")
     args = ap.parse_args(argv)
     try:
         assert_world_dir("tree-body-presence-audit")
-        result = scan(str(WORLD_DIR), str(PROJECT_ROOT), quiet=args.quiet)
+        result = scan(str(WORLD_DIR), str(PROJECT_ROOT), quiet=args.quiet,
+                      orphans_only=args.orphans_only)
     except Exception as ex:  # noqa: BLE001
         print(json.dumps({"error": f"{ex.__class__.__name__}: {ex}"}), file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
     orph = result.get("orphans") or {}
-    # An ERRORED orphan block must never read as a clean zero: a zero computed
-    # from a failed probe is indistinguishable from a real one (guard-980), so
-    # suppression fails CLOSED (guard-487) and the error itself is a finding.
-    orphan_error = bool(orph.get("error"))
-    # UNION, never SUM (guard-2625, ). The two lanes enumerate the
-    # SAME orphan population from two sides -- measured on cc-07 during the
-    #  fire, local_unregistered == s3_unregistered == 1331 -- so
-    # adding their lengths reported 2662 findings for 1331 orphans and fired
-    # every consumer gate below at double strength. |A u B| is not a function
-    # of |A| and |B|: sum() is right only if the sets are disjoint, max() only
-    # if one contains the other, and neither relation is knowable from the
-    # counts. Both LISTS are in hand here, so the fold is computed where the
-    # sets still exist rather than from two lengths, and the per-shape terms
-    # stay published alongside it so disjointness remains checkable.
-    #
-    # SHAPE PRECONDITION, and it is why the sibling half of this goal matters:
-    # a set union is only meaningful if both lanes emit the same key shape.
-    # They do on POSIX (scenario table, 5 of 5 over plain / nested / .archive /
-    # mid-path dot-dir / a dir named `x.archive`). They do NOT on Windows,
-    # where the local lane's `str(p.relative_to(tree_root))` yields BACKSLASHES
-    # while the S3 lane emits a POSIX key suffix -- there the union degrades to
-    # the old sum. Unifying the two hand-written normalisers in _scan_orphans
-    # is the remaining fix; until then this is correct on POSIX and no worse
-    # than before anywhere else.
-    _local = orph.get("local_unregistered") or []
-    _s3 = orph.get("s3_unregistered") or []
-    orphan_findings = len(set(_local) | set(_s3))
-    if result.get("local_noop"):
-        # Only the local-lane orphan direction ran; it is still actionable.
+    acct = orph.get("accounting")
+    # An ERRORED or ABSENT accounting block must never read as a clean zero: a zero
+    # computed from a failed probe is indistinguishable from a real one (guard-980),
+    # so suppression fails CLOSED (guard-487) and the error itself is a finding. The
+    # lane union happens inside _account, where both sets are in hand (guard-2625).
+    orphan_error = bool(orph.get("error")) or not isinstance(acct, dict)
+    orphan_findings = 0 if orphan_error else (
+        len(acct.get("unaccounted") or []) + len(acct.get("registered_tombstone") or []))
+    if result.get("local_noop") or result.get("orphans_only"):
+        # Only the orphan direction ran; it is still actionable.
         return 3 if (args.exit_on_findings and (orphan_findings > 0 or orphan_error)) else 0
     findings = (len(result.get("desync", [])) + len(result.get("local_only", []))
                 + orphan_findings)

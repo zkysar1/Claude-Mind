@@ -29,7 +29,7 @@ the legacy nested records, not an invitation to keep producing them.
 
 ## What the split actually cost
 
-Measured 2026-08-09 (bravo, cc-05) over all 81 `stage=resolved` records:
+Measured 2026-08-09 (bravo) over all 81 `stage=resolved` records:
 
 | shape | count |
 |---|---|

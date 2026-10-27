@@ -34,7 +34,7 @@ import sys
 # This migration touches ONLY git-tracked local agent files
 # (agents/<agent>/experience{,-archive}.jsonl) — never a governed world/meta
 # path — so force the local storage backend. Without this, a bare `py -3`
-# invocation under the cc-04 default STORAGE_BACKEND=own-cloud aborts in
+# invocation under a fleet box's default STORAGE_BACKEND=own-cloud aborts in
 # _fileops.locked_modify_jsonl → get_backend() (OwnCloudBackend.from_env needs
 # MIND_WORLD/MIND_META, which a non-sourced subprocess lacks). Set BEFORE the
 # _fileops import so the backend never resolves to own-cloud. ( / )

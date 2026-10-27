@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: harness names (Claude Code, zak-code) and S3 client calls
-# are the subject matter of this module, not domain terms.
 """transcript_archive — harness-agnostic archiver for agent session transcripts.
 
 WHY THIS EXISTS (g-328-55). Claude Code deletes every transcript modified more
@@ -247,7 +245,7 @@ def resolve(project_root: Optional[Path] = None) -> Tuple[Destination, str]:
     try:
         import storage_backend as sb
         backend = sb.get_backend()
-    except Exception as exc:  # no boto3, no config, pure-local box
+    except Exception as exc:  # no SDK, no config, pure-local box
         backend = None
         if (os.environ.get("STORAGE_BACKEND") or "").strip() == "own-cloud":
             raise SystemExit("own-cloud selected but backend unavailable: %r" % (exc,))

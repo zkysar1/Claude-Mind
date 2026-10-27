@@ -95,7 +95,7 @@ def is_retraction(text):
 # is the sender making the claim, and gating either one punishes the message
 # for faithfully carrying someone else's words.
 #
-# Found the hard way (, 2026-08-02, echo, cc-03/6.8.0-136-generic):
+# Found the hard way (, 2026-08-02, echo, Linux 6.8.0-136-generic):
 # user-blocker-escalation-check.py builds a digest that clips each aged goal's
 # description verbatim into the body — deliberately, because paraphrasing
 # degraded the concrete human ask (its docstring, L271-273). One goal's own

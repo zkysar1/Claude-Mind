@@ -25,7 +25,7 @@ CANON_DEFER = ("precondition_unmet: PR #528 ... is open and unmerged ... Neither
 CANON_RECORD = {
     "progress_note": (
         "=== alpha WORKER Body, cc-09, SID fdfc7f97, 2026-09-15T06:0x-06:17Z — OUTCOME 2 "
-        "BUILT AND\nTESTED. PR #528 open (zkysar1/Ayoai-Environment-Server, base dev, "
+        "BUILT AND\nTESTED. PR #528 open (example-owner/Ayoai-Environment-Server, base dev, "
         "branch\ng-373-12-finding-through-vessel, commit c8c0a23). Implemented exactly "
         "the design bravo\ndecided at 05:2x; I re-derived nothing."),
 }

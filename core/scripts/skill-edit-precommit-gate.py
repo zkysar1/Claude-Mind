@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework eval substrate — generic SKILL.md structure dims, no domain strings.
-"""Skill-edit earn-the-keep chokepoint (g-115-1467, earn-the-keep Phase 1 / G3).
+"""Skill-edit earn-the-keep chokepoint (, earn-the-keep Phase 1 / G3).
 
 A pre-commit gate that makes a SKILL.md EDIT "earn its keep": the working-tree
 version must not REGRESS the committed (HEAD) version on objective structural

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework encoding-parsimony infra — generic text similarity, no domain strings.
 """MDL gate — encode-time parsimony check (Phase 1c).
 
 Part of the evaluative substrate; eval_harness.py is the keystone + in-code index of all seven.
@@ -51,7 +50,7 @@ _MIN_TOKEN_LEN = 3
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 # Gate id for _gate_log telemetry; MUST match the entry in core/config/gates.yaml.
-# Wired advisory into aspirations-state-update Step 8 c.6 (g-115-1468 / G4a).
+# Wired advisory into aspirations-state-update Step 8 c.6 ( / G4a).
 GATE_ID = "mdl-encode-parsimony"
 
 

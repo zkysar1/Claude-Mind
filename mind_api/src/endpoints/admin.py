@@ -291,7 +291,7 @@ def owncloud_sync_file(ctx) -> "Response":  # type: ignore[name-defined]
     # silently reverted a just-written local file returned
     # {ok:true, pushed:0, would_push:0, in_sync:0, conflicts:0,
     #  diverged_skipped:0, errors:0} and said nothing — measured on
-    # bravo (box cc-05) 2026-09-11 05:35-05:40 on a tree node, where that
+    # bravo (a fleet box) 2026-09-11 05:35-05:40 on a tree node, where that
     # all-zero payload was the ONLY diagnostic available and carried none of
     # the information that existed at the time. A _skip() sets "reason" and is
     # surfaced below, so all-zeros-with-no-reason meant exactly one of these
@@ -451,7 +451,7 @@ def runner_acquire(ctx) -> "Response":  # type: ignore[name-defined]
         # The claim store could not be WRITTEN — no credential for the remote,
         # an unreachable host, a server-side refusal — which is a plumbing
         # failure, NOT a held claim. Before this clause (2026-08-27, a downstream
-        # deployment on zc-03) the store reported a failed push as a lost CAS race, this
+        # deployment on a fleet box) the store reported a failed push as a lost CAS race, this
         # endpoint answered {"held": true}, and runner-claim.sh told the operator
         # "another machine owns a live claim for this agent" while the claim
         # namespace was empty. Answer with the remote's own words instead; the
@@ -646,7 +646,7 @@ def runner_claims(ctx) -> "Response":  # type: ignore[name-defined]
         # table. list_runner_claims Scans; acquire/heartbeat/release do not — so
         # a pre-FR-7 IAM policy (granted only Get/Put/Update) leaves exactly this
         # read denied while the ownership trio still works. Observed 2026-07-01
-        # on the ayoai-mind dev creds vs zds-sessions. Fix: grant dynamodb:Scan
+        # on the ayoai-mind dev creds vs the sessions table. Fix: grant dynamodb:Scan
         # (mind_api/scripts/provision_aws.py build_policy already does) — see
         # decision-doc §6.
         if "AccessDenied" in msg and "Scan" in msg:

@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: fleet-provisioning recipe. The EFS/own-cloud vault path, the
-# operator SSH host, and the MIND_AWS_*/STORAGE_* env-key surface are FUNCTIONAL
-# domain tokens here (the script SSHes to a named operator box and writes named
-# daemon env vars) — not pedagogical examples. This is the sanctioned marker use
-# per domain-free-examples.md "Marker Restriction" (executable code with functional
-# domain strings) and the domain-recipe-seed-purity.md decision (domain-touching
-# provisioning code lives in core/ under the marker and travels in the seed).
-# Genericizing operator-facing bring-up code would harm the operator who runs it.
-#
 # provision-from-vault.sh — self-service a fleet container's .env.local from a
 # single bootstrap secret. This is the executable instantiation of the pattern
 # formalized in core/config/conventions/fleet-secret-provisioning.md
@@ -15,11 +6,11 @@
 #
 # ── VALIDATION STATUS ──────────────────────────────────────────────────────────
 # The PATTERN was validated 2026-07-02 on a fleet container (cc-02): one bootstrap
-# EFS master key -> a fully self-serviced .env.local. THIS file is the re-encoding
+# shared-storage master key -> a fully self-serviced .env.local. THIS file is the re-encoding
 # per current framework conventions (guard-97/98 dev-origination): it DEFINES the
 # vault-file contract (see "Vault contract" below) and makes every deployment
 # specific configurable via env. Before FIRST production use on a fresh container,
-# run a live smoke test on an EFS-reachable box (`--dry-run` first, then confirm
+# run a live smoke test on a vault-reachable box (`--dry-run` first, then confirm
 # the verify block reports OK for every required key). Do NOT run blind against a
 # vault whose format has not been confirmed to match the contract.
 #
@@ -39,7 +30,7 @@
 #   Entries NOT carrying the prefix are ignored (they are not for this environment).
 #   The prefix namespaces one vault across many environments without collision.
 #
-#   PER-AGENT SCOPE (g-335-239). The prefix namespaces by ENVIRONMENT, and
+#   PER-AGENT SCOPE (). The prefix namespaces by ENVIRONMENT, and
 #   ENVIRONMENT_ID is per-DEPLOYMENT — so every agent on a deployment resolves the
 #   same prefix and the same entries. Right for a shared daemon credential, wrong
 #   for a per-agent one. A key may therefore carry an agent scope:
@@ -72,7 +63,7 @@
 # that has ACCRETED keys across many sessions -- rb-5914: the discriminator is
 # WHO OWNS THE FILE'S CONTENTS, not whether the tool rewrites or merges. Measured
 # on cc-03: --force would have replaced 25 accreted keys with the vault's 5,
-# destroying ANTHROPIC_API_KEY / ARC_API_KEY / AYO_OPERATOR_KEY / STORAGE_BACKEND.
+# destroying ANTHROPIC_API_KEY / ARC_API_KEY / the operator key / STORAGE_BACKEND.
 # Three agents on three boxes within nine hours each read this script, recognised
 # the trap, and hand-built the safe append; a convention doc did not stop the
 # third. --append-key is that hand-built procedure, mechanised.
@@ -113,7 +104,7 @@ while [ $# -gt 0 ]; do
 done
 
 # ── Resolve repo root + defaults ────────────────────────────────────────────────
-# g-335-253: REPO_ROOT was "$SCRIPT_DIR/.." — but SCRIPT_DIR is core/scripts, so that
+# : REPO_ROOT was "$SCRIPT_DIR/.." — but SCRIPT_DIR is core/scripts, so that
 # is CORE_ROOT, and OUT defaulted to <repo>/core/.env.local, where nothing reads it.
 # A fresh container provisioning with default flags would have written its entire
 # credential set to a dead path and still exited 0 with a clean verify block — silent
@@ -191,7 +182,7 @@ fi
 # RESOLUTION below. The cold-node premise itself is still true; what changed is
 # that it no longer buys anything, because the SSH key it protects has nowhere
 # left to connect.
-# TEST SEAM (g-115-3180). VAULT_SSH_BIN overrides the ssh binary; unset in
+# TEST SEAM (). VAULT_SSH_BIN overrides the ssh binary; unset in
 # production, so the default below is the only path real callers take. This seam
 # exists because the obvious stubbing technique DOES NOT WORK on Git Bash: tests
 # that write a stub `ssh` into a temp dir and prepend it to $PATH are silently
@@ -201,9 +192,9 @@ fi
 # PATH position 4. The real OpenSSH then ran and failed with "Could not resolve
 # hostname", which reads like a product bug and is not one. Matches the seam
 # pattern already used by test_provision_github_from_vault.py.
-# TRANSPORT RESOLUTION (g-335-1096). The raw-ssh path below is DEAD, not merely
-# discouraged: the world-open inbound-22 rule on the operator security group was
-# removed 2026-08-06 (g-335-852) when the shell wrapper moved to AWS SSM.
+# TRANSPORT RESOLUTION (). The raw-ssh path below is DEAD, not merely
+# discouraged: the world-open inbound-22 rule on the operator firewall was
+# removed 2026-08-06 () when the shell wrapper moved to AWS SSM.
 # Measured on cc-07 2026-08-11 -- port 22 connect times out, while the canonical
 # wrapper returns `ok` on the same box seconds later. The operator is healthy;
 # only this transport is gone.
@@ -226,7 +217,7 @@ fi
 # operator outage.
 _vault_read() {
     if [ -n "${VAULT_SSH_BIN:-}" ]; then
-        # TEST SEAM (g-115-3180) -- preserved verbatim; see the note above for why
+        # TEST SEAM () -- preserved verbatim; see the note above for why
         # PATH-stubbing `ssh` does not work on Git Bash.
         "$VAULT_SSH_BIN" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o BatchMode=yes -o ConnectTimeout=20 \
@@ -240,7 +231,7 @@ _vault_read() {
         # it is, which is the whole point -- when SSM moves to something else this
         # script needs no edit.
         #
-        # READABLE, not executable, is the bar (g-335-1594, measured 2026-09-22 on
+        # READABLE, not executable, is the bar (, measured 2026-09-22 on
         # cc-03). This gated on `-x` alone and therefore could not engage ANYWHERE
         # on an own-cloud deployment: world/ is a mounted store that carries no
         # exec bits, so every world/scripts/*.sh is mode 600 and every candidate
@@ -292,7 +283,7 @@ fi
 # Built as a newline-joined string of `CONTAINER_KEY=value` lines. Values are held
 # only in ENV_BODY / the loop; nothing is echoed.
 #
-# PER-AGENT SCOPING (g-335-239). The prefix namespaces the vault by ENVIRONMENT,
+# PER-AGENT SCOPING (). The prefix namespaces the vault by ENVIRONMENT,
 # and ENVIRONMENT_ID is per-DEPLOYMENT, not per-agent — every agent on a
 # deployment resolves the same VAULT_KEY_PREFIX and therefore the same entries.
 # That is correct for a shared daemon credential and WRONG for a per-agent one
@@ -326,7 +317,7 @@ agent_suffix=""
 [ -n "${MIND_AGENT:-}" ] && agent_suffix="$(printf '%s' "$MIND_AGENT" | tr '[:lower:]' '[:upper:]')"
 
 # Known-agent roster, used ONLY to classify pass-2 scope skips for reporting
-# (g-335-250) — it never decides what gets written. Derived from the in-repo
+# () — it never decides what gets written. Derived from the in-repo
 # agent dirs, which are present on any cloned node.
 #
 # IRREDUCIBLY LOCAL: this is a COLD-NODE bootstrap script and must not source
@@ -340,7 +331,7 @@ _APD="agents"
 # the default --out path). Derive the project root explicitly here instead of
 # inheriting that error, or this glob silently matches the wrong directory.
 _PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-# Roster source, in precedence order (g-335-254):
+# Roster source, in precedence order ():
 #   1. MIND_AGENTS_ROOT — env override. Mirrors the same-named override in
 #      core/scripts/gates/goal_duplication.py, added there for EXACTLY this
 #      defect class (tests silently depending on whichever agent dirs happen
@@ -397,7 +388,7 @@ while IFS= read -r line; do
     # someone put the reserved `__` separator in a plain config name and their
     # key is being thrown away with no trace — and the person who trips a
     # reserved-separator contract is by definition someone who did not know it.
-    # Reported below by NAME only, never by value (invariant 5). (g-335-250)
+    # Reported below by NAME only, never by value (invariant 5). ()
     case "$container_key" in
         *__*)
             skip_suffix="${container_key##*__}"
@@ -420,7 +411,7 @@ while IFS= read -r line; do
     WRITTEN_KEYS+="${container_key}"$'\n'
 done <<< "$VAULT_CONTENT"
 
-# ── Scope-skip reporting (g-335-250) ────────────────────────────────────────────
+# ── Scope-skip reporting () ────────────────────────────────────────────
 # Pass 2 discards every remaining `__`-bearing key. A discarded key is absent from
 # the written env, absent from the verify listing, and absent from the counts — so
 # without this block the operator sees a clean run and a missing value with nothing
@@ -433,7 +424,7 @@ if [ -z "$KNOWN_AGENTS" ] && [ "$n_unknown" -gt 0 ]; then
     # operators to ignore this warning, which is worse than the silence it replaces.
     echo "provision-from-vault: ${n_unknown} agent-scoped key(s) skipped; could not classify them (no agent dirs under ${_ROSTER_ROOT} to check suffixes against)." >&2
 elif [ "$n_unknown" -gt 0 ]; then
-    # Claim only what the evidence supports (g-335-254). The roster is whatever
+    # Claim only what the evidence supports (). The roster is whatever
     # agent dirs exist ON THIS BOX, so a suffix missing from it means "not
     # recognized here" — NOT proven "not an agent". A fleet agent whose dir has
     # not landed yet would otherwise be accused of a contract violation, and a

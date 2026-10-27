@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: the conditional-PUT verbs and ETag semantics are the
-# SUBJECT of this probe (it proves a store rejects a stale fence under
-# two-writer contention), not an incidental cloud reference.
-"""Two-writer If-Match contention probe (g-372-08 outcome 2; runbook §14.8 step 6).
+"""Two-writer If-Match contention probe ( outcome 2; runbook §14.8 step 6).
 
 Two INDEPENDENT clients — two ``OwnCloudBackend.from_env()`` instances, hence
 two credential sessions and two HTTP clients — write ONE key on the store the

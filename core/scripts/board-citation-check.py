@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: the board-id fixtures below are FORMAT examples describing
-# the msg-<date>-<time>-<agent>-<n> shape, never functional identifiers.
 """board-citation-check.py — do the board message ids cited in LIVE surfaces resolve?
 
 WHY THIS EXISTS. A board id written into a live surface that resolves to no post is
@@ -127,7 +125,7 @@ def load_board_ids(world: Path) -> set[str]:
     for f in sorted(board.glob("*.jsonl")):
         if f.name.endswith("-archive.jsonl"):
             # The eager pull never re-pulls an archive; a stale copy makes a
-            # citation to an archived post read DANGLING (g-358-130).
+            # citation to an archived post read DANGLING ().
             refresh_for_read(f, label="board-citation-check")
         try:
             text = f.read_text(encoding="utf-8", errors="replace")

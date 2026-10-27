@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: Gate D experiment seam — references the ratified methodology
-# path, the ayoai/zds world identifiers, and the GATE_D_* flag namespace by design
-# (functional experiment constants + pre-registration provenance pointer).
 """_gate_d.py — Gate D commons-pattern injection: assignment + retrieval.
 
 Gate D experiment seam (DORMANT until omni flips GATE_D_ENABLED — DEFAULT OFF).
@@ -67,7 +64,7 @@ def assign_arm(goal_id):
     Returns (arm, hash_int).
     """
     h = FNV_OFFSET_BASIS
-    inp = goal_id + ":" + format(GATE_D_SALT, "x")   # e.g. "g-003-42:47443034"
+    inp = goal_id + ":" + format(GATE_D_SALT, "x")   # e.g. ":47443034"
     for ch in inp:
         h ^= ord(ch)
         h = (h * FNV_PRIME) & 0xFFFFFFFF              # FNV prime; unsigned 32-bit

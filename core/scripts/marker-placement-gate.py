@@ -15,6 +15,15 @@ they DOCUMENT the marker itself (seed/SKILL.md scanner sentinels,
 verify-learning/SKILL.md verify-check assertions, learning-routing.md
 Layer C reference).
 
+Prose class (g-115-10050): a NEW marker in `core/scripts/**` (.py/.sh) or in a
+`core/config/**/*.md` document outside `conventions/` is judged on what it
+would HIDE, not on how its rationale is worded. The file is scanned with the
+marker lines removed; the marker is refused when no term of the effective
+blocklist survives ("hides nothing") or every surviving hit is prose (a
+comment, a docstring, markdown outside a code fence). A hit in code or data (a
+string literal, a regex, a fenced block) keeps the marker legal: that is the
+functional class. See `prose_class_verdict`.
+
 Invoked by `.claude/settings.json` PreToolUse[Edit|Write|MultiEdit].
 Reads tool input from stdin (Claude Code hook protocol).
 
@@ -41,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from hook_helpers import (
         approve_no_mutation,
+        emit_advisory,
         emit_deny,
         extract_file_path,
         stdin_json_or_approve,
@@ -81,9 +91,21 @@ ALLOWLIST = {
 # this gate refused an edit to any file that merely MENTIONED the marker in
 # prose — and, symmetrically, a proposed body that only discussed it read as
 # though it were claiming the exemption. The token must OPEN A COMMENT.
-from _domain_leak_marker import MARKER_TOKEN, claims_exemption  # noqa: E402
+from _domain_leak_marker import MARKER_TOKEN, claims_exemption, line_claims_exemption  # noqa: E402
 
 OVERRIDE_TOKEN = "MARKER_PLACEMENT_OVERRIDE="
+
+# Files whose NEW marker is judged on what it hides (module docstring, "Prose
+# class"). conventions/ is excluded: IN_SCOPE_PATTERNS already refuses a marker
+# there outright, so a second, softer test would only blur that refusal.
+PROSE_CLASS_PATTERNS = (
+    r"^core/scripts/.+\.(?:py|sh)$",
+    r"^core/config/(?!conventions/).+\.md$",
+)
+
+# Larger files (in characters) are not scanned: the gate runs before every
+# Write/Edit and a bounded latency matters more than judging a huge file.
+MAX_SCAN_CHARS = 2_000_000
 
 
 def in_scope(rel_path: str) -> bool:
@@ -123,6 +145,262 @@ def _extract_proposed_content(tool_name: str, tool_input: dict) -> str:
     return ""
 
 
+def prose_class_scope(rel_path: str) -> bool:
+    rel = rel_path.replace("\\", "/")
+    if rel in ALLOWLIST:  # a file whose purpose is to DOCUMENT the marker needs no per-edit case
+        return False
+    return any(re.match(p, rel) for p in PROSE_CLASS_PATTERNS)
+
+
+def _apply_edit(text: str, old: str, new: str, replace_all: bool) -> "str | None":
+    """The text one Edit leaves behind; None where the tool itself would refuse
+    (no match, or an ambiguous match without replace_all)."""
+    if old == "":
+        return new if text == "" else None
+    found = text.count(old)
+    if found == 0 or (found > 1 and not replace_all):
+        return None
+    return text.replace(old, new) if replace_all else text.replace(old, new, 1)
+
+
+def simulate_edit(tool_name: str, tool_input: dict, path: Path) -> "tuple[str, str] | None":
+    """(before, after): the file's text now, and as the tool would leave it.
+    None when that cannot be told; the caller then allows the edit."""
+    try:
+        before = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    except OSError:
+        return None
+    if len(before) > MAX_SCAN_CHARS:
+        return None
+    if tool_name == "Write":
+        after = tool_input.get("content")
+    else:
+        edits = [tool_input] if tool_name == "Edit" else tool_input.get("edits")
+        if not isinstance(edits, list):
+            return None
+        after = before
+        for e in edits:
+            old, new = (e.get("old_string"), e.get("new_string")) if isinstance(e, dict) else (None, None)
+            if not isinstance(old, str) or not isinstance(new, str):
+                return None
+            after = _apply_edit(after, old, new, bool(e.get("replace_all")))
+            if after is None:
+                return None
+    if not isinstance(after, str) or len(after) > MAX_SCAN_CHARS:
+        return None
+    return before, after
+
+
+def _term_pattern() -> "re.Pattern | None":
+    """Whole-word, case-sensitive matcher for the effective blocklist: what
+    `grep -nw` does in domain-leak-check.sh (test_marker_placement_gate pins the
+    equivalence). None when the list cannot be read."""
+    try:
+        from _domain_terms import effective_terms
+
+        terms = sorted({t for t in effective_terms(PROJECT_ROOT) if t}, key=len, reverse=True)
+    except Exception:
+        return None
+    if not terms:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(t) for t in terms) + r")(?!\w)")
+
+
+def blank_marker_lines(text: str) -> str:
+    """`text` with each marker line emptied (an HTML-comment marker through its
+    closing arrow) and every other line and column untouched. A marker's own
+    rationale often names the very term it excuses; that is no evidence the
+    marker hides anything."""
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        if line_claims_exemption(lines[i]):
+            last = i
+            if lines[i].lstrip().startswith("<!--"):
+                while last < len(lines) - 1 and "-->" not in lines[last]:
+                    last += 1
+            for k in range(i, last + 1):
+                lines[k] = ""
+            i = last
+        i += 1
+    return "\n".join(lines)
+
+
+def _python_prose(text: str):
+    """({line: [(start, end)]} for comments, [(first, last)] docstring line
+    ranges); None when `text` does not parse."""
+    import ast
+    import io
+    import tokenize
+
+    try:
+        tree = ast.parse(text)
+        comments: dict = {}
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.COMMENT:
+                comments.setdefault(tok.start[0], []).append((tok.start[1], tok.end[1]))
+    except (SyntaxError, ValueError, tokenize.TokenError, RecursionError):
+        return None
+    docs = []
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and body:
+            first = body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                docs.append((first.lineno, first.end_lineno))
+    return comments, docs
+
+
+def _shell_comment_start(line: str) -> int:
+    """Column where a shell comment opens on `line`, else -1. Quote-aware, one
+    line at a time: a `#` inside quotes, or glued to a word (`$#`, `${x#y}`),
+    opens none (guard-1640). A quote left open across lines is not tracked, so
+    a line inside a multi-line string that begins `#` reads as a comment."""
+    quote = ""
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|("):
+            return i
+        i += 1
+    return -1
+
+
+_FENCE_RX = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+def _fenced_lines(lines: list) -> set:
+    """1-based numbers of the lines inside fenced code blocks (fences excluded)."""
+    inside = set()
+    fence = ""
+    for n, line in enumerate(lines, 1):
+        m = _FENCE_RX.match(line)
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip().strip(fence[0]):
+                fence = ""
+            else:
+                inside.add(n)
+        elif m:
+            fence = m.group(1)
+    return inside
+
+
+def _prose_test(suffix: str, text: str, lines: list):
+    """A predicate (line, column) -> True when that position is prose; None when
+    `text` cannot be classified."""
+    if suffix == "py":
+        marks = _python_prose(text)
+        if marks is None:
+            return None
+        comments, docs = marks
+        return lambda n, col: any(a <= n <= b for a, b in docs) or any(
+            c0 <= col < c1 for c0, c1 in comments.get(n, ())
+        )
+    if suffix == "sh":
+        def shell_prose(n: int, col: int) -> bool:
+            start = _shell_comment_start(lines[n - 1])
+            return start != -1 and col >= start
+
+        return shell_prose
+    fenced = _fenced_lines(lines)
+    return lambda n, col: n not in fenced
+
+
+def prose_class_verdict(rel_path: str, text: str, pattern) -> "tuple[str, list]":
+    """Judge a file that carries a NEW marker. `text` is the post-edit file with
+    the marker lines blanked. Returns (verdict, hit_lines):
+      functional     a hit sits in code or data (a string, a regex, a fence): allow
+      prose-only     hits exist and every one is prose: refuse
+      hides-nothing  no hit at all: refuse
+      unmeasured     the text could not be classified: allow, loudly
+    """
+    lines = text.split("\n")
+    hits = [(n, m.start()) for n, line in enumerate(lines, 1) for m in pattern.finditer(line)]
+    if not hits:
+        return "hides-nothing", []
+    is_prose = _prose_test(rel_path.rsplit(".", 1)[-1], text, lines)
+    if is_prose is None:
+        return "unmeasured", sorted({n for n, _ in hits})
+    code = sorted({n for n, col in hits if not is_prose(n, col)})
+    if code:
+        return "functional", code
+    return "prose-only", sorted({n for n, _ in hits})
+
+
+def prose_class_denial(rel: str, verdict: str, lines: list) -> str:
+    if verdict == "hides-nothing":
+        why = (
+            f"With the marker line removed, `{rel}` has no whole-word hit for any term of\n"
+            "the effective blocklist, so the marker would hide nothing."
+        )
+    else:
+        shown = ", ".join(str(n) for n in lines[:8]) + (", ..." if len(lines) > 8 else "")
+        noun = "line" if len(lines) == 1 else "lines"
+        why = (
+            f"With the marker line removed, every blocklist hit in `{rel}` ({noun} {shown})\n"
+            "sits in prose: a comment, a docstring, or markdown outside a code fence."
+        )
+    return (
+        "REFUSED: marker-placement gate (prose class).\n\n"
+        f"{why}\n\n"
+        "The opt-out marker excuses a WHOLE FILE from the domain-leak scanner. It is\n"
+        "reserved for strings that are FUNCTIONAL (a regex that must match them, a path\n"
+        "literal, a test fixture), never for prose (`.claude/rules/domain-free-examples.md`\n"
+        "§ 'Marker Restriction').\n\n"
+        "Fix the file instead:\n"
+        "  - genericize the wording (a text swap: 'agent-a', 'service-x', 'the framework'), or\n"
+        "  - move the domain data out of the framework tree (`world/`).\n"
+        "Do not add a string to the code only to get past this check: the scan reads what\n"
+        "the file contains, and the marker would then excuse every prose hit beside it too.\n\n"
+        "If a hit is functional in a way this scan cannot see, add\n"
+        "  MARKER_PLACEMENT_OVERRIDE=\"<one-line justification>\"\n"
+        "to your edit."
+    )
+
+
+def check_prose_class(rel: str, file_path: str, tool_name: str, tool_input: dict) -> None:
+    """Refuse (emit_deny) or flag (emit_advisory) a NEW marker in a prose-class
+    file; return to allow."""
+    proposed = _extract_proposed_content(tool_name, tool_input)
+    if not proposed or not claims_exemption(proposed):
+        return
+    reason = has_override(proposed)
+    if reason:
+        sys.stderr.write(f"[marker-placement-gate] OVERRIDE accepted for {rel}: {reason}\n")
+        return
+    simulated = simulate_edit(tool_name, tool_input, Path(file_path))
+    if simulated is None:
+        return
+    before, after = simulated
+    if claims_exemption(before) or not claims_exemption(after):
+        return  # not a NEW marker: the file already opted out, or the edit leaves none
+    pattern = _term_pattern()
+    if pattern is None:
+        verdict, lines, detail = "unmeasured", [], "the effective blocklist could not be read"
+    else:
+        verdict, lines = prose_class_verdict(rel, blank_marker_lines(after), pattern)
+        detail = "the Python text does not parse"
+    if verdict == "unmeasured":
+        emit_advisory(
+            f"[marker-placement-gate] the new opt-out marker in {rel} was allowed UNCHECKED "
+            f"({detail}). Confirm by hand that a string in code, not prose, needs it."
+        )
+    if verdict in ("hides-nothing", "prose-only"):
+        emit_deny(prose_class_denial(rel, verdict, lines))
+
+
 def main():
     try:
         data = stdin_json_or_approve()
@@ -139,7 +417,19 @@ def main():
             approve_no_mutation()
 
         rel = repo_relative(file_path)
-        if rel is None or not in_scope(rel):
+        if rel is None:
+            approve_no_mutation()
+        if not in_scope(rel):
+            if prose_class_scope(rel):
+                try:
+                    check_prose_class(rel, file_path, tool_name, tool_input)
+                except Exception as exc:
+                    # Never block on a gate bug, but never hide one either: a silent
+                    # allow would leave this check dead with nobody told (guard-3001).
+                    emit_advisory(
+                        f"[marker-placement-gate] the prose-class check failed ({type(exc).__name__}: {exc}); "
+                        f"any new opt-out marker in {rel} was allowed UNCHECKED."
+                    )
             approve_no_mutation()
 
         proposed = _extract_proposed_content(tool_name, tool_input)

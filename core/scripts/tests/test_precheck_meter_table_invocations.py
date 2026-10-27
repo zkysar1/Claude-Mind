@@ -50,8 +50,8 @@ def test_table_present_with_expected_population():
     # 39 rows at fix time; future additions are fine, deletions are not.
     assert len(rows) >= 39, f"meter table shrank to {len(rows)} rows"
     names = [r[1] for r in rows]
-    for required in ("tree-debt-gate", "precheck-eval", "pending-questions-sweep",
-                     "reclaim-defer-audit", "reclaim-user-participant-audit",
+    for required in ("tree-debt-gate", "precheck-eval", "reclaim-defer-audit",
+                     "reclaim-user-participant-audit",
                      "recurring-precondition-sweep", "evolution-cadence"):
         assert required in names, f"expected sweep name missing: {required}"
 
@@ -87,13 +87,10 @@ def test_every_row_is_script_or_battery():
 
 
 def test_previously_broken_rows_keep_their_fix_markers():
-    """The five measured mis-invocations () — each row must keep
+    """The four measured mis-invocations () — each row must keep
     the specific detail whose absence broke it."""
     rows = {r[1]: r[3] for r in _table_rows()}
     assert "run-all" in rows["precheck-eval"], "precheck-eval lost its subcommand"
-    assert re.search(r"pending-questions-sweep\.sh sweep\b",
-                     rows["pending-questions-sweep"]), \
-        "pending-questions-sweep lost its REQUIRED 'sweep' subcommand"
     assert "audit-deferred-defers.sh" in rows["reclaim-defer-audit"], \
         "reclaim-defer-audit no longer maps to its real script"
     assert "audit-user-to-agent.sh" in rows["reclaim-user-participant-audit"], \

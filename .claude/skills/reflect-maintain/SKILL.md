@@ -48,7 +48,7 @@ For each strategy with status: active:
 # THE FIELDS ARE MARKDOWN-BOLD LIST ITEMS: `- **status**: active`, not
 # `status: active`. A regex written from the line above (`status:\s*active`)
 # matches 0 of 5 and reports a confident "0 stale". Measured 2026-09-30 (zeta,
-# cc-02, g-001-01 fire #118): 0 by that regex, 3 stale by the real syntax
+# g-001-01 fire #118): 0 by that regex, 3 stale by the real syntax
 # (strategies 2-4). Positive-control the parse before reading a zero (guard-2750).
 # DO NOT RETIRE ON times_applied ALONE: it read 0 on ALL 5 strategies that day,
 # including one reinforced 2 days earlier. The counter is not moving, so it
@@ -201,8 +201,8 @@ surfaces fewer noisy rules.
 Bash: tree-read.sh --leaves
 For each leaf:
     Read node .md, parse `## Decision Rules` section
-    For each rule line:
-        Parse the `— applied: N (YYYY-MM-DD)` suffix if present
+    For each rule (its "- " line and the lines indented under it):
+        Parse the `— applied: N (YYYY-MM-DD)` suffix if present, on any of its lines
         applied_count = N (default 0 if suffix absent)
         last_applied = date from suffix (default null)
         Parse the `— source: g-NNN-NN` field
@@ -211,13 +211,24 @@ For each leaf:
         # OR from node.last_updated as a fallback
 
         IF applied_count == 0 AND rule_age_days > 60:
-            Mark for retirement (delete the rule line from the section)
+            Mark for retirement (decision-rule-retire.sh below archives the rule, then removes it)
             Log: "DECISION RULE RETIRED (never applied): {rule_text[:80]}... in {node.key}"
 
-After scanning all leaves, emit one Edit per node with retirements to
-remove the dead rule lines. Keep Step 2.5 (auto-promotion) and Step 2.55
-(active-forgetting) symmetric — they read the same lines but trigger
-opposite actions based on the `applied` counter.
+After scanning all leaves, retire each node's dead rules with ONE command per
+node, never an Edit. Give it each rule's first line (its "- " line); the lines
+indented under it go with it. The command appends each rule, exactly as it
+stands, to the node's `.archive/<key>.retired-rules.md`, lands that copy in the
+store, and only then removes the rules, so no retired rule is lost (guard-7756):
+
+    printf '%s\n' "<each rule's first line>" ... | bash core/scripts/decision-rule-retire.sh \
+        --node-path <node file> --reason "never applied, <N> days" --source reflect-maintain
+
+Exit 2 = a line is not the first line of a rule in one of that node's Decision
+Rules sections; nothing was written, so re-read the node and pass only the "- " lines.
+Exit 5 = it stopped part way and nothing is lost: the message says whether the
+rules are still in the node, in the archive, or both; run it again later. Keep
+Step 2.5 (auto-promotion) and Step 2.55 (active-forgetting) symmetric — they
+read the same rules but trigger opposite actions based on the `applied` counter.
 
 Fail-open: if the source-goal lookup fails for a rule, default to
 node.last_updated as the age proxy. Never retire a rule whose age cannot
@@ -363,7 +374,7 @@ The per-leaf "retention < 0.4 → archive or deprecate" sketch that stood here (
 is the ONLY tree-leaf pruning engine: 180d past effective relevance (`last_retrieved`,
 `last_relevant_at`, `last_updated`), cluster-resurgence refresh, default-to-keep, and
 dormant while `tree_archival.archives_per_pass == 0`. The two disagree: measured
-2026-09-16 (bravo, `hostname` cc-05, `uname -r` 6.8.0-139-generic), the sketch put 54
+2026-09-16 (bravo, `uname -r` 6.8.0-139-generic), the sketch put 54
 of 1203 leaves below 0.4 — no leaf carries `importance` or `encoding_score`, so it
 reduces to e^(-days/30) — while `tree-archive.sh scan` returned 0 candidates.
 Read the reinforcement fields from `tree-read.sh --leaves` or `--node`: `--summary`
@@ -433,7 +444,7 @@ For each aspiration:
       candidate = true, reason = "started but never completed"
     # ⚠ 1a AS WRITTEN MEANS "EVER CLAIMED", NOT "STUCK". achievedCount is a
     # recurring-cycle counter, and recurring goals are skipped above, so its clause
-    # is always true here. Measured 2026-09-23 (echo, cc-03, 6.8.0-139-generic):
+    # is always true here. Measured 2026-09-23 (echo, 6.8.0-139-generic):
     # 3063 non-recurring pending/blocked goals, 280 with `started`, 0 of those 280
     # with achievedCount > 0. By last touch, 87 were touched <=3d ago and 82 in
     # 3-14d; most of those carry a re-probed defer_reason and a `progress` release.

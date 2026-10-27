@@ -130,7 +130,7 @@ attribution; the files present at the tag get the A/B.
 **Control the A/B with a solo run at the candidate ref, or the order-dependent reds read as new.**
 The full shaped run is one 29,000-test process (42 minutes); the A/B at the tag runs only the red
 files, in a process of about 900 tests. Diffing the two reads every test that is red only inside the
-long process as a NEW red. Measured v2.12.101 (2026-10-15, cc-05): the full run at `5ca962ebcd`
+long process as a NEW red. Measured v2.12.101 (2026-10-15): the full run at `5ca962ebcd`
 read 116 red, the tag A/B read 61 red in the 39 red files, and 55 ids differed (10 files, 27 of
 them in one), every one a function that exists at the tag; 0 of the 55 was red when the SAME 39
 files ran in the same short shape at the candidate ref (61 red of 934, the same ids as the tag).
@@ -147,7 +147,7 @@ keep-set), so run it after the legs, never before them.
 
 **A gap that lands on origin/main while the shaped run is in flight is classified, not assumed.**
 Run `git diff --name-only <tested-sha>..origin/main` before deciding anything. Data paths only
-(`agents/<name>/` dirs, readings ledgers such as `core/config/strategic-scan-readings.md`): merge
+(`agents/<name>/` dirs, readings ledgers such as `world/readings/strategic-scan-readings.md`): merge
 and cut on the tested result (v2.12.101: 11 files, ten agent-data files and that one ledger). Any
 framework code in the gap (`core/scripts`, `mind_api`, `.claude`, other `core/config` files): re-run
 at least the files it touches, never a silent cut. The cut commit is the tested ref plus that gap
@@ -207,7 +207,7 @@ section first, then that value. Demand-pull detection is g-115-11096.
 
 **Why 24h, and what it is NOT.** Over all 71 inter-tag gaps of the v2.12 series
 (v2.12.0 2026-08-23T02:56Z → v2.12.71 2026-09-13T21:09Z, measured 2026-09-15 on
-cc-04): median **0.81h**, p75 3.31h, p90 13.78h, p95 55.54h, max 97.01h. The
+one box): median **0.81h**, p75 3.31h, p90 13.78h, p95 55.54h, max 97.01h. The
 distribution is strongly **bimodal** — a dense burst cluster of sub-hour cuts
 (v2.12.70 → v2.12.71 is 0.07h) and a thin multi-day tail. So the median is a
 property of the bursts and **a median-keyed threshold would fire almost always**
@@ -261,6 +261,15 @@ Then from inside the worktree:
 bash core/scripts/promote-to-upstream.sh --target <dest-clone> \
      --branch "promote/vX.Y.Z" --pr
 ```
+
+**Exit 12 or 13 (g-115-13015).** The confidentiality scan stopped the run before
+anything left the machine: 12 means private data is in the planted tree (the findings
+name `path:line class/rule`, never the text); 13 means the scan produced no readable
+verdict. Neither has an override, and `PROMOTE_ALLOW_DRIFT` and `--force-past-plan` do
+not reach it. Fix the content at its source (or, for a leak the destination already
+holds, at that destination's tip), re-run `bash core/scripts/confidentiality-scan.sh
+<planted-tree>`, then re-plant. Contract, classes and `public_name`:
+`confidentiality-scan.md`.
 
 **Daemon-survival capture (g-374-89 outcome 4; the mechanism is NOT established).**
 The plant commit fires the dest's post-commit hook, which restarts the daemon
@@ -354,6 +363,108 @@ Two honest fixes: re-run from a worktree pinned at the tag (the method above,
 which makes the re-check a guaranteed no-op — a detached worktree cannot drift
 while the fleet commits to `main`), or cut a new release with `release.sh` so the
 label matches what you are actually shipping.
+
+**Retiring a deployment registry entry that is already at the destination**
+(g-115-13016). The seed never carries `core/config/environments/<name>.yaml` entries
+(g-373-124), and the orphan sweep PRESERVES the ones already at a destination, so an
+entry that got there before the filter existed stayed for good: a client engagement
+entry reached a public staging repo this way and was removed by hand. The way to take
+one out is a deployment-local list, not a manifest edit:
+
+```
+bash core/scripts/seed-transplant.sh <dest> ... --remove-registry-entries <list-file>
+#   or, through promote-to-upstream.sh:  SEED_REMOVE_REGISTRY_ENTRIES=<list-file> bash core/scripts/promote-to-upstream.sh ...
+```
+
+The list is one repo-relative path per line (`#` comments allowed) and belongs in the
+operator's world dir (`<world>/config/seed-dest-registry-removals.txt` here), because
+naming a client or deployment in a shipped file is the leak being closed. Rules the
+engine enforces, so a typo cannot widen the blast radius:
+
+- Only `core/config/environments/<name>.yaml` paths are accepted, never the generic
+  `local.yaml`. Anything else, or an unreadable list, stops the run at rc 2 BEFORE the
+  destination is touched (`check-registry-removals` runs first in the wrapper).
+- Each listed entry goes through the orphan sweep's archive-before-delete sequence:
+  copied to `<dest>/.seed-backup-orphans-<timestamp>/`, re-read and checksum-verified,
+  a `RECEIPT.json` written (it carries `explicit_registry_removals`), and only then
+  deleted. Any archive failure deletes nothing.
+- `--plan` takes the same flag and lists the entries under "real orphans to delete".
+
+Do NOT list a destination's own entry or its origin's entry. Production derives its
+storage wiring from its own entry and the upstream lane resolves through the
+destination's copy of its origin's entry, and a git-fed downstream (a direct clone of
+the destination) merges the deletion on its next pull. List an entry only after
+checking who pulls from that destination.
+
+Measured on the staging repo (g-115-13016 unit 3, scratch clone at the redaction tip, plant
+of the unit-3 source): listing the client's entry alone leaves the planted tree with three
+confidentiality findings, all in the destination's PRESERVED copy of the origin's entry
+(`ayoai-mind.yaml`, its bucket and two table names). The plant writes none of it, and the
+origin's entry may not be listed. The wiring keys are read only for the destination's OWN
+entry (`_apply_environment_registry`); the origin lane reads `framework_origin` off the
+own entry (`_framework_origin.framework_origin`). So the three lines are removed by editing
+the destination's copy directly (the operator's redaction), not by this list.
+
+Re-measured at the same tip with the unit-8 source (g-115-13016: a scratch clone of the redaction
+tip with its remote removed, a hand edit of the three lines as below, then the flags
+`promote-to-upstream.sh` passes, `--force --commit`): the plant is still REFUSED at Step 12.4 (rc
+12, nothing staged), with ten findings, all in a SECOND preserved registry entry, that of a
+test-bed deployment cloned straight from the destination. The source registry does not declare
+its name public, so the scan protects it, and the preserved copy carries that name in its path and
+its text. The unit-3 note above did not see this. Two remedies, each rehearsed end to end on its
+own clone to a CLEAN scan and a committed plant:
+
+- **List it** on `--remove-registry-entries`. The entry is archived, checksum-verified and removed,
+  so the plant commit deletes it from the destination, and the git-fed downstream merges that
+  deletion on its next pull (from the rule above; a pull was not tested). That deployment reads
+  its own wiring from the entry.
+- **Declare its name public** with `public_name: true` on the SOURCE registry's copy of the entry
+  (the plant's gate reads the source's registry). The destination keeps its entry and the scan
+  stops protecting that one name everywhere.
+
+Which one is the operator's call: the first removes a file another deployment reads, the second
+narrows what the scan guards. Decide before the plant, not after the refusal.
+
+**A re-scan of the new tip needs the plant's source as `--source`** (g-115-13016 unit 8):
+`confidentiality-scan.sh <tip-clone> --source <checkout of the planted commit>` reproduces the plant's
+verdict. With the tip as its own source the scan reads the tip's preserved registry copies, which carry
+no `public_name` line (the plant never writes them), so every framework-lore name is protected and a
+tree the plant calls CLEAN reads 926 to 942 named-entity findings, 920 to 934 of them derived-name (measured on the two remedy results
+above). To make the tip agree with the plant under both shapes, add `public_name: true` to each
+preserved entry whose name the source registry declares public, and to the downstream's entry if the
+second remedy is chosen. Rehearsed on both remedies with that addition, the plant's gate, a re-scan
+with the plant's source and a re-scan with the tip as its own source all read CLEAN.
+
+**Sequence for that hand edit** (g-115-13016; ordering from the downstream operator's reply
+msg-20261022-023510-omni-046, checked against `seed-transplant.sh` Step 12.4 and
+`promote-to-upstream.sh` Step 5.5). Both scans read the planted destination, its preserved
+files included, before anything is committed or pushed, and a refusal exits 12 with nothing
+staged. A plant run with the three lines still present therefore stops there, and no PR
+exists that anyone could add the edit to. The edit belongs INSIDE the plant run:
+
+1. In the destination clone, delete the three wiring lines (bucket, sessions table, lock
+   table) from the origin's preserved entry, and add `public_name: true` to each preserved entry
+   whose name the source registry declares public (the plant's gate does not need that line, a
+   re-scan of the tip with itself as `--source` does), before `seed-transplant.sh` or
+   `promote-to-upstream.sh` runs.
+2. Run the plant with `--force` (the hand edit leaves the destination dirty, and a plant without it
+   exits 3 at the dirty-destination check; `promote-to-upstream.sh` passes it) and with the client's
+   entry on `--remove-registry-entries` (path form), plus the downstream's entry if listing it is
+   the remedy chosen above.
+3. The plant commit carries both changes. It is a one-time step: the plant never writes
+   the origin's entry, so the lines do not come back.
+
+**The readings and baselines ledgers ride no plant** (g-115-13016; relocated 2026-10-22,
+g-115-10047). The six dated ledgers (`*-readings.md` and `run-full-suite-baselines.md`)
+hold per-box measurements, hostnames among them, and each cadence ritual appends to them.
+They LEFT `core/config/` on 2026-10-22 — their home is the deployment's `world/` storage
+root (`world/readings/`, gitignored by design), so the tracked tree no longer ships them
+at all. The `core/` entry's `exclude_patterns` plus `_seed_engine._DEPLOYMENT_LEDGER_FILES`
+now protect LEGACY destinations: a plant destination that still carries a pre-move copy
+at the old path keeps it (no overwrite, no orphan sweep), and `promotion-preflight.py`
+reports that difference under deployment-local, not drift. There is nothing to retire by
+hand. A NEW `core/config/*-readings.md` or `*-baselines.md` fails
+`test_seed_deployment_ledgers_excluded.py` until it joins all three lists.
 
 ## Phase 4 — Plan-verdict triage (the formerly-hand-derived part)
 

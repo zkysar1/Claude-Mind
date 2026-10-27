@@ -47,7 +47,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -57,6 +56,7 @@ START_SH = CORE_SCRIPTS / "mind-api-start.sh"
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from _bash_helpers import BASH as GIT_BASH  # noqa: E402
+from _hermetic_env import hermetic_env, scratch_dir  # noqa: E402
 
 
 def _to_bash_path(p) -> str:
@@ -69,47 +69,48 @@ def _to_bash_path(p) -> str:
 
 def _run_launcher(env_overrides: dict) -> str:
     """Run the real launcher against an isolated RUNTIME_DIR with a fake
-    interpreter on PATH; return the child's captured environment."""
-    tmp = Path(tempfile.mkdtemp(prefix="daemon-start-scrub-"))
-    rt_dir = tmp / "rt"
-    rt_dir.mkdir(parents=True, exist_ok=True)
-    bindir = tmp / "bin"
-    bindir.mkdir(parents=True, exist_ok=True)
-    capture = tmp / "captured.env"
+    interpreter on PATH; return the child's captured environment.
 
-    # Both names: _python_launcher prefers `py` where present and falls back to
-    # python3, and this box has the py shim — so faking only one can leave the
-    # real interpreter selected and actually start a daemon.
-    for name in ("python3", "py"):
-        fake = bindir / name
-        fake.write_text(
-            "#!/bin/bash\n" f'env > "{_to_bash_path(capture)}"\n',
-            encoding="utf-8", newline="\n",
+    The launcher runs under hermetic_env(), never the runner's own environment:
+    the capture file holds whatever the child inherited, and the runner's
+    credentials must not reach disk (g-115-12877). The scratch dir is removed on
+    exit."""
+    with scratch_dir("daemon-start-scrub-") as tmp:
+        rt_dir = tmp / "rt"
+        rt_dir.mkdir(parents=True, exist_ok=True)
+        bindir = tmp / "bin"
+        bindir.mkdir(parents=True, exist_ok=True)
+        capture = tmp / "captured.env"
+
+        # Both names: _python_launcher prefers `py` where present and falls back to
+        # python3, and this box has the py shim — so faking only one can leave the
+        # real interpreter selected and actually start a daemon.
+        for name in ("python3", "py"):
+            fake = bindir / name
+            fake.write_text(
+                "#!/bin/bash\n" f'env > "{_to_bash_path(capture)}"\n',
+                encoding="utf-8", newline="\n",
+            )
+            fake.chmod(0o755)
+
+        # The allow-list carries none of this process's own pytest/session context
+        # (test markers, storage pin, shared-daemon opt-in), so each case declares
+        # exactly what it wants.
+        env = hermetic_env()
+        env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+        env["RUNTIME_DIR"] = str(rt_dir)
+        env.update(env_overrides)
+
+        subprocess.run(
+            [GIT_BASH, _to_bash_path(START_SH)],
+            capture_output=True, text=True, timeout=90,
+            cwd=str(PROJECT_ROOT), env=env,
         )
-        fake.chmod(0o755)
-
-    env = dict(os.environ)
-    # Never inherit this process's own pytest/session context by accident —
-    # each case declares exactly what it wants.
-    for k in list(env):
-        if k.startswith(("PYTEST_", "MOTO_")) or k in (
-            "STORAGE_BACKEND", "MIND_ALLOW_SHARED_DAEMON_FROM_TEST",
-        ):
-            env.pop(k, None)
-    env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
-    env["RUNTIME_DIR"] = str(rt_dir)
-    env.update(env_overrides)
-
-    subprocess.run(
-        [GIT_BASH, _to_bash_path(START_SH)],
-        capture_output=True, text=True, timeout=90,
-        cwd=str(PROJECT_ROOT), env=env,
-    )
-    assert capture.exists() and capture.read_text(encoding="utf-8").strip(), (
-        "fake interpreter never ran — the launcher did not reach its spawn "
-        "site, so this case proves nothing (anti-vacuity floor, rb-245)"
-    )
-    return capture.read_text(encoding="utf-8")
+        assert capture.exists() and capture.read_text(encoding="utf-8").strip(), (
+            "fake interpreter never ran — the launcher did not reach its spawn "
+            "site, so this case proves nothing (anti-vacuity floor, rb-245)"
+        )
+        return capture.read_text(encoding="utf-8")
 
 
 def _env_keys(captured: str) -> set:
@@ -169,12 +170,15 @@ def test_shared_daemon_hatch_does_not_lift_the_scrub():
     )
 
 
-def test_operator_launch_is_not_scrubbed():
+def test_operator_launch_is_not_scrubbed(monkeypatch):
     """NEGATIVE CONTROL (guard-1220). With no pytest parent the launcher IS a
     deliberate operator, and hand-set env must still shape the daemon — the
     half of _runtime.sh's 'deliberate operator' exemption that was always
     true. A scrub that fired unconditionally would pass both tests above and
     silently break this."""
+    # : the capture file holds whatever the child inherited, so a
+    # variable the runner exports must not reach it (hermetic_env()).
+    monkeypatch.setenv("ACME_API_KEY", "pin-needle")
     captured = _run_launcher({"STORAGE_BACKEND": "local"})
     keys = _env_keys(captured)
     assert "STORAGE_BACKEND" in keys, (
@@ -182,3 +186,4 @@ def test_operator_launch_is_not_scrubbed():
         "discriminates test parents from deliberate operators"
     )
     assert "PATH" in keys, "sanity: capture missing PATH — harness broken"
+    assert "ACME_API_KEY" not in keys, "the runner's environment reached the child"

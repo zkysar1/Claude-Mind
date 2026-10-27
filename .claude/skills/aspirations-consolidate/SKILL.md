@@ -43,7 +43,7 @@ The mode is still `autonomous` at invocation time (D4). If Phase -1.4 step order
   which returns the list to its `[]` template value because the only top-level
   field surviving reset is SESSION_IDENTITY_FIELDS = {"session_start"}. So the
   team-state field published a stale prior-session figure: measured 2026-08-04
-  (alpha, cc-04) at 125 where the true count was 270 — and 270 is exactly what
+  (alpha) at 125 where the true count was 270 — and 270 is exactly what
   `loop_state.goals_completed`, i.e. this parameter, already held.
 
   Prefer this parameter over any working-memory read for the session count.
@@ -588,25 +588,21 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
        Log summary: "Judgment quality: {total} conclusions ({negative} negative), {correct} correct, {wrong} wrong, {pending} pending. Avg signals: {avg_signals:.1f}"
 
 2.8. Pending Questions Re-evaluation:
-   Read agents/<agent>/session/pending-questions.yaml
-   IF file exists AND has entries with status == "pending":
+   Bash: pending-questions-read.sh --status pending   # JSON array; goal-backed and legacy entries alike
+   IF the array has entries:
        FOR EACH pending question:
            # Re-evaluate: can the agent now answer this itself?
            # Check knowledge tree, experience archive, and session learnings.
            node=$(bash core/scripts/tree-find-node.sh --text "{question.question}" --leaf-only --top 3)
            IF relevant knowledge found that answers the question:
-               Update question status to "resolved"
-               Set question.resolution = "Self-resolved: {one-line answer from knowledge}"
-               Set question.resolved_at = "$(date +%Y-%m-%dT%H:%M:%S)"
+               Bash: pending-questions-close.sh --agent {agent} --id {question.id} --answered-by {agent} --rationale "Self-resolved: {one-line answer from knowledge}"
                Log: "PENDING QUESTION RESOLVED: {question.id} — answered from accumulated knowledge"
            ELIF question is still relevant but unanswerable:
                # Keep pending — it genuinely needs user input
                pass
            ELIF question references infrastructure/state that has changed:
-               Update question status to "resolved"
-               Set question.resolution = "Stale: conditions changed since question was created"
+               Bash: pending-questions-close.sh --agent {agent} --id {question.id} --answered-by {agent} --rationale "Stale: conditions changed since question was created"
                Log: "PENDING QUESTION STALE: {question.id} — conditions changed"
-       Write updated agents/<agent>/session/pending-questions.yaml
        Report: "Pending questions: {resolved_count} self-resolved, {stale_count} stale, {remaining_count} still pending"
 
 # ── END FULL PATH (Steps 0–2.8 above only run when consolidation_tier == "full") ───
@@ -696,9 +692,9 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
      3. `|| true` forced rc=0, and there was no &&-gated success line, so
         the command COULD NOT FAIL. An observer narrating success was
         narrating rc=0, never truncation.
-   Measured verbatim on three boxes/two platforms before the fix — cc-06
-   Linux 4,916,690 B / 30,411 lines; zak-win MSYS2 2,919,977 B / 18,067;
-   cc-07 Linux 1,172,356 B / 7,183 lines, unchanged by a run that returned
+   Measured verbatim on three boxes/two platforms before the fix — box A
+   Linux 4,916,690 B / 30,411 lines; box B MSYS2 2,919,977 B / 18,067;
+   box C Linux 1,172,356 B / 7,183 lines, unchanged by a run that returned
    rc=0. The 1000-line bound had never held anywhere.
 
    Values now pass through the ENVIRONMENT and the Python source is
@@ -783,8 +779,8 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
      # of the 25 days it took during the 2026-04-16 → 2026-05-12 silence.
      # With --file-goal, files an Investigate goal automatically when stale so
      # the next iteration probes it. Exit code 0=fresh, 2=stale (goal filed),
-     # 3=missing file. Knowledge tree:
-     # world/knowledge/tree/system/system-constraints-loop/skill-telemetry-signal-master-plan.md
+     # 3=missing file. Knowledge tree node:
+     # skill-telemetry-signal-master-plan
      Bash: skill-quality-staleness-check.sh --file-goal --json
      # Quality-enriched report using skill analytics
      Bash: skill-evaluate.sh report
@@ -884,11 +880,11 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
    # takes the other branch (`_set_nested`, :202-203) and is additive. Both
    # print "Updated agent_status.<agent>", so the destructive write's success
    # message is IDENTICAL to the correct one — nothing surfaces the loss.
-   # Measured 2026-08-05 (alpha, hostname cc-04) running the prior partial-dict
+   # Measured 2026-08-05 (alpha) running the prior partial-dict
    # form: `beliefs` (4 entries — the Theory-of-Mind store the Phase 0-pre.0a
    # contradiction detector reads, carrying prior_confidence / revised_at
    # bi-temporal history) and `last_fresh_eyes_run` were destroyed in one call.
-   # Re-measured 2026-08-06 (zeta, cc-02) against a live 11-key row: the same
+   # Re-measured 2026-08-06 (zeta) against a live 11-key row: the same
    # form would have dropped SIX keys, not two — the other four (in_flight,
    # live_phase, current_focus_updated_at, session_ended) happen to be re-set by
    # other writers, which is why only two showed up as durable loss.
@@ -1234,7 +1230,7 @@ CONSOLIDATION CHECKLIST:
   Step 2.6  Experience Archive:    {done}
   Step 2.6  Encoding Weights:      {done|skipped (insufficient data)|skipped (file missing)|skipped (lean)}
   Step 2.7  Conclusion Quality:    {done|empty|skipped (lean)}
-  Step 2.8  Pending Questions:     {done|empty|skipped (lean)}
+  Step 2.8  Pending Questions:     retired (now goals)
   Step 2.9  Experience Distill:    {done|empty}              ← runs on both paths
   Step 3  Journal (structured):    {done}    ← MANDATORY
   Step 4  WM Archive:              {done}    ← MANDATORY

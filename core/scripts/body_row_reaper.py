@@ -310,7 +310,7 @@ def decide_row(
         # CONSTRUCTION, forever, whatever its carrier or age.
         #
         # MEASURED INSTANCE (bravo, sid 3ebc753b, goal , claimed
-        # 2026-08-07T23:58:02 = 669h / 27.9 days). Re-verified on cc-09
+        # 2026-08-07T23:58:02 = 669h / 27.9 days). Re-verified on a fleet box
         # 2026-09-04 against all three stores at authoritative provenance: absent
         # from the world queue (2,921 ids), from alpha's queue (32) and from the
         # archive (2,480). Positive controls in the same read: a live claimed

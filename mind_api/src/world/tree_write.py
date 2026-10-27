@@ -1679,7 +1679,7 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                 # {"removed": child_key, "parent": parent_key} -- both values
                 # echoed VERBATIM FROM THE REQUEST. It was therefore true by
                 # construction and structurally incapable of reporting a failed
-                # removal: on 2026-08-20 (alpha worker Body, cc-08, own-cloud)
+                # removal: on 2026-08-20 (alpha worker Body, own-cloud)
                 # that precise payload came back rc=0 while the node AND the
                 # parent's children entry were still present in the local mirror
                 # AND the authoritative store, both reading 1,514,666 B.

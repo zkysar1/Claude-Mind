@@ -8,7 +8,14 @@
 # Usage:
 #   seed-transplant.sh <destination> [--dry-run] [--diff] [--no-backup]
 #                       [--force] [--manifest <path>] [--fresh-git] [--commit]
-#                       [--no-clean-cruft]
+#                       [--no-clean-cruft] [--remove-registry-entries <file>]
+#
+# --remove-registry-entries <file> (env SEED_REMOVE_REGISTRY_ENTRIES): a deployment-local
+#   list, one repo-relative path per line, of deployment registry entries to REMOVE at the
+#   destination (). The seed never carries those entries and the orphan sweep
+#   preserves the ones already there, so this is the only way to retire one. Each is
+#   archived and checksum-verified before deletion; a non-registry path in the list is
+#   refused (exit 2). Absent = behaviour unchanged.
 #
 # Exits non-zero on failure. See .claude/skills/seed/SKILL.md for the spec.
 #
@@ -20,8 +27,12 @@
 #   11    exec-bit carry into the destination INDEX failed (git-level carry
 #         after `git add -A`; a plant that cannot prove its modes must not
 #         commit them) — 
+#   12    confidentiality scan BLOCKED: the staged destination tree carries private
+#         data, so NOTHING was staged or committed — 
+#   13    confidentiality scan COULD NOT RUN, or returned anything other than
+#         clean/blocked; a verdict that cannot be read is not a pass — 
 #   20/21 --plan verdicts only (REVIEW REQUIRED / DO NOT PROMOTE) — 
-# 9, 10 and 11 sit above the pre-existing 2-8 range and clear of the plan
+# 9 through 13 sit above the pre-existing 2-8 range and clear of the plan
 # verdicts so a refusal can never be read as a usage error or as a blast-radius
 # verdict.
 set -e
@@ -44,6 +55,7 @@ DO_COMMIT=0
 NO_CLEAN_CRUFT=0
 SKIP_PREFLIGHT_JUSTIFICATION=""
 PLAN=0
+REMOVE_REGISTRY_FILE="${SEED_REMOVE_REGISTRY_ENTRIES:-}"
 
 # Parse args
 while [ $# -gt 0 ]; do
@@ -60,6 +72,14 @@ while [ $# -gt 0 ]; do
         --clean-cruft) NO_CLEAN_CRUFT=0 ;;
         --yes) DO_YES=1 ;;
         --living-prod) LIVING_PROD=1 ;;
+        --remove-registry-entries)
+            REMOVE_REGISTRY_FILE="${2:-}"
+            if [ -z "$REMOVE_REGISTRY_FILE" ] || [[ "$REMOVE_REGISTRY_FILE" == --* ]]; then
+                echo "ERROR: --remove-registry-entries requires a file path" >&2
+                exit 2
+            fi
+            shift
+            ;;
         --plan) PLAN=1 ;;
         --skip-preflight)
             SKIP_PREFLIGHT_JUSTIFICATION="$2"
@@ -79,6 +99,17 @@ done
 if [ -z "$DEST" ]; then
     echo "Usage: seed-transplant.sh <destination> [flags]" >&2
     exit 2
+fi
+
+# Explicit registry-entry removals (): forwarded to the engine's plan and
+# remove-orphans steps. Empty array = behaviour unchanged.
+REMOVAL_ARGS=()
+if [ -n "$REMOVE_REGISTRY_FILE" ]; then
+    REMOVAL_ARGS=(--remove-registry-entries "$REMOVE_REGISTRY_FILE")
+    # Validate BEFORE any mutation: a bad list must stop the plant here at rc 2, not
+    # after the swap has already rewritten the destination.
+    $PYLAUNCH "$SCRIPT_DIR/_seed_engine.py" check-registry-removals "${REMOVAL_ARGS[@]}" >/dev/null || exit 2
+    echo "[seed-transplant] registry removals=$REMOVE_REGISTRY_FILE"
 fi
 
 # Resolve dest to absolute path (allow it to not exist yet)
@@ -119,7 +150,8 @@ if [ $PLAN -eq 1 ]; then
     # diagnostic, turning a legible refusal into an opaque death.
     set +e
     $PYLAUNCH "$SCRIPT_DIR/_seed_engine.py" plan \
-        --manifest "$MANIFEST" --source "$PROJECT_ROOT" --dest "$DEST" $PLAN_FLAGS
+        --manifest "$MANIFEST" --source "$PROJECT_ROOT" --dest "$DEST" $PLAN_FLAGS \
+        ${REMOVAL_ARGS[@]+"${REMOVAL_ARGS[@]}"}
     PLAN_RC=$?
     set -e
     exit $PLAN_RC
@@ -445,7 +477,7 @@ fi
 # manifest-resolved include set (i.e. removed from source since last plant).
 # This gives the destination true mirror semantics: source = dev, destination = prod.
 echo "[seed-transplant] Removing orphans at destination..."
-ORPHAN_JSON="$($PYLAUNCH "$SCRIPT_DIR/_seed_engine.py" remove-orphans --manifest "$MANIFEST" --source "$PROJECT_ROOT" --dest "$DEST")"
+ORPHAN_JSON="$($PYLAUNCH "$SCRIPT_DIR/_seed_engine.py" remove-orphans --manifest "$MANIFEST" --source "$PROJECT_ROOT" --dest "$DEST" ${REMOVAL_ARGS[@]+"${REMOVAL_ARGS[@]}"})"
 echo "$ORPHAN_JSON" | $PYLAUNCH -c "
 import sys, json
 d = json.load(sys.stdin)
@@ -493,6 +525,35 @@ $PYLAUNCH "$SCRIPT_DIR/_seed_postactions.py" --manifest "$MANIFEST" --dest "$DES
 # Step 12.5: Auto-commit (runs AFTER post-actions so regenerated files are
 # captured in the commit)
 if [ $DO_COMMIT -eq 1 ] && [ -e "$DEST/.git" ]; then
+    # Step 12.4: Confidentiality scan of the STAGED destination tree ().
+    # Everything that lands here is about to be committed to a repo whose every
+    # merge republishes the seed tarball, and the only older check (the project-term
+    # blocklist, seed-preflight check 1) reads the SOURCE before the transforms:
+    # nothing looked at the PLANTED output, which is how private data reached the
+    # staging repo. This scans every file of the destination as it will be
+    # committed -- including the destination's own preserved files, which is how a
+    # client registry entry stayed published -- and runs BEFORE `git add -A`, so a
+    # refusal leaves nothing staged. The wrapper's --gate mode owns the exit-code
+    # mapping (0 / 12 BLOCKED / 13 everything else), so a missing or crashing
+    # scanner can only ever refuse here, never pass. There is no flag to skip it.
+    # The deployment's own sentinels (the world overlay's `sentinels:`: owner, handle, workspace directory) ride
+    # this same scan as an optional term source (): the registry cannot name them, and one instrument
+    # keeps one verdict. An absent list is a declared zero in the scan's summary, never a silent skip.
+    echo "[seed-transplant] Scanning the staged tree for private data (confidentiality-scan)..."
+    set +e
+    bash "$SCRIPT_DIR/confidentiality-scan.sh" --gate "$DEST" --source "$PROJECT_ROOT"
+    SCAN_RC=$?
+    set -e
+    case $SCAN_RC in
+        0)  echo "  PASS: confidentiality scan CLEAN" ;;
+        12) echo "[seed-transplant] REFUSE: the staged tree carries private data (confidentiality scan BLOCKED, g-115-13015)." >&2
+            echo "  Nothing was staged or committed. Remove or redact the findings listed above at the SOURCE and re-plant;" >&2
+            echo "  there is no override for these classes (core/config/conventions/confidentiality-scan.md)." >&2
+            exit 12 ;;
+        *)  echo "[seed-transplant] REFUSE: the confidentiality scan could not produce a verdict (rc=$SCAN_RC, g-115-13015)." >&2
+            echo "  A verdict that cannot be read is not a pass. Nothing was staged or committed." >&2
+            exit 13 ;;
+    esac
     echo "[seed-transplant] Committing planted files at destination..."
     # SAFE bare add-A + commit (reviewed ): $DEST is a fresh/re-init'd
     # (Step 11) single-purpose publication target, NOT the live shared
@@ -560,8 +621,18 @@ if [ $DO_COMMIT -eq 1 ] && [ -e "$DEST/.git" ]; then
     # `framework_origin`, pre-commit Gate 15 refuses every local framework
     # commit — this plant IS the sanctioned framework writer, so it carries the
     # override (logged as an override firing, never silent).
+    # Neutral author AND committer identity (). Left to git's own
+    # resolution a plant commit carries whoever runs it: the box's host name when
+    # no identity is configured, a personal address when one is, and a commit
+    # identity is permanent once pushed. The env vars beat any user.name /
+    # user.email in the destination or global config, and there is no override:
+    # the identity is a fixed, non-routable noreply pair.
+    SEED_COMMIT_NAME="Framework Seed"
+    SEED_COMMIT_EMAIL="noreply@framework-seed.invalid"
     set +e
     COMMIT_OUT="$(FRAMEWORK_WRITE_OVERRIDE="seed-transplant plant — the promotion train is the sanctioned framework writer" \
+        GIT_AUTHOR_NAME="$SEED_COMMIT_NAME" GIT_AUTHOR_EMAIL="$SEED_COMMIT_EMAIL" \
+        GIT_COMMITTER_NAME="$SEED_COMMIT_NAME" GIT_COMMITTER_EMAIL="$SEED_COMMIT_EMAIL" \
         git -C "$DEST" commit -m "chore: sync framework ($TS)" \
         -m "size-budget-override: framework seed plant — hot-path files track the upstream versions" -q 2>&1)"
     COMMIT_RC=$?

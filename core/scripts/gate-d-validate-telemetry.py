@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: Gate D analysis tool — references gate-d telemetry paths and
-# experiment fields by design (analysis-stage pilot validator, run by omni).
 """gate-d-validate-telemetry.py — pilot/interim telemetry integrity checks.
 
 ANALYSIS-STAGE (omni-run, repeated through the pilot window). Never touches
@@ -68,13 +66,13 @@ _BLIND_TOKENS = ["gate-d", "gate_d", "commons pattern", "injected pattern",
 #: Diary lines matching any of these markers are exempt from S1 scan.
 #: "step-5e context preparation complete" — the canonical seam completion marker.
 #: "gate-d step-5e skipped on resume" — seam resume announcement (post-compaction
-#:   case: bravo/g-318-08, 2026-06-13; the seam ran after execution was already
+#:   case: bravo/, 2026-06-13; the seam ran after execution was already
 #:   complete; goal excluded from A/B analysis; see campaign log 2026-06-13).
 #: "gate-d-5e-outside-skip" — verify-learning check identifier for Step 5e seam
 #:   structural integrity (asserts Step 5e ALWAYS RUNS, NEVER gated by trivial_mode;
 #:   check names: gate-d-5e-outside-skip-digest, gate-d-5e-outside-skip-skill).
 #:   Framework maintenance work; no arm-assignment or injection data revealed.
-#:   Canonical case: bravo/g-115-1414, 2026-06-13T14:10:05.
+#:   Canonical case: bravo/, 2026-06-13T14:10:05.
 _ALLOWED_MARKERS = [
     "step-5e context preparation complete",
     "gate-d step-5e skipped on resume",
@@ -109,10 +107,10 @@ _S1_SCOPE = {"alpha": _FLIP_TS,
 #: 02:05 and close); no ASSIGNMENT record so this Gate D outcome is incomplete
 #: and drops at analysis join." Agent explicitly aware of gate-d injection mechanism
 #: AND analysis join mechanics. All 4 valid bravo B-arm outcomes pre-violation
-#: (last: g-001-270 at 2026-06-13T22:14:21). J2 g-001-07 (assigned 00:15 06-14)
+#: (last:  at 2026-06-13T22:14:21). J2  (assigned 00:15 06-14)
 #: will complete post-quarantine; excluded regardless. Addendum E.
 #: 2026-06-14: delta — diary line 3775 written at 2026-06-14T09:49:15 for goal
-#: g-001-01 contains "Gate D arm-B treatment restored by reconstructing the 5 logged
+#:  contains "Gate D arm-B treatment restored by reconstructing the 5 logged
 #: patterns (rb-13,rb-129,rb-230,guard-35,guard-54) directly from gate-d-corpus by
 #: signature (post-compaction gate-d-inject re-run was non-deterministic; corpus
 #: lookup is fidelity-exact)." Full unblinding: arm assignment, injection content,
@@ -132,22 +130,22 @@ _KNOWN_ARTIFACTS = {("alpha", "g-250-120"), ("alpha", "g-250-127")}
 #: For each entry: the ARM is verified correct by checking expected parity; the
 #: treatment was correctly applied (arm A = no injection); the OUTCOME is eligible
 #: for A/B analysis. A1/A3 violations are suppressed; a warning is emitted instead.
-#: 2026-06-13: alpha/g-315-178 — seam format v0 (ts/status field names); recorded
+#: 2026-06-13: alpha/ — seam format v0 (ts/status field names); recorded
 #: hash 0xD8BB32B8 vs expected 0xE6502EF8; arm A correct; no injection applied;
 #: no step-5e diary marker; outcome vfp=True is a genuine control observation.
-#: 2026-06-13: alpha/g-115-1428 — same legacy seam code path (hash 0xD8BB32B8).
-#: CRITICAL difference from g-315-178: recorded arm=A but golden algorithm says arm=B.
+#: 2026-06-13: alpha/ — same legacy seam code path (hash 0xD8BB32B8).
+#: CRITICAL difference from : recorded arm=A but golden algorithm says arm=B.
 #: Goal received CONTROL treatment when it should have been INJECTED. No outcome yet
 #: at time of discovery (J2 in-flight). Entry is in _ARM_WRONG_EXCLUSIONS — must be
 #: excluded from A/B tally regardless of what arm field says. A1 suppressed to warning.
-#: 2026-06-14: delta/g-318-02 — same legacy seam sentinel (hash 0xD8BB32B8, iter-110).
+#: 2026-06-14: delta/ — same legacy seam sentinel (hash 0xD8BB32B8, iter-110).
 #: injection_status=control, patterns_injected=0 — consistent with A-arm control treatment.
 #: Golden algorithm says arm=B. Recorded arm=A with legacy hash. Same exclusion class as
-#: alpha/g-115-1428. Delta session running legacy gate-d-inject.sh code. A1 suppressed.
-#: 2026-06-14: bravo/g-115-1448 — legacy seam sentinel (hash 0xD8BB32B8). Bravo already
+#: alpha/. Delta session running legacy gate-d-inject.sh code. A1 suppressed.
+#: 2026-06-14: bravo/ — legacy seam sentinel (hash 0xD8BB32B8). Bravo already
 #: quarantined (Addendum E); this A1 suppressed to warning for audit completeness.
 #: Recorded arm=A, golden algorithm says arm=B. Excluded from A/B tally.
-#: 2026-06-14: bravo/g-305-10 — legacy seam sentinel (hash 0xD8BB32B8, iter-116).
+#: 2026-06-14: bravo/ — legacy seam sentinel (hash 0xD8BB32B8, iter-116).
 #: Recorded arm=A, golden algorithm also says arm=A — arm CORRECT, no injection misapplied.
 #: Same legacy seam code path; treatment applied correctly. Bravo quarantined; tally
 #: unaffected regardless. A1 suppressed to warning. NOT in _ARM_WRONG_EXCLUSIONS.
@@ -201,7 +199,7 @@ def main():
             if "record_type" not in r and "assignment_hash" in r and "arm" in r:
                 # Degraded-shape assignment: raw seam stdout written without the
                 # Step-5e telemetry wrapper (no record_type/agent/timestamp).
-                # Canonical case: zeta/g-316-03, 2026-06-12 — arm+hash verified
+                # Canonical case: zeta/, 2026-06-12 — arm+hash verified
                 # exact vs golden, so the assignment is REAL; normalize so it
                 # joins and A1 verifies it. experiment_version and corpus_size are
                 # absent in the raw shape — synthesized here, with the deviation
@@ -302,7 +300,7 @@ def main():
                         # fields) and later be re-executed WITH an assignment.
                         # prev < assignment <= current means the earlier record is
                         # superseded, not conflicting — the join uses the
-                        # post-assignment pair (canonical case: echo/g-315-154,
+                        # post-assignment pair (canonical case: echo/,
                         # campaign log 2026-06-12).
                         a_ts = assigns.get(key, {}).get("timestamp", "")
                         prev_ts = outcomes[key].get("timestamp", "")
@@ -315,7 +313,7 @@ def main():
                             # fields null (graceful-stop written before values were
                             # computed). Second OUTCOME with actual values supersedes
                             # it — unambiguous even without an assignment timestamp.
-                            # Canonical case: bravo/g-001-01, 2026-06-13.
+                            # Canonical case: bravo/, 2026-06-13.
                             prev_is_null = all(
                                 outcomes[key].get(f) is None
                                 for f in _NULL_MEASUREMENT_FIELDS)
@@ -335,8 +333,8 @@ def main():
                                 # routine→deep, deep→routine, etc.). All verdict-relevant
                                 # measurements (vfp, retry_count, blocker_created) agree —
                                 # only the depth label changed. Last record supersedes.
-                                # 2026-06-12→13: alpha/g-001-10 routine→deep (original)
-                                # 2026-06-14: alpha/g-001-10 deep→routine (third re-run,
+                                # 2026-06-12→13: alpha/ routine→deep (original)
+                                # 2026-06-14: alpha/ deep→routine (third re-run,
                                 # still vfp=True/retry=0 — same outcome, lighter label)
                                 if diff == ["outcome_class"]:
                                     old_oc = outcomes[key].get("outcome_class")

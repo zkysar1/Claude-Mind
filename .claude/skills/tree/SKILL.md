@@ -156,8 +156,9 @@ last_update_trigger:
 #    index value; absent → null and the blend no-ops). Keep it identical to the
 #    front-matter poignancy from step 2. Rubric: 1-3 routine · 4-6 useful ·
 #    7-8 pivotal · 9-10 mission-altering — how durable + impactful for FUTURE retrieval.
+#    Level+confidence pair, never inherited: rationale/tree-node-initial-level.md
 echo '{"operations": [
-  {"op": "add-child", "key": "<parent>", "child": {"key": "<key>", "summary": "<summary>", "poignancy": <1-10>}},
+  {"op": "add-child", "key": "<parent>", "child": {"key": "<key>", "summary": "<summary>", "poignancy": <1-10>, "capability_level": "<EXPLORE|CALIBRATE>", "confidence": <0.30|0.55>}},
   {"op": "propagate", "key": "<parent>"}
 ]}' | bash core/scripts/tree-update.sh --batch --encoding-source tree-add
 ```
@@ -632,17 +633,12 @@ than the leaf cap (`K_max^(D_retrieval-1)`, derived from config) leaves. Reporte
       `bash core/scripts/tree-update.sh` reparent ops. Use `--encoding-source
       tree-maintain-decompose` so the L1 pick log (S9) attributes the new
       intermediates to structural maintenance, not agent-judgment SPROUTs.
-   c2. **Repair inbound cross-refs (g-115-1830)**: after this candidate's
-      reparents AND their physical file moves are applied (all bodies now
-      readable at their new paths), rewrite any OTHER node's backtick-quoted
-      body ref that pointed at a moved child's OLD path — else it silently
-      dangles until a later `/tree validate` flags it (g-115-1419), and every
-      retrieval through it misses in the meantime. Collect this candidate's
-      reparent `file_moves` into one JSON array and apply:
-      `echo '[{"old":"world/...","new":"world/..."}, ...]' | py -3 core/scripts/tree-inbound-ref-fix.py --apply`.
-      The output lists every ref rewritten (node + old_ref -> new_ref) — surface
-      it in the maintenance log. Backtick-scoped, form-preserving, idempotent;
-      never mutates the moved node itself, only inbound refs.
+   c2. **Move the files, repairing inbound cross-refs (g-115-1830)**: put this
+      candidate's reparent `file_moves` in one JSON array and move them with ONE
+      command, never mv (why, exit codes: `/tree reparent`):
+      `echo '[{"old":"world/...","new":"world/..."}, ...]' | bash core/scripts/world-move.sh --reason "decompose <key>" --goal <goal-id> --apply`.
+      It repoints other nodes' backtick refs to the old paths (g-115-1419);
+      surface its REPOINTED line in the maintenance log.
    d. **Depth guard / grandfather**: skip any reparent that would push a child
       past `D_max` (20). If the subtree is already deep (grandfathered
       depth-5..8) and cannot be regrouped without exceeding the ceiling, LEAVE
@@ -669,16 +665,12 @@ Reported by `tree-read.sh --redistribute-candidates` with `reason: k_overflow`,
    b. Create one intermediate category node per group as a child of `<key>`.
    c. REPARENT each existing child under its group's intermediate node
       (`tree-update.sh` reparent ops — moves nodes, preserves content/history).
-   c2. **Repair inbound cross-refs (g-115-1830)**: after this candidate's
-      reparents AND their physical file moves are applied (all bodies now
-      readable at their new paths), rewrite any OTHER node's backtick-quoted
-      body ref that pointed at a moved child's OLD path — else it silently
-      dangles until a later `/tree validate` flags it (g-115-1419). Collect this
-      candidate's reparent `file_moves` into one JSON array and apply:
-      `echo '[{"old":"world/...","new":"world/..."}, ...]' | py -3 core/scripts/tree-inbound-ref-fix.py --apply`.
-      The output lists every ref rewritten (node + old_ref -> new_ref) — surface
-      it in the maintenance log. Backtick-scoped, form-preserving, idempotent;
-      never mutates the moved node itself, only inbound refs. (This is the
+   c2. **Move the files, repairing inbound cross-refs (g-115-1830)**: put this
+      candidate's reparent `file_moves` in one JSON array and move them with ONE
+      command, never mv (why, exit codes: `/tree reparent`):
+      `echo '[{"old":"world/...","new":"world/..."}, ...]' | bash core/scripts/world-move.sh --reason "regroup <key>" --goal <goal-id> --apply`.
+      It repoints other nodes' backtick refs to the old paths (g-115-1419);
+      surface its REPOINTED line in the maintenance log. (This is the
       systemic auto-fix for the exact breakage the g-115-398 regroup hit — 8
       inbound refs across 7 nodes, then fixed by hand.)
    d. **Depth guard / grandfather**: skip reparents that would exceed `D_max`
@@ -808,7 +800,7 @@ of utility tracking have accumulated signal.
 2. Find best parent at any depth
 3. Depth guard: abort if `parent.depth + 1 > D_max` (20)
 4. Compute child file path from parent's `file` field
-5. Create node, register via `tree-update.sh --add-child --encoding-source tree-maintain-sprout` (the --encoding-source flag attributes the new node to the SPROUT path in `meta/l1-pick-log.jsonl` — S9; pass --encoding-reason "<why this L1>" to enrich the entry)
+5. Create node, register via `tree-update.sh --add-child --encoding-source tree-maintain-sprout` (the --encoding-source flag attributes the new node to the SPROUT path in `meta/l1-pick-log.jsonl` — S9; pass --encoding-reason "<why this L1>" to enrich the entry), level+confidence as `/tree add` step 3
 6. Log to tree_growth_log. K_max is soft limit.
 
 #### 4. MERGE — Absorb sparse nodes into siblings
@@ -818,7 +810,14 @@ of utility tracking have accumulated signal.
 **Steps**:
 1. Find sparse childless nodes (skip `growth_state: growing`)
 2. Move articles to most similar sibling
-3. Remove merged node, delete topic file
+3. Remove the node from the index (`tree-update.sh --remove-child <parent> <key>`), repoint inbound
+   refs (`echo '[{"old":"world/<topic file>","new":"world/<sibling file>"}]' | py -3
+   core/scripts/tree-inbound-ref-fix.py --apply`), then retire the topic file, never rm:
+   `bash core/scripts/world-delete.sh world/<topic file> --successor world/<sibling file> --reason
+   "merge <key> into <sibling>" --goal <goal-id> --apply`. Exit 2 lists the blocks the sibling lacks
+   (an archive keeps bytes, not recall: guard-7756): fold each into the sibling and re-run.
+   `--allow-uncontained "<why>"` only for lines dropped on purpose: say where they live or what
+   superseded them. Exit 6 (fleet gate): leave the file; never blank it into a stub.
 4. Log to tree_growth_log
 
 #### 5. PRUNE — Remove empty dead-end nodes
@@ -843,8 +842,11 @@ AND the node `.md` body is a STUB — fewer than `prune_stub_line_threshold`
    (10) the node is content-bearing, NOT empty — SKIP prune. (The
    under-instrumented `article_count` is a data-hygiene concern, not grounds
    for deletion; leave the node in place.)
-3. Archive topic file to `world/knowledge/archive/`
-4. Remove from `_tree.yaml`, log to tree_growth_log
+3. Remove from `_tree.yaml` (`tree-update.sh --remove-child <parent> <key>`).
+4. Move the file to the archive with ONE command (a copy left the original behind,
+   unindexed; exit codes: `/tree reparent`):
+   `echo '[{"old":"world/<node file>","new":"world/knowledge/archive/<key>-pruned-<date>.md"}]' | bash core/scripts/world-move.sh --reason "prune <key>" --goal <goal-id> --apply`.
+   Log to tree_growth_log.
 
 #### 5.5. RETIRE — Remove never-consulted dead nodes
 
@@ -865,8 +867,10 @@ AND the node `.md` body is a STUB — fewer than `prune_stub_line_threshold`
    lines `>= prune_stub_line_threshold` (10) the node holds real content — do
    NOT retire. Flag in tree_growth_log: `{op: REVIEW, node, date, reason:
    "content-bearing but never retrieved — retrieval-indexing gap"}` and move on.
-3. Archive `.md` content to `world/knowledge/archive/{key}-retired-{date}.md`
-4. Remove node: `bash core/scripts/tree-update.sh --remove-child <parent> <key>`
+3. Remove node: `bash core/scripts/tree-update.sh --remove-child <parent> <key>`
+4. Move its file to the archive with ONE command (a copy left the original behind,
+   unindexed; exit codes: `/tree reparent`):
+   `echo '[{"old":"world/<node file>","new":"world/knowledge/archive/{key}-retired-{date}.md"}]' | bash core/scripts/world-move.sh --reason "retire {key}: never retrieved in N sessions" --goal <goal-id> --apply`
 5. Log to tree_growth_log: `{op: RETIRE, node, date, reason: "never retrieved in N sessions"}`
 
 **Interior node review**: If ALL children of an interior node have `utility_ratio < 0.3`:
@@ -1078,7 +1082,7 @@ sweep (Lane B), structural-progress productivity axis (Lane D #1).
 ## Sub-Command: /tree reparent <node> <new-parent>
 
 Move a node (and its entire subtree) to a new parent. Updates all YAML metadata
-atomically. Reports physical file moves for the agent to execute.
+atomically; world-move.sh then moves the files.
 
 ```
 result=$(bash core/scripts/tree-update.sh --reparent <node> <new-parent>)
@@ -1107,34 +1111,18 @@ result=$(bash core/scripts/tree-update.sh --reparent <node> <new-parent>)
 # - Cannot reparent to current parent (no-op)
 # - Cannot reparent if subtree would exceed D_max
 
-# AFTER the command succeeds, execute physical file moves.
-# file_moves[0] is always the reparented node itself.
-# For interior nodes: moving the directory implicitly moves all descendants,
-# so only the top-level node needs explicit handling.
-top = result.file_moves[0]
-old_abs = resolve_file_path(top.old)
-new_abs = resolve_file_path(top.new)
-mkdir -p $(dirname new_abs)
-mv old_abs new_abs
-# If node is interior, move the directory (carries all children)
-old_dir = old_abs without .md
-new_dir = new_abs without .md
-IF old_dir exists as directory:
-    mv old_dir new_dir
-# Verify: remaining file_moves entries should now resolve to existing files
-# (moved implicitly by the directory move)
-
-# --- Repair inbound cross-references (g-115-1830) ---
-# The reparent updated _tree.yaml + moved the file, but any OTHER node whose BODY
-# hardcodes a backtick-quoted ref to this node's OLD path now dangles — a later
-# `/tree validate` would flag it as a g-115-1419 warning, and until then every
-# retrieval through that ref misses. Now that the physical move is applied and
-# every body is readable at its current path, repair those inbound refs old->new.
-# The reparent `result` already carries file_moves; pipe it straight in.
-echo "$result" | py -3 core/scripts/tree-inbound-ref-fix.py --apply
-# Output JSON lists every ref rewritten (node + old_ref -> new_ref) + fixed count.
-# Surface it. Backtick-scoped (bare-prose mentions untouched), form-preserving
-# (world/knowledge/tree/ prefix or L1-first kept), and idempotent — safe to re-run.
+# AFTER the command succeeds, move the files with ONE command, never mv: on an
+# own-cloud world mv leaves the old object in the store and the next pull brings
+# it back as a stale twin (guard-4004, guard-7748). world-move copies each file
+# (an interior node's whole directory too) from the store's bytes, lands it,
+# repoints inbound backtick refs (g-115-1830), then retires the old paths
+# through world-delete, each new path the successor.
+echo "$result" | bash core/scripts/world-move.sh --reason "reparent <node> -> <new-parent>" --goal <goal-id> --apply
+# Surface its REPOINTED line. Exit 0 = moved; 2 = refused (see its PLAN lines),
+# nothing written; 5 = a file did not land, nothing deleted: re-run once the store
+# answers; 7 = landed, old paths kept: its OLD PATHS KEPT line says why (a fleet
+# gate refusal is expected). Re-run the same command later; it resumes.
+# Never blank an old path into a stub meanwhile.
 ```
 
 ## Sub-Command: /tree stats

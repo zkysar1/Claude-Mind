@@ -38,6 +38,7 @@ FAMILY = [
     ("eviction-conservation-ratchet", ["--json"]),
     ("verification-check-validity-ratchet", ["--json"]),
     ("skillmd-flag-audit", ["--output", "json", "--ratchet"]),
+    ("tree-accounting-ratchet", ["--json"]),
     # NOT domain-term-ratchet: its measurement (domain-term-census.py) requires
     # a FULL world -- forged-skills.yaml, program.md, conventions/ -- and voids
     # itself on any missing class-A registry (guard-2081). Satisfying that here
@@ -96,11 +97,30 @@ _agents = Path(os.environ["RATCHET_AGENTS_ROOT"])
 _paths.agents_root = lambda: _agents
 '''
 
+# The tree accounting census needs a registered tree on a store; this fixture has neither,
+# so the audit's reply is pinned where the ratchet reads it.
+_AUDIT_REPLY = '''
+import json, subprocess
+_real_audit_run = subprocess.run
+
+def _audit_run(cmd, *a, **k):
+    if any(str(c).endswith("tree-body-presence-audit.py") for c in cmd):
+        acct = {"tombstone": 0, "receipt": 0, "archive": 0, "unaccounted": ["a.md"],
+                "fresh_unaccounted": [], "fresh_hours": 48, "registered_tombstone": []}
+        out = {"backend": "local", "local_noop": True,
+               "orphans": {"registry_source": "local", "accounting": acct}}
+        return subprocess.CompletedProcess(list(cmd), 0, json.dumps(out), "")
+    return _real_audit_run(cmd, *a, **k)
+
+subprocess.run = _audit_run
+'''
+
 # stem -> the extra sitecustomize source that gives that ratchet something to measure
 SEAMS = {
     "goal-field-census-ratchet": _QUERY_ROWS,
     "verification-check-validity-ratchet": _QUERY_ROWS,
     "experience-orphan-ratchet": _AGENT_DIRS,
+    "tree-accounting-ratchet": _AUDIT_REPLY,
 }
 
 

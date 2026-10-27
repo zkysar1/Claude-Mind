@@ -12,7 +12,7 @@ loop routes through neither `aspirations-select` nor `aspirations-execute` Phase
 `aspirations-claim.sh` directly. So the instrument is not weakly wired on this
 path; it is **structurally absent** from it.
 
-Measured 2026-08-18 (cc-07, and independently reconfirmed on cc-08 while
+Measured 2026-08-18 (and independently reconfirmed on a fleet box while
 implementing this): `outcome_note` appeared 7 times in worker-loop/SKILL.md and
 every occurrence was at line 809 or later — Phase 3.7's stranding note, Phase
 3.9's closure evidence, Phase 4a's `do_verify`. All write-side. Phases 1 and 2
@@ -138,7 +138,7 @@ field added later is read the first time. `guard-2283` states the general form
 
 ## Cross-references
 
-- `g-115-6695` — this goal; relayed from `g-115-6468` by a worker Body (cc-07)
+- `g-115-6695` — this goal; relayed from `g-115-6468` by a worker Body
 - `g-115-6129`, `g-115-6663` — the sibling halves above
 - `rb-5669` / `guard-1719` — retrieve against the REMEDY a goal prescribes, not
   only its problem; this goal instructed exactly that in its own text

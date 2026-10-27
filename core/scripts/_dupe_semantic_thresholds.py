@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework store-hygiene infra — calibration constants only, no domain strings.
 """Per-store thresholds for store_dupe_warn's SEMANTIC near-duplicate tier
 (g-306-574 unit C, alpha worker 7659f585, 2026-10-02).
 

@@ -11,7 +11,7 @@ aspiration, so the id lives on the parent record. `.get()` therefore returned
 `None` for every goal, all of them landed in one `None` bucket, and the axis
 printed `100.0% FIRES`.
 
-Measured 2026-08-27 (bravo, `hostname` cc-05, `uname -r` 6.8.0-137-generic),
+Measured 2026-08-27 (bravo, `uname -r` 6.8.0-137-generic),
 full compact, n=2273 pending: key present on 0/2273. Corrected to the parent's
 id — `asp-115 1908/2273 = 83.9%`, matching the roster's standing 82–84% band.
 
@@ -35,4 +35,4 @@ an 80–84% band, against which `100.0%` is impossible. One comparison catches i
 - `rb-9926` — same root, opposite end: there being-a-KEY changes a *fix's* scope;
   here it changes the *defect's* direction
 - `guard-359` — verify a field the pseudocode names is actually emitted
-- `core/config/strategic-scan-readings.md` — the roster row for this pass
+- `world/readings/strategic-scan-readings.md` — the roster row for this pass

@@ -1,6 +1,6 @@
 # domain-leak-exempt: IAUS scorer implementation (BRD Gap 8, g-306-32) -- ports
-# the proven IAUS shape into the MIND goal-selector. IAUS is the framework
-# feature name and NPC is a concrete source-artifact reference, not an example.
+# the proven IAUS shape into the MIND goal-selector. IAUS is the framework's own
+# feature name, not a deployment reference (decision tracked by g-115-13054).
 # Companion to the exempt design core/config/iaus-selector-design.md.
 """IAUS-shaped scorer for the MIND goal-selector (g-306-32, BRD Gap 8).
 
@@ -97,7 +97,7 @@ _PRIORITY_SCALE = {3: 1.0, 2: 0.6, 1: 0.3}  # design 2a explicit mapping
 def response_curve(x, c=0.0, m=1.0, k=1.0, b=0.0):
     """IAUS response curve: clamp(m*(x - c)**k + b, 0.0, 1.0).
 
-    Reused from the NPC IAUS response-curve math (world/conventions/
+    Reused from the product IAUS response-curve math (world/conventions/
     iaus-tuning-schema.md), NOT modified. With the initial linear params
     (m=1, k=1, c=0) this is clamp(x + b, 0, 1): identity shifted by the floor b.
     """

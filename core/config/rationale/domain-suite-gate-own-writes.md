@@ -4,7 +4,7 @@ Why the gate keeps only the files THIS unit's sessions wrote, how it learns
 which those are, and the failure direction it chose. Traceability: g-115-9084
 (filed 2026-09-05 from four independent measurements; sibling framings
 g-115-8424, g-115-8468, g-115-8654, g-115-9297, g-115-9377), built 2026-10-02
-(alpha, cc-09). Code: `own_writes`, `unit_sessions`, `edits_ledger` in
+(alpha). Code: `own_writes`, `unit_sessions`, `edits_ledger` in
 `core/scripts/domain-suite-gate.py`. Tests:
 `core/scripts/tests/test_domain_suite_gate_own_writes.py`.
 
@@ -47,7 +47,7 @@ The gate reads the log, keeps rows whose `sid` is one of this unit's sessions
 `executed_by_sid`) and whose `mtime` is inside the window, and intersects that
 set with `touched_since()`. Nothing new is recorded.
 
-Coverage, measured 2026-10-02 on cc-09 (one box, one session, its whole
+Coverage, measured 2026-10-02 on a fleet box (one box, one session, its whole
 transcript): 230 successful Write/Edit/MultiEdit calls targeted `world/scripts`
 across 26 files, and the log held exactly 230 rows for that session on those
 files, none missing and none extra, per-file counts equal.

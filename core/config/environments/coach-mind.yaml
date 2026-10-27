@@ -59,3 +59,7 @@ framework_origin: ayoai-mind
 # zc-03 /opt/coach-mind/agents/: the roster is exactly one agent.
 known_agents:
   - coach
+# public_name: this deployment's NAME is part of the framework's own promotion chain and
+# may appear in shipped text. It never covers resource ids. An entry without it is
+# protected by the planted-tree confidentiality scan.
+public_name: true

@@ -267,7 +267,7 @@ _SKIP_SUFFIXES = ("-telemetry.jsonl", "-metrics.jsonl", ".tmp", ".lock")
 
 # Rolled-off audit archives, excluded by default and restorable with
 # --include-archives. This is the goal's step-2 classification, and it is a
-# measurement rather than a taste call (cc-03, 2026-07-31):
+# measurement rather than a taste call (2026-07-31):
 #
 #     archives ................. 289.0MB across    13 files   (66% of bytes)
 #     knowledge tree nodes ......  10.6MB across  1331 files
@@ -288,7 +288,7 @@ _SKIP_SUFFIXES = ("-telemetry.jsonl", "-metrics.jsonl", ".tmp", ".lock")
 # SUBSTRING, so it stopped matching the files the store actually grows: every
 # segment was being INCLUDED in every cold snapshot — ~1 MB/day of exactly the
 # audit tail this marker exists to exclude, 31 segments / 88 MB measured on
-# cc-03 2026-09-16. The stem also excludes `gate-firings.spool.jsonl` and its
+# a fleet box 2026-09-16. The stem also excludes `gate-firings.spool.jsonl` and its
 # `.last-flush` pointer, which is correct: both are machine-local drain state
 # (`owncloud_sync._EXCLUDE_NAMES`), not part of the shared store, and
 # `_gate_log.firings_paths` excludes them from the store for the same reason.

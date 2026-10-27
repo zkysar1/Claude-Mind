@@ -186,6 +186,9 @@ _NAMES = ("changelog-archive.jsonl", "aspirations.jsonl")
 def test_pull_sweep_really_skips_the_archive(tmp_path, monkeypatch):
     """pull_sweep call site (the periodic sweep tick)."""
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    # The pass reads _load_pass_manifest (); the old patch stays as a
+    # tripwire (guard-6894).
+    monkeypatch.setattr(ocs, "_load_pass_manifest", lambda *a, **k: {})
     monkeypatch.setattr(ocs, "_load_manifest", lambda: {})
     seen = _record_pull_one(monkeypatch)
 

@@ -137,7 +137,7 @@ EVIDENCE_WEIGHTS = {
 # score means "was frequently text-matched" reads as "was useful", which
 # inverts the ranking the curation sweep exists to produce.
 #
-# MEASURED 2026-08-30 (zeta, cc-02, 6.8.0-137-generic) on the live active
+# MEASURED 2026-08-30 (zeta, 6.8.0-137-generic) on the live active
 # corpus: times_active supplies >=90% of the composite numerator for 4465 of
 # 7978 rb entries with nonzero evidence (56.0%), and the numerator is PURELY
 # scan noise for 4022 (50.4%). Worst case rb-592: times_active 6895 =>

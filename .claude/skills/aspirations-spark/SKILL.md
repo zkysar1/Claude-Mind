@@ -150,7 +150,7 @@ ELSE:
         DEDUP BY PROVENANCE FIRST (guard-7379): if an entry sourced from
         gid(entry) already states the lesson, do not strengthen or re-add.
         Batch it: `py -3 core/scripts/lesson-dedup-probe.py --lessons-file <f>`.
-        # WORK-DISCOVERY RELAYS FILE GOALS HERE (2026-08-16, audit D1).
+        # WORK-DISCOVERY RELAYS FILE GOALS HERE.
         # Rationale (WHY relays file goals + WHY the dedup spans terminal
         # statuses): core/config/rationale/sq013-work-discovery-relay.md
         IF entry.sq_trigger == "sq-013"
@@ -164,10 +164,10 @@ ELSE:
             find a differently-worded owner — try two distinct token sets, and
             check the source goal's outcome_note for an id it filed OR a fix it
             SHIPPED (g-306-360), guard-3738. STATUS (guard-5176, guard-4938):
-            an OPEN-ONLY scan misses the owner that COMPLETED minutes ago.
+            feed EVERY status, candidate included.
             Run ONCE per slot (one corpus read):
-              bash core/scripts/aspirations-query.sh --goal-status \
-                   pending,in-progress,completed,skipped --full \
+              bash core/scripts/aspirations-query.sh --full --goal-status \
+                   "$(py -3 core/scripts/sq013-dedup-probe.py --corpus-statuses)" \
                 | py -3 core/scripts/sq013-dedup-probe.py --positive-control \
                      --subjects-file <slot as JSON> --session-start <ISO> \
                      --census-file <(bash core/scripts/aspirations-read.sh \
@@ -617,7 +617,7 @@ doubt between framework and domain, pick domain.
     # obvious boolean read inverts the discriminator on every real manifest
     # (pre-apply-consult-gate.py:275-286, phase-4-26-gate.py:151-161,
     # iteration-close.sh:589, compounding-events.py:306).
-    # CORRECTED 2026-08-09 (alpha, hostname cc-04, uname -r 6.8.0-136-generic).
+    # CORRECTED 2026-08-09 (alpha, uname -r 6.8.0-136-generic).
     # This comment previously stated the key does not exist in this schema and that
     # the old guard "can never fire". It fires on every stub — g-335-913's own
     # session file is one (schema_version 2, all populations empty). The prior pass
@@ -843,7 +843,7 @@ When sq-009 (or sq-c09 experiential variant) fires, it creates a hypothesis goal
         - `--stage resolved` ALONE is a SURVIVORSHIP FILTER. `resolved` is the
           small live holding area; records migrate to `archived` as they age, so
           most scoreable records sit in `archived`. Measured 2026-08-04T03:33
-          (bravo, hostname cc-05, uname -r 6.8.0-136-generic): resolved 86 vs
+          (bravo, uname -r 6.8.0-136-generic): resolved 86 vs
           archived 829 — resolved is 9.4% of the 915-record store. Coverage of
           scoreable records decays with the window: 100% at 2d, 75.9% at 7d,
           29.8% at 30d, 21.5% at 90d. That is why the narrowing is invisible to
@@ -1043,8 +1043,8 @@ When sq-009 (or sq-c09 experiential variant) fires, it creates a hypothesis goal
         outright — "agents/<agent>/temp/ is a FLEET-SYNCED surface, not local
         scratch — under own-cloud every file written there propagates to every
         box and every agent" — so the original claim contradicted a LIVE
-        guardrail, not merely a convention. Corrected 2026-08-15 (alpha,
-        hostname cc-04) after the very payload this branch was written about —
+        guardrail, not merely a convention. Corrected 2026-08-15 (alpha)
+        after the very payload this branch was written about —
         agents/alpha/temp/expadd-recency-flip.json — was found PRESENT on the
         reducer's box. It had travelled after all.
         THE REMEDY BELOW IS UNCHANGED AND MUST NOT BE REVERTED TO temp/
@@ -1350,7 +1350,7 @@ When sq-018 fires after goal completion:
      # framework filter returned empty, so no false check was proposed. But do
      # not read the union as single-agent: on a shared recurring goal it is
      # single-GOAL, multi-agent.
-     # OBSERVED 2026-08-02 (g-001-07, echo, cc-03): the case the line above
+     # OBSERVED 2026-08-02 (g-001-07, echo): the case the line above
      # says had not happened. The framework filter did NOT return empty — the
      # 48h union over g-001-07 spanned 5 closes by THREE agents (echo, zeta,
      # bravo) and surfaced `.claude/rules/self.md` from BRAVO's 07-31 19:24
@@ -1370,7 +1370,7 @@ When sq-018 fires after goal completion:
      # goal-id appears in the SUBJECT as `type(goal-id):`. So any commit whose
      # BODY quotes the literal `(<goal-id>):` was unioned in — and the
      # verify-learning check-naming convention emits exactly that string
-     # routinely. MEASURED (echo, cc-03, 2026-08-08): the g-001-01 window matched
+     # routinely. MEASURED (echo, 2026-08-08): the g-001-01 window matched
      # 4 shas, one of them `f24b9ff02`, whose subject is
      # `feat(g-115-5168): 3 verify-learning checks ...` — a DIFFERENT goal, which
      # matched on body line 12 and contributed a framework file to the scope set
@@ -1441,7 +1441,7 @@ When sq-018 fires after goal completion:
    a present-but-unmatchable arm passes the coverage review that a missing arm
    fails, which is how it survived three reviews of this same filter.
    Do NOT reach for world/changelog.jsonl as the replacement — MEASURED
-   2026-07-30 (alpha, cc-04) and FALSIFIED: that store holds ZERO rows whose
+   2026-07-30 (alpha) and FALSIFIED: that store holds ZERO rows whose
    file starts with `conventions/` in its entire 35,840-row history, because
    changelog rows are appended by _fileops.py on SCRIPT-mediated store writes
    and convention files are edited with the Edit tool. (The query is sound —
@@ -1511,7 +1511,7 @@ When sq-018 fires after goal completion:
        `origin_signal ^= maintain:sq-018`; what actually seals the lane is any open
        goal the duplication gate blocks against — i.e. anything citing
        verify-learning. Measured 16% visibility (6/38), then 20% (9/45), then
-       (bravo, cc-05, 2026-07-30) narrow=10 vs content-derived=26 with an
+       (bravo, 2026-07-30) narrow=10 vs content-derived=26 with an
        INTERSECTION OF ONLY 6 and a union of 30. So it was not undercounting a
        nested subset; it was counting a different set. guard-1802 one layer up: a
        self-limiting predicate narrower than the gate that REFUSES its output.

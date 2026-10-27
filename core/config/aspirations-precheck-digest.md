@@ -13,23 +13,6 @@ did break it, in this goal's first attempt). Nothing always-run is here.
 ---
 
 
-## Phase 0.5b.5
-
-
-Rationale (WHY pending-questions sentinel sweep): `core/config/rationale/precheck-gates.md`
-
-```
-# Budget meter — Magic Wand 2 (g-115-509). Skip when zone==tight.
-Bash: decision=$(bash core/scripts/aspirations-precheck-budget-meter.sh check pending-questions-sweep)
-Bash: bash core/scripts/pending-questions-sweep.sh sweep --all-agents --apply
-# Reads world+agent aspiration queues to build the completed/superseded
-# goal-id set, evaluates the heuristic chain, and (when --apply) atomically
-# marks verdict=auto_resolve entries as status=resolved with timestamp.
-# Fail-open at every layer: missing files, parse errors, write failures
-# all yield empty results without aborting the sweep.
-```
-
-
 ## Phase 0.5b.6
 
 
@@ -43,7 +26,7 @@ Bash: bash core/scripts/parent-supersession-sweep.sh --max-age-hours 24 --min-si
 # timestamp + ≥2 superseding Design/Apply siblings (sprint-scope only),
 # marks parent status=completed with outcome_note "superseded by sibling
 # decomposition". Single-writer, idempotent, fail-quiet — same pattern as
-# defer-recheck.sh / pending-questions-sweep.sh.
+# defer-recheck.sh.
 # Metrics log: <WORLD_PATH>/parent-supersession-sweep-metrics.jsonl
 ```
 
@@ -62,7 +45,7 @@ Bash: bash core/scripts/unblock-parent-status-sweep.sh --apply
 # is marked skipped: "parent resolved without action needed", or "parent
 # resolved; this Unblock was worked" when it has execution history (g-306-510).
 # Single-writer, idempotent (outcome_note prefix check), fail-quiet —
-# same rb-428 pattern as defer-recheck.sh / pending-questions-sweep.sh /
+# same rb-428 pattern as defer-recheck.sh /
 # parent-supersession-sweep.sh.
 # Metrics log: <WORLD_PATH>/unblock-parent-status-sweep-metrics.jsonl
 ```
@@ -391,23 +374,19 @@ IF nothing in any of the four buckets:
 ## Phase 0.5b.15
 
 
-The defer-recheck family all share one assumption: that a defer is cleared by
-RE-RUNNING SOMETHING. 0.5b.4 re-probes an agent-provisionable capability with its
-canonical script, 0.5b.9 does the same for the credential class, 0.5b.3 re-evaluates
-a structured precondition. A `human_blocked` defer has no script to run — what
-satisfies it is a HUMAN MESSAGE arriving on a channel — so it falls through every
-one of them and is effectively permanent until a person notices by hand.
+The defer-recheck family clears a defer by RE-RUNNING something (0.5b.4 a capability's
+canonical script, 0.5b.9 the credential class, 0.5b.3 a structured precondition). A
+`human_blocked` defer has no script to run — a HUMAN MESSAGE satisfies it — so it falls
+through all of them.
 
 Rationale (WHY the lane exists, why 0.5b.9 does not cover it, why a partial read is never "clean"): `core/config/rationale/precheck-gates.md` (g-115-4265)
 
-DETECTIVE ONLY — no `--apply`, and that is a design decision rather than an
-unfinished half. guard-1249: "match the probe to the DEFER'S PREMISE, not to the
-resource it names ... never batch-clear several defers naming the same external
-resource on a single probe." A keyword join proves a message MENTIONS a goal; it
-cannot prove the message GRANTS that goal's specific blocking condition. The live
-population shows the hazard is real: of 8 such defers, THREE named one Studio host.
+DETECTIVE ONLY — no `--apply`, by design. guard-1249: "match the probe to the DEFER'S
+PREMISE, not to the resource it names ... never batch-clear several defers naming the
+same external resource on a single probe." A keyword join proves a message MENTIONS a
+goal, never that it GRANTS the blocking condition (3 of 8 defers once named one host).
 
-Read `confidence`, never mere presence. The five signals demand DIFFERENT actions,
+Read `confidence`, never mere presence. The six signals demand DIFFERENT actions,
 and the two deterministic ones demand OPPOSITE ones:
 
 | signal | confidence | what it means | action |
@@ -415,8 +394,9 @@ and the two deterministic ones demand OPPOSITE ones:
 | `pq_answered` | deterministic | the cited pending-question now reads answered/resolved | re-derive — but the tier is per-CITATION, not per-LEG: a defer naming several legs is NOT discharged by one answered pq (g-326-191). Count the legs first |
 | `pq_retired` | deterministic | the cited question was WITHDRAWN | the OPPOSITE — the clearing path is dead, so the defer cannot be satisfied as written. Re-premise or re-file; never read as granted |
 | `board_directive` | heuristic | a board post newer than the defer names this goal | evidence a human SPOKE about it. Open the post; never act on this alone |
-| `pq_missing` | none | the cited `pq-` id exists in no agent's file, read from a COMPLETE map | nothing arrived — the citation itself is broken. Confirm the block is really filed (guard-1197) |
-| `pq_unverifiable` | none | the cited `pq-` id is absent from what was read, and the pending-question map is INCOMPLETE (`errors` names the file or listing that failed) | NOT a finding about the defer, and never a broken citation: the sweep could not look. Re-run once the source is back (g-115-4265) |
+| `pq_missing` | none | the cited `pq-` id is in no store (complete map) and the defer is younger than the eviction window | nothing arrived — the citation itself is broken. Confirm the block is really filed (guard-1197) |
+| `pq_evicted_or_missing` | none | as `pq_missing`, but the defer is older than the goal-eviction window (72h) | NOT a broken citation: a closed question goal is evicted after the window, so it may have been answered. Read the decisions channel (`board-read.sh --channel decisions --since 720h`) first (g-115-13149) |
+| `pq_unverifiable` | none | the cited `pq-` id is absent from what was read, and the pending-question map is INCOMPLETE (`errors` names the file, the listing or the goal-store query that failed) | NOT a finding about the defer: the sweep could not look. Re-run once the source is back (g-115-4265) |
 
 ```
 # Budget meter — Magic Wand 2 (g-115-509). Skip when zone==tight.
@@ -441,11 +421,9 @@ ELSE:   # "hits" or "partial"
     FOR EACH r in records where best_confidence == "none" (max 3):
         IF "pq_missing" in the signal names:
             Output: "▸ BROKEN CITATION: {r.goal_id} — its defer cites a pq that exists in no agent's file; nothing arrived. Confirm the block is really filed (guard-1197)"
-        ELSE:   # pq_unverifiable only
-            Output: "▸ citation unverified: {r.goal_id} — its defer cites a pq the sweep could not look for (see errors); NOT a broken citation"
-    # Say what each bucket IS. Rendering a `none` record with the heuristic line
-    # would announce a board post that was never found — the sweep asserting
-    # evidence it never saw, which is the failure class it exists to catch.
+        ELSE:   # pq_unverifiable or pq_evicted_or_missing
+            Output: "▸ citation unverified: {r.goal_id} — its defer cites a pq the sweep could not find or look for (see errors; or the defer outlived the goal-eviction window, so the answer may be evicted — read the decisions channel); NOT a broken citation"
+    # Say what each bucket IS: a `none` record must not wear the heuristic line.
     # Route by lane exactly as 0.5b.12/0.5b.13: a hit whose intended_agent is
     # another agent gets a coordination board post naming the goal id + the
     # evidence. Only an `either`/self-routed hit may be re-derived by this agent,
@@ -467,8 +445,8 @@ Why it is NOT folded into 0.5b.12, which already loads exactly these records:
 that sweep scans `status=blocked`, and **guard-1690 names that filter as a DEAD
 ZONE** — a goal left `pending` or set `skipped` while holding a live
 `blocked_by` is invisible to 0.5b.11 and 0.5b.12 both. This sweep scans EVERY
-non-terminal goal regardless of status. Measured at first run (2026-08-09,
-cc-05): 8,809 goals scanned, 26 carry live edges, of which only a minority are
+non-terminal goal regardless of status. Measured at first run (2026-08-09):
+8,809 goals scanned, 26 carry live edges, of which only a minority are
 `status=blocked` — folding it in would have inherited a filter hiding most of
 the population.
 
@@ -847,7 +825,7 @@ claimed by the same mind from another Body. So the work is paid for and unbanked
 iteration.** `stranded-claim-sweep.py` emits the count on every loop entry and it
 reads as HEALTH, because its headline is `scanned=346 / kept=346 / released=0` — a
 100%-kept sweep looks *cleaner* than a partial one. Measured 2026-08-15 (zeta,
-`hostname` cc-02, `uname -r` 6.8.0-137-generic): **338 completed-not-closed, up
+`uname -r` 6.8.0-137-generic): **338 completed-not-closed, up
 from 305 the previous day**, with that reassuring line printed the whole time. The
 triage script had existed since 14:22 that day with **zero call sites** anywhere
 in `core/`, `.claude/`, the cadence registry or `aspirations.yaml` — its only
@@ -902,7 +880,7 @@ to recent in-window file changes (ranked + constitutional-ring-classified), file
 an `Investigate:` goal, and — when revert-eligible — routes the top candidate to
 a tiered revert.
 
-**LIVE** — `health_regression.mode: full` (`core/config/aspirations.yaml:1921`) and calibrated, since 2026-07-14 under explicit user authorization. Measured 2026-07-30 (bravo, cc-05): `health-regression-check.sh --json` returns `mode:"full", calibrated:true`, and a non-trip reports `reason:"interval not elapsed (N/10)"` — never `reason:"mode=collect-only"`.
+**LIVE** — `health_regression.mode: full` (`core/config/aspirations.yaml:1921`) and calibrated, since 2026-07-14 under explicit user authorization. Measured 2026-07-30 (bravo): `health-regression-check.sh --json` returns `mode:"full", calibrated:true`, and a non-trip reports `reason:"interval not elapsed (N/10)"` — never `reason:"mode=collect-only"`.
 
 This header asserted **DORMANT (launch default `collect-only`)** in the present tense until 2026-07-30: the launch default, never re-read after the mode advanced. Nothing failed, so nothing surfaced it — the rb-5818 expired-reason class, and the SECOND occurrence of it in this file. The sibling in the cadence-battery note (~L1622) was corrected earlier the same day and deliberately QUOTES the old wording in order to retract it; do NOT "fix" that one, and anchor any check on a LIVE claim rather than a bare `grep -q DORMANT` (guard-1685 referent trap — the token survives its own correction).
 
@@ -1044,7 +1022,7 @@ that survives recurring-heavy sessions.
 
 ## Phase 0.5k
 
-The 0.5k lanes (0.5k.1–0.5k.21 in the SKILL.md tier table) are the deferrable
+The 0.5k lanes (0.5k.1–0.5k.22 in the SKILL.md tier table) are the deferrable
 audit + ratchet sweeps. Each table row is the whole phase: invocation, cost
 note, and (where it exists) a parse-shape warning. This section is the
 **shared body** for the ratchets' re-fire disposal (g-115-11721); the other
@@ -1052,8 +1030,8 @@ lanes have no prose body and none is created here.
 
 ### 0.5k re-fire disposal: owned finding, open unclaimed owner (g-115-11721)
 
-**WHY THIS EXISTS.** Measured 2026-09-30 (omni, cc-03) and re-measured
-2026-10-02 (alpha, cc-04): when a 0.5k detector re-fired on a finding whose
+**WHY THIS EXISTS.** Measured 2026-09-30 (omni) and re-measured
+2026-10-02 (alpha): when a 0.5k detector re-fired on a finding whose
 owner goal was already open, every agent's precheck composed a new reading
 paragraph into the owner's `progress_note` — g-115-10165 (goal-field census
 ratchet) accumulated 35 appends / 27,242 chars from five agents in ~2 weeks
@@ -1066,7 +1044,7 @@ goal-selector criterion counts appends, and the ratchets had no stated
 disposal for the "REGRESSED and an owner is open" state.
 
 **THE DISPOSAL.** When a 0.5k detector (the ratchets 0.5k.12 / .14 / .20 /
-.21, or any 0.5k lane) reports a finding whose owner goal is **open and
+.21 / .22, or any 0.5k lane) reports a finding whose owner goal is **open and
 unclaimed**:
 
 1. Re-derive the number yourself (the reading's own value is the re-measure —
@@ -1112,7 +1090,7 @@ of the owner must not have to diff two paragraphs to find it.
 decision (file the goal) — this disposal only governs the owned + open +
 unclaimed state. A CLAIMED owner is out of scope by construction: the floor's
 predicate requires the owner unclaimed, and a claimed goal's precheck appends
-continue as today (the claimer reads its own note). The four ratchet scripts
+continue as today (the claimer reads its own note). Ratchet scripts
 stay READ-ONLY reporters: no ratchet writes a marker line itself, because the
 re-measure in step 1 is the agent's job (a script re-measure without the
 agent's comparison to what the note already records could append a "new"

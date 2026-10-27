@@ -294,7 +294,7 @@ def decide(rc, observed_machine, expected_machine, consecutive_errors,
                 # ADOPT, do not re-assert the stale baseline. This one word is
                 # the difference between a fail-safe that fires and one that
                 # LATCHES, and it cost the coach fleet its entire worker
-                # population (measured 2026-08-30, zc-03 — see below).
+                # population (measured 2026-08-30 — see below).
                 #
                 # Persisting `expected_token_fp` here made the verdict permanent
                 # for the life of the session dir: every subsequent poll re-read

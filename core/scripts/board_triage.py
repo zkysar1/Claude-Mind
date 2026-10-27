@@ -48,6 +48,14 @@ code, money, production or owner approval is the caller's declaration
 (``--touches``, required, validated); a peer deployment's work ask is refused
 as DO NOW by its type or its requires_action_by tag.
 
+Aging and takeover (g-115-12248-d, design in board_ask_aging.py): every reply
+this engine posts is tagged ``doer:<this agent>``, the machine-readable
+acknowledgment that moves an ask's aging clock. ``take`` lets any agent take an
+ask unhandled for the takeover step under a unit_claim lease and announces it on
+the thread. The addressee steps down: ``scan`` omits an aged ask another session
+holds under a live lease, and ``dispose`` refuses it (exit 4); the taker's own
+dispose is allowed and releases the lease when it lands.
+
 g-115-12248-b.
 """
 from __future__ import annotations
@@ -70,6 +78,8 @@ from generation_phase_gate import (  # noqa: E402
 )
 from peer_surface import split_author  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never a bare "bash" argv0)
+import board_ask_aging  # noqa: E402
+import unit_claim  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -167,6 +177,30 @@ def is_work_ask(post):
         return False
     return any(str(t).strip().lower().startswith("requires_action_by:")
                for t in (post.get("tags") or []))
+
+
+def is_ask(post):
+    """True when *post* owes its addressee something: an actionable type or an
+    explicit demand. Anything else classifies FYI and has nothing to age."""
+    return _is_actionable_type(post) or is_work_ask(post)
+
+
+# What an agent that a peer's work ask only cc's may do with it (decision (4) of
+# -a, shipped with the aging lane of -d): close it without
+# filing a second goal for work its addressees own. It stays a GOAL for them.
+CC_ONLY_DISPOSITIONS = frozenset({"FYI", "NOTED_NOT_FILING"})
+
+
+def is_cc_only(post, me):
+    """True when *post* names its addressees elsewhere: it carries at least one
+    ``requires_action_by`` tag and none of them names *me*. A bare agent-name tag
+    or a first-line address does not make *me* an addressee here, since the post
+    already says who must act. A post with no routing tag is not cc-only."""
+    tags = [str(t).strip().lower() for t in (post.get("tags") or [])]
+    if not any(t.startswith("requires_action_by:") for t in tags):
+        return False
+    reason = addressed_reason(post, (me or "").strip().lower(), set())
+    return not str(reason or "").startswith("requires_action_by")
 
 
 # ---------------------------------------------------------------------------
@@ -553,13 +587,17 @@ def _real_mark_handled(channel, msg_id):
     subprocess.run(cmd, check=True, capture_output=True, text=True)
 
 
-def _real_post_reply(channel, reply_to_id, text):
+def _real_post_reply(channel, reply_to_id, text, doer=None, takeover=False):
     """Post a reply via board-post.sh (message via STDIN per rb-3642); the reply
-    itself writes the HANDLED receipt for the post it answers."""
+    itself writes the HANDLED receipt for the post it answers. *doer* tags the
+    reply ``doer:<agent>``, the acknowledgment board_ask_aging reads to move the
+    ask's clock; *takeover* adds the ``takeover`` tag beside it."""
     import subprocess
     cmd = bash_cmd(str(_SCRIPT_DIR / "board-post.sh"),
                    "--channel", channel, "--reply-to", reply_to_id,
                    "--type", "status")
+    if doer:
+        cmd += ["--tags", board_ask_aging.doer_tags(doer, takeover)]
     subprocess.run(cmd, input=text, check=True, capture_output=True, text=True)
 
 
@@ -626,11 +664,15 @@ def _real_note_goal(goal_id, msg_id, text):
     subprocess.run(cmd, input=text, check=True, capture_output=True, text=True)
 
 
-def _real_io():
-    """Build the real IO dict for CLI use."""
+def _real_io(agent=None):
+    """Build the real IO dict for CLI use. *agent*, when given, is named the doer
+    (``doer:<agent>``) on every reply this disposition posts."""
+    def post_reply(channel, reply_to_id, text):
+        _real_post_reply(channel, reply_to_id, text, doer=agent)
+
     return {
         "mark_handled": _real_mark_handled,
-        "post_reply": _real_post_reply,
+        "post_reply": post_reply,
         "file_goal": _real_file_goal,
         "find_goal": _real_find_goal,
         "note_goal": _real_note_goal,
@@ -688,6 +730,49 @@ def _read_post_by_id(channel, msg_id, since_hours=168):
         if str(p.get("id", "")) == msg_id:
             return p
     return None
+
+
+# ---------------------------------------------------------------------------
+# Takeover leases (-d): the addressee's step-down and the taker
+# ---------------------------------------------------------------------------
+
+def _takeover_records():
+    """``(records, lease_hours)`` of the live unit_claim traffic, read fresh from
+    the store of record; ``records`` is None when that read was refused."""
+    lease = unit_claim.load_lease_hours()
+    try:
+        return unit_claim._read_board(lease, fresh=True), lease
+    except SystemExit:
+        return None, lease
+
+
+def _my_sid():
+    return os.environ.get("MIND_SID", "").strip()
+
+
+def _step_down(results):
+    """Drop the asks another session holds under a live takeover lease. Only an
+    ask aged ``takeover_hours`` or more can have been taken, so the leases are
+    read only when one is listed. An unreadable lease state lists everything:
+    showing an ask is the safe side here, and dispose makes its own check."""
+    cfg = board_ask_aging.load_config()
+    now = datetime.now()
+    if not any((board_ask_aging.post_age_hours(p, now) or 0)
+               >= cfg["takeover_hours"] for p, _reason in results):
+        return results
+    records, lease = _takeover_records()
+    if records is None:
+        print("[board-triage] WARNING: the takeover leases could not be read; "
+              "listing every aged ask", file=sys.stderr)
+        return results
+    kept, skipped = board_ask_aging.split_taken_over(
+        results, records, _my_sid(), now, lease, cfg["takeover_hours"])
+    for post, _reason, holder in skipped:
+        print("[board-triage] {} skipped: live takeover by {} (session {}), "
+              "lease {} h from its claim".format(
+                  post.get("id"), holder.get("author"),
+                  holder.get("session_id"), lease), file=sys.stderr)
+    return kept
 
 
 def _append_diary(msg_id, disposition, detail="", about_goal=None):
@@ -780,6 +865,13 @@ def _build_parser():
     dp.add_argument("--about-goal", default=None,
                     help="Goal the diary line is about (optional)")
 
+    tk = sub.add_parser(
+        "take", help="Take an ask unhandled past the takeover step under a "
+                     "unit_claim lease and announce it on its thread")
+    tk.add_argument("--channel", default="coordination")
+    tk.add_argument("--agent", default=None)
+    tk.add_argument("--msg-id", required=True)
+
     return p
 
 
@@ -800,6 +892,8 @@ def main():
         _cmd_scan(args, agent)
     elif args.command == "dispose":
         _cmd_dispose(args, agent)
+    elif args.command == "take":
+        _cmd_take(args, agent)
 
 
 def _cmd_scan(args, agent):
@@ -820,7 +914,7 @@ def _cmd_scan(args, agent):
         if split_author(str(p.get("author", "")))[0].lower() == agent.lower()
     }
 
-    results = scan(posts, agent, my_ids)
+    results = _step_down(scan(posts, agent, my_ids))
     total = len(results)
     # Urgent first, then the post's own timestamp (the sort is stable, so equal
     # keys keep board order): the cap below cuts a list already in order.
@@ -892,11 +986,35 @@ def _cmd_dispose(args, agent):
         refuse("post {} not found in the last {}h (pass --since <hours>)"
                .format(args.msg_id, args.since), 1)
 
+    # The step-down (-d): an aged ask another session holds under a
+    # live takeover lease is not this call's to dispose. The session that holds
+    # the lease may, and releases it when its disposition lands.
+    held_by_me = False
+    now = datetime.now()
+    if (board_ask_aging.post_age_hours(post, now) or 0) >= \
+            board_ask_aging.load_config()["takeover_hours"]:
+        records, lease = _takeover_records()
+        if records is None:
+            refuse("the takeover leases could not be read, so a live takeover "
+                   "of this aged ask cannot be ruled out; retry", 1)
+        verdict = board_ask_aging.takeover_verdict(
+            records, args.msg_id, _my_sid(), now, lease)
+        if verdict["verdict"] in ("held", "unprovable"):
+            holder = verdict["holder"]
+            refuse("{} is under a live takeover by {} (session {}); step down. "
+                   "The lease is {} h from its claim".format(
+                       args.msg_id, holder.get("author"),
+                       holder.get("session_id"), lease), 4)
+        held_by_me = verdict["verdict"] == "already-mine"
+
     name = args.disposition
     if is_peer_author(post.get("author")) and is_work_ask(post) \
-            and name != "GOAL":
+            and name != "GOAL" \
+            and not (name in CC_ONLY_DISPOSITIONS and is_cc_only(post, agent)):
         refuse("a peer deployment's work ask always becomes a goal; dispose "
-               "it as GOAL, never {}".format(name))
+               "it as GOAL, never {} (an agent the post only cc's, because its "
+               "requires_action_by tags name others, may also close it as {})"
+               .format(name, " or ".join(sorted(CC_ONLY_DISPOSITIONS))))
 
     kwargs = {}
     if name == "DO_NOW":
@@ -944,7 +1062,7 @@ def _cmd_dispose(args, agent):
             over_budget()
 
     try:
-        result = dispose(post, {"disposition": name}, _real_io(),
+        result = dispose(post, {"disposition": name}, _real_io(agent),
                          channel=args.channel, **kwargs)
     except (DisposeError, subprocess.CalledProcessError, OSError) as exc:
         if claimed is not None:
@@ -956,6 +1074,8 @@ def _cmd_dispose(args, agent):
             release_budget(agent)
         raise
 
+    if held_by_me:
+        _release_takeover(args.msg_id, "disposed as " + name)
     if name == "DO_NOW":
         result["do_now_used"] = claimed
         _append_diary(args.msg_id, "DO_NOW", "; ".join(result["actions"]),
@@ -964,6 +1084,91 @@ def _cmd_dispose(args, agent):
         _append_diary(args.msg_id, "NOTED_NOT_FILING", args.reason,
                       args.about_goal)
     print(json.dumps(result, indent=2))
+
+
+def _release_takeover(msg_id, why):
+    """Release this session's takeover lease on *msg_id*. A failure is reported,
+    never raised: the work it follows already landed, and the lease expires."""
+    try:
+        unit_claim._post("RELEASE", board_ask_aging.UNIT_GOAL, msg_id, why)
+    except SystemExit:
+        print("WARNING: the takeover lease on {} could not be released; it "
+              "expires on its own".format(msg_id), file=sys.stderr)
+
+
+def _why_not_takeable(entry, me, cfg):
+    """One line on why *entry* (a build_report index entry) cannot be taken."""
+    if entry["handled_by"]:
+        return "{} already handled it".format(
+            ", ".join(sorted(entry["handled_by"])))
+    if me in entry["rows"]:
+        return "it is addressed to you; dispose it with board-triage.sh dispose"
+    if board_ask_aging.author_agent(entry["post"]) == me:
+        return "you posted it"
+    states = {a: r["state"] for a, r in sorted(entry["rows"].items())}
+    return ("addressee state(s) {}; only 'takeover' can be taken: unhandled and "
+            "unanswered for {:g} h to {:g} h, with no live lease".format(
+                states, cfg["takeover_hours"], cfg["window_hours"]))
+
+
+def _cmd_take(args, agent):
+    """Take an ask past the takeover step. Exit codes: 2 = not takeable (the
+    reason is printed), 1 = a read or a step failed (nothing is left claimed)."""
+    import subprocess
+
+    def refuse(msg, code=2):
+        print("Error: " + msg, file=sys.stderr)
+        sys.exit(code)
+
+    cfg = board_ask_aging.load_config()
+    now = datetime.now()
+    inputs = board_ask_aging.gather_inputs(args.channel, cfg)
+    if inputs["failed"]:
+        refuse("cannot rule out a handled, answered or already-taken ask: "
+               + "; ".join(inputs["failed"]), 1)
+    msg_id, lease = args.msg_id, inputs["lease_hours"]
+    verdict = board_ask_aging.takeover_verdict(
+        inputs["claims"], msg_id, _my_sid(), now, lease)
+    if verdict["verdict"] == "already-mine":  # a resume after compaction
+        print(json.dumps({"msg_id": msg_id, "taken": True, "already_held": True,
+                          "claim_id": verdict["holder"].get("id")}, indent=2))
+        return
+    report = board_ask_aging.build_report(
+        inputs["posts"], inputs["roster"], inputs["handled"], inputs["claims"],
+        now, cfg, agent, scan, is_ask, lease)
+    entry = report["index"].get(msg_id)
+    if entry is None:
+        refuse("{} is not an ask addressed to a local agent in the last {:g} h"
+               .format(msg_id, cfg["lookback_hours"]))
+    if not entry["takeable"]:
+        refuse("{} cannot be taken: {}".format(
+            msg_id, _why_not_takeable(entry, agent.lower(), cfg)))
+    addressees = sorted(entry["rows"])
+    age = min(r["age_hours"] for r in entry["rows"].values())
+    try:
+        claim_id = unit_claim._post(
+            "CLAIM", board_ask_aging.UNIT_GOAL, msg_id,
+            "takeover of an ask addressed to " + ", ".join(addressees))
+    except SystemExit:
+        refuse("the unit claim could not be posted; nothing is claimed", 1)
+    text = ("Taking this ask under a {:g} h unit lease (UNIT-CLAIM goal={} "
+            "unit={}). It has been unhandled and unanswered for {:.1f} h by {}; "
+            "the takeover keys on that age and the lease only, not on any view "
+            "that they are down. Their triage skips it while the lease is live; "
+            "if nothing follows, it ages again from this reply.".format(
+                lease, board_ask_aging.UNIT_GOAL, msg_id, age,
+                ", ".join(addressees)))
+    try:
+        _real_post_reply(args.channel, msg_id, text, doer=agent, takeover=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        _release_takeover(msg_id, "announcement failed")
+        refuse("announcing on the thread failed, lease released: {} {}".format(
+            exc, (getattr(exc, "stderr", "") or "").strip()[:300]), 1)
+    _append_diary(msg_id, "TAKEOVER", "lease {} h; addressees {}; unhandled "
+                  "{:.1f} h".format(lease, ", ".join(addressees), age))
+    print(json.dumps({"msg_id": msg_id, "taken": True, "claim_post": claim_id,
+                      "addressees": addressees, "age_hours": round(age, 2),
+                      "lease_hours": lease}, indent=2))
 
 
 def _read_text(path, refuse):

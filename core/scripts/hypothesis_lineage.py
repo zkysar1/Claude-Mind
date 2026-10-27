@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework hypothesis-structure infra — generic graph logic, no domain strings.
 """Hypothesis lineage — give the flat pipeline its tree edges (Phase 3, Arbor).
 
 Part of the evaluative substrate; eval_harness.py is the keystone + in-code index of all seven.

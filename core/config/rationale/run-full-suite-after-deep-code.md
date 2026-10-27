@@ -6,7 +6,7 @@ the rule on 2026-09-24 (g-353-118, hot-path diet) so that the rule carries only
 what a reader needs at the moment of use. **Nothing here is a new instruction.**
 Every imperative stayed in the rule, and the rule is authoritative where the two
 differ. Dated per-run records (box, kernel, chunk rung, VERDICT, TOTAL) live in a
-third place, `core/config/run-full-suite-baselines.md`.
+third place, `world/readings/run-full-suite-baselines.md`.
 
 The text below is the rule's prose as it stood at extraction (git blob
 `e0798b5d33b6` at commit `355f4d5a2907`, 43,623 B). It is kept verbatim where
@@ -72,7 +72,84 @@ pausing for 4 hours after each deep goal... I will find 3 or 4 agents all runnin
 this test and doing nothing while waiting."*
 
 The fast tier (`run-scoped-suite.sh`), measured on a live box with the fleet
-running: 5 of 1,442 test files in 0.3s, 22 of 1,443 in 8.2s.
+running: 5 of 1,442 test files in 0.3s, 22 of 1,443 in 8.2s. It is safe beside a
+live daemon and from a worker Body because it pins `STORAGE_BACKEND=local`
+itself and logs outside the synced tree.
+
+## Why a triaged FAIL can qualify for the fast tier (g-115-13120, 2026-10-23)
+
+Criterion (a) used to read "verdict is PASS". A PASS is a property of the
+SELECTION, not of the change (rb-11248), so one standing red in a commonly
+selected file denied the fast tier to every later change that selected it.
+Measured 2026-09-18 (rb-11248): a two-file change selected 147 tests and failed
+on one test that failed identically solo, never referenced the change, and was
+already owned. Measured 2026-10-22: a scoped run for g-115-13062 + g-115-12044
+failed on 23 standing reds, none new, and clearing them by hand took about an
+hour. `run-scoped-suite.sh --triage` (`core/scripts/_scoped_triage.py`) runs
+that manual triage.
+
+**Why three conditions, all required.** Each answers its own question, and
+none implies another. *Pre-existing* says the change did not cause the red.
+*Owned* says someone is already fixing it: "pre-existing" is not "tracked"
+(method item 13), and a goal that names only the file is not an owner
+(guard-1801). *Outside the change* is the one the other two cannot replace. A
+red test stops at its first failure, so it never runs the code after that
+point, and a change that broke that code is invisible to it: its red masks the
+change. That is why a red that reaches the change keeps the full tier owed,
+and why that full run must come from a box where the test passes. On a box
+where it is red, the full run is masked the same way. Every label fails
+closed: one the triage cannot establish counts as not met, so the block reads
+`FAST TIER: QUALIFIES` only when all three hold for every red.
+
+**Why the reach check reads the test instead of tracing it.** Tracing which
+code a red test runs (coverage) sees only the part before its first failure,
+which is the part that cannot be masked. So the check reads the test: the test
+(its whole class, for a method), every module-level name it uses, every
+fixture it requests from its module or conftest chain, every autouse fixture
+and `pytestmark`, and the repo modules those import, transitively. It matches
+the spellings run-scoped-suite selects by (`_variants`). Docstrings and
+comments do not count: prose mentions are how unrelated files get selected in
+the first place (rb-12410, rb-100154). A fixture, test def or file it cannot
+read is "cannot tell", which counts as reaching the change. Calibrated
+read-only on 11 of the 2026-10-22 reds (change set of 5542d32125 + fd0d403756,
+14 files): 6 reach the change (2 name `iteration-push.sh` at module level, 1
+names a changed test module, 3 sit in test files the change itself edited) and
+5 are outside. Reading those 5 by hand agreed: local helpers only.
+
+**Why both arms run in one copy.** The A/B re-runs the reds alone in one
+detached worktree: without the change first, then with the change copied in.
+A live-tree run against a worktree run varies two things, the change and the
+tree, and the tree usually wins (rb-9464, rb-8802). Stashing the change in the
+live tree would keep one tree, but it moves files that peers and a live daemon
+are reading (rb-11605). The copy must also reproduce the failure the scoped
+run saw, so each red has three readings and one signature (the last traceback
+location plus the message's first line). A red the copy fails differently,
+including one that depends on test order, is not labelled pre-existing.
+
+The copy is pointed at the live world and meta, because a worktree holds
+tracked files only (guard-5253). The agent's `local-paths.conf` is copied, and
+on a `.mind-data` box the two resolved paths go into the copy's
+`.mind-data/.env.local`, which `_paths` reads first. Only those two keys are
+written: the live `.env.local` is never copied. The copy is checked to hold
+the change (guard-5365), and it imports its own modules, never the live
+tree's: `PYTHONPATH` is dropped (rb-11605).
+
+**Why the copy cannot see the daemon.** guard-5702 says a worktree suite needs
+`daemon.port` copied in. guard-6394 says a worktree run beside a live daemon
+has killed it, cause unknown. The triage runs on every agent's box, so it
+takes guard-6394's side: no `daemon.port`, and `RT_NO_AUTOSPAWN=1`. A red
+that needs the daemon then fails in the copy otherwise than in the scoped run,
+and is not labelled pre-existing. That costs a full run, never a false pass.
+
+**What risk remains.** The reach check misses a test that reaches the change
+only indirectly: through a subprocess call to another script that calls the
+changed one, or through a path built at runtime from pieces that never spell
+the file. The manual triage it replaces had the same blind spot, because it
+grepped the test file. A signature can also match when two causes fail the
+same bare assertion (`assert rc == 0`). A false qualify needs all of these at
+once: a red that reaches the change only indirectly; a copy that fails it
+with the scoped run's exact signature both with and without the change; and
+an open goal that already names that test.
 
 ## Why the scope names THREE testpaths (g-115-3748, 2026-07-31)
 
@@ -103,7 +180,7 @@ cause landed as **g-115-5651**: `get_backend()` memoizes `_ACTIVE_BACKEND`
 process-wide while conftest restored only the env VAR, so one own-cloud test
 poisoned every later test in its process. The reset fixture now lives in BOTH
 test-tree conftests (the mind_api mirror closed the mixed-chunk vector), and the
-fold-back was accepted on measurement (cc-10, 6.8.0-137-generic, 2026-08-20):
+fold-back was accepted on measurement (6.8.0-137-generic, 2026-08-20):
 standalone 1,386/1,386 green; own-process at end-of-invocation green; folded
 acceptance run 16,099 passed / 5 failed with every red pre-owned and none in
 `mind_api/tests`. Four genuine reds the measurement surfaced were fixed, not
@@ -112,7 +189,7 @@ conftest MIND_SID coverage).
 
 **Correction made at extraction.** The rule's Mind-framework table still said
 `run-full-suite.sh` covered "NOT `mind_api/tests`", which contradicted the
-paragraph above. Re-measured 2026-09-24 (alpha, cc-04): `DEFERRED_TESTPATHS =
+paragraph above. Re-measured 2026-09-24 (alpha): `DEFERRED_TESTPATHS =
 set()` at `core/scripts/run-full-suite.py:104`, and `pytest.ini` declares
 `mind_api/tests`, `core/tests/gates` and `core/scripts/tests`. The row now says
 the runner covers all three.
@@ -136,10 +213,10 @@ It also closes three silent lies the bracket could not (guard-3159, guard-1238).
 Without `-f` a live run's process NAME is `bash`, so `pgrep -c` returns **0
 against a run that is executing** — a false NEGATIVE, the premise under which
 someone reads a verdict-less log as dead or launches a second run (2026-08-11,
-bravo, cc-05, 6.8.0-137-generic: `pgrep -c` said 0 while `pgrep -af` showed 2 live
+bravo, 6.8.0-137-generic: `pgrep -c` said 0 while `pgrep -af` showed 2 live
 PIDs, log mtime 2s old). The bracket stops the matcher matching its OWN argv but
 never an ENCLOSING wrapper's, so folding the check into the launch aborts the
-launch it protects — a false POSITIVE (2026-08-01, alpha, cc-04,
+launch it protects — a false POSITIVE (2026-08-01, alpha,
 6.8.0-136-generic: a clean process table reported one phantom whose only cited
 PID was the guard's own wrapper). And the matcher can match itself: the script
 snapshots before matching and drops its own PID.
@@ -148,7 +225,7 @@ snapshots before matching and drops its own PID.
 
 Every method item tells the reader to trust the VERDICT above the numbers. That
 advice holds for `INVALID`, which is fail-safe. It does NOT hold for `GENUINE`.
-Measured (g-115-3748, `cc-02` / Linux 6.8.0-136-generic, own-cloud, live fleet,
+Measured (g-115-3748, Linux 6.8.0-136-generic, own-cloud, live fleet,
 16 chunks): `TOTAL: 8828 passed, 261 failed, 10 errors` /
 `VERDICT: GENUINE failures -- trustworthy, act on them`, with **411 of 434 failures sitting in the
 last TWO of sixteen chunks** and chunk 15's exact 47-file list re-running **solo
@@ -166,7 +243,7 @@ the blinding scales with the chunk count. Tracked by **g-115-4336**.
 
 A SMALL MID-RUN POCKET is missed for the opposite reason: it is not positional at
 all, so there is no skew to detect however the buckets are computed. Measured
-2026-08-12 (alpha, `hostname` cc-04, `uname -r` 6.8.0-137-generic, own-cloud, 16
+2026-08-12 (alpha, `uname -r` 6.8.0-137-generic, own-cloud, 16
 chunks): `TOTAL: 11673 passed, 14 failed` / `VERDICT: GENUINE`, with all 14 in
 chunk 09 and chunks 10–15 clean after it — every failure a uniform `rc=4`
 (daemon-unreachable) across two whole files, and **23/23 green solo**. Fourteen
@@ -179,9 +256,9 @@ Four boxes hit one stable signature — chunk 09, three pipeline/pending files a
 same process, same pin, with 0 failures. Chunk 09 is where those files sort to,
 not the cause. The cause was the memoized-`_ACTIVE_BACKEND` poisoning (above),
 closed by **g-115-5651** 2026-08-19. Four dated per-box reproduction blocks of
-that signature — 2026-08-15 (cc-03), 2026-08-16 (cc-08), 2026-08-17 (cc-04), and
+that signature — 2026-08-15, 2026-08-16, 2026-08-17, and
 the g-115-5651 root-cause note — were FOLDED into
-`core/config/run-full-suite-baselines.md` § "Chunk-09 GENUINE-but-false
+`world/readings/run-full-suite-baselines.md` § "Chunk-09 GENUINE-but-false
 signature" on 2026-09-10 (g-115-9602). Open the ledger only if a FRESH
 occurrence needs the prior counts to compare against.
 
@@ -231,7 +308,7 @@ test counts processes by command line, not by runtime dir.
 ## Evidence behind the method items (g-115-1496 block)
 
 The dated per-run baseline rows that used to sit above the method moved to
-`core/config/run-full-suite-baselines.md` on 2026-08-17 (g-115-6469). Nothing was
+`world/readings/run-full-suite-baselines.md` on 2026-08-17 (g-115-6469). Nothing was
 deleted: 46,595 B of run records were 12.9% of the fixed preamble that loads on
 EVERY turn of EVERY agent, and almost no turn needs them. The block asked for new
 rows to go to the ledger while offering nowhere else to put one, which is why
@@ -258,7 +335,7 @@ eleven more arrived anyway.
   four narrative fields (g-115-10242).
 - **Item 8 (never pipe).** Committed live once: a notification reported exit 0 for
   a contended run with no verdict anywhere in the captured output.
-- **Item 10 (hostname verbatim).** "cc-04" has named at least two different
+- **Item 10 (hostname verbatim).** A box nickname has named at least two different
   machines (one Linux 6.8.0-136-generic, one WSL2 6.6.87.2). That is how a same-day
   RED and GREEN for one test on "the same box" turned out to be two boxes.
 - **Item 11 (diff the env).** A filed "Windows portability" finding turned out to
@@ -331,7 +408,7 @@ done
 
 - Capability-gate row: the four `main()`-style suites sat red 3 days undetected,
   masking a real NameError (g-115-2343 / rb-3678).
-- Invisible-suite row: measured 2026-07-29 (cc-05), 71 `.py` + 19 shell = 90
+- Invisible-suite row: measured 2026-07-29, 71 `.py` + 19 shell = 90
   files. Do not trust that count; `run-invisible-suites.sh --list` re-derives it.
   The g-115-2349 baseline sweep found 9 silent reds of 69.
 - `mind_api/src` row: ~1,386 tests exercise that code directly. Before
@@ -356,7 +433,8 @@ narrative"), where the suite adds no signal.
 ## Cross-references
 
 - `.claude/rules/run-full-suite-after-deep-code.md` — the rule this explains (authoritative)
-- `core/config/run-full-suite-baselines.md` — the dated per-run ledger
+- `world/readings/run-full-suite-baselines.md` — the dated per-run ledger
 - `core/config/rationale/suite-run-voided-by-loop-merge.md` — why a worker's suite must finish inside its unit
+- `core/scripts/_scoped_triage.py` — `run-scoped-suite.sh --triage`, the labels behind criterion (a)'s triaged FAIL (g-115-13120)
 - `core/config/conventions/hot-path-size-budget.md` — why prose moves out of rules
 - g-353-118 — the extraction; g-115-6469 — the path scoping and the ledger move

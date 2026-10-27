@@ -174,7 +174,7 @@ _RULE_ID = re.compile(r"\b(?:guard|rb)-\d{2,6}\b")
 # ("runs/32023260302-a") and asserts the pure-digit form is dropped.
 #
 # KNOWN RESIDUAL (measured, out of this goal's outcome scope): a box label
-# "alpha/cc-08" still matches ALT2 -- it is grammatically identical to a
+# "alpha/box-08" still matches ALT2 -- it is grammatically identical to a
 # genuine key ("system/daemon-only-architecture": bare first segment + kebab
 # second), and no token-level discriminator separates the two without a
 # root-whitelist, which is exactly the widening the  note rejected.

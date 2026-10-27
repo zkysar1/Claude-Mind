@@ -268,8 +268,18 @@ if [ -n "${MIND_SID:-}" ]; then
         # box with no `origin/main` ref, or no git, publishes "" and the gate
         # reports that Body `no_main_base` rather than guess. git's stderr is
         # NOT suppressed (rb-400); a refusal also prints one line here.
-        _HB_BASE="$(git -C "$PROJECT_ROOT" merge-base HEAD origin/main)" \
-            || { echo "[heartbeat-tick] main_base not published (carrier written without it; git's message is above)" >&2; _HB_BASE=""; }
+        #
+        # `cd`, NOT `git -C "$PROJECT_ROOT"` (). On a Windows box whose Body
+        # process inherited MSYS_NO_PATHCONV=1, the `/c/...` root _paths.sh resolves is
+        # handed to native git.exe LITERALLY; git reads it as drive-relative and chdirs
+        # into C:\c\... (a regrown tree with no .git): "not a git repository" on every
+        # tick, while the same call from an interactive shell succeeded. `cd` is a
+        # builtin MSYS resolves itself and git inherits the real cwd, so no path argument
+        # crosses the boundary (guard-5509). Not `cygpath -m`: a process spawn on this
+        # latency-budgeted path. The command substitution keeps the cd out of the tick.
+        _HB_BASE="$(cd "$PROJECT_ROOT" && git merge-base HEAD origin/main)" \
+            || { echo "[heartbeat-tick] main_base not published (carrier written without it; git's message is above)" >&2
+                 _HB_BASE=""; }
         [[ "$_HB_BASE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _HB_BASE=""
         # : publish the HARNESS this Body runs in ("claude-code" or
         # "zakcode"), resolved by _runtime.sh rt_judge_provenance in this
@@ -379,7 +389,10 @@ fi
 # census. Prefixing the host makes the row say WHICH box answered, so a reader can
 # tell an unprovisioned box from an unreported one instead of averaging them. It
 # does not make the key hold N boxes — it makes the one value it holds honest.
-_HOOKS_NOW="$(git -C "$PROJECT_ROOT" config --get core.hooksPath 2>/dev/null || true)"
+# `cd`, not `git -C`: the same cause as main_base above (). Under an inherited
+# MSYS_NO_PATHCONV=1 the `-C` read finds no repository and returns nothing, silently, so
+# a box whose value is core/githooks published "(unset)".
+_HOOKS_NOW="$(cd "$PROJECT_ROOT" 2>/dev/null && git config --get core.hooksPath 2>/dev/null || true)"
 [ -n "$_HOOKS_NOW" ] || _HOOKS_NOW="(unset)"   # (unset) is the VISIBLE failure value
 _HOOKS_VALUE="$(hostname 2>/dev/null || echo unknown):$_HOOKS_NOW"
 _HOOKS_STAMP="$AGENT_DIR/session/hookspath-published"

@@ -19,6 +19,10 @@ world/aspirations.jsonl and in each agent's <agent>/aspirations.jsonl:
            ONLY -- removing the human is a one-way door inside the loop, and
            the field it depends on is populated on a minority of goals.
 
+  An owner question filed as a goal (pending-questions-add.sh) is tagged and given
+  its own verdict, `question`, before any grant join: its user leg IS the owner's
+  answer, so a grant match would recommend dropping the very person being asked.
+
 Why the second lane exists (measured 2026-07-29 on the live world queue):
 the promote lane's exact `participants == ["user"]` predicate had a live
 candidate set of ZERO -- one goal in the fleet matched it, and that goal was
@@ -70,6 +74,9 @@ from _paths import agent_dir as _agent_dir, enumerate_agent_confs  # noqa: E402
 # creation-time advisory in aspirations.py (cmd_add_goal / cmd_add /
 # cmd_update_goal), so audit time and creation time cannot drift apart.
 from gates.user_leg_scope import VALID_USER_LEG_SCOPES  # noqa: E402
+# SSOT for "is this goal an owner question": the reader, the closer, the digest and the
+# defer join all recognise one through this predicate ().
+import _pending_question_goal as pqg  # noqa: E402
 
 
 def _world_dir_for(agent: str) -> Path:
@@ -120,7 +127,7 @@ def _find_user_participant_goals(source_label: str, asp_path: Path) -> list:
     """Return every non-terminal goal whose participants INCLUDE 'user'.
 
     Shape-tagged, nothing silently dropped. Each candidate:
-    {source, aspiration_id, goal, file_path, shape, deliberate}.
+    {source, aspiration_id, goal, file_path, shape, deliberate, question}.
 
     `shape` is "user-only" (participants == ['user']) or "agent-user"
     ('user' alongside others). The distinction decides which lane runs:
@@ -171,6 +178,13 @@ def _find_user_participant_goals(source_label: str, asp_path: Path) -> list:
             # the count and states why it was left alone.
             deliberate = (g.get("origin_signal") or "").strip().lower().startswith(
                 ("user_directive", "user-directed"))
+            # An owner question filed as a goal (pending-questions-add.sh) is tagged, never
+            # skipped, for the reason `deliberate` is: a silent skip reads as a clean sweep.
+            # It always carries ['agent', 'user'], so it lands in the drop lane, where the
+            # grant join cannot answer it -- the user leg IS the owner's answer (
+            # u3d). is_question_goal wants the origin AND the writer's description marker,
+            # so a follow-up that only shares the origin stays an ordinary goal.
+            question = pqg.is_question_goal(g)
             out.append({
                 "source": source_label,
                 "aspiration_id": asp.get("id"),
@@ -178,6 +192,7 @@ def _find_user_participant_goals(source_label: str, asp_path: Path) -> list:
                 "file_path": str(asp_path),
                 "shape": "user-only" if norm == ["user"] else "agent-user",
                 "deliberate": deliberate,
+                "question": question,
             })
     return out
 
@@ -485,6 +500,10 @@ def _assess_user_leg(cand: dict, grants: dict) -> dict:
                        so nothing can re-derive it mechanically. The fix is
                        to backfill the field, not to guess.
       deliberate    -> the user directed this routing. Never touch.
+      question      -> an owner question filed as a goal. Its user leg IS the owner's
+                       answer, so there is nothing here to drop; reclaiming it is lane Q.
+                       Decided BEFORE the scope join: a grant that covers the scope does
+                       not answer the question.
 
     Returns a verdict dict; NEVER mutates. Dropping the human is a one-way
     door inside the loop, and the field it depends on is populated on a
@@ -506,6 +525,12 @@ def _assess_user_leg(cand: dict, grants: dict) -> dict:
         return {**base, "verdict": "deliberate",
                 "reason": f"origin_signal={g.get('origin_signal')!r} -- user directed "
                           "this routing; the reversal is the user editing participants"}
+    if cand.get("question"):
+        return {**base, "verdict": "question",
+                "reason": f"origin_signal={g.get('origin_signal')!r} -- an owner question filed "
+                          "as a goal. The user leg IS the owner's answer, so lane P has "
+                          "nothing to drop; reclaiming it is lane Q "
+                          "(.claude/rules/reclaim-routed-work.md)"}
     if not scope:
         return {**base, "verdict": "undeclared",
                 "reason": "no user_leg_scope -- the user's leg was never declared, so "
@@ -836,6 +861,8 @@ def main(argv=None):
         ("undeclared", "UNDECLARED user leg -- cannot be re-derived until backfilled"),
         ("keep", "keep -- user leg is real and ungranted"),
         ("deliberate", "deliberate -- user directed this routing"),
+        ("question", "question -- an owner question filed as a goal; the user leg IS "
+                     "the answer (lane Q, not lane P)"),
         ("previously-refused", "previously refused -- already determined, not re-asked"),
     ):
         rows = by_verdict.get(verdict, [])

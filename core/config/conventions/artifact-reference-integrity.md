@@ -12,7 +12,7 @@ artifact moves (rewrite)? The filing notes correctly that these are in tension
 and that building both is waste.
 
 **Decision: neither, as posed. The binary is false — it omits the option this
-framework already uses.** Measured on this world 2026-07-31 (echo, `cc-03`).
+framework already uses.** Measured on this world 2026-07-31 (echo).
 
 ## The measurements
 
@@ -122,7 +122,7 @@ reference documents.
   purgeable directories across tree / reasoning-bank / guardrails. What it does
   NOT do is gate the DELETE side: `/drain-temp` Phase 1.5 purge has no reference
   check wired into it. Scope D4 to that gap alone, not to a fresh detector.
-  **SHIPPED 2026-08-01 (alpha, cc-04).** The delete-side gap was narrower than
+  **SHIPPED 2026-08-01 (alpha).** The delete-side gap was narrower than
   "no reference check" implies: Lane 1 (root `temp/`) had already gained the
   cited exemption in g-306-111, and Lane 2 (`drained/` GC by age) had none. So
   citation-protection was a property of WHICH DIRECTORY a file sat in, not of

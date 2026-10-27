@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: code comments reference probe-bitnet-prod (an AyoAI deployment probe) as the canonical "probe with no current target" example for the no_target classification + streak-suppression logic. The framework reads component names dynamically; the bitnet-prod name only appears in comments documenting why the no_target branch exists.
 """Infrastructure health check and tracking.
 
 Probes infrastructure components and records results in world/infra-health.yaml.
@@ -140,9 +139,9 @@ def _load_probe_aliases():
     differs from their filename stem, because the script body hardcodes
     ``infra-health.sh record <canonical>``. Without an alias,
     _discover_probe_components would derive the STEM as its own component — a
-    stale SHADOW duplicating the canonical one. g-115-2768: probe-bitnet-prod.sh
-    records under ``bitnet`` (per the g-115-151 recurring), but its stem
-    otherwise yielded a ``bitnet-prod`` shadow.
+    stale SHADOW duplicating the canonical one. g-115-2768: probe-widget-prod.sh
+    records under ``widget`` (per the g-115-151 recurring), but its stem
+    otherwise yielded a ``widget-prod`` shadow.
 
     Lives in world/config/infra-health-probe-aliases.yaml (key: ``probe_aliases``)
     so the domain-specific component names stay OUT of this framework script — the
@@ -215,8 +214,8 @@ def _discover_probe_components():
     Component name is the script stem after the 'probe-' prefix, then normalized
     through the probe-alias overlay (see _load_probe_aliases):
         world/scripts/probe-bridge.sh      -> 'bridge'
-        world/scripts/probe-bitnet-prod.sh -> 'bitnet' (aliased; the script
-                                              records under 'bitnet', g-115-2768)
+        world/scripts/probe-widget-prod.sh -> 'widget' (aliased; the script
+                                              records under 'widget', g-115-2768)
 
     Returns a set of strings; empty set when world/scripts/ is missing.
     rb-506 application: probe-script existence is the SSOT for which
@@ -241,7 +240,7 @@ def _discover_probe_components():
         if stem in monitor_stems:
             # Registered MONITOR probe: exits non-zero to TRIP and reports its
             # evidence as prose, so this file's exit-0-plus-JSON contract would
-            # record every CLEAN run as failed (g-249-48, see
+            # record every CLEAN run as failed (, see
             # _load_monitor_probe_stems).
             continue
         if stem.startswith("probe-"):
@@ -334,12 +333,12 @@ def _run_probe_script(script_path, component):
                 }
 
         # Exit code 2 = no_target convention: probe ran successfully but had
-        # nothing to probe right now (e.g., bitnet-prod has no game-server EC2
+        # nothing to probe right now (e.g., widget-prod has no game-server EC2
         # running). DO NOT record this as a failure — there's no failure to
-        # report. Documented in world/scripts/probe-bitnet-prod.sh header.
+        # report. Documented in world/scripts/probe-widget-prod.sh header.
         # Without this, every probe firing while no game-server is up was
         # being recorded as "exit code 2" failure, accumulating spurious
-        # consecutive_failures and triggering streak-bitnet-prod alerts
+        # consecutive_failures and triggering streak-widget-prod alerts
         # (user-reported 2026-05-05).
         if result.returncode == 2:
             summary = result.stdout.strip()[:200] or result.stderr.strip()[:200] or "no probe target"
@@ -383,22 +382,22 @@ def record_result(data, component, result):
         entry["last_failure"] = None
         entry["last_failure_reason"] = None
         entry["consecutive_failures"] = 0
-        entry["streak_started_at"] = None  # down-episode ended (g-249-16)
+        entry["streak_started_at"] = None  # down-episode ended ()
     elif result["status"] in ("failed", "provisionable"):
         prev_consecutive = entry.get("consecutive_failures") or 0
         entry["last_failure"] = now
         entry["last_failure_reason"] = result.get("error", "unknown")
         entry["consecutive_failures"] = prev_consecutive + 1
-        # g-249-16: stamp the down-episode start on the 0->1 transition and
+        # : stamp the down-episode start on the 0->1 transition and
         # preserve it while the streak climbs, so per-episode alert dedup can
         # key on a stable identifier instead of the per-probe last_failure.
         if prev_consecutive == 0:
             entry["streak_started_at"] = now
     # "no_credentials" / "no_probe" / "no_target" — don't update success/failure,
     # just mark checked. "no_target" means the probe ran successfully but had
-    # nothing to probe (e.g., bitnet-prod has no game-server EC2 running right
+    # nothing to probe (e.g., widget-prod has no game-server EC2 running right
     # now). The probe-script convention is: exit code 2 from the script → harness
-    # classifies as no_target. Documented in world/scripts/probe-bitnet-prod.sh.
+    # classifies as no_target. Documented in world/scripts/probe-widget-prod.sh.
 
 
 def _get_session_number():
@@ -644,7 +643,7 @@ def cmd_list(args):
 
 
 # ---------------------------------------------------------------------------
-# Failing-streak alert (g-249-02) + WM known_blocker sync (g-115-360)
+# Failing-streak alert () + WM known_blocker sync ()
 # ---------------------------------------------------------------------------
 
 def _load_component_categories():
@@ -686,7 +685,7 @@ def _load_component_categories():
 
 
 def _sync_known_blockers(alerts):
-    """g-115-360: sync streak-* known_blocker entries into per-agent WM.
+    """: sync streak-* known_blocker entries into per-agent WM.
 
     Atomic read-modify-write via wm.py module functions under wm.wm_lock().
     Replaces the prior wm-read.sh + wm-set.sh subprocess pair, which had a
@@ -746,7 +745,7 @@ def _sync_known_blockers(alerts):
                 return (isinstance(b, dict) and isinstance(b.get("blocker_id"), str)
                         and b["blocker_id"].startswith("streak-"))
 
-            # Carry first-detection time across re-derivation (g-115-3348).
+            # Carry first-detection time across re-derivation ().
             # These entries are rebuilt from scratch on every sync, so stamping
             # detected_at=now below would reset the age on each run and the
             # blocker could never grow old enough for the aged-blocker recheck
@@ -773,7 +772,7 @@ def _sync_known_blockers(alerts):
                     # block-detail renderers consume (trace_root_bottleneck +
                     # collect_blocked both read b.get("reason", "unknown")). A
                     # prior `description` key rendered every streak-gated goal's
-                    # block reason as the literal word "unknown" (g-115-2872,
+                    # block reason as the literal word "unknown" (,
                     # verified 2026-07-21 with the roblox-studio streak blocker
                     # at 20 consecutive failures). Single-source-of-truth: emit
                     # the narrative under the consumed field at this one
@@ -849,7 +848,7 @@ def cmd_failing_streak(args):
         window_hours = args.window_hours
 
     if getattr(args, "health_file", None):
-        # Hermetic override (g-115-6942): read a seeded fixture instead of the
+        # Hermetic override (): read a seeded fixture instead of the
         # live world file, so the streak test no longer depends on a component
         # HAPPENING to be mid-streak (the live-state decay its header always
         # predicted). Same lock-less read contract as load_health().
@@ -872,20 +871,20 @@ def cmd_failing_streak(args):
         if last_failure:
             try:
                 lf_dt = datetime.fromisoformat(last_failure)
-                # Cross-machine clock/TZ skew (g-115-2425, class from
-                # g-115-1850): a component probed on a box whose local
+                # Cross-machine clock/TZ skew (, class from
+                # ): a component probed on a box whose local
                 # wall-clock is ahead writes a future-dated last_failure,
                 # (now - lf_dt) goes negative, and a signed comparison is
                 # never > window — the stamp sits inside EVERY window until
                 # wall-clock passes it (CASE 3 of the streak test goes red
                 # on live skewed data). The docstring's contract is "within
                 # window_hours of now", which is a DISTANCE: use abs().
-                # (A max(0, delta) clamp — the literal g-115-1850 pattern —
+                # (A max(0, delta) clamp — the literal  pattern —
                 # is a no-op here: clamped 0 is still never > window.)
                 # A future stamp within the window (skew < window) still
                 # alerts — the failure is real and recent; age-out is
                 # delayed by up to the skew (≤4h fleet-wide), accepted in
-                # g-115-2425's spec.
+                # 's spec.
                 if abs(now - lf_dt) > window:
                     continue
             except (ValueError, TypeError):
@@ -897,7 +896,7 @@ def cmd_failing_streak(args):
             "last_failure_reason": entry.get("last_failure_reason"),
             "streak_started_at": entry.get("streak_started_at"),
             "human_gated": bool(entry.get("human_gated")),
-            # g-249-24: per-agent notify blocklist for box-locality false
+            # : per-agent notify blocklist for box-locality false
             # positives. A component whose probe is an environment-reachability
             # gate on a given box (localhost-port / product-box-software /
             # GPU-required) reports "down" on every box that cannot HOST it
@@ -917,7 +916,7 @@ def cmd_failing_streak(args):
     print(json.dumps(output, ensure_ascii=False, indent=2))
 
     if args.alert_file and alerts:
-        # g-001-223 (rb-685 family): use locked_append_jsonl instead of plain
+        #  (rb-685 family): use locked_append_jsonl instead of plain
         # open("a") so concurrent multi-agent invocations cannot interleave
         # mid-line on Windows NTFS (POSIX append atomicity does not apply).
         # Matches the locking discipline already used elsewhere in this file
@@ -927,7 +926,7 @@ def cmd_failing_streak(args):
         for a in alerts:
             locked_append_jsonl(str(alert_path), a)
 
-    # g-115-360: sync streak-* known_blocker entries into per-agent WM so
+    # : sync streak-* known_blocker entries into per-agent WM so
     # goal-selector's blocker gate (precheck Phase 0.5b) can suppress
     # dependent goals. ALWAYS called — empty alerts list clears stale
     # streak-* entries (recovery path).
@@ -1041,7 +1040,7 @@ def cmd_retire(args):
 
     There was previously no safe way to remove a component: check / record /
     status / stale / list / streak-alert / probe-freshness all CREATE-or-UPDATE,
-    never delete — so a stale shadow (bitnet-prod) or orphan (llm-bitnet-prod)
+    never delete — so a stale shadow (widget-prod) or orphan (llm-widget-prod)
     could only be cleared by hand-editing the 60+-component, concurrently-written
     YAML, which loses concurrent probe writes. This is the locked, archive-first
     removal primitive (g-115-2768).
@@ -1105,7 +1104,7 @@ def cmd_retire(args):
     # 5. RECEIPT + re-derivation warning (rb-506). check-all re-adds via
     #    _discover_probe_components (the alias-normalized set) — NOT via
     #    _find_probe_script (which matches the raw filename and would false-warn
-    #    on an aliased-away stem like bitnet-prod).
+    #    on an aliased-away stem like widget-prod).
     out = {
         "retired": True,
         "component": component,

@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: _DEFAULT_NPC_MIN_RATIO names a category-balance threshold
-# in domain terms because the dashboard's whole purpose is reporting domain-vs-
-# framework learning distribution. Renaming away from "npc" would obscure the
-# config's intent. Sister convention: domain-balance.md.
 """Learning-ratio dashboard — reports framework-meta vs domain learning distribution.
 
 Reads guardrails.jsonl + reasoning-bank.jsonl, resolves each entry's category to a
@@ -115,8 +111,8 @@ PREFIX_FALLBACK = [
 # domain_class string a deployment puts on a tree node) and classify() returns it
 # verbatim, so the counters must accept a class they have never seen. Pre-seeding
 # exactly these four made the documented use of domain_class raise KeyError on its
-# first run in any deployment that tagged a node with its own class (g-115-4228,
-# found on ZDS as g-001-291; reproduced here before the fix).
+# first run in any deployment that tagged a node with its own class (,
+# found on ZDS as ; reproduced here before the fix).
 BASE_CLASSES = ("framework-meta", "ayoai-product", "npc-domain", "other")
 
 

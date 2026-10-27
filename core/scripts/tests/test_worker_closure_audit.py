@@ -343,6 +343,19 @@ def test_absent_or_malformed_verdict_is_none_never_a_pass(bad):
     assert wca.agreement_for(g, []) == "not_comparable"
 
 
+def test_a_cleared_verdict_reads_exactly_like_an_absent_one():
+    """: a recurring close that harvested no verdict writes verify_verdict: null
+    over the previous occurrence's, key kept (the pull_signal rule). The `None` rows above
+    are the key ABSENT; this is the key PRESENT and null. The clear is only honest if the
+    reader here treats the two alike: no structured verify ran, never a pass, never a
+    leftover."""
+    cleared, absent = goal(verify_verdict=None), goal()
+    assert "verify_verdict" in cleared and "verify_verdict" not in absent  # the two shapes differ on disk
+    assert wca.self_verdict_of(cleared) is None
+    assert wca.q4_state_of(cleared) == wca.q4_state_of(absent) == "absent"
+    assert wca.agreement_for(cleared, []) == wca.agreement_for(absent, []) == "not_comparable"
+
+
 @pytest.mark.parametrize("vv,expected", [
     (None, "absent"),                                      # no verify_verdict
     ("completed", "absent"),                               # not a dict

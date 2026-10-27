@@ -77,6 +77,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
 
+import _pending_question_goal as pqg  # : a question filed through pending-questions-add.sh is a goal
+
 try:
     from _gate_log import log as _gate_log
 except Exception:  # pragma: no cover - telemetry is optional
@@ -379,6 +381,28 @@ def _id_in_dir(dir_path: Optional[Path], ref: str, glob: str = "*.jsonl") -> boo
     return False
 
 
+def _question_goal_in(world_dir: Optional[Path], qid: str) -> bool:
+    """True if a goal in the world queue (live or archive) carries question `qid`.
+
+    A question filed through pending-questions-add.sh is a GOAL whose origin_signal is
+    pending_question:<id> (g-115-13149); the yaml scan in verify_referent only knows the
+    older ones. A line scan like _id_in_file: this gate runs inside the daemon, which must
+    not call itself over HTTP. The closing quote makes the match exact (pq-a never matches
+    pq-ab) and the key anchors it, so prose that merely quotes the origin does not count.
+    """
+    if world_dir is None:
+        return False
+    needle = re.compile(r'"origin_signal"\s*:\s*"' + re.escape(pqg.ORIGIN_PREFIX + qid) + '"')
+    for name in ("aspirations.jsonl", "aspirations-archive.jsonl"):
+        try:
+            with open(Path(world_dir) / name, encoding="utf-8", errors="replace") as fh:
+                if any(needle.search(line) for line in fh):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def _resolve_pathish(ref: str, *, world_dir: Optional[Path], meta_dir: Optional[Path],
                      project_root: Optional[Path], agent_dir: Optional[Path]) -> Optional[Path]:
     raw = ref.strip().replace("\\", "/")
@@ -458,8 +482,10 @@ def verify_referent(ref: Any, *, existing_ids: Set[str], tree_keys: Set[str],
                 ok = re.search(r"\b" + re.escape(r) + r"\b", pq.read_text(encoding="utf-8")) is not None
             except OSError:
                 ok = False
+        if not ok:
+            ok = _question_goal_in(wd, r)
         return {"ref": r, "kind": "pending_question", "verified": ok,
-                "note": None if ok else "id not found in session/pending-questions.yaml"}
+                "note": None if ok else "id not found in session/pending-questions.yaml or as a question goal"}
     if _PATHISH_RE.search(r):
         p = _resolve_pathish(r, world_dir=wd, meta_dir=Path(meta_dir) if meta_dir else None,
                              project_root=Path(project_root) if project_root else None,

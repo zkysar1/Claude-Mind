@@ -1,9 +1,6 @@
 """Canonical goal-record field names — the ONE source of truth for the
 update-goal allowlist (g-115-6573).
 
-# domain-leak-exempt: enumerates literal field names observed in the live goal
-# store; the strings are functional data, not pedagogical examples.
-
 WHY THIS MODULE EXISTS. `aspirations-update-goal.sh <goal> <field> <value>`
 accepted ANY field name and silently created it on the shared goal record, so
 one keystroke slip became a permanent schema mutation on a store the whole
@@ -58,14 +55,14 @@ GOAL_KNOWN_FIELDS = frozenset({
     'blocked_since',                     # 98
     'blocker_ref',                       # 14
     'cadence_signal',                    # 2
-    # 0 live (g-369-109). READ by cargo-cult-detector.py in BOTH adaptive-
-    # cadence paths — _propose_new_interval (auto-extend, g-115-2049) and
+    # 0 live (). READ by cargo-cult-detector.py in BOTH adaptive-
+    # cadence paths — _propose_new_interval (auto-extend, ) and
     # cmd_contract_per_goal (auto-contract, added in this same change) — but
     # it was absent here, so `aspirations-update-goal.sh <g> calibration_exempt
     # true` was refused `unknown_goal_field` and NO goal could carry it. A
     # reader with no writable field is an inert mechanism (guard-3625). Shipped
     # with its writer, per this module's extension rule: the same change sets it
-    # on g-369-14 (role-owned fleet-manager check-in, deliberate cadence).
+    # on  (role-owned fleet-manager check-in, deliberate cadence).
     'calibration_exempt',                # 0 (new)
     'category',                          # 2782
     'claimed_at',                        # 22
@@ -75,7 +72,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'commit_sha',                        # 1
     'completed_at',                      # 821
     'completed_by',                      # 808
-    # g-306-204: writer is iteration-close.sh do_verify, stamped beside
+    # : writer is iteration-close.sh do_verify, stamped beside
     # outcome_class when BODY_ROLE is set (only ever "worker" — see below).
     # 0 at introduction BY CONSTRUCTION: it is a going-forward provenance
     # stamp, so the census that derived every other count here cannot produce
@@ -86,7 +83,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     # "an absent value beats a wrong one" rule the completed_by_sid stamp
     # already follows.
     'completed_by_role',                 # 0 (new)
-    # g-375-152: the HARNESS the closing worker ran in ("claude-code" or
+    # : the HARNESS the closing worker ran in ("claude-code" or
     # "zakcode", from _runtime.sh rt_judge_provenance), stamped beside
     # completed_by_role under the same guard. The HIGH-goal pace forecast
     # groups worker closes by it: a worker's pace is set by its harness and
@@ -117,14 +114,14 @@ GOAL_KNOWN_FIELDS = frozenset({
     'discovered_by',                     # 1080
     'discovery_type',                    # 1082
     'displaced_from',                    # 14
-    'dispatch_lane',                     # 0 -- g-353-137 always-run lane opt-in
+    'dispatch_lane',                     # 0 --  always-run lane opt-in
                                          # ("always-run" or "always-run:<agent>");
                                          # reader: always-run-lane.py
     'disposition_reason',                # rehome pointer — see 'rehomed_to'
     'estimated_depth',                   # 38
     'estimated_seconds',                 # 34
     'evidence_note',                     # 12
-    'executable_by_role',                # 0 (g-115-7372: role-VALUED worker|reducer|any; NO dispatch semantics)
+    'executable_by_role',                # 0 (: role-VALUED worker|reducer|any; NO dispatch semantics)
     'executed_by',                       # 886
     'executed_by_sid',                   # 886
     'expected_coverage_paths',           # 2
@@ -133,7 +130,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'findings',                          # 1
     'goal_id',                           # 2791
     'goal_source',                       # 2741
-    'groom_touched_at',                  # 0 -- g-353-65 grooming `keep` stamp
+    'groom_touched_at',                  # 0 --  grooming `keep` stamp
                                          # (goal-intake-management.md §5);
                                          # writer + reader: groom.py
     'handoff_created_at',                # 25
@@ -145,7 +142,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'injected_by',                       # 17
     'intended_agent',                    # 2753
     'interval_hours',                    # 86
-    'interval_pinned_by',                # 0 (new, g-115-6612): directive id that
+    'interval_pinned_by',                # 0 (new, ): directive id that
                                          # pins interval_hours against auto-tuning
     'key_finding',                       # 275
     'lastAchievedAt',                    # 81
@@ -158,16 +155,16 @@ GOAL_KNOWN_FIELDS = frozenset({
     'last_substantive_at',               # 65
     'longestStreak',                     # 82
     'longestWindowStreak',               # 81
-    # g-369-150 (bravo, 2026-09-29): the two keys the Planned-board WRITER
+    #  (bravo, 2026-09-29): the two keys the Planned-board WRITER
     # planned_verbs.plan_verb() sets: _plan_comment writes member_comment, and
     # _plan_suppress writes member_directive, which the agent reads back as the
-    # member's recorded intent. The writer shipped 2026-09-04 (g-369-30,
+    # member's recorded intent. The writer shipped 2026-09-04 (,
     # 7a5bbccf76) without registering either key, so this gate refused every
     # comment, pause and not-this write, and the census could only count zero.
-    # Measured 2026-09-29 as g-369-150 outcome 2 NOT MET: the vessel loop
+    # Measured 2026-09-29 as  outcome 2 NOT MET: the vessel loop
     # drained the verb and update-goal refused member_comment. Same shape as
     # member_writable below; the class (a census-derived allowlist cannot see a
-    # writer that ships later) is g-115-7350's. Pinned by test_planned_verbs.py
+    # writer that ships later) is 's. Pinned by test_planned_verbs.py
     # TestEveryPlannedWriteIsAKnownGoalField.
     'member_comment',                    # 0 (unwritable until registered)
     'member_directive',                  # 0 (unwritable until registered)
@@ -177,13 +174,13 @@ GOAL_KNOWN_FIELDS = frozenset({
     # ever count zero. Reader of record: planned_verbs.plan_verb(), which
     # refuses `not_addressable` when the resolved goal lacks a truthy
     # member_writable (core/scripts/planned_verbs.py:81 MEMBER_WRITE_OPT_IN_FIELD,
-    # shipped in PR #505 / merge b25e6b43). Registered by g-369-167, which is
+    # shipped in PR #505 / merge b25e6b43). Registered by , which is
     # the change that ships the writer, per the RULE OF THUMB above.
     'member_writable',                   # 0 — see above
-    # g-115-11893 (alpha, 2026-10-17): the three keys the goal-move TOMBSTONE
+    #  (alpha, 2026-10-17): the three keys the goal-move TOMBSTONE
     # writer sets on the source copy when a goal moves between aspiration
     # records: core/scripts/aspirations-move-goals.py _tombstone()
-    # (lines 133-135, writer introduced 0f70f50852 2026-09-17, g-353-127). It
+    # (lines 133-135, writer introduced 0f70f50852 2026-09-17, ). It
     # writes through get_backend() — a path that never consults this allowlist
     # (by design: the tombstone is a direct store write, guard-1072), so the
     # census-derived allowlist was structurally blind to it, the same class as
@@ -195,7 +192,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'moved_as',                          # tombstone pointer -> live copy id
     'moved_at',                          # tombstone move timestamp
     'moved_to',                          # tombstone pointer -> target asp
-    # 0 observed, registered with its reader (g-115-12248-a): a goal filed from a
+    # 0 observed, registered with its reader (-a): a goal filed from a
     # board post (origin_signal board_post:/insight_trigger:<id>) when an earlier
     # goal already carries that id sets names_task to a short phrase naming the
     # task it adds. Reader of record: gates/goal_duplication.py
@@ -218,7 +215,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'preconditions',                     # 3
     'priority',                          # 2791
     'progress_note',                     # 262
-    'pull_signal',                       # 0 — NEW 2026-08-23 (g-115-6590).
+    'pull_signal',                       # 0 — NEW 2026-08-23 ().
     #   Zero observations is CORRECT, and is exactly why it was missing: this
     #   allowlist was derived 2026-08-18 from a census of keys OBSERVED on live
     #   goals, while `pull_signal`'s CONSUMER (goal-selector apply_pull_boost)
@@ -231,7 +228,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'recurring',                         # 160
     'recurring_interval_hours',          # 2
     'references',                        # 1
-    # g-353-65: the same-id REHOME shape. Written daemon-direct (not through
+    # : the same-id REHOME shape. Written daemon-direct (not through
     # update-goal) by aspirations_write.py _rehome_recurring_goals and
     # rehome_goal (B4 move-on-touch): the target's adopted copy carries
     # rehomed_from/rehomed_at/rehome_reason, the source pointer carries
@@ -242,10 +239,10 @@ GOAL_KNOWN_FIELDS = frozenset({
     'rehomed_at',                        # rehome pointer + adopted copy
     'rehomed_from',                      # rehome adopted copy
     'rehomed_to',                        # rehome pointer
-    'release_negatives',                 # 0  (g-115-8163 — see release() in
+    'release_negatives',                 # 0  ( — see release() in
                                          #     mind_api/src/endpoints/aspirations_write.py)
     'requires_capability',               # 8
-    # g-115-8482: READER is goal-selector.py (_requires_fresh_session, wired
+    # : READER is goal-selector.py (_requires_fresh_session, wired
     # symmetrically into collect_candidates and collect_blocked); WRITER is
     # whoever marks a goal whose terminal step is a mandatory destructive
     # cleanup, which is unsafe to BEGIN mid-session. Documented in
@@ -258,7 +255,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'requires_fresh_session',            # 0 (new)
     'resolves_by',                       # 196
     'resolves_no_earlier_than',          # 194
-    # g-306-537: WRITER is worker_retrospective._write_marker (g-306-198);
+    # : WRITER is worker_retrospective._write_marker ();
     # READERS are its own already-marked skip and aspiration-trajectory
     # classify_credit. Both sides reach it through the MARKER_FIELD constant,
     # so a scan for field-name literals misses it. The 2026-08-18 census found
@@ -269,7 +266,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     # marker lets another agent score undrained worker goals as settled zeros.
     'retrospective_encoded',             # 0 (unwritable until registered)
     'revenue_link',                      # 29
-    # g-115-6721 (zeta, 2026-09-23): the async Review Gate's two fields,
+    #  (zeta, 2026-09-23): the async Review Gate's two fields,
     # documented in goal-schemas.md 'Review Gate Fields' (rule (b) above) and
     # READ by aspirations-all-blocked Step B0 ('goal has review_requested but
     # NOT review_completed'). They were never registered, so the Phase 5.7
@@ -290,7 +287,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'subclass',                          # 72
     'substantive_hits',                  # 65
     'substantive_runs',                  # 79
-    'superseded_by',                     # 0 at add time — g-115-7893; core
+    'superseded_by',                     # 0 at add time — ; core
                                          # schema element, documented in
                                          # goal-schemas.md 'Supersession
                                          # Pointer Field'. Qualifies under
@@ -306,7 +303,7 @@ GOAL_KNOWN_FIELDS = frozenset({
     'verification',                      # 1308
     'verification_notes',                # 1
     'verify_summary',                    # 3
-    # g-306-417: writer is iteration-close.sh do_verify, stamped beside
+    # : writer is iteration-close.sh do_verify, stamped beside
     # completed_by_role. Holds the STRUCTURED own-unit verification verdict
     # (the Q1/Q1.5/Q2/Q3/Q4 phase_progress the verify skill already computed),
     # harvested from the body-keyed iteration-checkpoint before the next claim
@@ -315,14 +312,17 @@ GOAL_KNOWN_FIELDS = frozenset({
     # "agreement or disagreement" on worker self-grading, and agreement needs
     # TWO verdicts. Until this field the worker's judgment lived only in the
     # transcript, in prose, and in a checkpoint that the NEXT claim overwrites
-    # (measured 2026-09-04: g-115-8708's full Q-verdict was unrecoverable ~5
+    # (measured 2026-09-04: 's full Q-verdict was unrecoverable ~5
     # minutes after it was produced), so the audit had nothing to compare its
     # own verdict against. ABSENT means no structured verify ran for this
     # goal — never read absence as a pass (the completed_by_role rule).
+    # A RECURRING goal reuses its id every occurrence, so a close that ran no
+    # verify clears the previous occurrence's verdict to null ():
+    # null and absent both mean "no structured verify ran for THIS close".
     'verify_verdict',                    # 0 (new)
     'windowStreak',                      # 81
     'work_class',                        # 2758
-    # g-115-10225: the artifact surface(s) this goal's work touches, as tags
+    # : the artifact surface(s) this goal's work touches, as tags
     # drawn from the vocabulary the lane-pin registry already uses
     # ("client-lua", "framework-scripts", "in-session-verification"). READ by
     # gates/lane_pin.py::_surface_hits, which joins it EXACTLY against a pin's
@@ -338,7 +338,7 @@ GOAL_KNOWN_FIELDS = frozenset({
 })
 
 # Fields observed on live records that are NOT legitimate. Kept as data rather
-# than deleted from history so the one-shot migration (g-115-6573 item 2) has a
+# than deleted from history so the one-shot migration ( item 2) has a
 # machine-readable target, and so a future reader can see WHY each is refused
 # instead of rediscovering it. A name here is REFUSED by the gate even though it
 # exists in the store — existing occurrences are the migration's problem, not

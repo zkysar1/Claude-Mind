@@ -63,7 +63,7 @@ Priority selection (most learning signal first). THE FIELD IS `surprise` — rea
 it by that exact name, NOT `surprise_level` (g-001-05, measured 2026-08-10):
 `surprise_level` is a WRITE-SIDE ALIAS that `core/scripts/pipeline.py:442`
 normalizes to `surprise` at write time, so it survives on almost no record. Live
-counts over the 464 replay candidates on cc-05: `surprise` present on 425,
+counts over the 464 replay candidates: `surprise` present on 425,
 `surprise_level` on 1. The canonical field is seeded `"surprise": None` in
 DEFAULT_FIELDS (pipeline.py:79) and documented in
 `core/config/conventions/pipeline.md`.
@@ -99,7 +99,7 @@ Apply spaced repetition filter:
 
   ⚠ THIS PREFERENCE AND THE PRIORITY ORDER ABOVE ARE ANTI-CORRELATED, AND
   NOTHING HERE SAYS WHICH DOMINATES. Resolving it rc-first costs the entire
-  violation enrichment. Measured 2026-08-19 (zeta, hostname cc-02, uname -r
+  violation enrichment. Measured 2026-08-19 (zeta, uname -r
   6.8.0-137-generic, 588-record pool), replay_count x surprise:
 
       rc   surp>=6   surp==5   surp<5
@@ -148,7 +148,7 @@ Apply spaced repetition filter:
   and so places the same bet (2026-09-25 reading) — and
   stratify on the TIEBREAK axis — never on `outcome`, which is the variable every
   rate below is computed over (selecting on it makes the reported rate circular).
-  Both readings: `core/config/replay-instrument-readings.md`.
+  Both readings: `world/readings/replay-instrument-readings.md`.
 
   (Do not read this as contradicting guard-2129: rule 1 IS enriched for
   corrections, by 39.8pp, so every batch-scoped corrected-rate remains
@@ -192,7 +192,7 @@ Read the full resolved pipeline record
 Read the original evaluation record (scoring, reasoning)
 
 # ⚠ THE OUTCOME NARRATIVE IS NOT ALWAYS IN `outcome_detail` — READ A FALLBACK CHAIN.
-# Measured 2026-07-31 (bravo, cc-05) over the FULL resolved+archived population,
+# Measured 2026-07-31 (bravo) over the FULL resolved+archived population,
 # 459 records carrying a CONFIRMED/CORRECTED outcome:
 #   `outcome_detail` EMPTY on 134 (29.2%)
 #     -> 61 of those (45.5%) carry the narrative under ANOTHER key:
@@ -250,7 +250,7 @@ Read the original evaluation record (scoring, reasoning)
 # The helper fix is owned by g-115-10108. The
 # ten-key order lives ONCE in mind_api/src/world/pipeline.py NARRATIVE_CHAIN.
 # `--narrative` alone covers the live+archive union; add `--stage resolved` to filter.
-# OUTPUT SHAPE (bravo, cc-05, 2026-08-13 — cost 2 turns to rediscover): the call
+# OUTPUT SHAPE (bravo, 2026-08-13 — cost 2 turns to rediscover): the call
 # emits a PRETTY-PRINTED JSON **LIST** wrapping the record, not one JSONL line and
 # not a bare dict. So `json.loads(line)` over a concatenation of N calls parses
 # ZERO records, and `.get()` on each decoded value raises AttributeError on a list.
@@ -265,10 +265,10 @@ outcome_text = the `narrative` field of that call
   # Two traps the helper now absorbs, both of which bit hand-rolled variants:
   #   - Do NOT truncate before scanning. A 500-char truncation inside one variant's
   #     own normalizer produced a false 0-of-10 indicator scan (zeta, 2026-07-31).
-  #   - Not every narrative value is a str. Measured 2026-08-04 (echo, cc-03) over
+  #   - Not every narrative value is a str. Measured 2026-08-04 (echo) over
   #     351 replay candidates: 6 winning values were LISTS (evidence_for) and 1 was
   #     a DICT (resolution). `.strip()` raises AttributeError on exactly those.
-  # CORRECTION 2026-08-04 (g-115-4656, echo, cc-03 / 6.8.0-136-generic): this block
+  # CORRECTION 2026-08-04 (g-115-4656, echo, 6.8.0-136-generic): this block
   # previously stated that `--replay-candidates` returns a PROJECTION omitting
   # `resolution`, `resolution_summary`, `resolution_evidence`, `reflection_note` and
   # `actual_outcome`, and instructed a per-record `--id` dereference before concluding
@@ -377,7 +377,7 @@ as that floor drops the control (g-115-6627). Build the floor yourself.
 
 📎 **The dated evidence behind every claim above — per-box readings, the floor tables, the
 superseded corrections and what falsified each — lives in
-`core/config/replay-instrument-readings.md`. ADD NEW READINGS THERE, NEVER HERE.** This
+`world/readings/replay-instrument-readings.md`. ADD NEW READINGS THERE, NEVER HERE.** This
 file is INJECTED WHOLE and bounded at 65,536 B; when the series was extracted on
 2026-09-15 it was already 60 B over that ceiling, which means the part arriving TRUNCATED
 was the tail — Steps 4 through 6, including the mandatory Step 4.5 stamp read-back
@@ -522,7 +522,7 @@ so it stops cycling. (Refs: g-115-1093, g-115-1104,
 agents/echo/reports/chronic-re-replay-encoding-gap-2026-05-22.md.)
 
 SCHEMA NOTE (verified 2026-05-27, g-115-1104; CORRECTED 2026-08-19, g-001-05,
-zeta/cc-02): this note used to read "there is NO stored `reconsolidation_updates`
+zeta): this note used to read "there is NO stored `reconsolidation_updates`
 field on pipeline records." That is FALSE as written and a reader who greps will
 find the field and distrust the rest of the note. Measured over the 588-record
 replay-candidate pool: `replay_metadata.reconsolidation_updates` is PRESENT on
@@ -625,7 +625,7 @@ For each strategy referenced during replay:
      "Update pattern signatures" read as a bare imperative is what makes this the
      easiest step in the skill to get wrong. `record-outcome` is a one-liner, the
      instruction sounds like bookkeeping, and there is no write-time complaint.
-     Measured 2026-07-31 (bravo, g-001-05, cc-05): three CORRECTED outcomes were
+     Measured 2026-07-31 (bravo, g-001-05): three CORRECTED outcomes were
      recorded against sig-40 — ACTIVE, validated, 6/6, accuracy 1.0 — for a batch
      whose instances belonged to a DIFFERENT class, driving it to 6/9 = 0.667 in one
      turn. Two disqualifying signals were already in hand and neither was consulted:
@@ -718,7 +718,7 @@ both the whole-object write and the per-id read-back below, compares the stored
 VALUES, and emits `stamped`/`verified` counts as JSON (`--dry-run` previews).
 It does NOT read `encoded_via_chronic`, so apply the skip above to the ids you pass it.
 The pseudocode below is its SPEC. The wrapper shipped 2026-08-25, but this step never
-named it, so occurrence 135 (bravo, hostname cc-05, 2026-09-16) hand-rolled
+named it, so occurrence 135 (bravo, 2026-09-16) hand-rolled
 the loop again, and the wrapper's own author wrote that copy.
 
 ```
@@ -770,7 +770,7 @@ list reveals. Do NOT substitute it for the per-id loop above to save N calls: th
 is the natural optimization and it is precisely what breaks. The per-id
 `pipeline-read.sh --id` above is the correct instrument because record identity
 does not depend on any field this step writes. (guard-1755; measured 2026-08-07,
-echo, cc-03, g-001-05: "stamped 10, verified 0" with all ten writes landed, where
+echo, g-001-05: "stamped 10, verified 0" with all ten writes landed, where
 the repair invited by M=0 is a re-stamp that double-increments `replay_count` on
 ten healthy records and pushes them toward the `>= 5` archive cap early.)
 ```
@@ -780,7 +780,7 @@ LLM-side skip AND the endpoint's `next_review_date` source-level skip
 (defense-in-depth, mirroring the dual Step-1 / Step-3.6 chronic-skip pattern).
 
 **Why the read-back is mandatory: a dropped stamp is self-concealing.** Measured
-2026-08-05 (alpha, g-001-05, cc-04): of the 10 candidates replayed on 2026-08-02,
+2026-08-05 (alpha, g-001-05): of the 10 candidates replayed on 2026-08-02,
 **8 carried `last_replayed=2026-08-02` and 2 still read `2026-07-16`** — two stamps
 silently did not land. Both unstamped records were back in the very next batch,
 consuming 2 of that cycle's 10 slots (20% of the replay budget) re-reviewing

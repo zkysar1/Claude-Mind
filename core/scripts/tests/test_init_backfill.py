@@ -168,6 +168,7 @@ WORLD_GUARDED_TARGETS = [
     '$WORLD/program.md',
     '$WORLD/board/$channel.jsonl',
     '$WORLD/changelog.jsonl',
+    '$WORLD/deletions.jsonl',
 ]
 
 

@@ -1,7 +1,4 @@
-# domain-leak-exempt: remote object-store transport codec — the S3 header /
-# metadata names it manipulates (ContentEncoding, x-amz-meta-*) are functional
-# infrastructure for the own-cloud storage tier, not domain examples.
-"""Transport codec for own-cloud governed-store objects (g-358-11).
+"""Transport codec for own-cloud governed-store objects ().
 
 WHY THIS EXISTS. Every byte of every governed store crosses the wire raw:
 `OwnCloudBackend` stores plain JSONL/YAML and `_refresh` GETs the WHOLE
@@ -15,7 +12,7 @@ keeps DECODED bytes, so nothing above the backend changes).
 
 THE ONE-SEAM CONTRACT (why the codec is its own module rather than a few
 lines in the backend): several callers read or write governed objects with a
-raw boto3 client instead of the backend (the sync sweep, the persistence
+raw SDK client instead of the backend (the sync sweep, the persistence
 read-back in the aspirations endpoint, worker_stall, tree audits ...). Every
 one of them must decode exactly the way the backend decodes, or a reader
 left raw parses gzip as text the day the writer flips. So they import
@@ -51,8 +48,8 @@ backend (its env_id) and appends to the peer's `world/board/<channel>.jsonl`
 — an allowlisted store — with THIS box's writer. A boolean "on" would therefore
 encode a peer deployment's board the moment we flipped, and a peer box still on
 the pre-codec reader would parse gzip bytes as JSONL. Scoping the flip to named
-env-ids makes the cross-deployment case safe by construction: `ayoai-mind`
-flips when ITS fleet has attested; `claude-mind` is added only when that
+env-ids makes the cross-deployment case safe by construction: this deployment's id
+flips when ITS fleet has attested; a peer's id is added only when that
 deployment's readers have. A legacy boolean value ("1", "true") names no env
 and so encodes NOTHING — the fail-safe direction. This module ships
 reader-first (the g-328-39 ordering — reader-capable code on every box AND
@@ -82,15 +79,15 @@ from typing import Optional
 
 GZIP_MAGIC = b"\x1f\x8b"
 CONTENT_ENCODING_GZIP = "gzip"
-# S3 user-metadata keys. boto3 sends `Metadata={"plain-md5": ...}` and S3
-# stores/returns it as the `x-amz-meta-plain-md5` header; boto3 hands it back
+# S3 user-metadata keys. the SDK sends `Metadata={"plain-md5": ...}` and S3
+# stores/returns it as the `x-amz-meta-plain-md5` header; the SDK hands it back
 # LOWERCASED under response["Metadata"], so read with these exact keys.
 META_PLAIN_MD5 = "plain-md5"
 META_CODEC = "codec"
 
-# Writer flag (unit 3 of g-358-11): a comma/space-separated list of
-# environment-ids whose readers are attested gzip-ready ("ayoai-mind",
-# "ayoai-mind,claude-mind", or "*"). Read per call, never cached at import:
+# Writer flag (unit 3 of ): a comma/space-separated list of
+# environment-ids whose readers are attested gzip-ready ("env-a",
+# "env-a,env-b", or "*"). Read per call, never cached at import:
 # the daemon and every CLI must see a flip without a restart, exactly like
 # GATE_FIRINGS_SEGMENTED. (A daemon inherits its env at spawn, so a flip in
 # .claude/settings.json reaches an already-running daemon only after it is
@@ -115,10 +112,10 @@ _LEGACY_TRUTHY = {"1", "true", "yes", "on"}
 # does not need a second edit here.
 #
 # `world/board/*.jsonl` is DELIBERATELY ABSENT — a decision since 2026-10-13
-# (g-358-13), not a wait for attestations: both downstream readers are
+# (), not a wait for attestations: both downstream readers are
 # attested and the pattern still stays out. The property it protects: a
 # changed board is refreshed by pulling only the bytes appended since the last
-# pull (OwnCloudBackend._range_tail_pull, g-358-17; the board is in
+# pull (OwnCloudBackend._range_tail_pull, ; the board is in
 # _RANGE_TAIL_STORES), and an encoded object cannot be tail-pulled — the tail
 # of a gzip stream is not a suffix of the plaintext mirror. Admitting the board
 # would turn every pull of a changed board, on every box, from a delta into a
@@ -127,28 +124,28 @@ _LEGACY_TRUTHY = {"1", "true", "yes", "on"}
 # 0.55 GB of PUT per 24 h, 1.1% of the fleet total, on a path with no
 # per-byte egress charge since the own-cloud cutover. Re-open only when the
 # board's measured PUT cost outweighs the pull cost its encoding adds, and
-# measure both first; the standing trigger is the g-358-183 U9 re-census of
+# measure both first; the standing trigger is the  U9 re-census of
 # coordination PUT bytes against its 200 MB target. If it reads NOT MET, price
-# an object-size lever that keeps plain objects before gzip (g-358-253, sub-day
+# an object-size lever that keeps plain objects before gzip (, sub-day
 # rotation of the board segments: a board PUT re-sends the whole segment, so
 # segment size is the lever; PUT side priced 2026-10-13, read side not
-# measured). Figures: g-358-13 progress_note, marker
+# measured). Figures:  progress_note, marker
 # bravo-cc05-20261013-it324-decision-hold-board-gzip. Secondary, and not the
 # reason: a pre-codec peer posting into an encoded board fails LOUD (its strict
 # utf-8 read raises before any PUT).
 DEFAULT_ALLOWLIST = (
     "world/aspirations.jsonl",
     "world/reasoning-bank.jsonl",
-    "world/reasoning-bank-*.jsonl",      # date segments + counters sidecar (g-358-05)
+    "world/reasoning-bank-*.jsonl",      # date segments + counters sidecar ()
     "world/guardrails.jsonl",
     "world/guardrails-*.jsonl",
     "world/pipeline.jsonl",
-    "world/retrieval-trace-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].jsonl",  # date segments (g-358-220), EXACT shape —
+    "world/retrieval-trace-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].jsonl",  # date segments (), EXACT shape —
         # same store and no-peer-read class as the legacy key below; never a -* glob
-    "world/retrieval-trace.jsonl",       # g-358-68: 9.74x measured (13,763,662 -> 1,413,219 B
+    "world/retrieval-trace.jsonl",       # : 9.74x measured (13,763,662 -> 1,413,219 B
                                          # at DEFAULT_LEVEL), ~6.1 GB/day on one key. Local
                                          # instrumentation with no peer-read surface, so it
-                                         # falls in g-358-13's safe class — unlike the board
+                                         # falls in 's safe class — unlike the board
                                          # below, no other deployment reads it.
     "meta/gate-firings.jsonl",
     "meta/gate-firings-*.jsonl",         # date segments (GATE_FIRINGS_SEGMENTED)
@@ -272,7 +269,7 @@ def decode(body: bytes, *, content_encoding: Optional[str] = None,
 
 
 def decode_response(resp: dict, key: str = "") -> bytes:
-    """Decode a boto3 get_object response in one call (reads the Body)."""
+    """Decode an SDK get_object response in one call (reads the Body)."""
     body = resp["Body"].read()
     return decode(body, content_encoding=resp.get("ContentEncoding"),
                   metadata=resp.get("Metadata"), key=key)

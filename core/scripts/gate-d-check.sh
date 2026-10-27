@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: Gate D master flag-check — references the GATE_D_* flag
-# namespace and the gate-d-kill kill-file path by design (functional experiment seam).
-#
 # gate-d-check.sh — Gate D master flag check (DORMANT until omni flips the flag).
 # Binding spec: Gate D methodology §4.4 / R4 (RATIFIED 2026-06-10) + Addendum A
 # amendment 4 (omni, 2026-06-11: agent allowlist — settings.json env is repo-wide,

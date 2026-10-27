@@ -101,7 +101,7 @@ window is shorter than its caller's cadence is blind for the rest). So the scan 
 - The directive reuses the `— ESCALATION REQUIRED (g-` headline, so the one predicate in
   `worker-loop/SKILL.md` Phase -0.3 covers it beside the merge-wedge lanes.
 
-## Replay (2026-10-19, cc-15, `uname -r` 6.8.0-142-generic)
+## Replay (2026-10-19, `uname -r` 6.8.0-142-generic)
 
 Window 2026-09-19T13:00:38Z to `ad01793f9b`; 3,065 non-merge candidate commits, all
 scanned; 2,765 index and 2,548 journal sections; 5,676,806 rows parsed, none without an

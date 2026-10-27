@@ -59,7 +59,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "core" / "scripts"))
 import _verify_corpus  # noqa: E402
 
 # Floors below which the scan has collapsed and its zero means nothing.
-# Set well under the measured values (797 literal pins / 40 targets on cc-08)
+# Set well under the measured values (797 literal pins / 40 targets on a fleet box)
 # so ordinary corpus churn never trips them, but a broken resolver does.
 MIN_CHECKS = 200
 MIN_TARGETS = 15

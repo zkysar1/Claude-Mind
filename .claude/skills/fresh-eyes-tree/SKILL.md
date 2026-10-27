@@ -138,7 +138,7 @@ Read the inputs. Cache each result so Phase 3 can synthesize without re-reading.
 # finding already investigated and closed.
 #
 # ⚠ THIS STEP WAS UNREACHABLE AS WRITTEN — TWO INDEPENDENT DEFECTS, EITHER
-# SUFFICIENT ALONE (measured 2026-08-11, alpha, cc-04, Linux 6.8.0-136-generic).
+# SUFFICIENT ALONE (measured 2026-08-11, alpha, Linux 6.8.0-136-generic).
 # (1) `tree-read.sh --node` RETURNS METADATA ONLY — key/file/summary/depth/
 # confidence — at every depth. It NEVER returns the body, so "capture ALL
 # Decision Rules" and "every paragraph containing RETRACTED" were satisfiable

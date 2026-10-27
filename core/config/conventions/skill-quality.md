@@ -97,7 +97,7 @@ floors fire on a mixture nobody can reconstruct.
   `MIND_JUDGE_MODEL`; otherwise `"unknown"`. It is deliberately NOT inferred
   from `CLAUDE_CODE_SUBAGENT_MODEL`: that names the SUBAGENT model while scoring
   runs on the MAIN loop, and the two genuinely differ (measured 2026-09-01 on
-  cc-04 — subagent env read `claude-opus-4-6` while the session ran
+  one box — subagent env read `claude-opus-4-6` while the session ran
   `claude-opus-5`). A confidently wrong judge is worse than an absent one,
   because it corrupts the exact comparison the field exists to enable
   (guard-1925).

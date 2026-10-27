@@ -130,7 +130,7 @@ _RC = re.compile(
 #
 # THE CONSEQUENCE OF THE SHAPE TEST IS THE WHOLE PREDICATE, and getting this wrong
 # would have made the gate worse than useless. Measured over 106,031 Bash calls in
-# 1.91 GB of transcripts (bravo, cc-05, uname -r 6.8.0-137-generic, 2026-08-14),
+# 1.91 GB of transcripts (bravo, uname -r 6.8.0-137-generic, 2026-08-14),
 # directly comparable to the 102,856-call survey quoted above:
 #
 #     broad "silenced scoring call"      24,927   23.509%   rejected, as before

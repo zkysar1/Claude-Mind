@@ -13,7 +13,7 @@ and must keep its meaning). So from D1 onward nothing renews the DDB runner leas
 and a D4 that runs past `runner_heartbeat`'s stale threshold (3900 s) loses it.
 Every fenced `agents/<agent>/**` write after that point fails `no_claim`.
 
-MEASURED 2026-09-15 (bravo, hostname cc-05, uname -r 6.8.0-139-generic): last good
+MEASURED 2026-09-15 (bravo, uname -r 6.8.0-139-generic): last good
 tick 16:59:38, stop started 17:07:35, lease lapsed ~18:04:38. Consolidate Step 2.6
 `experience-archive.sh` returned `{"error":"no_claim"}` and the Step 9 handoff build
 returned `write_failed`, so the stop produced NO handoff and the next `/start`

@@ -259,7 +259,7 @@ def _collect_companion_script_dates(ctx, skill_names, forged_skills):
     # could only ever run on paths the GLOB had already found — and the glob
     # enumerates by what the local read-through cache holds, so an ABSENT peer's
     # diary was never enumerated and therefore never materialized. Measured on
-    # cc-02 at filing: 1 of 5 agents present cold. Enumerating from a roster is
+    # a fleet box at filing: 1 of 5 agents present cold. Enumerating from a roster is
     # the half ensure_local structurally cannot supply.
     #
     # No base is passed: in production ctx.paths.agents_root IS _paths

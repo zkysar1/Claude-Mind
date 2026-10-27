@@ -37,7 +37,7 @@ Usage:
   python3 core/scripts/skill-quality-cohort-report.py --quality-threshold 0.5 --use-threshold 5
   python3 core/scripts/skill-quality-cohort-report.py --since 30d  # usage window (passed to Layer 2)
 
-Knowledge tree: world/knowledge/tree/system/system-constraints-loop/skill-telemetry-signal-master-plan.md
+Knowledge tree: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md
 """
 import os
 import sys

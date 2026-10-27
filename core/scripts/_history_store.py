@@ -431,7 +431,7 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     # manifest was rewritten to encoding=dropped by a metadata-only vacuum no
     # longer points at existing storage — inheriting that encoding would
     # publish a fresh manifest whose restore() raises, while history-save
-    # still exits 0 (: 115/171 newest manifests dropped on cc-03).
+    # still exits 0 (: 115/171 newest manifests dropped on a fleet box).
     # A dropped prior falls through to the encode path below, where the same
     # encoding check makes can_try_delta false and the save writes a fresh
     # full blob — the pre-vacuum content is re-anchored, restore works again.

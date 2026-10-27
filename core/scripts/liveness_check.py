@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: names the own-cloud team-state shard path + STORAGE_BACKEND,
-# which are framework infrastructure identifiers, not domain content.
 """liveness_check.py — decide whether an agent is ALIVE, DORMANT, or UNKNOWN by
 combining the pushed ``last_active`` snapshot with an INHERENTLY-FRESH signal.
 
@@ -22,7 +20,7 @@ under the Mind/Body split (g-306-132-e):
     ``_team_state.read_shard_authoritative``). Only the mind's own heartbeat
     writes this value, so a Body cannot forge it.
   * BODY activity — the shard OBJECT's last WRITE time (``fetch_fresh_signal``):
-    own-cloud -> S3 ``LastModified`` of ``team-state/agents/<agent>.yaml`` (boto3
+    own-cloud -> S3 ``LastModified`` of ``team-state/agents/<agent>.yaml`` (SDK
     HEAD; guard-1052); local -> the shard file's mtime (no sync layer).
 
 Originally (g-115-2149) only the object time existed and it stood in for
@@ -61,7 +59,7 @@ freshness as the sole input. Measured on `meta-tiebreaker`: retired_at
 17:08:19, authoritative-store push 17:08:20, verdict "alive" 2.8h later.
 
 ``decide_liveness`` is a PURE function (no IO) so it is unit-testable without a
-backend; the boto3 / mtime fetch lives in ``main`` behind ``fetch_fresh_signal``,
+backend; the SDK / mtime fetch lives in ``main`` behind ``fetch_fresh_signal``,
 and the tombstone read behind ``fetch_retirement_tombstone``.
 """
 import argparse
@@ -170,7 +168,7 @@ def decide_liveness(last_active_iso, fresh_signal_iso, threshold_hours=DEFAULT_T
 
     # The provenance travels WITH the age it qualifies, in every verdict. Found by
     # /fresh-eyes-code on this goal's own diff: without it, a consumer reading
-    # authoritative_last_active_age_min faces exactly the ambiguity g-306-138 set
+    # authoritative_last_active_age_min faces exactly the ambiguity  set
     # out to remove — a number with no way to tell whether the value behind it came
     # from the store of record or from a failed-open mirror. main() used to bolt the
     # field on afterwards, which left the PURE function (the one goal-selector calls
@@ -190,7 +188,7 @@ def decide_liveness(last_active_iso, fresh_signal_iso, threshold_hours=DEFAULT_T
     # authorise different things: dormant means quiet and may come back, retired
     # means gone. Consumers testing `verdict == "dormant"` (goal-selector's
     # _liveness_confirms_dormant) therefore get False and keep goals routed —
-    # the fail-safe direction (g-115-3702).
+    # the fail-safe direction ().
     if retired_entry:
         ra = str(retired_entry.get("retired_at") or "unknown")
         by = str(retired_entry.get("retired_by") or "unknown")
@@ -202,7 +200,7 @@ def decide_liveness(last_active_iso, fresh_signal_iso, threshold_hours=DEFAULT_T
                 **base}
 
     # A ROW STAMPED BY ANOTHER AGENT CANNOT CERTIFY ITS OWN SUBJECT ALIVE
-    # (g-115-6410, guard-3604). team-state-clear-in-flight.sh sets
+    # (, guard-3604). team-state-clear-in-flight.sh sets
     # `last_active = now` and then stamps `row_updated_by = <the clearer>`
     # (_team_state.make_clear_in_flight_modifier -> stamp_row_metadata), so
     # policing a DORMANT peer's stranded claim makes that peer read fresh for a
@@ -263,8 +261,8 @@ def decide_liveness(last_active_iso, fresh_signal_iso, threshold_hours=DEFAULT_T
 
     # The local last_active is stale or absent. Prefer the AUTHORITATIVE VALUE of
     # last_active over the shard object's write time: the value is mind-liveness,
-    # the object time is only body activity (g-306-132-e). A fresh authoritative
-    # value settles it — this is the local-mirror-lag case g-115-2149 fixed, now
+    # the object time is only body activity (-e). A fresh authoritative
+    # value settles it — this is the local-mirror-lag case  fixed, now
     # answered with a signal that a worker Body cannot forge.
     if ala_age is not None and ala_age <= thr:
         # ...but ONLY when the value actually came from the authoritative store.
@@ -273,10 +271,10 @@ def decide_liveness(last_active_iso, fresh_signal_iso, threshold_hours=DEFAULT_T
         # fresh-looking value here may be the same mirror the fast path just found
         # stale. Promoting it would assert "the local mirror lagged" using a value
         # read FROM that mirror — a false ALIVE for an agent whose mirror was
-        # pulled recently but has since died, which is the class g-306-132-e
+        # pulled recently but has since died, which is the class -e
         # closed, re-entering through the error path. UNKNOWN is the fail-safe
         # answer that goal-selector._liveness_confirms_dormant does not act on, so
-        # the goals stay routed (g-306-138).
+        # the goals stay routed ().
         if authoritative_provenance == "local-mirror":
             return {"verdict": "unknown", "signal": None,
                     "reason": (f"a fresh last_active VALUE ({_fmt_age(ala_age)} ago) was found, but it "
@@ -296,7 +294,7 @@ def decide_liveness(last_active_iso, fresh_signal_iso, threshold_hours=DEFAULT_T
         # A fresh shard OBJECT with a STALE authoritative last_active VALUE is the
         # Mind/Body split: something on that box is writing the shard (a worker
         # Body, a sync, a merge) while the mind's own heartbeat has aged out. That
-        # is NOT evidence of life, so it must not return "alive" — the g-306-132-e
+        # is NOT evidence of life, so it must not return "alive" — the -e
         # defect. It is not evidence of death either, so it must not return
         # "dormant": guard-1042 forbids concluding dormant from a stale last_active
         # on a write-frozen box, and "dormant" is the one verdict
@@ -321,7 +319,7 @@ def decide_liveness(last_active_iso, fresh_signal_iso, threshold_hours=DEFAULT_T
     # within the threshold must NEVER be concluded dormant):
     #   * fresh signal AVAILABLE but stale  -> both authoritative signals say old
     #     -> DORMANT (a supported negative conclusion).
-    #   * fresh signal UNAVAILABLE (None — boto3 failed, no creds, shard absent)
+    #   * fresh signal UNAVAILABLE (None — SDK failed, no creds, shard absent)
     #     -> we could not verify -> UNKNOWN. Concluding DORMANT here would be a
     #     false-dormant on a transient fetch failure, the exact defect this fixes.
     if fs_age is not None:
@@ -342,7 +340,7 @@ def fetch_owncloud_shard_lastmodified(agent, world_dir):
 
     Ground-truth cross-box freshness per guard-1052: the object's LastModified is
     when the peer's box actually PUT the shard, immune to local-mirror staleness.
-    Fail-quiet: any error (no creds, boto3 missing, key absent) returns None so
+    Fail-quiet: any error (no creds, SDK missing, key absent) returns None so
     the caller degrades to UNKNOWN rather than a false verdict."""
     try:
         here = os.path.dirname(os.path.abspath(__file__))
@@ -353,10 +351,10 @@ def fetch_owncloud_shard_lastmodified(agent, world_dir):
         shard = os.path.join(world_dir, "team-state", "agents", f"{agent}.yaml")
         key = be._s3_key(shard)
         bucket = os.environ["STORAGE_S3_BUCKET"]
-        # The backend's OWN client, never a fresh boto3.client: that one used
+        # The backend's OWN client, never a fresh SDK client: that one used
         # the default credential chain and ignored the endpoint override, so
         # after a store cutover it would keep heading the old store (the
-        # stale-caller class, g-372-01).
+        # stale-caller class, ).
         head = be.s3.head_object(Bucket=bucket, Key=key)
         return head["LastModified"].astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
     except Exception as e:  # noqa: BLE001 — fail-quiet by design
@@ -466,7 +464,7 @@ def fetch_retirement_tombstone(agent, world_dir):
 
 
 def fetch_row_stamp(agent, world_dir):
-    """The shard row's ``row_updated_by`` (last writer), or None (g-115-6410).
+    """The shard row's ``row_updated_by`` (last writer), or None ().
 
     Feeds ``decide_liveness``'s cross-stamp guard. Deliberately a LOCAL shard
     read and NOT a store read: the whole point of the fast path is that a
@@ -528,7 +526,7 @@ def main(argv=None):
         #
         # --backend is passed to fetch_fresh_signal ONLY. The last_active read
         # dispatches on STORAGE_BACKEND inside the shared primitive and takes no
-        # backend argument (g-306-138) — see the note in its docstring.
+        # backend argument () — see the note in its docstring.
         auth_la_iso, auth_la_prov = fetch_authoritative_last_active_with_provenance(
             args.agent, args.world_dir)
         fresh_iso = fetch_fresh_signal(args.agent, args.world_dir, args.backend)
@@ -539,7 +537,7 @@ def main(argv=None):
 
     # Same reasoning, same cost, for the cross-stamp guard: a row stamped by
     # another agent reads FRESH, so this must be available precisely on the
-    # fast path it disqualifies (g-115-6410). The fetch gate above deliberately
+    # fast path it disqualifies (). The fetch gate above deliberately
     # stays unchanged — a cross-stamped fresh row returns "unknown" from the
     # guard before ala/fs are consulted, so it still pays no store read.
     row_stamp = fetch_row_stamp(args.agent, args.world_dir)

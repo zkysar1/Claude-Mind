@@ -92,7 +92,7 @@ Each tree node entry includes `match_channel` (how it was matched) and `match_sc
    read `if key_lower == cat_lower:`); separators are NOT normalized.** So
    `"test coverage illusions"` does not earn the exact-key channel for the node
    keyed `test-coverage-illusions`; it falls through to word-prefix/concept.
-   Measured 2026-08-04 (cc-04): that node ranks **#1 at 6.80** for the
+   Measured 2026-08-04: that node ranks **#1 at 6.80** for the
    hyphenated form and **#7 at 4.30** for the space-separated one — the same
    query, ~2.5 points and 6 rank positions apart, on a 25-match corpus at
    `--top 25` (the no-op path, so MMR does not explain it).
@@ -234,7 +234,7 @@ so MMR cost only fires when the cap actually binds.
 Implementation: `_mmr_rerank` in `core/scripts/tree_match.py`.
 
 **What this means when you READ a `--top N` list** (measured g-306-183 /
-g-306-182, 2026-08-04, cc-04). The consequences below are the whole reason a
+g-306-182, 2026-08-04). The consequences below are the whole reason a
 correct MMR run keeps getting re-filed as a sort bug — read them before
 concluding the ranker is broken:
 

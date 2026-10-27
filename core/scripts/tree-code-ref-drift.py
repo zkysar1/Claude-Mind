@@ -12,6 +12,10 @@ REPORTS ONLY — never edits. The corrections need judgment: a moved line is
 mechanical, but a stale behavioural claim is not, and auto-rewriting the line
 number would preserve the wrong prose around it.
 
+Sibling: `tree-repo-path-check.py` asks the question before this one — does a
+cited repo PATH still exist on the default branch at all, and if not, where did
+git history say it went. It reuses this file's repo roots and exempt marker.
+
 THE ZERO MUST BE INTERPRETABLE (guard-1641 / guard-467 / guard-1214). A scanner
 that resolves nothing reports "0 drift" exactly like a clean corpus does. So the
 report always carries a positive control: how many refs RESOLVED to a real file

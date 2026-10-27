@@ -30,12 +30,23 @@
 # DO NOT INLINE BACK into stop-hook.sh or session-save-id.sh — drift between
 # the two copies was the bug class this extraction prevents.
 #
+# ACTION (): a legacy .active-agent-<SID> file is deleted. A
+# per-session dir is never deleted where it stands: it is MOVED to
+# core/logs/stale-sessions/<agent>.<SID>/ with a RECEIPT listing its files and
+# the mv that restores it, and deleted from there after _STALE_KEEP_DAYS, once
+# every RECEIPT / RECEIPT.* inside it is logged with size and sha256 to
+# core/logs/stale-session-sweep.log. Both callers discard this script's
+# output, so that log is the record.
+#
 # OBSERVER-MODE NOTE: assistant/reader sessions write neither
 # running-session-id (signal 2) nor a runner heartbeat (signal 3), so for
-# them signal 1 (mtime>24h) is effectively the sole signal. The CALLER is
-# responsible for refreshing mtime on its own binding before invoking this
-# script — see stop-hook.sh's `touch -c` immediately above its invocation.
-# Without that touch, a 24h+ observer session would delete its own binding.
+# them signal 1 (no file in the session dir changed in 24h) is the only
+# signal. stop-hook.sh's `touch -c` refreshes only the LEGACY
+# .active-agent-<SID> file, never a sessions/<SID>/ dir, so an assistant or
+# reader session left open but idle for 24h reads exactly like a dead one. On
+# 2026-10-05 that took bravo 1d2e91a2's binding and scratch while it was still
+# open. That is why the dir is moved aside, not deleted: a person restores it
+# with the mv line in its RECEIPT, within _STALE_KEEP_DAYS.
 
 set -uo pipefail
 
@@ -110,7 +121,7 @@ _should_delete_binding() {
     #
     # Fails CLOSED, matching check-upstream.sh:170-178 (missing foreign
     # agent-state => UNKNOWN => refuse) and the risk asymmetry: over-sweeping
-    # rm -rf's a live session dir plus its co-located checkpoint/scratch,
+    # moves a live session dir aside, co-located checkpoint/scratch included,
     # under-sweeping leaves a stale dir for 's lane to reap.
     _has_residency_marker "$_BA" || return 1
     # Signal 2: running-session-id absent OR doesn't match the bound SID
@@ -181,8 +192,8 @@ _preserve_unmerged_body_wm() {
     local _STAGE_DIR
     _STAGE_DIR="$(_agent_dir "$_BA")/session/pending-body-merges"
     # : the capture-eviction ARCHIVE (wm_write.py append_slot copies each
-    # evicted capture beside the Body WM) must leave with it, because the rm -rf
-    # after this function is otherwise its delete. Staged BEFORE the merged return:
+    # evicted capture beside the Body WM) must leave with it, because the sweep
+    # after this function otherwise deletes it. Staged BEFORE the merged return:
     # a merged Body's WM is already consolidated, but nothing ever folded its
     # archive. Not a merge input — body-merge never reads it — so it only needs to
     # land before the trigger to keep "trigger last" true of everything staged.
@@ -264,11 +275,105 @@ for _AF in "$PROJECT_ROOT"/.active-agent-*; do
     fi
 done
 
+# ─── Session-dir move-aside () ────────────────────────────────────
+# The sweep below MOVES a stale session dir out of the sessions tree and never
+# deletes it where it stands; _reap_stale_sessions deletes it from the
+# quarantine after _STALE_KEEP_DAYS. Why: the OBSERVER-MODE NOTE at the top
+# (an idle open session reads as dead), and archive-before-delete (this sweep
+# runs from OTHER sessions, so it is not an owner cleaning its own scratch).
+#
+# core/logs/ is gitignored, outside every synced root, and on the same volume
+# as agents/, so the move is one rename: a dir is either still in place or
+# fully moved, with the RECEIPT written into it first. An entry's age in the
+# quarantine is its dir's mtime, which that receipt write sets; a person
+# working inside an entry restarts its clock, the safe direction. The move adds
+# 9 characters to every path (agents/<a>/sessions/<sid>/ becomes
+# core/logs/stale-sessions/<a>.<sid>/); the deepest session path measured on
+# desktop-host 2026-10-22 was 196 characters, so 205, under Windows' 260.
+_STALE_ROOT="$PROJECT_ROOT/core/logs/stale-sessions"
+_STALE_LOG="$PROJECT_ROOT/core/logs/stale-session-sweep.log"
+_STALE_RECEIPT="RECEIPT.stale-session-sweep.txt"
+_STALE_KEEP_DAYS=7
+
+# Both callers discard this script's stdout and stderr (see the inert flag
+# below), so this log is the only record a reader can check.
+_stale_log() {
+    mkdir -p "$PROJECT_ROOT/core/logs" 2>/dev/null
+    printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" >> "$_STALE_LOG" 2>/dev/null || true
+}
+
+# Move session dir $2 (agent $1, SID $3) to the quarantine. Returns non-zero,
+# with the dir left where it is, when the receipt or the move fails.
+_quarantine_session_dir() {
+    local _BA="$1" _SD="$2" _SID="$3" _TO _N
+    _TO="$_STALE_ROOT/$_BA.$_SID"
+    [ -e "$_TO" ] && _TO="$_TO.$(date +%Y%m%dT%H%M%S)"
+    if ! mkdir -p "$_STALE_ROOT" 2>/dev/null; then
+        _stale_log "kept $_SD: cannot create $_STALE_ROOT"; return 1
+    fi
+    _N="$(cd "$_SD" && find . -type f | wc -l | tr -d ' ')"
+    if ! {
+        printf 'what: a session dir moved aside by cleanup-stale-bindings.sh (g-115-12044)\n'
+        printf 'when: %s\nagent: %s\nsid: %s\nfrom: %s\nto: %s\n' \
+            "$(date +%Y-%m-%dT%H:%M:%S)" "$_BA" "$_SID" "$_SD" "$_TO"
+        printf 'why: no file in it changed for 24h, running-session-id does not name it, and the runner heartbeat is stale or absent\n'
+        printf 'deleted: %s days after the move, by the same sweep, which first logs every RECEIPT in it, with size and sha256, to %s\n' \
+            "$_STALE_KEEP_DAYS" "$_STALE_LOG"
+        printf 'restore: only while the session is still open: mv "%s" "%s", then delete this file. An ended session put back there is moved aside again by the next sweep.\n' \
+            "$_TO" "$_SD"
+        printf 'files: %s\n' "$_N"
+        (cd "$_SD" && find . -type f ! -path "./$_STALE_RECEIPT") | sed 's|^\./|  |'
+    } > "$_SD/$_STALE_RECEIPT" 2>/dev/null; then
+        rm -f "$_SD/$_STALE_RECEIPT"
+        _stale_log "kept $_SD: cannot write its receipt"; return 1
+    fi
+    if ! mv -- "$_SD" "$_TO" 2>/dev/null; then
+        rm -f "$_SD/$_STALE_RECEIPT"
+        _stale_log "kept $_SD: moving it to $_TO failed"; return 1
+    fi
+    _stale_log "moved $_SD to $_TO ($_N files)"
+}
+
+# Delete quarantine entries older than _STALE_KEEP_DAYS. Every RECEIPT /
+# RECEIPT.* file in one is logged with its size and sha256 first, so no receipt
+# goes without a record (); an entry whose receipts cannot all be
+# listed or hashed is kept. Receipts count at ANY depth, because sessions keep
+# them inside scratch/; the name test is temp-drain-purge.sh's
+# _has_archive_receipt (-iname 'RECEIPT' -o -iname 'RECEIPT.*').
+_reap_stale_sessions() {
+    local _E _F _L _SZ _SUM _bad _any
+    for _any in "$_STALE_ROOT"/*; do break; done
+    [ -e "${_any:-}" ] || return 0      # no quarantine, or an empty one: no spawn
+    while IFS= read -r _E; do
+        case "$_E" in "$_STALE_ROOT"/?*) ;; *) continue ;; esac
+        if ! _L="$(find "$_E" -type f \( -iname 'RECEIPT' -o -iname 'RECEIPT.*' \) 2>/dev/null)"; then
+            _stale_log "kept ${_E##*/}: its receipts could not all be listed"; continue
+        fi
+        _bad=""
+        while IFS= read -r _F; do
+            [ -n "$_F" ] && [ "$_F" != "$_E/$_STALE_RECEIPT" ] || continue
+            if _SZ="$(wc -c < "$_F" 2>/dev/null)" && _SUM="$(sha256sum < "$_F" 2>/dev/null)"; then
+                _stale_log "receipt ${_E##*/}/${_F#"$_E"/} size ${_SZ//[[:space:]]/} sha256 ${_SUM%% *}"
+            else
+                _bad=1
+            fi
+        done <<< "$_L"
+        if [ -n "$_bad" ]; then
+            _stale_log "kept ${_E##*/}: a receipt in it could not be read"; continue
+        fi
+        if rm -rf -- "$_E" 2>/dev/null && [ ! -e "$_E" ]; then
+            _stale_log "deleted ${_E##*/}: moved aside more than ${_STALE_KEEP_DAYS} days ago"
+        else
+            _stale_log "could not fully delete ${_E##*/}; what is left is retried once it is ${_STALE_KEEP_DAYS} days old again"
+        fi
+    done < <(find "$_STALE_ROOT" -mindepth 1 -maxdepth 1 -type d -mmin +$((_STALE_KEEP_DAYS * 1440)) 2>/dev/null)
+}
+
 # Phase 2.6 sweep: agents/<name>/sessions/<sid>/binding.yaml.
-# Same 3-signal predicate. On delete, removes the entire per-session dir
-# so co-located scratch / iteration-checkpoint / watchdog-prev-state stale
-# crumbs go with it (they were the per-session-dir purpose — none survives
-# a stale-binding sweep).
+# Same 3-signal predicate. On a match the entire per-session dir is moved
+# aside (_quarantine_session_dir), so co-located scratch / iteration-checkpoint
+# / watchdog-prev-state crumbs leave the sessions tree with it, and come back
+# with it if a person restores it.
 for _ASR in "$(_agents_root)"/*; do
     [ -d "$_ASR" ] || continue
     _BA="${_ASR##*/}"
@@ -317,8 +422,8 @@ for _ASR in "$(_agents_root)"/*; do
         #
         # DELIBERATELY NOT WIDENED to every binding-less dir. The abrupt-death
         # shape (binding gone, no summary) carries no closure proof, and the risk
-        # asymmetry in the header is one-directional — over-sweeping rm -rf's a
-        # live session dir plus its co-located checkpoint and scratch, while
+        # asymmetry in the header is one-directional — over-sweeping moves a
+        # live session dir aside, co-located checkpoint and scratch included, while
         # under-sweeping merely leaves cruft for 's lane. When in
         # doubt, leave it. The inverse residual (binding PRESENT, nothing else
         # written) is the separate one named at the mtime check below.
@@ -347,7 +452,7 @@ for _ASR in "$(_agents_root)"/*; do
         #
         # Strictly MORE conservative than the old check — it keeps a superset —
         # which is the sanctioned direction per the risk asymmetry above:
-        # over-sweeping rm -rf's a live session dir, under-sweeping merely leaves
+        # over-sweeping moves a live session dir aside, under-sweeping merely leaves
         # a stale dir for 's lane to reap.
         #
         # RESIDUAL, stated rather than papered over: a session that writes NOTHING
@@ -360,9 +465,9 @@ for _ASR in "$(_agents_root)"/*; do
             _preserve_unmerged_body_wm "$_BA" "$_SD" "$_BIND_SID"
             # Stamp the Body CLOSED before its dir goes ( item c).
             # NOT for the manifest's sake -- that file is inside $_SD and about
-            # to be deleted, so closing it is pointless. The load-bearing effect
+            # to leave with it, so closing it is pointless. The load-bearing effect
             # is the CARRIER MIRROR in session/ (singular, syncable), which
-            # SURVIVES this rm -rf and is what worker_stall.py actually reads.
+            # SURVIVES the move-aside and is what worker_stall.py actually reads.
             # Without this, every reap mints a permanent orphan carrier reading
             # `active` that the stall probe counts as a live stall forever
             # (measured: 78777e3c and a7fe3fd4 on cc-10, which unit 1 correctly
@@ -386,7 +491,7 @@ for _ASR in "$(_agents_root)"/*; do
             # assistant session dir has no manifest and needs no subprocess to
             # say so — but it ALSO skipped the one population that still
             # alerts. The manifest lives inside $_SD and dies with it; the
-            # CARRIER lives in session/ (singular), survives this rm -rf, and is
+            # CARRIER lives in session/ (singular), survives the move-aside, and is
             # what worker_stall actually reads. So a session whose manifest was
             # already gone got no carrier repair at all, which is exactly unit
             # 1's own "no manifest left to close" note (78777e3c, a7fe3fd4 on
@@ -415,16 +520,17 @@ for _ASR in "$(_agents_root)"/*; do
                     *-push-failed) echo "[cleanup-stale-bindings] WARN: ${_BIND_SID} (${_BA}) closed LOCALLY but its push did NOT reach peers (${_CBL_OUT}); peers keep reading the old state and nothing retries" >&2 ;;
                 esac
             fi
-            rm -rf "$_SD"
+            _quarantine_session_dir "$_BA" "$_SD" "$_BIND_SID"
         fi
     done
 done
+_reap_stale_sessions
 
 # ─── Orphan-carrier reconcile pass ( unit 25) ──────────────────────
 # The sweep above iterates SESSION DIRS, so it can only repair a carrier whose
 # dir still exists at reap time. A carrier whose dir is ALREADY gone is never
 # revisited by it — and that is the steady state, because the carrier lives in
-# session/ (singular) and deliberately SURVIVES the rm -rf. Measured on cc-03
+# session/ (singular) and deliberately SURVIVES the move-aside. Measured on cc-03
 # 2026-09-12: 3 carriers reading `active` with no session dir, the oldest 20
 # days, all three permanently invisible to the loop above while the stall probe
 # counted each as a live stall. unit 24 taught close_body_late to repair them and
@@ -457,7 +563,7 @@ for _ASR in "$(_agents_root)"/*; do
         # FRESHNESS REFUSAL, and it is the safety gate, not an optimisation: a
         # live Body rewrites its carrier every tick, so a recently-written
         # carrier means something is still running even if its dir went missing
-        # (the "over-sweeping rm -rf's a live session dir" hazard this script
+        # (the "over-sweeping moves a live session dir aside" hazard this script
         # warns about twice). Refuse it and let the next tick speak.
         [ -n "$(find "$_HB" -mmin -60 -print -quit 2>/dev/null)" ] && continue
         # Pre-filter so an already-reconciled carrier costs no subprocess. Only a

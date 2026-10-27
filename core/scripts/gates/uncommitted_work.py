@@ -155,7 +155,7 @@ def get_undelivered_framework_files(repo_path: Path) -> List[str]:
     # and @{u} name different commits while their TREES are byte-identical. The
     # three-dot diff below then reports every file changed since the merge-base --
     # files already present on origin -- so fully-delivered content reads as
-    # undelivered and blocks every close. Measured live 2026-08-31 (bravo/cc-05):
+    # undelivered and blocks every close. Measured live 2026-08-31 (bravo):
     # a 12-iteration integrate wedge resolved by taking upstream's exact file, after
     # which the resolved blob hashed identically to origin/main.
     #

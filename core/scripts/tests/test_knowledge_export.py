@@ -562,6 +562,43 @@ def test_build_bundle_healthy_world_reports_no_degradation(tmp_path: Path) -> No
     assert status == {}
 
 
+def test_a_vessel_shaped_world_exports_everything_the_resident_filed(tmp_path: Path) -> None:
+    """, through the real readers. A vessel's note tools write the topic slug as the
+    category and file the note under intelligence/<slug>.md, so the allowlist is
+    {intelligence, execution} and holds no slug. Everything the resident filed must still be
+    shown, the birth plant (a stamped rule that cites its goal) must not, and the store counts
+    must equal what the resident filed."""
+    slug = "honeybee-quorum-dispersion"
+    world = tmp_path / "world"
+    tree_dir = world / "knowledge" / "tree"
+    (tree_dir / "intelligence").mkdir(parents=True)
+    (tmp_path / "agents" / "aria").mkdir(parents=True)
+    nodes = {
+        "intelligence": {"file": "world/knowledge/tree/intelligence.md", "summary": "What I know."},
+        "execution": {"file": "world/knowledge/tree/execution.md", "summary": "How I act."},
+        "system": {"file": "world/knowledge/tree/system.md", "summary": "Plumbing."},
+        slug: {"file": f"world/knowledge/tree/intelligence/{slug}.md", "summary": "Scouts decide."},
+    }
+    (tree_dir / TREE_INDEX_BASENAME).write_text(yaml.safe_dump({"nodes": nodes}), encoding="utf-8")
+    _write_jsonl(world / "pipeline.jsonl", [
+        {"id": f"2026-10-14_q{i}", "title": f"Open question {i}?", "prediction": f"Open question {i}?",
+         "stage": "discovered", "horizon": "short", "type": "exploration", "confidence": 0.5,
+         "position": f"open question captured while researching {slug}", "category": slug}
+        for i in (1, 2)])
+    _write_jsonl(world / "guardrails.jsonl", [
+        {"id": "guard-1", "status": "active", "category": "environment-perception",
+         "source": "autonomous-research", "rule": "A mind PERCEIVES its environment. (g-373-14)"},
+        {"id": "guard-2", "status": "active", "category": slug, "source": "autonomous-research",
+         "rule": "Cite two sources before relying on a scout count."},
+        {"id": "guard-3", "status": "active", "category": slug, "source": "autonomous-research",
+         "rule": "Count scouts at the nest site, not at the swarm."},
+    ])
+    _write_jsonl(world / "reasoning-bank.jsonl", [])
+
+    counts = M.build_bundle(world, tmp_path, env={}).counts()
+    assert (counts["hypotheses"], counts["guardrails"]) == (2, 2), counts
+
+
 def test_agent_names_lists_agent_dirs(tmp_path: Path) -> None:
     _build_world(tmp_path)
     assert M._agent_names(tmp_path) == ["alpha"]
@@ -1117,6 +1154,11 @@ def test_degraded_refusal_preconditions_still_hold(tmp_path: Path) -> None:
     would be lost). What survives here is the narrower, still-true property those two
     depend on: a degraded tree zeroes every knowledge count while the world still
     demonstrably holds stores. Keep it asserted on behaviour, never by grepping source.
+
+    That holds for entries without the resident's own provenance mark. Entries WITH it are
+    exposed without the tree (g-374-947), so a degraded read can return counts; the refusal
+    over a previous bundle still holds there, pinned by
+    ``test_a_degraded_tree_that_still_yields_entries_does_not_replace_a_bundle``.
     """
     import knowledge_projection as K
 

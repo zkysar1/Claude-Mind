@@ -44,8 +44,8 @@ Two measurements, opposite boxes, same mechanism:
 
 | date | box | pre-stamp | post-stamp | what it would have destroyed |
 |---|---|---|---|---|
-| 2026-08-22 | alpha, cc-04 | (not read) | 31 | `experience.jsonl.local-preserve-20260818`, `vanished-goals-recovery-2026-08-20.jsonl`, `experience.jsonl.remote`, an unapplied `npc-hours-fix.patch` |
-| 2026-08-23 | zeta, cc-02 (`uname -r` 6.8.0-137-generic) | **0 — gate PASSES** | **3** | `coord720.jsonl` (5.8 MB), `board.jsonl` (2.5 MB), `bf.jsonl` (737 KB) |
+| 2026-08-22 | alpha | (not read) | 31 | `experience.jsonl.local-preserve-20260818`, `vanished-goals-recovery-2026-08-20.jsonl`, `experience.jsonl.remote`, an unapplied `npc-hours-fix.patch` |
+| 2026-08-23 | zeta (`uname -r` 6.8.0-137-generic) | **0 — gate PASSES** | **3** | `coord720.jsonl` (5.8 MB), `board.jsonl` (2.5 MB), `bf.jsonl` (737 KB) |
 
 The 08-23 row is the one that indicts the pre-check specifically: the gate as
 written returned 0, licensed the stamp, and the stamp then condemned three

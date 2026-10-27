@@ -572,7 +572,7 @@ def _pr(state="OPEN", number=53, hours_old=143.9, **kw):
     rec = {
         "state": state,
         "number": number,
-        "url": f"https://github.com/zkysar1/Vinheim-Web-App/pull/{number}",
+        "url": f"https://github.com/example-owner/Vinheim-Web-App/pull/{number}",
         "title": "fix(watch): CSP allow :443 ALB watchUrl (g-335-190)",
         "created_at": (NOW - dt.timedelta(hours=hours_old)).isoformat(
             timespec="seconds") + "Z",
@@ -887,7 +887,7 @@ def _pr_probe_with(payload):
 # /pulls endpoint returns every PR whose head CONTAINS the sha, and on a split
 # repo every branch cut from `dev` contains everything already merged into dev
 # — so an unrelated open PR carries every recently-merged commit. Measured on
-# zkysar1/Vinheim-Web-App: open PR #439 was named for four unrelated commits
+# example-owner/Vinheim-Web-App: open PR #439 was named for four unrelated commits
 # whose real merges were #426/#427/#429/#430 (guard-6045). The old fixture below
 # is unchanged, because it was always the false-positive shape: #40 is MERGED.
 def test_probe_sha_pull_request_prefers_the_merged_one():

@@ -553,7 +553,7 @@ def _inbound_pass(goals: list, self_agent: str, escalate_hours: float,
 # WHY: this sweep's predicate was TIME ONLY. A handoff addressed to an agent a
 # standing lane pin FORBIDS from claiming it ages FOREVER -- the sweep re-reports
 # it on cooldown indefinitely and no escalation it emits can ever resolve it.
-# MEASURED 2026-09-15 (alpha, cc-04): 12 aged handoffs, ALL handoff_to=foxtrot,
+# MEASURED 2026-09-15 (alpha): 12 aged handoffs, ALL handoff_to=foxtrot,
 # ages 97.67 / 113.89 (x8) / 520.02 / 525.31 / 526.36 hours -- three waiting ~22
 # DAYS -- and roughly half were CODE work that capability-routing.md pin-001
 # (user directive 2026-08-06) puts out of foxtrot's lane. Foxtrot was alive the

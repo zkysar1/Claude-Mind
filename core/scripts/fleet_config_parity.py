@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: the remote collector reads literal fleet paths (.env.local,
-# mind_api/state/daemon.pid, local-paths.conf) and the deploy-key check names the
-# concrete repo — these strings are functional, not illustrative.
 """fleet-config-parity — per-node CONFIGURATION drift detection for the agent fleet.
 
 THE GAP THIS CLOSES (g-115-3071). The fleet has strong LIVENESS observability
@@ -11,7 +8,7 @@ drift and NONE were liveness failures; every one was found by a human or an agen
 tripping over it rather than by a probe. The watchdog reported every node healthy
 the whole time and was CORRECT — the nodes were alive, they were just wrong.
 
-Compares every node in core/config/fleet-manifest.yaml against the manifest and
+Compares every node in world/config/fleet-manifest.yaml against the manifest and
 emits per-node PASS or DRIFT naming the specific key.
 
 WHAT IT CHECKS
@@ -117,7 +114,7 @@ Exit codes:
    on any. But when EVERY non-self node is unreachable the sweep measured nothing, so
    reporting success would be a failed measurement dressed as a passing one: that case
    exits 1 and files its own Investigate, separate from drift. Threshold:
-   blackout_escalation in core/config/fleet-manifest.yaml. g-115-3162)
+   blackout_escalation in world/config/fleet-manifest.yaml. g-115-3162)
 """
 
 from __future__ import annotations
@@ -141,12 +138,11 @@ if hasattr(sys.stderr, "reconfigure"):
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, g-115-3030)
+from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
-MANIFEST = PROJECT_ROOT / "core" / "config" / "fleet-manifest.yaml"
 
-# g-115-4166: never hardcode the escalation aspiration — asp-115 is the UPSTREAM
+# : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
 try:
     from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR
@@ -156,6 +152,15 @@ try:
 except Exception:
     ESCALATION_ASP, _ESCALATION_ASP_VIA, ESCALATION_SOURCE = (
         "asp-115", "fallback:import-failed", "world")
+
+# The manifest is DEPLOYMENT data (node hosts, addresses, users, paths): it lives in the world dir
+# and never in the shipped framework tier (). A deployment without one gets
+# "manifest not found" from _load_manifest; nothing here looks anywhere else.
+try:
+    from _paths import WORLD_DIR as _MANIFEST_WORLD_DIR
+except Exception:  # noqa: BLE001 - an unresolved world is reported by _load_manifest, not raised here
+    _MANIFEST_WORLD_DIR = None
+MANIFEST = Path(_MANIFEST_WORLD_DIR) / "config" / "fleet-manifest.yaml" if _MANIFEST_WORLD_DIR else None
 
 SSH_OPTS = [
     "-o", "BatchMode=yes",
@@ -206,13 +211,13 @@ if [ -n "$DP" ] && [ -r "/proc/$DP/environ" ]; then
 else
   say daemon_environ_readable no
 fi
-# (c1) The daemon's OWN startup declaration (g-115-3410) — the AUTHORITY for which
+# (c1) The daemon's OWN startup declaration () — the AUTHORITY for which
 # backend is actually in force. /proc/<pid>/environ above shows only the EXEC-TIME
 # environment block; a daemon that derives its config IN-PROCESS at startup
 # (_load_env_local -> _apply_environment_registry, mind_api/src/__main__.py:526-536)
 # runs correctly while those keys stay ABSENT from /proc/environ for its entire life.
 # Reading environ alone therefore reports a CORRECTLY-configured node as DRIFT.
-# Observed on foxtrot 2026-07-25..27 (g-115-3157), 31h of false HIGH goals: environ
+# Observed on foxtrot 2026-07-25..27 (), 31h of false HIGH goals: environ
 # ABSENT, .env.local correct, daemon log "resolved STORAGE_BACKEND=own-cloud", and
 # its team-state shard reaching authoritative S3 through a daemon-ONLY writer
 # (team-state-update.sh has no CLI fallback) — which is possible only on own-cloud.
@@ -228,14 +233,14 @@ if [ -n "$RL" ]; then
   # EVERY node, not just the one being edited.
   say logline_STORAGE_BACKEND "$(printf '%%s\n' "$RL" | sed -n 's/.*resolved STORAGE_BACKEND=\([^ ]*\).*/\1/p')"
   say logline_ENVIRONMENT_ID "$(printf '%%s\n' "$RL" | sed -n 's/.*ENVIRONMENT_ID=\([^ ]*\).*/\1/p')"
-  # MACHINE_ID (g-115-5433). _daemon_lane (named _daemon_val until g-115-4158)
+  # MACHINE_ID (). _daemon_lane (named _daemon_val until )
   # has ALWAYS preferred logline_MACHINE_ID —
   # it reads "logline_%%s" %% key generically — but no producer ever emitted it, so
   # the MACHINE_ID verdict fell through to the exec-time /proc/environ read on every
   # node. That is the false positive the two lines above exist to prevent, left live
   # on the third audited key: `_load_env_local` sets MACHINE_ID in-process AFTER
   # exec, so a daemon that derives it that way shows it ABSENT from /proc/environ
-  # for its whole life (identical mechanism to the foxtrot g-115-3157 case above).
+  # for its whole life (identical mechanism to the foxtrot  case above).
   # THAT ABSENCE IS START-PATH DEPENDENT, NOT UNIVERSAL — corrected 2026-08-11 from
   # alpha's resolution of hyp 2026-08-09_machineid-logline-arm-clears-drift-on-restart,
   # which measured MACHINE_ID **PRESENT** in /proc/<pid>/environ on cc-03 (pid 1314666)
@@ -265,7 +270,7 @@ if [ -n "$RL" ]; then
   # the machine. Read a PRESENT/ABSENT reading as evidence about the last restart's
   # path, never as a box attribute.
   # THE ARM WAS WIRED INTO THE VERDICT ONLY, NOT INTO THE JSON OUTPUT — FIXED
-  # 2026-08-30 by g-115-4158 ITEM A; kept here because the SYMPTOM is what a reader
+  # 2026-08-30 by  ITEM A; kept here because the SYMPTOM is what a reader
   # searching an old report will have in hand. `_daemon_lane` prefers
   # logline_MACHINE_ID (so drift was correctly clean on all four nodes), but the
   # `machine_id_resolved` field emitted for the caller read
@@ -292,7 +297,7 @@ if [ -r "$R/.env.local" ]; then
   done
 fi
 
-# (c2) CLI lane — the BARE-SUBPROCESS resolution path (g-115-3168). The daemon
+# (c2) CLI lane — the BARE-SUBPROCESS resolution path (). The daemon
 # environ is not the authority EITHER. The registry derivation
 # (ENVIRONMENT_ID -> core/config/environments/<id>.yaml -> STORAGE_*) lived only in
 # the daemon's main() (_apply_environment_registry); the bare-subprocess lane
@@ -303,7 +308,7 @@ fi
 # this lane independently, with the three keys UNSET, so we measure what the lane
 # RESOLVES rather than what happens to be ambient in the collector's own shell.
 # Same three allowlisted non-secret identifiers as above — no other value is read.
-# (h) CREDENTIAL VALUE SHAPE rides in this same snippet (g-115-3344), deliberately:
+# (h) CREDENTIAL VALUE SHAPE rides in this same snippet (), deliberately:
 # the predicate must exist in exactly ONE implementation, and this is the only place
 # on the remote node that can read BOTH lanes — its own os.environ (the CLI lane) and
 # /proc/<pid>/environ (the daemon lane). A shell-side copy for one lane and a Python
@@ -372,7 +377,7 @@ for _e in (os.environ.get("FCP_SHAPE_SPEC") or "").split():
 # noise rather than special-casing one platform. stderr is folded into the
 # capture so a failure is diagnosable, but only a failure CLASS is ever emitted
 # (never the captured text): interpreter output is untrusted and must not reach
-# stdout, the JSON, or the board. (g-115-3168 fresh-eyes, finding
+# stdout, the JSON, or the board. ( fresh-eyes, finding
 # bravo-fec-cli-lane-dead-on-windows-node-202607260404)
 CLI_RAW=""
 CLI_ERRCLASS=""
@@ -400,7 +405,7 @@ if [ -n "$CLI_RAW" ]; then
   done
   # (h) credential VALUE SHAPE — pass through the verdict/length lines the snippet
   # emitted. Anchored to the four exact prefixes so nothing else in the capture can
-  # ride out on this path; interpreter noise is still never emitted (g-115-3168).
+  # ride out on this path; interpreter noise is still never emitted ().
   printf '%%s\n' "$CLI_RAW" | grep -E '^(cshape_|clen_|dshape_|dlen_)[A-Za-z0-9_]+=' || true
 else
   say cli_lane_readable no
@@ -454,7 +459,7 @@ for p in "$HOME"/.ssh/*.pub; do
   # DISCARDING complete, correct stdout, and the caller then reports the node
   # UNREACHABLE and skips every parity check for it. An `if` whose branch is not
   # taken exits 0, so the script's status no longer carries an incidental test
-  # result. (g-115-3803; the red test was a correct tripwire, so the fix is here
+  # result. (; the red test was a correct tripwire, so the fix is here
   # and the `assert p.returncode == 0` positive control stays untouched.)
   if [ "$IS_CFG" = yes ]; then
     say configured_pubkey "$BODY"
@@ -468,6 +473,8 @@ def _load_manifest(path=MANIFEST):
         import yaml
     except ImportError:
         return None, "pyyaml not available"
+    if path is None:
+        return None, "manifest not found: the world directory is unresolved (expected at <world>/config/fleet-manifest.yaml)"
     if not path.exists():
         return None, "manifest not found: %s" % path
     try:
@@ -630,21 +637,21 @@ def _cmp_version(got, floor):
     return g >= f
 
 
-# ── daemon-lane value + ARM (hoisted from _check_node, g-115-4158 ITEM B) ────
+# ── daemon-lane value + ARM (hoisted from _check_node,  ITEM B) ────
 #
-# Daemon-lane value: prefer the daemon's OWN startup declaration (g-115-3410)
+# Daemon-lane value: prefer the daemon's OWN startup declaration ()
 # over /proc/<pid>/environ. environ exposes only the EXEC-TIME block, so a daemon
 # that derives its config in-process (mind_api/src/__main__.py) reports every
 # derived key as "unset" there for its whole life, and a correctly-configured
-# node reads as DRIFT — g-115-3157, where foxtrot emitted 31h of false HIGH goals
+# node reads as DRIFT — , where foxtrot emitted 31h of false HIGH goals
 # while demonstrably writing to own-cloud. The logline states what is actually in
 # force. A genuinely local-only daemon logs "<unset->local>", normalised to
 # "local" here, so the failure this check exists for (2026-07-26: 28 of 49 starts
 # local-only, ~8 encodings stranded) is still caught.
 #
-# ITEM B VERDICT — HOIST, decided g-115-4158 (alpha, cc-07, 2026-08-30). This
+# ITEM B VERDICT — HOIST, decided  (alpha, 2026-08-30). This
 # lived as a closure inside _check_node, rebuilt once per host, closing over
-# `fields`. The question carved out of g-115-3446 was whether to hoist it to
+# `fields`. The question carved out of  was whether to hoist it to
 # module scope with an explicit `fields` parameter. Decided on two measurements
 # rather than taste, and RECORDED here so the next reader does not re-derive it:
 #   (1) COST IS ONE ARGUMENT AT TWO CALL SITES. `fields` was the function's only
@@ -654,13 +661,13 @@ def _cmp_version(got, floor):
 #       is worth exactly one extra argument, twice.
 #   (2) THE TESTABILITY ARGUMENT GREW. When the question was carved out, this was
 #       a 6-line two-arm selector and every test of it had to go through the whole
-#       compare path. g-115-4158 then made it a THREE-arm selector that also
+#       compare path.  then made it a THREE-arm selector that also
 #       reports WHICH arm fired — logic whose whole point is to be inspected. A
 #       function that must be observed is a function that must be callable, and
 #       the closure made direct observation impossible.
 # The trade flips on (2): the closure was defensible while the logic was trivial
 # and is not once the logic became the thing under test. The four end-to-end tests
-# from g-115-3446 deliberately STILL go through the real compare path — the unit
+# from  deliberately STILL go through the real compare path — the unit
 # tests added here are additive, never a replacement, because the end-to-end half
 # is what catches a wiring break that a unit test cannot see (guard-1943).
 def _daemon_lane(fields, key):
@@ -775,9 +782,9 @@ def _check_node(node, fields, manifest, deploy_keys):
                 drift.append("MACHINE_ID=%s but manifest host is %s [arm=%s]"
                              % (mid, node.get("host"), mid_arm))
 
-    # (c2) LANE PARITY — g-115-3168. The daemon environ is not the authority either.
+    # (c2) LANE PARITY — . The daemon environ is not the authority either.
     # A single-lane probe is structurally blind to the shape that actually occurred
-    # on cc-02 for 11 days: keys PRESENT, each lane internally self-consistent, but
+    # on a fleet box for 11 days: keys PRESENT, each lane internally self-consistent, but
     # the two lanes resolving DIFFERENTLY. DRIFT is therefore (a) a lane disagrees
     # with the manifest, OR (b) the lanes disagree with each other. (b) is the new
     # condition, and it is the one no single-lane check can ever see.
@@ -813,7 +820,7 @@ def _check_node(node, fields, manifest, deploy_keys):
                         "LANE DRIFT %s: daemon=%s cli=%s — the lanes resolve "
                         "differently; neither lane alone can see this" % (k, dv, cv))
 
-    # (h) CREDENTIAL VALUE SHAPE — g-115-3344. (a) reads key NAMES only, so a key
+    # (h) CREDENTIAL VALUE SHAPE — . (a) reads key NAMES only, so a key
     # that is PRESENT but holds garbage passes every check above. The 2026-07-26
     # incident: a ~/.bashrc bug exported the 158-char ERROR TEXT of a failed wslvar
     # call as OPENAI_API_KEY, and every dimension passed.
@@ -840,8 +847,8 @@ def _check_node(node, fields, manifest, deploy_keys):
                     seen = True
                     if verdict == "absent":
                         # NOT drift. A key set IN-PROCESS after exec is absent from
-                        # /proc/environ for the daemon's whole life (the g-115-3157
-                        # mechanism, measured live on cc-05 2026-08-09: ANTHROPIC_API_KEY
+                        # /proc/environ for the daemon's whole life (the 
+                        # mechanism, measured live on a fleet box 2026-08-09: ANTHROPIC_API_KEY
                         # absent in the daemon lane, present and ok in the CLI lane).
                         # Flagging it would reproduce the 31h of false HIGH goals this
                         # module already learned to avoid. Presence is (a)'s job.
@@ -1010,10 +1017,10 @@ def _has_agent_identity(name, agents_root_dir=None):
 
 
 def _roster_parity(manifest, *, fleet_complete, world_dir=None, agents_root_dir=None):
-    """Manifest node list vs the LIVE fleet roster (g-115-3160).
+    """Manifest node list vs the LIVE fleet roster ().
 
     THE VACUOUS PASS THIS CLOSES. The node list is HARDCODED in
-    core/config/fleet-manifest.yaml, so an agent that joins the fleet is simply
+    world/config/fleet-manifest.yaml, so an agent that joins the fleet is simply
     never iterated: the tool prints "5 PASS / 0 DRIFT" and a reader concludes
     THE FLEET is clean when one node was never measured. That is precisely the
     defect class this checker exists to catch, reproduced in the checker itself
@@ -1127,7 +1134,7 @@ def _live_boxes(agents_root_dir=None):
     meta["read_via"] = enum_meta.get("read_via") or "none"
     meta["reason"] = enum_meta.get("reason")
     boxes = {}
-    # g-353-49: the newest carrier per host also supplies that box's MACHINE_ID,
+    # : the newest carrier per host also supplies that box's MACHINE_ID,
     # exposed via meta so the return SHAPE is unchanged for existing callers
     # (_box_parity destructures the pair). Tracked from the SAME newest-carrier
     # row as the timestamp, never merged across rows: a box that was re-identified
@@ -1147,7 +1154,7 @@ def _live_boxes(agents_root_dir=None):
 
 
 def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
-    """Manifest HOST list vs the live BOX set (g-115-5172).
+    """Manifest HOST list vs the live BOX set ().
 
     THE DEFECT THIS CLOSES, and why _roster_parity above cannot close it. That
     function diffs manifest `agent` names against team-state `agent_status`
@@ -1226,7 +1233,7 @@ def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
 
 
 def _machine_id_uniqueness(*, fleet_complete, agents_root_dir=None, now=None):
-    """Cross-box MACHINE_ID uniqueness (g-353-49).
+    """Cross-box MACHINE_ID uniqueness ().
 
     THE DEFECT. `.env.local` is gitignored, so a container cloned from a running
     sibling inherits its MACHINE_ID and NO promote, pull or preflight can ever
@@ -1392,14 +1399,14 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
                 # simultaneously PASSING: the verdict used the logline arm and this
                 # field did not, so the report contradicted its own verdict. Now it
                 # reports the value the verdict used, like its two siblings above,
-                # and `machine_id_arm` says which arm that was. (g-115-4158 ITEM A)
+                # and `machine_id_arm` says which arm that was. ( ITEM A)
                 "machine_id_resolved": _daemon_lane(fields, "MACHINE_ID")[0],
                 "machine_id_arm": _daemon_lane(fields, "MACHINE_ID")[1],
                 "storage_backend_cli": fields.get("cli_STORAGE_BACKEND"),
                 "environment_id_cli": fields.get("cli_ENVIRONMENT_ID"),
                 "machine_id_cli": fields.get("cli_MACHINE_ID"),
                 "env_key_count": len([x for x in (fields.get("env_keys") or "").split(",") if x]),
-                # Coverage counter for check (h), NOT a verdict list (g-115-3344).
+                # Coverage counter for check (h), NOT a verdict list ().
                 # A PASS node emits no shape drift, so without this a reader cannot
                 # tell whether every value was ok or the check never ran — the two
                 # look identical, which is this module's own defect class (guard-1760:
@@ -1421,22 +1428,22 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
     unreachable = [r for r in results if r["verdict"] == "UNREACHABLE"]
     # fleet_complete is REQUIRED and stated here, not defaulted inside the predicate:
     # _is_blackout cannot tell a whole-fleet result set from a --node-filtered one, and
-    # a default would silently re-hide that (g-115-3198; the rb-5169 discipline applied
+    # a default would silently re-hide that (; the rb-5169 discipline applied
     # to its own fix).
     blackout = _is_blackout(results, manifest, fleet_complete=not nodes_filter)
-    # g-115-3160: the per-node loop above can only measure nodes the manifest
+    # : the per-node loop above can only measure nodes the manifest
     # LISTS, so "N PASS / 0 DRIFT" is a statement about the manifest, not about
     # the fleet. Same fleet_complete contract as _is_blackout, same reason.
     roster_parity = _roster_parity(manifest, fleet_complete=not nodes_filter)
     roster_drift = roster_parity["drift"]
-    # g-115-5172: roster parity above is AGENT-keyed on both sides, so no BOX can
+    # : roster parity above is AGENT-keyed on both sides, so no BOX can
     # ever appear in it. This is the same coverage question asked on the axis the
     # manifest is actually keyed by. Both run: an agent in the roster with no
     # manifest node and a live box with no manifest node are different gaps, and
     # neither subsumes the other.
     box_parity = _box_parity(manifest, fleet_complete=not nodes_filter)
     box_drift = box_parity["drift"]
-    # g-353-49: box parity asks "is every live box MEASURED?"; this asks "does
+    # : box parity asks "is every live box MEASURED?"; this asks "does
     # every live box have its OWN identity?". Both read the same carrier set and
     # neither subsumes the other — a duplicate MACHINE_ID is invisible to box
     # parity (both hosts appear, both may be in the manifest) and an unmeasured
@@ -1473,7 +1480,7 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
                 print("           - %s" % d)
         # Roster parity BEFORE the totals: the totals line counts MANIFEST nodes,
         # so a reader must learn whether the manifest enumerates the fleet before
-        # being handed a number that silently assumes it does (g-115-3160).
+        # being handed a number that silently assumes it does ().
         rp = roster_parity
         if not rp["checked"]:
             print("  [ROSTER] not checked — %s" % rp["reason"])
@@ -1499,7 +1506,7 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
             if not bp["drift"]:
                 print("  [  BOX] every live box has a manifest node (%d boxes, read %s)"
                       % (len(bp["boxes"]), bp["read_via"]))
-        # g-353-49: identity uniqueness sits beside box parity for the same
+        # : identity uniqueness sits beside box parity for the same
         # reason — it is a whole-fleet property, not a per-manifest-node one.
         mu = mid_uniq
         if not mu["checked"]:
@@ -1520,7 +1527,7 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
         print("  -> %d PASS / %d DRIFT / %d UNREACHABLE  (of %d manifest nodes%s)"
               % (payload["pass"], payload["drift"], payload["unreachable"],
                  payload["nodes_total"],
-                 # g-115-5172: box parity joins this condition. Without it a run
+                 # : box parity joins this condition. Without it a run
                  # with three unmeasured live BOXES still printed the unqualified
                  # form, which is the exact sentence that let a reader conclude the
                  # fleet was clean — the defect surviving in the summary line after
@@ -1545,7 +1552,7 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
     if file_investigate and drifted:
         _file_investigate(drifted, payload, kind="drift")
     if file_investigate and box_drift:
-        # g-115-9213: box drift is a THIRD exit-1 population and it filed NOTHING.
+        # : box drift is a THIRD exit-1 population and it filed NOTHING.
         # The two branches around it gate on `drifted` and `blackout`; `box_drift`
         # belongs to neither, so a run could print BOX DRIFT, exit 1, and leave no
         # goal behind for anyone to pick up. Measured 2026-09-06 with
@@ -1563,7 +1570,7 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
         # self-collect failure listed among them inflates the count and buries the
         # most diagnostic fact of an outage in the peer rows. _file_investigate
         # re-derives the self failure from payload["results"] and surfaces it on its
-        # own line (g-115-3198).
+        # own line ().
         _file_investigate([r for r in unreachable if not r.get("is_self")],
                           payload, kind="blackout")
 
@@ -1573,15 +1580,15 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
         # An unmeasured live node is a real gap in the sweep's coverage, so it
         # must fail the same way a measured drift does — reporting it while
         # exiting 0 would leave the vacuous pass intact for every automated
-        # caller that reads only the exit code (g-115-3160).
+        # caller that reads only the exit code ().
         return 1
     if box_drift:
-        # Same contract on the box axis (g-115-5172). Printing BOX DRIFT while
+        # Same contract on the box axis (). Printing BOX DRIFT while
         # exiting 0 would leave every exit-code-only caller — which is what the
         # sweep wiring reads — seeing a clean fleet with three boxes unmeasured.
         return 1
     if mid_drift:
-        # Same contract again (g-353-49). This one is the reason the goal asked
+        # Same contract again (). This one is the reason the goal asked
         # for an ASSERTION rather than a report: duplicate identities corrupt
         # reducer election silently, and every automated caller here reads the
         # exit code only.
@@ -1612,7 +1619,7 @@ def _is_blackout(results, manifest, *, fleet_complete):
     min_non_self_nodes exists so this cannot reintroduce the blip-fails-the-sweep
     problem the rc=0 tolerance deliberately avoids: with one peer, "100% of peers
     unreachable" is indistinguishable from a single blip. Thresholds live in
-    core/config/fleet-manifest.yaml, not here. Fail-open — a malformed or absent
+    world/config/fleet-manifest.yaml, not here. Fail-open — a malformed or absent
     config must never turn a working sweep into a failing one.
     """
     if not fleet_complete:
@@ -1706,7 +1713,7 @@ def _file_investigate(nodes, payload, kind="drift"):
             "with no ssh route every node reports UNREACHABLE and nothing can be "
             "measured.\n\n"
             "Re-run: bash core/scripts/fleet-config-parity.sh --json\n"
-            "Manifest: core/config/fleet-manifest.yaml (add the node rows there).\n"
+            "Manifest: world/config/fleet-manifest.yaml (add the node rows there).\n"
             "No secret VALUE appears above or anywhere in this checker's output paths — "
             "env vars are compared by key NAME only."
             % (payload["checked_at"], payload["checked_from"], len(nodes),
@@ -1722,7 +1729,7 @@ def _file_investigate(nodes, payload, kind="drift"):
         # this box, not on five peers. Listing it as a peer row would inflate the
         # count and bury the single most diagnostic fact — while this same
         # description tells the reader to check THIS box first. Surface it as its
-        # own line instead (g-115-3198). Derived from payload, not a parameter, so
+        # own line instead (). Derived from payload, not a parameter, so
         # the caller signature stays unchanged.
         self_down = [r for r in (payload.get("results") or [])
                      if r.get("is_self") and r.get("verdict") == "UNREACHABLE"]
@@ -1744,7 +1751,7 @@ def _file_investigate(nodes, payload, kind="drift"):
             "simultaneous peer outages is the unlikely reading); the deploy key rotated; "
             "the manifest's addresses are stale; a genuine fleet-wide outage.\n\n"
             "Re-run: bash core/scripts/fleet-config-parity.sh --json\n"
-            "Manifest: core/config/fleet-manifest.yaml (blackout_escalation tunes the "
+            "Manifest: world/config/fleet-manifest.yaml (blackout_escalation tunes the "
             "threshold; update addresses there when a move is legitimate).\n"
             "No secret VALUE appears above or anywhere in this checker's output paths — "
             "env vars are compared by key NAME only."
@@ -1763,7 +1770,7 @@ def _file_investigate(nodes, payload, kind="drift"):
             "class that produced the last six fleet incidents and that liveness observability "
             "structurally cannot see.\n\n%s\n\n"
             "Re-run: bash core/scripts/fleet-config-parity.sh --json\n"
-            "Manifest: core/config/fleet-manifest.yaml (update it when a difference is "
+            "Manifest: world/config/fleet-manifest.yaml (update it when a difference is "
             "legitimate rather than silencing the check).\n"
             "No secret VALUE appears above or anywhere in this checker's output paths — "
             "env vars are compared by key NAME only."
@@ -1784,10 +1791,10 @@ def _file_investigate(nodes, payload, kind="drift"):
         "discovery_type": "fix",
     }
     # The goal-duplication gate's structural_overlap check ALWAYS blocks this filing,
-    # by construction and permanently — measured 2026-07-25 (g-115-3071): it matched
-    # g-115-3071 (93.03) and g-353-02 (94.68) on file_path_hits for
+    # by construction and permanently — measured 2026-07-25 (): it matched
+    #  (93.03) and  (94.68) on file_path_hits for
     # `core/scripts/fleet-config-parity.sh`. A drift report necessarily names the script
-    # that filed it and the manifest to update; g-353-02 is a RECURRING goal that is
+    # that filed it and the manifest to update;  is a RECURRING goal that is
     # permanently pending and permanently contains those same paths (step (f) invokes
     # them). So the overlap can never clear and the filer would be silently dead on
     # every future firing. The precise dedup for this filing is the exact-origin_signal
@@ -1796,7 +1803,7 @@ def _file_investigate(nodes, payload, kind="drift"):
     justification = (
         "structural_overlap is inherent and permanent for this filer: the auto-filed "
         "%s report names core/scripts/fleet-config-parity.sh and "
-        "core/config/fleet-manifest.yaml, which are ALSO named by the recurring sweep "
+        "world/config/fleet-manifest.yaml, which are ALSO named by the recurring sweep "
         "goal g-353-02 step (f) that invokes it — a permanently-pending match that can "
         "never clear. Real dedup is the exact origin_signal probe "
         "(%s) run immediately above, which allows at most "
@@ -1857,7 +1864,7 @@ def self_test():
         (root / "agents" / "x").mkdir(parents=True)
         (root / "agents" / "x" / "local-paths.conf").write_text(
             "WORLD_PATH=/w\nMETA_PATH=/m\nAGENT_WRITE_PATH=/a:/b\n", encoding="utf-8")
-        # (h) value-shape fixture (g-115-3344). SYNTHETIC key names only — the
+        # (h) value-shape fixture (). SYNTHETIC key names only — the
         # self-test must never need a real credential to prove the contract, and a
         # spec naming real keys would make this test's result depend on the box's
         # own .env.local. `poison` is modelled on the live incident: an error string

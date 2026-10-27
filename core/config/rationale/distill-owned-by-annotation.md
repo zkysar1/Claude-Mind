@@ -123,7 +123,7 @@ an over-cap row is carried out inside the `/tree maintain` pass, and
 Without this clause the licensed skips would recreate the original failure at a
 smaller scale: a plan nobody is executing, cited as if somebody were.
 
-**Measured** (alpha, hostname cc-04, `uname -r` 6.8.0-142-generic, 2026-10-10
+**Measured** (alpha, `uname -r` 6.8.0-142-generic, 2026-10-10
 01:38 UTC, `bash core/scripts/tree-read.sh --distill-candidates`): 1,145 rows, of
 which 101 are read-cap rows. 85 are owned: 51 description-only, 30 title with an
 open owner, 4 title with a terminal owner. 16 are unowned. Of the 30 title+open

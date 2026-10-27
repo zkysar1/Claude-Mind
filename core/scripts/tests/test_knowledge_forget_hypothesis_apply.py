@@ -628,6 +628,31 @@ def test_undo_restores_the_statement_clears_the_marker_and_shows_the_hypothesis_
     assert row[RESTORED_FIELD] > kept["forgotten_at"]
 
 
+def test_a_hypothesis_the_resident_filed_can_be_forgotten_and_brought_back(
+        world, retention, pipeline, capsys):
+    """: a hypothesis from the note tool is shown on its ``position`` alone: a slug
+    category the allowlist lacks, no ``claim``, no ``source``. Showing it makes it addressable, so
+    the forget and the undo must work on a row of that shape."""
+    filed = "2026-10-14_do-scouts-reach-quorum"
+    row = {"id": filed, "title": "Do scouts reach quorum?", "prediction": "Do scouts reach quorum?",
+           "stage": "discovered", "horizon": "short", "type": "exploration", "confidence": 0.5,
+           "position": "open question captured while researching scout-quorum",
+           "formed_date": "2026-10-14T02:30:00", "category": "scout-quorum"}
+    _store_path(world).write_text("".join(json.dumps(r) + "\n" for r in _records() + [row]),
+                                  encoding="utf-8")
+    assert _handle(filed) in _published_handles(world), "shown on the note tool's own phrase"
+
+    assert _forget(retention, filed) == 0, capsys.readouterr().err
+    assert is_forgotten(_stored(world, filed))
+    assert _handle(filed) not in _published_handles(world)
+
+    assert _undo(retention, filed) == 0, capsys.readouterr().err
+    back = _stored(world, filed)
+    assert not is_forgotten(back) and back["title"] == "Do scouts reach quorum?"
+    assert back["position"] == row["position"], "the mark the cut reads comes back with it"
+    assert _handle(filed) in _published_handles(world)
+
+
 def test_the_marker_is_cleared_last_so_the_hypothesis_is_never_shown_half_restored(
         world, retention, monkeypatch):
     seen = []

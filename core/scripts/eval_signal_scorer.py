@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework eval substrate — generic signal reconstruction, no domain strings.
-"""Tier-2 signal scorer + keystone calibration self-check (g-115-1467, earn-the-keep Phase 1 / G3).
+"""Tier-2 signal scorer + keystone calibration self-check (, earn-the-keep Phase 1 / G3).
 
 The Tier-2 layer of the eval-harness substrate. Given the G1 Class-B corpus
 (`meta/eval/cases.jsonl`) of historical changes labeled by KNOWN outcome
@@ -158,7 +157,7 @@ def build_records(rows: List[dict], *, mode: str = "full") -> List[dict]:
 
 def evaluate_calibration(records, *, good_thr: float = 0.6, bad_thr: float = 0.3,
                          epsilon: float = 0.0, trust_thr: float = 0.8) -> dict:
-    """Keystone metric (adopted from phase1-prep/self_check_proto.py, g-115-1467).
+    """Keystone metric (adopted from phase1-prep/self_check_proto.py, ).
 
     records: [{id, baseline_score, signal_delta}]. Gate verdict per record under
     strict_improve: passed = signal_delta > epsilon. GOOD if baseline_score >=

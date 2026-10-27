@@ -30,14 +30,18 @@ of 8 human_blocked defers on 2026-07-31, THREE named the same external resource
 Sibling detective sweeps 0.5b.12 (blocked-signal-resolution) and 0.5b.13
 (reclaim-defer-audit) take the same posture for the same reason.
 
-FIVE SIGNALS of THREE different strengths -- read `confidence`, never mere presence.
+SIX SIGNALS of THREE different strengths -- read `confidence`, never mere presence.
 Two are deterministic and they demand OPPOSITE actions, which is the whole reason the
 strength is a field rather than an implicit ordering:
 
   pq_answered      DETERMINISTIC. The defer cites a `pq-<slug>` and that pending
                    question now reads `answered` or `resolved`. The blocking condition
                    named by the defer has a RECORDED answer. Strongest signal, because
-                   the join key was written by the defer's own author.
+                   the join key was written by the defer's own author. A question filed
+                   through pending-questions-add.sh is a GOAL (g-115-13149): its status
+                   is read from the goal store and translated by
+                   _pending_question_goal.question_status; the per-agent
+                   pending-questions.yaml files hold only the questions filed before.
 
   pq_retired       DETERMINISTIC, and the INVERSE verdict. The cited question was
                    WITHDRAWN, so the answer this defer waits on is never coming: the
@@ -58,12 +62,23 @@ strength is a field rather than an implicit ordering:
                    manufacturing exactly the kind of confident unsupported claim it
                    exists to catch.
 
+  pq_evicted_or_missing
+                   NO CONFIDENCE (`none`), and `pq_missing`'s twin for a defer OLDER than
+                   the goal-eviction window. A closed goal leaves the goal store
+                   EVICTION_WINDOW_HOURS later with no record-level recovery, so for a
+                   question carried by a goal "the id is in no store" no longer means
+                   "never filed": it may have been answered and gone. The sweep cannot
+                   tell the two apart, so it does not claim a broken citation; the
+                   answer, if there was one, is on the decisions channel. A defer
+                   YOUNGER than the window keeps `pq_missing`: a question its defer
+                   waits on closes after the defer was set, so it cannot have gone yet.
+
   pq_unverifiable  NO CONFIDENCE (`none`), and NOT a finding about the defer. The
                    cited id is absent from what was read, but the pending-question
                    map is known-INCOMPLETE (see `errors`): a file could not be read,
-                   or the store listing failed. A negative needs a complete corpus,
-                   so this is the honest form of `pq_missing` when it does not have
-                   one (g-115-4265).
+                   or the store listing failed, or the goal store could not be queried.
+                   A negative needs a complete corpus, so this is the honest form of
+                   `pq_missing` when it does not have one (g-115-4265).
 
 A vacuous zero is the failure mode this sweep must not have (rb-245). If a source
 cannot be read, the verdict is `unreadable`, never a clean 0 -- a sweep that reports
@@ -80,11 +95,13 @@ import argparse
 import json
 import re
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import _pending_question_goal as pqg  # noqa: E402  how a question goal is recognised and read
 import _rt  # noqa: E402  canonical daemon client
 from _dt import parse_naive_iso  # noqa: E402
 from _paths import agents_root  # noqa: E402
@@ -115,7 +132,7 @@ _PQ_TRAILING = ".-_,;:)]}"
 # A defer's premise "resource" for the guard-1249 shared-premise grouping: the first
 # SLUG token after the prefix. BOTH separators are accepted, and the second one is the
 # load-bearing half. This was written snake_case-only, asserting that is "how these
-# defers are conventionally written" — measured 2026-09-13 (zeta, cc-02) that claim is
+# defers are conventionally written" — measured 2026-09-13 (zeta) that claim is
 # FALSE: 0 of 19 live human_blocked defers matched, so `shared_premise_clusters` had
 # been permanently `{}`, which reads exactly like the healthy answer "no shared premises
 # exist". The live convention is KEBAB-case, per CLAUDE.md "lowercase, kebab-case
@@ -167,7 +184,7 @@ def _read_goals(source: str) -> tuple[list[dict], str | None]:
 def _pq_rows(doc) -> dict[str, str] | None:
     """id -> status for one parsed pending-questions document; None = unrecognised shape.
 
-    Flatten LOCK-STEP with pending-questions-sweep.py::_load_questions: shape A
+    Flatten LOCK-STEP with the reader (pending-questions-read.sh::_read_one): shape A
     `{"questions": [...]}`, shape B a list of such documents, shape C a bare list of
     entries. This reader once handled A and C only, so a shape-B file read as an agent
     with no questions.
@@ -294,6 +311,34 @@ def _read_pending_questions() -> tuple[dict[str, str], str | None]:
     return out, None
 
 
+def _read_question_goals() -> tuple[dict[str, str], str | None]:
+    """Map pq-id -> status (question vocabulary) for questions carried by GOALS.
+
+    A question filed through pending-questions-add.sh is a goal (g-115-13149), so the
+    pending-questions.yaml map alone cannot know it. The error is returned, never
+    swallowed, so a cited id the caller cannot find is read as UNVERIFIABLE rather
+    than missing.
+    """
+    rows, err = pqg.fetch_question_goals()
+    return ({}, err) if err else (pqg.status_map(rows), None)
+
+
+def _now() -> datetime:
+    return datetime.now()  # naive UTC (TZ=UTC), the shape parse_naive_iso returns
+
+
+def _past_eviction_window(defer_set_at) -> bool:
+    """True when a defer is old enough that the question it waits on could be evicted.
+
+    A goal-backed question closes at some time >= the moment the defer was set (the defer
+    waits on it) and leaves the store EVICTION_WINDOW_HOURS later, so while the defer is
+    younger than the window the question cannot have gone. A defer whose timestamp cannot
+    be read cannot be shown young, so it counts as old.
+    """
+    set_at = parse_naive_iso(defer_set_at) if defer_set_at else None
+    return set_at is None or _now() - set_at >= timedelta(hours=pqg.EVICTION_WINDOW_HOURS)
+
+
 def _read_board(channels: list[str], since: str) -> tuple[list[dict], str | None]:
     """Board posts across the named channels via the daemon (the canonical path)."""
     msgs: list[dict] = []
@@ -358,7 +403,12 @@ def main() -> int:
     pq_status, pq_err = _read_pending_questions()
     if pq_err:
         errors.append(pq_err)
-    pq_complete = pq_err is None  # only a COMPLETE map licenses `pq_missing`
+    # The goal leg wins on a shared id, as it does in pending-questions-read.sh.
+    goal_pq, goal_pq_err = _read_question_goals()
+    if goal_pq_err:
+        errors.append(goal_pq_err)
+    pq_status = {**pq_status, **goal_pq}
+    pq_complete = pq_err is None and goal_pq_err is None  # only a COMPLETE map licenses `pq_missing`
     msgs, board_err = _read_board([c.strip() for c in args.channels.split(",") if c.strip()],
                                   args.since)
     if board_err:
@@ -387,6 +437,16 @@ def main() -> int:
                                           "is INCOMPLETE (see errors) -- NOT a broken "
                                           "citation; re-run once the unreadable source "
                                           "is back"})
+            elif st is None and _past_eviction_window(g.get("defer_reason_set_at")):
+                signals.append({"signal": "pq_evicted_or_missing", "confidence": "none",
+                                "pq": pq,
+                                "detail": "cited pending-question is in no store and this "
+                                          "defer is older than the goal-eviction window "
+                                          f"({pqg.EVICTION_WINDOW_HOURS}h): a question "
+                                          "carried by a goal is evicted after it closes, "
+                                          "so it may have been answered and gone. Read the "
+                                          "decisions channel for the answer before "
+                                          "treating the citation as broken"})
             elif st is None:
                 signals.append({"signal": "pq_missing", "confidence": "none", "pq": pq,
                                 "detail": "cited pending-question not found in any "

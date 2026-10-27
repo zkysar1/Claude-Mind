@@ -36,6 +36,25 @@ Strategic scan asks "what does the world need?" This is the intrinsic motivation
 `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
 Read only the paths returned (files not yet in context). If output is empty, proceed.
 
+## Step 0.5: World-Scoped Phases Come From The Fleet Snapshot (g-115-10714)
+
+S2a, S2b, S3 (axes 1/1b/2, S3c), S4a and S4b read WORLD stores; every agent's pass reproduced one
+answer (16 ledger rows on 2026-10-25, 14 on 10-26). ONE call replaces those analyzers:
+
+```
+Bash: bash core/scripts/strategic-scan-world.sh ensure     # do not pipe it
+IF rc == 0:   # REUSED or COMPUTED; its controls already ran
+    S2a, S2b, S3, S4a, S4b are DONE: do NOT re-run their bodies. Add its `signals`; write the
+    `portfolio_health_signal` slot if its S3c line says WRITE. COMPUTED ("LEDGER OWNER: yes")
+    appends its LEDGER BLOCK and runs the S2a attach/stop-condition; REUSED appends the LEDGER LINE.
+ELSE:         # rc 2 = a control failed or an input was unreadable (nothing published); rc 3 = setup
+    Run those phase bodies by hand and say in the ledger row that the snapshot was unavailable.
+```
+
+STILL PER-AGENT every scan: S1, S3b, S4.5, S4.6, S5 including the `last_strategic_scan` stamp. The
+snapshot never gates the stamp (guard-2585) and expires with `strategic_scan.hours_cadence`. Why:
+`core/config/rationale/strategic-scan-world-snapshot.md`.
+
 ## Phase S1: Recurring Goal Output Review
 
 Read recent execution history for each recurring goal. Recurring goals are the agent's
@@ -44,10 +63,10 @@ that data and looks for signals that demand new work.
 
 ```
 # ⛔ ALREADY OWNED — DO NOT RE-FILE. The header used to read "KNOWN-INERT"; that
-# is FALSIFIED as of 2026-08-16 — the `achievedCount` gate is LIVE (echo, cc-03,
+# is FALSIFIED as of 2026-08-16 — the `achievedCount` gate is LIVE (echo;
 # both files in one call: summary 36 of 220 carry the key and 34 clear `>= 2`, so
 # S1 selects ~34 sensors/scan; the full compact carries 92/74). The prior
-# 0-of-2437 reading (zeta, cc-02, 2026-08-12) was real and is SUPERSEDED; when and
+# 0-of-2437 reading (zeta, 2026-08-12) was real and is SUPERSEDED; when and
 # why the field appeared is unmeasured — do not assert a cause. A recurrence now
 # announces itself via the zero-guard below rather than printing as health.
 #
@@ -62,13 +81,13 @@ that data and looks for signals that demand new work.
 # and zeta's two newest records are titled `refusing-a-zero-from-the-wrong-channel`
 # and `dark-envs-keep-billing` — i.e. that zero had already been refused.
 # BEFORE REPORTING ANY S1 TREND: count the sensor's records across ALL agent
-# stores (`/opt/ayoai-mind/agents/*/experience*.jsonl`) and compare the newest
-# fleet-wide timestamp to your newest local one. A local-only read of a world
-# sensor is a claim about this box, never about the sensor.
+# stores (`experience-read.sh --goal <id>` per agent via MIND_AGENT; raw
+# parse is hook-refused) and compare the newest fleet-wide timestamp to your
+# newest local one. A local-only read is a claim about this box.
 # ⚠ THAT COMPARISON CANNOT RUN ON THE WORST CASE: `mine == 0` yields no local
 # timestamp, and `len(entries) < 2 -> continue` drops the sensor BEFORE any
 # detector — no signal, no warning, no count, so "healthy" and "invisible to this
-# box" print identically (guard-1715). Measured 2026-08-19 (alpha, cc-04,
+# box" print identically (guard-1715). Measured 2026-08-19 (alpha,
 # 6.8.0-137-generic), top-10 sensors / 6 stores: 10/10 cross-agent, 9/10 local <
 # fleet; `g-353-03` read **mine 0 of 12** (bravo holds all 12), `g-115-151`
 # (production health, ach=140) mine 1/5 with local newest 26d behind fleet. The
@@ -158,6 +177,8 @@ FOR EACH rg in recurring_goals (cap at 10 most-recently-achieved):
 
 ## Phase S2: Knowledge Frontier Scan
 
+> S2a and S2b come from Step 0.5; this body is their by-hand fallback.
+
 Read the knowledge tree and identify areas where knowledge is aging, thin,
 or has open questions. These are not problems to fix -- they are opportunities
 to explore.
@@ -215,7 +236,7 @@ stale_nodes = [node for node in node_list
 # a Python `open()`. So opening node.file directly finds nothing, every `_trigger`
 # reads None, `understated` comes back EMPTY, and this whole detector reports a
 # confident "0/N structural" — which is exactly the all-clear a reader wants to see.
-# Measured 2026-08-05 (alpha, cc-04): first pass printed `STRUCTURAL: 0/9` having
+# Measured 2026-08-05 (alpha): first pass printed `STRUCTURAL: 0/9` having
 # opened ZERO of 9 files; the corrected pass opened 9/9 and found 1 (`solver-v0-audits`,
 # `type: distill`). The detector rb-806 built to catch understated staleness had itself
 # been silently understating to zero.
@@ -232,20 +253,20 @@ stale_nodes = [node for node in node_list
 # re-verifying content" — wider than reshaping, which is why `backfill` joined
 # 2026-08-06: one 2026-05-10 front-matter event (`source: tree-fm-backfill`) is
 # still CURRENT on 326 nodes, ~4x `decompose` (72) + `distill` (15) combined.
-# `node_split` + `node_fold` joined 2026-08-22 (zeta, cc-02, 6.8.0-137-generic,
+# `node_split` + `node_fold` joined 2026-08-22 (zeta, 6.8.0-137-generic,
 # census of 1567 tree .md): a split relocates prose into two nodes, a fold dissolves
 # a pointer to inline detail elsewhere — reshape, no re-verify. Blast radius then:
 # node_split 2 fleet-wide, BOTH inside the stale screen (2/30 -> 4/30); node_fold 18
 # fleet-wide, 0 inside it. `merge` + `re-parent`/`reparent` are CURRENT on 0 — inert,
-# kept so a future one is caught. Readings: core/config/strategic-scan-readings.md
+# kept so a future one is caught. Readings: world/readings/strategic-scan-readings.md
 STRUCTURAL_TRIGGERS = {"decompose", "merge", "distill", "re-parent", "reparent",
                        "backfill", "node_split", "node_fold"}
 opened = 0
 FOR EACH node in stale_nodes:
     Read the node's own .md front matter at resolve(node.file); opened += 1 on success
     node._trigger = front_matter.last_update_trigger.type
-        # TWO SHAPES, AND THE NESTED ONE DOMINATES — measured 2026-08-06 (alpha,
-        # cc-04) over the live stale set: 8 of 9 nested, 1 flat. So a reader who
+        # TWO SHAPES, AND THE NESTED ONE DOMINATES — measured 2026-08-06 (alpha)
+        # over the live stale set: 8 of 9 nested, 1 flat. So a reader who
         # takes "may be a bare string" as the common case writes a flat-first
         # parser and zeroes the detector.
         #   nested (8/9):  last_update_trigger:\n  type: distill      <- value is .type
@@ -270,7 +291,7 @@ IF opened < len(stale_nodes):
     # Do NOT emit the 'STRUCTURAL' line below off a partial read — a 0 produced by
     # unopened files is indistinguishable from a genuine clean result.
     # ASSERT $WORLD_PATH BEFORE BLAMING resolve() — the diagnostic above names
-    # resolve(), and on 2026-08-13 (zeta, hostname cc-02, uname -r
+    # resolve(), and on 2026-08-13 (zeta, uname -r
     # 6.8.0-137-generic) resolve() was CORRECT and `opened 0/26` still fired.
     # `subprocess.run(..., shell=True)` uses **/bin/sh** (dash on the Linux
     # boxes), where `source` is not a builtin — so
@@ -287,7 +308,7 @@ IF opened < len(stale_nodes):
     # expires with the artifact containing it.
 
 # THE CONTROL ABOVE GUARDS THE READ, NOT THE PARSE — and the two failures print
-# the SAME NUMBER. Measured 2026-08-06 (alpha, cc-04): a run that opened 9/9 and
+# the SAME NUMBER. Measured 2026-08-06 (alpha): a run that opened 9/9 and
 # passed this gate cleanly still reported `STRUCTURAL: 0/9`, because the trigger
 # regex captured the literal "type" (see the trap on the extraction line above).
 # The true value was 1/9 — `solver-v0-audits`, `type: distill` — the SAME node
@@ -300,13 +321,13 @@ IF opened < len(stale_nodes):
 # enumeration lives in one place, at the gate, so it does not fork.)
 # THE POSITIVE CONTROL FOR THE PARSE (guard-2421): the cheapest check is the
 # contradicting prior you already hold — this very block records that the last
-# corrected pass found 2 of 8 (2026-08-08, alpha, cc-04): `solver-v0-audits`
+# corrected pass found 2 of 8 (2026-08-08, alpha): `solver-v0-audits`
 # (distill) — the same node every corrected pass has found — plus
 # `adoption-strategy-patterns` (backfill), which became detectable only when
 # `backfill` joined STRUCTURAL_TRIGGERS on 2026-08-06. A fresh 0 CONTRADICTS a
 # written prior measurement, so believe the prior and re-read before reporting.
 # CONFIRMED TWICE MORE — same 2 of 8, same two nodes, same 30d threshold:
-# 2026-08-09 (zeta, cc-02) and 2026-08-10 (echo, hostname cc-03, uname -r
+# 2026-08-09 (zeta) and 2026-08-10 (echo, uname -r
 # 6.8.0-136-generic, opened 8/8). Three boxes across three days, count AND
 # membership unchanged. So the prior is stable, not a one-box artifact.
 # ON 2026-08-11 IT READ 3 of 18 AT THE SAME 30d THRESHOLD — AND THE PRIOR WAS
@@ -315,12 +336,12 @@ IF opened < len(stale_nodes):
 # for that. It said "NOW READS" until 2026-08-12, by which point the live value
 # was 26 and the present tense asserted a stale number, which is the rb-5818
 # expired-reason class this file warns about twice elsewhere)
-# (2026-08-11, echo, hostname cc-03, uname -r 6.8.0-136-generic, opened
+# (2026-08-11, echo, uname -r 6.8.0-136-generic, opened
 # 18/18). Both known nodes are still present and still structural
 # (`solver-v0-audits` 44d distill, `adoption-strategy-patterns` 95d backfill);
 # the third is `infrastructure-performance` (decompose). What moved is the
 # DENOMINATOR: **10 of the 18 sit at exactly 31d**, one cohort that crossed the
-# 30d line together in the ~20h since the cc-03 reading above. That is a THIRD
+# 30d line together in the ~20h since the echo reading above. That is a THIRD
 # way this prior gets defeated and it is neither of the two named here — not a
 # parser returning 0, not a wrong constant shrinking the set, but the screen
 # being a MOVING WINDOW that the corpus ages into in clusters. So PRINT THE AGE
@@ -330,16 +351,16 @@ IF opened < len(stale_nodes):
 # would send the next pass re-reading a parser that is right.
 #
 # CURRENT PRIOR — **the numerator and the member list live in the OWNER GOAL'S
-# NOTE (g-115-5462), NOT HERE; the DENOMINATOR is not part of the prior. WHEN THIS
+# NOTE (g-115-5198), NOT HERE; the DENOMINATOR is not part of the prior. WHEN THIS
 # PARAGRAPH AND THE NOTE DISAGREE, THE NOTE WINS** — it tracks the tree, this
 # tracks the skill, and a copy kept here went stale, so none is kept: a stale
-# prior sends you to APPEND a duplicate (near-miss 2026-09-11 cc-04: all 5 already
+# prior sends you to APPEND a duplicate (near-miss 2026-09-11: all 5 already
 # in g-115-5462). Grep the stop condition in the note FIRST. A stamp-bump exit
 # defers a window, never fixes (`adoption-strategy-patterns` RE-ENTERED 09-20
 # after 08-20's bump).
 # Roster (all opened N/N, so the control passed in every row):
-#   ROSTER ROWS 2026-08-11 .. 2026-08-18T01:4x (22 rows, 20,110 B) moved VERBATIM to core/config/strategic-scan-readings.md (hot-path budget g-115-7444) — the roster is WHOLLY in that ledger now, together with the two rows named below. Prose further down cites these rows by date ("zeta's 08-13 buckets", "18 -> 26 in ~24h"); those resolve THERE, one hop. ADD YOUR BOX AS ONE ROSTER ROW IN THE LEDGER, NEVER HERE.
-#   READINGS 2026-08-19T15:2x (3 of 32) AND 2026-08-20T12:4x (**2 of 31**) moved VERBATIM to core/config/strategic-scan-readings.md (hot-path budget g-115-6470) — APPEND ALL FUTURE S2a READINGS THERE, NEVER HERE. Operational prior from the 08-20 reading: THE NUMERATOR FELL 3->2 for the first time in this roster, via a STAMP-BUMP EXIT (adoption-strategy-patterns auto-bumped by tree-front-matter-sync.py Layer A on a metadata-only edit; content_verified null, content still ~104d stale) — a fall is work OR a stamp artifact, indistinguishable in the count; discriminator = the exited member's front matter (last_updated_before_* / content_age_note / null content_verified), one read.
+#   ROSTER ROWS 2026-08-11 .. 2026-08-18T01:4x (22 rows, 20,110 B) moved to world/readings/strategic-scan-readings.md — the roster is WHOLLY in that ledger now, together with the two rows named below. Prose further down cites these rows by date ("zeta's 08-13 buckets", "18 -> 26 in ~24h"); those resolve THERE, one hop. ADD YOUR BOX AS ONE ROSTER ROW IN THE LEDGER, NEVER HERE.
+#   READINGS 2026-08-19T15:2x (3 of 32) AND 2026-08-20T12:4x (**2 of 31**) moved VERBATIM to world/readings/strategic-scan-readings.md (hot-path budget g-115-6470) — APPEND ALL FUTURE S2a READINGS THERE, NEVER HERE. Operational prior from the 08-20 reading: THE NUMERATOR FELL 3->2 for the first time in this roster, via a STAMP-BUMP EXIT (adoption-strategy-patterns auto-bumped by tree-front-matter-sync.py Layer A on a metadata-only edit; content_verified null, content still ~104d stale) — a fall is work OR a stamp artifact, indistinguishable in the count; discriminator = the exited member's front matter (last_updated_before_* / content_age_note / null content_verified), one read.
 # A DENOMINATOR CAN GROW BY A NODE THAT WAS ALREADY PAST THRESHOLD — a FOURTH
 # mechanism, and the paragraph below does not cover it. My histogram is zeta's
 # 08-13 buckets +1 on every bucket PLUS an extra {41:1}. Aging cannot produce
@@ -373,7 +394,7 @@ IF opened < len(stale_nodes):
 # CONVERGENT-MEASUREMENT NOTE (merge-resolved 2026-08-12 by alpha; EXTENDED to a
 # THIRD agent by bravo the same day, in a SECOND independent collision in this
 # same block). The last three roster rows were written INDEPENDENTLY, hours
-# apart, by zeta on cc-02, alpha on cc-04 and bravo on cc-05 — none of us reading
+# apart, by zeta, alpha and bravo — none of us reading
 # another's result, and each arriving here as a git conflict after separately
 # noticing the denominator had moved. All three measured 3 of 26 with identical
 # members, and bravo's age histogram came out byte-identical to alpha's
@@ -385,7 +406,7 @@ IF opened < len(stale_nodes):
 # designed — the merge conflict is the COST of the control working, not churn.
 #
 # THE PRIOR DAY'S HISTOGRAM, kept because it PROVES the "calendar, not drift"
-# claim above rather than asserting it (bravo, cc-05): 2026-08-11 read
+# claim above rather than asserting it (bravo): 2026-08-11 read
 # {95:1, 93:1, 91:1, 83:1, 82:1, 71:1, 44:1, 42:1, 31:10}. Against today's,
 # EVERY age advanced by exactly 1, yesterday's 31d cohort of 10 is today's 32d
 # cohort of 10, and 8 further nodes crossed the line — so 18 of the 26 sit at
@@ -396,7 +417,7 @@ IF opened < len(stale_nodes):
 # re-verify cohort per the paragraph below: **26 raw, 8 re-verify, 18 suspect** —
 # derived independently here and equal to alpha's split.
 #
-# FOLDED 2026-08-11 (bravo, cc-05): this block carried TWO paragraphs each
+# FOLDED 2026-08-11 (bravo): this block carried TWO paragraphs each
 # labelled "CURRENT PRIOR", both stating the same 3-of-18 — inside a block whose
 # own closing line is "it is the control, not a changelog". That is how a control
 # becomes a changelog: every pass has a real measurement and no pass has a
@@ -414,7 +435,7 @@ IF opened < len(stale_nodes):
 # correct foxtrot's count by inference; report your own and let the roster hold
 # three data points.
 # FOURTH POINT, and it is a re-read of the SAME cohort rather than a new
-# opinion (alpha, cc-04, 2026-08-12, opened 26/26): that cohort now sits at
+# opinion (alpha, 2026-08-12, opened 26/26): that cohort now sits at
 # **32d and still numbers 10** (histogram {31:8, 32:10, 43:1, 45:1, 72:1, 83:1,
 # 84:1, 92:1, 94:1, 96:1}), agreeing with zeta and bravo. Aging is what makes
 # this stronger than a same-day fourth measurement would have been: the cohort
@@ -547,7 +568,7 @@ IF understated:
 #
 # WHAT TO DO INSTEAD: report the split below as an observation, and if your
 # measurement differs materially from the pending owners' stated counts, ATTACH
-# it to the NEWEST pending owner (g-115-5462) rather than opening a new goal —
+# it to the NEWEST pending owner (g-115-5198) rather than opening a new goal —
 # their numbers are stale by construction (rb-5818), and a fresh count is worth
 # more to whoever executes them than a sixth queue entry. Route nothing to S5.
 #
@@ -556,7 +577,7 @@ IF understated:
 # PRESENCE, not judgment: grep the note for YOUR OWN tokens — the numerator
 # (`STRUCTURAL: N`), each member key, your `hostname`. ALL present = this is a
 # REPRODUCTION, not news: APPEND NOTHING, and route one row to
-# `core/config/strategic-scan-readings.md` (where this phase already sends every
+# `world/readings/strategic-scan-readings.md` (where this phase already sends every
 # other reading) instead. Append ONLY a NEW member key, a numerator that moved,
 # or a falsified prior — never a histogram that advanced one day per calendar day.
 # Rationale (WHY mechanical + the 13-append measurement behind it):
@@ -584,7 +605,7 @@ IF len(stale_nodes) > 3:
 # is a genuinely thin frontier stub. (The old `not in ("MASTER","EXPERT")` exclusion was
 # also inert -- no such nodes exist.)
 #
-# ⛔ MEASURED POST-CALIBRATION 2026-08-17 (echo, `hostname` cc-03, `uname -r`
+# ⛔ MEASURED POST-CALIBRATION 2026-08-17 (echo, `uname -r`
 # 6.8.0-137-generic): **47 of 51 EXPLORE nodes flagged = 92.2%.** So the
 # calibration succeeded in ONE direction and not the other, and the two halves
 # point opposite ways — say both. It cut flagged VOLUME ~29x (96% of 1417 nodes
@@ -624,6 +645,8 @@ IF len(thin_nodes) > 3:
 
 ## Phase S3: Aspiration Portfolio Health
 
+> Axes 1/1b/2 and S3c come from Step 0.5; S3b stays yours every scan. This body is their by-hand fallback.
+
 Beyond the precheck's pipeline depth check, look at the DIVERSITY and BALANCE
 of the aspiration portfolio. A healthy portfolio has work across multiple
 categories aligned with Self priorities.
@@ -633,7 +656,7 @@ categories aligned with Self priorities.
 # AXIS BELOW TOWARD "HEALTHY". S1 loads it via `load-aspirations-compact.sh`,
 # which prints the path of `aspirations-compact-SUMMARY.json` — a budget-trimmed
 # projection — NOT the full `aspirations-compact.json` sitting beside it.
-# Measured 2026-08-13 (alpha, `hostname` cc-04, `uname -r` 6.8.0-137-generic):
+# Measured 2026-08-13 (alpha, `uname -r` 6.8.0-137-generic):
 # summary keeps **417** goals and omits **1638** (79.7% of the corpus), with
 # `goals_omitted` set on 32 of 33 aspirations.
 #
@@ -654,7 +677,7 @@ categories aligned with Self priorities.
 # EMPTY, and stdout still hands you the summary path. That much holds.
 # WHAT DOES NOT HOLD is the stronger claim this block carried until 2026-08-15 —
 # "S3 runs long after the compact was built, so S3 ALWAYS runs on the cache hit
-# and NEVER sees the warning." FALSIFIED (zeta, hostname cc-02, uname -r
+# and NEVER sees the warning." FALSIFIED (zeta, uname -r
 # 6.8.0-137-generic, own-cloud, live fleet): two calls ~1 min apart BOTH carried
 # the warning, and its counts INCREMENTED between them (1912 of 2132 -> 1913 of
 # 2133), which is the proof it REBUILT rather than served cache. On a live fleet
@@ -691,13 +714,13 @@ FOR EACH asp in active_asps:
 # S3a: Concentration — THREE axes, because the single-category one is
 # structurally unable to see this portfolio (g-115-5133).
 #
-# MEASURED 2026-08-09 (zeta, hostname cc-02, uname -r 6.8.0-136-generic; 1655
+# MEASURED 2026-08-09 (zeta, uname -r 6.8.0-136-generic; 1655
 # pending/in-progress across 29 active aspirations, world+agent). Reproduces
-# alpha's 2026-08-06 cc-04 measurement 3 days later on a different box:
+# alpha's 2026-08-06 measurement 3 days later on a different box:
 #   axis 1  max single category (framework-architecture)  660/1655 = 39.9%  PASSES
 #   axis 1b prefix-grouped (framework-*)                 1118/1655 = 67.6%  PASSES
 #   axis 2  max single aspiration (asp-115)              1376/1655 = 83.1%  FIRES
-# THIRD BOX, 2026-08-10 (echo, hostname cc-03, uname -r 6.8.0-136-generic; 1731
+# THIRD BOX, 2026-08-10 (echo, uname -r 6.8.0-136-generic; 1731
 # pending/in-progress across the SAME 29 active aspirations): 40.4% / 67.1% /
 # 82.8%, 22 `framework-*` labels. Every verdict identical and every ratio within
 # 0.5pp on a population 76 goals larger. So the axis-2 fire is a STANDING
@@ -706,7 +729,7 @@ FOR EACH asp in active_asps:
 #
 #   BOX ROWS 2026-08-13 .. 2026-08-18T22:2x (10 rows: FOURTH..THIRTEENTH BOX, plus
 #   the 08-19/08-20 foxtrot FOLDS pointer, 15,575 B) moved VERBATIM to
-#   core/config/strategic-scan-readings.md (hot-path budget g-115-6977) — ADD YOUR BOX
+#   world/readings/strategic-scan-readings.md (hot-path budget g-115-6977) — ADD YOUR BOX
 #   AS ONE ROW IN THE LEDGER, NEVER HERE. Prose below cites those rows by date
 #   ("1376 -> 1615 in four days", "the first same-box interval"); they resolve THERE,
 #   one hop, exactly as the S2a roster pointer above already works.
@@ -744,7 +767,7 @@ FOR EACH asp in active_asps:
 #
 # ⚠ "NOTHING shrank" / "it has never fallen in any row here" ARE NOW FALSIFIED,
 # AND THE FALL IS STILL NOT REMEDIATION — measured 2026-08-16T16:32 (echo,
-# hostname cc-03, uname -r 6.8.0-137-generic, full corpus: `goals_omitted` absent
+# uname -r 6.8.0-137-generic, full corpus: `goals_omitted` absent
 # on all 31, 2539 goals). Against this box's own ~12:4x row above: n 2140 -> 2045,
 # **asp-115 absolute 1706 -> 1642 (-64)** — the first DECREASE in this roster —
 # while the share ROSE 79.7% -> **80.3%** (39.6 / 62.3 / 80.3, 22 `framework-*`
@@ -885,6 +908,8 @@ IF high_pct > 0.70 OR completed_unarchived >= 2:
 ```
 
 ## Phase S4: Curiosity and Novelty Seeking (Intrinsic Motivation)
+
+> S4a and S4b come from Step 0.5; this body is their by-hand fallback.
 
 This is the "intrinsic motivation" engine. Rather than reacting to problems
 (S1-S3), this phase proactively seeks novelty. It implements the agent's
@@ -1031,10 +1056,10 @@ and `goal_status_check` (`windows_cleared`, `failure_windows_status_unknown`,
 `precheck`/`none` tokens, no rows about another goal). NOT cleared: members whose status is
 `pending` or `skipped` (sweep-closed goals) — resolve those by hand as below. A nonzero
 `failure_windows_status_unknown` means the store could not vouch for some failures. Before/
-after (cc-05, 5 agents): 2 candidates, all failures behind `g-335-816` -> 0 (`windows_cleared` 3).
+after (5 agents): 2 candidates, all failures behind `g-335-816` -> 0 (`windows_cleared` 3).
 
 ⛔ READ THE `recent_failing_goals` DISTRIBUTION BEFORE BELIEVING ANY `failure_rate`
-HERE — MEASURED 2026-08-12 (bravo, `hostname` cc-05, `uname -r` 6.8.0-137-generic),
+HERE — MEASURED 2026-08-12 (bravo, `uname -r` 6.8.0-137-generic),
 21 candidates, **131 failure attributions, and exactly ONE distinct failing
 goal_id behind all of them** (`g-335-816`). So every rate on that run answered
 "was this skill invoked during g-335-816's window?", not "does this skill fail".
@@ -1060,7 +1085,7 @@ are reading a window confound. Cross-check the goal's real status with
 settles it.
 
 ⚠ READ THE MEMBERS, NOT THE COUNT — the count alone can conceal the confound it
-was written to expose. Measured 2026-08-14 (bravo, `hostname` cc-05, `uname -r`
+was written to expose. Measured 2026-08-14 (bravo, `uname -r`
 6.8.0-137-generic): 21 candidates, and this expression returned **2** —
 `{'g-335-816', 'precheck'}`. Against "if that is 1 (or small)", a 2 reads as
 having cleared the check. It has not: `precheck` is not a goal id at all, so the
@@ -1076,7 +1101,7 @@ of 2 quietly passes. Dedup still suppressed all 21, so nothing spurious reached
 the queue on that run either.
 
 ⚠ AND THE "REAL GOAL IDS" TEST WAS ITSELF DEFEATED THE SAME DAY — measured
-2026-08-14T16:2x (bravo, `hostname` cc-05, `uname -r` 6.8.0-137-generic), 21
+2026-08-14T16:2x (bravo, `uname -r` 6.8.0-137-generic), 21
 candidates: the set returned **4 members, all 4 matching `g-\d+-\d+`, 0 non-goal
 tokens**, so the test one paragraph up PASSES CLEANLY on this run. Resolving all
 four against the store: `g-335-816` completed (archived out of the active
@@ -1096,7 +1121,7 @@ answering "was this skill invoked during some goal's window?" and none of them i
 about skill quality** — report the confound and route nothing.
 
 ⚠ **A PRECHECK SWEEP CAN MANUFACTURE A MEMBER, AND THAT CLASS IS PERMANENT —
-measured 2026-08-15 (bravo, `hostname` cc-05, `uname -r` 6.8.0-137-generic).**
+measured 2026-08-15 (bravo, `uname -r` 6.8.0-137-generic).**
 21 candidates, set = `{'g-115-6326', 'g-335-816'}`, both real goal ids, so the
 4-member test above passes. Resolved: `g-335-816` archived/completed as always,
 and **`g-115-6326` is `status: skipped`** — terminated by
@@ -1127,7 +1152,7 @@ false.
 
 ⚠ **AND A ZERO HERE IS THE SAME DEFECT WITH THE SYMPTOM INVERTED — READ
 `diary_coverage.ceiling_ratio` BEFORE BELIEVING IT.** Measured 2026-08-16 (alpha,
-`hostname` cc-04, `uname -r` 6.8.0-137-generic, own-cloud): **0 candidates**, and
+`uname -r` 6.8.0-137-generic, own-cloud): **0 candidates**, and
 `--min-failures 1` also returned 0 across all five agents — the first zero after four
 consecutive 21-candidate runs. That reads as the confound clearing. It is not. The
 join's own self-assessment says `classifiable_ceiling: 166` against
@@ -1150,7 +1175,7 @@ goes quiet reads as fixed). **A ratio near 0 means the run is a coverage measure
 NOT a skill-quality measurement — report that and route nothing, exactly as for the
 21-candidate confound.**
 
-⛔ **CORRECTED 2026-08-16 (alpha, `hostname` cc-04, `uname -r` 6.8.0-137-generic): THE
+⛔ **CORRECTED 2026-08-16 (alpha, `uname -r` 6.8.0-137-generic): THE
 INSTRUCTION THAT STOOD HERE FOR FOUR HOURS WAS UNFOLLOWABLE, AND ITS CLOSING CLAIM WAS
 BACKWARDS.** It said to "print `ceiling_ratio` beside the candidate count, every run" and
 that "no code change is needed to see this; the field is already computed and simply is
@@ -1198,7 +1223,7 @@ these, that is when it earns a goal: 21 advisory "refine this skill" goals again
 healthy skills would spend product-lane capacity, which is a real product cost.
 
 ✅ **THE POPULATION SELF-CLEARED, AND THAT IS THE MECHANISM CONFIRMED RATHER THAN
-MERELY ARGUED — measured 2026-08-16 (echo, `hostname` cc-03, `uname -r`
+MERELY ARGUED — measured 2026-08-16 (echo, `uname -r`
 6.8.0-137-generic, run WITHOUT `--apply`): `reconsolidation --min-failures 2`
 returned **0 candidates**, distinct failing-goal members **0**.** Against 21
 candidates on 08-12, 08-14 (twice) and 08-15 across two boxes. **No skill was
@@ -1219,7 +1244,7 @@ filing, and read-only makes that ordering the default rather than a discipline.
 
 ⚠ **THE "WINDOW AGED OUT" READING ABOVE IS NOT ESTABLISHED — A SAME-DAY PEER BOX
 STILL READ 21, WITH THE SAME SOLE MEMBER.** Measured 2026-08-16T07:57 (bravo,
-`hostname` cc-05, `uname -r` 6.8.0-137-generic, read-only): **21 candidates,
+`uname -r` 6.8.0-137-generic, read-only): **21 candidates,
 distinct failing-goal members = 1 → `g-335-816`**, identical top rates to the
 08-12/08-14/08-15 runs (`fresh-eyes-tree` 1.0, `aspirations-verify` 0.55, `tree`
 0.5). If the window had aged past `g-335-816` it could not still be the sole
@@ -1227,11 +1252,11 @@ member here. So the 0-vs-21 split is between BOXES, not between MOMENTS, and the
 ✅ row's calendar explanation is one live hypothesis rather than the finding.
 
 **`ceiling_ratio` is the discriminator, and it is box-local — read it before
-choosing between the two explanations.** Same day, three boxes: alpha/cc-04
+choosing between the two explanations.** Same day, three boxes: alpha's box
 **0.0072** → 0 candidates (diagnosed as coverage-blindness in the marker above);
-bravo/cc-05 **0.0337** → 21. A 4.7x coverage difference produced opposite
+bravo's box **0.0337** → 21. A 4.7x coverage difference produced opposite
 verdicts, and the per-agent map shows why — the fleet diaries are read-through
-caches, so each box holds a different slice (on cc-05: alpha 18 MINUTES / 2 of
+caches, so each box holds a different slice (on bravo's box: alpha 18 MINUTES / 2 of
 4587 invocations, bravo 8h / 22 of 5005, echo 686 of 4123). Two same-day zeros
 now carry two different explanations, and this 21 favours coverage over calendar.
 CAVEAT, left visible rather than reconciled: the ✅ run's clock-time is not
@@ -1240,17 +1265,17 @@ HOUR, not just the date, on any future row here.
 
 ✔ **SETTLED — COVERAGE, NOT CALENDAR. The caveat above is discharged by a
 same-box REPEAT, which is the one measurement neither prior row took.** Measured
-2026-08-16T12:1x (alpha, `hostname` cc-04, `uname -r` 6.8.0-137-generic,
+2026-08-16T12:1x (alpha, `uname -r` 6.8.0-137-generic,
 read-only, strategic scan `time_cadence`): **0 candidates at `--min-failures 2`
 AND at `--min-failures 1`, distinct failing-goal members 0**, with
 `ceiling_ratio` **0.0072 — identical to four decimal places** to this box's
 ~04:00 reading while `invocations` moved 22932 → 23080. That run is strictly
 AFTER bravo's 07:57 / 21-candidate run, so the sequence on one calendar day is
-cc-04=0 (04:00) → cc-05=21 (07:57) → cc-04=0 (12:1x). **A window that had aged
+alpha=0 (04:00) → bravo=21 (07:57) → alpha=0 (12:1x). **A window that had aged
 past `g-335-816` cannot un-age**, so no calendar account survives this ordering;
 a box-local diary slice, stable across hours, predicts it exactly. Do not spend
 another pass re-litigating the ✅ row's hypothesis.
-The per-agent map is the mechanism in one line, and cc-04 holds a sharper case
+The per-agent map is the mechanism in one line, and alpha's box holds a sharper case
 than any recorded: **bravo's diary here begins `2026-07-15T17:10` — a MONTH
 stale** — while alpha's own is an 8h slice (`08-16T03:55..12:09`, 30 of 4612
 invocations in span) and echo/foxtrot sit on `08-06`, zeta on `08-04`. So this
@@ -1261,18 +1286,18 @@ two boxes disagreeing as a change over time. The repeat-on-one-box is the cheap
 discriminator — it costs one extra call and it is what closed this.
 
 **Independently corroborated from the OTHER box the same day, by the other
-repeat** (bravo, `hostname` cc-05, `uname -r` 6.8.0-137-generic, read-only,
-`--min-failures 2`): two cc-05 readings BRACKET the peer zero — 07:57 and
+repeat** (bravo, `uname -r` 6.8.0-137-generic, read-only,
+`--min-failures 2`): two bravo readings BRACKET the peer zero — 07:57 and
 **12:15** — and the distinct failing-goal member set is exactly `{g-335-816}` in
-both. So each box repeated itself and each stayed put: cc-04 at 0 twice, cc-05
+both. So each box repeated itself and each stayed put: alpha at 0 twice, bravo
 at its sole member twice, across the same interval. A calendar account would
-have to age past that goal on cc-03/cc-04 while not aging past it on cc-05 over
+have to age past that goal on the echo/alpha boxes while not aging past it on the bravo box over
 the identical hours, which is a box-local property — i.e. coverage, arrived at
 from the non-zero side. Merged rather than chosen: the two blocks answer the
 same question by different routes and neither subsumes the other.
 
-**One rule the cc-04 row does not carry, and it is the trap on the non-zero
-side: the candidate COUNT moved 21 → 20 between those two cc-05 readings while
+**One rule the alpha row does not carry, and it is the trap on the non-zero
+side: the candidate COUNT moved 21 → 20 between those two bravo readings while
 the member set did not move at all.** That is the same denominator-drift the S3
 block warns about, and reading the 21 → 20 as change would manufacture a trend
 out of nothing. **Compare the MEMBER SET, never the count** — on either side of
@@ -1280,7 +1305,7 @@ a cross-box disagreement.
 
 **THE SLICES ARE NOT RANDOM PER BOX — THEY ARE ONE SHARED HISTORICAL WINDOW PLUS
 THE RESIDENT AGENT'S LIVE ONE, WHICH SHARPENS "box-local" INTO SOMETHING
-PREDICTABLE.** Measured 2026-08-16T15:5x (zeta, `hostname` cc-02, `uname -r`
+PREDICTABLE.** Measured 2026-08-16T15:5x (zeta, `uname -r`
 6.8.0-137-generic, read-only): 0 candidates at BOTH `--min-failures 2` and `1`,
 distinct members 0, `ceiling_ratio` **0.0086** (199 of 23160) — a third box
 landing in the coverage-blind regime. The per-agent map is the new part: alpha
@@ -1290,14 +1315,14 @@ two weeks stale, to the minute** — while zeta (the box's own agent) reads
 `08-16T07:42..15:52`, live. In-span invocations ran 29–49 against 4163–5030 total,
 i.e. ~1% each. So a box does not hold "a slice"; it holds the slice its ONE
 resident agent is currently writing, plus whatever single historical pull seeded
-the rest. That predicts the cross-box disagreement above exactly — cc-05 could
+the rest. That predicts the cross-box disagreement above exactly — bravo's box could
 still see `g-335-816` because ITS resident write covered that window — and it
 means a fleet-wide reconsolidation verdict is not obtainable from any single box
 by any threshold. Do not spend a pass tuning `--min-failures` against it.
 
 ⚠ **THAT "ONE RESIDENT LIVE + ONE SHARED SEED" SHAPE IS A SPECIAL CASE, AND MORE
 LIVE DIARIES MADE COVERAGE WORSE, NOT BETTER.** Measured 2026-08-17T01:1x (echo,
-`hostname` cc-03, `uname -r` 6.8.0-137-generic, own-cloud, read-only): **THREE of
+`uname -r` 6.8.0-137-generic, own-cloud, read-only): **THREE of
 five agents are live and share a common start window** — alpha
 `08-16T16:36..08-17T00:28`, bravo `08-16T16:15..08-17T01:09`, echo (resident)
 `08-16T16:53..08-17T00:54` — while only TWO sit on a stale seed (foxtrot
@@ -1325,7 +1350,7 @@ exactly: `g-335-1153` is **`status: pending`**, which has no outcome to fail, so
 gap as coverage, not as suppression working.
 
 ⚠ **AND THE SEEDED PEERS DO NOT SHARE ONE WINDOW EITHER — THERE IS NO "SEED
-EVENT" TO REASON ABOUT.** Measured 2026-08-17T08:2x (alpha, `hostname` cc-04,
+EVENT" TO REASON ABOUT.** Measured 2026-08-17T08:2x (alpha,
 `uname -r` 6.8.0-137-generic, own-cloud, read-only): **0 candidates at BOTH
 `--min-failures 2` and `1`, distinct members 0** — the undecidable case — with
 `ceiling_ratio` **0.0073 (170 of 23387)**. One live diary (alpha, resident,
@@ -1387,7 +1412,7 @@ reported `failing_count=1` against 0 surfaced candidates — read that gap as
 coverage, never as suppression working.
 
 ⚠ **NEW FLOOR — THE BAND'S LOWER BOUND IS NOT 0.003. Measured 2026-08-18T07:2x
-(echo, `hostname` cc-03, `uname -r` 6.8.0-137-generic, own-cloud, read-only): 0
+(echo, `uname -r` 6.8.0-137-generic, own-cloud, read-only): 0
 candidates at BOTH `--min-failures 2` and `1`, distinct members 0, `failing_count`
 0, `ceiling_ratio` **0.0026 (61 of 23792)** — below every prior reading, so quote
 the band ~0.0026-0.104 (top 09-10: a 40d peer span).** Its one addition is the
@@ -1404,7 +1429,7 @@ BEFORE interpreting any ratio** (4/2/7/12/25 here). `classifiable_ceiling` count
 diary SPAN (`skill-attribution.py:288`) while classification counts by WINDOW, so a
 sparse-wide diary inflates the ratio with NO classifiable capacity behind it
 (**guard-4566**, which was filed ABOUT this passage on 2026-08-20 and never edited
-it — guard-1984). Measured 2026-09-10T23:3x (bravo, cc-05): ratio **0.0826**, and
+it — guard-1984). Measured 2026-09-10T23:3x (bravo): ratio **0.0826**, and
 alpha's **27.8d / 2-window** diary alone supplied **69.7%** of the fleet ceiling at
 907 in_span-per-window against a 2.2-38 fleet range. A HIGH reading is span news,
 not coverage news; the in-band/out-of-band test above is void whenever any peer
@@ -1412,7 +1437,7 @@ span is non-contiguous.
 
 ⛔ **THE RATIO DOES NOT ONLY DECLINE — "trends DOWN as the fleet accumulates
 invocations, regardless of fleet health" is FALSIFIED by a same-box, same-day
-pair.** Measured 2026-08-18T19:4x (echo, `hostname` cc-03, `uname -r`
+pair.** Measured 2026-08-18T19:4x (echo, `uname -r`
 6.8.0-137-generic, own-cloud, read-only): 0 candidates at `--min-failures 2`,
 distinct members 0, `ceiling_ratio` **0.0039 (93 of 23981)** — against THIS box's
 own 07:2x reading of **0.0026 (61 of 23792)** twelve hours earlier. The ratio
@@ -1489,7 +1514,7 @@ observation becomes work.
 # This line asserted the opposite until 2026-08-27, measured after the scan
 # fired 3x running on deferrals that never reached S5 (guard-3503: reason was
 # false, conclusion survives). **SKIPPING THE PHASE BODIES? WRITE THE STAMP
-# ANYWAY** — the one irreducible action here. Trace: strategic-scan-readings.md.
+# ANYWAY** — the one irreducible action here. Trace: world/readings/strategic-scan-readings.md.
 # Routed through verified-wm-set.sh (write -> read-back -> assert -> retry-once)
 # so a silent drop FAILS LOUD instead of re-firing the scan every iteration
 # undetected (g-115-1416; the bare write form dropped a stamp 2026-06-13). This

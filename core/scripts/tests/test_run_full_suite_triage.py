@@ -522,6 +522,147 @@ def test_unowned_message_declares_what_it_searched(monkeypatch, capsys):
         "cannot support (guard-4432)")
 
 
+# ── : ONE unread open queue is UNKNOWN too, never NONE ───────────
+#
+# Measured 2026-10-22 (alpha, desktop-host): the pending read took 160 s
+# (29.7 MB, 3,940 goals) against the old 120 s bound, so it raised and was
+# skipped, and the 14 in-progress goals alone printed "owner: NONE ... (14
+# goal(s) scanned)" for files that pending goals name. F2 above pins EVERY
+# status failing; these pin ONE.
+
+def _per_status_run(by_status, seen=None):
+    """One answer per open status: a list is returned as rows, an exception is
+    raised, a _FakeRun is returned as is (a bad rc or unparseable output)."""
+    def _run(cmd, *a, **k):
+        status = cmd[cmd.index("--goal-status") + 1]
+        if seen is not None:
+            seen.append((status, k.get("timeout")))
+        got = by_status[status]
+        if isinstance(got, BaseException):
+            raise got
+        if isinstance(got, _FakeRun):
+            return got
+        return _FakeRun(0, json.dumps(got))
+    return _run
+
+
+_UNRELATED = [{"goal_id": "g-999-99", "status": "in-progress",
+               "title": "Unrelated", "description": "nothing to do with it"}]
+
+
+@pytest.mark.parametrize("failure, label", [
+    (RFS.subprocess.TimeoutExpired("aspirations-query.sh", 300), "TimeoutExpired"),
+    (_FakeRun(1, ""), "rc=1"),
+    (_FakeRun(0, "not json"), "unparseable output"),
+])
+def test_one_unread_open_queue_is_unknown_not_none(monkeypatch, capsys, failure, label):
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": failure, "in-progress": _UNRELATED}))
+    assert RFS._owning_goals("core/scripts/tests/test_thing.py", ".") == ([], 0)
+    result = RFS._print_ownership("core/scripts/tests/test_thing.py", ".")
+    out = capsys.readouterr().out
+    assert result is None, "a negative over an unread queue is not evidence"
+    assert "owner: NONE" not in out
+    assert "UNKNOWN" in out and "NOT searched" in out
+    assert "pending (%s)" % label in out, "must name WHICH queue went unread"
+
+    # Positive control: the same stub with pending ANSWERING is a true negative,
+    # so the UNKNOWN above comes from the failed read and from nothing else.
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": [], "in-progress": _UNRELATED}))
+    assert RFS._print_ownership("core/scripts/tests/test_thing.py", ".") == []
+    assert "owner: NONE" in capsys.readouterr().out
+
+
+def test_an_exact_owner_in_an_answered_queue_stands_when_another_fails(
+        monkeypatch, capsys):
+    """Positive evidence survives a failed read: a goal naming the file AND the
+    failing test owns it, whichever queue went unread."""
+    owner = {"goal_id": "g-999-01", "status": "in-progress",
+             "title": "Fix: the pipe-close reds",
+             "description": "test_thing.py::test_alpha fails on Windows"}
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": RFS.subprocess.TimeoutExpired("q", 300), "in-progress": [owner]}))
+    owners, scanned = RFS._owning_goals(
+        "core/scripts/tests/test_thing.py", ".", tests=["test_alpha"])
+    assert [(o[0], o[3]) for o in owners] == [("g-999-01", "exact")]
+    assert scanned == 1
+    RFS._print_ownership("core/scripts/tests/test_thing.py", ".", tests=["test_alpha"])
+    out = capsys.readouterr().out
+    assert "owner: g-999-01" in out and "UNKNOWN" not in out
+
+
+def test_a_partial_hit_does_not_stand_in_for_an_unread_queue(monkeypatch):
+    """A file-only citation is a candidate (guard-1801), and an exact owner in the
+    unread queue would outrank it, so with a queue unread it settles nothing."""
+    cand = {"goal_id": "g-999-02", "status": "in-progress",
+            "title": "Investigate: thing", "description": "reds live in test_thing.py"}
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": RFS.subprocess.TimeoutExpired("q", 300), "in-progress": [cand]}))
+    assert RFS._owning_goals(
+        "core/scripts/tests/test_thing.py", ".", tests=["test_alpha"]) == ([], 0)
+
+    # Positive control: with both queues answering, the same goal is a candidate.
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": [], "in-progress": [cand]}))
+    owners, _ = RFS._owning_goals(
+        "core/scripts/tests/test_thing.py", ".", tests=["test_alpha"])
+    assert [(o[0], o[3]) for o in owners] == [("g-999-02", "partial")]
+
+
+def test_each_queue_read_gets_the_measured_timeout(monkeypatch):
+    """Pin the wiring as well as the number: every open-status read carries
+    OWNERSHIP_QUERY_TIMEOUT_S, and it sits above the measured 160 s read."""
+    seen = []
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": [], "in-progress": []}, seen))
+    RFS._owning_goals("core/scripts/tests/test_thing.py", ".")
+    assert seen == [(s, RFS.OWNERSHIP_QUERY_TIMEOUT_S) for s in RFS.OPEN_STATUSES]
+    assert RFS.OWNERSHIP_QUERY_TIMEOUT_S > 160, "below the measured pending read"
+
+
+# ── : one read of the open queues answers every red ──────────────
+#
+# run-scoped-suite --triage asks the ownership join about EVERY red of a FAIL,
+# and the pending read above takes minutes on a Windows box. `_read_open_queues`
+# reads once; `_owning_goals(queues=...)` scans that read instead of its own.
+
+_OWNER = {"goal_id": "g-999-01", "status": "in-progress",
+          "title": "Fix: the pipe-close reds",
+          "description": "test_thing.py::test_alpha fails on Windows"}
+
+
+def test_one_queue_read_answers_every_red_as_a_fresh_read_would(monkeypatch):
+    seen = []
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": _UNRELATED, "in-progress": [_OWNER]}, seen))
+    queues = RFS._read_open_queues(".")
+    assert [s for s, _ in seen] == list(RFS.OPEN_STATUSES)
+    fresh = {t: RFS._owning_goals("core/scripts/tests/test_thing.py", ".", tests=[t])
+             for t in ("test_alpha", "test_beta")}
+
+    monkeypatch.setattr(RFS.subprocess, "run",
+                        lambda *a, **k: pytest.fail("queues= must not read again"))
+    for test, want in (("test_alpha", "exact"), ("test_beta", "partial")):
+        owners, scanned = RFS._owning_goals(
+            "core/scripts/tests/test_thing.py", ".", tests=[test], queues=queues)
+        assert [(o[0], o[3]) for o in owners] == [("g-999-01", want)]
+        assert scanned == 2
+        assert (owners, scanned) == fresh[test]
+
+
+def test_an_unread_queue_in_a_shared_read_is_unknown_for_every_red(monkeypatch):
+    monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
+        {"pending": RFS.subprocess.TimeoutExpired("q", 300), "in-progress": [_OWNER]}))
+    rows, unsearched = RFS._read_open_queues(".")
+    assert rows == [[_OWNER]] and unsearched == ["pending (TimeoutExpired)"]
+    for test in ("test_beta", "test_gamma"):
+        assert RFS._owning_goals("core/scripts/tests/test_thing.py", ".",
+                                 tests=[test], queues=(rows, unsearched)) == ([], 0)
+        assert RFS._UNSEARCHED_STATUSES == ["pending (TimeoutExpired)"]
+    assert unsearched == ["pending (TimeoutExpired)"], "the shared read was mutated"
+
+
 # ── F3: a shared subsystem name is not ownership (guard-1801) ───────────────
 
 _PARITY = "core/scripts/tests/test_fleet_config_parity.py"

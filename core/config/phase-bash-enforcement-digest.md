@@ -123,7 +123,9 @@ Step 8 (deep outcomes only) → sub-step e
 {goal-id}`), token-overlap dedup against existing rules in the same
 node (>=70% overlap → skip), section creation or append (creates
 `## Decision Rules` if absent), per-rule stdout trace, final
-`decision_rules_count=<N> appended=<M> skipped=<K>` summary. Empty
+`decision_rules_count=<N> appended=<M> skipped=<K>` summary, and the
+tree-growth gate's bound near the Read cap (a refused append writes
+nothing, exits 1 and says where the rules go). Empty
 stdin is legitimate — emits `reason=no_rule_passed` and stderr
 staleness signal for aggregate drift detection.
 

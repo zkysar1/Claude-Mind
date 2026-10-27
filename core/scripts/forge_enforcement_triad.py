@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: emits scaffold text containing example gate/tool names; the
-# sample spec uses synthetic placeholders only (widget-service style), never domain terms.
 """Scaffold generator for the enforcement-triad shape (gap-035).
 
 THE SHAPE, as it exists three times in this repo (schedule-wakeup-gate,
@@ -269,7 +267,7 @@ def _gate_sh(name, tool, purpose, rule, goal) -> str:
     budget = ("per-Bash-call" if tool == "Bash" else "per-tool-call")
     return f'''#!/usr/bin/env bash
 # IRREDUCIBLY LOCAL -- {budget} latency budget / hook. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
-# Entry sentinel for hook-fire-audit (g-115-636) — FIRST executable line,
+# Entry sentinel for hook-fire-audit () — FIRST executable line,
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/{name}-gate
 # = last fire of this hook.
 {{ _HF_DIR="${{BASH_SOURCE[0]%/*}}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/{name}-gate" 2>/dev/null ; unset _HF_DIR ; }} 2>/dev/null || true

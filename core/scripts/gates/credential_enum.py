@@ -28,7 +28,7 @@ path and `aspirations.py::cmd_update_goal` is the import/CLI lane. Both call
 predicate is wired at FOUR call sites total. Gating only the CLI lane would
 have produced a gate that never fires on the real traffic — the
 "checker whose input does not mean what the checker assumes" defect class
-(`world/knowledge/tree/system/system-constraints-loop/checker-input-assumption-defects.md`).
+(`world/knowledge/tree/system/system-constraints-loop/gate-design-and-silent-pass/checker-input-assumption-defects.md`).
 
 READ THE RAW PAYLOAD, NOT THE NORMALIZED ONE
 --------------------------------------------

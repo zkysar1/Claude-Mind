@@ -13,7 +13,8 @@
 # the own-cloud store it configures).
 environment_id: ayoai-mind
 backend: own-cloud
-bucket: zds-own-cloud-data
-sessions_table: zds-sessions
-lock_table: zds-locks
 region: us-east-2
+# public_name: this deployment's NAME is part of the framework's own promotion chain and
+# may appear in shipped text. It never covers resource ids. An entry without it is
+# protected by the planted-tree confidentiality scan.
+public_name: true

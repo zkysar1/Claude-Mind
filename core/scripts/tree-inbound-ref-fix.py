@@ -76,8 +76,12 @@ def find_inbound_refs(moved, nodes=None):
         if rel not in moved:
             continue
         new_rel = moved[rel]
-        # Preserve the reference form the author used.
-        if raw_ref.startswith(_TREE_PREFIX):
+        # Preserve the reference form the author used. A move OUT of the tree (a node
+        # retired to world/knowledge/archive/) keeps its full world/ path: neither tree
+        # form can name it, and the prefixed form would garble it.
+        if new_rel.startswith("world/"):
+            new_ref = new_rel
+        elif raw_ref.startswith(_TREE_PREFIX):
             new_ref = _TREE_PREFIX + new_rel
         else:
             new_ref = new_rel  # L1-first form
@@ -107,7 +111,9 @@ def apply_fix(refs):
     agent = _agent_name()
     for body_abs, group in by_file.items():
         try:
-            with open(body_abs, "r", encoding="utf-8") as f:
+            # newline="" here and on the write below: the body keeps its own line
+            # endings (, guard-7127). Text mode flipped LF nodes to CRLF.
+            with open(body_abs, "r", encoding="utf-8", newline="") as f:
                 body = f.read()
         except (OSError, UnicodeDecodeError) as e:
             for r in group:
@@ -142,7 +148,7 @@ def apply_fix(refs):
             if base_dir:
                 save_history(path, base_dir, agent)
             tmp = str(path) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
                 f.write(new_body)
             os.replace(tmp, str(path))
         except (OSError, PermissionError) as e:

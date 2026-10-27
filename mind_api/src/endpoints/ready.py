@@ -1,8 +1,3 @@
-# domain-leak-exempt: own-cloud readiness branch -- the S3 head_bucket and
-# DynamoDB GetItem calls are functional infrastructure probes against the real
-# services OwnCloudBackend uses (mirrors core/scripts/owncloud_backend.py), not a
-# domain leak. The local branch and the /health-vs-/ready split stay domain-free;
-# only the own-cloud probe names the concrete services it must reach.
 """GET /v1/admin/ready — readiness probe with a store round-trip.
 
 Distinct from /v1/admin/health (pure liveness — always 200 when the daemon is
@@ -24,7 +19,7 @@ Backends:
   - local: the store IS local files; daemon-up == store-available. Returns 200
     {ready:true, store_check:"skipped-local"} without any I/O.
   - own-cloud (or any future remote backend): two bounded round-trips on the
-    daemon's scoped creds — an S3 head_bucket AND a DynamoDB GetItem on the
+    daemon's scoped creds — an S3 head_bucket AND a table-store GetItem on the
     sessions table (the daemon depends on BOTH services; see _probe_store).
     200 {ready:true, store_check:"ok"} when both succeed; 503 {ready:false, ...}
     naming the failing leg on a ClientError (403 / expired token / missing
@@ -53,7 +48,7 @@ import time
 _PROBE_TIMEOUT_S = 5.0
 
 
-# Partition-key value for the DynamoDB readiness probe. The sessions table is
+# Partition-key value for the table-store readiness probe. The sessions table is
 # keyed by a single "session_key" (S) attribute (see
 # OwnCloudBackend.get_runner_state). A GetItem on a key that is never written
 # returns an empty Item (no error), so the probe validates creds + table
@@ -68,7 +63,7 @@ def _probe_store(backend) -> tuple[str, str]:
     worker thread — BOTH service legs the daemon depends on (g-328-06).
 
     The daemon's store ops split across two AWS services on the same scoped
-    creds: S3 (governed-file object read/write) and DynamoDB (the runner-claim
+    creds: S3 (governed-file object read/write) and the table store (the runner-claim
     rows the lodestar single-runner enforcement reads/writes). A credential
     rotation invalidates BOTH at once (the 2026-06-18 rb-2022 outage that
     motivated this probe), but a divergent IAM policy (rb-2026: scoped creds
@@ -130,7 +125,7 @@ def _probe_store(backend) -> tuple[str, str]:
 def ready(ctx) -> "Response":  # type: ignore[name-defined]
     from ..server import Response  # local import — avoids cycle at module load
 
-    # Write-path wedge check, BEFORE the store probe (g-115-10019). A daemon
+    # Write-path wedge check, BEFORE the store probe (). A daemon
     # whose in-process write lock is wedged cannot serve store ops no matter
     # how healthy its credentials are, so checking creds first would return a
     # confident 200 for a daemon that writes nothing — the exact silent

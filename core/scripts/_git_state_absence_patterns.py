@@ -1,6 +1,3 @@
-# domain-leak-exempt: regex patterns enumerate the git-state-absence negation
-# family (incl. the domain term "studio") — functional detector patterns, not
-# pedagogical examples.
 """Single source of truth for the git-state-absence negation pattern family.
 
 Both ``verify-before-assuming-gate.py`` and ``exhaustive-search-gate.py`` fire on
@@ -27,7 +24,7 @@ knowledge-negation forms), so those stay inline per-gate.
 import re
 
 GIT_STATE_ABSENCE_PATTERNS = [
-    # Base forms (g-248-116)
+    # Base forms ()
     re.compile(r"\babsent from git\b", re.IGNORECASE),
     re.compile(r"\bnot (yet )?in git\b", re.IGNORECASE),
     re.compile(r"\bnot committed\b", re.IGNORECASE),
@@ -35,10 +32,10 @@ GIT_STATE_ABSENCE_PATTERNS = [
     re.compile(r"\bexists only (in )?studio\b", re.IGNORECASE),
     re.compile(r"\bstudio[- ]only\b", re.IGNORECASE),
     re.compile(r"\bnot tracked (in git|by git)\b", re.IGNORECASE),
-    # g-115-2959: alternate phrasings of the SAME git-absence class the g-248-28
+    # : alternate phrasings of the SAME git-absence class the 
     # classifier-accuracy review (site #4 FN) found STILL escaping after the base
     # forms above — contraction / synonym / word-order variants. FN>>FP generous
-    # bias (the class froze g-350-63 ~2 days on a false premise). FP-verified
+    # bias (the class froze  ~2 days on a false premise). FP-verified
     # clean against legitimate git mentions ("git status", "git log", "git history").
     re.compile(r"\bisn't (yet )?in git\b", re.IGNORECASE),
     re.compile(r"\b(isn't|is not|not) in (the )?repo(sitory)?\b", re.IGNORECASE),

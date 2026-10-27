@@ -87,7 +87,7 @@ import subprocess
 import sys
 
 # Defaults chosen AGAINST the measured incident rather than picked round.
-# bravo/cc-05 emitted 11 BLOCKs across the 2h21m livelock, so:
+# bravo emitted 11 BLOCKs across the 2h21m livelock, so:
 #   pause at 4  -- fires inside the first hour, well before the cost accrues;
 #   stop at 10  -- fires late in the observed run, so the incident WOULD have
 #                  been caught at both rungs rather than neither.
@@ -299,7 +299,7 @@ def compute_streak(log_path, sid, diary_path, now=None):
 
 # --- The WORKER sibling () ----------------------------------------
 #
-# MEASURED: alpha worker Body on cc-09, SID 1f257cc9, logged 205 worker-net
+# MEASURED: alpha worker Body on a fleet box, SID 1f257cc9, logged 205 worker-net
 # BLOCKs between 2026-09-24T18:51 and 09-26T18:09 while holding no claim, each
 # answered with a sleep, and nothing stepped in -- stop-hook.sh's worker-net
 # branch exits before either call site of decide(), so the user directive

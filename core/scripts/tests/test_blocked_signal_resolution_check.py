@@ -34,6 +34,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parent.parent / "blocked-signal-resolution-check.py"
 
 # Fixed reference time so days_blocked and TTL comparisons are deterministic.
@@ -47,6 +49,14 @@ def _import():
     sys.modules["blocked_signal_resolution_check"] = mod
     spec.loader.exec_module(mod)
     return mod
+
+
+@pytest.fixture(autouse=True)
+def _no_live_question_goals(monkeypatch):
+    """The goal leg of _load_pq_index asks the daemon; no test here may depend on it."""
+    sys.path.insert(0, str(SCRIPT.parent))
+    import _pending_question_goal as pqg
+    monkeypatch.setattr(pqg, "fetch_question_goals", lambda: ([], None))
 
 
 def _goal(**kw):
@@ -273,14 +283,14 @@ def test_every_GOAL_terminal_status_counts_as_resolved():
 def test_an_ANSWERED_pending_question_referent_is_resolved():
     """THE  DEFECT, pinned.
 
-    pending-questions-close.sh writes status='answered'. This reader used to test
+    pending-questions-close.sh wrote status='answered'. This reader used to test
     a pq status against the GOAL vocabulary — {completed, archived, skipped,
     expired, resolved} — which does not contain 'answered'. So a blocked signal
     citing a question the closer had already answered read as UNRESOLVED forever
     and could never discharge.
 
     `answered` is deliberately NOT in the sweep's settled set (it still owes the
-    --apply-cleanup transition to 'resolved'), so this test also pins that the
+    migration-lane transition to 'resolved'), so this test also pins that the
     reader uses is_closed and not is_settled — the narrower set would re-create
     the defect while looking like a tightening.
     """
@@ -1151,3 +1161,92 @@ def test_at_form_cross_world_rows_keep_their_countable_bucket():
             "dict", {"type": "partner-response", "external_id": ext},
             None, {}, {}, NOW)
         assert (resolved, basis) == (None, "external_unresolvable"), (ext, basis)
+
+
+# ── The goal leg ( u3c): a question filed through pending-questions-add.sh
+# is a GOAL, so the per-agent pending-questions.yaml files do not know it. Without
+# this leg a blocker citing one reads as `dangling_ref` ("repoint or remove") -- advice
+# to delete a blocker whose question is alive.
+
+def _fleet(monkeypatch, tmp_path, stores):
+    """Point _load_pq_index at a throwaway fleet: {agent: yaml text}."""
+    import _paths
+    root = tmp_path / "agents"
+    for agent, text in stores.items():
+        d = root / agent / "session"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "pending-questions.yaml").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(_paths, "agents_root", lambda: root)
+
+
+def _yaml_pq(*pairs):
+    return "questions:\n" + "".join(f"  - id: {i}\n    status: {st}\n" for i, st in pairs)
+
+
+def _qgoal(qid, status, goal_id="g-100-1"):
+    return {"goal_id": goal_id, "origin_signal": "pending_question:" + qid, "status": status}
+
+
+def _goals(monkeypatch, rows=(), err=None):
+    import _pending_question_goal as pqg
+    monkeypatch.setattr(pqg, "fetch_question_goals", lambda: (list(rows), err))
+
+
+def test_goal_carried_questions_join_the_index_in_the_question_vocabulary(monkeypatch, tmp_path):
+    _fleet(monkeypatch, tmp_path, {"alpha": _yaml_pq(("pq-y", "pending"))})
+    _goals(monkeypatch, [_qgoal("pq-g", "completed"), _qgoal("pq-w", "skipped", "g-100-2"),
+                         _qgoal("pq-o", "in-progress", "g-100-3")])
+    index, missing = _import()._load_pq_index()
+    assert index == {"pq-y": "pending", "pq-g": "resolved", "pq-w": "retired", "pq-o": "pending"}
+    assert missing == []
+
+
+def test_the_goal_wins_on_a_shared_id(monkeypatch, tmp_path):
+    # A converted question can be in both stores for a while; the goal is the live carrier.
+    _fleet(monkeypatch, tmp_path, {"alpha": _yaml_pq(("pq-a", "answered"), ("pq-b", "pending"))})
+    _goals(monkeypatch, [_qgoal("pq-a", "pending"), _qgoal("pq-b", "completed", "g-100-2")])
+    index, _ = _import()._load_pq_index()
+    assert index == {"pq-a": "pending", "pq-b": "resolved"}
+
+
+def test_an_unreadable_goal_store_is_named_and_the_yaml_ids_survive(monkeypatch, tmp_path):
+    _fleet(monkeypatch, tmp_path, {"alpha": _yaml_pq(("pq-y", "pending"))})
+    _goals(monkeypatch, err="question-goal read failed: boom")
+    index, missing = _import()._load_pq_index()
+    assert index == {"pq-y": "pending"}
+    assert missing == ["<question-goal read failed: boom>"]
+
+
+def _verdict(monkeypatch, tmp_path, ref, rows=(), err=None):
+    _fleet(monkeypatch, tmp_path, {"alpha": _yaml_pq(("pq-y", "pending"))})
+    _goals(monkeypatch, rows, err)
+    mod = _import()
+    index, missing = mod._load_pq_index()
+    return mod._classify(_goal(blocker_ref=ref), {}, index, NOW, pq_complete=not missing)["verdict"]
+
+
+def test_a_citation_of_an_answered_goal_question_resolves_instead_of_dangling(monkeypatch, tmp_path):
+    assert _verdict(monkeypatch, tmp_path, "pq-g", [_qgoal("pq-g", "completed")]) == "all_resolved"
+
+
+def test_a_citation_of_a_pending_goal_question_stays_blocked(monkeypatch, tmp_path):
+    assert _verdict(monkeypatch, tmp_path, "pq-g", [_qgoal("pq-g", "pending")]) == "still_blocked"
+
+
+def test_a_citation_of_a_withdrawn_goal_question_is_not_a_discharge(monkeypatch, tmp_path):
+    # Withdrawn means nobody answered it: unblocking on it would release a goal that never got
+    # its answer (the same distinction _pending_question_status draws for `retired`).
+    assert _verdict(monkeypatch, tmp_path, "pq-g", [_qgoal("pq-g", "skipped")]) == "still_blocked"
+
+
+def test_an_unreadable_goal_store_withholds_the_dangling_verdict(monkeypatch, tmp_path):
+    ref = "pq-not-in-the-yaml"
+    assert _verdict(monkeypatch, tmp_path, ref, err="question-goal read failed: boom") == "undecidable"
+    # The control: a goal read that SUCCEEDED and found nothing is a complete corpus, so the
+    # verdict is still reachable and the fail-safe has not deleted the dangling bucket.
+    assert _verdict(monkeypatch, tmp_path, ref) == "dangling_ref"
+
+
+def test_the_dangling_message_names_both_places_a_question_can_live():
+    why = _import()._classify_ref("pq-x", {}, {}, pq_complete=True)[1]
+    assert "agent's store or question goal" in why

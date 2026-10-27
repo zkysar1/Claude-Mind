@@ -75,7 +75,7 @@ If unable to reach user, create a `participants: [agent, user]` goal. Do NOT blo
 
 ## Autonomous Solution Attempt Protocol (ASAP)
 
-Before writing ANY entry to `agents/<agent>/session/pending-questions.yaml`:
+Before filing ANY owner question (`pending-questions-add.sh`):
 1. Search knowledge tree, reasoning bank, guardrails, experience archive
 1a. **Check the standing-grant table FIRST** — `world/conventions/capability-routing.md`
     (`grant-NNN` rows + the Matching rule under them). A pending question asks the
@@ -90,7 +90,7 @@ Before writing ANY entry to `agents/<agent>/session/pending-questions.yaml`:
     `capability-routing.md` as part of this same iteration, so the next agent finds
     it at 1a instead of re-deriving it from a 30-day board scan.
 2. If found: ATTEMPT it. If succeeds: skip pq-XXX
-3. If fails: write pq-XXX with `attempted_solutions` + `autonomous_search_done: true`
+3. If fails: file pq-XXX with the attempts and `autonomous_search_done: true` in `--context`
 
 Why 1a precedes 1b (g-115-3636, measured 2026-07-28): the originating report assumed
 grants live ONLY on the board. They do not — `capability-routing.md` carries the full
@@ -332,8 +332,8 @@ IF agents/<agent>/session/compact-checkpoint.yaml EXISTS:  # battery: compact_ch
 # {scanned: 0}). ITS COST IS NOT CONSTANT, and that sentence alone read as
 # though it were (g-115-6071): the sweep is O(THIS agent's outstanding
 # claims), and each foreign-sid claim past the 120m grace costs one REMOTE
-# round trip. Measured 2026-08-13 — zeta on cc-02, scanned=1, 1.26s; alpha on
-# cc-04, scanned=324 / carrier_checks=307, 215s (the BACKGROUNDED --apply run;
+# round trip. Measured 2026-08-13 — zeta, scanned=1, 1.26s; alpha,
+# scanned=324 / carrier_checks=307, 215s (the BACKGROUNDED --apply run;
 # a separate same-day DRY-RUN read 234/249, and pairing that count with this
 # wall clock inflates per-check cost 31%), and it was killed twice at
 # the 120s and 150s Bash bounds. Same code, 170x apart, because alpha held 318
@@ -367,7 +367,7 @@ IF agents/<agent>/session/compact-checkpoint.yaml EXISTS:  # battery: compact_ch
 # `raise SystemExit`. So a genuine scanned=0 run STILL prints its summary, and
 # a zero-byte result can only mean the run did not finish. That empty result
 # is byte-indistinguishable from the "safe when no goals are claimed" contract
-# above, which is why two kills on cc-04 read as clean passes and nothing
+# above, which is why two kills read as clean passes and nothing
 # reported that stranded claims went unreleased for the whole session.
 # The wrapper below is the surfacing the goal asked for: the orchestrator used
 # to discard rc entirely. It prints the summary unchanged on the happy path
@@ -381,7 +381,7 @@ IF agents/<agent>/session/compact-checkpoint.yaml EXISTS:  # battery: compact_ch
 # A bare `py -3` therefore has STORAGE_BACKEND but no mappable world root, so the
 # sweep takes the own-cloud branch, fails to build the backend, and silently reads
 # every shard from the LOCAL MIRROR — on the orchestrator hot path, every
-# iteration, on every agent. Measured on cc-02: identical args, identical output
+# iteration, on every agent. Measured: identical args, identical output
 # shape, `shard_provenance` local-mirror (bare) vs authoritative (wrapper). This
 # sweep decides whether a claim held by a live peer instance is released, so mirror
 # data here is exactly the stale input that makes it release a live claim or keep a

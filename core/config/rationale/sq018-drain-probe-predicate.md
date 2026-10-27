@@ -19,7 +19,7 @@ So the probe reported `DRAIN_GOAL=''` against a live, open, correctly-filed drai
 
 ## What that cost, measured
 
-2026-08-22 (echo, hostname cc-03, uname -r 6.8.0-137-generic), asp-115 at 2148 goals /
+2026-08-22 (echo, uname -r 6.8.0-137-generic), asp-115 at 2148 goals /
 1769 open:
 
 ```

@@ -1,7 +1,7 @@
 # Rationale: aspirations-precheck Gate Narratives
 
 Referenced from `.claude/skills/aspirations-precheck/SKILL.md` — Phases 0-pre,
-0-pre2.5, 0-pre3, 0-pre4, 0.5b.1b, 0.5b.4, 0.5b.5, 0.5b.6, 0.5b.7, 0.5b.8,
+0-pre2.5, 0-pre3, 0-pre4, 0.5b.1b, 0.5b.4, 0.5b.6, 0.5b.7, 0.5b.8,
 0.5b.9, 0.5b.10, 0.5c, and 0.5h. Contains canonical incidents, design rationale,
 test coverage references, and implementation cross-references extracted to
 reduce the hot-path reload size of aspirations-precheck/SKILL.md.
@@ -173,20 +173,20 @@ attempt. All three bypass the capability-gate's narrative-defer check via
 `is_narrative_defer()` so machine-written internal markers never
 keyword-collide with forged skills.
 
-## Why the pending-questions sentinel sweep exists (Phase 0.5b.5)
+## Why the pending-questions sentinel sweep existed (Phase 0.5b.5, RETIRED)
 
-Closes the gap discovered by g-115-485 / g-001-226: pending-questions whose
-`source_goal` field names a goal that has since completed/superseded silently
-linger forever (canonical incident: a publish-related pending-question lingered
-12d after both its origin goal and a follow-up superseder both completed). The
-sweep adds a `source_goal-completed` heuristic and a `--apply` mutation flag —
-same single-writer, idempotent, fail-quiet pattern as `defer-recheck.sh --apply`,
-`blocker-recheck.sh --apply`, and `monitor-stale-check.sh --apply`.
-
-See `core/scripts/pending-questions-sweep.py` `_h_source_goal_completed` for
-the heuristic and `_apply_auto_resolve` for the atomic mutation. Future
-sentinel-lifecycle gaps that also need same-iteration cleanup belong in this
-sweep, not in a new precheck phase.
+RETIRED by g-115-13149 u7b-1a (the lane) and u7b-1c (the script, wrapper and tests):
+an owner question is a goal now, so the goal lifecycle replaced it. It closed the
+gap discovered by g-115-485 / g-001-226: pending-questions whose `source_goal` field
+names a goal that has since completed/superseded silently lingered forever
+(canonical incident: a publish-related pending-question lingered 12d after both its
+origin goal and a follow-up superseder both completed). It added a
+`source_goal-completed` heuristic and, until g-115-13149 u6, a `--apply` mutation
+flag. Its last reading (2026-10-25, fleet-wide, 305 YAML entries): 0 auto_resolve,
+0 needs_transition, 0 likely_*, 0 flag_for_review, 283 already_terminal (inert),
+22 no_action, so nothing in it was acting on a live question when it was deleted.
+The script, its wrapper and its tests are in git history at the commit that removed
+them.
 
 ## Why the parent-supersession sweep: canonical incident g-268-10 / rb-842 (Phase 0.5b.6)
 
@@ -397,7 +397,7 @@ reason is "human-only defer, never cleared". It also scopes to
 handed off by design: 0.5b.9 clears the credential subset, and this phase is the
 only thing that looks at the residue.
 
-Partial read (g-115-4265, 2026-10-04, zeta on cc-02). A `pq_missing` claim says the
+Partial read (g-115-4265, 2026-10-04, zeta). A `pq_missing` claim says the
 cited question exists in no agent's file. The fleet map it was checked against was
 built by a local glob with `except Exception: continue`, and the verdict hid `errors`
 whenever any defer existed. So an unreadable peer file, or a peer mirror weeks old,
@@ -416,12 +416,12 @@ not "missing". `errors` is payload key 2, so a hit list cannot bury a failed rea
 `records` lists only the defers that carry at least one signal, so
 `records < human_blocked_defers` is the normal case (16 defers, 14 records on
 2026-10-04) and not a lost row: the goal's "20 vs 14" was this, not a read failure. The
-stale-mirror cause did not reproduce on cc-02 (all five peer mirrors were md5-equal to
+stale-mirror cause did not reproduce on that box (all five peer mirrors were md5-equal to
 the store); the goal's notes carry it from other boxes (alpha: a sweep counted 33 of 40
 entries from a mirror dated 2026-09-16; foxtrot: mirrors 19 and 37 days old).
 `mirror_age` was not added: once the store is the source of truth the mirror's age
-decides nothing. The same stale-peer-mirror read in `pending-questions-sweep.py
---all-agents` is filed as g-115-12001.
+decides nothing. The same stale-peer-mirror read in the pending-questions sweep's
+`--all-agents` leg was filed as g-115-12001 and went away with the sweep (g-115-13149 u7b-1c).
 
 ## Cross-references
 
@@ -433,7 +433,7 @@ decides nothing. The same stale-peer-mirror read in `pending-questions-sweep.py
 
 ## Ephemeral fresh-eyes target — the Phase 0-pre3 non-dispatch branch
 
-Measured bravo / cc-05 / Linux 6.8.0-139-generic, 2026-09-13 (g-001-05 occurrence-134
+Measured bravo / Linux 6.8.0-139-generic, 2026-09-13 (g-001-05 occurrence-134
 close; finding published at board `msg-20260913-224554-bravo-6800`).
 
 The NEW_SCRIPT lane of `post-state-update-gate.sh` enumerates untracked files by PATH

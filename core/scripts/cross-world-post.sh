@@ -3,6 +3,7 @@
 # required for board cross-post routing - operational values, not pedagogical examples.
 # (Was "WORLD_MAP holds literal ... directory names" until 2026-07-31; the hardcoded
 # directory map is gone - paths now resolve per-machine. Only the env-id aliases remain.)
+# Reading the alias map from core/config/environments/*.yaml instead is tracked by g-115-13053.
 # Cross-world influence: post a provenance-stamped message to a sibling
 # Mind world's board, or inject a sandboxed aspiration/goal.
 #

@@ -185,7 +185,7 @@ defect, found by fresh-eyes-code self-review of g-328-23). Raising the threshold
 is monotonically safe — it can only reduce Path D firings.
 
 **The invariant's SAFETY ARGUMENT is falsified for any phase that writes to the
-diary** (measured 2026-08-08, g-115-5227, zeta, hostname cc-02, `uname -r`
+diary** (measured 2026-08-08, g-115-5227, zeta, `uname -r`
 6.8.0-136-generic). The paragraph above concludes "Only a genuine wedge
 (heartbeat re-ticked FRESH while the diary freezes) presents `phase_start` >
 `wedge_stale` WITH a fresh heartbeat." A HEALTHY loop presented exactly that

@@ -221,7 +221,7 @@ def test_stage_then_generalize_down_reclaims(tmp_path):
     r = _call_preserve(script, "alpha", bd, SID)
     assert r.returncode == 0, r.stderr
     assert _staged_path(tmp_path, SID).is_file()
-    # Real cleanup-stale-bindings.sh removes the Body dir (rm -rf) right after
+    # Real cleanup-stale-bindings.sh moves the Body dir aside right after
     # staging, so by generalize-down time only the staged copy survives. Simulate
     # that here — otherwise the sessions-pass would ALSO find sessions/<SID>/ and
     # the  dedup guard would (correctly) skip the staged copy as a

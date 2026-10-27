@@ -9,7 +9,7 @@ than the judgment call ("differs materially") it replaced.
 The S2a marker that precedes it stopped the goal-spam it was written for, and
 redirected the identical pressure into ONE FIELD.
 
-Measured 2026-09-07 (bravo, hostname cc-05, uname -r 6.8.0-138-generic):
+Measured 2026-09-07 (bravo, uname -r 6.8.0-138-generic):
 `g-115-5462`'s `progress_note` carried **13 distinct `[appended:...]` S2a fresh
 counts from 5 agents in ~6 days** and stood at **38,198 B**, while its own newest
 entry said the deliverable was "unchanged at 28 suspect". The goal had never been
@@ -30,7 +30,7 @@ decidable without judgment: if your own tokens are already in the note, your
 measurement is a REPRODUCTION, not news.
 
 Cross-box reproduction IS real evidence — it just belongs in
-`core/config/strategic-scan-readings.md` as one row (where this phase already
+`world/readings/strategic-scan-readings.md` as one row (where this phase already
 routes every other reading), not in the executor's note, which is a work
 instruction rather than a control surface.
 
@@ -49,4 +49,4 @@ appends each skipped that read.
 - `guard-1984` — a guardrail cannot outvote the instrument it guards
 - `rb-5818` — stale-by-construction queue entries
 - `.claude/skills/aspirations-strategic-scan/SKILL.md` Phase S2a — the consumer
-- `core/config/strategic-scan-readings.md` — where a reproduction row belongs
+- `world/readings/strategic-scan-readings.md` — where a reproduction row belongs

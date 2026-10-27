@@ -318,7 +318,7 @@ def main() -> int:
     # already commits to the principle: a rate that cannot mean anything yet
     # reports INSUFFICIENT DATA rather than a verdict.
     #
-    # MEASURED 2026-09-05 (alpha worker Body, cc-10, own-cloud). The stamped
+    # MEASURED 2026-09-05 (alpha worker Body, own-cloud). The stamped
     # population was 0 on 2026-08-22 and 228 on 2026-09-05, with the FIRST
     # worker-stamped close on 2026-09-01 -- a four-day span. --min-sample 10 was
     # therefore satisfied within hours of the first close, and the check flipped

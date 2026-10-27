@@ -205,7 +205,7 @@ DEFAULT_HOLDER_FRESH_MINUTES = 100
 #: CLAIM TIME (). It is CLAIM evidence, never EXECUTION evidence: it
 #: lands the same second as claimed_at, so an inclusive "entry at or after
 #: claimed_at" test was satisfied by construction for every claim ever made.
-#: Measured 2026-08-30 (coach, zc-03): 6 of 6 in-progress claims came back
+#: Measured 2026-08-30 (coach): 6 of 6 in-progress claims came back
 #: `possible-displacement (do NOT auto-act)`, one of them held by a session
 #: dead for 18 h, and the sweep had released nothing since the breadcrumb
 #: shipped. The scan below skips it; liveness is judged by the carrier, the
@@ -399,9 +399,9 @@ def _read_goal_claim_fields(
 # released FINISHED work: the verdict was rendered over a population from
 # which the answer had been silently excluded (guard-1242 / guard-2403 class).
 #
-# MEASURED 2026-08-06 (alpha, cc-04): one --apply run released 32 goals, of
+# MEASURED 2026-08-06 (alpha): one --apply run released 32 goals, of
 # which 22 were completed-not-closed — notes 3,723-13,693 chars, 13 saying
-# "Held at in-progress" verbatim, 14 naming a cc-07 worker Body, several
+# "Held at in-progress" verbatim, 14 naming a worker Body, several
 # naming MERGED PRs. Because the released rows carry fresh high-scoring
 # metadata, the selector then ranks them FIRST: 10 of the top 12 candidates
 # on that box came from this batch, and a partner re-claimed one and was
@@ -418,10 +418,10 @@ def _read_goal_claim_fields(
 # rather than the size.
 #
 # "first verdict-bearing line", NOT "first line" (, measured
-# 2026-08-15 over the live population of 334 candidates on alpha/cc-04). This
+# 2026-08-15 over the live population of 334 candidates on alpha). This
 # comment used to say the verdict lives on the first line. For 180 of 334
 # (53.9%) it does not: a worker Body opens its note with a PROVENANCE STAMP
-# (`alpha worker Body @ hostname cc-07, uname -r 6.8.0-136-generic, ...`) and
+# (`alpha worker Body @ hostname <box>, uname -r 6.8.0-136-generic, ...`) and
 # puts the verdict on line 2 (`BUILT AND LIVE. 4 commits: ...`). 92 heads were
 # provenance carrying no verdict word at all, so a reader following this
 # field's own instruction got NOTHING — on the majority of exactly the
@@ -2000,7 +2000,7 @@ def main() -> int:
         # carrier_reads  : times that cost a remote round trip (
         #   memo miss). checks - reads is the memo's saving on THIS run, and
         #   reads is what the wall-clock actually tracks (~0.9s each, measured
-        #   cc-04). Both ship or neither: carrier_checks alone cannot
+        #   on a fleet box). Both ship or neither: carrier_checks alone cannot
         #   distinguish a cheap run from an expensive one, which is the whole
         #   quantity this sweep was timing out on.
         # kept_live_carrier : times it kept a claim (verdict fresh-correct).
@@ -2063,10 +2063,10 @@ def main() -> int:
     # loop below is O(this agent's outstanding claims), so the cost is
     # claims x round-trip with nothing between them.
     #
-    # MEASURED 2026-08-13 (zeta, hostname cc-02, uname -r 6.8.0-137-generic).
+    # MEASURED 2026-08-13 (zeta, uname -r 6.8.0-137-generic).
     # The runtime is NOT a property of the sweep; it is a property of how many
     # claims the running agent is holding, which is why the same code takes
-    # 1.26s here and timed out twice on cc-04:
+    # 1.26s here and timed out twice on a fleet box:
     #   zeta   scanned=1   carrier_checks=0   -> 1.26s wall
     #   alpha  scanned=324 carrier_checks=307 -> 215s wall (~0.70s/check)
     # CARRY THE RUN MODE WITH EVERY FIGURE — there are TWO alpha runs from that
@@ -2298,7 +2298,7 @@ def main() -> int:
         # own-cloud". IT IS NOT — that is the false premise the module docstring
         # corrects at length (-c), and this was its last surviving copy
         # in the file, still asserting it ~100 lines below the correction.
-        # Re-measured on cc-04 2026-08-05: sync_tier `continuity`, and
+        # Re-measured on a fleet box 2026-08-05: sync_tier `continuity`, and
         # `OwnCloudBackend._machine_local()` returns False for it while
         # returning True for the sibling `execute-in-flight`. The diary is
         # REMOTE-AUTHORITATIVE with a read-through local cache, which is why the

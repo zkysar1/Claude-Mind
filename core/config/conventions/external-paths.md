@@ -270,7 +270,7 @@ Rationale (g-115-733, 2026-05-13/14 cruft incident):
 The convention is enforced by:
 - `core/scripts/_paths.py::_absolutize()` for CLI-side imports.
 - `mind_api/src/agent_paths.py::_absolutize()` for daemon-side resolver.
-- This rule + `world/knowledge/tree/system/system-constraints-loop/external-path-resolution-cruft.md`
+- This rule + `world/knowledge/tree/system/system-constraints-loop/platform-path-and-invocation/external-path-resolution-cruft.md`
   for human authors of new daemon code.
 
 ### L1 cruft prevention — full detail
@@ -403,7 +403,7 @@ domain-specific tree node — see cross-reference below):
 
 Both locations were cleaned. The agent-dir variant is now covered by a project-level
 guardrail and a domain-specific tree node — see
-`world/knowledge/tree/system/system-constraints-loop/external-path-resolution-cruft.md`
+`world/knowledge/tree/system/system-constraints-loop/platform-path-and-invocation/external-path-resolution-cruft.md`
 for the concrete catalogue, IDs, and dates.
 
 On 2026-05-09, Bravo was asked to write a handoff document to user's OneDrive root.

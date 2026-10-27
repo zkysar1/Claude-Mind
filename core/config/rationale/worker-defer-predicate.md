@@ -38,8 +38,8 @@ Measured, twice, on two boxes nine days apart:
 
 | box | date | scanned | eligible | evaluated | skipped_free_form | cleared |
 |---|---|---:|---:|---:|---:|---:|
-| cc-04 | 2026-08-26 | — | 104 | 3 | 101 | 0 |
-| cc-13 | 2026-09-04 | 2880 | 84 | 3 | 81 | 0 |
+| box A | 2026-08-26 | — | 104 | 3 | 101 | 0 |
+| box B | 2026-09-04 | 2880 | 84 | 3 | 81 | 0 |
 
 **Exactly three evaluable defers both times.** ~96% of the lane's own eligible
 population fails L2, so the sweep can act on 3–4% of it no matter how often it
@@ -90,7 +90,7 @@ exactly one machine.
 
 ## Cross-references
 
-- `guard-5155` — L1/L2, and the cc-04 measurement
+- `guard-5155` — L1/L2, and the box A measurement
 - `guard-4306` — a structured defer SUPPRESSES; the author owns re-probing it
 - `guard-2676` — worker capabilities are scoped CALLs into the shared component
 - `core/scripts/predicate.py` — the predicate vocabulary (SSOT)

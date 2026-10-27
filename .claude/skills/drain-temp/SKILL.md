@@ -277,7 +277,7 @@ For each item, oldest first:
    costs disk) and UNSAFE for encoding (a duplicate is noisy; a re-entered
    REFUTED claim is corrosive). The wording above led with encode until
    2026-08-13 and that ordering is what nearly landed one. Measured that day
-   (bravo, `hostname` cc-05, `uname -r` 6.8.0-137-generic, g-001-343) on the 5
+   (bravo, `uname -r` 6.8.0-137-generic, g-001-343) on the 5
    absent artifacts of type `guardrail` + `reasoning_bank` — the probe's OWN
    native shapes, where its predicate is best tested and where NEITHER open
    blocker (g-115-5372 `.json`-metric half, g-115-5979 `trace_md` half) applies:

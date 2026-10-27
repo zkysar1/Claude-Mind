@@ -393,7 +393,7 @@ These files in `agents/<agent>/session/` MUST survive boot Phase -1.5 cleanup:
 - `reasoning-snapshot.yaml`
 
 A third entry, `execution-diary-session-*.jsonl` ("archived diaries from prior
-sessions"), was removed 2026-08-06 (zeta, hostname cc-02, uname -r
+sessions"), was removed 2026-08-06 (zeta, uname -r
 6.8.0-136-generic; g-328-46): **no code anywhere produces that filename**, so the
 whitelist was protecting a file class that cannot exist. Measured — 0 such files on
 this box against a positive control of 7 live `execution-diary.jsonl`; the diary is

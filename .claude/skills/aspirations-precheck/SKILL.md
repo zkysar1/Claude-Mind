@@ -113,12 +113,13 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5b.2 | dependency-timeout-check | always-run | same battery → Phase 0.5b.2 section; standalone fallback `bash core/scripts/dependency-timeout-check.sh --apply` |
 | 0.5b.1d | directive-mix-check | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/directive-mix-check.sh`. Read-only, no --apply. Surfaces directive-vs-actual close mix; finding is `on_directive_ok=false`. OBSERVABILITY ONLY — never a selection override (scorer sovereignty; rb-5003 surfacing != eliciting) |
 | 0.5b.1e | inbound-drain | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/inbound-drain-run.sh --apply --json`. Audited entry point for the `inbound-drain` Pattern B executable hook slot; reports `no-slot` / `not-a-vessel`, never a bare 0 |
+| 0.5b.1f | pending-questions-migrate | always-run | dispatched by the ALWAYS-RUN battery; standalone `bash core/scripts/pending-questions-migrate.sh --apply`. Files this agent's legacy open questions as goals; finds are `filed`, `left_behind` |
 | 0.5b.2b | handoff-aging-check | always-run | same battery → Phase 0.5b.2b section; standalone fallback `bash core/scripts/handoff-aging-check.sh --apply` |
+| 0.5b.2c | board-ask-age-check | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/board-ask-age-check.sh --apply`. `own_aging_count`: dispose via `board-triage.sh scan`; `takeover_eligible_count`: `board-triage.sh take --msg-id <id>` (`load-conventions.sh board`, § Board Triage) |
 | 0.5b.3 | precondition-defer-recheck | medium | `bash core/scripts/precondition-defer-recheck.sh --max-age-hours 2 --apply` |
 | 0.5b.4 | defer-recheck | medium | `bash core/scripts/defer-recheck.sh --max-age-hours 2 --apply` |
 | 0.5b.4a | defer-citation-parity-check | medium | `bash core/scripts/defer-citation-parity-check.sh`. Report-only, no --apply. Reports the population defer-recheck skips: a defer_reason naming a dependency in a form its id-extractor cannot capture. Dispatched since g-115-10477; this ROW was missing until g-374-64, so COVERAGE undercounted it |
-| 0.5b.4b | defer-scope-coverage | medium | `bash core/scripts/defer-scope-coverage.sh --output json` (`--output json` REQUIRED — the default is human text, which the battery classifies BLIND). Report-only, no --apply and none may be added: inferring a scope from prose and storing it would launder a guess into a fact (reclaim-routed-work r2). The only consumer of the population 0.5b.3 skips (`skipped_free_form`, ~76% of its eligible rows); finding is `total_keyable` — the defers a backfilled scope would make reachable — never `total_unkeyable`, which is the floor. Built 2026-08-09 (g-115-3939), call-site-less until g-374-64 |
-| 0.5b.5 | pending-questions-sweep | deferrable | `bash core/scripts/pending-questions-sweep.sh sweep --all-agents --apply` (subcommand REQUIRED; --apply governs auto_resolve, --apply-cleanup needs_transition). `--all-agents` is load-bearing: without it the lane sweeps ONE agent and reports a clean fleet zero (g-115-9715). Writes stay bound-agent-only; a `per_agent` row with `writable:false` is RELAY-only. |
+| 0.5b.4b | defer-scope-coverage | medium | `bash core/scripts/defer-scope-coverage.sh --output json` (`--output json` REQUIRED — the default is human text, which the battery classifies BLIND). Report-only, never --apply: a scope inferred from prose is a guess laundered into a fact (reclaim-routed-work r2). Finding is `total_keyable`, never `total_unkeyable` (the floor). g-115-3939 |
 | 0.5b.6 | parent-supersession-sweep | deferrable | `bash core/scripts/parent-supersession-sweep.sh --max-age-hours 24 --min-siblings 2 --apply` |
 | 0.5b.7 | unblock-parent-status-sweep | deferrable | `bash core/scripts/unblock-parent-status-sweep.sh --apply` |
 | 0.5b.8 | routing-audit-target-status-sweep | deferrable | `bash core/scripts/routing-audit-target-status-sweep.sh --apply` |
@@ -174,8 +175,10 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5k.19 | repo-hygiene-sweep | deferrable | `bash core/scripts/repo-hygiene-sweep.sh` HOLD until g-115-8556 lands (guard-5885) |
 | 0.5k.20 | stalled-goal-ratchet | deferrable | `bash core/scripts/stalled-goal-ratchet.sh` (~60s — needs >=120s bound). The only lane bounding TOTAL non-executable time, not one block class. `--dry-run --json` for rows (summary on stderr) |
 | 0.5k.21 | domain-term-ratchet | deferrable | `bash core/scripts/domain-term-ratchet.sh` (.sh REQUIRED; ~90s). Registry-derived peer ids present in core but NOT blocklisted. Scoped to `environments/id` ON PURPOSE — the whole-census figure (~1358) is ~89% conventions-heading prose and must never be ratcheted. A census yielding ZERO registry ids reports `skipped` and leaves the baseline alone (g-115-10049) |
+| 0.5k.22 | domain-leak-marker-ratchet | deferrable | `bash core/scripts/domain-leak-marker-ratchet.sh` (.sh REQUIRED; ~2s). Tracked files carrying the border-wall opt-out marker. REGRESSED = a new opt-out: fix the leak, never hand-raise the baseline (g-115-10050) |
+| 0.5k.23 | domain-leak-hostname-ratchet | deferrable | `bash core/scripts/domain-leak-hostname-ratchet.sh` (.sh REQUIRED; ~12s). Box-hostname hit lines in the seed-shipped files. REGRESSED = a new hostname in a rule, script, convention or config: genericize it, never hand-raise the baseline |
 
-**0.5k recheck disposal (g-115-11721) — a 0.5k detector (the ratchets 0.5k.12 / .14 / .20 / .21 above, or any 0.5k lane) re-fired on a finding whose owner goal is OPEN and UNCLAIMED:** do NOT compose a new reading paragraph. Re-derive the number yourself, then append ONE short line to the owner goal's `progress_note` via `goal-field-append.sh` (its idempotency sentinel caps it at one line per agent per day):
+**0.5k recheck disposal (g-115-11721) — a 0.5k detector (the ratchets 0.5k.12 / .14 / .20 / .21 / .22 above, or any 0.5k lane) re-fired on a finding whose owner goal is OPEN and UNCLAIMED:** do NOT compose a new reading paragraph. Re-derive the number yourself, then append ONE short line to the owner goal's `progress_note` via `goal-field-append.sh` (its idempotency sentinel caps it at one line per agent per day):
 
 ```
 Bash: goal-field-append.sh --source <src> <owner-goal-id> progress_note recheck-<agent>-<YYYYMMDD> "<lane> re-fired [recheck:<agent> <YYYY-MM-DD>]: <one clause — what re-fired, nothing new or the delta>"  # text opens with a word: a leading [ is refused on an empty note (guard-6075)
@@ -427,8 +430,8 @@ IF output reports wrapper_failed or error=...:
 *Fallback only when Step 0-open did not run — `iteration-open.sh --apply`
 dispatches this battery itself as its `always-run-battery` stage, so running it
 here as well escalates the four `--apply` notification lanes TWICE.* (The two
-were built concurrently on two boxes — g-115-6466 on cc-07, g-115-6468 on
-cc-08 — and auto-merged without a conflict; this line is the seam.)
+were built concurrently on two boxes — g-115-6466 on box A, g-115-6468 on
+box B — and auto-merged without a conflict; this line is the seam.)
 
 Sibling of the sentinel battery above, for the always-run tier: one call that
 runs the five STANDALONE always-run lanes (0.5b.1b, 0.5b.1c, 0.5b.2, 0.5b.2b,
@@ -583,7 +586,7 @@ IF signal is not null:
     # prohibit exactly this write. THIS LINE PRESCRIBED IT ANYWAY, which is why
     # the population kept growing while three guardrails said not to: a
     # guardrail cannot outvote the instrument it guards (guard-1984). Measured
-    # 2026-08-12 (zeta, cc-02, 6.8.0-137-generic): 2916 of 3095 non-drained
+    # 2026-08-12 (zeta, 6.8.0-137-generic): 2916 of 3095 non-drained
     # files in one agent's temp/ root were scratch `.json`, ~1 month deep, and
     # this gate contributes one on every firing, for every agent.
     Bash: printf '%s' '<payload-json>' > agents/<agent>/temp/exp-payload.raw
@@ -1496,7 +1499,7 @@ avoids the vacuous-truth bug at the CLI exit-code level — when a goal's
 preconditions list contains ONLY string/free-form entries, the pre-filter
 yields zero structured predicates and the script SKIPS rather than
 clearing (zero predicates ≠ "all pass"). Mirrors `defer-recheck.sh /
-blocker-recheck.sh / monitor-stale-check.sh / pending-questions-sweep.sh`
+blocker-recheck.sh / monitor-stale-check.sh`
 bash-consolidation pattern (rb-428 family).
 
 ```
@@ -1533,11 +1536,6 @@ Bash: bash core/scripts/defer-recheck.sh --max-age-hours 2 --apply
 # `cleared` count in JSON output names the goal-ids whose defer was lifted.
 # Fail-open: script exits 0 on all paths; a non-zero exit is a script bug.
 ```
-
-## Phase 0.5b.5: Pending-Questions Sentinel-Lifecycle Sweep (g-115-486)
-IF decision == "drop": SKIP this phase; continue to Phase 0.5b.6
-
-▸ Body in `core/config/aspirations-precheck-digest.md` (§ Phase 0.5b.5) — `bash core/scripts/load-precheck-digest.sh`. g-115-6583.
 
 ## Phase 0.5b.6: Parent-Goal Supersession Sweep (g-248-85)
 IF decision == "drop": SKIP this phase; continue to Phase 0.5b.7
@@ -1861,7 +1859,7 @@ IF decision == "drop": SKIP this phase; continue to Phase 0.5g.7
 Phase 0.5g.6 REPORTS the backlog on a cadence; this phase CONSUMES it, a few
 goals per iteration, as an obligation the reducer discharges before selecting new
 work. It exists because the report had no consumer that the loop was bound to:
-measured 2026-08-16 (alpha reducer, `hostname` cc-04), 360 of 361 open alpha
+measured 2026-08-16 (alpha reducer), 360 of 361 open alpha
 claims were finished work nobody closed (7 worker SIDs, 261 held by dead Bodies,
 claim ages to 218h), the cadence lane had fired and posted the whole time, and
 the recurring drain goal g-115-6337 (12h) lost in the selector to fresher work.

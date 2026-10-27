@@ -1,6 +1,6 @@
 # `times_active` has TWO independent writers on TWO surfaces, and neither surface is the live count
 
-Decision record for g-115-10078. Measured 2026-09-18 (alpha worker Body, cc-07,
+Decision record for g-115-10078. Measured 2026-09-18 (alpha worker Body,
 Linux 6.8.0-139-generic, own-cloud), replicating and then correcting the
 2026-09-16 reading the goal was filed on.
 
@@ -202,7 +202,7 @@ rather than a reported one, and it is one line away from the fix in item 3.
   22.2%/89.3% split is a PLAUSIBLE MECHANISM,
   INFERRED. The sidecar-write volume per store was not measured.
 * Whether the 219 sidecar-high rows are agent increments. Correlation only.
-* Any claim about boxes other than cc-07.
+* Any claim about boxes other than the one measured.
 
 ## PROVENANCE OF THE CITATIONS ABOVE
 

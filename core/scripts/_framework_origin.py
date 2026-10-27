@@ -75,7 +75,7 @@ def is_framework_path(rel_path: str) -> bool:
 # print as "usually domain/forged (deployment-local)"). Only THIS module disagreed:
 # its blanket ".claude/" prefix swept forged bodies in as collateral of a refusal
 # aimed at BASE skills, so on a framework_origin deployment a forged skill body
-# could not land anywhere either runtime loads. Measured 2026-09-05, coach@zc-03:
+# could not land anywhere either runtime loads. Measured 2026-09-05, coach:
 # Write(.claude/skills/query-scouting-matchups/SKILL.md) refused, the registry row
 # written anyway, zero skill forged (, rb-10227). The carve-out below
 # restores agreement with the machinery around it; it does not invent an exception.

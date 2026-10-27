@@ -350,7 +350,7 @@ Bash: SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r
 # OR oldest-unpushed >= ITERATION_PUSH_MAX_AGE_MIN (20). That batching is correct
 # mid-loop and WRONG at shutdown — a session whose final commits sit under BOTH
 # thresholds leaves them stranded with no later iteration to flush them. Observed
-# on ZDS cc-06: omni's last run made 4 commits over 11 minutes (under 5, under
+# on ZDS: omni's last run made 4 commits over 11 minutes (under 5, under
 # 20m), stopped, and 7 commits sat unpushed ~12h. Forcing all three thresholds to
 # zero converts the batch decision into "push whatever is ahead, now".
 # --fetch-interval-min 0 defeats the 10m fetch throttle so the merge/push decides

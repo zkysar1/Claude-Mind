@@ -188,7 +188,7 @@ _G1498_NOTE = (
     "\n"
     "OUTCOME 2 (pre-merge gate satisfied by a direct check-runs read, not an empty\n"
     "statusCheckRollup) -- MET, and the instrument choice turned out to be the whole\n"
-    "lesson of this unit. gh api repos/zkysar1/Vinheim-Web-App/commits/c90cac30.../\n"
+    "lesson of this unit. gh api repos/example-owner/Vinheim-Web-App/commits/c90cac30.../\n"
     "check-runs returned 2 runs, both completed/success (one pull_request event, one\n"
     "push event). guard-1264's other half was honoured too: no empty rollup was read\n"
     "as evidence of anything.\n"

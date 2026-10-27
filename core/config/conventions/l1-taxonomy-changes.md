@@ -68,8 +68,8 @@ The pending-question text must include:
 
 ### 3. User Decides
 
-User answers via email reply, `/respond` directive, or by editing
-`pending-questions.yaml` directly. Resolution patterns:
+User answers via email reply, `/respond` directive, or by closing the question
+(`pending-questions-close.sh`). Resolution patterns:
 
 - `answer: "yes"` + `status: resolved` → proceed to step 4
 - `answer: "no"` + `status: resolved` → archive the question, take no

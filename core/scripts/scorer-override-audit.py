@@ -152,7 +152,7 @@ def audit(since_hours: int = DEFAULT_SINCE_HOURS, root: Path | None = None) -> d
     # ROSTER + AUTHORITATIVE READ (), replacing the former
     # base.glob("*/session/execution-diary.jsonl") + diary.read_text(). "across
     # ALL agents" above was only ever true of agents the local read-through cache
-    # happened to hold: cold, this covered 1 of 5 on cc-02; warm, it covered 5 of
+    # happened to hold: cold, this covered 1 of 5 on a fleet box; warm, it covered 5 of
     # 5 while 4 of those diverged from S3. Both failures silently SHRINK the
     # recurrence denominator, and a recurrence count is exactly the statistic that
     # cannot survive an unstated population change. `root` stays the test seam,

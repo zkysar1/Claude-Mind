@@ -3,7 +3,7 @@
 Why the Causal Enabler Scan resolves an experience record instead of building
 its id, and why the producer and consumer had to be fixed together.
 Traceability: g-115-4924 (echo, 2026-08-04), addendum g-335-722 (bravo,
-2026-08-05), fixed 2026-08-28 (alpha, cc-07).
+2026-08-05), fixed 2026-08-28 (alpha).
 
 ## The producer defect
 
@@ -24,7 +24,7 @@ whatever string it is handed and nothing validates the referent. It fails only o
 dereference. **A populated-but-dangling edge is worse than an absent one: absence
 is visibly a gap, a dangling id reads as coverage.**
 
-## Corpus census (alpha, cc-07, 2026-08-28)
+## Corpus census (alpha, 2026-08-28)
 
 Over `experience.jsonl` + `experience-archive.jsonl` — 1,837 records, 1,613
 distinct ids:
@@ -49,7 +49,7 @@ one — which is why a single-shape fix would have been insufficient:
 3. `exp-g-276-04-wire-stdio` — well-formed but absent from this box's corpus.
 
 **Read the 43% as box-local, not fleet-wide.** bravo measured 3 records with the
-key and ZERO non-empty on cc-05 and correctly called that a FLOOR rather than a
+key and ZERO non-empty on a fleet box and correctly called that a FLOOR rather than a
 census; alpha's store has 6 non-empty. A local read of a synced store enumerates
 what this box happens to hold. Shape 3 in particular may be another agent's
 record, so "dangles" is a property of the reading box.

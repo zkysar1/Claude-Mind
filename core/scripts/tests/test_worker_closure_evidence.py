@@ -988,6 +988,271 @@ class TestFieldShrinkRefusalMessage:
             f"even a genuine failure must not prescribe a blind re-run: {proc.stderr!r}")
 
 
+# ─── : the recurring supersede refused by the shrink floor ────────
+
+# The REAL floor predicate decides whether a fixture is "over 4x", never
+# arithmetic written into a test: a fixture that stops tripping the floor would
+# otherwise keep passing while proving nothing.
+GATE_PROBE = """import json, os, sys
+sys.path.insert(0, os.environ["GATES_DIR"])
+import field_shrink
+r = field_shrink.evaluate("outcome_note", os.environ["EXISTING_NOTE"], os.environ["NEW_NOTE"])
+if r["blocked"]:
+    print(json.dumps({"error": "field_shrink_blocked", "gate": "field-shrink-guard",
+                      "field": "outcome_note", "old_len": r["old_len"],
+                      "new_len": r["new_len"], "ratio": r["ratio"]}))
+    sys.exit(0)
+sys.exit(1)
+"""
+
+# Records every call (one ===CALL=== block each, plus whether the archive file
+# existed WHEN the call arrived), refuses a write the real floor refuses unless
+# --override-shrink is among the args, and echoes the daemon's precondition line
+# when --expect-sha256 rides along. UPDATE_ALWAYS_REFUSE=1 refuses the override too.
+STUB_UPDATE_FLOOR = """#!/usr/bin/env bash
+{ printf '%s\\n' "===CALL==="; for a in "$@"; do printf '%s\\n' "---ARG---"; printf '%s\\n' "$a"; done; } >> "$UPDATE_SINK"
+printf 'ARCHIVE_PRESENT=%s\\n' "$([ -f "$MIND_WORLD/audit-reports/goal-note-archive/g-777-01.outcome_note.md" ] && echo 1 || echo 0)" >> "$UPDATE_SINK"
+override=0; expect=""; val=""; prev=""
+for a in "$@"; do
+    [ "$prev" = "--override-shrink" ] && override=1
+    [ "$prev" = "--expect-sha256" ] && expect="$a"
+    [ "$prev" = "outcome_note" ] && val="$a"
+    prev="$a"
+done
+if [ "$override" = "1" ] && [ "${UPDATE_ALWAYS_REFUSE:-0}" = "1" ]; then
+    printf '%s\\n' '{"error":"field_shrink_blocked","gate":"field-shrink-guard","field":"outcome_note","old_len":6210,"new_len":900,"ratio":0.145}'
+    exit 1
+fi
+if [ "$override" = "0" ] && out="$(NEW_NOTE="$val" "$PY_REAL" "$GATE_PROBE")"; then
+    printf '%s\\n' "$out"
+    exit 1
+fi
+[ -n "$expect" ] && echo "[update-goal] precondition_checked field-sha256=$expect" >&2
+exit 0
+"""
+
+
+def _stage_floor(tmp_path, with_archive=True):
+    core = tmp_path / "core" / "scripts"
+    core.mkdir(parents=True)
+    (core / "closure-evidence-write.sh").write_text(
+        HELPER.read_text(encoding="utf-8"), encoding="utf-8")
+    (core / "_python_launcher.sh").write_text(
+        (SCRIPTS / "_python_launcher.sh").read_text(encoding="utf-8"), encoding="utf-8")
+    (core / "aspirations-update-goal.sh").write_text(STUB_UPDATE_FLOOR, encoding="utf-8")
+    (core / "aspirations-query.sh").write_text(STUB_QUERY, encoding="utf-8")
+    if with_archive:
+        (core / "closure-note-archive.py").write_text(
+            (SCRIPTS / "closure-note-archive.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "gate_probe.py").write_text(GATE_PROBE, encoding="utf-8")
+    for f in core.iterdir():
+        f.chmod(0o755)
+    return core / "closure-evidence-write.sh"
+
+
+def _floor_calls(tmp_path):
+    """Every update call as {"args": [...], "archive_present": bool}, in order."""
+    sink = tmp_path / "update-argv.txt"
+    if not sink.exists():
+        return []
+    calls = []
+    for chunk in sink.read_text(encoding="utf-8").split("===CALL===\n")[1:]:
+        args_part, _, tail = chunk.rpartition("ARCHIVE_PRESENT=")
+        calls.append({
+            "args": [a.rstrip("\n") for a in args_part.split("---ARG---\n")[1:]],
+            "archive_present": tail.strip() == "1",
+        })
+    return calls
+
+
+def _run_floor(tmp_path, script, summary, note, achieved, recurring=True, extra=None):
+    env = _env(tmp_path, note, recurring, achieved)
+    env.update({"MIND_WORLD": str(tmp_path / "world"), "GATES_DIR": str(SCRIPTS / "gates"),
+                "GATE_PROBE": str(tmp_path / "gate_probe.py")})
+    env.update(extra or {})
+    proc = subprocess.run(
+        [BASH, Path(script).as_posix(), "--goal", GID, "--source", "world", "--summary", summary],
+        capture_output=True, text=True, env=env, timeout=120)
+    return proc, _floor_calls(tmp_path)
+
+
+def _arg_after(args, flag):
+    return args[args.index(flag) + 1]
+
+
+def _archive_file(tmp_path):
+    return tmp_path / "world" / "audit-reports" / "goal-note-archive" / f"{GID}.outcome_note.md"
+
+
+class TestSupersedeOverTheShrinkFloor:
+    """ — a recurring supersede whose composed note is under 25% of the
+    prior one was refused by field-shrink-guard, and the script then printed THE
+    NARRATIVE IS ON THE RECORD; NO ACTION IS NEEDED over the PRIOR occurrence's
+    note. This occurrence's summary was on no record, and the refusal ratcheted:
+    the large note stayed, so the next occurrence met the same ratio.
+
+    Observed on 9 goals at 20+ recurrences by 6 agents in 6 weeks (the census is
+    in the goal). Both grants reach it: the prior note carries CE_AUTO_MARK, or it
+    carries a CE_DEFER_MARK stamped at an earlier occurrence.
+
+    The fix lands the summary: the prior note is archived and read back FIRST, then
+    the same write is retried with --override-shrink and a compare-and-swap on the
+    stored note's hash. Anything that stops that leaves the record untouched and
+    says in plain words that THIS occurrence's summary is NOT on it.
+    """
+
+    SUMMARY = "S" * 300
+    PRIOR = "P" * 6000          # a prior occurrence's body, far over 4x the composed note
+
+    def _assert_never_claims_safe(self, proc):
+        assert "NO ACTION IS NEEDED" not in proc.stdout + proc.stderr, (
+            "a path still prints NO ACTION IS NEEDED over a prior-occurrence note: "
+            f"{proc.stdout!r} {proc.stderr!r}")
+
+    def _assert_landed(self, tmp_path, proc, calls, grant_text, prior_text):
+        assert proc.returncode == 0, proc.stderr
+        assert len(calls) == 2, (
+            f"expected the refused supersede then the override, got {len(calls)} call(s): "
+            f"{proc.stdout!r} {proc.stderr!r}")
+        first, second = calls
+        assert "--override-shrink" not in first["args"], "the first attempt must not override"
+        assert first["archive_present"] is False, "nothing may be archived before the refusal"
+        assert "--override-shrink" in second["args"]
+        assert second["archive_present"] is True, (
+            "the override reached the writer BEFORE the archive existed: archive-before-delete is inverted")
+        assert grant_text in _arg_after(second["args"], "--override-shrink"), (
+            "the override must name the provenance grant that licenses it")
+        assert _archive_file(tmp_path).name in _arg_after(second["args"], "--override-shrink")
+        written = _arg_after(second["args"], "outcome_note")
+        assert written.startswith("[closure-evidence] SUPERSEDES"), written[:120]
+        assert self.SUMMARY in written, "this occurrence's summary did not reach the record"
+        assert "Archived copy of the prior note" in written and str(_archive_file(tmp_path)) in written
+        assert prior_text in _archive_file(tmp_path).read_text(encoding="utf-8"), (
+            "the prior note is not in the archive")
+        assert "LANDED under the provenance grant" in proc.stdout, proc.stdout
+        assert "outcome_note written to" in proc.stdout, proc.stdout
+        self._assert_never_claims_safe(proc)
+
+    def test_auto_grant_over_4x_archives_then_lands(self, tmp_path):
+        import hashlib
+        script = _stage_floor(tmp_path)
+        note = _marked(self.PRIOR, ach=4)
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, note, achieved=5)
+        self._assert_landed(tmp_path, proc, calls, CE_AUTO_MARK, self.PRIOR)
+        assert _arg_after(calls[1]["args"], "--expect-sha256") == hashlib.sha256(
+            note.encode("utf-8")).hexdigest(), "the compare-and-swap must hash the stored note"
+
+    def test_deferred_grant_over_4x_archives_then_lands(self, tmp_path):
+        script = _stage_floor(tmp_path)
+        note = _deferred("H" * 6000, ach=3)
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, note, achieved=5)
+        self._assert_landed(tmp_path, proc, calls, f"{CE_DEFER_MARK} stamped at achievedCount=3",
+                            "H" * 6000)
+
+    def test_narrative_written_after_the_stamp_survives_in_the_archive(self, tmp_path):
+        """THE POST-STAMP HAZARD. The deferral stamp scopes its grant to 'the note
+        above'; narratives appended AFTER it are outside what it licenses (measured
+        on g-306-284: 8,384 chars in two hand-written blocks after the stamp, and
+        the shrink floor was the only thing keeping them). The override must not
+        be the thing that erases them: they go to the archive whole, before the
+        write, and the new note says how much of it there was."""
+        script = _stage_floor(tmp_path)
+        lesson = "POST-STAMP LESSON " + "L" * 1500
+        note = _deferred("H" * 5000, ach=3) + "\n\n" + lesson + "\n[appended:alpha-test-post-stamp]"
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, note, achieved=5)
+        assert len(calls) == 2, (proc.stdout, proc.stderr)
+        archived = _archive_file(tmp_path).read_text(encoding="utf-8")
+        assert lesson in archived and "[appended:alpha-test-post-stamp]" in archived, (
+            "the narrative written after the stamp is gone from the only place that kept it")
+        assert calls[1]["archive_present"] is True
+        assert "chars of it follow its last provenance mark" in _arg_after(calls[1]["args"], "outcome_note")
+        self._assert_never_claims_safe(proc)
+
+    def test_a_supersede_above_the_floor_is_untouched(self, tmp_path):
+        """TWO-WAY CONTROL. Prior note 2,110 chars against a composed ~840: ratio
+        0.40, over the 0.25 floor. One write, no override, no archive, no new path."""
+        script = _stage_floor(tmp_path)
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, _marked("P" * 1900, ach=4), achieved=5)
+        assert proc.returncode == 0, proc.stderr
+        assert len(calls) == 1 and "--override-shrink" not in calls[0]["args"], calls
+        assert not _archive_file(tmp_path).exists(), "an archive was written for a supersede nobody refused"
+        assert "superseding prior-occurrence outcome_note" in proc.stdout
+
+    def test_no_archive_helper_means_no_override_and_a_true_message(self, tmp_path):
+        script = _stage_floor(tmp_path, with_archive=False)
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, _marked(self.PRIOR, ach=4), achieved=5)
+        assert proc.returncode == 0, "NON-FATAL BY CONTRACT"
+        assert len(calls) == 1, f"an override was attempted with no archive: {calls}"
+        assert "NOT updated" in proc.stderr
+        assert "THIS occurrence's summary is NOT on the goal record" in proc.stderr
+        assert "closure-note-archive.py gave no output" in proc.stderr
+        assert "at least 1" in proc.stderr and "chars (25% of" in proc.stderr, (
+            f"the way out that needs no override is not prescribed: {proc.stderr!r}")
+        self._assert_never_claims_safe(proc)
+
+    def test_an_archive_that_cannot_be_written_means_no_override(self, tmp_path):
+        script = _stage_floor(tmp_path)
+        blocker = tmp_path / "world-is-a-file"
+        blocker.write_text("x", encoding="utf-8")
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, _marked(self.PRIOR, ach=4),
+                                 achieved=5, extra={"MIND_WORLD": str(blocker)})
+        assert len(calls) == 1, f"the note was overridden although the archive failed: {calls}"
+        assert "was not archived" in proc.stderr and "NOT updated" in proc.stderr, proc.stderr
+        self._assert_never_claims_safe(proc)
+
+    def test_a_refused_override_is_reported_with_the_writers_reason(self, tmp_path):
+        script = _stage_floor(tmp_path)
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, _marked(self.PRIOR, ach=4),
+                                 achieved=5, extra={"UPDATE_ALWAYS_REFUSE": "1"})
+        assert proc.returncode == 0
+        assert len(calls) == 2
+        assert "the override write was refused" in proc.stderr
+        assert "field_shrink_blocked" in proc.stderr, "the writer's own reason was swallowed"
+        assert "THIS occurrence's summary is NOT on the goal record" in proc.stderr
+        self._assert_never_claims_safe(proc)
+
+    def test_a_hand_written_note_is_never_overridden(self, tmp_path):
+        """No grant, no override: an unmarked recurring note takes the decline
+        branch (preserve + stamp), however much larger it is than the summary."""
+        script = _stage_floor(tmp_path)
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, "H" * 6000, achieved=5)
+        assert len(calls) == 1 and "--override-shrink" not in calls[0]["args"], calls
+        assert not _archive_file(tmp_path).exists()
+        assert "recurring supersede DECLINED" in proc.stdout
+        self._assert_never_claims_safe(proc)
+
+    def test_a_one_shot_goal_never_reaches_the_override(self, tmp_path):
+        script = _stage_floor(tmp_path)
+        proc, calls = _run_floor(tmp_path, script, self.SUMMARY, "H" * 6000, achieved=0, recurring=False)
+        assert calls == [], f"a one-shot goal's note was written to: {calls}"
+        assert "never clobber" in proc.stderr
+
+    def test_the_override_is_reachable_from_one_place_only(self):
+        src = HELPER.read_text(encoding="utf-8")
+        live = [ln for ln in src.splitlines() if not ln.lstrip().startswith("#")]
+        hits = [i for i, ln in enumerate(live) if '--override-shrink "$_just"' in ln]
+        assert len(hits) == 1, f"the override flag is passed from {len(hits)} places: {hits}"
+        start = next(i for i, ln in enumerate(live) if ln.startswith("_ce_over_floor()"))
+        end = next(i for i in range(start + 1, len(live)) if live[i] == "}")
+        assert start < hits[0] < end, "the override left the function that archives first"
+
+    def test_a_recurring_refusal_without_a_supersede_is_truthful_too(self, tmp_path):
+        """The probe saw no note and one was there at the write: the one-shot
+        assertion does not hold on a recurring goal, where that longer note can be
+        a PRIOR occurrence's. No override is prescribed, none is attempted."""
+        script = _stage_shrink(tmp_path)
+        proc, _ = _run(tmp_path, script,
+                       ["--goal", GID, "--source", "world", "--summary", "short"],
+                       existing_note="", recurring=True, achieved=5)
+        assert proc.returncode == 0
+        assert "NOT updated" in proc.stderr and "not necessarily this occurrence's" in proc.stderr
+        assert "2567" in proc.stderr, "the surviving old_len must be reported"
+        for line in proc.stderr.splitlines():
+            if "--override-shrink" in line:
+                assert "Do NOT" in line, f"the override is prescribed: {line!r}"
+        self._assert_never_claims_safe(proc)
+
+
 def test_the_recurring_branch_reads_a_this_vs_prior_signal():
     """Verification check 3 — a source-level assertion, deliberately.
 

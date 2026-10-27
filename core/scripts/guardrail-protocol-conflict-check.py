@@ -104,7 +104,7 @@ COMPLIANCE_RE = re.compile(
 # keys on NARRATION, and a line that simply DOES the prescribed thing narrates
 # nothing. Scale: guard-6732 alone owned 28 actionable rows -- 21% of the 133
 # zeta parsed across three cycles / three agents / three boxes (
-# progress_note), and 20% of the 137 measured here 2026-09-20 (echo, cc-03).
+# progress_note), and 20% of the 137 measured here 2026-09-20 (echo).
 # Two counts of the same defect at two moments, not a disagreement; the
 # docstring's point 4 carries today's before/after.
 #
@@ -507,7 +507,7 @@ def _cadence_gate():
         # gate cannot distinguish "not due" from "never again": a watermark above
         # the live count makes diff permanently negative, so --cadence exits 0
         # SILENTLY forever and the goal that polls it keeps closing green while
-        # the detector is dead. Measured 2026-09-16 (alpha, cc-04): this slot held
+        # the detector is dead. Measured 2026-09-16 (alpha): this slot held
         # 25927 against a live count of 14717 (three sibling slots read 14686 and a
         # fourth 14646, so the shared counter definition was fine) — diff -11210,
         # needing ~11310 more completed goals before it could fire again.

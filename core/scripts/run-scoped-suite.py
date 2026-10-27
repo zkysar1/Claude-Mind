@@ -32,6 +32,18 @@ references it" is the most useful thing this tool can tell you. It is a coverage
 finding, not a tool failure. (guard-963 / guard-3351: never emit a clean verdict
 over a collection in which nothing was verified.)
 
+── --triage: IS THE FAIL THIS CHANGE'S? (g-115-13120) ──────────────────────────
+A FAIL is a property of the SELECTION, not of the change: one standing red in a
+commonly selected file used to deny the fast tier to every later change that
+selected it (rb-11248). --triage labels every red, in _scoped_triage.py:
+pre-existing (re-run alone, the same failure without the change as with it),
+owned (an open goal names the test, through run-full-suite.py's ownership join)
+and outside the change (nothing the test reaches names a changed file). The
+verdict and the exit code stay FAIL, because the tests did fail; the triage
+block says whether run-full-suite-after-deep-code.md criterion (a) accepts the
+FAIL anyway. Every label fails closed: what the triage cannot establish reads
+as not met.
+
 ── SELECTION IS A PATH-REFERENCE MAP, NOT AN IMPORT GRAPH ─────────────────────
 This repo's tests mostly do NOT import the code under test — they invoke wrappers
 as SUBPROCESSES by path string (test_release.py and test_promote.py import only
@@ -248,10 +260,15 @@ def run_pytest(test_files: list[Path], log_path: Path, timeout: int) -> tuple[in
     env["PYTHONUNBUFFERED"] = "1"
     cmd = [sys.executable, "-u", "-m", "pytest", "-q",
            "-m", "not daemon_integration",
-           "-rs",   #  outcome 3: report skip reasons so a module-level
+           "-rfEs",  # s:  outcome 3: report skip reasons so a module-level
            # `importorskip` (dep absent on this box) is NAMEABLE in the verdict
            # instead of reading as green. Measured shape 2026-09-27:
            #   SKIPPED [1] <file>:<line>: could not import '<dep>': No module named '<dep>'
+           # fE: a bare -rs REPLACES pytest's default fE, so until  the
+           # log named no failing test at all; --triage needs the names.
+           # The JUnit report is the count: pytest.ini's -q plus this -q print no
+           # closing "N failed" line (, measured 2026-10-23).
+           f"--junitxml={log_path.with_suffix('.xml')}",
            *[str(p.relative_to(PROJECT_ROOT)) for p in sorted(test_files)]]
     with log_path.open("w", encoding="utf-8") as fh:
         try:
@@ -283,6 +300,13 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=1800,
                     help="Hard bound in seconds (default 1800). A scoped run that "
                          "needs 30 min is not a fast tier — investigate, do not raise.")
+    ap.add_argument("--triage", action="store_true",
+                    help="On a FAIL, label every red: pre-existing (re-run alone, the "
+                         "same failure without the change), owned (an open goal names "
+                         "the test) and outside the change. The fast tier accepts a FAIL "
+                         "only when every red carries all three. Costs minutes: a "
+                         "worktree at the base commit, two runs of the reds in it, and "
+                         "one read of the open goal queues.")
     args = ap.parse_args()
 
     if args.changed and args.since:
@@ -383,7 +407,7 @@ def main() -> int:
         return 2
     if rc == 5:
         # pytest exit 5 = "no tests ran" — every selected file was skipped at
-        # module level. Measured 2026-09-27 on the deciding box (zc-10): a
+        # module level. Measured 2026-09-27 on the deciding box: a
         # selection consisting only of module-`importorskip`-gated files (12 of
         # them; the gated dependency absent on this box) exits 5 with a
         # green-looking "1 skipped" tail. The pre-fix code fell through to FAIL below — the wrong
@@ -489,12 +513,40 @@ def main() -> int:
         result["reason"] = (f"pytest half passed, but invisible delegation FAILED "
                             f"({len(zero)} zero-test file(s), runner exit 1) — a "
                             "main()-style file in the selection is red")
+        if args.triage:
+            result["triage"] = {
+                "qualifies": False, "reds": [], "base": None, "elapsed_s": 0.0,
+                "problem": "the red is a main()-style file, which has no pytest test to label",
+                "reason": "the red is a main()-style file, which has no pytest test to label"}
         _emit(result, args.json, tail + "\n" + zout)
         return 1
     result["verdict"] = "FAIL"
     result["reason"] = f"pytest exited {rc}"
+    if args.triage:
+        result["triage"] = _triage_fail(log_text, log_path, changed + dropped,
+                                        args.since, agent, args.timeout)
+    else:
+        result["reason"] += (" — re-run with --triage to label each red: pre-existing, "
+                             "owned, outside the change (run-full-suite-after-deep-code.md, "
+                             "criterion (a))")
     _emit(result, args.json, tail)
     return 1
+
+
+def _triage_fail(log_text: str, log_path: Path, listed: list[str], since,
+                 agent: str, timeout: int) -> dict:
+    """--triage on a pytest FAIL (). Deferred imports, as in
+    run_invisible_delegation: only this path needs them. The base copy is
+    pointed at this tree's world and meta: through the agent's conf, or on a
+    .mind-data box through the paths _paths resolves here (guard-5253)."""
+    from _scoped_triage import triage
+    import _paths
+    conf = _paths.agent_dir(agent) / "local-paths.conf" if agent else None
+    mind_data = None
+    if _paths.MIND_DATA_DIR.is_dir() and _paths.WORLD_DIR and _paths.META_DIR:
+        mind_data = {"WORLD_PATH": str(_paths.WORLD_DIR), "META_PATH": str(_paths.META_DIR)}
+    return triage(PROJECT_ROOT, log_text, log_path.with_suffix(".xml"), listed, since,
+                  _variants, log_path.parent, timeout, conf=conf, mind_data=mind_data)
 
 
 _TOP_LEVEL_TEST = re.compile(
@@ -523,7 +575,7 @@ def _zero_test_files(paths) -> list:
 
 
 # The -rs skip-summary line for a module-level importorskip (measured
-# 2026-09-27, deciding box zc-10; <dep> = the gated dependency):
+# 2026-09-27, the deciding box; <dep> = the gated dependency):
 #   SKIPPED [1] core/scripts/tests/test_<module>.py:29: could not import '<dep>': No module named '<dep>'
 # A TEST-LEVEL skip (`pytest.skip` / `skipif`) does NOT name an import — the
 # 'could not import' clause is the module-skip discriminator, so a conditional
@@ -580,6 +632,10 @@ def _emit(result: dict, as_json: bool, tail: str = "") -> None:
               f"{', '.join(result['skipped_module_files'])}")
     if result["elapsed_s"] is not None:
         print(f"  elapsed: {result['elapsed_s']}s   log: {result['log']}")
+    if result.get("triage"):
+        from _scoped_triage import format_block
+        for line in format_block(result["triage"]):
+            print(line)
     if tail:
         print("  --- pytest tail ---")
         for line in tail.splitlines():

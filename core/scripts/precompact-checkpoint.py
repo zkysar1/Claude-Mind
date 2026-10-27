@@ -24,7 +24,7 @@ from _paths import AGENT_DIR, assert_agent_dir, body_state_path
 from wm import read_wm, read_yaml, WM_PATH  # noqa: E402
 
 # libyaml's C dumper when this PyYAML ships it (). The checkpoint holds a
-# full working-memory copy, and measured on zc-01 2026-09-23 (12.5 MB) the
+# full working-memory copy, and measured on a fleet box 2026-09-23 (12.5 MB) the
 # pure-Python dump took ~4.5 s of a hook whose PreCompact budget is 10 s; with
 # the two pure-Python reads the hook ran 12.9-13.5 s and was killed every time.
 # Every value here came from a safe load or is a plain scalar, so the safe

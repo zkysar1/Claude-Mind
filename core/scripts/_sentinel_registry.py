@@ -41,7 +41,7 @@ SENTINELS: list[dict] = [
     # missing. That guardrail describes this exact failure precisely (recurring
     # goal, cycle N>1, bare `exp-<goal-id>` id and path both already taken by
     # cycle 1) and had utilization times_active=32 / times_helpful=0 when bravo
-    # reproduced it on 2026-08-14 (cc-05, ): Write clobbered a real
+    # reproduced it on 2026-08-14 (): Write clobbered a real
     # 5,318-byte experience file and returned "has been updated successfully",
     # which reads as success. Only the store's `duplicate_id` refusal surfaced it,
     # and that is luck — an id that happened to be unique against a colliding
@@ -79,7 +79,7 @@ SENTINELS: list[dict] = [
     # . Consumer phase 0-pre2.5 shipped with  but was never
     # registered, so the battery enumerated six slots and its "all N null — no
     # gates to dispatch" line instructed a SKIP past 0-pre..0-pre6 that included
-    # this gate. Measured twice: zeta/cc-02 2 stubs unseen ~9h; bravo/cc-05
+    # this gate. Measured twice: zeta 2 stubs unseen ~9h; bravo
     # 15 MATERIAL self.md stubs unseen ~19h, found only by a standalone read.
     #
     # fired_key False — MEASURED, not copied. The producer

@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: tests the Gate D experiment seam (_gate_d.py) — references
-# the GATE_D_* flag namespace and the gate-d-v1 experiment constants by design.
 """Tests for _gate_d.py — Gate D commons-pattern injection assignment + retrieval.
 
 Pins the pre-registered FROZEN constants (GATE-INTEGRITY, methodology 9.5 — a

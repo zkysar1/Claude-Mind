@@ -25,7 +25,7 @@ WHY THE SINK IS LOCAL AND BESIDE THE BODY WM, not prune's agent-dir archive:
     fenced — so a plain local append is safe there, and it shares the blast
     radius of the Body WM the entry came from, so nothing gets less durable.
 
-WHY THE STAGING TESTS BELONG HERE. The reaper rm -rf's the session dir, so an
+WHY THE STAGING TESTS BELONG HERE. The reaper moves the session dir aside, so an
 archive beside the WM that the reaper did not carry would only move the loss from
 the eviction to the reap. The archive is therefore staged beside the WM at a
 remote Body's genuine close and at every reap, and pushed with it.
@@ -427,7 +427,7 @@ def _legacy(tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize("state", ["closed-pending-merge", "active", "merged"])
 def test_reaper_stages_the_archive_before_the_session_dir_is_deleted(tmp_path, state):
-    """cleanup-stale-bindings.sh rm -rf's the session dir right after this function.
+    """cleanup-stale-bindings.sh moves the session dir aside right after this function.
     `merged` is the case that matters most: the WM is (correctly) NOT re-staged
     there, and without its own branch the archive would die with the dir."""
     script = _repo_skeleton(tmp_path)

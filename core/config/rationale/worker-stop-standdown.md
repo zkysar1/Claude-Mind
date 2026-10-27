@@ -20,7 +20,7 @@ PERMIT ONLY**: `stop-hook.sh:387` reads it to emit
 
 Measured twice, two boxes, `grep -c stop-requested`:
 
-| file | 2026-09-08 (alpha, cc-07) | 2026-09-09 (alpha, cc-04) |
+| file | 2026-09-08 (alpha) | 2026-09-09 (alpha) |
 |---|---|---|
 | `.claude/skills/worker-loop/SKILL.md` | 0 | 0 |
 | `core/scripts/body-manifest.py` | 0 | 0 |

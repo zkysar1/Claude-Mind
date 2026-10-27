@@ -42,7 +42,7 @@ from pathlib import Path
 HUSK = "zz-harness"
 # Named so pytest's directory traversal (test_*.py) does not re-collect it: the explicit arg
 # runs it once, early. A second pass collected late in the session would read a suite-dirtied
-# tree and flip the control (measured 2026-10-08 zc-10: the 2nd pass saw a suite-recreated
+# tree and flip the control (measured 2026-10-08: the 2nd pass saw a suite-recreated
 # agents/<dev-agent> dir and reported agents=green over an otherwise red 4/4 control).
 PROBE_NAME = "zz_deployment_probe"
 PROBE_REL = "core/scripts/tests/%s.py" % PROBE_NAME
@@ -146,7 +146,7 @@ def reshape(wt, skel, strategy_src):
     # seeds every deployment from core/config/skill-discovery-strategy.yaml ( parity).
     # The shape's meta must carry it: absent, the skill-discovery tests sys.exit(3) in a
     # subprocess and read as deployment reds that no downstream deployment would have (measured
-    # 2026-10-08 zc-10: 7 collection errors in test_skill_discovery_verdict_suppression).
+    # 2026-10-08: 7 collection errors in test_skill_discovery_verdict_suppression).
     skel_cfg = wt / "core" / "config" / "skill-discovery-strategy.yaml"
     if skel_cfg.is_file():
         (meta / "skill-discovery-strategy.yaml").write_text(skel_cfg.read_text(encoding="utf-8"), encoding="utf-8")
@@ -296,7 +296,7 @@ def main(argv=None):
                "RUNTIME_DIR": str(out / "rt"), "RT_NO_AUTOSPAWN": "1"}
         for k in ("MIND_WORLD", "MIND_META"):
             env.pop(k, None)
-        # THE PROBE LEG IS ITS OWN CALL ON A PRISTINE SHAPED TREE (measured 2026-10-08 zc-10):
+        # THE PROBE LEG IS ITS OWN CALL ON A PRISTINE SHAPED TREE (measured 2026-10-08):
         # passing PROBE_REL alongside the directory targets double-collected the probe in the
         # shaped worktree (collect-only: 8 items vs 4 unshaped, same args) and the second pass,
         # late in the session, read a suite-dirtied tree and flipped agents=green over an

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework multi-agent-oversight infra — generic aggregation, no domain strings.
 """Collective belief — collective-level interpretability (Phase 5).
 
 Part of the evaluative substrate; eval_harness.py is the keystone + in-code index of all seven.
@@ -49,7 +48,7 @@ class AgentView:
         if not d.get("agent"):
             raise ValueError(f"agent view missing 'agent': {d!r}")
         tags = d.get("focus_tags", []) or []
-        # normalize tags: lowercase + strip, drop empties (so 'NPC ' and 'npc' unify)
+        # normalize tags: lowercase + strip, drop empties (so 'Foo ' and 'foo' unify)
         norm = frozenset(t.strip().lower() for t in tags if str(t).strip())
         return AgentView(agent=str(d["agent"]),
                          primary_drive=str(d.get("primary_drive", "")),

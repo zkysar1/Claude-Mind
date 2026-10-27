@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: fleet-provisioning recipe. The credential env-key names
-# and the object-store bucket are FUNCTIONAL domain tokens here (the script
-# writes named daemon env vars on a fleet box — asp-372 Phase 1, g-372-16),
-# the sanctioned marker use per domain-free-examples.md "Marker Restriction"
-# and the domain-recipe-seed-purity.md decision; same precedent as
-# provision-from-vault.sh and minio-standup.sh.
-#
 # cold-snapshot-target-provision.sh — pin the cold-snapshot DR target on THIS
-# box by provisioning the COLD_SNAPSHOT_* family into its .env.local (g-372-16,
+# box by provisioning the COLD_SNAPSHOT_* family into its .env.local (,
 # the pre-flip B6 step of the object-store cutover, runbook §13.6a DECIDED).
 #
 # WHY. cold_snapshot.py resolves its OWN target from COLD_SNAPSHOT_S3_BUCKET +
@@ -18,7 +11,7 @@
 # BEFORE its endpoint is flipped, or the first weekly DR snapshot after the
 # cutover refuses — loudly, by design.
 #
-# VALUES (same-pair policy, decided 2026-09-11 with g-372-07): the DR key pair
+# VALUES (same-pair policy, decided 2026-09-11 with ): the DR key pair
 # IS the box's existing scoped pair in MIND_AWS_*. The own-cloud backend builds
 # its object-store client and its lock-table client from ONE credential session,
 # the lock table stays on the incumbent cloud after the flip, and the basement
@@ -155,7 +148,7 @@ verdict="not-verified"
 if [ "$VERIFY" -eq 1 ]; then
     # --print-target prints the guard-5551 [target] line on stderr and stops;
     # that line is the whole verification, so the working-set hash a --dry-run
-    # would run after it is pure cost here (g-372-35 — it measured >630s on a
+    # would run after it is pure cost here ( — it measured >630s on a
     # large box and made the sibling caller in owncloud-endpoint-flip.sh hang).
     target_line="$( (cd "$ROOT" && bash core/scripts/cold-snapshot.sh --print-target 2>&1 >/dev/null) | grep -m1 '^\[target\]' || true)"
     log "${target_line:-[target] line not found}"

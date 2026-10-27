@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: own-cloud liveness wrapper — loads STORAGE_BACKEND/S3 creds
-# for the authoritative-store freshness probe; these are framework infrastructure
-# identifiers (same class as owncloud_backend.py / bring-up-doctor.sh), not domain content.
-# liveness-check.sh — is <agent> ALIVE, DORMANT, or UNKNOWN? (g-115-2149)
+# liveness-check.sh — is <agent> ALIVE, DORMANT, or UNKNOWN? ()
 #
 # Combines the daemon-routed `last_active` snapshot with an INHERENTLY-FRESH
 # signal (own-cloud: the partner's team-state SHARD S3 LastModified; local
@@ -36,12 +33,12 @@ done
 [ -n "$AGENT" ] || { echo "liveness-check: --agent <name> required" >&2; exit 2; }
 
 # Load own-cloud config + creds (STORAGE_BACKEND, STORAGE_S3_BUCKET, AWS_*) so the
-# stale-path boto3 HEAD can reach S3. The engine short-circuits BEFORE any boto3
+# stale-path SDK HEAD can reach S3. The engine short-circuits BEFORE any SDK
 # call when last_active is already fresh, so on the common path these are loaded
 # but unused. Values stay in this process env only — never echoed (guard-724).
 # A line whose name is not a shell identifier runs as a command: under set -e it
 # aborts this script (rc=127), and its stderr prints NAME=VALUE. Load every valid
-# line and print nothing (g-383-04).
+# line and print nothing ().
 if [ -f "$PROJECT_ROOT/.env.local" ]; then
     set -a; . "$PROJECT_ROOT/.env.local" 2>/dev/null || true; set +a
 fi

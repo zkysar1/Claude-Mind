@@ -216,7 +216,7 @@ iteration close. If the resurrected turn text-dies BEFORE reaching that close,
 the single net is already spent and nothing remains to resurrect the loop — a
 SECOND silent death with no third net.
 
-This is not hypothetical. On 2026-07-19 (cc-04, SID aae8287f, rb-4345): a turn
+This is not hypothetical. On 2026-07-19 (SID aae8287f, rb-4345): a turn
 text-died at 23:57; the deadman wakeup fired at 00:00:40 and resurrected the
 loop (the net worked exactly as designed); but the resurrected turns text-died
 again between 00:00 and 00:04 during an Anthropic API storm — 529 Overloaded /
@@ -263,7 +263,7 @@ emitted", not "the net fired".** An autocompact resume reaches the same
 unprotected state from the opposite direction — the net is armed at iteration N's
 terminal PAIR, so a `SessionStart:compact` resume that re-enters the loop body
 MID-iteration emits no pair at all and runs that entire iteration on whatever net
-already existed. Measured (bravo, `hostname` cc-05, `uname -r` 6.8.0-137-generic,
+already existed. Measured (bravo, `uname -r` 6.8.0-137-generic,
 session 0a35f258): resumed from autocompact #2 with in-flight goal g-001-02 at
 phase `selected`, the turn ended inside a spark sub-skill before the terminal
 pair, and the execution diary went silent 03:19:39 → 11:06 — **7h47m** — while 43
@@ -274,7 +274,7 @@ within an hour and no pending net can span 7h47m.
 
 ⚠ **THAT ARITHMETIC IS FALSIFIED BY MEASUREMENT — the clamp bounds when a wakeup
 becomes ELIGIBLE, not when the session is RE-INVOKED (rb-8256).** Measured on
-echo/`hostname` cc-03, `uname -r` 6.8.0-137-generic, own-cloud, 2026-08-18: a net
+echo, `uname -r` 6.8.0-137-generic, own-cloud, 2026-08-18: a net
 armed at ~00:33 with `delaySeconds=640`, tool result naming a fire time of
 **00:48:00**, against a last durable write (guard-4241) at **00:34:19** — so idle
 began at 00:34 — and the resulting `<<autonomous-loop-dynamic>>` firing re-invoked
@@ -299,8 +299,8 @@ themselves — 9 files, 1.25M records, 4,336 armed wakeups, 2026-07-10 → 08-19
 
 | agent / box / `uname -r` | due gaps | p50 | p90 | p99 | max |
 |---|---|---|---|---|---|
-| zeta / cc-02 / 6.8.0-137-generic | 1,424 | 149s | 269s | 1.90h | 17.37h |
-| echo / cc-03 / 6.8.0-137-generic | 1,262 | 137s | 226s | 3.75h | 39.98h |
+| zeta / 6.8.0-137-generic | 1,424 | 149s | 269s | 1.90h | 17.37h |
+| echo / 6.8.0-137-generic | 1,262 | 137s | 226s | 3.75h | 39.98h |
 
 Method: for every idle gap ≥120s, find the newest wakeup armed at or before the
 silence began; the net becomes ELIGIBLE at `max(scheduled_fire, gap_start)` (it
@@ -395,7 +395,7 @@ flags `resurrection_risk` by arm CADENCE — a gap between consecutive
 deadman-sentinel arms exceeding 1h (longer than any legitimate iteration, so the
 net went un-re-armed far too long) that ALSO contains a structured API-error
 event (`isApiErrorMessage`). That is the exact 2026-07-19 signature; run over the
-default 24h window on cc-04 it flags precisely the incident gap (23:38 → 07:32,
+default 24h window on a fleet box it flags precisely the incident gap (23:38 → 07:32,
 3 API errors) and nothing else. The structured-error requirement discriminates a
 storm-death from a legitimate /stop idle period; event density is deliberately
 NOT used — a storm-death is high-churn (~577 retry/hook lines over the 7.9h gap),
@@ -482,7 +482,7 @@ spec; raise it for more false-fire margin, lower it for faster resurrection.
 The IDLE re-arm cycle above is the Claude Code shape. The Zak-Code shape is
 worse, because that harness fires an overdue wake-up "at the first idle prompt
 after" it was due, and a loop session's first idle prompt is the one its /stop
-produces. Measured on coach (zc-03, zakcode 17b3de8, Qwen3.8-27B):
+produces. Measured on coach (zakcode 17b3de8, Qwen3.8-27B):
 
 - 17:45:43Z the loop re-armed the sentinel net after a compaction (600 s). It was
   never consumed: the session never reached a prompt again while RUNNING.

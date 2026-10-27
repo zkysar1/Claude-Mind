@@ -216,15 +216,21 @@ ENTRY_CHECKS = [
 # and decides whether a live peer's claim gets released from stale data. This
 # footer is the line the protocol relies on surviving summarization after an
 # autocompact, so naming the forbidden form here propagates it fleet-wide, every
-# iteration. Measured 2026-08-19 (zeta, cc-02, both forms in one turn):
+# iteration. Measured 2026-08-19 (zeta, both forms in one turn):
 # shard_provenance "local-mirror" (bare .py) vs "authoritative" (wrapper).
-# The other three .py entries below are CORRECT as-is -- their SKILL.md phases
-# invoke them as `py -3 core/scripts/<name>.py`; only this one has a wrapper.
+# The three .py entries below carry the `py -3 core/scripts/` prefix their SKILL.md
+# phases use; only the stranded sweep has a wrapper. A bare `<name>.py` here is the
+# only form that survives an autocompact, and it was run as `bash <name>.py` at two
+# consecutive re-entries ( occurrences 129 and 130, zeta: rc=2, bash
+# tried to read Python source).
 PROTOCOL_FOOTER = (
     "[entry-battery] always-run entry calls (protocol order, invoke each ONCE): "
-    "stranded-claim-sweep.sh --apply (-0.5c.1) -> quiescence-cycle-cache.py check "
-    "(-0.5e.0) -> dry-idle-cycle-cache.py check (-0.5e.0b) -> idle-tick.sh (-0.5e) "
-    "-> quiescence-gate.py verify-wake (-0.5e') -> identity restore (-0.5d)"
+    "stranded-claim-sweep.sh --apply (-0.5c.1) -> "
+    "py -3 core/scripts/quiescence-cycle-cache.py check (-0.5e.0) -> "
+    "py -3 core/scripts/dry-idle-cycle-cache.py check (-0.5e.0b) -> "
+    "idle-tick.sh (-0.5e) -> "
+    "py -3 core/scripts/quiescence-gate.py verify-wake (-0.5e') -> "
+    "identity restore (-0.5d)"
 )
 
 

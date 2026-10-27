@@ -28,6 +28,12 @@ WHAT THEY PIN:
      silent fall back to per-field writes (g-374-495 outcome 3).
   4. THE STATIC SHAPE. No stamp keeps a writer of its own, there is one flush, and
      it follows every queue call and the status write.
+  5. THE RECURRING CLEAR AND THE ONE RETRY (g-115-9104). A recurring goal reuses its
+     id, so a close that harvests no verdict used to leave the previous occurrence's
+     on the record. It now sends verify_verdict as null in the SAME batch; a one-shot
+     goal's close does not. A lost store lock (write_failed) is retried once after a
+     pause and any other refusal is final. The failure message tells a recurring
+     goal's reader that an unwritten stamp is last run's value, not absent.
 
 WHICH MUTATION REDDENS WHICH CASE (guard-2435). One mutation shows a file is not vacuous;
 it cannot show that each case is load-bearing. Measured 2026-10-14 on an isolated copy of
@@ -56,6 +62,21 @@ cases are named by a substring of their test name.)
   flush made fatal (`|| echo` -> `; :`)                 could_not_write, a_200_that, unreachable_daemon,
                                                         1 in sibling
   harness queue call duplicated                         one_flush
+
+g-115-9104, measured 2026-10-25 the same way (isolated copy, restore byte-verified):
+
+  recurring clear removed (`_VV=null` -> no-op)         recurring_close_that_harvests (both params),
+                                                        checkpoint_names_another_goal, clear_does_not_depend
+  clear not gated on `IS_RECURRING`                     one_shot_close_with_nothing, verdict_for_another_goal
+  clear fires although a verdict was harvested          harvested_a_verdict_stamps_it
+  retry guard -> never retry                            lost_store_lock_is_retried, lock_that_stays_lost
+  retry guard -> always retry                           any_other_refusal_is_final (both params)
+  retry pause removed (`time.sleep(2)`)                 lost_store_lock_is_retried
+  recurring note dropped from the failure message       failed_flush_on_a_recurring_goal
+  one-shot note dropped from the failure message        failed_flush_on_a_one_shot_goal
+
+No single-line mutation isolates `not_completed_clears_nothing`: it pins the `completed` guard
+that the verdict block shares with its neighbours, in combination with IS_RECURRING.
 
 Run:
   py -3 -m pytest core/scripts/tests/test_close_stamps_one_write.py -q
@@ -93,7 +114,17 @@ _FLUSH_IF = "if (( ${#_CLOSE_STAMPS[@]} > 0 )); then"
 _REGION_END = "# g-115-5157: land the verify narrative on the GOAL RECORD."
 
 _RT_STUB = '''\
-import json, os
+import json, os, time
+
+
+def _nap(seconds):
+    # The flush pauses before its one retry. Record the pause instead of taking it, so a
+    # test sees THAT it waited, and for how long, without sleeping ().
+    with open(os.environ["T_LOG"], "a", encoding="utf-8") as f:
+        f.write("SLEEP %s\\n" % seconds)
+
+
+time.sleep = _nap
 
 
 class RtError(RuntimeError):
@@ -108,6 +139,18 @@ def aspirations_update_goal_fields(goal_id, fields, source="world"):
         f.write("BATCH " + json.dumps({"goal": goal_id, "source": source, "fields": fields},
                                       sort_keys=True) + "\\n")
     mode = os.environ.get("T_MODE", "ok")
+    with open(os.environ["T_LOG"], encoding="utf-8") as f:
+        attempt = sum(1 for ln in f if ln.startswith("BATCH "))
+    if mode == "lock-lost" or (mode == "lock-lost-once" and attempt == 1):
+        raise RtError("daemon HTTP 500", 500, json.dumps({
+            "error": "write_failed",
+            "detail": "Could not acquire lock: world/aspirations.lock",
+            "unwritten": sorted(fields)}))
+    if mode == "bad-request":
+        raise RtError("daemon HTTP 400", 400, json.dumps({
+            "error": "invalid_fields",
+            "detail": "verify_verdict must be a non-empty JSON object",
+            "unwritten": sorted(fields)}))
     if mode == "refuse":
         raise RtError("daemon HTTP 500", 500, json.dumps({
             "error": "update_not_persisted",
@@ -190,6 +233,7 @@ def _run(tmp_path: Path, body: str, preamble: str, **env):
         '_append_recent_completion() { printf "APPEND %s\\n" "$1" >> "$T_LOG"; }',
         f"SCRIPT_DIR={shlex.quote(scripts.as_posix())}",
         f"CORE_ROOT={shlex.quote(core.as_posix())}",
+        "IS_RECURRING=false",  # do_verify declares it before the stamps; a preamble may override
         preamble,
         "do_verify_frag() {",
         body,
@@ -207,16 +251,18 @@ def _run(tmp_path: Path, body: str, preamble: str, **env):
     return p, records
 
 
-def _close(tmp_path, repo, *, status="completed", role="worker", drain="", key_finding="", **env):
+def _close(tmp_path, repo, *, status="completed", role="worker", drain="", key_finding="",
+           recurring=False, **env):
     root, _sha = repo
     preamble = "\n".join([
         f'GOAL_ID="{GOAL}"; SOURCE="world"; OUTCOME="deep"; GOAL_STATUS="$T_STATUS"',
-        'DRAIN="$T_DRAIN"; KEY_FINDING="$T_KF"',
+        'DRAIN="$T_DRAIN"; KEY_FINDING="$T_KF"; IS_RECURRING="$T_RECURRING"',
         f"PROJECT_ROOT={shlex.quote(root.as_posix())}",
         'if [ -n "$T_ROLE" ]; then BODY_ROLE="$T_ROLE"; fi',
     ])
     return _run(tmp_path, _region(), preamble, T_STATUS=status, T_ROLE=role,
-                T_DRAIN=drain, T_KF=key_finding, **env)
+                T_DRAIN=drain, T_KF=key_finding,
+                T_RECURRING="true" if recurring else "false", **env)
 
 
 def _kinds(records):
@@ -353,3 +399,102 @@ def test_one_flush_follows_every_queue_call_and_the_status_write():
                   if STATUS_WRITE in ln and not ln.strip().startswith("#"))
     assert status < min(v[0] for v in queued.values()), "a stamp is queued before the status write"
     assert max(v[0] for v in queued.values()) < flushes[0], "the flush runs before the last stamp is queued"
+
+
+# ─── 4. a recurring goal that harvests nothing, and the one retry () ─
+
+def _fields(records):
+    return _batch(records)["fields"]
+
+
+def _batches(records):
+    return [json.loads(r[len("BATCH "):]) for r in records if r.startswith("BATCH ")]
+
+
+@pytest.mark.parametrize("empty", ["{}", "null"])
+def test_a_recurring_close_that_harvests_no_verdict_clears_the_previous_one(tmp_path, repo, empty):
+    """A recurring goal reuses its id, so the goal-id match cannot tell this occurrence from
+    the last. A close that ran no verify used to stamp nothing and leave LAST run's verdict on
+    the record. It now sends null, in the same one write."""
+    p, records = _close(tmp_path, repo, recurring=True, T_VV_JSON=empty)
+    assert p.returncode == 0 and "AFTER" in p.stdout, p.stderr
+    assert _kinds(records) == ["BATCH"], "the clear must ride the one flush, not add a rewrite"
+    fields = _fields(records)
+    assert "verify_verdict" in fields and fields["verify_verdict"] is None, fields
+    assert set(fields) == WORKER_STAMPS
+
+
+def test_a_recurring_close_whose_checkpoint_names_another_goal_clears_too(tmp_path, repo):
+    _p, records = _close(tmp_path, repo, recurring=True, T_VV_GOAL="g-000-0")
+    assert _kinds(records) == ["BATCH"]
+    assert _fields(records)["verify_verdict"] is None
+
+
+def test_a_recurring_close_that_harvested_a_verdict_stamps_it_and_does_not_clear(tmp_path, repo):
+    _p, records = _close(tmp_path, repo, recurring=True)
+    assert _fields(records)["verify_verdict"] == VERDICT
+
+
+def test_a_one_shot_close_with_nothing_to_harvest_leaves_the_field_alone(tmp_path, repo):
+    """The complement: absent already means absent on a goal that closes once, and a null
+    written onto every such record would add a key nobody asked for."""
+    _p, records = _close(tmp_path, repo, recurring=False, T_VV_JSON="{}")
+    assert "verify_verdict" not in _fields(records)
+
+
+def test_the_clear_does_not_depend_on_who_closes(tmp_path, repo):
+    p, records = _close(tmp_path, repo, role="", recurring=True, T_VV_JSON="{}")
+    assert p.returncode == 0, p.stderr
+    assert _fields(records) == {"outcome_class": "deep", "verify_verdict": None}
+
+
+@pytest.mark.parametrize("status", ["blocked", "skipped"])
+def test_a_recurring_close_that_is_not_completed_clears_nothing(tmp_path, repo, status):
+    p, records = _close(tmp_path, repo, status=status, recurring=True, T_VV_JSON="{}")
+    assert p.returncode == 0 and records == [], records
+
+
+def test_a_failed_flush_on_a_recurring_goal_says_the_old_value_stays(tmp_path, repo):
+    """The old message told every reader "an unwritten stamp stays absent", which is false for
+    a recurring goal: the record keeps the PREVIOUS occurrence's value, and the message was
+    the one place a reader would have learned to doubt it."""
+    p, _records = _close(tmp_path, repo, recurring=True, T_MODE="refuse")
+    assert p.returncode == 0 and "AFTER" in p.stdout, p.stderr
+    assert f"close stamps failed for {GOAL} (non-fatal" in p.stderr
+    assert f"{GOAL} is RECURRING, so an unwritten stamp is NOT absent" in p.stderr, p.stderr
+    assert "PREVIOUS occurrence" in p.stderr and "guard-6077" in p.stderr
+    assert "stays absent" not in p.stderr
+
+
+def test_a_failed_flush_on_a_one_shot_goal_still_says_absent(tmp_path, repo):
+    p, _records = _close(tmp_path, repo, recurring=False, T_MODE="refuse")
+    assert "an unwritten stamp stays absent = unknown" in p.stderr, p.stderr
+    assert "RECURRING" not in p.stderr
+
+
+def test_a_lost_store_lock_is_retried_once_after_a_pause_and_the_stamps_land(tmp_path, repo):
+    p, records = _close(tmp_path, repo, T_MODE="lock-lost-once")
+    assert p.returncode == 0 and "AFTER" in p.stdout, p.stderr
+    assert _kinds(records) == ["BATCH", "SLEEP", "BATCH"], _kinds(records)
+    assert "NOT written" not in p.stderr and "stamps failed" not in p.stderr, p.stderr
+    first, second = _batches(records)
+    assert first == second, "the retry must send the same batch, not a different one"
+    assert 0 < float(records[1].split()[1]) <= 10, "the retry waits, and not for long"
+
+
+def test_a_lock_that_stays_lost_gets_exactly_one_retry_and_is_then_named(tmp_path, repo):
+    p, records = _close(tmp_path, repo, T_MODE="lock-lost")
+    assert p.returncode == 0 and "AFTER" in p.stdout, "a lost lock aborted the close"
+    assert _kinds(records) == ["BATCH", "SLEEP", "BATCH"], _kinds(records)
+    assert f"close stamps NOT written for {GOAL}: " in p.stderr
+    assert "Could not acquire lock" in p.stderr, p.stderr
+    assert f"close stamps failed for {GOAL} (non-fatal" in p.stderr
+
+
+@pytest.mark.parametrize("mode", ["refuse", "bad-request"])
+def test_any_other_refusal_is_final_and_is_not_retried(tmp_path, repo, mode):
+    """A 400 or a failed read-back would repeat, so waiting and sending it again only delays
+    the message. Only write_failed (the lock) is worth a second try."""
+    p, records = _close(tmp_path, repo, T_MODE=mode)
+    assert p.returncode == 0 and "AFTER" in p.stdout
+    assert _kinds(records) == ["BATCH"], _kinds(records)

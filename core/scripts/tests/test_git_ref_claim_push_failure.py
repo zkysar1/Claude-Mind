@@ -1,6 +1,6 @@
 """A failed push that is NOT a lease rejection is a store failure, never a held claim.
 
-Measured 2026-08-27 on coach-mind (zc-03): the repo's origin is the staging repo over
+Measured 2026-08-27 on client-mind (a client box): the repo's origin is the staging repo over
 anonymous HTTPS — readable, never writable — so every ``git push`` died with
 ``could not read Username``. ``_write_ref`` returned False for ANY non-zero push,
 ``acquire_runner`` read False as "lost the CAS race", the daemon answered
@@ -81,7 +81,7 @@ class PushFailureTestCase(unittest.TestCase):
         # "no credential": git refuses the push and it is nobody's claim.
         _git(self.a, "remote", "set-url", "origin", os.path.join(self.tmp, "missing.git"))
         with self.assertRaises(GitRefClaimError) as cm:
-            self.sa.acquire_runner("coach", "tok-a")
+            self.sa.acquire_runner("client-agent", "tok-a")
         self.assertNotIsInstance(cm.exception, RunnerHeld)
         self.assertIn("unwritable", str(cm.exception))
         self.assertIn("origin", str(cm.exception))
@@ -90,16 +90,16 @@ class PushFailureTestCase(unittest.TestCase):
         self.assertIn("origin", self.sa.last_fetch_error)
 
     def test_a_genuine_lease_rejection_is_still_a_lost_race(self):
-        self.assertTrue(self.sb.acquire_runner("coach", "tok-b"))
+        self.assertTrue(self.sb.acquire_runner("client-agent", "tok-b"))
         # boxA pushes with an expect-absent lease WITHOUT fetching first: git
         # rejects the CAS ("stale info") — the ordinary lost-race outcome.
-        ref = claim_ref("coach", ENV)
-        payload = self.sa._payload("coach", "tok-a", "RUNNING")
+        ref = claim_ref("client-agent", ENV)
+        payload = self.sa._payload("client-agent", "tok-a", "RUNNING")
         self.assertFalse(self.sa._write_ref(ref, payload, None))
         # …and through the public API a live holder is reported as HELD, with no
         # fetch error recorded (the store was perfectly readable).
         with self.assertRaises(RunnerHeld):
-            self.sa.acquire_runner("coach", "tok-a")
+            self.sa.acquire_runner("client-agent", "tok-a")
         self.assertIsNone(self.sa.last_fetch_error)
 
     def test_lease_rejection_classifier(self):
@@ -130,14 +130,14 @@ class PushFailureTestCase(unittest.TestCase):
         _git(self.a, "remote", "set-url", "origin", os.path.join(self.tmp, "missing.git"))
         store = _store(self.a, "boxA", remote=GitRefClaimStore.default_remote(self.a))
         self.assertEqual(store.remote, "claims")
-        self.assertTrue(store.acquire_runner("coach", "tok-a"))
+        self.assertTrue(store.acquire_runner("client-agent", "tok-a"))
         self.assertIsNone(store.last_fetch_error)
         # The claim landed on the claims arbiter, not on origin.
         listing = subprocess.run(
             ["git", "ls-remote", claims, "refs/mind/claim/*"],
             capture_output=True, text=True, check=False,
         ).stdout
-        self.assertIn(claim_ref("coach", ENV), listing)
+        self.assertIn(claim_ref("client-agent", ENV), listing)
 
 
 if __name__ == "__main__":

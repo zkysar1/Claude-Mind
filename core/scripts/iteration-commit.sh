@@ -921,6 +921,13 @@ while IFS= read -r line; do
     .bash-inject-no-binding-*)
       skipped_files+=("$path")
       continue ;;
+    # Constitutional anchor (): the agent MUST NOT edit these three
+    # files (CLAUDE.md "two-file settings rule"), and a change to one is a
+    # user-authorized maintenance act, so the loop's whole-tree commit never
+    # carries it. Exact paths, no glob: nothing else is the anchor.
+    .claude/settings.local.json|core/scripts/settings-structural-validator.py|core/scripts/settings-structural-validator.sh)
+      skipped_files+=("$path")
+      continue ;;
   esac
 
   # Namespace filter (): drop paths under OTHER agents' dirs.
@@ -1818,7 +1825,9 @@ fi
 # survive the re-add above — so Gate 13 (check-sh-exec-bits --staged) refused
 # the commit and the author had to bypass this script. Set the index mode
 # directly for every staged shebang'd script; a no-op on Linux where the
-# working-tree bit already carried it.
+# working-tree bit already carried it. This keeps the SHARED index right; it does not reach a
+# NEW script's commit, because the pathspec commit discards it -- the private-index commit
+# before the retry loop carries that (, guard-7752).
 for _shf in "${staged_files[@]}"; do
   case "$_shf" in core/scripts/*.sh) ;; *) continue ;; esac
   [[ -f "$REPO/$_shf" ]] || continue
@@ -1866,6 +1875,44 @@ if [[ ${#staged_del_files[@]} -gt 0 ]]; then
   }
   # Append for JSON output so callers see the deletion was committed.
   staged_files+=("${staged_del_files[@]}")
+fi
+
+# Exec bit of a NEW shebang'd core/scripts *.sh through the commit (, guard-7752).
+# The commit below is a pathspec (--only) commit: git builds a temporary index from HEAD and
+# re-adds each path from the worktree, so a NEW file takes the worktree stat's mode (100644 on a
+# Windows clone, and under core.filemode=false anywhere) and the `update-index --chmod=+x` above
+# is discarded -- Gate 13 then refuses. Probe what a pathspec commit would record for each new
+# shebang'd script with a scratch index, and ONLY when one would not be 100755 commit from a
+# private index instead (rb-9959): HEAD plus the staged paths, +x on the new scripts, a plain
+# commit. The private index holds only our paths, so this is not the bare shared-index commit
+# guard-741 forbids. A healthy clone keeps the pathspec commit unchanged. Scripts already in
+# HEAD keep HEAD's mode under --only and never enter the probe.
+commit_private_index=""
+_xbit_new=()
+for _shf in "${staged_files[@]}"; do
+  case "$_shf" in core/scripts/*.sh) ;; *) continue ;; esac
+  [[ -f "$REPO/$_shf" ]] || continue
+  [[ "$(head -c 2 "$REPO/$_shf" 2>/dev/null)" == "#!" ]] || continue
+  git -C "$REPO" cat-file -e "HEAD:$_shf" 2>/dev/null && continue
+  _xbit_new+=("$_shf")
+done
+unset _shf
+if [[ ${#_xbit_new[@]} -gt 0 ]]; then
+  _git_dir="$(git -C "$REPO" rev-parse --absolute-git-dir 2>/dev/null)" || _git_dir=""
+  _probe_idx="$_git_dir/iteration-commit-probe.$$"
+  if [[ -n "$_git_dir" ]]; then
+    rm -f "$_probe_idx"
+    if GIT_INDEX_FILE="$_probe_idx" git -C "$REPO" read-tree HEAD 2>/dev/null \
+       && GIT_INDEX_FILE="$_probe_idx" git -C "$REPO" add -- "${_xbit_new[@]}" 2>/dev/null; then
+      _probe_modes="$(GIT_INDEX_FILE="$_probe_idx" git -C "$REPO" ls-files -s -- "${_xbit_new[@]}" 2>/dev/null | cut -d' ' -f1 | sort -u | tr '\n' ' ')"
+      if [[ "$_probe_modes" != "100755 " ]]; then
+        commit_private_index="$_git_dir/iteration-commit-index.$$"
+        echo "[$SCRIPT_NAME] INFO: a pathspec commit would record ${#_xbit_new[@]} new shebang'd script(s) at mode '${_probe_modes% }' - committing from a private index so they land 100755 (g-115-8031)" >&2
+      fi
+    fi
+    rm -f "$_probe_idx" "$_probe_idx.lock"
+  fi
+  unset _git_dir _probe_idx _probe_modes
 fi
 
 # Commit via stdin to avoid arg-length issues with long messages.
@@ -1937,7 +1984,25 @@ while [[ $commit_attempt -lt $MAX_RETRIES ]]; do
   # i.e. the LAST command of the pipeline (git commit) -- the value wanted here,
   # so this is not the guard-1473 trap of reading $? for an EARLIER stage. The
   # `||` form is also what keeps `set -e` from aborting on a failed attempt.
-  commit_last_output=$(echo "$commit_msg" | git -C "$REPO" commit -F - -- "${staged_files[@]}" 2>&1) || commit_rc=$?
+  if [[ -n "$commit_private_index" ]]; then
+    # Private-index commit (, rb-9959). Rebuilt per attempt from the CURRENT HEAD. HEAD
+    # moving while the index is built would make this commit revert the mover's work (the tree is
+    # built from the old HEAD), so that case aborts with "Another git process", which the retry
+    # predicate above treats as transient: the next attempt rebuilds from the new HEAD.
+    commit_last_output=$(
+      exec 2>&1
+      _h0="$(git -C "$REPO" rev-parse HEAD)" \
+        && rm -f "$commit_private_index" \
+        && GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" read-tree HEAD \
+        && GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" add -A -f -- "${staged_files[@]}" \
+        && GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" update-index --chmod=+x -- "${_xbit_new[@]}" \
+        && { [[ "$(git -C "$REPO" rev-parse HEAD)" == "$_h0" ]] \
+             || { echo "Another git process moved HEAD while the private index was built"; false; }; } \
+        && echo "$commit_msg" | GIT_INDEX_FILE="$commit_private_index" git -C "$REPO" commit -F -
+    ) || commit_rc=$?
+  else
+    commit_last_output=$(echo "$commit_msg" | git -C "$REPO" commit -F - -- "${staged_files[@]}" 2>&1) || commit_rc=$?
+  fi
   if [[ $commit_rc -eq 0 ]]; then
     commit_success=1
     if [[ $commit_attempt -gt 1 ]]; then
@@ -1960,6 +2025,16 @@ while [[ $commit_attempt -lt $MAX_RETRIES ]]; do
     sleep "$RETRY_BACKOFF_S"
   fi
 done
+
+# Private-index commit (): it moved HEAD but not the shared index, so re-sync ONLY the
+# committed paths there (never a bare reset: guard-741, rb-9959), then drop the private index.
+if [[ -n "$commit_private_index" ]]; then
+  if [[ $commit_success -eq 1 ]]; then
+    git -C "$REPO" reset -q -- "${staged_files[@]}" 2>/dev/null \
+      || echo "[$SCRIPT_NAME] WARN: could not re-sync the shared index for the committed paths (git reset -q -- <paths>)" >&2
+  fi
+  rm -f "$commit_private_index" "$commit_private_index.lock"
+fi
 
 if [[ $commit_success -eq 0 ]]; then
   if [[ $commit_deterministic -eq 1 ]]; then

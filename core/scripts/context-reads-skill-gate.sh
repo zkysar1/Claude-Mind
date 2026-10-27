@@ -124,7 +124,7 @@ MIND_AGENT="${AGENT_NAME:-}" python3 "$CORE_ROOT/scripts/context-reads.py" recor
 
 # Long-term invocation telemetry — append to per-agent JSONL ledger.
 # Fail-open: any failure here must NOT block the skill from running.
-# Knowledge tree: world/knowledge/tree/system/system-constraints-loop/skill-telemetry-signal-master-plan.md
+# Knowledge tree: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md
 if [ -n "${AGENT_DIR:-}" ] && [ -n "$skill_name" ]; then
     AGENT_DIR="$AGENT_DIR" AGENT_NAME="${AGENT_NAME:-}" SKILL_NAME="$skill_name" SESSION_ID="$session_id" \
         SCRIPTS_DIR="$CORE_ROOT/scripts" \

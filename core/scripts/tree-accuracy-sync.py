@@ -101,7 +101,7 @@ def save_bindings(bindings):
 # that class — the zero-false-positive subset of the defect.
 #
 # It is DELIBERATELY narrower than a whole-token floor. Measured 2026-09-25
-# (alpha, cc-10) over the live 164 bindings: a whole-token floor would reject 27,
+# (alpha) over the live 164 bindings: a whole-token floor would reject 27,
 # but several are legitimate (arc-agi-3 → grid-perception-decomposition shares no
 # ≥4-char token yet is a real match; arc/arc-agi tokenize to nothing), and it
 # still keeps the semantic collision system-behavior → npc-behavior-* (shared

@@ -437,7 +437,7 @@ def _cadence_gate():
     #
     # fresh-eyes-cadence-check.py got this heal first ( per-agent,
     #  team-layer). Its two siblings (this file, felt-sense-cadence-
-    # check.py) HAVE SINCE BEEN HEALED TOO — verified 2026-08-28 (alpha, cc-04):
+    # check.py) HAVE SINCE BEEN HEALED TOO — verified 2026-08-28 (alpha):
     # the `diff < 0` branch is present in all three (fresh-eyes:376,
     # felt-sense:236, and below). This paragraph read "its two siblings never
     # did" until then, which sent a reader looking for two starving rituals that

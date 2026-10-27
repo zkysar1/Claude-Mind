@@ -264,8 +264,8 @@ def test_validate_bitemporal_verbatim_in_sync():
     daemon_src = inspect.getsource(SR._validate_bitemporal)
     cli_src = inspect.getsource(_rb._validate_bitemporal)
     # Goal ids are compared out, every other byte stays pinned. The seed plant scrubs ids from
-    # comments and docstrings but skips a file carrying the domain-leak-exempt marker, which
-    # reasoning-bank.py does: so at a plant the two copies differ by an id only the daemon lost.
+    # comments and docstrings, and until the 2026-10-22 marker review it skipped reasoning-bank.py
+    # (it carried the domain-leak-exempt marker), so the two copies could differ by an id alone.
     daemon_src, cli_src = (re.sub(r"g-\d{3}-\d+", "", s) for s in (daemon_src, cli_src))
     assert daemon_src == cli_src, (
         "_validate_bitemporal diverged between the daemon "

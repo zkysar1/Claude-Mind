@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: own-cloud mirror sweep — the S3 / DynamoDB references are
-# functional infrastructure for the own-cloud storage tier (this IS the sweep that
-# pushes governed files to S3), not a domain leak. Sibling of owncloud_backend.py,
-# which carries the same exemption for the same reason; the abstract storage seam
-# (storage_backend.py) stays domain-free.
 """Mirror local governed-dir files to S3 under own-cloud — the structural fix for
 B15 (writes that bypass the storage backend never reach the cloud, so they don't
 sync cross-machine).
@@ -34,6 +29,8 @@ MECHANISM (fence-safe, never clobbers local OR a peer's S3)
     2. Differ / absent on S3 -> classify against the per-file content BASELINE
        (the md5 this machine last reconciled with S3, from the manifest) and act:
          S3 absent ............................. new local content -> push
+           (unless world/deletions.jsonl records it deleted on purpose:
+           see "the deletion record" below)
          local != baseline, S3 == baseline ..... local changed only -> push
          local == baseline, S3 != baseline ..... peer moved S3 -> STALE -> skip
          local != baseline, S3 != baseline ..... concurrent divergence -> skip+warn
@@ -92,7 +89,7 @@ MACHINE-LOCAL EXCLUSIONS (legitimately do NOT sync)
                               machine at /start. session/scratch/ is walk-pruned.
   - .history/                 local corruption-recovery snapshots; S3 IS the
                               durable cross-machine copy (bucket versioning)
-  - presence/ , *.lock        coordination is via DynamoDB, not S3 files
+  - presence/ , *.lock        coordination is via the table store, not S3 files
   - daemon.port/pid, *.sock   per-machine runtime
   - local-paths.conf, .env*   per-machine config (different external paths/creds)
   - changelog.jsonl, world/*-log.jsonl (log_script_decision), *-telemetry.jsonl,
@@ -117,6 +114,7 @@ USAGE
 from __future__ import annotations
 
 import argparse
+import contextlib
 import contextvars
 import fnmatch
 import hashlib
@@ -124,16 +122,18 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# Local file I/O on a governed path goes through long_path (g-115-11323): the
+# Local file I/O on a governed path goes through long_path (): the
 # walk and the store listing hand back plain paths, and on a Windows box without
 # long paths a plain path of 260+ chars cannot be read or stat'ed at all. Keys,
 # relative_to() and every backend call keep the plain path.
 from _long_path import long_path  # noqa: E402
+import _deletion_record  # noqa: E402  (world/deletions.jsonl: see "the deletion record")
 
 # --- machine-local exclusion policy ---------------------------------------
 # Directory names pruned from the walk entirely (never descended into).
@@ -145,18 +145,18 @@ from _long_path import long_path  # noqa: E402
 _EXCLUDE_DIRS = {
     "sessions", ".history", "presence",
     "__pycache__", ".git", "node_modules", ".locks", ".pytest_cache",
-    # experience-stats spool dot-dir (g-306-523): the spool relocated out of
+    # experience-stats spool dot-dir (): the spool relocated out of
     # the tracked flat paths into agents/<agent>/.experience-stats/. Pruned
     # HERE, and its file basenames also remain in _EXCLUDE_NAMES below as the
     # second layer (a flat legacy file re-created by old code is still
     # machine-local — never push it).
     ".experience-stats",
-    # composite-store segment objects (g-358-202): `<dir>/.composite/<store>/<asp>/<n>.<md5>.jsonl`,
+    # composite-store segment objects (): `<dir>/.composite/<store>/<asp>/<n>.<md5>.jsonl`,
     # on the remote only. They are backend-private pieces of ONE logical file, never files of their
     # own, so the pull sweep must not mirror them and the walk must not descend into such a dir.
     ".composite",
 }
-# Directory-name PREFIXES pruned exactly like _EXCLUDE_DIRS (g-372-44). An
+# Directory-name PREFIXES pruned exactly like _EXCLUDE_DIRS (). An
 # exact-basename set cannot see an INVENTED sibling of an excluded dir: renaming
 # a box's world/.history to a `.history.pre-move` tombstone made it ordinary
 # world content, and one forced flush pushed 21,910 objects that every box then
@@ -184,7 +184,7 @@ _EXCLUDE_NAMES = {
     "local-paths.conf",
     "daemon.port", "daemon.pid", "daemon.lock",
     ".DS_Store", "Thumbs.db",
-    # gate-firings own-cloud spool lane (g-115-2405): per-box buffer files
+    # gate-firings own-cloud spool lane (): per-box buffer files
     # drained into the SHARED meta/gate-firings.jsonl by gate-firings-flush.py.
     # Machine-local by construction — syncing them would clobber peers' spools
     # and re-create the franken-copy class the spool exists to avoid. The
@@ -193,7 +193,7 @@ _EXCLUDE_NAMES = {
     "gate-firings.spool.jsonl",
     "gate-firings.spool.flushing.jsonl",
     "gate-firings.spool.last-flush",
-    # trigger-firings spool lane (g-358-79): the same shape and the same reason
+    # trigger-firings spool lane (): the same shape and the same reason
     # as gate-firings directly above — a per-box buffer drained into the SHARED
     # meta/trigger-firings.jsonl by trigger-firings-flush.py. Syncing it would
     # clobber peers' spools and re-create the franken-copy class the spool
@@ -209,7 +209,7 @@ _EXCLUDE_NAMES = {
     "trigger-firings.spool.jsonl",
     "trigger-firings.spool.flushing.jsonl",
     "trigger-firings.spool.last-flush",
-    # utilization-counter spool lane (g-358-05): the same shape and the same
+    # utilization-counter spool lane (): the same shape and the same
     # reason as gate-firings above, one lane per kind. Drained into the SHARED
     # world/<kind>-utilization.jsonl sidecars by utilization-flush.py.
     #
@@ -234,7 +234,7 @@ _EXCLUDE_NAMES = {
     "guardrails-utilization.spool.jsonl",
     "guardrails-utilization.spool.flushing.jsonl",
     "guardrails-utilization.spool.last-flush",
-    # experience counter spool lane (g-358-216): per-agent, beside
+    # experience counter spool lane (): per-agent, beside
     # agents/<agent>/experience.jsonl, drained back INTO that store by
     # _experience_stats_spool.flush. Same severity as the utilization lane
     # above: a synced counter spool would be drained by every box and inflate
@@ -243,7 +243,7 @@ _EXCLUDE_NAMES = {
     "experience-stats.spool.jsonl",
     "experience-stats.spool.flushing.jsonl",
     "experience-stats.spool.last-flush",
-    # tree-index retrieval counter spool (g-358-231): the same shape and severity
+    # tree-index retrieval counter spool (): the same shape and severity
     # as the utilization and experience lanes above. It sits beside the tree index
     # in the world tree dir (a SYNCED dir) and is drained back INTO that shared
     # index by _tree_retrieval_spool.flush_into_index, so a synced copy would have
@@ -255,7 +255,7 @@ _EXCLUDE_NAMES = {
     "tree-retrieval.spool.jsonl",
     "tree-retrieval.spool.flushing.jsonl",
     "tree-retrieval.spool.last-flush",
-    # citation-credit sweep throttle (g-115-7384). FOURTH per-box .last-*
+    # citation-credit sweep throttle (). FOURTH per-box .last-*
     # stamp to need a literal entry, and the third added after the fact --
     # `.last-sweep` matches no glob above, exactly as the gate-firings comment
     # warns ("the last-flush stamp needs an exact entry").
@@ -276,7 +276,7 @@ _EXCLUDE_NAMES = {
     # mirror sits wedged. Measured on cc-02: streak 38 at filing, 797 ~25h
     # later, with its excluded sibling gate-firings.spool.last-flush clean.
     "citation-credit-ledger.last-sweep",
-    # domain-suite ratchet baseline (g-115-8431). SAME SHAPE as the entry
+    # domain-suite ratchet baseline (). SAME SHAPE as the entry
     # directly above, and the same measured symptom: two boxes rewrite one
     # shared object, it both-diverges, and the sync conflict-skips it forever.
     # Streak was 123 consecutive sweeps on cc-07 and 417 on cc-02 at filing.
@@ -303,10 +303,10 @@ _EXCLUDE_NAMES = {
     # redesigning around it: it claimed "on a synced world it stays local",
     # which was false precisely because nothing excluded the basename here.
     "domain-suite-baseline.json",
-    # knowledge-tree summary cache (g-115-11322). SAME SHAPE as the two entries
+    # knowledge-tree summary cache (). SAME SHAPE as the two entries
     # above: every box rebuilds it, it both-diverges, and the sync skips it
     # forever. Measured on desktop-host (93 consecutive sweeps) and zc-09
-    # (407, g-115-11193); the findings board held _summary.json wedge alerts
+    # (407, ); the findings board held _summary.json wedge alerts
     # from at least 3 boxes, and the store took a PUT every 20-90 min.
     #
     # WHY MACHINE-LOCAL IS THE RIGHT CLASS HERE, per guard-3018 (read the
@@ -341,7 +341,7 @@ _EXCLUDE_NAMES = {
 _EXCLUDE_GLOBS = ("*.lock", "*.pyc", "*.tmp", "*.swp", "*~", "*.sock",
                   "*.pid", "*.port", ".env*")
 
-# --- eager-pull exclusion policy (g-115-5239) -------------------------------
+# --- eager-pull exclusion policy () -------------------------------
 # Basenames matched here are dropped from the EAGER pull paths ONLY:
 # `_materialize_tree` (cold-start bootstrap) and `pull_sweep` (periodic). They
 # are deliberately NOT added to _EXCLUDE_NAMES/_EXCLUDE_GLOBS, because those
@@ -361,15 +361,15 @@ _EXCLUDE_GLOBS = ("*.lock", "*.pyc", "*.tmp", "*.swp", "*~", "*.sock",
 # (changelog-archive.jsonl measured at 231,212,152 bytes, the single largest
 # object in the store, read by nothing on a normal iteration).
 #
-# THAT HOLDS ONLY FOR READERS THAT REFRESH ON EVERY READ (g-358-120). Once a
+# THAT HOLDS ONLY FOR READERS THAT REFRESH ON EVERY READ (). Once a
 # box has materialized an archive, pull_sweep never refreshes it again, so a
 # reader that refreshes only the first time, or that opens the local file
 # directly (path.exists() + open()), reads a copy frozen at that box's last
 # pull. Measured: board.py's archive reach served cc-02 a findings archive
 # frozen at 2026-09-06 (8,075 local ids against 10,218 in the store) until
-# g-358-117 refreshed on every read. The 2026-09-17 audit found 24 direct-local
+#  refreshed on every read. The 2026-09-17 audit found 24 direct-local
 # readers of world/meta archives in core/scripts; the classification and the
-# follow-up goals are recorded in g-358-120's outcome_note.
+# follow-up goals are recorded in 's outcome_note.
 #
 # Keep this list narrow. A file belongs here only when it is (a) large,
 # (b) genuinely cold on the normal loop path, and (c) still required to be
@@ -680,11 +680,11 @@ def _claim_held_continuously(full, be, holder_since_by_agent) -> bool:
     return True
 
 
-# --- LOCAL-WINS drain-awareness guard (g-306-534) ---------------------------
+# --- LOCAL-WINS drain-awareness guard () ---------------------------
 # Capture slots on the agent session working-memory.yaml: the reducer DRAINS
 # these (wm-drain-goals.sh / the spark-consume path) oldest-first AFTER
 # consuming the relays, and the drain is what the fleet has ALREADY acted on.
-# A stale local copy still holding pre-drain entries is the g-306-527
+# A stale local copy still holding pre-drain entries is the 
 # resurrection carrier: its mtime can be RECENT (the new box keeps appending
 # to its stale baseline — live-maintained, not frozen), so no recency check
 # can see it. The discriminating fact is entry-set SHAPE, which a drain
@@ -696,7 +696,7 @@ _LOCAL_WINS_CAPTURE_SLOTS = (
 
 
 def _local_wins_stale_reason(local_bytes: bytes, s3_bytes: bytes):
-    """Content guard for the LOCAL-WINS lane (g-306-534; mechanism g-306-527).
+    """Content guard for the LOCAL-WINS lane (; mechanism ).
 
     Answers ONE question the two existing gates cannot: of the two diverged
     bytes, is the LOCAL side a STALE BASELINE of the S3 side? The claim-
@@ -798,7 +798,7 @@ def _local_wins_stale_reason(local_bytes: bytes, s3_bytes: bytes):
 
 # SURFACING THE REFUSAL: a refused file falls to the existing clobber-safe
 # both-diverged skip below the lane, which appends it to stats["conflict_paths"]
-# — the g-115-8027 machinery (_update_conflict_streaks / _post_conflict_alert)
+# — the  machinery (_update_conflict_streaks / _post_conflict_alert)
 # already tracks that streak, prints CONFLICT-PERSISTENT at 3 sweeps, and posts
 # the board finding that routes to /reconcile-owncloud-conflicts at 10. A
 # parallel post mechanism here would be a second alert path for the same wedge
@@ -809,7 +809,7 @@ def _local_wins_stale_reason(local_bytes: bytes, s3_bytes: bytes):
 
 
 def _local_wins_stale_probe(be, full, local_bytes):
-    """Run the g-306-534 content guard against S3 TRUTH for one admitted
+    """Run the  content guard against S3 TRUTH for one admitted
     file. Fetches the S3 object with read_authoritative_bytes (g-115-1987/
     2179: the pure S3 read that never touches the local mirror — the lane
     cannot use read_bytes(force_fresh=True), which in the both-diverged
@@ -915,22 +915,192 @@ def _write_runtime_file(p: Path, text: str) -> None:
 
 
 def _save_manifest(m: dict) -> None:
-    # Atomic write via _write_runtime_file. The manifest has TWO concurrent
-    # in-daemon writers under own-cloud — the periodic sweep thread
-    # (__main__._start_owncloud_sync_thread) and the on-demand flush endpoint
-    # (POST /v1/admin/owncloud-flush), each on its own thread, both calling
-    # sweep()->_save_manifest. A plain write_text() is non-atomic, so a
-    # concurrent _load_manifest() could read a TRUNCATED file (corruption
-    # window). Readers always see a COMPLETE manifest and last-writer-wins
-    # cleanly (a few extra re-HEADs next tick at worst — the manifest is a local
-    # mtime-skip cache, never the SSOT; S3 is). Pattern per the
-    # `atomic-primitives` tree node (.tmp + replace for concurrently-read files).
+    # Atomic write via _write_runtime_file, so a concurrent _load_manifest()
+    # never reads a TRUNCATED file (pattern per the `atomic-primitives` tree
+    # node). WHOLESALE: it erases every entry another writer saved since `m`
+    # was read. So it is correct only inside _manifest_lock(), with `m` read in
+    # the same hold, as _commit_manifest and the backend's per-write stamp do.
+    # A writer that loads the manifest at its start and saves at its end goes
+    # through _commit_manifest ().
     p = _manifest_path()
     try:
         _write_runtime_file(p, json.dumps(m))
     except OSError as e:
+        _note_manifest_save_lost()
         _sync_print(f"[sync] WARN: could not persist manifest {p}: {e}",
               file=sys.stderr)
+
+
+# : who writes the manifest, and so what the lock has to cover. In
+# the daemon: the periodic sweep thread (sweep, pull_sweep,
+# materialize_firmware), the flush, pull-continuity and sync-file endpoints, and
+# OwnCloudBackend._stamp_manifest_baseline after every put and refresh. Outside
+# it: owncloud_sync.py runs (--file from the edit hook when the daemon is down,
+# --pull from init-world/init-meta) and any other process that writes through
+# the backend. A thread lock covers only the first group (rb-7496), so the lock
+# is a file beside the manifest. It goes through LocalBackend because the
+# manifest is machine-local; the own-cloud backend would send the lock to the
+# remote lock table (rb-9975). The thread lock in front spares same-process
+# waiters the file lock's 0.1 s poll. Stale-break must outlast the longest real
+# hold, which replace_with_retry can stretch to ~17 s on Windows while a reader
+# has the file open. And the wait must outlast the stale age (): only
+# a waiter breaks a stale lock, so under the old 30 s wait every writer that met
+# an orphaned lock in its first 30 s gave up and lost its stamp. Measured on
+# desktop-host at 2026-10-22T01:32Z: a daemon restart force-killed the
+# holder, the next stamp timed out, and a later waiter broke the lock at 60.1 s.
+# The longest wait is now about one stale age, inside a daemon request whose
+# client allows 90 s (RT_CURL_TIMEOUT).
+_MANIFEST_LOCK_STALE_S = 60
+_MANIFEST_LOCK_TIMEOUT_S = _MANIFEST_LOCK_STALE_S + 15
+_MANIFEST_THREAD_LOCK = threading.Lock()
+# The conflict-streaks file needs the same lock (): the flush
+# endpoint's sweep runs beside the periodic sweep thread, unserialized, and a
+# CLI sweep runs in another process.
+_STREAKS_THREAD_LOCK = threading.Lock()
+
+# Fail-open manifest saves (): a lock timeout, an unreadable or
+# unparseable manifest, or a failed write loses the writer's baseline stamps
+# with one WARN, and a stamp lost before the file's next write wedges that file
+# (guard-7421). Counted per process; sweep() reports and resets the count as
+# stats["manifest_saves_lost"], so the daemon's sweep summary shows it.
+_MANIFEST_SAVES_LOST = 0
+_MANIFEST_SAVES_LOST_LOCK = threading.Lock()
+
+
+def _note_manifest_save_lost() -> None:
+    global _MANIFEST_SAVES_LOST
+    with _MANIFEST_SAVES_LOST_LOCK:
+        _MANIFEST_SAVES_LOST += 1
+
+
+def _take_manifest_saves_lost() -> int:
+    global _MANIFEST_SAVES_LOST
+    with _MANIFEST_SAVES_LOST_LOCK:
+        n, _MANIFEST_SAVES_LOST = _MANIFEST_SAVES_LOST, 0
+    return n
+
+
+@contextlib.contextmanager
+def _runtime_file_lock(path: Path, thread_lock):
+    """Hold the machine-local runtime file `path` for one read-modify-write.
+    Never hold it across a network call: every writer, in every process on the
+    box, waits on it."""
+    from storage_backend import LocalBackend
+    lock_path = path.with_suffix(".lock")  # never the file (guard-1357)
+    lb = LocalBackend()
+    with thread_lock:
+        lb.acquire_lock(lock_path, timeout=_MANIFEST_LOCK_TIMEOUT_S,
+                        stale_seconds=_MANIFEST_LOCK_STALE_S)
+        try:
+            yield
+        finally:
+            lb.release_lock(lock_path)
+
+
+def _manifest_lock():
+    """Hold the manifest for one read-modify-write (_runtime_file_lock)."""
+    return _runtime_file_lock(_manifest_path(), _MANIFEST_THREAD_LOCK)
+
+
+def _load_manifest_strict() -> dict:
+    """The manifest for a read-modify-write or a baseline decision: {} only when
+    the file is absent. An unreadable file raises OSError, and an unparseable
+    one, or one whose top level is not an object, ValueError, where
+    _load_manifest returns {}: a save built on a falsely-empty read would drop
+    every baseline on the box, and a decision built on one treats every file as
+    having no baseline (g-115-13068)."""
+    try:
+        text = _manifest_path().read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    m = json.loads(text)
+    if not isinstance(m, dict):
+        raise ValueError(f"top level is {type(m).__name__}, not an object")
+    return m
+
+
+def _merge_manifest_changes(cur: dict, base: dict, new: dict) -> dict:
+    """`cur` (the manifest on disk now) with one writer's changes applied. The
+    writer loaded `base` and holds `new`; the keys where they differ are its
+    upserts and removals, and every other key keeps what is on disk.
+
+    A key that ALSO changed on disk since `base` was written by two writers.
+    The newer local state wins: ours only when both entries carry an mtime and
+    ours is later, otherwise theirs. Each entry's mtime is the file's mtime when
+    its writer read it (a stamp stats the bytes it just wrote; the sweep stats
+    before it decides), so a later mtime describes a later state of the same
+    file. An absent key counts as a change, so another writer's removal (the
+    continuity adopt drop) beats an older entry of ours, and our removal never
+    erases an entry someone rewrote after we loaded."""
+    out = dict(cur)
+    for k, v in new.items():
+        old = base.get(k)
+        if v == old:
+            continue
+        theirs = cur.get(k)
+        ours_t = v.get("mtime") if isinstance(v, dict) else None
+        theirs_t = theirs.get("mtime") if isinstance(theirs, dict) else None
+        if theirs == old or (isinstance(ours_t, int) and isinstance(theirs_t, int)
+                             and ours_t > theirs_t):
+            out[k] = v
+    for k in base.keys() - new.keys():
+        if cur.get(k) == base[k]:
+            out.pop(k, None)
+    return out
+
+
+def _commit_manifest(new: dict, base: dict) -> None:
+    """Save a bulk writer's manifest changes without erasing anyone else's
+    (g-115-10677). `base` is the manifest as the writer loaded it, `new` its
+    working copy; under the lock this re-reads the file and applies only the
+    difference (_merge_manifest_changes).
+
+    Until this existed every bulk writer saved its whole copy, so a baseline
+    stamped while a sweep walked was put back to the value the sweep had read,
+    and one more edit wedged the file (bravo, cc-05, 2026-09-23). Fail-open
+    like _save_manifest: a lock timeout or unreadable file loses this pass's
+    entries, which the next pass re-derives, never the entries on disk. An
+    unparseable file is left as it is for repair (g-115-13068): rewriting it
+    from this pass's copy dropped every baseline the pass had not loaded, and
+    all of them when the pass had read the bad file as empty. Each loss is
+    counted (_note_manifest_save_lost)."""
+    try:
+        with _manifest_lock():
+            cur = _load_manifest_strict()
+            _save_manifest(_merge_manifest_changes(cur, base, new))
+    except ValueError as e:
+        _note_manifest_save_lost()
+        _sync_print(f"[sync] WARN: manifest {_manifest_path()} is unparseable "
+                    f"({e}); left in place for repair, this pass's entries not "
+                    "saved (g-115-13068)", file=sys.stderr)
+    except OSError as e:  # TimeoutError is an OSError
+        _note_manifest_save_lost()
+        _sync_print(f"[sync] WARN: manifest not saved this pass ({e}); the next "
+                    "pass re-derives these entries", file=sys.stderr)
+
+
+def _load_pass_manifest(stats: dict, who: str):
+    """The manifest a bulk pass decides from and saves through _commit_manifest:
+    {} when the file is absent, None when it cannot be read or parsed, and then
+    the caller makes no decision this pass (g-115-13068).
+
+    Read leniently, an unparseable file came back {} and every file looked as if
+    it had no baseline. Under own-cloud the no-baseline lane pulls the store copy
+    over a local that differs, unpushed edits included, and the pass's save then
+    rewrote the manifest with only its own entries. The file stays as it is, and
+    the refusal is an error in the pass's stats, so the summary shows it every
+    pass until someone repairs it. To repair, let the edit hook's sync-file path
+    push the local edits first (it still pushes), then move the file aside: the
+    next pass rebuilds the baselines, pulling the store copy over any local file
+    that still differs."""
+    try:
+        return _load_manifest_strict()
+    except (OSError, ValueError) as e:  # UnicodeDecodeError is a ValueError
+        _record_error(stats, _manifest_path(), e, phase="manifest-load")
+        _sync_print(f"[sync] WARN: {who} made no baseline decisions: sync "
+                    f"manifest {_manifest_path()} cannot be read ({e}); left in "
+                    "place for repair (g-115-13068)", file=sys.stderr)
+        return None
 
 
 # --- multi-machine ownership + freshness (H4 — machine-2 gate) -------------
@@ -990,7 +1160,7 @@ def _owned_claims(be=None):
     kind = os.environ.get("STORAGE_BACKEND", "local").strip().lower()
     if kind != "own-cloud":
         return None, "local-backend", {}
-    # g-328-20: the diagnosable permission-gap type. Safe to import here — own-cloud
+    # : the diagnosable permission-gap type. Safe to import here — own-cloud
     # mode is confirmed above, so owncloud_backend is importable (get_backend below
     # depends on it, so this import cannot fail where get_backend would succeed).
     from owncloud_backend import OwnCloudPermissionError
@@ -1004,10 +1174,10 @@ def _owned_claims(be=None):
             return set(), "unknown-machine", {}  # cannot identify this machine → own none (safe)
         claims = be_dyn.list_runner_claims()
     except OwnCloudPermissionError:
-        # g-328-20: a PERSISTENT IAM/permission gap (e.g. the daemon's creds lack
+        # : a PERSISTENT IAM/permission gap (e.g. the daemon's creds lack
         # dynamodb:Scan on the sessions table) is NOT a transient error. Conservative-
         # degrading to set() here is exactly what hid the gap for days in the
-        # 2026-07-04 fleet-wedge (g-328-19): list_runner_claims' AccessDenied looked
+        # 2026-07-04 fleet-wedge (): list_runner_claims' AccessDenied looked
         # identical to "owns no agent dirs", so the fleet silently synced nothing.
         # Re-raise so the sweep fails LOUD (propagates out of sweep(), which does not
         # catch at line 654) and the gap surfaces for remediation. The transient path
@@ -1039,7 +1209,7 @@ def _owned_claims(be=None):
             and c.agent_state == "RUNNING"
             and (now - c.heartbeat_at) < stale]
     # holder_since is read from the SAME claim list as the owned set, so the two
-    # can never disagree about who holds what (g-306-379). getattr keeps a stub
+    # can never disagree about who holds what (). getattr keeps a stub
     # backend whose RunnerClaim predates the field working — it degrades to 0,
     # i.e. fail OPEN, which is this feature's designed unknown value.
     return ({c.agent for c in mine}, "live-claims",
@@ -1055,7 +1225,7 @@ def _owned_agents_with_provenance(be=None):
 
 
 def _holder_since_map(be=None):
-    """{agent: holder_since} for the agents this box owns (g-306-379).
+    """{agent: holder_since} for the agents this box owns ().
 
     A projection of :func:`_owned_claims`, so the tenure values are produced by
     the SAME resolution rule as the ownership set and cannot drift from it.
@@ -1120,7 +1290,7 @@ def _manifest_entry(v):
 
 
 def _manifest_etag(v):
-    """Last-seen S3 ETag recorded with a manifest baseline (g-358-11), or None
+    """Last-seen S3 ETag recorded with a manifest baseline (), or None
     for the legacy {mtime, md5} shape. `md5` stays the PLAINTEXT md5 (compared
     against local bytes to detect unpushed writes); for a transport-ENCODED
     object the ETag digests the compressed bytes and cannot equal that md5, so
@@ -1262,7 +1432,7 @@ def _try_merge_put(be, full: Path, local_bytes: bytes, stats: dict, *,
             stats["last_merge_na_reason"] = "not-merge-registered"
             return _MERGE_NA
     except Exception as e:  # noqa: BLE001 — registry import/unavailable
-        # g-115-2815: this except previously swallowed the registry-import
+        # : this except previously swallowed the registry-import
         # failure SILENTLY, so a merge-REGISTERED store whose coordination_merge
         # import failed in the sweep process fell through to the identical
         # CONFLICT skip below — undiagnosable from the logs (candidate cause (b)
@@ -1274,23 +1444,23 @@ def _try_merge_put(be, full: Path, local_bytes: bytes, stats: dict, *,
         _sync_print(f"[sync] WARN: merge registry import failed for {full}: "
                     f"{e}", file=sys.stderr)
         return _MERGE_NA
-    # Preserve-before-drop (g-115-2325): merge_put's write-back REPLACES the
+    # Preserve-before-drop (): merge_put's write-back REPLACES the
     # local file with the merged bytes. For parseable content the union loses
     # nothing, but merge_append_only_jsonl now DROPS torn half-lines (truncated
     # appends) instead of wedging on them — snapshot the pre-merge local so the
     # dropped bytes stay recoverable from .history. Content-deduped + capped +
-    # fail-open (same helper as the nobaseline lane's g-115-1928 call), so the
+    # fail-open (same helper as the nobaseline lane's  call), so the
     # unconditional call at this shared chokepoint covers all FOUR union lanes
     # (multipart_merged / diverged_merged / nobaseline_merged / pushed_merged)
     # at bounded cost. This comment said "all three" and omitted multipart_merged
-    # (the L819 caller) until g-115-5356 enumerated the callers rather than
+    # (the L819 caller) until  enumerated the callers rather than
     # trusting the list.
     #
-    # PASS AN EXPLICIT SUMMARY (g-115-5356). Without one this inherits
+    # PASS AN EXPLICIT SUMMARY (). Without one this inherits
     # _snapshot_before_pull's DEFAULT label, "S3-authoritative overwrite of
     # no-baseline local" — and on a merge that is false in every clause: a union
     # is not an overwrite, S3 is not authoritative over it, and on three of the
-    # four lanes the local has a baseline. That is not cosmetic. g-115-5125 was
+    # four lanes the local has a baseline. That is not cosmetic.  was
     # filed by a careful measurer who read this note out of file history,
     # preferring evidence over inference, and it sent the whole investigation at
     # the wrong subsystem ("why did this box take the no-baseline overwrite
@@ -1308,7 +1478,7 @@ def _try_merge_put(be, full: Path, local_bytes: bytes, stats: dict, *,
         _sync_print(f"[sync] WARN: union-merge push failed for {full}: {e}",
               file=sys.stderr)
         _record_error(stats, full, e, phase="union-merge-push")
-        _record_merge_lane_freeze(stats, full, e)  # g-115-7454
+        _record_merge_lane_freeze(stats, full, e)  # 
         return None
     if res is None:  # backend-side not-registered/machine-local double-check
         stats["merge_na_backend_declined"] = \
@@ -1316,7 +1486,7 @@ def _try_merge_put(be, full: Path, local_bytes: bytes, stats: dict, *,
         stats["last_merge_na_reason"] = "backend-declined-merge"
         return _MERGE_NA
     stats[counter] = stats.get(counter, 0) + 1
-    # Per-file lane attribution (g-115-2468): the aggregate counters alone
+    # Per-file lane attribution (): the aggregate counters alone
     # cannot answer "WHICH union lane healed WHICH store" after the fact —
     # exactly the reconstruction the 2026-07-16_cc02-gate-firings-self-heal
     # resolution needed forensic snapshots for.
@@ -1326,7 +1496,7 @@ def _try_merge_put(be, full: Path, local_bytes: bytes, stats: dict, *,
         md5 = hashlib.md5(long_path(full).read_bytes()).hexdigest()
     except OSError:
         md5 = None
-    # g-115-2937: ALSO append the event to a DURABLE per-file merge-events log
+    # : ALSO append the event to a DURABLE per-file merge-events log
     # so a pushed_merged / diverged_merged / nobaseline_merged firing is
     # observable post-hoc. The in-memory list above dies with the sweep, and the
     # core/logs sweep-stats sink is machine-local (core/ is not a sync root) +
@@ -1336,6 +1506,188 @@ def _try_merge_put(be, full: Path, local_bytes: bytes, stats: dict, *,
     _persist_merge_event({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                           "file": str(full), "lane": counter, "md5": md5})
     return md5
+
+
+_ADOPT_NA = object()  # sentinel: the version-identity adopt does not apply
+_ADOPT_ARCHIVE_DIRNAME = "owncloud-adopt-archive"
+
+
+def _archive_preimage(local_bytes: bytes, local_md5: str) -> Path:
+    """Copy the local bytes the version-identity adopt is about to replace to
+    RUNTIME_DIR/owncloud-adopt-archive/<md5>.bin, read the copy back, and raise
+    OSError unless it verifies. The directory is machine-local and outside every
+    synced root, so nothing syncs, pulls or drains it; files are named by
+    content, so a re-wedge on the same bytes is archived once."""
+    from owncloud_backend import _atomic_write_local
+    blob = _runtime_dir() / _ADOPT_ARCHIVE_DIRNAME / f"{local_md5}.bin"
+    try:
+        if hashlib.md5(long_path(blob).read_bytes()).hexdigest() == local_md5:
+            return blob
+    except FileNotFoundError:
+        pass
+    _atomic_write_local(blob, local_bytes)
+    if hashlib.md5(long_path(blob).read_bytes()).hexdigest() != local_md5:
+        raise OSError(f"archive copy {blob} does not read back as {local_md5}")
+    return blob
+
+
+def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str,
+                            store_etag, stats: dict, dry_run: bool):
+    """Adopt the store's bytes for a both-diverged mirror that holds a version
+    the store still retains (g-115-6827).
+
+    Both-diverged means the baseline is older than the mirror and the store. In
+    every measured wedge of this kind the mirror's bytes equalled a RETAINED
+    store version: this box had pulled or pushed it, the stamp recording that
+    did not survive, and the store moved on. Then the mirror holds nothing the
+    store never held and adopting the store loses nothing. The ETag listing
+    proves it without reading an old version, which agent boxes are often
+    denied (guard-2464). A multipart or transport-encoded ETag never matches
+    (an encoded one digests the compressed bytes); a listing that fails, is
+    empty or ends in a delete marker (rb-12597) proves nothing, so the lane
+    declines and the caller's ladder runs as before. Works for both write
+    classes, because it writes only the mirror: the class is logged so each
+    repair names its route (bravo's ask on g-115-6827).
+
+    Order: archive the mirror's bytes and verify the copy (old-version
+    retention is not readable from an agent box, so the archive is not
+    optional); re-stamp the baseline to the mirror's md5 under the manifest
+    lock, only if the baseline and the mirror are still what this pass read;
+    then take the ordinary pull. That re-stamp is the truth the lost stamp
+    should have recorded, and it turns the wedge into a stale cache. be.refresh
+    re-reads the mirror in its own no-clobber gate, so an edit that lands
+    mid-repair is kept, and the lane then reports the repair unfinished.
+
+    Returns _ADOPT_NA when it does not apply (why: stats
+    ["last_version_adopt_na_reason"], for the CONFLICT line), None when it did
+    not finish this pass (dry run, a failed pull, or the pull kept the mirror),
+    or the md5 to record as the new baseline: the adopted bytes', or the
+    mirror's own when it matches the store's latest version (in sync)."""
+    def _na(reason):
+        stats["last_version_adopt_na_reason"] = reason
+        return _ADOPT_NA
+
+    list_versions = getattr(be, "_composite_object_versions", None)
+    if list_versions is None or not hasattr(be, "_rel"):
+        return _na("backend has no version listing")
+    try:
+        chain = list_versions(be._s3_key(full))
+    except Exception as e:  # noqa: BLE001 — a denied listing proves nothing
+        return _na(f"version listing failed: {type(e).__name__}: {e}"[:200])
+    if not chain:
+        return _na("the store lists no versions")
+    # IsLatest, not chain[0]: two entries can share a LastModified, and the
+    # stable sort then keeps listing order, which puts versions before markers.
+    if next((v for v in chain if v["is_latest"]), chain[0])["marker"]:
+        return _na("the store's latest entry is a delete marker")
+    match = next((v for v in chain if not v["marker"]
+                  and _etag_matches(v["etag"], local_md5)), None)
+    if match is None:
+        return _na(f"local bytes match no retained store version "
+                   f"({len(chain)} listed)")
+    if match["is_latest"]:
+        # The store moved to the mirror's bytes after this pass's HEAD: the
+        # in-sync case, read late. Record the baseline as that branch does.
+        stats["in_sync"] = stats.get("in_sync", 0) + 1
+        return local_md5
+    if dry_run:
+        stats["version_adopt_would"] = stats.get("version_adopt_would", 0) + 1
+        return None
+    try:
+        from owncloud_backend import _coordination_merge_handler
+        handler = _coordination_merge_handler(full)
+    except Exception:  # noqa: BLE001 — the class is for the log only
+        handler = None
+    cls = getattr(handler, "__name__", None) if handler is not None else None
+    matched_at = time.strftime("%Y-%m-%dT%H:%M:%S",
+                               time.gmtime(match["last_modified"]))
+    io_path = long_path(full)
+    rel = be._rel(full)
+    try:
+        local_bytes = io_path.read_bytes()
+        if hashlib.md5(local_bytes).hexdigest() != local_md5:
+            return _na("local changed since this pass read it")
+        blob = _archive_preimage(local_bytes, local_md5)
+    except OSError as e:
+        return _na(f"pre-image archive failed: {e}"[:200])
+    try:
+        with _manifest_lock():
+            cur = _load_manifest_strict()
+            if _manifest_entry(cur.get(rel))[1] != baseline_md5:
+                return _na("the baseline changed since this pass read it")
+            if hashlib.md5(io_path.read_bytes()).hexdigest() != local_md5:
+                return _na("local changed since this pass read it")
+            entry = {"mtime": io_path.stat().st_mtime_ns, "md5": local_md5}
+            cur[rel] = entry
+            _save_manifest(cur)
+            if _load_manifest_strict().get(rel) != entry:
+                return _na("the baseline re-stamp did not land")
+    except (OSError, ValueError) as e:
+        return _na(f"baseline re-stamp failed: {e}"[:200])
+    now_md5 = None
+    try:
+        be.refresh(full)
+        now_md5 = hashlib.md5(io_path.read_bytes()).hexdigest()
+        st_now = be.stat(full)
+        adopted = (now_md5 != local_md5 and st_now is not None
+                   and _content_matches(st_now, now_md5))
+        outcome = "adopted" if adopted else (
+            "incomplete: the pull kept the mirror (an edit landed mid-repair, "
+            "or the store did not move)")
+    except Exception as e:  # noqa: BLE001 — the re-stamped cache retries next pass
+        adopted = False
+        outcome = f"incomplete: pull failed: {type(e).__name__}: {e}"[:200]
+    receipt = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "path": rel, "file": str(full),
+        "route": "s3-adopt (version identity, g-115-6827)", "class": cls,
+        "outcome": outcome, "local_md5": local_md5, "size": len(local_bytes),
+        "archive": blob.name, "matched_version_id": match["version_id"],
+        "matched_version_last_modified": matched_at,
+        "store_etag_at_classify": str(store_etag).strip('"'),
+        "baseline_md5_before": baseline_md5,
+        "adopted_md5": now_md5 if adopted else None,
+        "restore": ("copy the archive file over the mirror path, then push it "
+                    "through core/scripts/owncloud-push-on-write.sh; never "
+                    "write it into the store or another box's mirror directly: "
+                    "the store's current version is the newer state"),
+    }
+    try:
+        with open(blob.parent / "RECEIPT.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(receipt) + "\n")
+    except OSError as e:
+        _sync_print(f"[sync] WARN: adopt receipt not written ({e}): {full}",
+                    file=sys.stderr)
+    if not adopted:
+        stats["version_adopt_incomplete"] = \
+            stats.get("version_adopt_incomplete", 0) + 1
+        _sync_print(f"[sync] version-adopt unfinished ({outcome}): {full}",
+                    file=sys.stderr)
+        return None
+    stats["version_adopted"] = stats.get("version_adopted", 0) + 1
+    stats.setdefault("version_adopted_paths", []).append(
+        {"file": str(full), "class": cls, "matched_version": match["version_id"],
+         "matched_at": matched_at, "archive": str(blob)})
+    _sync_print(f"[sync] version-adopt (local == store version "
+                f"{match['version_id']} of {matched_at}Z, class={cls or 'none'}; "
+                f"local archived to {blob}): {full}", file=sys.stderr)
+    return now_md5
+
+
+# --- the deletion record (tree-conservation plan, Phase 3 item 3) -----------
+# world/deletions.jsonl holds one row per deliberate delete, written by
+# world-delete.sh only after the file was archived offsite and read back.
+# "S3 absent -> new local content -> push" cannot tell such a delete from a new
+# file, so any box still holding a copy pushed it back (guard-7748). The push
+# lane now asks the record before that push (_sync_one), and the pull sweep drops
+# copies the record proves archived (pull_sweep). The reader is
+# _deletion_record.py and this file only calls it: the fleet check below proves
+# a box safe by finding that call here, and a definition in this file would
+# match its predicate too.
+#
+# HONORS_DELETION_RECORD is what world-delete.sh checks on the box that deletes;
+# store-cutover-check.py --store deletion_record checks the fleet, because a
+# peer whose daemon still runs older code pushes its copy straight back.
+HONORS_DELETION_RECORD = True
 
 
 # --- core: one file --------------------------------------------------------
@@ -1358,6 +1710,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
 
       local == S3                        -> in sync                 (record baseline)
       S3 absent                          -> new local content       (push)
+      S3 absent, recorded deleted        -> _deletion_record.withhold_push decides
       local != baseline, S3 == baseline  -> local changed only      (push)
       local == baseline, S3 != baseline  -> peer moved S3 -> STALE  (skip, no clobber)
       local != baseline, S3 != baseline  -> concurrent divergence   (skip + warn)
@@ -1389,13 +1742,13 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
         return None
 
     # In sync -> nothing to push; record the agreed content as the new baseline.
-    # (_content_matches, g-358-11: plaintext-md5 metadata for an encoded
+    # (_content_matches, : plaintext-md5 metadata for an encoded
     # object, the classic ETag == md5 rule for a plain one.)
     if st is not None and _content_matches(st, local_md5):
         stats["in_sync"] += 1
         return local_md5
 
-    # g-115-7944: bind BEFORE the classification chain. `s3_at_baseline` is
+    # : bind BEFORE the classification chain. `s3_at_baseline` is
     # assigned only inside the `elif st is not None` branch below, so the
     # single-machine MULTIPART fall-through reaches the push block with the
     # name never bound — and the push-block gate that reads it would raise
@@ -1411,7 +1764,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
     # local write. Single-machine: no peer to clobber -> local is authoritative.
     if st is not None and _etag_is_multipart(st.version):
         if multi_machine:
-            # g-115-2474: a merge-REGISTERED store needs no baseline
+            # : a merge-REGISTERED store needs no baseline
             # classification — the commutative union is safe in every
             # divergence sub-case, so merge instead of the forever-defer.
             # (Capability the pre-ac3730ea31d7 lineage had; lost with the
@@ -1437,7 +1790,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
         if local_at_baseline and not s3_at_baseline:
             # Local untouched since last sync, S3 moved -> peer wrote.
             if own_cloud_authority:
-                # g-115-2268 Gap B: under own-cloud S3 is authoritative and the
+                #  Gap B: under own-cloud S3 is authoritative and the
                 # baseline PROVES local carries nothing unpushed (bytes == last
                 # reconciled content), so this is the provably-safe pull — heal
                 # the stale cache instead of skipping it forever. No pre-pull
@@ -1459,7 +1812,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                 stats["stale_pulled"] = stats.get("stale_pulled", 0) + 1
                 # Advance the baseline to the pulled content so the next sweep
                 # reads in-sync (aggregate counter only — no per-file print;
-                # same flood rationale as nobaseline_reconciled, g-328-14).
+                # same flood rationale as nobaseline_reconciled, ).
                 try:
                     return hashlib.md5(io_path.read_bytes()).hexdigest()
                 except OSError:
@@ -1472,7 +1825,19 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
             return None
         if baseline_md5 is not None and not local_at_baseline and not s3_at_baseline:
             # Both moved since the baseline -> concurrent divergence.
-            # g-115-2297: a merge-REGISTERED store reconciles by UNION instead
+            # : first, a mirror whose bytes are a version the store
+            # still retains is a stale copy whose stamp was lost, not an edit;
+            # adopt the store (lossless). Before the merge, because a tree
+            # node's union merge REFUSES and returns before the CONFLICT line.
+            version_adopt_na_reason = None
+            if own_cloud_authority:
+                adopted_md5 = _version_identity_adopt(
+                    be, full, local_md5=local_md5, baseline_md5=baseline_md5,
+                    store_etag=st.version, stats=stats, dry_run=dry_run)
+                if adopted_md5 is not _ADOPT_NA:
+                    return adopted_md5
+                version_adopt_na_reason = stats.get("last_version_adopt_na_reason")
+            # : a merge-REGISTERED store reconciles by UNION instead
             # of skipping — both sides' records survive (commutative handler,
             # guard-907), the merged bytes land on S3 (fenced CAS) AND local,
             # and the returned md5 becomes the new baseline so the next sweep
@@ -1483,52 +1848,52 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                                             counter="diverged_merged")
                 if merged_md5 is not _MERGE_NA:
                     return merged_md5
-                # g-115-2815: merge lane returned _MERGE_NA — capture WHY (set by
+                # : merge lane returned _MERGE_NA — capture WHY (set by
                 # _try_merge_put on this same call) so the CONFLICT line below is
                 # distinguishable from a genuinely-unregistered skip.
                 diverged_merge_na_reason = stats.get("last_merge_na_reason")
-            # g-115-2820: a single-writer per-agent session file that is NOT
+            # : a single-writer per-agent session file that is NOT
             # merge-registered (a union of two sessions' private scratch is
             # semantically wrong — loop_state counters etc.) would otherwise fall
             # to the clobber-safe skip below and WEDGE FOREVER (zeta's
             # working-memory.yaml: 451 consecutive both-diverged skips before a
-            # MANUAL reconcile, g-115-2816). But reaching this branch PROVES this
+            # MANUAL reconcile, ). But reaching this branch PROVES this
             # box authored the local change: the sweep's H4a owned-prune (~L1027)
             # never walks a PEER agent's session dir under own-cloud, so a caching
             # box hits the stale-cache PULL branch above — never both-diverged —
             # for a file it does not author. Local IS authoritative -> LOCAL-WINS:
             # push local -> S3 (fenced CAS) and adopt local as the new baseline
-            # (deterministic + terminating; the push-local twin of the g-328-22
+            # (deterministic + terminating; the push-local twin of the 
             # no-baseline pull-S3 reconcile). The overwritten S3 bytes are
             # provably a prior version of THIS box's own single-writer file
             # (single-writer + owned-prune => no peer authored S3), already in
             # local .history; the pre-adopt snapshot is the archive-before-delete
             # receipt (see .claude/rules/archive-before-delete.md).
-            # g-306-379: classification alone is not admission — the claim must
+            # : classification alone is not admission — the claim must
             # also have been held CONTINUOUSLY since the local write, or LOCAL-WINS
             # can push bytes this box authored while a PEER legitimately held the
             # claim. Counted, not silent: a gate whose refusals are invisible
             # cannot be calibrated against the 451-skip wedge it must not re-arm.
-            # g-306-534: continuity alone is NOT admission either — the continuity
+            # : continuity alone is NOT admission either — the continuity
             # gate FAILS OPEN on a pre-field handover (holder_since 0/absent, the
-            # residual its own docstring names), and g-306-527 measured that
+            # residual its own docstring names), and  measured that
             # residual admit a 25h-stale local file over a DRAINED S3: every
             # drained spark_capture id resurrected in one push. The claim was
             # held continuously (the new box holds it NOW); the CONTENT is what
             # is stale — continuity is a gate on authorship, this one is a gate
             # on staleness, and neither subsumes the other. The refusal is
             # counted, reasoned, and routed to the clobber-safe skip below (the
-            # g-115-8027 streak/alert machinery then surfaces the wedge); the
+            #  streak/alert machinery then surfaces the wedge); the
             # legitimate forward-append shape still resolves LOCAL-WINS.
-            # g-375-80: THIS session's OWN body-heartbeat carrier is admitted
+            # : THIS session's OWN body-heartbeat carrier is admitted
             # without the authority and claim-continuity gates. Both ask whether
             # this box was the one writer of a per-AGENT file; a sid-keyed
             # carrier has one writer by construction (see _own_sid_carrier_path,
-            # g-306-235), and its staleness guard is its `ts`
+            # ), and its staleness guard is its `ts`
             # (_own_carrier_stale_probe). Without this nothing could clear the
             # carrier's both-diverged state: sync_file never passes own-cloud
             # authority, and the periodic sweep reaches only the carrier of the
-            # session its daemon was spawned in (g-375-40). Measured 2026-09-30
+            # session its daemon was spawned in (). Measured 2026-09-30
             # on a worker box: after one lost baseline stamp the store copy
             # stayed at one ts for over two hours while the local copy advanced,
             # every publish was a CONFLICT skip, and the stranded-claim sweep
@@ -1549,10 +1914,10 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                     "[sync] skip (local-wins withheld: claim changed hands after "
                     f"this file was written): {full}", file=sys.stderr)
             elif _lw_admitted:
-                # g-306-534 drain-awareness guard (content level; fail-open by
+                #  drain-awareness guard (content level; fail-open by
                 # contract — see _local_wins_stale_reason's fail-open enumeration
                 # and _local_wins_stale_probe for the fetch surface). The own
-                # carrier's guard is its ts instead (g-375-80).
+                # carrier's guard is its ts instead ().
                 _lw_stale_reason = (
                     _own_carrier_stale_probe(be, full, local_bytes)
                     if _lw_own_carrier
@@ -1598,16 +1963,16 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                     stats.get("local_wins_resolved", 0) + 1
                 return local_md5
             # Do NOT auto-clobber either side; surface it for reconciliation.
-            # g-115-2268 Gap C: record the path so sweep() can track a
+            #  Gap C: record the path so sweep() can track a
             # per-path consecutive-conflict streak and surface PERSISTENT
             # conflicts loudly instead of skipping silently forever.
             stats["diverged_skipped"] = stats.get("diverged_skipped", 0) + 1
             stats.setdefault("conflict_paths", []).append(str(full))
-            # g-115-2815: distinguish a merge-lane bail (a merge-REGISTERED store
+            # : distinguish a merge-lane bail (a merge-REGISTERED store
             # whose union-merge returned _MERGE_NA — a bug to chase) from a
             # genuinely-unregistered conflict skip. Both reached this identical
             # line before, which is why the 2026-07-20 cc-02 incident was
-            # undiagnosable from the logs. g-306-534 adds the same distinction
+            # undiagnosable from the logs.  adds the same distinction
             # for a LOCAL-WINS stale-local refusal: the lane already counted and
             # reasoned its own line, but a CONFLICT line that cannot say WHICH
             # gate withheld the file is the same undiagnosable class. (The two
@@ -1615,6 +1980,8 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
             # store returns up the merge lane before the local-wins gate — but
             # concatenation is harmless if that ever changes.)
             reason_suffix = ""
+            if version_adopt_na_reason:
+                reason_suffix += f"; version-adopt NA: {version_adopt_na_reason}"
             if diverged_merge_na_reason:
                 reason_suffix += f"; merge-lane NA: {diverged_merge_na_reason}"
             if _lw_stale_reason:
@@ -1626,13 +1993,13 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
         if baseline_md5 is None and multi_machine:
             # No baseline to prove this machine authored the local content, and a
             # peer may own it. Never PUSH — a fresh-clone init-mind default pushed
-            # over the learned S3 state would clobber it (g-328-14). A genuine
+            # over the learned S3 state would clobber it (). A genuine
             # local raw-write is pushed in real time by the PostToolUse single-file
             # path (sync_file, multi_machine=False, which KNOWS it was a local
             # write), so a no-baseline divergence reaching the PERIODIC sweep is a
             # STALE CACHE, not an unpushed authored write.
             #
-            # THE LOAD-BEARING STEP IS THE PUSH, NOT A BASELINE STAMP (g-115-5356).
+            # THE LOAD-BEARING STEP IS THE PUSH, NOT A BASELINE STAMP ().
             # This comment used to read "...which KNOWS it was a local write AND
             # RECORDS A BASELINE", and that second clause is false: sync_file calls
             # _sync_one WITHOUT baseline_md5 (so it always runs with baseline None),
@@ -1646,7 +2013,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
             # changing sync_file: teaching it to stamp manifest baselines is a
             # behavioural change to a loss-sensitive path and belongs to its own
             # goal, whereas the argument it was cited for is sound as restated.
-            # UPDATED 2026-09-15 (g-115-8029): sync_file now READS the manifest
+            # UPDATED 2026-09-15 (): sync_file now READS the manifest
             # baseline and passes it to _sync_one (it still does not stamp one
             # itself — the backend's _stamp_manifest_baseline does that after
             # every successful put). The reasoning above is unchanged: a
@@ -1657,8 +2024,8 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
             # base-less union merge that refused it (7 of 8 tree-node Edits on
             # cc-13, 2026-09-15).
             #
-            # g-328-22 deterministic reconcile (root cause #3 of the 2026-07-04
-            # own-cloud fleet-wedge): the pre-g-328-22 behavior returned None here,
+            #  deterministic reconcile (root cause #3 of the 2026-07-04
+            # own-cloud fleet-wedge): the pre- behavior returned None here,
             # re-evaluating the SAME divergence every sweep FOREVER — the cache
             # stayed frozen ~24h+ and the agent read stale bytes indefinitely.
             # Under own-cloud, S3 IS the authoritative store (H4c) and local is a
@@ -1675,11 +2042,11 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                     stats["nobaseline_would_reconcile"] = \
                         stats.get("nobaseline_would_reconcile", 0) + 1
                     return None
-                # g-115-1928: the local bytes may be an unpushed authored write
+                # : the local bytes may be an unpushed authored write
                 # (no baseline can prove otherwise) — snapshot before adopting
                 # S3 so the reconcile is recoverable instead of lossy.
                 _snapshot_before_pull(full)
-                # g-115-2297: for a merge-REGISTERED store the deterministic
+                # : for a merge-REGISTERED store the deterministic
                 # reconcile is the UNION, not the pull — adopting S3 wholesale
                 # drops any locally-authored-but-unpushed tail (the
                 # LocalBackend-degraded-append lane behind the cc-02
@@ -1705,7 +2072,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                     stats.get("nobaseline_reconciled", 0) + 1
                 # Return S3's md5 (now the local content) so the manifest records
                 # the baseline and the next sweep skips-unchanged / reads in-sync.
-                # No per-file print (g-328-14 flood: on a fresh 2nd-machine contact
+                # No per-file print ( flood: on a fresh 2nd-machine contact
                 # every divergent governed file reconciles here; the aggregate
                 # nobaseline_reconciled counter in the sweep summary is the durable
                 # signal, not thousands of stderr lines).
@@ -1715,18 +2082,23 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                     return None
             # Multi-machine but NOT own-cloud: no single authority to defer to ->
             # keep the conservative clobber-safe skip (aggregate counter only;
-            # per-file print omitted for the same g-328-14 flood reason).
+            # per-file print omitted for the same  flood reason).
             stats["nobaseline_skipped"] = stats.get("nobaseline_skipped", 0) + 1
             return None
         # else: (local changed, S3 still at baseline) OR (single-machine,
         #        no baseline) -> local-authoritative content -> push below.
 
     # Push: S3 absent (new content) or a confirmed local-authoritative change.
+    # S3 absent is checked against the deletion record first (Phase 3 item 3).
+    if st is None and _deletion_record.withhold_push(
+            be, full, io_path, local_md5, stats,
+            log=lambda m: _sync_print(m, file=sys.stderr)):
+        return None
     if dry_run:
         stats["would_push"] += 1
         stats["push_paths"].append(str(full))
         return None
-    # g-115-2297: a merge-REGISTERED store NEVER takes a blind whole-object PUT
+    # : a merge-REGISTERED store NEVER takes a blind whole-object PUT
     # when S3 already holds an object. Even a "confirmed local change" can
     # carry a stale TAIL — appends degraded to LocalBackend while peers
     # appended to S3 — and the If-Match fence passes because it fences on the
@@ -1736,9 +2108,9 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
     # land, S3-only records survive. S3-absent stays the plain PUT (nothing to
     # merge); unregistered stores keep the fenced mirror_put below.
     #
-    # CONFLICT RESOLVED g-306-284 (alpha reducer, 2026-08-27), then REVERSED by
+    # CONFLICT RESOLVED  (alpha reducer, 2026-08-27), then REVERSED by
     # the suite an hour later. Two Bodies of this agent edited this line in
-    # OPPOSITE directions, both citing g-115-7944. The first resolution kept the
+    # OPPOSITE directions, both citing . The first resolution kept the
     # UNGATED union; the full suite then failed three tests in
     # test_owncloud_sync_merge_lanes.py that pin the GATE. Those three pass at the
     # pre-merge base, so they were not pre-existing red: the losing ref had changed
@@ -1764,7 +2136,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
     # the cc-08 lane-B wedge). The regression reading was the basis for keeping the
     # union, on the asymmetry that destroyed bytes need version history while a
     # wedge is merely loud. What defeats it is the gate side's own scope note: the
-    # narrowing CANNOT reach the g-115-7941 head-replacement, because that came
+    # narrowing CANNOT reach the  head-replacement, because that came
     # through the sync_file (PostToolUse) lane, which calls _sync_one with NO
     # baseline_md5 -> s3_at_baseline False -> merges regardless. A peer append moves
     # S3 off baseline -> False -> merges. Only sweep()'s two call sites, which pass
@@ -1788,11 +2160,11 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
         ConflictError = ()  # type: ignore
     try:
         # local_is_source: local_bytes came from `full`, so the push must not
-        # rewrite it (g-115-7257 — the rewrite is what wedged an appended log).
+        # rewrite it ( — the rewrite is what wedged an appended log).
         be.mirror_put(full, local_bytes, expected_version=expected,
                       local_is_source=True)
         stats["pushed"] += 1
-        # g-115-8155: record WHICH object was pushed, not merely how many.
+        # : record WHICH object was pushed, not merely how many.
         # The `push_paths` append existed ONLY in the `if dry_run:` branch
         # above, so a real sweep incremented the counter and never touched
         # the list. Measured over 1415 logged rows: 1137 carried pushed>0
@@ -1832,7 +2204,7 @@ def _roots(be, only_root: str | None):
     return rs
 
 
-# g-115-2268 Gap C: a both-diverged file is skipped by _sync_one every sweep —
+#  Gap C: a both-diverged file is skipped by _sync_one every sweep —
 # correct (never auto-clobber), but SILENT forever. Track a per-path
 # consecutive-conflict streak in a machine-local side file (next to the
 # manifest) and surface paths that stay conflicted >= threshold sweeps loudly,
@@ -1844,7 +2216,7 @@ def _roots(be, only_root: str | None):
 _CONFLICT_STREAK_THRESHOLD = 3
 _CONFLICT_PERSISTENT_PRINT_CAP = 10
 
-# g-115-8027: the streak print above is stderr-only, and stderr is not captured
+# : the streak print above is stderr-only, and stderr is not captured
 # (daemon.log holds lifecycle events only), so a persistent wedge reaches a HUMAN
 # only via /prime Step 5.55 — session-start keyed AND display-only. A quiet box
 # with a long-lived chat session is therefore blind for the length of that
@@ -1883,7 +2255,8 @@ def _conflict_alert_transitions(old, new, threshold=_CONFLICT_ALERT_THRESHOLD):
 
     `old` is the previous artifact (may carry the reserved marker map); `new` is
     this sweep's {path: streak} map, which never contains the reserved key
-    because it is rebuilt from `stats["conflict_paths"]`.
+    because it is rebuilt from `stats["conflict_paths"]` plus the int entries a
+    scoped sweep did not walk (g-115-13023).
 
     Returns (crossings, carried):
       crossings — sorted paths at/over `threshold` with no live marker
@@ -1979,21 +2352,49 @@ def _post_conflict_alert(rel_path: str, streak: int) -> bool:
         return False
 
 
-def _update_conflict_streaks(stats: dict) -> None:
+def _read_conflict_streaks(p: Path) -> dict:
+    """The streaks artifact, or {} when it is absent or unreadable. Fail-open:
+    a falsely-empty read restarts counts, which delays an alert but never
+    suppresses one."""
+    try:
+        old = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (ValueError, OSError):
+        return {}
+    return old if isinstance(old, dict) else {}
+
+
+def _update_conflict_streaks(stats: dict, scope=None) -> None:
     """Increment streaks for this sweep's conflict paths, surface persistent
     ones (>= _CONFLICT_STREAK_THRESHOLD consecutive sweeps), persist the new
-    streak map. Fail-open: bookkeeping errors warn and never block the sweep."""
+    streak map. Fail-open: bookkeeping errors warn and never block the sweep.
+
+    `scope` lists the root dirs this sweep walked; None means it walked them
+    all. A key outside the scope keeps its streak and alert marker. Before
+    g-115-13023 a scoped sweep (the /stop flush, --root, --agent) saved its own
+    conflicts as the whole map, which restarted every other wedge's count and
+    re-armed alerts already posted. Each read-modify-write holds a lock beside
+    the file, because the flush endpoint's sweep is not serialized with the
+    sweep thread; the board posts run between the two holds, never inside one."""
     cur = stats.get("conflict_paths") or []
     p = _conflict_streaks_path()
     try:
-        old = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-        if not isinstance(old, dict):
-            old = {}
-    except (ValueError, OSError):
-        old = {}
-    new = {c: int(old.get(c, 0)) + 1 for c in cur}
-    persistent = sorted(k for k, v in new.items()
-                        if v >= _CONFLICT_STREAK_THRESHOLD)
+        with _runtime_file_lock(p, _STREAKS_THREAD_LOCK):
+            old = _read_conflict_streaks(p)
+            new = {k: v for k, v in old.items() if isinstance(v, int)
+                   and scope is not None
+                   and not any(Path(k).is_relative_to(r) for r in scope)}
+            new.update({c: int(old.get(c, 0)) + 1 for c in cur})
+            crossings, alerted = _conflict_alert_transitions(old, new)
+            # The reserved key goes into the written copy only, so it never
+            # reaches a `v >= threshold` comprehension.
+            _write_runtime_file(p, json.dumps(
+                {**new, _CONFLICT_ALERTED_KEY: alerted} if alerted else new,
+                indent=0))
+    except OSError as e:  # TimeoutError is an OSError
+        _sync_print(f"[sync] WARN: conflict-streaks persist failed: {e}",
+              file=sys.stderr)
+        return
+    persistent = sorted({c for c in cur if new[c] >= _CONFLICT_STREAK_THRESHOLD})
     stats["conflict_persistent"] = persistent
     for k in persistent[:_CONFLICT_PERSISTENT_PRINT_CAP]:
         _sync_print(f"[sync] CONFLICT-PERSISTENT ({new[k]} consecutive sweeps): {k} "
@@ -2003,35 +2404,42 @@ def _update_conflict_streaks(stats: dict) -> None:
         _sync_print(f"[sync] CONFLICT-PERSISTENT: ... and "
               f"{len(persistent) - _CONFLICT_PERSISTENT_PRINT_CAP} more",
               file=sys.stderr)
-    # g-115-8027: escalate a wedge that OUTLIVES the print threshold from a
+    # : escalate a wedge that OUTLIVES the print threshold from a
     # stderr line nobody captures to a board finding an agent will act on. The
     # log line fires on every crossing whether or not the post lands — that is
     # the belt for the self-referential case where the board itself is the
     # wedged store.
-    crossings, alerted = _conflict_alert_transitions(old, new)
+    posted = {}
     for k in crossings:
-        posted = _post_conflict_alert(k, new[k])
-        if posted:
+        if _post_conflict_alert(k, new[k]):
             # Marker set ONLY on a confirmed post, so a failed post retries next
             # sweep instead of being silently swallowed.
-            alerted[k] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+            posted[k] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
         _sync_print(f"[sync] CONFLICT-ALERT ({new[k]} consecutive sweeps): {k} "
               f"— crossed alert threshold {_CONFLICT_ALERT_THRESHOLD}; board post "
-              f"{'OK' if posted else 'FAILED (retry next sweep)'} (g-115-8027)",
+              f"{'OK' if k in posted else 'FAILED (retry next sweep)'} (g-115-8027)",
               file=sys.stderr)
-    stats["conflict_alerted"] = sorted(alerted)
-    # Added AFTER `persistent` is computed, so the reserved key never reaches
-    # that unguarded `v >= threshold` comprehension.
-    if alerted:
-        new[_CONFLICT_ALERTED_KEY] = alerted
+    stats["conflict_alerted"] = sorted({**alerted, **posted})
+    if not posted:
+        return
     try:
-        _write_runtime_file(p, json.dumps(new, indent=0))
+        with _runtime_file_lock(p, _STREAKS_THREAD_LOCK):
+            now = _read_conflict_streaks(p)
+            marks = now.get(_CONFLICT_ALERTED_KEY)
+            marks = dict(marks) if isinstance(marks, dict) else {}
+            # Only a path still in the map gets its marker: one another sweep
+            # dropped meanwhile has reconciled, and its next episode alerts.
+            marks.update({k: t for k, t in posted.items()
+                          if isinstance(now.get(k), int)})
+            if marks:
+                now[_CONFLICT_ALERTED_KEY] = marks
+            _write_runtime_file(p, json.dumps(now, indent=0))
     except OSError as e:
-        _sync_print(f"[sync] WARN: conflict-streaks persist failed: {e}",
-              file=sys.stderr)
+        _sync_print(f"[sync] WARN: conflict-alert markers not saved ({e}); the "
+                    "next sweep posts again", file=sys.stderr)
 
 
-# --- sweep-outcome telemetry sink (g-115-2468) ------------------------------
+# --- sweep-outcome telemetry sink () ------------------------------
 # core/logs/ is gitignored AND core/ is not a sync root, so this sink is
 # machine-local by construction — the sync layer never writes through itself
 # (a synced telemetry log would join the CAS-conflict class rb-3636/rb-2639).
@@ -2045,7 +2453,7 @@ _BORING_STATS = frozenset({"scanned", "in_sync", "skipped_unchanged",
                            "pruned_agents", "pruned_agent_names",
                            "push_paths"})
 
-# Self-trim bounds (g-115-2468 fresh-eyes F2): the live 2-min sweep cadence
+# Self-trim bounds ( fresh-eyes F2): the live 2-min sweep cadence
 # logs a line for every active-session push heartbeat (~720/day observed
 # 2026-07-17), so the sink grows ~8MB/month unbounded — the .history-regrowth
 # class. Trim keeps the newest ~half when the cap is crossed; best-effort.
@@ -2053,7 +2461,7 @@ _SWEEP_LOG_MAX_BYTES = 2_000_000
 _SWEEP_LOG_KEEP_BYTES = 1_000_000
 
 
-# --- error identity capture (g-115-5732) -----------------------------------
+# --- error identity capture () -----------------------------------
 # The counter alone is not a diagnostic. Measured 2026-08-10 (cc-02): errors==7
 # on 2126 of 2713 rows, a step change with a datable onset — and NOTHING in the
 # durable record said WHICH 7 objects, so a durability failure ran 3.5 days with
@@ -2071,7 +2479,7 @@ _SWEEP_LOG_KEEP_BYTES = 1_000_000
 # lines is a FALSE-CLEAN monitor), one level further out: there the detail
 # existed and was unread, here it existed and was not retained.
 _ERROR_PATHS_CAP = 40
-# g-115-8155: same bound, same rationale, for the push lane.
+# : same bound, same rationale, for the push lane.
 _PUSH_PATHS_CAP = 40
 
 
@@ -2211,7 +2619,7 @@ def _log_sweep_stats(stats: dict, *, source: str,
               file=sys.stderr)
 
 
-# --- durable per-file merge-events log (g-115-2937) -------------------------
+# --- durable per-file merge-events log () -------------------------
 # The success path's counterpart to the FREEZE path's owncloud-conflict-streaks
 # .json: a dedicated, durable, per-file record of every union-merge firing so
 # "did the merge lane fire on store X, and when" is answerable post-hoc. Lives
@@ -2242,7 +2650,7 @@ def _persist_merge_event(event: dict) -> None:
               file=sys.stderr)
 
 
-# ── Request-scoped carrier identity (g-375-40) ──────────────────────────────
+# ── Request-scoped carrier identity () ──────────────────────────────
 # `_own_sid_carrier_path` below computes its one exempt path from MIND_AGENT +
 # MIND_SID. That is right for a CLI sweep run inside a session and wrong inside
 # the long-lived daemon, whose environment is the one it was SPAWNED with: it
@@ -2279,7 +2687,7 @@ def reset_carrier_identity(token: "contextvars.Token") -> None:
 
 
 def _own_sid_carrier_path(be):
-    """THIS session's own body-heartbeat carrier, or None. (g-306-235)
+    """THIS session's own body-heartbeat carrier, or None. ()
 
     Returns `(path, prefix, root_path)` when the carrier exists on disk, else
     None.
@@ -2333,16 +2741,8 @@ def _own_sid_carrier_path(be):
 
 
 def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
-    # Load the manifest whenever it is enabled — even on --full. --full disables
-    # only the MTIME-skip optimization (the `not full` guard below); it must keep
-    # the per-file content BASELINE so the stale-cache classifier still works.
-    # (--full is the dangerous path: it re-HEADs unchanged-local files, which on a
-    # second machine are caches a peer may have moved — without the baseline it
-    # would clobber them.)
-    manifest = _load_manifest() if use_manifest else {}
-    new_manifest = dict(manifest)
     owned = _owned_agents(be=be)   # H4a: agent dirs this machine owns (None=all)
-    # g-306-379: the tenure stamps come from a SEPARATE call, deliberately, and
+    # : the tenure stamps come from a SEPARATE call, deliberately, and
     # NOT from a combined `_owned_claims` unpack here. sweep() consulting
     # `_owned_claims` directly BYPASSES the `_owned_agents` seam that callers and
     # tests substitute — measured: it silently broke
@@ -2359,7 +2759,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
     # fires right after THIS machine wrote the file). It must therefore DEFER
     # no-baseline / uncomparable content whenever local authority is unprovable:
     #   - multi-machine (original H4b): a peer may own the file; AND
-    #   - own-cloud (H4c, g-115-1333): S3 is the authoritative store and local
+    #   - own-cloud (H4c, ): S3 is the authoritative store and local
     #     files are caches / lazy-rehydrations. A transplant re-runs init-mind,
     #     which writes ~29 default meta files locally with NO baseline; pushing
     #     those over the learned S3 state would CLOBBER it. S3-ABSENT still
@@ -2369,7 +2769,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
     # own-cloud is checked first (cheap env read) so the common fleet path skips
     # the _multi_machine() DDB scan; the result is identical (own-cloud always
     # implies multi-machine now that _owned_agents returns a set for it).
-    # own_cloud ALSO gates the g-328-22 deterministic reconcile in _sync_one:
+    # own_cloud ALSO gates the  deterministic reconcile in _sync_one:
     # under own-cloud S3 is authoritative so a diverged no-baseline cache is
     # PULLED (not skipped-forever); a pure local-backend MACHINE_MULTI test is
     # NOT own-cloud, so it keeps the conservative skip.
@@ -2382,7 +2782,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
              "nobaseline_reconciled": 0,
              "multipart_deferred": 0, "pruned_agents": 0, "push_paths": [],
              # Eagerly present so ABSENT means "row written by a build older
-             # than g-115-5732" and EMPTY means "this run had no errors" —
+             # than " and EMPTY means "this run had no errors" —
              # two states the bare counter could never separate.
              "error_paths": [],
              # Names behind the pruned_agents count. The count alone tells a
@@ -2392,6 +2792,21 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
              # (guard-1579). Kept in _BORING_STATS so a healthy pruning sweep
              # does not become "interesting" and log every 2 minutes.
              "pruned_agent_names": []}
+    # Manifest saves this process lost since its last sweep, through this
+    # pass's own save below ().
+    stats["manifest_saves_lost"] = _take_manifest_saves_lost()
+    # Load the manifest whenever it is enabled — even on --full. --full disables
+    # only the MTIME-skip optimization (the `not full` guard below); it must keep
+    # the per-file content BASELINE so the stale-cache classifier still works.
+    # (--full is the dangerous path: it re-HEADs unchanged-local files, which on a
+    # second machine are caches a peer may have moved — without the baseline it
+    # would clobber them.) An unreadable manifest stops the pass ().
+    manifest = _load_pass_manifest(stats, "sweep") if use_manifest else {}
+    if manifest is None:
+        if not dry_run:
+            _log_sweep_stats(stats, source="sweep")
+        return stats
+    new_manifest = dict(manifest)
     for root_path, prefix in _roots(be, only_root):
         if not root_path.exists():
             _sync_print(f"[sync] root absent (skipped): {root_path}", file=sys.stderr)
@@ -2449,6 +2864,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
                     stats["skipped_unchanged"] += 1
                     continue
                 stale_pulled_before = stats.get("stale_pulled", 0)
+                adopted_before = stats.get("version_adopted", 0)
                 new_md5 = _sync_one(be, full_path, dry_run=dry_run, stats=stats,
                                     baseline_md5=base_md5, multi_machine=mm,
                                     own_cloud_authority=own_cloud,
@@ -2458,16 +2874,18 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
                 # baseline so the next sweep re-evaluates instead of trusting a
                 # stale cache.
                 if not dry_run and mtime_ns is not None and new_md5 is not None:
-                    # Gap B stale-pull rewrote THIS local file — re-stat so the
-                    # manifest mtime matches the pulled bytes (a stale pre-pull
-                    # mtime would force a spurious re-HEAD next sweep).
-                    if stats.get("stale_pulled", 0) > stale_pulled_before:
+                    # Gap B stale-pull (or a  version adopt) rewrote
+                    # THIS local file — re-stat so the manifest mtime matches the
+                    # pulled bytes (a stale pre-pull mtime would force a spurious
+                    # re-HEAD next sweep).
+                    if (stats.get("stale_pulled", 0) > stale_pulled_before
+                            or stats.get("version_adopted", 0) > adopted_before):
                         try:
                             mtime_ns = long_path(full_path).stat().st_mtime_ns
                         except OSError:
                             pass
                     new_manifest[rel_key] = {"mtime": mtime_ns, "md5": new_md5}
-    # g-306-235: publish THIS session's OWN body-heartbeat carrier even when the
+    # : publish THIS session's OWN body-heartbeat carrier even when the
     # H4a owned-prune above dropped its agent dir.
     #
     # NOTE THE SHAPE: the gate's predicate is NOT relaxed and the walk admits
@@ -2479,7 +2897,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
     # Skipped entirely when the agent IS owned — the walk already pushed it, and
     # a second _sync_one would only re-HEAD the same key.
     #
-    # g-306-237: SCOPED BY BOTH of sweep()'s scoping params. DO NOT INLINE a
+    # : SCOPED BY BOTH of sweep()'s scoping params. DO NOT INLINE a
     # second predicate — the root test below must match the propagate_temp_moves
     # gate (`if only_root in (None, "agents")`, ~35 lines down, the other
     # post-walk pass) exactly; they are twins and must not drift (guard-130).
@@ -2515,20 +2933,26 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
                                 "md5": _cmd5}
                         except OSError:
                             pass
-    # g-115-2268 Gap C: surface persistent conflicts (>= N consecutive sweeps)
+    #  Gap C: surface persistent conflicts (>= N consecutive sweeps)
     # and persist the streak map. Real sweeps only — a dry-run must not mutate
-    # the machine-local streak state.
+    # the machine-local streak state. A scoped sweep names the roots it walked,
+    # with agents narrowed to only_agent as the walk narrows it ().
     if not dry_run:
-        _update_conflict_streaks(stats)
+        scope = None
+        if only_root is not None or only_agent is not None:
+            scope = [r / only_agent if p == "agents" and only_agent is not None
+                     else r for r, p in _roots(be, only_root)]
+        _update_conflict_streaks(stats, scope=scope)
     if not dry_run and use_manifest:
-        _save_manifest(new_manifest)
-    # g-115-2122 part 2: temp/ move-propagation. Runs AFTER the walk + manifest
+        _commit_manifest(new_manifest, manifest)
+    stats["manifest_saves_lost"] += _take_manifest_saves_lost()
+    #  part 2: temp/ move-propagation. Runs AFTER the walk + manifest
     # save as a STANDALONE pass — it only issues remote HEAD/DELETE calls and
     # never reads-merges-rewrites a local file, so it adds zero length to the
     # unlocked read->merge->PUT->local-rewrite window zeta flagged in
     # msg-20260711-205747-zeta-3102.
     #
-    # TWIN (guard-130): this root gate is mirrored by the g-306-237 own-carrier
+    # TWIN (guard-130): this root gate is mirrored by the  own-carrier
     # push above (~35 lines up), the other post-walk pass. Both post-walk passes
     # honor only_root + only_agent identically — change one, change the other.
     if only_root in (None, "agents"):
@@ -2679,7 +3103,7 @@ def propagate_temp_deletes(be, paths, *, dry_run=False, owned=None):
     """
     # Error identity lives in error_paths via _record_error, never in a
     # parallel list of my own: a second error list is exactly the
-    # counter-vs-identity drift guard-1623 / g-115-5732 forbids (pinned by
+    # counter-vs-identity drift guard-1623 /  forbids (pinned by
     # test_owncloud_sweep_stats_log.py's whole-module source guard).
     stats = {"requested": 0, "deleted": 0, "would_delete": 0,
              "already_absent": 0, "refused_out_of_scope": 0,
@@ -2811,7 +3235,7 @@ def _read_purge_paths(timeout_s=None):
 # --- single-file mode (the PostToolUse hook) -------------------------------
 def sync_file(be, target: Path, *, dry_run, stats_out=None) -> int:
     # stats_out (optional dict): filled with the outcome so daemon callers
-    # (POST /v1/admin/owncloud-sync-file, g-115-2447) can report pushed vs
+    # (POST /v1/admin/owncloud-sync-file, ) can report pushed vs
     # skipped-and-why without a second code path. Callers passing nothing are
     # unchanged (CLI --file keeps the bare int rc contract).
     def _skip(reason):
@@ -2833,7 +3257,7 @@ def sync_file(be, target: Path, *, dry_run, stats_out=None) -> int:
     if prefix is None:
         # Not governed (core/, .claude/, product repos are git-synced, not S3).
         return _skip("not_governed")
-    # g-115-11378: the dir half of the never-pushed set. The sweep walk-prunes
+    # : the dir half of the never-pushed set. The sweep walk-prunes
     # _EXCLUDE_DIRS before _is_machine_local ever sees a file (as
     # refresh_would_clobber does); checked before H4a so a peer box's session
     # scratch answers machine_local (by design), not peer_agent.
@@ -2847,7 +3271,7 @@ def sync_file(be, target: Path, *, dry_run, stats_out=None) -> int:
     if prefix == "agents" and owned is not None and matched_root is not None:
         parts = target.relative_to(matched_root).parts
         if parts and parts[0] not in owned:
-            # g-306-235: ONE exemption — THIS session's own body-heartbeat
+            # : ONE exemption — THIS session's own body-heartbeat
             # carrier. Exact-path equality against a path computed from
             # MIND_AGENT + MIND_SID, never a glob: a peer's carrier sitting
             # here as a pulled read-through cache carries a foreign sid and so
@@ -2863,7 +3287,7 @@ def sync_file(be, target: Path, *, dry_run, stats_out=None) -> int:
              "conflicts": 0, "errors": 0, "stale_skipped": 0,
              "diverged_skipped": 0, "nobaseline_skipped": 0,
              "multipart_deferred": 0, "push_paths": [], "error_paths": []}
-    # g-115-8029 (2026-09-15): pass the manifest baseline. Without it
+    #  (2026-09-15): pass the manifest baseline. Without it
     # `s3_at_baseline` is structurally False inside _sync_one, so the terminal
     # push gate routed EVERY push of an object S3 already held into the
     # union-merge lane — and the tree-node section-union has no base, so any
@@ -2886,7 +3310,10 @@ def sync_file(be, target: Path, *, dry_run, stats_out=None) -> int:
     if matched_root is not None:
         try:
             rel_key = f"{prefix}/{target.relative_to(matched_root).as_posix()}"
-            _, baseline_md5 = _manifest_entry(_load_manifest().get(rel_key))
+            # Strict, so an unparseable manifest prints the WARN below instead
+            # of reading as a silent no-baseline ().
+            _, baseline_md5 = _manifest_entry(
+                _load_manifest_strict().get(rel_key))
         except Exception as e:  # noqa: BLE001 — fail-open: no baseline == pre-fix lane
             _sync_print(f"[sync] WARN: manifest baseline unreadable for {target}: "
                         f"{e} (taking the no-baseline lane)", file=sys.stderr)
@@ -2902,7 +3329,7 @@ def sync_file(be, target: Path, *, dry_run, stats_out=None) -> int:
         _sync_print(f"[sync] would push {target}")
     if stats_out is not None:
         stats_out.update(stats)
-    # Telemetry (g-115-2468): plain pushes are the NORMAL PostToolUse path and
+    # Telemetry (): plain pushes are the NORMAL PostToolUse path and
     # would flood the sink — log single-file runs only when something beyond a
     # clean push happened (merge lanes, conflicts, errors, stale/diverged).
     if not dry_run:
@@ -2994,7 +3421,7 @@ def _pull_one(be, full: Path, *, dry_run: bool, stats: dict, baseline_md5=None):
         stats["s3_absent"] += 1
         return None  # nothing on S3 to resume from
 
-    snapshot_first = False  # g-115-1928: set only on the no-baseline pull branch
+    snapshot_first = False  # : set only on the no-baseline pull branch
     io_path = long_path(full)  # local I/O only; `full` stays the key path
     if io_path.exists():
         try:
@@ -3003,10 +3430,10 @@ def _pull_one(be, full: Path, *, dry_run: bool, stats: dict, baseline_md5=None):
             print(f"[pull] WARN: unreadable local {full}: {e}", file=sys.stderr)
             _record_error(stats, full, e, phase="pull-read-local")
             return None
-        if _content_matches(st, local_md5):  # g-358-11: plaintext-aware
+        if _content_matches(st, local_md5):  # : plaintext-aware
             stats["in_sync"] += 1
             return local_md5  # already current
-        # g-115-2651: baseline gate BEFORE the multipart defer, symmetric to
+        # : baseline gate BEFORE the multipart defer, symmetric to
         # _overwrite_decision (owncloud_backend.py L812-828). Computing
         # local_at_baseline FIRST lets a local==baseline (or no-baseline-at-bind)
         # multipart continuity file PULL — S3-authoritative, nothing unpushed
@@ -3050,7 +3477,7 @@ def _pull_one(be, full: Path, *, dry_run: bool, stats: dict, baseline_md5=None):
 
     if dry_run:
         stats["would_pull"] += 1
-        # Name them, don't just count them (g-115-8929): a dry-run that reports
+        # Name them, don't just count them (): a dry-run that reports
         # "6 files differ" tells an operator a box is stale without telling it
         # WHICH scripts it has been executing stale, and a one-sided warning that
         # names neither side is the guard-4421 shape. setdefault so callers whose
@@ -3137,7 +3564,7 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
     TWO no-clobber fences read that baseline, and the drop must reach BOTH or
     the lane silently no-ops: (1) _pull_one's gate, which takes baseline_md5 as
     an argument, and (2) be.refresh -> _overwrite_decision, which RE-READS
-    _load_manifest() from disk and deliberately mirrors (1). Dropping only the
+    the manifest from disk and deliberately mirrors (1). Dropping only the
     argument left fence (2) reading the poisoned value: it returned
     "no_clobber", kept local, and _pull_one -- already committed to pulling --
     counted pulled += 1 and re-stamped the baseline to LOCAL's md5. Measured
@@ -3203,7 +3630,9 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
     agents_root = agents_roots[0][0]
     session_dir = agents_root / agent / "session"
 
-    manifest = _load_manifest()
+    manifest = _load_pass_manifest(stats, "pull_continuity")
+    if manifest is None:
+        return stats
     new_manifest = dict(manifest)
     if adopt_names and not dry_run:
         # BOTH no-clobber fences must see the drop, not just this loop's.
@@ -3217,11 +3646,12 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
         # An ABSENT baseline is what BOTH gates treat as S3-authoritative
         # first-pull, so persisting the drop here is what makes the lane
         # single-pass -- and it is still not a new overwrite path.
+        loaded = dict(manifest)  # the drop is a change only against this copy
         for _n in sorted(adopt_names):
             _k = f"agents/{agent}/session/{_n}"
             manifest.pop(_k, None)
             new_manifest.pop(_k, None)
-        _save_manifest(new_manifest)
+        _commit_manifest(new_manifest, loaded)
     for name in continuity_names:
         full = session_dir / name
         stats["scanned"] += 1
@@ -3252,11 +3682,10 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
     # timestamps (not manifest-enumerable like the session continuity set), so
     # pull_temp lists S3 by prefix and _pull_one()'s each, reusing the same
     # no-clobber baseline gate. Share this manifest load + the single
-    # _save_manifest below: pull_temp updates new_manifest in place, so one save
-    # persists BOTH session and temp baselines (an independent save inside
-    # pull_temp would clobber the session set written here).
+    # _commit_manifest below: pull_temp updates new_manifest in place, so one
+    # commit persists BOTH session and temp baselines.
     #
-    # OPT-IN under `include_temp` (g-115-4574), and still SKIPPED under `only`.
+    # OPT-IN under `include_temp` (), and still SKIPPED under `only`.
     # `only` is a targeted caller asking for specific session files; sweeping
     # temp/ (an S3 prefix LIST plus a fetch per object) is the bulk of the cost
     # `only` exists to avoid, and is never what such a caller wants. The default
@@ -3271,7 +3700,7 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
             stats[_k] += temp_stats.get(_k, 0)
         stats["pulled_files"].extend(temp_stats.get("pulled_files", []))
     if not dry_run:
-        _save_manifest(new_manifest)
+        _commit_manifest(new_manifest, manifest)
     return stats
 
 
@@ -3288,9 +3717,9 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
     (drained/), so a single level of recursion covers it.
 
     Manifest handling: when called from pull_continuity the caller threads its
-    _manifest/_new_manifest through so a SINGLE _save_manifest persists both the
+    _manifest/_new_manifest through so a SINGLE _commit_manifest persists both the
     session and temp baselines. Called standalone (_manifest is None) it loads and
-    saves the manifest itself. A temp-pull failure is non-fatal — session resume
+    commits the manifest itself. A temp-pull failure is non-fatal — session resume
     is the critical path; the error surfaces under stats and the rolled-up
     counters rather than failing the whole pull."""
     stats = {"agent": agent, "scanned": 0, "pulled": 0, "in_sync": 0,
@@ -3305,7 +3734,10 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
     temp_dir = agents_root / agent / "temp"
 
     standalone = _manifest is None
-    manifest = _manifest if _manifest is not None else _load_manifest()
+    manifest = (_manifest if _manifest is not None
+                else _load_pass_manifest(stats, "pull_temp"))
+    if manifest is None:
+        return stats
     new_manifest = _new_manifest if _new_manifest is not None else dict(manifest)
 
     # Enumerate S3 children of temp/ (flat working docs + the drained/ subdir).
@@ -3326,7 +3758,7 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
     # avoids mis-counting a subdir as a file (a spurious s3_absent) and future-
     # proofs against any subdir name.
     #
-    # g-115-2121: the sync layer has NO move/delete propagation, so a local
+    # : the sync layer has NO move/delete propagation, so a local
     # drain (mv temp/<name> -> temp/drained/<name>) leaves the remote root key
     # temp/<name> forever. _pull_one's "local absent -> S3 is the only copy ->
     # pull" branch would then RESURRECT the drained file at the root on every
@@ -3364,7 +3796,7 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
     for name in root_names:
         if name in drained_names:
             stats["skipped_drained_twins"] += 1
-            continue  # stale pre-drain twin — do NOT resurrect (g-115-2121)
+            continue  # stale pre-drain twin — do NOT resurrect ()
         targets.append(temp_dir / name)
 
     for full in targets:
@@ -3387,11 +3819,11 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
                 new_manifest[rel_key] = {"mtime": mtime_ns, "md5": new_md5}
 
     if standalone and not dry_run:
-        _save_manifest(new_manifest)
+        _commit_manifest(new_manifest, manifest)
     return stats
 
 
-# --- fresh-box firmware materialization (g-328-13) -------------------------
+# --- fresh-box firmware materialization () -------------------------
 # Governed non-agent subtrees whose files are read/executed OUTSIDE the daemon
 # (bare-bash `world/scripts/*.sh`, plain-cat `world-cat.sh`, the LLM Read tool)
 # and are therefore NOT covered by lodestar's lazy store-read materialization
@@ -3399,7 +3831,7 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
 # `bash world/scripts/email-send.sh` never touches the daemon). On a fresh
 # own-cloud clone these live only in S3, so day 1 email transport + the Layer-B
 # output-style gate are inoperative until a manual sync. `world/scripts` is the
-# VERIFIED breakage (email-send.sh, output-style-mode-guard.sh — g-029-14 zeta
+# VERIFIED breakage (email-send.sh, output-style-mode-guard.sh —  zeta
 # bring-up on zakbox1). Extend this tuple to add more firmware subtrees; each
 # entry is (root_prefix, sub_path or None-for-whole-root). Do NOT add whole
 # `world`/`meta` roots here — `.history`/`sessions` are `_EXCLUDE_DIRS`-pruned
@@ -3407,7 +3839,7 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
 # eagerly would bloat every fresh boot.
 _FIRMWARE_SUBPATHS = (("world", "scripts"),)
 
-# How long a written marker suppresses re-materialization (g-115-8929). The
+# How long a written marker suppresses re-materialization (). The
 # marker is a COST throttle, NOT a freshness signal: inside the window a warm
 # boot still costs ~1 stat, and past it the SAME _pull_one md5-vs-ETag compare
 # decides per file whether anything is actually stale (rb-190 -- content, never
@@ -3457,7 +3889,7 @@ def _materialize_tree(be, root_path: Path, cur: Path, prefix: str, *,
         # Leaf object.
         if _is_machine_local(name, prefix, full_path=child, root_path=root_path):
             continue
-        # Eager-pull exclusion (g-115-5239). Counted, never silent: a sweep that
+        # Eager-pull exclusion (). Counted, never silent: a sweep that
         # drops objects without saying so reads identically to one that found
         # nothing to drop.
         if _is_eager_pull_excluded(name, prefix):
@@ -3482,7 +3914,7 @@ def _materialize_tree(be, root_path: Path, cur: Path, prefix: str, *,
 
 def materialize_firmware(be, project_root, *, dry_run: bool = False,
                          force: bool = False) -> dict:
-    """Fresh-box firmware materialization (g-328-13).
+    """Fresh-box firmware materialization ().
 
     Pull the governed non-agent firmware subtrees (`_FIRMWARE_SUBPATHS`, i.e.
     `world/scripts`) from S3 to local on a fresh box -- and again whenever the
@@ -3535,7 +3967,9 @@ def materialize_firmware(be, project_root, *, dry_run: bool = False,
             return stats
         stats["recheck"] = True
 
-    manifest = _load_manifest()
+    manifest = _load_pass_manifest(stats, "materialize_firmware")
+    if manifest is None:
+        return stats
     new_manifest = dict(manifest)
     for prefix, sub in _FIRMWARE_SUBPATHS:
         for root_path, _pfx in _roots(be, prefix):
@@ -3546,7 +3980,7 @@ def materialize_firmware(be, project_root, *, dry_run: bool = False,
             stats["materialized_roots"].append(f"{prefix}/{sub}" if sub else prefix)
 
     if not dry_run:
-        _save_manifest(new_manifest)
+        _commit_manifest(new_manifest, manifest)
         # Write the one-time marker ONLY on a clean pass so a partial failure
         # (some file's stat/refresh errored) retries next daemon start rather
         # than being masked forever by a premature marker.
@@ -3567,7 +4001,7 @@ def materialize_firmware(be, project_root, *, dry_run: bool = False,
 # init-meta.sh see the true (S3) .initialized marker + a populated tree,
 # instead of an empty local cache — which their LOCAL-marker idempotency gate
 # misreads as "fresh" and re-seeds empty stubs OVER the real S3 state (the
-# fresh-own-cloud-box blank-tree failure, g-029-14 / BLOCKER 9). agents/ is
+# fresh-own-cloud-box blank-tree failure,  / BLOCKER 9). agents/ is
 # intentionally excluded: per-agent continuity is pulled freshness-aware at
 # /start by pull_continuity, and a full agent-history pull here would be huge
 # AND cross-machine-unsafe (a peer agent's dir is a cache of its OWNING
@@ -3607,7 +4041,9 @@ def pull_bootstrap(be, *, only_root=None, dry_run=False):
         stats["skipped"] = "local backend (no-op)"
         return stats
     roots = _BOOTSTRAP_ROOTS if only_root is None else (only_root,)
-    manifest = _load_manifest()
+    manifest = _load_pass_manifest(stats, "pull_bootstrap")
+    if manifest is None:
+        return stats
     new_manifest = dict(manifest)
     for prefix in roots:
         if prefix not in ("world", "meta", "agents"):
@@ -3618,17 +4054,17 @@ def pull_bootstrap(be, *, only_root=None, dry_run=False):
                               dry_run=dry_run)
             stats["pulled_roots"].append(prefix)
     if not dry_run:
-        _save_manifest(new_manifest)
+        _commit_manifest(new_manifest, manifest)
     return stats
 
 
-# --- periodic pull sweep (g-115-2268 Gap A) ---------------------------------
+# --- periodic pull sweep ( Gap A) ---------------------------------
 def _pull_errors_path() -> Path:
     return _runtime_dir() / "owncloud-pull-errors.json"
 
 
 def _save_pull_errors(stats: dict) -> None:
-    """Persist the last full pull's error count AND identities (g-115-11323).
+    """Persist the last full pull's error count AND identities ().
 
     The pull has always counted its errors, and nothing read the count: 14
     deep tree nodes failed to pull on one box every sweep for five days while
@@ -3652,7 +4088,7 @@ def _save_pull_errors(stats: dict) -> None:
 
 
 def pull_sweep(be, *, only_root=None, dry_run=False):
-    """Periodic PULL half of the mirror sweep (g-115-2268 Gap A).
+    """Periodic PULL half of the mirror sweep ( Gap A).
 
     The push sweep is LOCAL-walk driven (os.walk + mtime manifest), so a file
     this box never touches is never re-examined and a peer's S3 advance stays
@@ -3692,7 +4128,9 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
         stats["skipped"] = "local backend (no-op)"
         return stats
     roots = _BOOTSTRAP_ROOTS if only_root is None else (only_root,)
-    manifest = _load_manifest()
+    manifest = _load_pass_manifest(stats, "pull_sweep")
+    if manifest is None:
+        return stats
     new_manifest = dict(manifest)
     for prefix in roots:
         if prefix not in ("world", "meta"):
@@ -3716,7 +4154,7 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
                                      root_path=root_path):
                     stats["skipped_machine_local"] += 1
                     continue
-                # Eager-pull exclusion (g-115-5239) — separate counter from
+                # Eager-pull exclusion () — separate counter from
                 # skipped_machine_local on purpose: these objects DO sync (they
                 # push, and they materialize on demand), they are merely not
                 # dragged along by the sweep. Folding them into the machine-local
@@ -3732,7 +4170,7 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
                 # baseline md5 means S3 has not moved since the last reconcile
                 # — nothing to pull (local-ahead changes are the PUSH half's
                 # job). Multipart ETags never match and fall through to
-                # _pull_one's defer/pull classification. g-358-11: a transport-
+                # _pull_one's defer/pull classification. : a transport-
                 # ENCODED object's ETag never equals a plaintext md5, so the
                 # LIST-time answer for it is the last-seen ETag the baseline
                 # recorded (a legacy {mtime, md5} entry has none and falls
@@ -3758,8 +4196,18 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
                         new_manifest[rel_key] = {"mtime": mtime_ns,
                                                  "md5": new_md5,
                                                  "etag": str(etag).strip('"')}
+    # The deletion record's pull-side half (Phase 3 item 3). The LIST above only
+    # visits objects the store holds, so a deleted file's copy is never seen by
+    # it; the record is the only place this box can learn the copy is stale.
+    if "world" in roots:
+        _deletion_record.clear_copies(be, stats, new_manifest, dry_run=dry_run,
+                                      record_error=_record_error)
+        if not dry_run:
+            _log_sweep_stats({k: v for k, v in stats.items()
+                              if k.startswith("deletion_")},
+                             source="pull_sweep_deletion_record")
     if not dry_run:
-        _save_manifest(new_manifest)
+        _commit_manifest(new_manifest, manifest)
         # Only a FULL pull may speak for the box: a --root pull that found no
         # errors in its one root must not clear the other root's failures.
         if only_root is None:
@@ -3819,10 +4267,10 @@ def main() -> int:
     # local-backend box by `kind` alone, and conflating the two is a
     # silent-failure generator.
     #
-    # Measured 2026-08-31 (g-369-80): this exact recipe — printed verbatim by
+    # Measured 2026-08-31 (): this exact recipe — printed verbatim by
     # owncloud-push-on-write.sh's failure message at the time (citing guard-983,
     # which never made it into the store, measured 2026-09-17; the hook no
-    # longer prints a bare-CLI recipe as of g-115-9814) — returned rc=0 with
+    # longer prints a bare-CLI recipe as of ) — returned rc=0 with
     # ZERO bytes on BOTH stdout and stderr and pushed nothing, against a file
     # genuinely absent from the store. A silent
     # command is zero signals, not one (verify-before-assuming rule 4), and the
@@ -3839,7 +4287,7 @@ def main() -> int:
     # repo's — meaning a future test calling main(["--file", ...]) would pass on a
     # local-backend box and fail on an own-cloud one. That is the environment-dependent
     # split this codebase already refuses elsewhere (the same PYTEST_CURRENT_TEST signal
-    # gates the daemon-spawn chokepoints, g-115-3329). Nothing under test needs this
+    # gates the daemon-spawn chokepoints, ). Nothing under test needs this
     # protection: it guards an interactive recovery recipe, not library code.
     env_unloaded = ((args.file or args.purge_propagate)
                     and os.environ.get("STORAGE_BACKEND") is None
@@ -3867,7 +4315,7 @@ def main() -> int:
 
     # --purge-propagate is --file's delete twin and fails the same way: a
     # no-op that exits 0 leaves every purged file's remote copy alive. Measured
-    # 2026-10-05 (g-374-44): a Bash shell without STORAGE_BACKEND on a box whose
+    # 2026-10-05 (): a Bash shell without STORAGE_BACKEND on a box whose
     # .env.local declares own-cloud made temp-drain-purge.sh report a skip that
     # read as "this box is not own-cloud". The skip line goes to STDOUT because
     # that caller discards stderr and keeps stdout when it starts with '{'.
@@ -3927,6 +4375,9 @@ def main() -> int:
               f"local-ahead-skip {stats['local_ahead_skipped']}, "
               f"multipart-defer {stats['multipart_deferred']}, "
               f"errors {stats['errors']}")
+        _dl = _deletion_record.summary(stats)
+        if _dl:
+            print(f"[{tag}] deletion record: {_dl}")
         if args.dry_run and stats["pulled_files"]:
             for p in stats["pulled_files"][:40]:
                 print(f"           would pull: {p}")
@@ -3960,19 +4411,26 @@ def main() -> int:
           f"unchanged-skip {stats.get('skipped_unchanged', 0)}, "
           f"stale-skip {stats.get('stale_skipped', 0)}, "
           f"conflict-skip {stats.get('diverged_skipped', 0)}, "
-          f"merge-lane-frozen {stats.get('merge_lane_frozen', 0)}, "  # g-115-7454 class (a)
+          f"{'version-would-adopt' if args.dry_run else 'version-adopt'} "  # 
+          f"{stats.get('version_adopt_would', 0) if args.dry_run else stats.get('version_adopted', 0)}, "
+          f"version-adopt-unfinished {stats.get('version_adopt_incomplete', 0)}, "
+          f"merge-lane-frozen {stats.get('merge_lane_frozen', 0)}, "  #  class (a)
           f"nobaseline-skip {stats.get('nobaseline_skipped', 0)}, "
           f"{'nobaseline-would-reconcile' if args.dry_run else 'nobaseline-reconcile'} "
           f"{stats.get('nobaseline_would_reconcile', 0) if args.dry_run else stats.get('nobaseline_reconciled', 0)}, "
           f"multipart-skip {stats.get('multipart_deferred', 0)}, "
           f"pruned-agents {stats.get('pruned_agents', 0)}, "
+          f"manifest-saves-lost {stats.get('manifest_saves_lost', 0)}, "  # 
           f"conflicts {stats['conflicts']}, errors {stats['errors']}")
+    _dl = _deletion_record.summary(stats)
+    if _dl:
+        _sync_print(f"[sync] deletion record: {_dl}")
     if args.dry_run and stats["push_paths"]:
         for p in stats["push_paths"][:40]:
             print(f"           would push: {p}")
         if len(stats["push_paths"]) > 40:
             print(f"           ... and {len(stats['push_paths']) - 40} more")
-    # NOT dry-run-gated, unlike the success list above (g-115-7255). An error
+    # NOT dry-run-gated, unlike the success list above (). An error
     # in an APPLIED run is exactly when the name is needed; printing the
     # identities of what WORKED while printing failures as a bare count is the
     # asymmetry that let `errors 8` run for days naming nothing.

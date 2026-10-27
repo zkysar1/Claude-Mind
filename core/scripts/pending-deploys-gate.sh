@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: orchestrates pending-deploys.py + deploy-verify.sh (guard-119 CI probe); the "GitHub Actions" reference names the CI system the gate verifies, functional not illustrative.
-# pending-deploys-gate.sh — ENFORCE half (SG-b, g-115-2688-b) of the
-# pending-deploys hard gate (g-115-2688).
+# pending-deploys-gate.sh — ENFORCE half (SG-b, -b) of the
+# pending-deploys hard gate ().
 #
 # CONTEXT. The user directive is: an agent must not move on until the GitHub
-# Actions deploy it triggered is verified. SG-a (CAPTURE, g-115-2688-a) wired a
+# Actions deploy it triggered is verified. SG-a (CAPTURE, -a) wired a
 # PostToolUse[Bash] hook (deploy-detect-hook.sh) that records a {repo,sha,
 # goal_id,dir} obligation into agents/<agent>/session/pending-deploys.yaml on
 # every git-push to a CI repo while a goal is in-flight. THIS script is the
 # ENFORCE half: it refuses CLEAN-SUCCESS goal closure while an obligation is
-# unresolved. SG-c (STOP+HARDEN, g-115-2688-c) will add the stop-hook Gate 2.5
+# unresolved. SG-c (STOP+HARDEN, -c) will add the stop-hook Gate 2.5
 # that refuses graceful stop while obligations remain.
 #
 # INVOKED FROM iteration-close.sh at two seams:
@@ -59,7 +58,7 @@ GOAL=""
 # here must preserve (2) > (1). Fractional minutes are NOT available: deploy-verify
 # computes `deadline=$(( now + TIMEOUT_MINS * 60 ))` in bash integer arithmetic.
 #
-# WAS 3 (sp_timeout 210s) until g-115-5877. The gate runs INSIDE iteration-close,
+# WAS 3 (sp_timeout 210s) until . The gate runs INSIDE iteration-close,
 # which runs inside a foreground Bash tool call bounded at 120s, so 210 > 120 made
 # every close with a pending deploy DETERMINISTICALLY killed at the bound (exit
 # 143) — and killed HALF-APPLIED: lastAchievedAt advanced, claim released,
@@ -73,7 +72,7 @@ GOAL=""
 # spread across closes rather than blocking one close for three minutes — which is
 # what a pending-deploys TRACKER is for.
 TIMEOUT_MINS=1
-# Empty = resolve per deployment at FILING time (g-115-4166). A literal asp-115
+# Empty = resolve per deployment at FILING time (). A literal 
 # is the UPSTREAM deployment's queue and exists in no other deployment, so
 # downstream every Unblock filed here failed aspiration_not_found — silently,
 # because the filing call below routes its errors to /dev/null and degrades to
@@ -99,7 +98,7 @@ PD="$SCRIPT_DIR/pending-deploys.py"
 hp=(has-pending)
 [ -n "$GOAL" ] && hp+=(--goal-id "$GOAL")
 if ! python3 "$PD" --agent "$AGENT" "${hp[@]}" >/dev/null 2>&1; then
-    # budget_skipped is carried HERE TOO (g-115-5877), not only on the main path.
+    # budget_skipped is carried HERE TOO (), not only on the main path.
     # A key present on one exit and absent on another is shape drift: a consumer
     # that reads it unconditionally KeyErrors on whichever path it forgot about,
     # and this is the path taken in the overwhelmingly common case.
@@ -115,11 +114,11 @@ fi
 #   printf 'REPO\tSHA\t\tGOALID\n' | IFS=$'\t' read -r a b c d  -> c=GOALID d=
 #   printf 'REPO\x1fSHA\x1f\x1fGOALID\n' | IFS=$'\x1f' read ... -> c=      d=GOALID
 # Consequence chain of the tab form: _dir receives the goal-id, so the `-n "$_dir"`
-# branch below calls `resolve --dir g-335-328` against a nonexistent directory,
+# branch below calls `resolve --dir ` against a nonexistent directory,
 # which returns rc=2 UNVERIFIED, so the entry is KEPT and re-probed at EVERY close,
 # forever, while flagging not_clean=1 (SG-c does NOT hold the stop — this copy of
-# that claim survived the g-335-1313 correction applied at the not_clean branch
-# below, which cites stop-hook.sh's roll-then-ALLOW; corrected g-115-10133). An entry with
+# that claim survived the  correction applied at the not_clean branch
+# below, which cites stop-hook.sh's roll-then-ALLOW; corrected ). An entry with
 # an empty dir could therefore NEVER be verified. The `(goal=${_gid:-?})` rendering
 # in every message below was the visible symptom, and it reads as an ORPHANED entry
 # — which is how it was first diagnosed, wrongly. Same defect and same US remedy as
@@ -150,7 +149,7 @@ _file_deploy_unblock() {
     # Dedup: if a live (pending|in-progress|blocked) OR completed Unblock already
     # names this repo@sha7, do not re-file. A COMPLETED Unblock for this EXACT
     # origin_signal means the (immutable) sha's failure was already captured and
-    # addressed -- re-filing is pure noise (the g-115-2897 storm: 8 duplicate
+    # addressed -- re-filing is pure noise (the  storm: 8 duplicate
     # bddb90c Unblocks). Suppressing the duplicate FILING does not drop the
     # failure: the ledger entry persists and keeps the closure not-clean (SG-b) +
     # holds graceful stop (SG-c), so an unresolved deploy stays surfaced through
@@ -176,7 +175,7 @@ sys.exit(1)
         return 2   # deduped (distinct from 0=filed / 1=file-not-confirmed) so the caller does NOT count it
     fi
     local title desc _et
-    # g-115-4166: resolve here rather than at script top — this function runs
+    # : resolve here rather than at script top — this function runs
     # ONLY on a failed deploy, so the common clean-gate path (which returns at
     # the no-pending-entries fast exit above) never pays for the subprocess.
     if [ -z "$ASPIRATION" ] || [ -z "$SOURCE" ]; then
@@ -210,7 +209,7 @@ print(json.dumps({
 checked=0 cleared=0 failed=0 unverified=0 unblocks=0 not_clean=0 budget_skipped=0
 sp_timeout=$(( TIMEOUT_MINS * 60 + 30 ))   # hard subprocess kill, past deploy-verify's own timeout
 
-# ── TOTAL-LOOP BUDGET (g-115-5877) ──────────────────────────────────────────
+# ── TOTAL-LOOP BUDGET () ──────────────────────────────────────────
 # Per-entry bounding is NOT sufficient and that was the subtler half of the bug.
 # This loop runs `resolve` ONCE PER ENTRY, each with its own sp_timeout, so the
 # worst case is N * sp_timeout — a quantity with no upper bound at all, since N is
@@ -280,7 +279,7 @@ if [ -n "$rows" ]; then
 fi
 
 if [ "$not_clean" -eq 1 ]; then
-    # SG-c does NOT hold the stop, and this line used to say it did (g-335-1313).
+    # SG-c does NOT hold the stop, and this line used to say it did ().
     # stop-hook.sh:487-504 is a roll-then-ALLOW backstop in the not-RUNNING gate:
     # it calls `pending-deploys.py roll-handoff` for VISIBILITY and then exits 0.
     # Its own comment is explicit — "NEVER blocks the stop (an un-clearable

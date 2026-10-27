@@ -145,7 +145,7 @@ def require_runner_sid():
     # so check the binding FIRST and name THAT step. Checked in the other order, a skipped
     # Step 0 surfaces as the carrier refusal below, whose remedy (run heartbeat-tick) cannot
     # succeed — and the model's next move is to hand-write the carrier. Measured 2026-08-30
-    # (coach, zc-03, small-model /start): W0 skipped, the pre-flip tick wrote nothing, a
+    # (coach, small-model /start): W0 skipped, the pre-flip tick wrote nothing, a
     # wrong-shape carrier was hand-written, RUNNING flipped, and the lease then aged 238 s
     # into /boot with no cadence tick until an operator ran the binding by hand.
     if env_sid and not (AGENT_DIR / SESSIONS_DIRNAME / env_sid).is_dir():
@@ -459,7 +459,7 @@ def cmd_signal_clear(args):
     # duration cap). On a vessel that raise can land while /start is still
     # onboarding, and this unlink would then delete the run's only ending.
     #
-    # Measured 2026-09-13 on i-022f74084032d8c56: the sidecar raised at 16:49:25
+    # Measured 2026-09-13 on a live vessel: the sidecar raised at 16:49:25
     # and /start ran this clear at 16:45:35 — 3m50s apart, so the race did not
     # fire. It is not hypothetical, and it TIGHTENS as the reserve grows:
     # turn_deadline = T0 + SOFT_S - RESERVE, so a LARGER consolidation reserve

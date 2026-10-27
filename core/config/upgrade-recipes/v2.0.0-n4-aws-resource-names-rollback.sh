@@ -22,9 +22,18 @@ set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/../../scripts/_paths.sh"
 
 ENV_LOCAL="$PROJECT_ROOT/.env.local"
-OLD_BUCKET="lodestar-data";       NEW_BUCKET="zds-own-cloud-data"
-OLD_LOCKS="lodestar-locks";       NEW_LOCKS="zds-locks"
-OLD_SESSIONS="lodestar-sessions"; NEW_SESSIONS="zds-sessions"
+# The same N4_* variables the forward recipe takes (the operator already exported them for it).
+# The resource names come from the operator's environment, never from this file (owner directive
+# 2026-10-21, ): a deployment's bucket and table names do not ship in the framework tier.
+: "${N4_OLD_BUCKET:?export N4_OLD_BUCKET (the S3 bucket name before the rename)}"
+: "${N4_NEW_BUCKET:?export N4_NEW_BUCKET (the S3 bucket name after the rename)}"
+: "${N4_OLD_LOCKS:?export N4_OLD_LOCKS (the lock table before the rename)}"
+: "${N4_NEW_LOCKS:?export N4_NEW_LOCKS (the lock table after the rename)}"
+: "${N4_OLD_SESSIONS:?export N4_OLD_SESSIONS (the sessions table before the rename)}"
+: "${N4_NEW_SESSIONS:?export N4_NEW_SESSIONS (the sessions table after the rename)}"
+OLD_BUCKET="$N4_OLD_BUCKET";       NEW_BUCKET="$N4_NEW_BUCKET"
+OLD_LOCKS="$N4_OLD_LOCKS";         NEW_LOCKS="$N4_NEW_LOCKS"
+OLD_SESSIONS="$N4_OLD_SESSIONS";   NEW_SESSIONS="$N4_NEW_SESSIONS"
 
 # --- Pre-check ---
 if [[ ! -f "$ENV_LOCAL" ]]; then
@@ -42,8 +51,8 @@ done
 # already on lodestar- has no zds- value to match; \b tolerates a trailing CR), so
 # running them unconditionally self-heals a PARTIAL rollback — e.g. a crash that
 # reverted the bucket but not the DDB tables. (adversarial finding: the prior
-# bucket-only early-exit short-circuited BEFORE the DDB seds and left a lodestar-data
-# S3 + zds-locks/sessions DDB split-brain on a rollback re-run.)
+# bucket-only early-exit short-circuited BEFORE the DDB seds and left an old-bucket
+# S3 + new-name DDB tables split-brain on a rollback re-run.)
 sed -i "s|^\(STORAGE_S3_BUCKET=\)${NEW_BUCKET}\b|\1${OLD_BUCKET}|" "$ENV_LOCAL"
 sed -i "s|^\(STORAGE_DDB_LOCK_TABLE=\)${NEW_LOCKS}\b|\1${OLD_LOCKS}|" "$ENV_LOCAL"
 sed -i "s|^\(STORAGE_DDB_SESSIONS_TABLE=\)${NEW_SESSIONS}\b|\1${OLD_SESSIONS}|" "$ENV_LOCAL"

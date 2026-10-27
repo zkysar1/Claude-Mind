@@ -500,7 +500,7 @@ def _eval_command_succeeds(p: dict) -> PredicateResult:
     # "$WORLD_PATH/scripts/<name>.sh"`), which is also an explicit
     # ALLOWED_COMMAND_PREFIXES entry, dies rc=127 having run NOTHING -- a silent
     # instant false-negative that freezes every command-gated defer forever.
-    # Measured on cc-02 2026-09-05 (): `/bin/sh: 1: source: not found`.
+    # Measured on a fleet box 2026-09-05 (): `/bin/sh: 1: source: not found`.
     #  was filed as Windows-only; it reproduces identically on every
     # box where /bin/sh is not bash, i.e. the whole Linux fleet.
     # Name bash explicitly, preferring MIND_SHELL (world/conventions/

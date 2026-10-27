@@ -98,11 +98,11 @@ def verdict(payload_text: str, agent: str, goal_id: str) -> tuple[str, str]:
     # not already have: both are agent-NAME scoped, and the caller resolves the
     # goal id from its OWN Body-scoped in_flight row.
     #
-    # MEASURED cc-03 2026-09-22 (Linux 6.8.0-139-generic): a live claim made
+    # MEASURED 2026-09-22 (Linux 6.8.0-139-generic): a live claim made
     # seconds earlier by aspirations-claim.sh read STALE, and this box's own
     # mind_api/state/spawn.log carries two REFUSED --restart lines
     # ( 07:27,  06:22, both 2026-09-20) — a second-box
-    # replication of the cc-04 incident that filed this goal (guard-7213).
+    # replication of the incident that filed this goal (guard-7213).
     if status == "pending" and claimed_by == agent:
         return ("LIVE",
                 f"status='pending' claimed_by={agent} — claimed but not yet "

@@ -188,7 +188,7 @@ REQUEST_STATUSES = ("pending", "candidate", "in-progress", "blocked", "completed
 WORKER_ROLE = "worker"
 
 #: Hours a worker closure may wait to land before `list` reports it STRANDED. Measured, not
-#: chosen (, cc-08, 2026-10-05, 96 worker waits): 9 reached 24 h, 2 reached 30 h and
+#: chosen (, 2026-10-05, 96 worker waits): 9 reached 24 h, 2 reached 30 h and
 #: 1 reached 36 h, and every one landed on its own, so 24 h would mark 9% STRANDED and 36 h
 #: about 1%. Re-measure before moving it.
 STRAND_HOURS = 36.0

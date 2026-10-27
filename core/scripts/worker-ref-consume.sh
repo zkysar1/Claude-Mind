@@ -576,6 +576,43 @@ n_refs=0; n_outstanding=0; n_unreadable=0; n_carried=0
 pull_fw_total=0; pull_tip_count=0; pull_first_ref=""
 NOW_CT="$(date +%s)"
 CHECK_BREACHES=()
+# : memoize the content-bearing-merge verdict by merge sha. `git show
+# --remerge-diff` re-does the whole merge to print what the merge added, and the loop
+# below runs it once per merge commit on every ref on every run: 139 calls, ~78 of the
+# 87 s one --check took on a 12-ref box (cc-02, load 28-33), against the 45 s bound
+# iteration-close.sh puts on its hourly call. So the check was killed before its
+# report finished on every box measured (cc-04 66 s, cc-02 49-88 s, a developer
+# workstation 76-119 s) while the cadence marker, touched first, had already consumed
+# the slot. A recorded merge never changes, so its verdict is cached by sha in an
+# append-only file under the common git dir (derived data: deleting the file re-derives
+# every verdict). Each verdict is appended the moment it is known: a run killed at the
+# bound keeps its progress and the next slot resumes, which is what makes touch-first
+# (a failed attempt still consumes its slot) safe. Only a
+# SUCCESSFUL show is cached; a failed one keeps the old reading (content-free) and is
+# recomputed next run. The output is read in full (wc -c), never closed early
+# (head -c 1), so git's exit status is clean on every platform.
+RM_CACHE=""
+_rm_gcd="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)"
+if [ -n "$_rm_gcd" ]; then
+  case "$_rm_gcd" in /*|[A-Za-z]:*) ;; *) _rm_gcd="$REPO/$_rm_gcd";; esac
+  if [ -d "$_rm_gcd" ] && [ -w "$_rm_gcd" ]; then RM_CACHE="$_rm_gcd/worker-ref-remerge.cache"; fi
+fi
+# remerge_verdict <merge-sha>: prints 1 (the merge carries hunks of its own) or 0.
+remerge_verdict() {
+  local m="$1" v="" nbytes rc
+  if [ -n "$RM_CACHE" ] && [ -f "$RM_CACHE" ]; then
+    v="$(awk -v m="$m" '$1 == m { print $2; exit }' "$RM_CACHE" 2>/dev/null)"
+    case "$v" in 0|1) printf '%s' "$v"; return 0;; esac
+  fi
+  nbytes="$(git -C "$REPO" show --remerge-diff --format= "$m" 2>/dev/null | wc -c; exit "${PIPESTATUS[0]}")"
+  rc=$?
+  nbytes=$((nbytes + 0))
+  if [ "$nbytes" -gt 0 ]; then v=1; else v=0; fi
+  if [ "$rc" = 0 ] && [ -n "$RM_CACHE" ]; then
+    printf '%s %s\n' "$m" "$v" >> "$RM_CACHE" 2>/dev/null || true
+  fi
+  printf '%s' "$v"
+}
 [ "$AS_JSON" = 1 ] && printf '{"refs":['
 first=1
 for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
@@ -614,7 +651,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
     ahead="$(git -C "$REPO" rev-list --count --no-merges "HEAD..$ref" 2>/dev/null || echo '')"
     case "$ahead" in ''|*[!0-9]*) ahead="$ahead_all";; esac
     for m in $(git -C "$REPO" rev-list --merges "HEAD..$ref" 2>/dev/null); do
-      if [ -n "$(git -C "$REPO" show --remerge-diff --format= "$m" 2>/dev/null | head -c 1)" ]; then
+      if [ "$(remerge_verdict "$m")" = 1 ]; then
         ahead=$((ahead+1))          # content-bearing merge: real unlanded work
       else
         sync_merges=$((sync_merges+1))

@@ -245,7 +245,7 @@ def is_worker_closure(goal: dict) -> bool:
 # wish it emitted (guard-4091): iteration-close.sh stamps the loop-state
 # `phase_progress` dict VERBATIM, so a record carries q1_passed / q1_artifact /
 # q1_5_passed / q1_5_checklist / q2_passed / q2_failure_mode_checked / q3_scope /
-# q4_passed and nothing else. Measured 2026-09-11 (alpha, cc-08) over 's
+# q4_passed and nothing else. Measured 2026-09-11 (alpha) over 's
 # 77 worker closures: 50 carry a derivable verdict and ZERO carry a "verdict"
 # key -- and `jsonl-field-probe.py --field goals.verify_verdict.verdict` over
 # the WHOLE store (26 aspirations, every record read) returns

@@ -47,7 +47,9 @@ WHAT IT DOES, in order (each step is cheap until the last):
      domain-hooks.md — core names the slot, the world fills it), else
      `python3 -m pytest -q` with cwd=scripts so `from <pkg> import ...`
      resolves the way the rule's own command runs it. STORAGE_BACKEND=local is
-     pinned (guard-955). Bounded at 900 s. One stderr line goes out BEFORE it
+     pinned (guard-955). Bounded at 1500 s (DEFAULT_TIMEOUT, g-115-9034: a full
+     run took 990 s by hand on a loaded box; kept under the caller's own bound,
+     see the constant). One stderr line goes out BEFORE it
      starts, naming the gate, the changed files and how long to expect: the
      bound, and the last run's length on this box, kept in the baseline file
      (g-375-02 — Bodies that were not told killed it and wrote status by hand).
@@ -122,7 +124,32 @@ SLACK_SECONDS = 60
 # because the changelog does not see tool writes (; what it cannot
 # see: core/config/rationale/domain-suite-gate-own-writes.md).
 EDITS_LEDGER = "uncommitted-edits.jsonl"
-DEFAULT_TIMEOUT = 900
+# Wall-clock budget for the WHOLE domain suite (). The suite outgrew the
+# old 900 s: a full run took 990 s on a 20-core box at ordinary fleet load (140
+# units, load average 7 to 8, 2026-10-22), about 1,019 s on a second box
+# (2026-10-19) and 979 s on a third (2026-10-21), so the gate stopped mid
+# shell-tail and failed open on 35 of the 46 suite-running firings of the week to
+# 2026-10-22. A bound that is too short reads as false confidence (guard-5950); one
+# that is too long is only a slower hang, so this errs long, up to the caller's own
+# bound (next paragraph).
+# ORDERING THIS MUST KEEP, IN BOTH DIRECTIONS (guard-1737, guard-7289). Inward: a
+# shell unit's bound (300 s) < a pytest chunk's bound (900 s), both set in the
+# world's runner, < this budget, so a hung unit or chunk is named by the runner
+# before this clock fires. Outward: this budget plus the close's own work around
+# the gate < the bound the CALLER puts on the close. That work is about 20 s when
+# verify is its own call (measured with the gate a noop), but recurring-close.sh
+# runs verify, state-update and learning-gate in one process: 156 s (),
+# so the relation test allows 240 s. A backgrounded Bash call gets 30 min unless
+# its timeout is set, and guard-7431 tells callers to background the close, so 1800 s here
+# equalled it: the harness would kill the close before this clock fires, with no
+# WARN and no verdict, after the verify had already mutated loop state
+# (guard-7431). 1500 s leaves 300 s, covers the longest measured full run 1.47
+# times over, and on a box whose run is longer still (a slow laptop box needed 20
+# to 29 min, guard-7262) the gate fails open inside the caller's bound instead of
+# being killed. The "Expect up to N min" line below derives from this value; the
+# figure is also quoted by hand in worker-loop SKILL.md, aspirations-loop-digest.md,
+# iteration-close-digest.md, domain-hooks.md and gates.yaml, which change with it.
+DEFAULT_TIMEOUT = 1500
 # How long a timed-out runner gets between SIGTERM and SIGKILL ().
 # Enough for its EXIT trap to name the unit it was on; see run_suite.
 TERM_GRACE_SECONDS = 5
@@ -560,7 +587,7 @@ def run_suite(scripts_dir: Path, timeout: int,
     # get one: an empty runtime dir may not spawn while ANY live daemon exists
     # (daemon.log `start-refused`, reason `unreferenced-daemon-alive`). The wrapper
     # still retries and then waits out the readiness window, so each such call burned
-    # ~15.5 s and failed anyway. Measured on cc-03: 17 calls in one unit = 277 s, with
+    # ~15.5 s and failed anyway. Measured on a fleet box: 17 calls in one unit = 277 s, with
     # that unit's own timeout at 300 s and the gate's budget at 900 s. RT_NO_AUTOSPAWN
     # (the flag _runtime.sh keeps for "daemon-down test suite, CI gates") makes the
     # same call fail in ~0.02 s with the same rc and the same "daemon is unreachable"
@@ -693,7 +720,7 @@ def failing_ids(lines: list[str]) -> set[str]:
 # S3 object. merge_handler_for("domain-suite-baseline.json") returns None, i.e.
 # governed-store-write-classes class (b): nothing reconciles below the write, so
 # the resulting fence is a PERMANENT wedge. Measured both-diverged for 123
-# consecutive mirror sweeps on cc-07 and 417 on cc-02. Because the consumer is a
+# consecutive mirror sweeps on one box and 417 on another. Because the consumer is a
 # GATE whose verdict is a ratchet, a foreign box's baseline mis-gates closes in
 # BOTH directions: admitting a real regression the other box already carried, or
 # blocking on a red this box never saw.

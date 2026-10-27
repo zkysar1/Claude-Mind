@@ -14,7 +14,7 @@ queue into each aspiration's `archived_census`, and the evictor DELIBERATELY doe
 not re-append them to the archive store (its docstring says why), so they survive
 only in `.history` blobs.
 
-Measured cc-08 2026-08-15 (g-001-04): enumeration over archive (370 asps) + live
+Measured 2026-08-15 (g-001-04): enumeration over archive (370 asps) + live
 (30 world, 1 agent) = 2,679 completed, against 7,084 done of 9,854 from the
 census-folded `--summary` at step 3 — a 4,405-goal gap, all of it invisible to the
 enumeration. So lifetime totals come from step 3's `--summary`, which folds the
@@ -42,7 +42,7 @@ yet is visible to `--summary` and `--id` only. Measured by g-001-04 (foxtrot,
 occ 83, 2026-09-30): asp-373 was completed in the live world queue
 (`--source world --id asp-373`) and absent from the `--archive` dump, and the
 prior report's gather still listed it as active (140 of 162), so it closed inside
-the successor window. Re-measured 2026-10-02 (alpha, hostname cc-09,
+the successor window. Re-measured 2026-10-02 (alpha,
 `uname -r` 6.8.0-142-generic): asp-373 is in the archive (`archived: true`) and
 the live summary holds 23 rows, all `[ACTIVE]`, so the lag closes when the row is
 archived. The live read costs one call the report already makes (step 3's
@@ -60,7 +60,7 @@ Aspiration-level `completed_at` is date-only on most rows, while goal-level
 `completed_at` carries a full timestamp (guard-3690, zeta 2026-09-27: aspiration
 level date-only on 330 rows, a full timestamp on 1, absent or empty on 53;
 goal level a full timestamp on 2,407 of 2,408 — the same key name in opposite
-shapes one level apart). Re-measured 2026-10-02 (alpha, hostname cc-09,
+shapes one level apart). Re-measured 2026-10-02 (alpha,
 `uname -r` 6.8.0-142-generic) on one `aspirations-read.sh --archive` read, 384
 rows, 5,431,168 B: 337 rows are `status: completed`, with `completed_at` date-only
 on 330, a full timestamp on 1 and absent on 6; the other 47 are `status: retired`,

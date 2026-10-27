@@ -43,7 +43,7 @@
 #                 sub-class, tier, length, character classes; never a byte of the
 #                 value). Exit 1 only on a LIKELY hit. See WHY --scan-password-class.
 #
-# WHY --scan-head EXISTS (g-306-105, 2026-08-01). The default mode is
+# WHY --scan-head EXISTS (, 2026-08-01). The default mode is
 # DIFF-SCOPED: it reads the staged index and never inspects what is already
 # committed. So any credential committed BEFORE this script landed (2026-05-21)
 # is invisible to it permanently — the control cannot see the residue that
@@ -65,7 +65,7 @@
 # removing the file is hygiene, not containment.
 #
 # WHY --scan-password-class EXISTS, AND WHY IT IS AUDIT-ONLY, TIERED AND REDACTED
-# (g-374-47). Every token shape above is PREFIX-anchored, so a plaintext password
+# (). Every token shape above is PREFIX-anchored, so a plaintext password
 # (which carries no prefix) matches none of them in any repo this script runs in.
 # The audit's own positive control was drawn from the covered set (a known token),
 # so it certified the traversal and said nothing about the class it cannot see.
@@ -93,9 +93,6 @@
 #   - core/githooks/pre-commit Gate 8 — wire-up site (staged mode)
 #   - .claude/rules/no-auto-memory.md — secret-handling rules
 #   - core/config/conventions/secrets.md — credentials convention
-# domain-leak-exempt: this script literally contains token regex patterns
-# (`ghp_`, `github_pat_`, etc.) as its detection contract — the strings are
-# the script's reason for existing, not accidental domain bleed.
 
 set -eu
 
@@ -123,7 +120,7 @@ case "${1:-}" in
         exit 2 ;;
 esac
 
-# ─── --scan-untracked: the GITIGNORED surface (g-115-9947) ────────────────
+# ─── --scan-untracked: the GITIGNORED surface () ────────────────
 # SELF-CONTAINED AND EXITS HERE, DELIBERATELY. Everything below this block
 # reads file CONTENT (git grep over blobs). This mode MUST NOT, and keeping it
 # above the patterns/override/report machinery is what makes that checkable by
@@ -152,7 +149,7 @@ esac
 # scratch into the tree. This mode REPORTS. Disposition stays a human-or-agent
 # decision per file.
 #
-# TWO LANES, TWO FIELD SETS (g-374-61). `agents/*/temp/` is an own-cloud
+# TWO LANES, TWO FIELD SETS (). `agents/*/temp/` is an own-cloud
 # read-through-cached surface, so a box holds only what it has materialised: the
 # LOCAL lane below sees a per-box subset (the goal record measured 17 of 187 on
 # one box, 9%). The STORE lane enumerates the authoritative store instead, through
@@ -173,7 +170,7 @@ if [[ "$MODE" == "untracked" ]]; then
     # `.last-selector-path` does not match on "sel" and `.fe-ts` does not match
     # on "ts". Extend this list rather than loosening it: a loose pattern here
     # flags every cadence sentinel and the report stops being read.
-    # `session` is deliberately NOT a bare token (g-374-61): it flagged
+    # `session` is deliberately NOT a bare token (): it flagged
     # .current-session-log and .notify-session-143-end.md, live cadence state,
     # which were 2 of the 7 fleet hits in the measurement. Nothing detectable is
     # lost: `token` still catches .session-token and `key` .aws-session-key.
@@ -204,7 +201,7 @@ if [[ "$MODE" == "untracked" ]]; then
     done < <(find agents/*/temp -maxdepth 1 -name '.*' -type f                   -printf '%p|%s|%m|%TY-%Tm-%Td
 ' 2>/dev/null | sort)
 
-    # PER-DIR COVERAGE (g-115-9947, zeta/cc-02 leg 2026-09-20). The verdict below
+    # PER-DIR COVERAGE (, zeta/cc-02 leg 2026-09-20). The verdict below
     # is a PER-BOX reading of a READ-THROUGH-CACHED surface, and without this it
     # does not say so: `agents/*/temp/` materialises lazily under own-cloud, so a
     # box that has never pulled a peer's temp globs an absent or bare directory
@@ -234,7 +231,7 @@ if [[ "$MODE" == "untracked" ]]; then
         coverage+="    NOT SCANNED HERE (no temp dir on this box — says NOTHING about their residue): ${_absent}"$'\n'
     fi
 
-    # STORE LANE (g-374-61). The authoritative store, enumerated through the
+    # STORE LANE (). The authoritative store, enumerated through the
     # sibling lister's `list` subcommand and NOTHING ELSE: `list` returns entry
     # NAMES, so there is no code path from here to a byte of any scanned file, and
     # no size, mode or mtime exists to report. The agent dirs come from
@@ -263,6 +260,9 @@ if [[ "$MODE" == "untracked" ]]; then
     _store_list() {
         local _rc=0
         _sl="$(bash "$store_lister" list "$1" 2>"${store_err:-/dev/null}")" || _rc=$?
+        # On Windows the lister's print() ends each name with CRLF. A kept CR turns
+        # every agents/<name>/temp lookup into an "absent" (, guard-5779).
+        _sl="${_sl//$'\r'/}"
         return "$_rc"
     }
     _err_line=""
@@ -341,7 +341,7 @@ if [[ "$MODE" == "untracked" ]]; then
     # The report body, built once for every outcome. The FIELDS block is the
     # point of the two-lane layout: each lane states what it can supply, so the
     # path-only store lane is never read as if it carried size, mode and mtime.
-    # Basis for the two field sets: g-374-61 (the lister returns bare entry names;
+    # Basis for the two field sets:  (the lister returns bare entry names;
     # the local lane find call supplies size, mode and mtime).
     body="  Fields per surface (a lane never degrades silently into the other's shape):"$'\n'
     body+="    local lane : path, size, mode, mtime  (find -printf on THIS BOX's materialised mirror)"$'\n'
@@ -419,7 +419,7 @@ allowed_path() {
     return 1
 }
 
-# ─── --scan-password-class: the PASSWORD class at HEAD (g-374-47) ─────────
+# ─── --scan-password-class: the PASSWORD class at HEAD () ─────────
 # SELF-CONTAINED AND EXITS HERE. It sits after allowed_path() because it reuses
 # the per-file allowlist, and ahead of the token scan because it must not share
 # that scan's report: the token report prints the matched line, and this one must
@@ -686,8 +686,8 @@ if [[ "$MODE" == "head" ]]; then
     # could open, and it was suppressable by NEITHER bypass: allowed_path() is
     # keyed on real repo paths, and a binary carries no line to hold a
     # `# secret-scanner: skip` marker. One false positive would therefore wedge
-    # the g-115-4398 recurring HEAD audit red with no remedy available.
-    # Measured (g-115-4400): -I drops the binary line and leaves the text match
+    # the  recurring HEAD audit red with no remedy available.
+    # Measured (): -I drops the binary line and leaves the text match
     # and its correct path untouched — it costs no detection on anything staged
     # mode would have scanned. Deliberately NOT `-a` (treat binaries as text):
     # that keeps the unusable report and answers the scope question differently
@@ -728,7 +728,7 @@ done < <(git diff --cached --numstat --diff-filter=ACM)
 if [[ ${#staged_files[@]} -gt 0 ]]; then
     # ONE `git grep --cached` over ALL in-scope files instead of a per-file
     # `git show ":$path" | grep` (one subprocess PER FILE — ~76s on the 436-file
-    # v2.5.0 plant, g-115-2750). `--cached` greps the STAGED index content — the
+    # v2.5.0 plant, ). `--cached` greps the STAGED index content — the
     # same blob `git show ":$path"` returned — so this preserves the FULL staged
     # blob scan (every line, not diff-only): detection stays IDENTICAL (same
     # $patterns, same all-line coverage, verified git-grep-vs-grep ERE parity).
@@ -812,7 +812,7 @@ fi
 # the exit inside the staged arm only, audit mode printed a full findings report
 # and still exited 0, so the recurring audit that consumes this exit code could
 # never fire on the residue it exists to find (caught by the positive control
-# during g-306-105 — a report nobody acts on is the same silence as no report).
+# during  — a report nobody acts on is the same silence as no report).
 if [[ $hits -gt 0 ]]; then
     exit 1
 fi

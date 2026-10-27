@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# domain-leak-exempt: fixture mirrors the FUNCTIONAL env keys owncloud-endpoint-flip.sh
-# reads (STORAGE_S3_ENDPOINT_URL, the COLD_SNAPSHOT_* DR family). Same marker
-# precedent as the script under test.
-#
-# g-372-39 — --revert must RESTORE the pre-flip endpoint, not delete the line.
+#  — --revert must RESTORE the pre-flip endpoint, not delete the line.
 #
 # THE DIRECTION THAT MATTERS. Outcome 2 (a box with NO prior line still ends with
 # no line) is the regression half: the fix must not turn a correct delete into a
@@ -51,8 +47,8 @@ run()    { ( cd "$1" && REPO_ROOT="$1" bash "$SCRIPT" "${@:2}" --no-restart ) >/
 echo "== outcome 1: a box WITH an explicit endpoint gets that exact value back =="
 F="$(mkfix 'http://100.64.0.8:9000')"
 eq "precondition: the fixture starts on the configured endpoint" "http://100.64.0.8:9000" "$(envval "$F")"
-run "$F" --to http://10.0.0.241:9000
-eq "flip wrote the new endpoint"                    "http://10.0.0.241:9000"      "$(envval "$F")"
+run "$F" --to http://192.0.2.241:9000
+eq "flip wrote the new endpoint"                    "http://192.0.2.241:9000"     "$(envval "$F")"
 eq "flip captured the pre-flip value"               "http://100.64.0.8:9000"   "$(cat "$F/mind_api/state/owncloud-endpoint-preflip" 2>/dev/null)"
 run "$F" --revert
 eq "REVERT RESTORED the pre-flip endpoint"          "http://100.64.0.8:9000"   "$(envval "$F")"
@@ -62,8 +58,8 @@ rm -rf "$F"
 echo "== outcome 2 (the regression half): a box with NO prior line still ends with none =="
 F="$(mkfix '')"
 eq "precondition: no line to begin with"            ""                            "$(envval "$F")"
-run "$F" --to http://10.0.0.241:9000
-eq "flip wrote the new endpoint"                    "http://10.0.0.241:9000"      "$(envval "$F")"
+run "$F" --to http://192.0.2.241:9000
+eq "flip wrote the new endpoint"                    "http://192.0.2.241:9000"     "$(envval "$F")"
 eq "capture EXISTS and is EMPTY (records 'no line')" "present-empty" \
    "$([ -e "$F/mind_api/state/owncloud-endpoint-preflip" ] && { [ -s "$F/mind_api/state/owncloud-endpoint-preflip" ] && echo present-nonempty || echo present-empty; } || echo absent)"
 run "$F" --revert
@@ -73,8 +69,8 @@ rm -rf "$F"
 
 echo "== chain: flip -> flip -> revert returns to what the FIRST flip found =="
 F="$(mkfix 'http://100.64.0.8:9000')"
-run "$F" --to http://10.0.0.241:9000
-run "$F" --to http://10.0.0.99:9000
+run "$F" --to http://192.0.2.241:9000
+run "$F" --to http://192.0.2.99:9000
 eq "second flip did NOT overwrite the original capture" "http://100.64.0.8:9000" \
    "$(cat "$F/mind_api/state/owncloud-endpoint-preflip" 2>/dev/null)"
 run "$F" --revert
@@ -95,13 +91,13 @@ echo "== UNREADABLE capture: refuse, never fall through to the delete =="
 # the portable way to force the read to fail: `[ -e ]` is true and `< dir` errors,
 # and unlike chmod 000 it still fails for root, which is who runs this suite.
 F="$(mkfix 'http://100.64.0.8:9000')"
-run "$F" --to http://10.0.0.241:9000
+run "$F" --to http://192.0.2.241:9000
 rm -f "$F/mind_api/state/owncloud-endpoint-preflip"
 mkdir -p "$F/mind_api/state/owncloud-endpoint-preflip"
 ( cd "$F" && REPO_ROOT="$F" bash "$SCRIPT" --revert --no-restart ) >/dev/null 2>&1
 eq "an unreadable capture makes --revert exit non-zero" "nonzero" \
    "$([ $? -ne 0 ] && echo nonzero || echo zero)"
-eq "the endpoint line is LEFT INTACT, not deleted"  "http://10.0.0.241:9000"      "$(envval "$F")"
+eq "the endpoint line is LEFT INTACT, not deleted"  "http://192.0.2.241:9000"     "$(envval "$F")"
 eq "the unreadable capture is NOT consumed"         "present"                     "$([ -e "$F/mind_api/state/owncloud-endpoint-preflip" ] && echo present || echo absent)"
 rm -rf "$F"
 

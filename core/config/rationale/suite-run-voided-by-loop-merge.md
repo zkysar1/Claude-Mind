@@ -45,7 +45,7 @@ wrong axis.
 
 ## Why the structural half is worse than the one-off
 
-The originating incident (measured 2026-08-20, cc-07) was a single unlucky
+The originating incident (measured 2026-08-20) was a single unlucky
 ordering: commit `e8fcd7889`, launch the suite, then ship the carrier — which
 integrated 7 origin commits and moved HEAD to `7761c7197` mid-run. The worker
 killed the run rather than wait ~30 minutes for a guaranteed `INVALID`.
@@ -54,7 +54,7 @@ The durable problem is Phase -0.3. It runs at the TOP OF EVERY CYCLE, so ANY
 suite still executing when the next work unit begins is voided by the loop's own
 preamble — automatically, silently, and indistinguishably from a careless
 commit. A ~30-minute suite against a 15–92 minute unit cadence makes the
-collision LIKELY rather than exotic. Confirmed live on cc-08 2026-08-20: a
+collision LIKELY rather than exotic. Confirmed live on a second box 2026-08-20: a
 Phase -0.3 pull in an ordinary preamble integrated 7 origin commits.
 
 Hence the constraint, which is a property of the loop and not of the runner:
@@ -99,8 +99,8 @@ registers NOTHING with `background-jobs.sh` either. Measured twice, on two boxes
 
 | box | evidence |
 |---|---|
-| cc-07, 2026-08-24 (g-367-14) | `has-pending` rc=1 while THREE real suite PIDs were live |
-| cc-08, 2026-08-25 (g-115-7638) | live PID **1030906** (`sleep 90`, wrapper carrying `BODY_ROLE=worker`), `has-pending` **rc=1**, tracker holding only STOPPED rows 110–362h old |
+| 2026-08-24 (g-367-14) | `has-pending` rc=1 while THREE real suite PIDs were live |
+| 2026-08-25 (g-115-7638) | live PID **1030906** (`sleep 90`, wrapper carrying `BODY_ROLE=worker`), `has-pending` **rc=1**, tracker holding only STOPPED rows 110–362h old |
 
 **Why the same blind spot costs a reducer a BLOCK and a worker the RESULT.** On a
 reducer the turn-end is refused and the loop retries. On a worker the refusal
@@ -184,7 +184,7 @@ Only rc=1 defers. Everything else proceeds — the same fail-open direction
 `iteration-push.sh:254` already documents, and the reason a Body running its own
 suite is never told to defer to itself.
 
-Measured 2026-09-04 (cc-13, isolated temp project root, real `core/` symlinked so
+Measured 2026-09-04 (isolated temp project root, real `core/` symlinked so
 `tree_lock.py` resolves): the four fixtures produce **1 warn / 3 silent**, and the
 advisory exits 0 in all four. An earlier harness symlinked only `tree-lock.sh`,
 so the script could not find its Python and exited 1 on every fixture — all four

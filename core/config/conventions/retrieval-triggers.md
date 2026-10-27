@@ -98,7 +98,7 @@ implementation state: ✓=implemented this session, ✗=open, ◐=partial.
 | G19 | ✓ | Phase 4 missing Tier-2 codebase probe | Goal execution Intelligent Retrieval fired Tier 1 (tree) but skipped Tier 2 (codebase grep/glob) for implementation goals that modify code | `core/config/execute-protocol-digest.md` Step 5d — Tier-2 codebase probe added for goals whose primary action targets source files. |
 | G20 | ✓ | CREATE_BLOCKER missing pre-filing retrieval | Blockers filed without retrieving R/G about the failure category — prior lessons about the same failure mode were ignored | `core/config/create-blocker-protocol-digest.md` — pre-evidence `retrieve.sh` call added before blocker evidence assembly. |
 | G21 | ✓ | Accepting a background-task verdict | A `<task-notification>` reports the exit code of the process the harness launched, which is routinely NOT the one that matters — a trailing pipe substitutes the pipe's status (guard-1150), a self-classifying runner writes its verdict to a LOG not to `$?`, and a fail-open wrapper exits 0 by contract. Measured: a notification read exit 0 while the run's log read `RUNNER_EXIT=2 VERDICT=INVALID`. guard-1431 / guard-1341 / guard-1150 / guard-1096 all encode this and it still landed a 4th time in one session — so it is a retrieval gap, not a knowledge gap: nothing surfaces those four at the moment of acceptance. | Layer A: `.claude/rules/verify-before-assuming.md` rule 4a — read the log before accepting the verdict. **Layer B built 2026-08-21**: `core/scripts/task-output-read-advisory.sh` (PreToolUse[Read], registered in `.claude/settings.json`) fires ONLY on `tasks/*.output` paths — the one chokepoint that IS a tool call (a notification is not one, so this is the entire buildable surface) — and surfaces guard-1150/1431/1341/1096 at the moment of acceptance. Advisory-only, never blocks, pure-bash prefilter so every other Read exits instantly. |
-| G22 | ✓ | **Entry-point honor-system gap** — every other row in this table wires retrieval at the SKILL layer, so all of them share one unstated precondition: that a retrieval-bearing skill fires at all. Nothing guarantees that when a user message arrives. If the model simply answers, retrieval count is zero and **no gate, audit or counter notices** — the absence produces no artifact, which is why this sat undetected while 21 rows above it read as complete coverage. Measured (coach deployment, zc-03, 2026-08-31): reducer log 97 `retrieve.sh` calls, worker 6, assistant session 5 — and all 5 of those were from boot, i.e. **zero** per-message retrievals in the mode the user named as worst. Model-independence is the second half of the argument: a harness can route turns to a different model (measured — zak-code's zakpick routed assistant turns off-Claude), so behavioural discipline tuned on one model does not transfer, while a hook binds every turn regardless of routing. | `core/scripts/user-prompt-retrieval-inject.sh` (UserPromptSubmit, registered in `.claude/settings.json`) runs a read-only `retrieve.sh --depth shallow --read-only --include-framework` pre-pass and injects a ranked INDEX (not an answer) before the model starts thinking. **Structurally fail-open**: exit 2 on UserPromptSubmit *erases the user's prompt*, so every path exits 0 or 1 and an `ERR` trap pins failures to 1. Skips slash/expansion prompts, sentinels, acks, sub-24-char text, and **autonomous sessions** (the loop retrieves for itself — session binding mode wins over the agent-wide file, so an observer beside a RUNNING loop still gets injection). **Latency budget `RETRIEVE_TIMEOUT_S = 5`** — a UX bound, not a correctness one, since blowing it costs one un-injected message; measured 957/1037/1575 ms on cc-08 2026-09-03, and it was 18s until then. **Session dedup** suppresses hits already injected this session (state: `agents/<agent>/sessions/<sid>/prompt-injected-hits.txt`), filtering *before* the per-store cap so a repeat session surfaces the NEXT hits rather than none; when every hit is a repeat it emits a one-line id recap rather than silence, because silence reads to the model as "nothing matched". Dedup fails OPEN toward injecting — a state-file fault must never suppress retrieval. Pins: `core/scripts/tests/test_user_prompt_retrieval_inject.py` (18, mutation-verified). |
+| G22 | ✓ | **Entry-point honor-system gap** — every other row in this table wires retrieval at the SKILL layer, so all of them share one unstated precondition: that a retrieval-bearing skill fires at all. Nothing guarantees that when a user message arrives. If the model simply answers, retrieval count is zero and **no gate, audit or counter notices** — the absence produces no artifact, which is why this sat undetected while 21 rows above it read as complete coverage. Measured (coach deployment, 2026-08-31): reducer log 97 `retrieve.sh` calls, worker 6, assistant session 5 — and all 5 of those were from boot, i.e. **zero** per-message retrievals in the mode the user named as worst. Model-independence is the second half of the argument: a harness can route turns to a different model (measured — zak-code's zakpick routed assistant turns off-Claude), so behavioural discipline tuned on one model does not transfer, while a hook binds every turn regardless of routing. | `core/scripts/user-prompt-retrieval-inject.sh` (UserPromptSubmit, registered in `.claude/settings.json`) runs a read-only `retrieve.sh --depth shallow --read-only --include-framework` pre-pass and injects a ranked INDEX (not an answer) before the model starts thinking. **Structurally fail-open**: exit 2 on UserPromptSubmit *erases the user's prompt*, so every path exits 0 or 1 and an `ERR` trap pins failures to 1. Skips slash/expansion prompts, sentinels, acks, sub-24-char text, and **autonomous sessions** (the loop retrieves for itself — session binding mode wins over the agent-wide file, so an observer beside a RUNNING loop still gets injection). **Latency budget `RETRIEVE_TIMEOUT_S = 5`** — a UX bound, not a correctness one, since blowing it costs one un-injected message; measured 957/1037/1575 ms on 2026-09-03, and it was 18s until then. **Session dedup** suppresses hits already injected this session (state: `agents/<agent>/sessions/<sid>/prompt-injected-hits.txt`), filtering *before* the per-store cap so a repeat session surfaces the NEXT hits rather than none; when every hit is a repeat it emits a one-line id recap rather than silence, because silence reads to the model as "nothing matched". Dedup fails OPEN toward injecting — a state-file fault must never suppress retrieval. Pins: `core/scripts/tests/test_user_prompt_retrieval_inject.py` (18, mutation-verified). |
 
 ## Engine behavior notes
 
@@ -221,7 +221,7 @@ The mechanism was measured on framework-file fixes (16/16) and its
 requirement lived inside a step scoped to those, so it never reached
 an agent about to count rows. Measured on four non-framework censuses
 (goals-by-status, guardrails-by-category, tree-nodes-by-capability,
-board-messages-by-channel; cc-07, 2026-08-10, `--read-only`, same
+board-messages-by-channel; 2026-08-10, `--read-only`, same
 flags and depth, only phrasing varied), the mechanism query returned
 **15, 19, 20 and 19 guardrails of 20 that the subject query did not**,
 including the ones that decide whether a count is trustworthy at all:
@@ -247,7 +247,7 @@ ranks by token overlap, so it is nearly blind to a paraphrase that describes
 the same idea in different words — including a paraphrase that is correctly
 mechanism-phrased.
 
-Measured 2026-08-26 (bravo, cc-05) against `guard-1826` (`times_active`
+Measured 2026-08-26 (bravo) against `guard-1826` (`times_active`
 2101), whose rule ends *"A sweep hit is evidence that a condition HOLDS,
 never evidence that it is UNREPORTED"*. Same flags, same depth, only
 phrasing varied:
@@ -312,7 +312,7 @@ remedy, re-run it, cannot fix a vocabulary miss).
   `EXP_LIMITS` on top of the category selection. A recurring goal's runs are
   filed under each run's own topic, so no category query reaches them all.
   With no goal (and no in-flight goal inferable) the lane is category-only,
-  exactly as before. Measured live 2026-10-04 (cc-07): a goal with 14 live
+  exactly as before. Measured live 2026-10-04: a goal with 14 live
   records under 7 categories returned 5 of them before, 14 of 14 after.
 
 ### Enforcement note — the advisory pre-edit gate
@@ -332,7 +332,7 @@ remedy, re-run it, cannot fix a vocabulary miss).
 This section is the SSOT for the mechanism, and it sits inside step 4, which is
 scoped to framework edits — so for a long time the requirement only reached an
 agent about to edit a framework file. It was re-measured on four non-framework
-CENSUSES (cc-07, 2026-08-10) with the same result, and
+CENSUSES (2026-08-10) with the same result, and
 `retrieve-before-deciding.md` decision point 13 (the census point) now carries that trigger. Treat
 the mechanism below as applying wherever you are about to act on a retrieval,
 not only here.
@@ -512,7 +512,7 @@ trackable subset.
 Two further exclusions, both silent and both deliberate. A cheap bash
 path pre-filter short-circuits out-of-scope paths before any subprocess
 spawn, so the gate adds no measurable cost to an edit it will not act on
-(measured cc-05: 53ms before the fix, 55ms after, on an out-of-scope path;
+(measured: 53ms before the fix, 55ms after, on an out-of-scope path;
 ~156ms in-scope, paid only where the gate does its job). And the
 constitutional anchor (`.claude/settings.local.json`,
 `settings-structural-validator.{py,sh}`) is excluded outright — the payload's
@@ -529,7 +529,7 @@ vs `is_in_scope_advisory` (wide, recorder+advisory) split in
 `context-reads.py` is the single source of truth for this.
 
 **A BASH-FIRST READ POLICY VOIDS THE IN-SCOPE HALF OF THAT DESIGN** (measured
-2026-09-05, alpha worker Body, `hostname` cc-08, `uname -r` 6.8.0-138-generic,
+2026-09-05, alpha worker Body, `uname -r` 6.8.0-138-generic,
 g-115-9002). The out-of-scope exclusion above rests on an assumption it never
 states: that reads of IN-scope paths *are* recorded. Only the Read TOOL is —
 `.claude/settings.json` wires `PostToolUse` matcher `Read` to

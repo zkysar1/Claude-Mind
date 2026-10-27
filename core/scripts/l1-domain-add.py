@@ -75,8 +75,8 @@ def _validate_approval(approval_id):
 
     The id should reference a pending-question with status `resolved` and
     a positive answer. We accept the id as evidence — the FULL audit trail
-    lives in pending-questions.yaml. The key sanity check: prefix must be
-    `l1-taxonomy-`.
+    lives in the question's goal (legacy: pending-questions.yaml). The key
+    sanity check: prefix must be `l1-taxonomy-`.
     """
     if not approval_id:
         return ("user approval is required (--approved-by <pending-id>). "

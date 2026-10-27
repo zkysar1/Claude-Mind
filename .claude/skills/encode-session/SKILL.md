@@ -54,10 +54,10 @@ almost always < 2 KB), the only sanctioned scratch home is
 - **Always delete scratch at end-of-skill** in the same turn that
   applies the encodings. Orphan staging files are cruft even when the
   encodings landed successfully.
-  **EXCEPT a dir holding a top-level `RECEIPT.*`** — keep it, say so.
-  `ls "$S" | grep -iE '^receipt(\.[^.]+)?$'`; any hit, keep. Matches
-  `housekeeping-tick.py::_has_top_receipt`, which this bullet contradicted
-  until 2026-09-04. Why, and the measured case: guard-6001.
+  **EXCEPT a receipted dir** — keep it, say so:
+  `bash core/scripts/receipted-dir.sh <dir>` exits 0 keep, 1 delete, 2 keep.
+  Idle 24h, a session dir is moved aside, then deleted 7 days on, each
+  RECEIPT's size and sha256 logged (`session-state.md`). guard-6001.
 
 The 2026-05-20 incident that motivated this policy: alpha session
 materialized 8 JSON payloads under `PROJECT_ROOT/.scratch-encode-session/`,
@@ -732,7 +732,7 @@ Did the chat-session changes touch framework files where regressions need a chec
    # check anyway. An empty `git status` is not permission to skip.
    #
    # Do NOT try to close this with `git -C "$WORLD_PATH" status` — MEASURED
-   # and it fails SILENTLY (2026-08-02, cc-03): `--show-toplevel` from
+   # and it fails SILENTLY (2026-08-02): `--show-toplevel` from
    # inside the world dir resolves to the PARENT repo, which has that path
    # ignored, so it returns 0 lines at rc=0 and reads exactly like a clean
    # tree. An mtime sweep is unsound for a different reason — under
@@ -1027,7 +1027,7 @@ Bash: source core/scripts/_paths.sh && bash core/scripts/iteration-commit.sh \
 #    defers. Session-START freshness is owned by assistant.md
 #    "Session-Start Sync" (iteration-push.sh --no-push, g-115-3871) — do
 #    not add a second pull path here.
-Bash: bash core/scripts/iteration-push.sh
+Bash: bash core/scripts/iteration-push.sh --min-commits 1  # assistant mode has no later close to push (g-115-13012)
 
 # 3. OWN-CLOUD ONLY — read back what this session encoded (exits 0 "n/a"
 #    elsewhere). Step 2 pushed the git-tracked half; nothing above proves the

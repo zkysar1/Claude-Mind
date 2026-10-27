@@ -104,7 +104,7 @@ def parse_routing_tag(tag):
 # contains") measured 44 distinct metadata prefixes across 1,289 distinct tags —
 # its stated threshold for "widening by enumeration cannot work".
 #
-# MEASURED 2026-08-16 (zeta, hostname cc-02, uname -r 6.8.0-137-generic), full
+# MEASURED 2026-08-16 (zeta, uname -r 6.8.0-137-generic), full
 # live corpus, 9,898 board posts over 720h on findings+coordination. The prior
 # predicate warned on ANY unrecognised colon prefix: 1,860 posts / 3,710 tag
 # instances, of which 3,575 were clear false positives — 2.8% precision. Four

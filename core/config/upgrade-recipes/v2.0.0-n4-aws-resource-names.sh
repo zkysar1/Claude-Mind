@@ -18,11 +18,12 @@
 #
 # WHAT N4 DOES (omni + the owner sign-off 2026-06-05): renames the four own-cloud
 # AWS resources THIS environment (env-id ayoai-mind) uses, from lodestar-* to the
-# operator-prefixed zds-*:
-#   s3://lodestar-data       -> s3://zds-own-cloud-data        (holds ALL world/+meta/+agents state under ayoai-mind/)
-#   ddb  lodestar-locks      -> zds-locks
-#   ddb  lodestar-sessions   -> zds-sessions
-#   ddb  lodestar-aspirations -> NOT mirrored (decision 2 — provisioned-but-unused; decommissioned with the rest)
+# operator-prefixed zds-*. The names are the operator's INPUT, exported as N4_OLD_* / N4_NEW_*
+# before the run (none is baked into this file — owner directive 2026-10-21, g-115-13016):
+#   s3://$N4_OLD_BUCKET      -> s3://$N4_NEW_BUCKET        (holds ALL world/+meta/+agents state under ayoai-mind/)
+#   ddb  $N4_OLD_LOCKS       -> $N4_NEW_LOCKS
+#   ddb  $N4_OLD_SESSIONS    -> $N4_NEW_SESSIONS
+#   ddb  $N4_OLD_ASPIRATIONS -> NOT mirrored (decision 2 — provisioned-but-unused; decommissioned with the rest)
 # The PUBLIC-COMMONS resources (lodestar-accounts / lodestar-analytics) are NOT
 # touched — those correctly keep the lodestar- brand prefix. The three live
 # web-app repos hold ZERO references to lodestar-data/locks/sessions (omni
@@ -57,10 +58,19 @@ source "$(cd "$(dirname "$0")" && pwd)/../../scripts/_paths.sh"
 ENV_LOCAL="$PROJECT_ROOT/.env.local"
 PY="python3"; command -v python3 >/dev/null 2>&1 || PY="py -3"
 
-OLD_BUCKET="lodestar-data";        NEW_BUCKET="zds-own-cloud-data"
-OLD_LOCKS="lodestar-locks";        NEW_LOCKS="zds-locks"
-OLD_SESSIONS="lodestar-sessions";  NEW_SESSIONS="zds-sessions"
-OLD_ASPIRATIONS="lodestar-aspirations"   # legacy IAM grant only; NOT mirrored to zds-*
+# The resource names come from the operator's environment, never from this file (owner directive
+# 2026-10-21, g-115-13016): a deployment's bucket and table names do not ship in the framework tier.
+: "${N4_OLD_BUCKET:?export N4_OLD_BUCKET (the S3 bucket name before the rename)}"
+: "${N4_NEW_BUCKET:?export N4_NEW_BUCKET (the S3 bucket name after the rename)}"
+: "${N4_OLD_LOCKS:?export N4_OLD_LOCKS (the lock table before the rename)}"
+: "${N4_NEW_LOCKS:?export N4_NEW_LOCKS (the lock table after the rename)}"
+: "${N4_OLD_SESSIONS:?export N4_OLD_SESSIONS (the sessions table before the rename)}"
+: "${N4_NEW_SESSIONS:?export N4_NEW_SESSIONS (the sessions table after the rename)}"
+: "${N4_OLD_ASPIRATIONS:?export N4_OLD_ASPIRATIONS (the legacy aspirations table; IAM grant only)}"
+OLD_BUCKET="$N4_OLD_BUCKET";        NEW_BUCKET="$N4_NEW_BUCKET"
+OLD_LOCKS="$N4_OLD_LOCKS";          NEW_LOCKS="$N4_NEW_LOCKS"
+OLD_SESSIONS="$N4_OLD_SESSIONS";    NEW_SESSIONS="$N4_NEW_SESSIONS"
+OLD_ASPIRATIONS="$N4_OLD_ASPIRATIONS"   # legacy IAM grant only; NOT mirrored to zds-*
 ENV_ID="$(grep -E '^ENVIRONMENT_ID=' "$ENV_LOCAL" 2>/dev/null | head -1 | cut -d= -f2 | tr -d '[:space:]')"
 ENV_ID="${ENV_ID:-ayoai-mind}"
 
@@ -82,9 +92,9 @@ for sf in "$(agents_root)"/*/session/agent-state; do
   [[ -f "$sf" && "$(cat "$sf" 2>/dev/null)" == "RUNNING" ]] && {
     echo "ERROR: an agent is RUNNING — stop ALL agents before the N4 AWS migration" >&2; exit 1; }
 done
-# FROM-state guard: the bucket must be EITHER lodestar-data (clean start) OR zds-own-cloud-data
+# FROM-state guard: the bucket must be EITHER the old bucket (clean start) OR the new bucket
 # (partial resume after a crash between the seds). Anything else is an unknown state.
-# (Without the zds-own-cloud-data case a partial-resume — which the widened idempotency gate
+# (Without the new-bucket case a partial-resume — which the widened idempotency gate
 # above deliberately lets fall through — would be wrongly rejected here.)
 CUR_BUCKET="$(grep -E '^STORAGE_S3_BUCKET=' "$ENV_LOCAL" | head -1 | cut -d= -f2 | tr -d '[:space:]')"
 case "$CUR_BUCKET" in

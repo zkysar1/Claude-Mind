@@ -1228,10 +1228,10 @@ def main() -> int:
         # `shape: "human-blocked-defer"`, so a goal the owner explicitly parked
         # through a `human_blocked:` defer could not reach that branch by
         # construction — it was emailed every cadence. Measured 2026-09-15
-        # (bravo, cc-05): 4 of the 9 second-leg members were owner-decided
+        # (bravo): 4 of the 9 second-leg members were owner-decided
         # parks, one of them carrying the owner's verbatim "Do not re-ask,
         # re-file or re-email". Re-derived on the live queue 2026-09-16 (echo,
-        # cc-03): population now 10, the same 4 parks, the 6th ask being new.
+        # on a fleet box): population now 10, the same 4 parks, the 6th ask being new.
         #
         # THIS TESTS THE GOAL, NOT THE CANDIDATE, AND THAT IS LOAD-BEARING.
         # bravo's fresh-eyes pass (msg-20260915-092345-bravo-7135) showed the

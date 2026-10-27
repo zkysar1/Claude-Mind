@@ -131,7 +131,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     # below RETURNS, so a caller passing two gets whichever sits earlier in this
     # function and is never told the other was dropped.
     #
-    # Measured 2026-08-04 (zeta, cc-02): `--stage resolved` -> 90 records;
+    # Measured 2026-08-04 (zeta): `--stage resolved` -> 90 records;
     # `--stage resolved --unreflected` -> the SAME 90, byte-identical id
     # sequence; `--unreflected` alone -> 4. A 22.5x over-count with no error,
     # always in the direction that makes the reflection backlog look enormous.
@@ -280,7 +280,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     if flag(q, "unreflected"):
         # : this branch read _live_path ONLY and additionally filtered
         # stage=="resolved", two compounding narrowing filters either of which was
-        # sufficient alone. Measured 2026-08-08 (echo, cc-03): it returned 8 of 63
+        # sufficient alone. Measured 2026-08-08 (echo): it returned 8 of 63
         # genuinely-unreflected records — a 7.9x under-report of the reflection
         # backlog, inherited by EVERY consumer, since they all read this endpoint
         # (iteration-close learning-gate, consolidation-precheck, quiescence-gate,

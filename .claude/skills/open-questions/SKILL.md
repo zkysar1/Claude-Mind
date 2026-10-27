@@ -52,8 +52,8 @@ required: fixing either alone still leaves the user blind (g-115-3074).
    → JSON array of pending entries, each tagged with an `agent` key. Store as
      pending_questions list; group by `agent` for output.
    This reader is shape-tolerant (flattens the dict-wrapper / list-with-wrapper /
-   bare / mixed on-disk shapes via the same _load_questions logic the sweep
-   sibling uses, rb-1786) and applies that SAME flattener per agent file. Do NOT
+   bare / mixed on-disk shapes in the reader's own flatten, the canonical
+   copy, rb-1786) and applies that SAME flattener per agent file. Do NOT
    hand-roll a naive top-level `status == "pending"` scan of the raw YAML — it
    silently SKIPS entries nested inside a `{questions: [...]}` wrapper
    (g-115-3039) — and do NOT hand-roll a fleet walk either: the flatten body is
@@ -65,7 +65,7 @@ required: fixing either alone still leaves the user blind (g-115-3074).
 **Why fleet-wide** (user-surfaced 2026-07-25): the user ran `/open-questions`
 expecting the fleet backlog and effectively saw nothing. Two independent defects
 produced that. DATA — `owncloud-pull.sh` was `--agent`-scoped, so an alpha-bound
-session never refreshed PEER files; on cc-04 bravo's copy was 18 days stale and
+session never refreshed PEER files; on alpha's box bravo's copy was 18 days stale and
 echo/foxtrot/zeta's were ABSENT entirely. SKILL — this phase read only the bound
 agent's path, so even with perfect mirrors an alpha-bound run structurally could
 not surface the other agents' questions. Measured after the fix: 13 → 30
@@ -80,6 +80,8 @@ questions visible, matching a direct authoritative-store read exactly
      entirely (verified 2026-08-04: 0 of 160 rows carry the key without it,
      45 with it), and the bucket split below is driven by that field.
    → Filter returned goals where status NOT in ("completed", "skipped", "expired")
+   → Drop every goal whose id is the `carrier_goal` of a Phase 2 entry: a question
+     filed as a goal is already listed under Pending Questions, once
 
 2. Bash: aspirations-read.sh --archive
    → Same filter (catch goals in archived aspirations that are still open)
@@ -131,7 +133,7 @@ IF pending_questions is non-empty:
   ### {agent} ({count})
   | ID | Date | Question | Default Action |
   |---|---|---|---|
-  {for each of that agent's entries: id, date, question (truncated to ~100 chars), default_action}
+  {for each of that agent's entries: id, created (or date), question (truncated to ~100 chars), default_action}
 
 IF any user-goal bucket is non-empty:
   ## User Goals ({total across all three buckets})

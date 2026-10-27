@@ -624,7 +624,7 @@ node_templates:
     parent: "{parent-slug}"               # parent node key
     children: []
     child_count: 0
-    capability_level: "EXPLORE"            # EXPLORE (<0.30), CALIBRATE, EXPLOIT, MASTER
+    capability_level: "EXPLORE"            # EXPLORE (confidence < 0.50), CALIBRATE, EXPLOIT, MASTER — cut-offs: domain_health.competence_mapping
     confidence: null                       # set after first article
     summary: "One-line description of what this node covers"
     article_count: 0

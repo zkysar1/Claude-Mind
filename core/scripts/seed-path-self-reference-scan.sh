@@ -41,12 +41,23 @@ fi
 # Patterns that should NOT survive into a clean seed at destination
 PATTERNS=(
     "Ayoai-Mind"
-    "ZakNoCloud"
-    "user"
     "AyoAI"
     "AYOAI_"
     "X-Ayoai-"
 )
+
+# The deployment's own tokens (owner, workspace) are read from the world overlay at run time,
+# not listed here: a shipped list of the names to look for is itself a leak of those names
+# (g-115-13016). Fail loud: an unreadable overlay must not read as a clean scan.
+LOCAL_SENTINELS="$($PYLAUNCH "$SCRIPT_DIR/_seed_local_overlay.py" print-sentinels)" || {
+    echo "ERROR: cannot read the deployment-local sentinels (see above). Refusing to scan." >&2
+    exit 2
+}
+while IFS= read -r tok; do
+    if [ -n "$tok" ]; then
+        PATTERNS+=("$tok")
+    fi
+done <<<"$LOCAL_SENTINELS"
 
 HITS=0
 for pat in "${PATTERNS[@]}"; do

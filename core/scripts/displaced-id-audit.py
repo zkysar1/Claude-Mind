@@ -57,7 +57,7 @@ CONTROL_ID = "guard-321"
 # merge_pattern_signatures). Only these can hold a displaced record or the
 # record now at its old id, so only these are refreshed before the scan. The
 # other world/meta archives (changelog, board, pipeline, aspirations: 237 MB
-# measured on cc-05) carry neither ().
+# measured on a fleet box) carry neither ().
 REID_ARCHIVES = ("reasoning-bank-archive.jsonl", "guardrails-archive.jsonl",
                  "pattern-signatures-archive.jsonl")
 

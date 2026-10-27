@@ -3,14 +3,15 @@
 `composite-gc-tick.sh` is the schedule for `composite_gc_runner.py` (U14), which had no
 caller. The properties that earn their keep here are the ones whose failure is SILENT:
 
-  * the tick never deletes. It passes no `--apply` and sets no flag of its own, so a
-    runner that is ever given a delete flag in the environment still only observes. That
-    is pinned two ways: statically (no `--apply` token on a code line, the runner started
-    with no argument at all) and by running the real script against a stub runner that
-    records its argv and the flags it inherited, with the delete flag exported.
-    The static pin is MEANT to go red in the commit that arms deletion: that commit edits
-    the `run_pass` function and must edit this file too, which makes the arming a
-    reviewed, visible step instead of a one-line change.
+  * the tick's `--apply` alone deletes nothing. It sets no flag of its own, so the runner
+    deletes only on a box whose environment names the delete flag; the tick's argv never
+    depends on the environment. That is pinned two ways: statically (exactly one code line
+    carries `--apply`, and it is the line that starts the runner) and by running the real
+    script against a stub runner that records its argv and the flags it inherited, with the
+    delete flag exported and with it unset.
+    The static pin is MEANT to go red on any change to the runner line: the argument list is
+    what decides whether a box with the delete flag deletes, so a change to it is a reviewed,
+    visible step instead of a one-line change.
   * a broken config reads as "off" and a missing block reads as "off", and neither may
     read as "on". A probe that FAILED must also say so on stderr, because the tick
     would otherwise stay dark forever and look exactly like `enabled: false`.
@@ -26,9 +27,9 @@ NOT pinned here, said plainly: that the tick fires inside a live reducer loop (t
 site is pinned by reading the file, because running `iteration-close.sh` in a test
 would run the whole productivity check), and what the real runner does (its own file,
 `test_composite_gc_runner_g358202.py`, covers `main([])`, its exit codes and the
-`--apply` default). The integration was measured by hand: the tick over the real runner
-on a box with both composite flags unset logged `verdict: inactive`, `mode: observe`,
-`deleted: 0`, rc 0.
+`--apply` default). The integration was measured by hand: the real runner given `--apply`
+on an own-cloud box with both composite flags unset (`env -u` for each) printed
+`verdict: inactive`, `mode: apply`, `attempts: 0`, `deleted: 0`, rc 0 (2026-10-24, cc-02).
 
 Run: py -3 -m pytest core/scripts/tests/test_composite_gc_tick_g358202.py -v
 """
@@ -220,32 +221,38 @@ def _code_lines(path):
             if ln.strip() and not ln.lstrip().startswith("#")]
 
 
-# ---- 1. the tick never deletes ----------------------------------------------
+# ---- 1. the tick's --apply alone deletes nothing ------------------------------
 
-def test_the_tick_never_names_apply_outside_a_comment():
+def test_exactly_one_code_line_names_apply_and_it_starts_the_runner():
     hits = [(n, ln) for n, ln in _code_lines(TICK) if "--apply" in ln]
-    assert not hits, f"composite-gc-tick.sh must not carry an --apply token: {hits}"
+    assert len(hits) == 1 and '"$RUNNER"' in hits[0][1], (
+        f"composite-gc-tick.sh must carry --apply on exactly the line that starts the runner: {hits}")
 
 
-def test_the_runner_is_started_with_no_argument_at_all():
-    """Exactly one line starts the runner, under the wall-clock bound, and nothing follows its path but the stderr merge."""
+def test_the_runner_is_started_with_apply_and_nothing_else():
+    """Exactly one line starts the runner, under the wall-clock bound, and nothing follows its path but --apply and the stderr merge."""
     starts = [(n, ln) for n, ln in _code_lines(TICK) if '"$RUNNER"' in ln]
     assert len(starts) == 1, starts
-    assert re.fullmatch(r'\s*out="\$\(timeout -k "\$KILL_GRACE_S" "\$RUNNER_MAX_S" python3 "\$RUNNER" 2>&1\)"; rc=\$\?',
+    assert re.fullmatch(r'\s*out="\$\(timeout -k "\$KILL_GRACE_S" "\$RUNNER_MAX_S" python3 "\$RUNNER" --apply 2>&1\)"; rc=\$\?',
                         starts[0][1]), (
-        f"the runner line changed shape: {starts[0][1]!r}. If this is the commit that arms "
-        "deletion, update this test to pin the new condition (flip checklist, U15b).")
+        f"the runner line changed shape: {starts[0][1]!r}. The argument list decides whether a box that "
+        "names the delete flag deletes, so a change to it is a reviewed step: update this pin with it.")
 
 
-def test_the_delete_flag_in_the_environment_still_yields_no_apply(tmp_path):
-    """The control for the two static pins: the flags ARE inherited, the argv is still empty."""
+@pytest.mark.parametrize("flags", [
+    pytest.param({"OWNCLOUD_COMPOSITE_GC": "test-env", "OWNCLOUD_COMPOSITE_STORES": "test-env"}, id="flags-set"),
+    pytest.param({}, id="flags-unset"),
+])
+def test_the_tick_passes_apply_whether_or_not_the_delete_flag_is_set(tmp_path, flags):
+    """The control for the two static pins: the argv is ["--apply"] with the flags inherited AND with them absent."""
     box = Box(tmp_path)
-    r = box.run(OWNCLOUD_COMPOSITE_GC="test-env", OWNCLOUD_COMPOSITE_STORES="test-env")
+    r = box.run(**flags)
     assert r.returncode == 0, r.stderr
     calls = box.calls()
     assert len(calls) == 1
-    assert calls[0]["gc"] == "test-env" and calls[0]["stores"] == "test-env", "the stub did not inherit the flags"
-    assert calls[0]["argv"] == [], "the tick must start the runner with no argument, flags or not"
+    assert (calls[0]["gc"], calls[0]["stores"]) == (flags.get("OWNCLOUD_COMPOSITE_GC"), flags.get("OWNCLOUD_COMPOSITE_STORES")), (
+        "the stub did not see the environment the test gave it")
+    assert calls[0]["argv"] == ["--apply"], "the tick's argv must not depend on the environment"
 
 
 def test_the_tick_sets_no_flag_of_its_own(tmp_path):

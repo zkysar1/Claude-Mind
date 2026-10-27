@@ -83,7 +83,7 @@ def _load_markers(diary_path: Path):
                 continue
             # : a line can parse as VALID JSON and still not be an
             # object -- a bare array, string, number or null. All four were
-            # probed on cc-02 2026-08-08 and all four made the `.get` below
+            # probed on a fleet box 2026-08-08 and all four made the `.get` below
             # raise AttributeError. The exception escaped through check_wedge()
             # to main(), which exits 2, and recovery-gate.sh reads any nonzero
             # as no-recovery -- so ONE malformed row disabled wedged-loop

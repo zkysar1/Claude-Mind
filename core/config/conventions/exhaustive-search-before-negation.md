@@ -40,7 +40,7 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    `experience` read returns None and looks like an empty store.
 
    **There is no `--search` flag on any of these wrappers.** This step prescribed
-   one until 2026-08-09. Measured (alpha, `hostname` cc-04, `uname -r`
+   one until 2026-08-09. Measured (alpha, `uname -r`
    6.8.0-136-generic): `--search` occurs ZERO times in all four, and each is on
    the g-115-5438 list of 22 wrappers that append unknown flags to a write-only
    `PASSTHROUGH` array — so it is swallowed there, then caught by each wrapper's

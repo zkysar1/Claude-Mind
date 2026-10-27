@@ -23,8 +23,8 @@ Nothing else carried the records either: the spool is in
 shared meta prefix would clobber every peer's spool (the franken-copy class the
 spool exists to avoid).
 
-Measured: 522 records / 188,562 B stranded ~17 h on cc-09 (alpha worker Body
-2fda1f3e, 2026-09-03T10:42:40 oldest); independently reproduced on cc-08 at
+Measured: 522 records / 188,562 B stranded ~17 h on a fleet box (alpha worker Body
+2fda1f3e, 2026-09-03T10:42:40 oldest); independently reproduced on a fleet box at
 claim time for this goal — 194 records / 68,556 B, oldest 2026-09-04T00:12:34,
 newest 2 minutes old, i.e. actively accumulating with no drain.
 

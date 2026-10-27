@@ -267,9 +267,17 @@ def test_short_justification_still_refuses(repo):
 
 
 def test_anchored_marker_exempts_the_file(repo):
+    """M3 pins the EXEMPTION: an anchored marker clears the file from the
+    domain-term scan. Since g-115-10050, committing a NEW marker-claiming file
+    is itself gated by Gate M4 (marker growth), chained after M3 in the real
+    hook — so the fixture commit carries the M4 override trailer. The trailer
+    only lets the file land so M3's exemption is observable; it does not change
+    what this test pins."""
     _write(repo, ".claude/rules/functional.md",
            f"<!-- domain-leak-exempt: the token is matched literally here -->\n{TERM} pattern\n")
-    r = _commit(repo, "add a genuinely exempt file")
+    r = _commit(repo, "add a genuinely exempt file\n"
+                    "\n"
+                    "domain-leak-marker-override: the anchored marker is the subject of this M3 anchor test")
     assert r.returncode == 0, r.stdout + r.stderr
 
 

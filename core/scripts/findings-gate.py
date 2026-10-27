@@ -139,7 +139,7 @@ HIGH_SIGNAL_TYPES = frozenset({"root_cause", "bug_identified", "investigation_fi
 # outcome_notes and then forgets"), iteration-close.sh do_state_update, and that
 # caller's own IDEA-CAPTURE log line. Only the pattern set disagreed.
 #
-# MEASURED 2026-09-17 (echo, cc-03) over the live completed corpus — 247 goals,
+# MEASURED 2026-09-17 (echo) over the live completed corpus — 247 goals,
 # 307 note fields, 2,840,431 bytes: 75 signals fired, of which root_cause 30 and
 # bug_identified 30 (80%, both HIGH-minting) against deferred_idea 9. Only 2
 # goals fired deferred_idea ALONE. Sampling the 60 HIGH-minting signals' minted

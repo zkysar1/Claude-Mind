@@ -110,7 +110,7 @@ REDUCER_ONLY_PHASES = frozenset({
     # close writer (worker-loop Phase 4a -> `iteration-close.sh --phase verify`,
     # i.e. do_verify: status/completed_date/outcome_class, complete-by for
     # recurring, board post, goal-scoped in_flight clear). Measured before that
-    # change (alpha reducer, cc-04, ): 360 of 361 open claims were
+    # change (alpha reducer, ): 360 of 361 open claims were
     # finished work left at in-progress "for the reducer", and no reducer lane
     # ever flipped one -- worker_retrospective.py has no close lane and
     # body-merge.py only names ids. Capturing the caller-declared outcome is
@@ -508,7 +508,7 @@ PHASE_LIFECYCLE_STAGE = {
 # LIFECYCLE_DISPOSITIONS, so flipping a stage's kind moves every skill mapped to
 # it automatically and no reducer-only fact is stated twice (guard-2676).
 #
-# MEASURED 2026-08-10 (alpha worker Body, hostname cc-08, uname -r
+# MEASURED 2026-08-10 (alpha worker Body, uname -r
 # 6.8.0-136-generic). goal-selector.sh offered  "Run hippocampal replay"
 # as the sanctioned top pick, with the drain-lane banner reading verbatim "This
 # IS the sanctioned top pick — claim it without a deviation code." That goal
@@ -548,7 +548,7 @@ SKILL_LIFECYCLE_STAGE = {
     "/aspirations-evolve": "reducer-iteration",
     "/aspirations-learning-gate": "reducer-iteration",
     "/aspirations-consolidate": "consolidate-merge",
-    # Added 2026-08-11 (alpha, hostname cc-08, uname -r 6.8.0-137-generic) by
+    # Added 2026-08-11 (alpha, uname -r 6.8.0-137-generic) by
     # the route this table documents: a worker met the fail-open, judged it by
     # hand, and wrote the answer down so the next one does not have to.
     #  ("drain 15 accumulated temp/ working docs ... + purge 7 stale
@@ -587,7 +587,7 @@ SKILL_LIFECYCLE_STAGE = {
 # its purest form -- a change that makes the detector go green by altering the
 # thing being detected -- and it is strictly worse than the miss it fixes.
 #
-# Measured 2026-08-24 (alpha worker Body, cc-07) while executing ,
+# Measured 2026-08-24 (alpha worker Body) while executing ,
 # which PROPOSED exactly this. Also measured there: of 's five skill-less
 # recurring goals only THREE are reducer-only at all ( archival sweep and
 #  shared-storage domain refresh are legitimate worker work), and
@@ -794,8 +794,8 @@ def skill_eligibility(skill: "str | None") -> _SkillEligibilityFields:
 # ── GOAL-LEVEL ROLE DECLARATION () ──────────────────────────────────
 #
 # `skill_eligibility` above is SKILL-keyed, and 1,411 of 1,447 live candidates
-# carry no skill at all (97.5%, measured cc-09 2026-09-03; 919/938 = 98.0% when
-# the defect was relayed from cc-07 2026-08-23). So for ~98% of the queue that
+# carry no skill at all (97.5%, measured 2026-09-03; 919/938 = 98.0% when
+# the defect was relayed from a fleet box 2026-08-23). So for ~98% of the queue that
 # bridge structurally CANNOT answer the question a worker actually has -- is
 # THIS GOAL reducer-only? -- and says so honestly rather than reporting a pass.
 # This field closes that gap from the GOAL side.
@@ -804,7 +804,7 @@ def skill_eligibility(skill: "str | None") -> _SkillEligibilityFields:
 # "simplify" past any of them:
 #
 # 1. ROLE-VALUED, NOT BOOLEAN. The class is BIDIRECTIONAL: of the 3 genuinely
-#    role-unsatisfiable defers measured fleet-wide (zeta, cc-02, 2026-08-24,
+#    role-unsatisfiable defers measured fleet-wide (zeta, 2026-08-24,
 #    over 2860 goals / 2219 non-terminal / 154 deferred), TWO need a WORKER
 #    ( needs a Body reading its own box-local WM;  needs a
 #    worker on a named box) and only ONE needs the reducer. A boolean
@@ -1061,10 +1061,10 @@ def goal_eligibility(skill: "str | None",
 # reducer?** That question has no SSOT, and the gap is invisible from both
 # existing tables because it is indexed by neither phase nor stage.
 #
-# MEASURED (, filed by alpha REDUCER on cc-04, 2026-08-08). 
-# carries a WORKER outcome_note (alpha, cc-07, 2026-08-07T18:35) reporting its
+# MEASURED (, filed by alpha REDUCER on a fleet box, 2026-08-08). 
+# carries a WORKER outcome_note (alpha, 2026-08-07T18:35) reporting its
 # fix COMPLETE: 3 SKILL.md edits, a new verify-learning check, a 4-case mutation
-# proof. ZERO of those artifacts exist on cc-04 -- absent, not merely unmerged.
+# proof. ZERO of those artifacts exist on the reducer's box -- absent, not merely unmerged.
 # The worker's WM reached the reducer (body-merge.py), its spark observations
 # reached the reducer (spark_capture), and its FILE EDITS reached nothing.
 #
@@ -1854,7 +1854,7 @@ def _main(argv=None) -> int:
     # goal-selector sets `_skip_reducer_only = (_role != ROLE_REDUCER)` and drops
     # reducer-only rows before emission, so the select-time gate sits downstream
     # of a filter that already removed everything it could catch. MEASURED
-    # 2026-09-05 (alpha, cc-13): 1859/1859 emitted rows carried the key, 1859
+    # 2026-09-05 (alpha): 1859/1859 emitted rows carried the key, 1859
     # null, and 0 of the 42 live goals stamped `reducer` were in the pool -- 27
     # of them with no competing explanation (13 deferred, 2 claimed), against a
     # control in which 88% of comparable unmarked pending goals WERE present.
@@ -1865,7 +1865,7 @@ def _main(argv=None) -> int:
     # 2026-09-05T02:38:25 stamped a goal `reducer` while it sat at RANK 1 in a
     # worker's pool, scored under the older null.
     # The claim response is the WHOLE record, verified rather than assumed
-    # (cc-13, same date: 25 keys returned vs 28 in the store record, the only
+    # (same date: 25 keys returned vs 28 in the store record, the only
     # three absent being the query wrapper's own asp_id/goal_id/source, i.e.
     # ZERO goal fields dropped) -- so `executable_by_role` reaches here whenever
     # the goal carries it. guard-4003: a criterion that asks a store for a field
@@ -2074,7 +2074,7 @@ def _main(argv=None) -> int:
             # and this gate must not invent a refusal from one -- the corpus it
             # judges is ~100% unstamped, so a fail-closed default here would
             # fence off nearly every goal a worker could legitimately take
-            # (the severity finding cc-08 already made against the fail-closed
+            # (the severity finding a fleet box already made against the fail-closed
             # form of this criterion). Same direction as `undetermined`.
             print("undetermined")
             print(f"claim response at {args.claim_file!r} could not be read as "

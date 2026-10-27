@@ -222,7 +222,7 @@ def test_dry_mode_never_applies_and_apply_reaches_only_the_lanes_that_take_it(ca
     _run(capsys, apply=True, runner=app)
     flat = lambda r: [t for a in r.lane_argvs().values() for t in a]
     assert "--apply" not in flat(dry) and "--post-board" not in flat(dry)
-    for script in ("pending-questions-sweep.sh", "credential-defer-recheck.sh",
+    for script in ("credential-defer-recheck.sh",
                    "defer-drift-check.sh", "reason-less-blocked-check.sh"):
         assert "--apply" in app.lane_argvs()[script], script
     for script in ("l1-skew-check.sh", "scar-tissue-check.sh", "completed-not-closed-triage.sh"):
@@ -242,10 +242,13 @@ def test_ratchets_record_only_under_apply(capsys):
         assert "--dry-run" in dry.lane_argvs()[script]
         assert "--dry-run" not in app.lane_argvs()[script]
     # no non-recording form exists: held in a dry run, run under apply
-    for script in ("unchecked-write-ratchet.sh", "domain-term-ratchet.sh"):
+    for script in ("unchecked-write-ratchet.sh", "domain-term-ratchet.sh",
+                   "domain-leak-marker-ratchet.sh", "domain-leak-hostname-ratchet.sh"):
         assert script not in dry.lane_argvs() and script in app.lane_argvs()
     held = {h["name"]: h for h in rep["held"]}
     assert held["domain-term-ratchet"]["standing"] is False
+    assert held["domain-leak-marker-ratchet"]["standing"] is False
+    assert held["domain-leak-hostname-ratchet"]["standing"] is False
     assert rep["completeness"] == "partial"  # a dry run did not see them
 
 
@@ -286,10 +289,10 @@ def test_lanes_not_started_by_the_deadline_are_dropped_visibly(capsys):
         now[0] += 1000  # the first lane eats the whole budget
         return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
 
-    rec = Rec(responses={"pending-questions-sweep.sh": jump})
+    rec = Rec(responses={"parent-supersession-sweep.sh": jump})
     rep = _run(capsys, runner=rec, clock=lambda: now[0], budget_s=100)
     dropped = {d["name"] for d in rep["dropped"]}
-    assert "stalled-goal-ratchet" in dropped and "pending-questions-sweep" not in dropped
+    assert "stalled-goal-ratchet" in dropped and "parent-supersession-sweep" not in dropped
     assert all("over budget" in d["reason"] for d in rep["dropped"])
     assert {r["name"] for r in rep["lanes"]} == set(BY_NAME)  # still a row for each
     assert rep["completeness"] == "partial"
@@ -315,6 +318,91 @@ def test_unexpected_rc_is_blind_a_spec_rc_is_a_finding_an_ok_rc_is_clean(capsys)
     names = {f["name"]: f["detail"] for f in rep["findings"]}
     assert "stalled-goal-ratchet" in names and "l1-skew-cadence" not in names
     assert any("REGRESSED" in d for d in names["stalled-goal-ratchet"])
+
+
+def _marker_ratchet_stdout(monkeypatch, capsys, tmp_path, outcome):
+    """What domain-leak-marker-ratchet.sh ACTUALLY prints for `outcome`, in the plain form
+    the battery invokes. Read by running the script's own main() with the census stubbed,
+    so the expectation comes from the producer at runtime and not from this test's belief
+    about it (guard-1220). It exits 0 for every outcome: the verdict is only in the text."""
+    import yaml
+    mod = _load("domain_leak_marker_ratchet_for_battery", "domain-leak-marker-ratchet.py")
+    files = {"ratcheted": 27, "regressed": 30}.get(outcome, 28)
+    census = {"marked_files": files, "marker_lines": files, "empty_rationale": 0,
+              "mention_only_files": 16, "scope_files": 3965, "by_dir": {"core/scripts": files}}
+
+    def void():
+        raise mod.marker_census.CensusVoid("simulated: git is not available")
+
+    def boom(path, modifier_fn, initial=None):
+        modifier_fn(dict(initial or {}))  # compute the verdict first, then fail the write
+        raise OSError("simulated write failure")
+
+    baselines = tmp_path / "audit-baselines.yaml"
+    if outcome != "seeded":
+        baselines.write_text(yaml.safe_dump({mod.KEY: {"baseline": 28}}), encoding="utf-8")
+    monkeypatch.setattr(mod, "BASELINES_PATH", baselines)
+    monkeypatch.setattr(mod, "_measure", void if outcome == "skipped"
+                        else lambda: (census, {"head": "abc1234", "dirty": 0}))
+    if outcome == "error":
+        monkeypatch.setattr(mod, "locked_modify_yaml", boom)
+    monkeypatch.setattr(sys, "argv", ["domain-leak-marker-ratchet.py"])
+    assert mod.main() == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("outcome,flagged", [
+    ("seeded", False), ("stable", False), ("ratcheted", False),  # the controls: clean runs
+    ("regressed", True), ("skipped", True), ("error", True)])
+def test_marker_ratchet_spec_flags_exactly_the_verdicts_that_are_not_ok(
+        monkeypatch, capsys, tmp_path, outcome, flagged):
+    out = _marker_ratchet_stdout(monkeypatch, capsys, tmp_path, outcome)
+    verdict = db._judge(BY_NAME["domain-leak-marker-ratchet"],
+                        {"rc": 0, "out": out, "err": None, "stderr": ""})
+    assert verdict["kind"] == "ok" and verdict["uninterpreted"] is False
+    assert bool(verdict["detail"]) is flagged, (outcome, out)
+
+
+def _hostname_ratchet_stdout(monkeypatch, capsys, tmp_path, outcome):
+    """What domain-leak-hostname-ratchet.sh ACTUALLY prints for `outcome`, read by running the
+    script's own main() with the gate's reading stubbed (guard-1220: the expectation comes from
+    the producer at runtime). It exits 0 for every outcome: the verdict is only in the text."""
+    import yaml
+    mod = _load("domain_leak_hostname_ratchet_for_battery", "domain-leak-hostname-ratchet.py")
+    hits = {"ratcheted": 1760, "regressed": 1770}.get(outcome, 1767)
+    counts = {"hit_lines": hits, "files": 514, "shipped_files": 3866, "clean": False,
+              "by_series": {"cc": hits - 99, "zc": 99}, "by_dir": {"core/scripts": hits}}
+
+    def void():
+        raise mod.HostnameVoid("simulated: the gate printed no MEASURED line")
+
+    def boom(path, modifier_fn, initial=None):
+        modifier_fn(dict(initial or {}))  # compute the verdict first, then fail the write
+        raise OSError("simulated write failure")
+
+    baselines = tmp_path / "audit-baselines.yaml"
+    if outcome != "seeded":
+        baselines.write_text(yaml.safe_dump({mod.KEY: {"baseline": 1767}}), encoding="utf-8")
+    monkeypatch.setattr(mod, "BASELINES_PATH", baselines)
+    monkeypatch.setattr(mod, "measure", void if outcome == "skipped"
+                        else lambda: (counts, {"head": "abc1234", "dirty": 0, "untracked": 0}))
+    if outcome == "error":
+        monkeypatch.setattr(mod, "locked_modify_yaml", boom)
+    monkeypatch.setattr(sys, "argv", ["domain-leak-hostname-ratchet.py"])
+    assert mod.main() == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("outcome,flagged", [
+    ("seeded", False), ("stable", False), ("ratcheted", False),  # the controls: clean runs
+    ("regressed", True), ("skipped", True), ("error", True)])
+def test_hostname_ratchet_spec_flags_exactly_the_verdicts_that_are_not_ok(
+        monkeypatch, capsys, tmp_path, outcome, flagged):
+    out = _hostname_ratchet_stdout(monkeypatch, capsys, tmp_path, outcome)
+    verdict = db._judge(BY_NAME["domain-leak-hostname-ratchet"],
+                        {"rc": 0, "out": out, "err": None, "stderr": ""})
+    assert verdict["kind"] == "ok" and verdict["uninterpreted"] is False
+    assert bool(verdict["detail"]) is flagged, (outcome, out)
 
 
 def _role_multiplier_audit_rc(monkeypatch, capsys, outcome):
@@ -498,7 +586,7 @@ def test_an_over_budget_drop_and_a_witness_failure_are_each_their_own_class(caps
         now[0] += 1000
         return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
 
-    rec = Rec(agent_dir=ag, responses={"pending-questions-sweep.sh": eat})
+    rec = Rec(agent_dir=ag, responses={"parent-supersession-sweep.sh": eat})
 
     def broken(argv, timeout):
         # a broken meter: rc=0 but it never appends (the fail-open no-op)

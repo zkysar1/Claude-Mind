@@ -31,7 +31,7 @@ CARRY tips are left out of the chain, so the plan assumes they stay unmerged.
 ## Why every read has an UNMEASURED face
 
 A read that failed must never read as a clean one (guard-2298). Measured on git
-2.43.0 (alpha, cc-08, 2026-10-05): `git merge-tree --write-tree` exits 1 for a
+2.43.0 (alpha, 2026-10-05): `git merge-tree --write-tree` exits 1 for a
 bad ref with NOTHING on stdout, the same rc a conflict returns, and 128 for
 unrelated histories. So a conflict is claimed only when stdout opens with a tree
 id. The same rule runs through the rest: a binary numstat row is None, never 0; a

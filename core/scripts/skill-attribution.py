@@ -14,7 +14,7 @@ Outputs per skill:
   agents_using, session_count, first_seen, last_seen, days_since_last
   (with --with-outcomes) success/failure/unknown invocations + success_rate
 
-Knowledge tree: world/knowledge/tree/system/system-constraints-loop/skill-telemetry-signal-master-plan.md
+Knowledge tree: world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/skill-telemetry-signal-master-plan.md
 
 Usage:
   python3 core/scripts/skill-attribution.py                  # text report
@@ -379,7 +379,7 @@ def compute_join(agents, since_dt=None, goal_status=None):
         # classifiable CEILING is the in-span count, not the invocation total.
         # Reported so a caller cannot read the resulting low rate as a join defect:
         # --since/'all_time' describes the INVOCATION side only and overstates the
-        # window side. Measured cc-02 2026-07-31: 190 of 14788 invocations (1.28%)
+        # window side. Measured 2026-07-31: 190 of 14788 invocations (1.28%)
         # fell inside any diary span, and the join classified exactly 190 — i.e.
         # 100% of what was structurally classifiable.
         ts_all = sorted(r.get('ts', '') for r in invs if r.get('ts'))

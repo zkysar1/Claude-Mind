@@ -1,7 +1,7 @@
 """test_key_consumer_census.py — regression tests for  (gap-029).
 
 `key-consumer-census.py` mechanizes "Rule 1 — census before edit" from the
-knowledge-tree node system/system-constraints-loop/producer-consumer-key-drift.md:
+knowledge-tree node system/system-constraints-loop/schema-and-field-contracts/producer-consumer-key-drift.md:
 given a field key, tabulate every WRITER against every READER so the MINORITY
 spelling (the deviant) is visible instead of guessed.
 

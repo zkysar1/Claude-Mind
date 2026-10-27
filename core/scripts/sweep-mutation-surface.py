@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# domain-leak-exempt: framework observability consumer; no domain strings.
-"""sweep-mutation-surface.py (g-115-2676)
+"""sweep-mutation-surface.py ()
 
 Surface silent auto-close sweep mutations to a visible channel.
 
@@ -40,7 +39,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-# Two INDEPENDENT try blocks on purpose. Combining them (g-335-253 first draft,
+# Two INDEPENDENT try blocks on purpose. Combining them ( first draft,
 # caught by fresh-eyes) couples unrelated failures: if _paths lacks
 # agent_state_dir, a single combined import loses _WORLD_DIR too — degrading the
 # script to "no metrics-dir -> WARN -> surface nothing", which the pre-change code
@@ -59,7 +58,7 @@ SWEEP_LOGS = {
     "parent-supersession-sweep-metrics.jsonl": "parent-supersession",
     "unblock-parent-status-sweep-metrics.jsonl": "unblock-parent-status",
     "routing-audit-target-status-sweep-metrics.jsonl": "routing-audit-target",
-    # g-115-6415 — the FOURTH scan-then-write sweep. It writes status=COMPLETED
+    #  — the FOURTH scan-then-write sweep. It writes status=COMPLETED
     # (the other three write skipped/completed via their own paths), so it is
     # squarely in guard-1231's scope: a terminal mutation with no consumer is
     # invisible to the filer. This map is the whole registration surface — a
@@ -72,11 +71,11 @@ SWEEP_LOGS = {
 #: a `goal_id` and are not `run_summary`, so they satisfy the generic
 #: discriminator below and would be rendered by `_format_header` as
 #: "<goal>→terminal(<sweep>)" — asserting the exact opposite of what happened.
-#: Measured 2026-08-16 (zeta, hostname cc-02, uname -r 6.8.0-137-generic): 0
+#: Measured 2026-08-16 (zeta, uname -r 6.8.0-137-generic): 0
 #: refusal rows existed across all 14,630 lines of the three then-registered
 #: logs, so the mis-render was LATENT, never live. It stops being latent the
 #: moment any guarded sweep actually refuses.
-#: g-115-6448: was `REFUSAL_TYPE_MARKER = "refused"`, substring-matched. guard-1923
+#: : was `REFUSAL_TYPE_MARKER = "refused"`, substring-matched. guard-1923
 #: forbids a bare common-English word in a matcher vocabulary, and the error
 #: direction is what makes it worth fixing while still latent (guard-2860): an
 #: exact-list UNDER-match reports a phantom status change, which is loud and
@@ -217,7 +216,7 @@ def _announce_board(mutations, agent):
         "re-open it (aspirations-update-goal.sh <id> status pending). Applied by "
         "agent=%s." % (len(mutations), items, more, agent or "?")
     )
-    # g-115-2681: was `Path(__file__).resolve().parent.parent / "core/scripts/..."`,
+    # : was `Path(__file__).resolve().parent.parent / "core/scripts/..."`,
     # which resolves to CORE_ROOT (not PROJECT_ROOT) and so built
     # `<root>/core/core/scripts/board-post.sh` — rc=127 on every announce, i.e.
     # the CROSS-AGENT half of this visibility mechanism never fired since it
@@ -275,7 +274,7 @@ def main():
         wm_path = args.watermark_file
         if not wm_path:
             agent = args.agent or "unknown"
-            # g-335-253: was `repo = Path(__file__).resolve().parent.parent` then
+            # : was `repo = Path(__file__).resolve().parent.parent` then
             # `repo / "agents" / ...`. That `.parent.parent` is CORE_ROOT, not
             # PROJECT_ROOT, so the watermark was written to
             # <root>/core/agents/<agent>/session/ — a path nothing reads. The dedup
@@ -283,7 +282,7 @@ def main():
             # window default on EVERY run, so the same mutations re-surfaced forever
             # (silent, because local stdout still looked right — same tell as the
             # board-post bug below). This is the SECOND instance of the
-            # `.parent`-as-PROJECT_ROOT class in this very file; the g-115-2681 fix
+            # `.parent`-as-PROJECT_ROOT class in this very file; the  fix
             # corrected the board-post site and missed this one.
             # Route through the _paths helper instead of re-deriving a root at all:
             # it is the single sync point for AGENTS_PARENT_DIR, and CLAUDE.md
@@ -334,9 +333,9 @@ def main():
         # the remedy this line prescribes ("re-open with aspirations-update-goal.sh
         # <id> status pending") would then mutate whichever record that id names in
         # the READER's queue — a cross-agent write (guard-1007).
-        # Measured 2026-08-22 (zeta, cc-02): echo's `source: agent` g-001-94 (parent
-        # g-001-08, closed because its recurring cadence had resumed) surfaced here
-        # bare, while zeta's own g-001-94 is a DIFFERENT record (parent g-001-02,
+        # Measured 2026-08-22 (zeta): echo's `source: agent`  (parent
+        # , closed because its recurring cadence had resumed) surfaced here
+        # bare, while zeta's own  is a DIFFERENT record (parent ,
         # still pending). Three probes to tell them apart; the collected `agent`
         # field answered it in one, and was being discarded at the render.
         # Qualify any row applied by someone else; own rows stay byte-identical.

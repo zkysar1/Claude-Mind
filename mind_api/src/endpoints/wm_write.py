@@ -158,7 +158,7 @@ CADENCE_TRACKER_PATTERNS = (
 # │ point is the top of the block). Twins corrected in the same change:        │
 # │ core/scripts/wm.py, iteration-close.sh, body-merge.sh.                     │
 # └───────────────────────────────────────────────────────────────────────────┘
-# THAT CONSUMER DOES NOT EXIST — measured 2026-08-15 (alpha worker, cc-07); this
+# THAT CONSUMER DOES NOT EXIST — measured 2026-08-15 (alpha worker); this
 # line read "consumed by tree encoding at ... Step 8" here and in the wm.py twin
 # until then. 0 mentions in aspirations-state-update/SKILL.md, no bridge to
 # encoding_queue, and 132 live entries sitting unread in the reducer WM. The
@@ -425,7 +425,7 @@ def archive_evicted_capture_local(archive_file, slot_name, removed, reason):
 # what actually runs; the wm.py twin exists for parity and is pinned by
 # test_wm_reset_cadence.py. The full rationale — why the seam is lane CREATION
 # rather than every append, why it is not keyed on capture-lane shape, and the
-# ten orphan lanes measured on cc-08 2026-08-19 — lives on the wm.py definition.
+# ten orphan lanes measured on a fleet box 2026-08-19 — lives on the wm.py definition.
 APPEND_CREATABLE_EXTRA = {"notification_log", "proactive_escalation_log"}
 
 
@@ -772,9 +772,20 @@ def _get_pruning_config(config):
 # in the wm.py copy — read it there before changing either.
 _SPARK_CAPTURE_META_KEYS = frozenset({
     "goal_id", "category", "load_bearing", "sq_trigger", "_item_ts",
-    # : `goal` is an improvised ROUTING key, never content — see
-    # the wm.py twin for the measurement. Kept in lock-step with it.
+    # : `goal` is an improvised ROUTING key, not content. Measured
+    # 2026-09-19/20 (zeta, alpha): 35 live entries carried `goal`
+    # in place of `goal_id`, 4 of them with no `observation` at all — with
+    # `goal` outside this set, a `goal` value >= _SPARK_CAPTURE_MIN_CONTENT on
+    # such an entry would have been promoted INTO `observation` as content.
+    # Listing it here closes that hazard; the alias step in the normalizer
+    # below closes the routing gap (goal_id-keyed drain + batch selector).
     "goal",
+    #  (progress note 2026-10-15, fourth finding): `source_goal` —
+    # a live relay keyed its routing field under this name (see the normalizer
+    # comment); outside this set a long `source_goal` value would be promoted
+    # INTO `observation` as content, and the goal_id-or-goal drain matcher
+    # could never subtract the entry.
+    "source_goal",
 })
 _SPARK_CAPTURE_MIN_CONTENT = 40
 
@@ -784,14 +795,29 @@ def _normalize_spark_capture_entry(item):
     or None. Normalizes rather than raising — a worker mid-close cannot
     recover from a rejected append, and losing the observation is the exact
     failure this prevents. Also aliases a bare `goal` routing key into
-    `goal_id` (g-115-10421) — copied, never dropped; provenance recorded."""
+    `goal_id` (g-115-10421), and a bare `source_goal` (g-115-7812 fourth
+    finding) — copied, never dropped; provenance recorded."""
     if not isinstance(item, dict):
         return None
+    #  (progress note 2026-10-15, fourth finding): `source_goal` is
+    # the third routing alias. A live relay (for ) keyed its
+    # routing field `source_goal` — neither `goal_id` nor `goal` — so it
+    # belonged to no replay batch, wm-drain-goals.sh could not subtract it,
+    # and it sat in the slot 7 days, re-derived by hand at every reducer spark
+    # (six hand replays on record). With `source_goal` outside
+    # _SPARK_CAPTURE_META_KEYS a long value on such an entry would ALSO have
+    # been promoted INTO `observation` as content. `goal` still wins when both
+    # are present (measured corpus behavior is unchanged); the provenance is
+    # recorded the same way and the writer's key is kept.
     _goal = item.get("goal")
+    _goal_src = "goal"
+    if not (isinstance(_goal, str) and _goal.strip()):
+        _goal = item.get("source_goal")
+        _goal_src = "source_goal"
     if (not str(item.get("goal_id") or "").strip()
             and isinstance(_goal, str) and _goal.strip()):
         item["goal_id"] = _goal.strip()
-        item["goal_id_normalized_from"] = "goal"
+        item["goal_id_normalized_from"] = _goal_src
     if str(item.get("observation") or "").strip():
         return None
     best_key, best_val = None, ""
@@ -886,7 +912,7 @@ def _wm_lock(ctx):
 #
 # file_locks.locked() acquires its threading.Lock with NO timeout (the `timeout`
 # argument governs only the FILE lock beneath it), so a second prune request
-# blocks indefinitely rather than failing fast. Measured on cc-04 2026-09-15:
+# blocks indefinitely rather than failing fast. Measured on a fleet box 2026-09-15:
 # five /v1/wm/prune calls at 481/396/311/226/109 s ending within 20 s of each
 # other — the client timed out at RT_CURL_TIMEOUT and re-POSTed roughly every
 # 85 s, and each retry sat on that lock. Their reported durations are mostly
@@ -1173,7 +1199,7 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
     # reaches the per-goal accounting that would have surfaced it (no_prose_key,
     # the rc=-1 all-malformed path, _slot_goal_ids). All three of those are real
     # guard-4044 instrumentation; they simply sit downstream of the drop.
-    # Measured 2026-08-27 (alpha, cc-04): encoding_capture held 1091 entries, 7
+    # Measured 2026-08-27 (alpha): encoding_capture held 1091 entries, 7
     # of them non-dict -- 5 single-element ARRAYS wrapping a perfectly good dict
     # ( x3, , ) and 2 bare STRINGS, one of which was a
     # 4233-char narrative for . Every one carried a joinable goal_id or
@@ -1242,8 +1268,16 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
 
     # : promote improvised content keys into `observation` BEFORE the
     # entry is persisted, so every downstream reader sees the canonical shape.
+    #  F1: this LIVE daemon path printed nothing on promotion, so in
+    # production the rate of worker key improvisation was unobservable exactly
+    # where it happens; the CLI twin's stderr line was the wrong twin. This is
+    # the daemon's existing advisory channel (the [wm_write] WARN print in
+    # _read_yaml above) — read before copying, per the goal.
     if root_slot_for_validation == "spark_capture" and isinstance(item, dict):
-        _normalize_spark_capture_entry(item)
+        _promoted = _normalize_spark_capture_entry(item)
+        if _promoted:
+            print(f"[wm_write] WARN: spark_capture: promoted '{_promoted}' -> "
+                  f"'observation' (g-115-7795)", file=sys.stderr)
 
     # : initialized OUTSIDE the try so every return path can report it.
     # A name defined only inside the array branch would NameError on a scalar
@@ -1307,7 +1341,7 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
             # PARAMETER to consolidate. A writer that collapses the two leaves
             # an int here, and an int carries no rows — so it is ALWAYS
             # corruption, never data. Measured on 3 of 3 forked Bodies checked
-            # (alpha cc-07, alpha+foxtrot cc-08): every Phase 4b append was
+            # (alpha, alpha+foxtrot): every Phase 4b append was
             # refused `not_a_list`, body-merge's list/int type-mismatch branch
             # then dropped the Body's contribution silently, merged_goal_ids
             # stayed [], and the retrospective lane wired the same day never
@@ -1382,7 +1416,7 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                 # wm.py definition; keep the two in sync.
                 # : the entry THIS call just added must never be its
                 # own eviction victim. MEASURED on the live append path (alpha
-                # worker Body, cc-07, 2026-08-17) against spark_capture at cap
+                # worker Body, 2026-08-17) against spark_capture at cap
                 # 50 with 50/50 load_bearing: an UNFLAGGED append returned rc=0
                 # and the entry was simply ABSENT afterwards, while a FLAGGED
                 # append in the same probe SURVIVED (that flagged control is
@@ -1711,7 +1745,7 @@ def drain_goals(ctx) -> "Response":  # type: ignore[name-defined]
             #
             # `goal` IS AN ACCEPTED ALIAS FOR `goal_id` (). The slot
             # has no schema, and two writer shapes reached it: measured on the
-            # live lane 2026-09-21 (alpha, cc-04) — 1901 entries keyed `goal_id`,
+            # live lane 2026-09-21 (alpha) — 1901 entries keyed `goal_id`,
             # 35 keyed `goal` only, 128 carrying neither. A goal_id-only match
             # cannot subtract those 35, and they are not scattered: their 26
             # goals occupy oldest-first ranks 0-13, i.e. the whole HEAD of the

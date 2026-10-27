@@ -110,7 +110,7 @@ ranked_goals = parsed_output  # JSON array of scored candidates
 # stamps it only when this box's running-session-id exists AND equals MIND_SID,
 # and SKIPs for every other Body — writing `in_flight_bodies.<sid>` instead.
 # So a partner running as a WORKER Body is invisible in `in_flight` (measured
-# 2026-08-10, alpha cc-07: null for ALL four live agents while three held live
+# 2026-08-10, alpha: null for ALL four live agents while three held live
 # body-row claims). Same defect g-306-160 repaired in
 # goal-pickup-coordination-check.py ("silently opened"); this is the second of
 # three readers, the digest Phase 4 hard gate the third.
@@ -455,7 +455,7 @@ top_goal = ranked_goals[0]
 # enforcement layer that cannot see the compliance it demands punishes the compliant
 # and trains the agent to distrust the sentinel, which is the same drift-to-miss the
 # gate exists to stop.
-# MEASURED 2026-07-27 (mtime discriminator, alpha/cc-04): in_flight populated + no
+# MEASURED 2026-07-27 (mtime discriminator, alpha): in_flight populated + no
 # --goal DOES write (so the infer leg itself is sound — the defect is this call
 # site's ordering, not the fallback); in_flight null + no --goal does NOT write;
 # --read-only suppresses the write in all cases. The sibling call site in
@@ -641,7 +641,7 @@ goal = find by goal_id in returned aspiration's goals array
 # already done, or scope the verification never listed — lands at the END, which
 # is exactly what a head-truncated read drops. Print the field's len() FIRST and
 # read until you have consumed it; the read ends at the LAST appended block.
-# Live population, asp-335 (bravo, hostname cc-05, uname -r 6.8.0-137-generic,
+# Live population, asp-335 (bravo, uname -r 6.8.0-137-generic,
 # 2026-08-13): outcome_note on 520 of 1212 goals, progress_note on 13,
 # outcome_notes on 2. This is not a rare field — it is present on 43% of the
 # aspiration, so a reader who skips it is skipping the handoff by default.
@@ -727,7 +727,7 @@ has changed and the conclusion has not, which is exactly the case worth writing
 down. Agent-queue goals used to be unable to reach the chokepoint at all: the
 daemon refused them `400 agent_queue_goal` "by design" and the loop digest
 guarded the claim with `IF source==world`. Both are now false — g-306-238 landed
-`&source=agent` (LIVE-probed from cc-02 2026-08-07: `id=<absent>&source=agent`
+`&source=agent` (LIVE-probed 2026-08-07: `id=<absent>&source=agent`
 answers "not found in AGENT queue", `source=bogus` answers 400 `invalid_source`)
 and g-306-249 dropped the digest guard. So the chokepoint DOES anchor agent-queue
 goals now, and this phase is no longer the only init site for `source == agent`.

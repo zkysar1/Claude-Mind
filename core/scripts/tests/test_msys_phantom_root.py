@@ -55,8 +55,10 @@ def test_absolutize_never_rewrites_on_a_posix_host():
     seen = []
     res = absolutize("/c/foo", PROJECT, is_windows=False,
                      exists=lambda p: seen.append(p) or True)
-    assert _fwd(res).endswith("/c/foo") and "C:" not in _fwd(res), res
     assert seen == [], "exists() must not be consulted off Windows"
+    if os.name == "nt":
+        return  # a Windows host's Path anchors a driveless root to its own drive
+    assert _fwd(res).endswith("/c/foo") and "C:" not in _fwd(res), res
 
 
 def test_absolutize_default_seams_leave_this_host_alone():

@@ -111,7 +111,7 @@ CONSUMED_HASHES_SLOT = "capture_consumed_hashes"
 #  — the ring is bounded by WHAT IS STILL OFFERED, not by a count.
 # It was a 2000-hash FIFO, sized as "~12x" the live slot, while the Bodies'
 # carriers re-offer every flagged entry they ever captured and never retire one:
-# measured 2026-09-25 (alpha reducer, cc-07) 3,655 offered spark hashes against a
+# measured 2026-09-25 (alpha reducer) 3,655 offered spark hashes against a
 # full 2000-hash ring. Every hash the FIFO evicted was re-offered, and a DRAINED
 # entry came back at the next close (13 of 13, 17 of 54, 15 of 15 measured on
 # 2026-09-24). A hash a source still offers is now never evicted below the
@@ -738,7 +738,7 @@ def format_line(summary: dict) -> str:
 # Every input is read STORE-FIRST, the agent-wide WM included. fast_lane reads
 # that WM locally because it runs only on the reducer, whose local file is the
 # write-through copy; the census runs on any box, and off the reducer's box the
-# local file is a stale mirror (guard-980, guard-5930). Measured on cc-09
+# local file is a stale mirror (guard-980, guard-5930). Measured on a fleet box
 # 2026-09-28: local 13,490,143 B written 09-24 against a 12,528,343 B store copy.
 _RELAY_SOURCE_RE = re.compile(r"spark_capture from (g-\d+(?:-\d+)+)")
 

@@ -341,7 +341,7 @@ and to ADMIT `stage: archived` alongside `resolved` -- deliberately, so records
 that aged out at ARCHIVE_AGE_DAYS=3 stopped being permanently invisible to the very
 backlog meant to catch them (a measured 7.9x under-report). So EXPIRED/UNRESOLVABLE
 records ARE returned by `--unreflected` now, and they DOMINATE it. Measured
-2026-08-30 (bravo, hostname cc-05): 443 records -- 441 `stage: archived`, 2
+2026-08-30 (bravo): 443 records -- 441 `stage: archived`, 2
 `resolved`; by outcome EXPIRED 199, UNRESOLVABLE 194, none 48, CONFIRMED 2.
 NEVER read the `--unreflected` count as a reflection backlog. The only number that
 means anything is the SCOREABLE one -- `outcome in {CONFIRMED,CORRECTED,REFUTED}
@@ -349,7 +349,7 @@ AND not reflected` -- which was 2 of 443 on that pass. (Stale mechanism, not wro
 conclusion: the conclusion "EXPIRED records are not reflected on" still holds, so
 this was RE-DATED, not re-derived.)
 
-Five gap subtypes (catalog at `world/knowledge/tree/system/system-constraints-loop/hypothesis-measurement-gap.md`):
+Five gap subtypes (catalog at `world/knowledge/tree/system/system-constraints-loop/measurement-and-signal-semantics/hypothesis-measurement-gap.md`):
 - **infra-missing**: writer/source emitter doesn't exist
 - **session-empty**: infrastructure exists but no events produced
 - **schema-missing**: source records exist, specific field absent
@@ -391,7 +391,7 @@ ELIF threshold (resolves_no_earlier_than) has passed AND
     # warns about, surviving on the one branch the earlier fix did not cover.
     # A midnight deadline would also give the record ZERO time on its own due
     # date, which is a serialization artifact, never an author's intent.
-    # Measured 2026-08-12 (bravo, hostname cc-05, uname -r 6.8.0-137-generic):
+    # Measured 2026-08-12 (bravo, uname -r 6.8.0-137-generic):
     # of 7 live active expiry candidates, 2 carried `2026-08-12T00:00:00` and sat
     # simultaneously in the "must NOT expire" set and the expiry set — the
     # two-branch rule would have destroyed both while the shipped authority
@@ -404,7 +404,7 @@ ELIF threshold (resolves_no_earlier_than) has passed AND
     # day EARLY. Expiry is ONE-WAY and destructive: EXPIRED moves to `archived`,
     # which compute_meta excludes from accuracy stats and Mode 2 (`--unreflected`)
     # never reflects on, so the record is gone from the learning signal permanently.
-    # Measured 2026-07-31 (bravo, cc-05): 221 of 236 live non-terminal records
+    # Measured 2026-07-31 (bravo): 221 of 236 live non-terminal records
     # (93.6%) carry a date-only resolves_by, and the naive reading would have
     # expired 6 of them ~22h early in a single pass (2 measurement-pending, 4
     # active). This is not a rounding nicety — it is the default shape of the store.

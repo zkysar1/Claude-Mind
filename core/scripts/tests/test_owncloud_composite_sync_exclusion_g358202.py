@@ -25,6 +25,9 @@ _BASENAME = _NAME.rsplit("/", 1)[-1]  # _record_pull_one keeps Path(full).name, 
 
 def _sweep(tmp_path, monkeypatch, names):
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    # The pass reads _load_pass_manifest (); the old patch stays as a
+    # tripwire (guard-6894).
+    monkeypatch.setattr(ocs, "_load_pass_manifest", lambda *a, **k: {})
     monkeypatch.setattr(ocs, "_load_manifest", lambda: {})
     seen = _record_pull_one(monkeypatch)
     stats = ocs.pull_sweep(_FakeBackend(tmp_path, names), only_root="world", dry_run=True)

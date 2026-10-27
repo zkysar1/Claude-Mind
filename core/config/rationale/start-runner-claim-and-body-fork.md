@@ -109,7 +109,7 @@ core/scripts/stop_checkpoint.py lines 37-38 and 65.
    continuity-tier — the manifest does not list it. It used to, and that made this
    step's cost scale with scratch population instead of the manifest, pushing it
    past its own RT_CURL_TIMEOUT ceiling exactly in the machine-move case it exists
-   for: measured cc-04 2026-08-02, 164.6s / scanned=1590 / pulled=125 of which
+   for: measured 2026-08-02, 164.6s / scanned=1590 / pulled=125 of which
    only 2 were continuity; after, 1.7s / scanned=17 (g-115-4574). A machine-moved
    agent therefore does not auto-resume its temp/ working docs — pass
    `--with-temp` to fetch them (they are untouched in S3). Acceptable because
@@ -198,7 +198,7 @@ core/scripts/stop_checkpoint.py lines 37-38 and 65.
 
 *(was `start/SKILL.md` L956-959)*
 
-     (Prints e.g. `status: LIVE (backend=own-cloud) — 'echo' is RUNNING on 'cc-03',
+     (Prints e.g. `status: LIVE (backend=own-cloud) — 'echo' is RUNNING on '<box>',
      heartbeat 520s old (threshold 3900s)`. Landed g-306-118-b; it is token-free by
      contract precisely so a box that holds no runner-token for this agent — which is
      every box in this situation — can still read the holder.)

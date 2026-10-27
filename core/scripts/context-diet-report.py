@@ -84,7 +84,7 @@ KEY_ITERS_FMT = "context_diet_iters_per_compaction_{role}"  # higher is better
 # rather than left as a magic constant.
 #
 # DENSE — three independent measurements of framework markdown, all clustering:
-#   2.48 B/tok  program-alignment-health.md, 99,564 B -> 40,171 tok  (cc-05, .claude/rules/self.md)
+#   2.48 B/tok  program-alignment-health.md, 99,564 B -> 40,171 tok  (.claude/rules/self.md)
 #   2.51 B/tok  same file,                   77,690 B -> 30,937 tok  (zeta,  .claude/rules/self.md)
 #   2.57 B/tok  a folded framework doc,      55,706 B -> 21,700 tok  (this session's transcript)
 # Different boxes, different files, different sizes, same answer. `self.md` warns

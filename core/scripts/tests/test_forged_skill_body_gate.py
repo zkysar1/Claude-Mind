@@ -1,6 +1,6 @@
 """ item 3 — the forged-skill BODY gate.
 
-THE DEFECT (coach-mind, zc-03, 2026-09-05 11:55Z): /forge-skill wrote a
+THE DEFECT (client-mind, a client box, 2026-09-05 11:55Z): /forge-skill wrote a
 registry row into world/forged-skills.yaml, the skill DIRECTORY was empty, a
 test goal was filed to exercise a skill with no body, two "forge-skill,
 complete" board posts went out, and the model declared success. Nothing in the

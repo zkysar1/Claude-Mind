@@ -1179,19 +1179,14 @@ IF invocation mode is NOT "from-self": SKIP this step.
    Sort by: priority (HIGH→MEDIUM→LOW), then aspiration ID
    Format each as: "[{priority}] {asp-id}: {title} ({completed}/{total} goals)"
 
-2. Write priority-review pending question to agents/<agent>/session/pending-questions.yaml:
-   - id: pq-NNN (next available)
-   - date: "{today}"
-   - context: "priority-review"
+2. File the priority-review question (as a goal):
+   Bash: pending-questions-add.sh --id pq-priority-review-{today} --type priority-review --context priority-review --aspiration {asp.id} --default-action "Proceeding with current ranking" --question "<the text below>"
    - question: |
        I just created new aspirations. Current priority ranking:
        {numbered ranked list}
        NEW this batch: {list of newly created asp-ids and titles}
        Does this match your priorities? Say which should be higher/lower,
        or "looks good" to confirm. You can also run /priority-review.
-   - default_action: "Proceeding with current ranking"
-   - status: pending
-   - type: priority-review
 
 3. Notify the user (via forged notification skill if available, else pending-questions):
    category: decision-needed

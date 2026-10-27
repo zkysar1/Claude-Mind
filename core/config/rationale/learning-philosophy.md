@@ -44,7 +44,7 @@ Detection splits by cadence key, and the two halves fail in opposite directions:
 | liveness/stall (heartbeat, reducer-liveness poll, watchdog `--tick`) | wall-clock / per-iteration | keeps firing — degrades gracefully |
 | data-integrity (the ratchet family, scar-tissue, audit-baselines) | **completed-goal count** (`goal_cadence` 5/25/50/75/100/200 in `core/config/aspirations.yaml`) | fires SLOWER exactly as throughput drops |
 
-A goal-count cadence is a throughput-proportional clock, so its wall-clock latency is worst precisely when goals have stopped completing — which is one of the strongest signals that something IS wrong. The failure mode partially masks its own detector. This is a design observation, not a defect report: on a busy fleet these run often (measured on cc-07, `audit-baselines.yaml` and the learning-routing repair ledger were both ~1h old). Do not "fix" it by converting cadences to wall-clock without measuring — goal-count keying is what keeps these off a quiet box's critical path. Do carry it when reasoning about how fast a regression would surface.
+A goal-count cadence is a throughput-proportional clock, so its wall-clock latency is worst precisely when goals have stopped completing — which is one of the strongest signals that something IS wrong. The failure mode partially masks its own detector. This is a design observation, not a defect report: on a busy fleet these run often (measured on a fleet box, `audit-baselines.yaml` and the learning-routing repair ledger were both ~1h old). Do not "fix" it by converting cadences to wall-clock without measuring — goal-count keying is what keeps these off a quiet box's critical path. Do carry it when reasoning about how fast a regression would surface.
 
 ## Cross-references
 

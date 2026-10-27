@@ -261,7 +261,7 @@ def _rotation_check(pre, post, gid, field):
 # similarity score cannot tell them apart:  (a true loss) and  (a
 # correct retraction) both grew, both were outcome_note, both replaced the whole note.
 # The announcement is already made, by existing practice, on the board — measured
-# 2026-10-18 (alpha, cc-07): 790 posts tagged or typed `correction` across
+# 2026-10-18 (alpha): 790 posts tagged or typed `correction` across
 # coordination, findings and general in the preceding 60 days.
 #
 # THE EVIDENCE, every part a STRUCTURED field compared for equality, never a
@@ -506,7 +506,7 @@ RESTORE_LOOKBACK = 8
 # How many whole-store snapshots load() keeps in memory at once. Each one is the
 # ENTIRE target file (the goal store by default: 29 MB on disk, more once
 # decoded) and a row only ever compares two. Unbounded until 2026-09-22:
-# `--examine 400` grew to 4.9 GB and then 7.4 GB on cc-13 and was OOM-killed
+# `--examine 400` grew to 4.9 GB and then 7.4 GB on a fleet box and was OOM-killed
 # both times. The bound changes memory only, never a verdict: load() returns
 # the same content either way, and an evicted snapshot is reconstructed again.
 SNAPSHOT_CACHE = 2

@@ -195,7 +195,7 @@ fi
 _probe_record() {
     bash "$SCRIPT_DIR/aspirations-query.sh" --goal-field id "$GOAL_ID" --full 2>/dev/null \
           | CEW_GID="$GOAL_ID" python3 -c '
-import json, os, sys
+import hashlib, json, os, sys
 try:
     rows = json.load(sys.stdin)
 except Exception:
@@ -208,8 +208,13 @@ for g in rows or []:
             ach = int(g.get("achievedCount") or 0)
         except Exception:
             ach = 0
-        sys.stdout.write("recurring=%d achieved=%d\n" % (1 if g.get("recurring") else 0, ach))
-        sys.stdout.write(g.get("outcome_note") or "")
+        note = g.get("outcome_note") or ""
+        # sha= is the hash of the stored text byte for byte (): the
+        # bash capture below strips trailing newlines, so the compare-and-swap of
+        # the shrink-floor override cannot be computed from the captured copy.
+        sys.stdout.write("recurring=%d sha=%s achieved=%d\n" % (
+            1 if g.get("recurring") else 0, hashlib.sha256(note.encode("utf-8")).hexdigest(), ach))
+        sys.stdout.write(note)
         break
 else:
     sys.stdout.write("recurring=0 achieved=0\n")
@@ -431,6 +436,11 @@ _rec=0
 [[ "$_meta" == *"recurring=1"* ]] && _rec=1
 _ach="${_meta##*achieved=}"
 [[ "$_ach" =~ ^[0-9]+$ ]] || _ach=0
+# The stored note's hash, for the shrink-floor override's compare-and-swap. Empty
+# when the probe did not report one (the fail-open meta line has none).
+_sha=""
+[[ "$_meta" == *" sha="* ]] && { _sha="${_meta#* sha=}"; _sha="${_sha%% *}"; }
+[[ "$_sha" =~ ^[0-9a-f]{64}$ ]] || _sha=""
 
 if [[ -n "$_existing" ]]; then
 
@@ -514,10 +524,13 @@ if [[ -n "$_existing" ]]; then
     # verify by name. Presence alone would let a retry destroy the artifact
     # inside the very occurrence that just preserved it.
     _may_supersede=0
+    _ce_grant=""
     if [[ -n "$(_ce_marker_ach "$_existing" "$CE_AUTO_MARK")" ]]; then
         _may_supersede=1
+        _ce_grant="$CE_AUTO_MARK on the prior note"
     elif [[ -n "$_defer_ach" && "$_defer_ach" -lt "$_ach" ]]; then
         _may_supersede=1
+        _ce_grant="$CE_DEFER_MARK stamped at achievedCount=${_defer_ach}"
     fi
 
     if [[ "$_rec" -eq 1 && "$_ach" -ge 2 && "$_may_supersede" -eq 0 ]]; then
@@ -593,7 +606,13 @@ $CE_DEFER_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (
         # own-cloud box. Both are named rather than one swapped for the other —
         # git IS the route on a local-backend deployment, and this file ships to
         # all of them.
-        SUMMARY="[closure-evidence] SUPERSEDES a prior-occurrence note of ${#_existing} chars — recurring occurrence achievedCount=${_ach}, superseded $(date +%Y-%m-%dT%H:%M:%S). Prior text recoverable from world/.history/snapshots/aspirations.jsonl/ (all deployments), or from git history of the queue file where world/ is git-tracked (guard-3983).
+        # The header is kept in its own variable and _CE_SUPERSEDING is set so the
+        # write-refusal handler at the bottom knows THIS write is the supersede
+        # (): the refusal means something different here than on the
+        # note-absent write, and it needs the header to add the archive pointer.
+        _CE_SUP_HDR="[closure-evidence] SUPERSEDES a prior-occurrence note of ${#_existing} chars — recurring occurrence achievedCount=${_ach}, superseded $(date +%Y-%m-%dT%H:%M:%S). Prior text recoverable from world/.history/snapshots/aspirations.jsonl/ (all deployments), or from git history of the queue file where world/ is git-tracked (guard-3983)."
+        _CE_SUPERSEDING=1
+        SUMMARY="$_CE_SUP_HDR
 
 $SUMMARY"
         # STDOUT, not stderr: this is a successful write, and guard-772 records
@@ -684,6 +703,75 @@ if [[ -n "$STAGE_FILE" && "$_rec" -eq 0 ]]; then
     echo "$PREFIX ⚠ could not stage the note for $GOAL_ID at '$STAGE_FILE'; writing it directly." >&2
 fi
 
+# . THE RECURRING SUPERSEDE WAS REFUSED BY THE SHRINK FLOOR. The
+# supersede above composed a note under 25% of the prior one and field-shrink-guard
+# refused it. The old handler then told the closer THE NARRATIVE IS ON THE RECORD;
+# NO ACTION IS NEEDED, which is false on this branch: a grant was needed to get
+# here, so the longer note is the PRIOR occurrence's and this occurrence's summary
+# was on no record at all. It also ratcheted: a refused supersede leaves the large
+# note, the closer's workaround appends to it, and the next ratio is worse.
+# Measured on 9 goals at 20+ recurrences; census and datapoints are in .
+#
+# In the only order that loses nothing:
+#   1. ARCHIVE the prior note first (closure-note-archive.py: the sink the note
+#      rotation uses, fsync, read back), because a lesson that lives only in a
+#      hand-written note is not recoverable from a snapshot pointer (guard-3230).
+#      Any archive failure stops here and nothing is overridden.
+#   2. RETRY the same write with --override-shrink naming the provenance grant and
+#      the archive, plus --expect-sha256 of the note read at probe time: a peer
+#      append that landed in between refuses the write instead of being replaced.
+# The override is reachable ONLY from the supersede branch, i.e. only after the
+# grant held; a one-shot goal never gets here (its longer note IS the narrative,
+# guard-5049's original case, kept below). Text written by hand AFTER the last
+# provenance mark is outside what the grant covers: it goes to the archive whole
+# and the message says how much of it there was. The shrink floor, the CE_DEFER_MARK
+# promise and the header's .history pointer are unchanged.
+# EVERY OUTCOME IS STATED. Landed: stdout names the archive. Not landed: stderr says
+# THIS occurrence's summary is NOT on the record and prescribes the re-runs that need
+# no override. rc stays 0 (NON-FATAL BY CONTRACT).
+_ce_over_floor() {
+    local _prior="${_old_len:-${#_existing}}" _floor _why="" _arch="" _k _v _line
+    local _sink="" _asha="" _achars="" _pm=0 _just _upd2 _rc2
+    _floor=$(( (_prior + 3) / 4 ))
+    if ! _arch="$(printf '%s' "$_existing" | $PYLAUNCH "$SCRIPT_DIR/closure-note-archive.py" \
+            --goal "$GOAL_ID" --field outcome_note --achieved "$_ach" 2>/dev/null)"; then
+        _why="the prior note was not archived: ${_arch#error=}"
+        [[ -z "$_arch" ]] && _why="the prior note was not archived: closure-note-archive.py gave no output (missing or crashed)"
+    else
+        while IFS='=' read -r _k _v; do
+            case "$_k" in
+                sink) _sink="$_v";; sha256) _asha="$_v";;
+                chars) _achars="$_v";; post_mark_chars) _pm="$_v";;
+            esac
+        done <<< "$_arch"
+        [[ -n "$_sink" && -n "$_asha" ]] || _why="the archive helper reported success without a sink and a hash"
+    fi
+    if [[ -z "$_why" ]]; then
+        # The new note opens with the same header as before; the archive pointer
+        # rides on the line below it, inside the first paragraph. patsub_replacement
+        # off: '&' in a path must not expand to the matched header.
+        shopt -u patsub_replacement 2>/dev/null
+        _line="Archived copy of the prior note (${_achars} chars, read back, sha256 ${_asha}): ${_sink}"
+        [[ "$_pm" =~ ^[0-9]+$ && "$_pm" -gt 0 ]] && _line+=". ${_pm} chars of it follow its last provenance mark: written after the supersede grant, so kept in the archive."
+        SUMMARY="${SUMMARY/"$_CE_SUP_HDR"/"$_CE_SUP_HDR"$'\n'"$_line"}"
+        _just="recurring supersede, g-115-9996: provenance grant (${_ce_grant}); prior note ${_achars} chars archived to ${_sink##*/} and read back before this write"
+        _upd2="$(MIND_NOTE_SIGNED=1 bash "$SCRIPT_DIR/aspirations-update-goal.sh" ${SOURCE:+--source "$SOURCE"} \
+                --override-shrink "$_just" ${_sha:+--expect-sha256 "$_sha"} "$GOAL_ID" outcome_note "$SUMMARY" 2>&1)"
+        _rc2=$?
+        if [[ "$_rc2" -eq 0 ]]; then
+            printf '%s\n' "$_upd2"
+            echo "$PREFIX supersede of $GOAL_ID outcome_note was refused by field-shrink-guard (prior note ${_prior} chars, floor 25%) and LANDED under the provenance grant (${_ce_grant}) after the prior note was archived to ${_sink} and read back (sha256 ${_asha}). outcome_note written to $GOAL_ID (${#SUMMARY} chars)"
+            [[ -n "$_sha" && "$_upd2" != *precondition_checked* ]] \
+                && echo "$PREFIX note: the daemon did not confirm the concurrent-append check on this write (a build predating g-115-10535 ignores it)."
+            return 0
+        fi
+        printf '%s\n' "$_upd2" >&2
+        _why="the override write was refused (rc=${_rc2}, reason above)"
+    fi
+    echo "$PREFIX ⚠ outcome_note on $GOAL_ID was NOT updated: field-shrink-guard refused the recurring supersede (prior note ${_prior} chars, this occurrence's note ${#SUMMARY} chars, floor 25%) and the archive-first override did not complete: ${_why}. THIS occurrence's summary is NOT on the goal record; the note there is the PRIOR occurrence's. Nothing was overwritten. To land it without --override-shrink: re-run this script with a --summary-file of at least ${_floor} chars (25% of ${_prior}), or append it with bash core/scripts/goal-field-append.sh --source ${SOURCE:-world} $GOAL_ID outcome_note <marker> --value-stdin and the summary on stdin. Read the note back afterwards: bash core/scripts/completed-not-closed-slate.sh --show $GOAL_ID --note-chars 400" >&2
+    return 0
+}
+
 # CAPTURE the writer's output instead of letting it stream past. The refusal is
 # an error-JSON the caller must READ to answer "did this actually fail?"
 # (guard-1007), and the old code discarded it and then asserted an outcome it had
@@ -724,7 +812,19 @@ else
     _old_len="$(printf '%s' "$_upd_out" | sed -n 's/.*"old_len"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
     [[ -z "$_old_len" ]] && _old_len="$(printf '%s' "$_upd_out" | sed -n 's/.*would shrink it from \([0-9][0-9]*\) chars.*/\1/p' | head -n 1)"
 
-    if [[ "$_upd_out" == *field_shrink_blocked* || "$_upd_out" == *field-shrink-guard* ]]; then
+    _ce_shrink_refused=0
+    [[ "$_upd_out" == *field_shrink_blocked* || "$_upd_out" == *field-shrink-guard* ]] && _ce_shrink_refused=1
+
+    if [[ "$_ce_shrink_refused" -eq 1 && "${_CE_SUPERSEDING:-0}" -eq 1 ]]; then
+        _ce_over_floor
+    elif [[ "$_ce_shrink_refused" -eq 1 && "$_rec" -eq 1 && "$_ach" -ge 2 ]]; then
+        # A RECURRING goal past its first occurrence whose write was refused WITHOUT
+        # the supersede having been composed (the probe saw no note and one was
+        # there at the write). The one-shot assertion below does not hold: there the
+        # longer note is the goal's narrative, here it can be a PRIOR occurrence's,
+        # and only its own stamp says which (guard-5049, amended 2026-10-21).
+        echo "$PREFIX ⚠ outcome_note on $GOAL_ID was NOT updated: field-shrink-guard declined this ${#SUMMARY}-char summary because a LONGER note (${_old_len:-unknown} chars) is on the record, and on a recurring goal that note is not necessarily this occurrence's. Compare its last $CE_AUTO_MARK achievedCount with the goal's current count (${_ach}): a lower number means THIS occurrence's summary is NOT on the record. Nothing was overwritten. Do NOT re-run with --override-shrink. To land it: bash core/scripts/goal-field-append.sh --source ${SOURCE:-world} $GOAL_ID outcome_note <marker> --value-stdin with the summary on stdin. To see the note: bash core/scripts/completed-not-closed-slate.sh --show $GOAL_ID --note-chars 400" >&2
+    elif [[ "$_ce_shrink_refused" -eq 1 ]]; then
         # NOT A FAILURE TO REPORT AS ONE ( defect 2, guard-5049). The
         # gate refused precisely BECAUSE a longer note is already on the record,
         # so "the narrative is NOT on the record" was false BY CONSTRUCTION here

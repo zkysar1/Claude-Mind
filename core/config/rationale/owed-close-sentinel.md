@@ -61,7 +61,7 @@ A slot with no re-arming producer is exposed to every WM maintenance path. Two w
 - **A re-verify of an already-closed goal** writes the slot again. If state-update does not follow, the battery lists a close that is not really owed; the diary check in step 2 of the dispatch text is what tells the cases apart.
 - **A stale slot** (the goal's close finished by hand, or abandoned) is cleared by hand with `echo null | bash core/scripts/verified-wm-set.sh pending_close_owed`, noting why in the diary.
 - **Live effect of the reset list** needs the daemon to run the new `wm_write.py` (restart or promotion). The prune list is read from the config inside the request handler.
-- **Other reducer-written sentinels have the same merge exposure.** Measured on cc-09 with the real `merge_wm` (reducer `None`, Body holding a stale copy): `pending_phase_6_spark` and `blocked_sleep_until` are re-delivered, as is an unregistered control slot; `pending_close_owed` stays cleared. The exemption covers this slot only.
+- **Other reducer-written sentinels have the same merge exposure.** Measured with the real `merge_wm` (reducer `None`, Body holding a stale copy): `pending_phase_6_spark` and `blocked_sleep_until` are re-delivered, as is an unregistered control slot; `pending_close_owed` stays cleared. The exemption covers this slot only.
 
 ## Cross-references
 

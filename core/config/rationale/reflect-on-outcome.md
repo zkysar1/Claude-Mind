@@ -41,7 +41,7 @@ bare read as a CONTROL in the same block: if the bare read is non-empty and the
 as-of read is zero, the divergence is 100% BY CONSTRUCTION — report "the as-of
 supplementary read was unusable" and do NOT log it as an ABC antecedent. Only a
 divergence that survives that comparison is the high-value antecedent described
-above. Measured 2026-08-14 (echo, cc-03): category `npc-believability` returned
+above. Measured 2026-08-14 (echo): category `npc-believability` returned
 22/40 at `--depth medium` and 0/0 with `--as-of 2026-08-09T15:14:56`, while
 guard-120 (created 2026-04-15, still active) proves records existed at T.
 
@@ -69,7 +69,7 @@ work keys on the ARTIFACT rather than on the elected call: refuse an ABC
 antecedent whose evidence cites an `--as-of` retrieval with a zero supplementary
 array unless a same-turn bare read of the same category is cited too — the shape
 `zero-count-gate.py` already uses for statistical negations. Relayed as sq-013
-from g-115-7106 (2026-09-05, alpha worker Body, cc-07); durable copy in findings
+from g-115-7106 (2026-09-05, alpha worker Body); durable copy in findings
 `msg-20260905-001450-alpha-5327`.
 
 The guardrail-protocol conflict detector flags this step's `retrieve.sh --as-of`
@@ -140,7 +140,7 @@ Both override blocks tell the reader to consult `outcome_detail`,
 accepts a record carrying none of the three, so nothing at write time forces the
 placement, and the writers are LLMs rather than a schema validator.
 
-Measured 2026-09-04 (bravo, hostname cc-05, uname -r 6.8.0-138-generic) on two
+Measured 2026-09-04 (bravo, uname -r 6.8.0-138-generic) on two
 hypotheses formed by the SAME author on the SAME day, 2026-08-05:
 
 | record | `measurement_channel` / `resolution_criteria` / `premortem` | where the content actually is |

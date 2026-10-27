@@ -90,7 +90,7 @@ deliberately not counted: it declares a container, not a case.
 
 ## Provenance — registration is PENDING, and deliberately so
 
-Forged from `gap-050` by the alpha **worker Body** on cc-10, 2026-09-03.
+Forged from `gap-050` by the alpha **worker Body** on 2026-09-03.
 
 This file is intentionally **not yet tagged `forged: true`** and is **not yet in
 `world/forged-skills.yaml`**. Those two must land TOGETHER, in one reducer

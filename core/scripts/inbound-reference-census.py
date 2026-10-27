@@ -97,7 +97,7 @@ from _paths import WORLD_DIR, agents_root, resolve_file_path  # noqa: E402
 #
 # `meta` is a short, common directory NAME as well as one of this deployment's
 # two external configured roots, so a bare `meta/` alternative matches the tail
-# of unrelated real paths. Measured 2026-07-31 (bravo, cc-05) across the full
+# of unrelated real paths. Measured 2026-07-31 (bravo) across the full
 # census corpus: bare matched 48 refs, guarded 45, and all 3 of the difference
 # were fabrications, confirmed by reading the source text —
 #

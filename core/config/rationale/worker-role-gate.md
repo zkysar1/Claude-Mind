@@ -5,7 +5,7 @@ The SKILL.md keeps the imperative; the narrative and the measurements live here.
 
 ## The incident the gate exists for (g-115-5664)
 
-Measured 2026-08-10 on cc-08: `goal-selector` offered a WORKER Body g-001-05
+Measured 2026-08-10 on a fleet box: `goal-selector` offered a WORKER Body g-001-05
 "Run hippocampal replay" (skill `/replay --sharp-wave`) as the top pick, with
 the drain-lane banner reading verbatim:
 
@@ -58,7 +58,7 @@ the third state.
 
 `skill` is argparse `REMAINDER` (deliberately — guard-920: the production arg
 shape is the skill field verbatim, args and all). So a TRAILING `--role` is
-swallowed as skill text. Measured on cc-10, 2026-09-04:
+swallowed as skill text. Measured on a fleet box, 2026-09-04:
 
 | invocation | stdout | rc |
 |---|---|---|
@@ -94,7 +94,7 @@ The Phase 1 call judges the **scored row**. On a worker that row's
 select-time gate sits downstream of a filter that already removed everything it
 could catch.
 
-Measured 2026-09-05 (alpha, cc-13, own-cloud), one worker pass:
+Measured 2026-09-05 (alpha, own-cloud), one worker pass:
 
 | population | count |
 |---|---|
@@ -108,7 +108,7 @@ Measured 2026-09-05 (alpha, cc-13, own-cloud), one worker pass:
 
 The mechanism is `goal-selector.py`'s
 `_skip_reducer_only = (_role != ROLE_REDUCER)`, which drops reducer-only rows
-before emission. So the 100%-null corpus cc-08 and cc-10 both measured is not
+before emission. So the 100%-null corpus that two boxes both measured is not
 evidence that the field is unwritten — 61 goals carry it — nor that the
 pass-through is broken. It is the filter working. Read that way, the goal's
 original title ("non-deterministic … so the worker role gate's input is
@@ -124,7 +124,7 @@ record again.
 The claim response is the fix's input because it is the whole record, verified
 rather than assumed (guard-4003 — a criterion that asks a store for a field it
 does not carry is unsatisfiable forever and fails as a plausible "not yet"). On
-cc-13 the same date, a real claim response returned 25 keys against 28 in the
+a worker box the same date, a real claim response returned 25 keys against 28 in the
 store record; the only three absent were the query wrapper's own
 `asp_id`/`goal_id`/`source`, i.e. **zero goal fields dropped**.
 
@@ -136,7 +136,7 @@ executable backing is the shape guard-399 forbids.
 **Fail-open is deliberate and load-bearing.** An unreadable response, a
 non-dict, or an unrecognised role value all return `undetermined` / rc 0. The
 corpus is ~100% unstamped, so a fail-closed default would fence off nearly every
-goal a worker could legitimately take — the severity finding cc-08 already made
+goal a worker could legitimately take — the severity finding an earlier measurement already made
 against the fail-closed form of this criterion. Only an explicit `reducer`
 refuses.
 
@@ -156,7 +156,7 @@ field is unset and it is usually skill-less. So the bridge answers `undetermined
 on exactly the population a worker can **structurally never claim from its box**.
 
 The structure, measured 2026-09-11 (relayed by the alpha reducer at spark
-replay, from worker Bodies cc-07/08/09/13 and desktop-host, 2026-09-06..11):
+replay, from worker Bodies on four boxes and a desktop host, 2026-09-06..11):
 
 | fact | value |
 |---|---|
@@ -174,7 +174,7 @@ take the next candidate, file nothing, do not burn a select cycle).
 
 **The key is claim-holding, deliberately NOT role.** A worker co-resident on the
 claim box CAN claim the goal (g-001-06 closed `completed_by_role=worker` from
-cc-08, 2026-08-31). Keying the gate on "is the reader a worker?" would fence the
+a worker box, 2026-08-31). Keying the gate on "is the reader a worker?" would fence the
 majority direction — the goal is reachable from exactly the box the worker is
 sitting on — so the predicate is "does THIS box hold the agent's live runner
 claim?", and the role/skill logic runs on the box that holds it.
@@ -276,18 +276,18 @@ Phase 1 used to have a worker read an `undetermined` row's record with
 same record again from the claim response. `undetermined` is the common
 verdict: 919 of 938 live candidates name no skill (above), so the bridge
 declines on most rows. Measured 2026-10-02 on the zc worker Bodies, after the
-cc-04 reducer lapse, from transcripts (tool, script and flag names and goal ids
+reducer lapse, from transcripts (tool, script and flag names and goal ids
 only) and the Body traces:
 
 - One model call took 33 to 735 s, so every read before the claim cost minutes.
-- Select-walk to claim took 22.4 min on zc-02 and 12.0 min on zc-08; zc-04 had
+- Select-walk to claim took 22.4 min on one box and 12.0 min on another; a third had
   no claim after 46 min. Over 31 episodes the median was 10 tool calls from
   select-walk to claim (g-375-110 note g110-baseline-1002).
-- Convergence: g-115-8602 drew three alpha workers in 35 min. zc-06 read it at
-  00:43:49, another worker session closed it at 01:09:27, and zc-08 claimed it
+- Convergence: g-115-8602 drew three alpha workers in 35 min. The first worker read it at
+  00:43:49, another worker session closed it at 01:09:27, and a third worker claimed it
   at 01:12:47 off its 01:00:45 walk. A row nobody has claimed is visible to
   every walk, so each sibling's read bought nothing.
-- Double reading: zc-08 ran `--full` on g-115-8602 before its claim (01:03:36)
+- Double reading: the third worker ran `--full` on g-115-8602 before its claim (01:03:36)
   and again after it (01:14:21).
 
 The read before the claim existed so that no worker EXECUTES a reducer-only

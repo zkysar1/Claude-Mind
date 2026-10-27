@@ -382,7 +382,7 @@ Trigger evolution check — the system evaluates its own strategy and generates 
    # ⚠ 2.75a/b/c POPULATION IS THE STORE, NEVER Step 1's `asp.goals` — that is
    # aspirations-compact-SUMMARY.json, a goal-capped ACTIVITY projection carrying only
    # recurring/started/blocked goals, so "all non-recurring terminal" reads TRUE for any
-   # un-started backlog and 2.75a archives it unguarded. Measured 2026-09-11 echo/cc-03:
+   # un-started backlog and 2.75a archives it unguarded. Measured 2026-09-11 echo:
    # 21 of 27 active flagged archive from the summary (asp-335: 0 in array vs 33 live in
    # store) incl. every product lane; 0 archive/demote/relocate from store. guard-4963/3694.
    Bash: aspirations-read.sh --source world --active (then --source agent)
@@ -722,10 +722,8 @@ Trigger evolution check — the system evaluates its own strategy and generates 
    # 3.5e: Cost-benefit review — flag underperforming steps
    FOR EACH convention step:
        IF step has been active for 20+ goals AND rarely helpful (efficiency ratio < 0.1):
-           Write to agents/<agent>/session/pending-questions.yaml:
-               question: "Convention step '{step_title}' in {convention} has run {times} times but rarely prevents failures. Remove?"
-               default_action: "Will remove after 1 more evolution cycle if no improvement"
-               status: pending
+           Bash: pending-questions-add.sh --id pq-convstep-{step_slug} --aspiration {evolve_asp} --question "Convention step '{step_title}' in {convention} has run {times} times but rarely prevents failures. Remove?" --default-action "Will remove after 1 more evolution cycle if no improvement"
+           # evolve_asp = strategy.goals.target_aspiration
 
    # 3.5f: Log health snapshot
    echo '{"date":"<today>","event":"convention_health_audit","details":"pre_steps:{N} post_steps:{N} utilization_flags:{flag_count} gap_candidates:{gap_count} pending_proposals:{pending_count}","trigger_reason":"evolve-convention-audit"}' | bash core/scripts/evolution-log-append.sh
@@ -934,10 +932,7 @@ FOR EACH skill in underperforming:
         ELSE:
             # Base skill — cannot retire. Flag for user attention.
             Log: "SKILL ALERT: Base skill {skill.skill} quality {skill.overall} — user review recommended"
-            Write to agents/<agent>/session/pending-questions.yaml:
-                question: "Base skill {skill.skill} has quality {skill.overall}. Should I create a better forged alternative?"
-                default_action: "Monitoring — will create improvement goal if quality drops further"
-                status: pending
+            Bash: pending-questions-add.sh --id pq-skill-{skill.skill} --aspiration {evolve_asp} --question "Base skill {skill.skill} has quality {skill.overall}. Should I create a better forged alternative?" --default-action "Monitoring — will create improvement goal if quality drops further"
 
 # Quality bar tightening: if average skill quality is high, raise expectations
 Bash: skill-evaluate.sh report
@@ -1102,7 +1097,7 @@ three fields above were verified present.)
    - `outcome_stats.confirmed >= 5 AND outcome_stats.accuracy >= 0.90` → graduate to `validated`, increase weight
 
    <!-- The `last_matched is not None` gate on rules 1 and 2 (g-115-3516 SITE 2,
-   applied 2026-08-10 by echo, hostname cc-03, uname -r 6.8.0-136-generic).
+   applied 2026-08-10 by echo, uname -r 6.8.0-136-generic).
    Rule 4 below already carries the g-115-1441 caveat that a count-like field
    reading low means MISSING TRACKING, not pattern failure; rules 1 and 2 read
    the SAME counters with no equivalent gate. That asymmetry is not theoretical
@@ -1131,7 +1126,7 @@ three fields above were verified present.)
    guard-2475 constraint recorded on g-115-3516 before attempting it. -->
 
    <!-- ⚠ RULE 4's STATED REASON IS FALSIFIED — ITS CONCLUSION STILL STANDS.
-   Re-measured 2026-08-10 (echo, cc-03, `--all`): the strikethrough below says
+   Re-measured 2026-08-10 (echo, `--all`): the strikethrough below says
    "Pattern-signature records have no `utilization` block at all" and enumerates a
    field list without it. That is no longer true. 86 of 94 records carry a
    `utilization` block and ALL 86 carry `retrieval_count` (keys: retrieval_count,
@@ -1214,7 +1209,7 @@ For each `recommendation` in {retire, tighten, widen, investigate, inert_candida
    The store is daily-rotated into `gate-firings-YYYY-MM-DD.jsonl` siblings and
    `_load_firings` reads the family, so grepping the bare `gate-firings.jsonl`
    this step named until 2026-09-02 returns a FALSE ABSENCE that reads exactly
-   like a genuine "no firings" (echo cc-03 2026-09-02: `domain-suite-gate` 0 vs
+   like a genuine "no firings" (echo 2026-09-02: `domain-suite-gate` 0 vs
    **480**, `worker-ref-report-check` 0 vs **5** — yet `store-dupe-warn` has 6,064
    rows in the bare file, so the absence is GATE-SPECIFIC; cost six probes).
    `_load_firings`'s own g-328-38 comment still claims it resolves to exactly
@@ -1225,10 +1220,10 @@ For each `recommendation` in {retire, tighten, widen, investigate, inert_candida
    a timeout or non-zero rc is a REAL fault (measured: `worker-ref-report-check`
    3/3 genuine, g-115-8611; `domain-suite-gate` had BOTH fields absent on 10/10 —
    UNDETERMINED, not clean, guard-1675 — g-115-8355).
-   Measured 2026-08-21 (zeta, cc-02, 6.8.0-137-generic): **120 of 120**
+   Measured 2026-08-21 (zeta, 6.8.0-137-generic): **120 of 120**
    `store-dupe-warn` fail_open records carry `extra.reason: JSONDecodeError`.
    `gate_error` — the field the emitted reason tells you to inspect, ABSENT
-   from all 119 records on 2026-08-11 (echo, cc-03) — now exists on exactly
+   from all 119 records on 2026-08-11 (echo) — now exists on exactly
    ONE, and it CORROBORATES the decline (`Expecting value: line 1 column 1`,
    i.e. empty stdin). Its arrival does not make this marker stale; it supplies
    the evidence the marker had to infer. (guard-1675: an absent field is not

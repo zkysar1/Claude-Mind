@@ -407,7 +407,7 @@ def cmd_stats(out):
         # Absent index is the DEGRADED state, not a non-answer: with the fleet
         # flags ON this box serves token-only retrieval, so the capability
         # verdict must be present on every box, provisioned or not (2026-08-21
-        # cc-13: 5/7 known-target paraphrase misses with nothing reporting it).
+        # on a fleet box: 5/7 known-target paraphrase misses with nothing reporting it).
         print(json.dumps({"op": "stats", "exists": False, "out": str(out),
                           "channel": "DEAD",
                           "channel_reason": "index absent on this box -- "

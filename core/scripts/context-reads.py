@@ -23,10 +23,23 @@ Session scoping:
   left for a caller with no session id or no per-session dir; there a new
   session auto-clears the previous one's data. This prevents gating files that
   are NOT in the current context window.
+
+Engine split (g-115-12620 u21):
+  Every subcommand now DELEGATES to `context_reads.py` (the underscore twin) —
+  an importable, side-effect-free engine that also serves the daemon's
+  POST /v1/hooks/eval. This file keeps the process-shaped parts that belong to
+  a short-lived hook subprocess: the 10 s self-destruct timer (Windows does
+  not propagate SIGTERM from a killed bash parent to the Python child), the
+  stdout/stderr reconfigure, the argparse surface, and the module-level path
+  constants below — which double as the live oracle surface the exec-loaders
+  and tests read (TRACKED_PREFIXES, TRACKED_FILES, ADVISORY_EXTRA_PREFIXES,
+  PROJECT_ROOT, WORLD_DIR, the 1-arg predicates, read_tracker, read_provenance,
+  _read_tracker_split). Those constants are built from the SAME `_paths` values
+  as the engine's module-level Scope (_SCOPE), so the oracle and the behaviour
+  agree by construction.
 """
 
 import argparse
-import datetime
 import os
 import sys
 import threading
@@ -49,6 +62,8 @@ from _paths import (
     PROJECT_ROOT, WORLD_DIR, AGENT_DIR, CONFIG_DIR, AGENT_NAME, agent_session_dir,
     read_agent_conf,
 )
+
+import context_reads as _engine
 
 SESSION_DIR = AGENT_DIR / "session" if AGENT_DIR else None
 CONVENTIONS_DIR = CONFIG_DIR / "conventions"
@@ -77,13 +92,7 @@ def tracker_path(session_id=None):
     the Read/Edit hooks get no Body env from bash-agent-inject.py (it only
     prepends env to Bash-TOOL commands). The session is detected from its dir.
     """
-    if SESSION_DIR is None:
-        return None
-    if session_id and AGENT_NAME:
-        body_dir = agent_session_dir(AGENT_NAME, session_id)
-        if body_dir.is_dir():
-            return body_dir / "body-context-reads.txt"
-    return SESSION_DIR / "context-reads.txt"
+    return _engine.tracker_path(_SCOPE, session_id)
 
 SESSION_HEADER_PREFIX = "#session:"
 
@@ -126,7 +135,12 @@ PARTIAL_PREFIX = "#partial:"
 # prefix is only excluded by being excluded EXPLICITLY.
 PROVENANCE_PREFIX = "#prov:"
 
-# Scope filter: only these path prefixes are tracked
+# Scope filter: only these path prefixes are tracked. Kept as literal constants
+# (not just aliases of _SCOPE) for two consumers: the fast-path scope test reads
+# them as the live oracle for the wrappers' pure-bash necessary-condition
+# filter, and test_context_reads_compact_summary_tracked.py greps THIS file for
+# the TRACKED_FILES literal (the anti-drift pin). Both are built from the same
+# `_paths` values as _SCOPE, so the oracle and the engine agree by construction.
 TRACKED_PREFIXES = [
     str(CONFIG_DIR),
     str(PROJECT_ROOT / ".claude" / "skills"),
@@ -156,7 +170,7 @@ if WORLD_DIR:
 # active_count, strategic-scan S1 reviewed zero recurring goals, S3/S4a computed
 # over an empty list — each reporting a clean pass (the rb-245 vacuous-zero
 # family, sitting on a loader most major loop phases depend on). Measured
-# 2026-08-11 (zeta, hostname cc-02, uname -r 6.8.0-136-generic) with a positive
+# 2026-08-11 (zeta, uname -r 6.8.0-136-generic) with a positive
 # control: check-file on aspirations-compact.json printed 60 bytes while
 # check-file on aspirations-compact-summary.json printed 0, same session, same
 # tracker state, only the filename differing.
@@ -196,22 +210,60 @@ ADVISORY_EXTRA_PREFIXES = [
     str(PROJECT_ROOT / "core" / "scripts"),
 ]
 
+# The string constants the subcommands document against. The engine owns the
+# live values (it is the code path); the CLI aliases them so an exec-loader
+# that reads them off this module sees the same values.
+PROVENANCE_KINDS = _engine.PROVENANCE_KINDS
+DELIBERATE_RETRIEVAL_KINDS = _engine.DELIBERATE_RETRIEVAL_KINDS
+DEFAULT_PULSE_THRESHOLD = _engine.DEFAULT_PULSE_THRESHOLD
+PULSE_ADVISORY = _engine.PULSE_ADVISORY
+
+
+def _write_roots():
+    """AGENT_WRITE_PATH roots for the RECORDER's product-repo tier ().
+
+    Computed ONCE at import: the conf is written once at /start and never
+    changes for the agent's life, so freezing is behaviour-identical to the
+    pre-split per-call re-read. Fail-open to () on any resolution problem
+    (today's behaviour: not recorded), mirroring the original bare except.
+    """
+    try:
+        from _path_roots import compute_allowed_roots
+        return tuple(root for label, root
+                     in compute_allowed_roots("", read_agent_conf())
+                     if label == "AGENT_WRITE_PATH")
+    except Exception:
+        return ()
+
+
+# The module-level Scope the CLI delegates to: ONE agent (the `_paths` binding),
+# built ONCE from the `_paths` constants. The daemon never uses this object — it
+# builds a per-request Scope from ctx.paths (the AgentPathResolver result),
+# because it serves many agents from one process (see context_reads.Scope).
+_SCOPE = _engine.Scope(
+    project_root=PROJECT_ROOT,
+    world_dir=WORLD_DIR,
+    agent_dir=AGENT_DIR,
+    agent_name=AGENT_NAME,
+    agent_write_roots=_write_roots(),
+)
+
 
 def normalize_path(file_path):
-    """Resolve a file path to an absolute, normalized string."""
-    # SEPARATOR NORMALIZATION MUST PRECEDE resolve() (). Claude Code
-    # sends file_path in NATIVE form, so on Windows every path arrives
-    # backslashed. Resolving FIRST and replacing after is too late: on a POSIX
-    # Path implementation a backslashed string has no separators at all, so it
-    # parses as ONE relative filename component and resolve() glues CWD onto the
-    # front — yielding <cwd>/<whole-path> which matches no tracked prefix. The
-    # read is then dropped silently at rc=0, and the read-before-edit advisory
-    # it feeds inverts from never-firing to always-firing (a 100% false-positive
-    # banner, which read-before-edit.md Rule 4 calls worse than a silent one).
-    # The trailing replace is still required for WindowsPath's backslash output.
-    p = Path(str(file_path).replace("\\", "/")).resolve()
-    # Forward slashes are the canonical form — all tracker lookups depend on this
-    return str(p).replace("\\", "/")
+    """Resolve a file path to an absolute, normalized string.
+
+    SEPARATOR NORMALIZATION MUST PRECEDE resolve() (g-240-105). Claude Code
+    sends file_path in NATIVE form, so on Windows every path arrives
+    backslashed. Resolving FIRST and replacing after is too late: on a POSIX
+    Path implementation a backslashed string has no separators at all, so it
+    parses as ONE relative filename component and resolve() glues CWD onto the
+    front — yielding <cwd>/<whole-path> which matches no tracked prefix. The
+    read is then dropped silently at rc=0, and the read-before-edit advisory
+    it feeds inverts from never-firing to always-firing (a 100% false-positive
+    banner, which read-before-edit.md Rule 4 calls worse than a silent one).
+    The trailing replace is still required for WindowsPath's backslash output.
+    """
+    return _engine.normalize_path(file_path)
 
 
 def is_in_scope(normalized):
@@ -223,14 +275,7 @@ def is_in_scope(normalized):
     dedup-blocked. The advisory uses is_in_scope_advisory (wider) and the
     recorder is_in_scope_record (widest) instead.
     """
-    for tf in TRACKED_FILES:
-        if normalized == tf.replace("\\", "/"):
-            return True
-    for prefix in TRACKED_PREFIXES:
-        norm_prefix = prefix.replace("\\", "/")
-        if normalized.startswith(norm_prefix):
-            return True
-    return False
+    return _engine.is_in_scope(_SCOPE, normalized)
 
 
 def is_in_scope_advisory(normalized):
@@ -241,12 +286,7 @@ def is_in_scope_advisory(normalized):
     dedup gate (cmd_gate) deliberately does NOT call this — see the
     ADVISORY_EXTRA_PREFIXES comment (g-115-2210) for the re-read-block rationale.
     """
-    if is_in_scope(normalized):
-        return True
-    for prefix in ADVISORY_EXTRA_PREFIXES:
-        if normalized.startswith(prefix.replace("\\", "/")):
-            return True
-    return False
+    return _engine.is_in_scope_advisory(_SCOPE, normalized)
 
 
 def is_in_scope_record(normalized):
@@ -272,34 +312,12 @@ def is_in_scope_record(normalized):
     this tier is therefore empty. Widen this tier into either root and that
     predicate must switch to this function in the same change.
     """
-    if is_in_scope_advisory(normalized):
-        return True
-    try:
-        from _path_roots import compute_allowed_roots, is_under
-        if any(is_under(normalized, normalize_path(g))
-               for g in (PROJECT_ROOT, WORLD_DIR) if g):
-            return False
-        roots = compute_allowed_roots("", read_agent_conf())
-        return any(is_under(normalized, normalize_path(root))
-                   for label, root in roots if label == "AGENT_WRITE_PATH")
-    except Exception:
-        return False  # today's behaviour: not recorded
+    return _engine.is_in_scope_record(_SCOPE, normalized)
 
 
 def _read_raw_lines(session_id=None):
     """Read tracker file, return (session_id_or_None, [path_lines])."""
-    tp = tracker_path(session_id)
-    if tp is None or not tp.exists():
-        return None, []
-    lines = tp.read_text(encoding="utf-8").strip().splitlines()
-    if not lines:
-        return None, []
-    stored_sid = None
-    path_lines = lines
-    if lines[0].startswith(SESSION_HEADER_PREFIX):
-        stored_sid = lines[0][len(SESSION_HEADER_PREFIX):]
-        path_lines = lines[1:]
-    return stored_sid, path_lines
+    return _engine._read_raw_lines(_SCOPE, session_id)
 
 
 def _read_tracker_split(session_id=None):
@@ -311,26 +329,7 @@ def _read_tracker_split(session_id=None):
     there it is still the ONLY mechanism that clears a previous session's
     entries — do not remove it.
     """
-    stored_sid, path_lines = _read_raw_lines(session_id)
-
-    if session_id and stored_sid and session_id != stored_sid:
-        tp = tracker_path(session_id)
-        if tp is not None and tp.exists():
-            tp.unlink()
-        return set(), set()
-
-    full, partial = set(), set()
-    for line in path_lines:
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith(PROVENANCE_PREFIX):
-            continue  # provenance markers are not path reads — see PROVENANCE_PREFIX
-        if line.startswith(PARTIAL_PREFIX):
-            partial.add(line[len(PARTIAL_PREFIX):])
-        else:
-            full.add(line)
-    return full, partial
+    return _engine.read_tracker_split(_SCOPE, session_id)
 
 
 def read_tracker(session_id=None):
@@ -341,7 +340,7 @@ def read_tracker(session_id=None):
     ranged peek. Advisory consumers want _read_tracker_split() instead, which
     hands back both sets so they can tell "never opened" from "opened in part".
     """
-    return _read_tracker_split(session_id)[0]
+    return _engine.read_tracker(_SCOPE, session_id)
 
 
 def append_tracker(normalized, session_id=None, partial=False):
@@ -350,54 +349,12 @@ def append_tracker(normalized, session_id=None, partial=False):
     partial=True writes the entry behind PARTIAL_PREFIX so it is visible to the
     advisory but invisible to the blocking dedup gate.
     """
-    if SESSION_DIR is None:
-        return  # No agent bound
-
-    entry = (PARTIAL_PREFIX + normalized) if partial else normalized
-    tp = tracker_path(session_id)
-    # The per-Body tracker lives under sessions/<unitKey>/ (created by /start
-    # FORK-BODY); the agent-wide tracker under session/. Guard the parent dir so
-    # a torn-down dir is a no-op rather than a crash.
-    if tp is None or not tp.parent.is_dir():
-        return
-
-    _append_line(tp, entry, session_id)
-
-
-def _append_line(tp, entry, session_id):
-    """Append one already-composed line, creating the header on a new tracker.
-
-    APPEND-CHEAP BY CONTRACT (guard-875): the steady-state path is a single
-    open(..., "a") + write — never a read of the whole file. This runs from
-    PostToolUse hooks on every Read and every fetch, and the tracker is
-    append-only, so an unbounded read here would be O(filesize) per tool call.
-    Callers that need to SEARCH the tracker (provenance-check) pay that read
-    once, on an explicit query, off the hook path.
-    """
-    if not tp.exists() or tp.stat().st_size == 0:
-        # New tracker — write session header + first entry
-        header = f"{SESSION_HEADER_PREFIX}{session_id}\n" if session_id else ""
-        tp.write_text(header + entry + "\n", encoding="utf-8")
-    else:
-        with open(tp, "a", encoding="utf-8") as f:
-            f.write(entry + "\n")
+    _engine.append_tracker(_SCOPE, normalized, session_id, partial=partial)
 
 
 def append_provenance(kind, value, session_id=None, when=None):
     """Record one non-file retrieval (url / search / node / board) this session."""
-    if SESSION_DIR is None:
-        return
-    tp = tracker_path(session_id)
-    if tp is None or not tp.parent.is_dir():
-        return
-    ts = when or datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-    # Newlines would forge extra entries; pipes are the field separator for the
-    # first two fields only, so they are safe inside the value itself.
-    value = str(value).replace("\r", " ").replace("\n", " ").strip()
-    kind = str(kind).replace("|", "-").strip()
-    if not value:
-        return
-    _append_line(tp, f"{PROVENANCE_PREFIX}{kind}|{ts}|{value}", session_id)
+    _engine.append_provenance(_SCOPE, kind, value, session_id=session_id, when=when)
 
 
 def read_provenance(session_id=None):
@@ -406,291 +363,12 @@ def read_provenance(session_id=None):
     Shares _read_raw_lines with the path lanes, but deliberately does NOT go
     through _read_tracker_split — that function's job is to drop these.
     """
-    stored_sid, path_lines = _read_raw_lines(session_id)
-    if session_id and stored_sid and session_id != stored_sid:
-        return []          # stale tracker; the split-reader owns deleting it
-    out = []
-    for line in path_lines:
-        line = line.strip()
-        if not line.startswith(PROVENANCE_PREFIX):
-            continue
-        body = line[len(PROVENANCE_PREFIX):]
-        parts = body.split("|", 2)
-        if len(parts) == 3:
-            out.append((parts[0], parts[1], parts[2]))
-    return out
+    return _engine.read_provenance(_SCOPE, session_id)
 
 
 def remove_from_tracker(normalized, session_id=None):
     """Remove a path from the tracker file if present."""
-    tp = tracker_path(session_id)
-    if tp is None or not tp.exists():
-        return
-    lines = tp.read_text(encoding="utf-8").strip().splitlines()
-    # Preserve session header, filter path lines
-    header_lines = [l for l in lines if l.startswith(SESSION_HEADER_PREFIX)]
-    path_lines = [l for l in lines if not l.startswith(SESSION_HEADER_PREFIX)]
-    # BOTH forms must go. Clearing only the full entry would leave a partial one
-    # behind, and the advisory would then stay silent for a file that has since
-    # been modified — a false all-clear, which is the strictly worse direction
-    # than the false alarm this whole change exists to remove.
-    stale = (normalized, PARTIAL_PREFIX + normalized)
-    remaining = [line for line in path_lines if line.strip() not in stale]
-    if len(remaining) == len(path_lines):
-        return  # Not found, nothing to do
-    all_lines = header_lines + remaining
-    content = ("\n".join(all_lines) + "\n") if all_lines else ""
-    tp.write_text(content, encoding="utf-8")
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: gate
-# ---------------------------------------------------------------------------
-
-def cmd_gate(args):
-    """PreToolUse gate: exit 0 to allow, exit 2 to block with message."""
-    normalized = normalize_path(args.file_path)
-
-    # read_tracker MUST run before is_in_scope — it clears stale cross-session trackers
-    tracked = read_tracker(session_id=args.session_id)
-
-    # NARROW is_in_scope is load-bearing here — do NOT switch this to
-    # is_in_scope_advisory. The block gate must never refuse a core/scripts
-    # whole-file re-read (verify-before-assuming.md re-verify mandate); that
-    # prefix is advisory-only ().
-    if not is_in_scope(normalized):
-        sys.exit(0)  # Not tracked, always allow
-
-    if normalized not in tracked:
-        sys.exit(0)  # First read, allow
-
-    # Already tracked — block with advisory message
-    try:
-        rel = os.path.relpath(normalized, str(PROJECT_ROOT).replace("\\", "/"))
-    except ValueError:
-        rel = normalized
-    print(f"Already in context: {rel} — skip re-reading.")
-    sys.exit(2)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: record
-# ---------------------------------------------------------------------------
-
-def cmd_record(args):
-    """PostToolUse recorder: append path to tracker if in scope.
-
-    --partial marks a ranged (offset/limit/pages) read. Before g-115-3747 the
-    shell hook dropped those reads entirely rather than passing them here.
-    """
-    normalized = normalize_path(args.file_path)
-    partial = bool(getattr(args, "partial", False))
-
-    # split-read MUST run before is_in_scope — it clears stale cross-session trackers
-    full, partial_set = _read_tracker_split(session_id=args.session_id)
-
-    if not is_in_scope_record(normalized):
-        return  # Not tracked (recorder scope: advisory + product repos — )
-
-    if normalized in full:
-        return  # Already at full fidelity; a later ranged peek adds nothing
-
-    if partial:
-        if normalized in partial_set:
-            return  # Already recorded as partial — repeated peeks stay one entry
-        append_tracker(normalized, session_id=args.session_id, partial=True)
-        return
-
-    # A FULL read supersedes any prior partial: drop the stale marker entry so the
-    # dedup gate starts applying (a partial entry is invisible to it by design).
-    if normalized in partial_set:
-        remove_from_tracker(normalized, session_id=args.session_id)
-    append_tracker(normalized, session_id=args.session_id)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: invalidate
-# ---------------------------------------------------------------------------
-
-def cmd_invalidate(args):
-    """PostToolUse invalidator: remove path from tracker if present.
-
-    session_id routes through tracker_path() exactly as `record` and `gate` do
-    (g-115-3764). Without it invalidation always targeted the AGENT-WIDE
-    session/context-reads.txt while reads were recorded per-Body, so in a forked
-    Body editing a tracked tree node did NOT clear it: the stale entry survived
-    the edit, `gate` kept BLOCKING re-reads of a file that HAD CHANGED, and
-    `check-file` stayed silent for it. That is the false-all-clear direction —
-    invalidation exists precisely so a mid-session edit re-arms the advisory.
-
-    Latent until a 2nd Body forks (g-306-64: with one Body the routing collapses
-    to the agent-wide file), which is why it sat undetected — and why the
-    single-Body path is pinned alongside the Body path in the tests.
-
-    getattr rather than args.session_id: callers that build a Namespace directly
-    (tests, and any in-process caller) predate this flag, and an AttributeError
-    inside a PostToolUse hook is swallowed — it would silently disable
-    invalidation entirely, which is a worse failure than the one being fixed.
-    """
-    normalized = normalize_path(args.file_path)
-    session_id = getattr(args, "session_id", None)
-
-    # Allow invalidation of individually tracked files (e.g., aspirations-compact.json)
-    for tf in TRACKED_FILES:
-        if normalized == tf.replace("\\", "/"):
-            remove_from_tracker(normalized, session_id)
-            return
-
-    # Only invalidate tree nodes — they change during goal execution.
-    # world/conventions/** are tracked but procedurally stable (no mid-session edits).
-    tree_prefix = str(WORLD_DIR / "knowledge" / "tree").replace("\\", "/")
-    if not normalized.startswith(tree_prefix):
-        return
-
-    remove_from_tracker(normalized, session_id)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: check (batch convention check)
-# ---------------------------------------------------------------------------
-
-def cmd_check(args):
-    """Batch check: print convention file paths NOT yet in tracker."""
-    tracked = read_tracker(session_id=args.session_id)
-
-    for name in args.names:
-        # Framework conventions take priority — continue skips domain fallback.
-        # Without the continue, both framework AND domain paths would print for the same name.
-        conv_path = normalize_path(CONVENTIONS_DIR / f"{name}.md")
-        if conv_path not in tracked and os.path.exists(str(CONVENTIONS_DIR / f"{name}.md")):
-            print(conv_path)
-            continue
-        # Fallback: domain conventions in world/conventions/ (only if no framework match)
-        domain_dir = WORLD_DIR / "conventions"
-        domain_path = normalize_path(domain_dir / f"{name}.md")
-        if domain_path not in tracked and os.path.exists(str(domain_dir / f"{name}.md")):
-            print(domain_path)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: clear
-# ---------------------------------------------------------------------------
-
-def cmd_clear(args):
-    """Delete the tracker file THIS session uses. Session-aware since .
-
-    `--session-id` routes through tracker_path(), so the clear lands on the
-    calling session's own tracker (its per-session file, or the agent-wide one
-    for a session with no per-session dir) — never another session's. That
-    scoping is the point, not an optimisation: on a box where two sessions of
-    one agent coexist, clearing the other's tracker is exactly the
-    cross-session shared-state mutation guard-404 forbids.
-
-    Bare `clear` (no --session-id and no MIND_SID, g-115-8976) keeps the
-    agent-wide behaviour, which is what an operator running the wrapper by hand
-    means.
-
-    WHY THIS BECAME SESSION-AWARE. The docstring here used to argue an explicit
-    per-Body clear was "a Phase-2 concern (worker Bodies don't run PreCompact)".
-    Both halves were wrong by 2026-08-22 and measurably so on cc-08: worker
-    Bodies DO compact (their PreCompact wrote a body-keyed compact-checkpoint.yaml
-    at 12:55), and the agent-wide path this cleared did not exist for ANY agent
-    on the box — every live tracker was a sessions/<SID>/body-context-reads.txt.
-    So the clear ran, found nothing, and left a 135-entry manifest asserting
-    in-context for files the compaction had just evicted. The self-heal the
-    docstring relied on is a CROSS-SESSION header mismatch; it cannot fire
-    within one session, and a compaction never changes the SID.
-    """
-    tp = tracker_path(getattr(args, "session_id", None))
-    if tp is not None and tp.exists():
-        tp.unlink()
-        print(f"[context-reads] cleared tracker: {tp}")
-    else:
-        print(f"[context-reads] no tracker to clear: {tp}")
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: status
-# ---------------------------------------------------------------------------
-
-def cmd_status(args):
-    """Print tracker contents for debugging — this session's tracker ()."""
-    session_id = getattr(args, "session_id", None)
-    stored_sid, _path_lines = _read_raw_lines(session_id)
-    full, partial_set = _read_tracker_split(session_id)
-    if not full and not partial_set:
-        print("Context reads tracker: empty (no files tracked)")
-        return
-    if stored_sid:
-        print(f"Session: {stored_sid}")
-    print(f"Context reads tracker: {len(full)} full, {len(partial_set)} partial")
-    # Marker-stripped by the split above — printing raw lines here would hand
-    # os.path.relpath a "#partial:/abs/path" string and render it as garbage.
-    for path, suffix in ([(p, "") for p in sorted(full)]
-                         + [(p, "  (partial)") for p in sorted(partial_set)]):
-        try:
-            rel = os.path.relpath(path, str(PROJECT_ROOT).replace("\\", "/"))
-        except ValueError:
-            rel = path
-        print(f"  {rel}{suffix}")
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: check-file (arbitrary file path check)
-# ---------------------------------------------------------------------------
-
-def cmd_check_file(args):
-    """Check if file paths are tracked. Print untracked ones (in scope only).
-
-    Default output is unchanged from pre-g-115-3747: a bare path per line, where a
-    partially-read file still counts as "not in context". That contract is
-    load-bearing for the FIVE digest-loader callers (load-loop-digest.sh,
-    load-aspirations-compact.sh, load-tree-summary.sh, load-execute-protocol.sh,
-    load-consolidation-housekeeping.sh) — they do a plain emptiness test on stdout
-    and never parse a prefix, and for them a partly-read digest genuinely does need
-    re-emitting. Only pre-edit-context-gate.sh passes --partial-aware, because only
-    it needs to tell "never opened" apart from "opened, but not all of it".
-    """
-    full, partial_set = _read_tracker_split(session_id=args.session_id)
-    partial_aware = bool(getattr(args, "partial_aware", False))
-
-    for fp in args.file_paths:
-        normalized = normalize_path(fp)
-        # WIDER advisory scope (): the read-before-edit advisory covers
-        # core/scripts framework-code edits, which the narrow is_in_scope omits.
-        if not is_in_scope_advisory(normalized) or normalized in full:
-            continue
-        if partial_aware and normalized in partial_set:
-            print(f"PARTIAL\t{normalized}")
-        else:
-            print(normalized)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: record-prov / provenance-check  (session provenance manifest)
-# ---------------------------------------------------------------------------
-
-# `retrieval` vs `retrieval-auto` is the load-bearing distinction in this tuple,
-# not a taxonomy nicety (). Both are written by retrieve.sh, the
-# framework's unified retrieval entry point. But retrieve.sh has TWO callers with
-# opposite meanings:
-#   retrieval       — an agent DELIBERATELY consulted the stores before acting.
-#   retrieval-auto  — user-prompt-retrieval-inject.sh ran its automatic pre-pass
-#                     on a user message. The model did not ask for this and may
-#                     never read the injected result.
-# The retrieval-floor query below counts only the DELIBERATE kinds. Collapsing
-# the two would make the floor unreachable rather than merely noisy: that hook
-# fires on essentially every substantive non-loop user message, so a floor that
-# accepted `retrieval-auto` as evidence would report "the agent consulted its
-# knowledge" for every session in which a human typed a sentence — passing
-# forever while measuring nothing, which is the failure mode a floor exists to
-# prevent (guard-1760: a checker must not report what it declined to look at as
-# a pass).
-PROVENANCE_KINDS = ("url", "search", "node", "board", "retrieval", "retrieval-auto")
-
-# Kinds that count as the agent having actually consulted something. Everything
-# in PROVENANCE_KINDS except the automatic pre-pass.
-DELIBERATE_RETRIEVAL_KINDS = ("url", "search", "node", "board", "retrieval")
+    _engine.remove_from_tracker(_SCOPE, normalized, session_id)
 
 
 def count_deliberate_retrievals(session_id=None):
@@ -698,55 +376,7 @@ def count_deliberate_retrievals(session_id=None):
 
     Excludes `retrieval-auto` by construction — see DELIBERATE_RETRIEVAL_KINDS.
     """
-    return sum(1 for kind, _ts, _v in read_provenance(session_id=session_id)
-               if kind in DELIBERATE_RETRIEVAL_KINDS)
-
-
-def cmd_retrieval_floor(args):
-    """exit 0 = this session HAS consulted something; exit 1 = zero consultations.
-
-    THE NEGATIVE IS NARROW AND MUST BE READ AS SUCH (guard-4407). The manifest is
-    fed by hooks bound to the Read/WebFetch/WebSearch TOOLS plus retrieve.sh and
-    tree-read.sh. A page pulled with `curl`, a store read with `cat`, or a
-    consultation made before the last manifest reset leaves no entry. So exit 1
-    means "no recorded consultation", never "the agent invented this" — which is
-    why every consumer of this query is ADVISORY and none may refuse a write.
-    """
-    n = count_deliberate_retrievals(session_id=args.session_id)
-    if not args.quiet:
-        print(n)
-    # sys.exit, NOT `return` — main() calls fn(args) and DISCARDS the result, so
-    # a returned code is silently dropped and this query would answer "consulted"
-    # for every session including the empty ones. The exit code IS the answer
-    # here, exactly as in cmd_provenance_check below.
-    sys.exit(0 if n > 0 else 1)
-
-
-# ---------------------------------------------------------------------------
-# Subcommand: retrieval-pulse  ( layer 2 — the zero-retrieval pulse)
-# ---------------------------------------------------------------------------
-#
-# Layer 1 (retrieval-floor-gate.sh) asks "did this session consult ANYTHING
-# before writing to a knowledge store?" — one question, at one moment, on one
-# store class. That leaves the mid-task interior uncovered: a session can run
-# for dozens of substantive tool calls, drift a long way from what it last
-# checked, and never touch a knowledge store at all — so the floor never fires
-# and nothing else is watching.
-#
-# The pulse is the interior counter. It counts consecutive substantive tool
-# calls with NO new deliberate consultation and, at the threshold, emits one
-# advisory naming the count and the nearest retrieve-before-deciding decision
-# points, then resets.
-#
-# IT MUST REUSE count_deliberate_retrievals AND NEVER RE-COUNT THE MANIFEST.
-# The layer-1 author recorded this as the design constraint the spec did not
-# anticipate: `retrieval-auto` (the UserPromptSubmit auto pre-pass) fires on
-# essentially every substantive user message, so a pulse that reset on injected
-# retrievals would reset constantly and measure nothing — the same
-# unreachable-gate failure the floor's DELIBERATE_RETRIEVAL_KINDS split exists
-# to prevent (guard-1760).
-
-DEFAULT_PULSE_THRESHOLD = 15
+    return _engine.count_deliberate_retrievals(_SCOPE, session_id)
 
 
 def pulse_state_path(session_id=None):
@@ -763,124 +393,112 @@ def pulse_state_path(session_id=None):
     return t.with_name(t.stem + "-pulse.txt")
 
 
-def _read_pulse_state(path):
-    """(last_n, streak) from the one-line state file; (0, 0) on any problem.
+# ---------------------------------------------------------------------------
+# Subcommand wrappers — print the engine's captured streams, exit with its code
+# ---------------------------------------------------------------------------
 
-    Plain text, not JSON, matching the sibling tracker's format — and so that a
-    truncated or hand-mangled file degrades to a reset rather than an exception
-    on a hook path that must never raise.
+def _run(fn, *args, **kwargs):
+    """Run an engine run_*(scope, ...) and replay its (rc, out, err) on this
+    process's streams. The engine never prints or exits; this is the single
+    place a result becomes stdout/stderr + SystemExit."""
+    rc, out, err = fn(*args, **kwargs)
+    if out:
+        sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    sys.exit(rc)
+
+
+def cmd_gate(args):
+    """PreToolUse gate: exit 0 to allow, exit 2 to block with message."""
+    _run(_engine.run_gate, _SCOPE, args.file_path, session_id=args.session_id)
+
+
+def cmd_record(args):
+    """PostToolUse recorder: append path to tracker if in scope."""
+    _run(_engine.run_record, _SCOPE, args.file_path, session_id=args.session_id,
+         partial=bool(getattr(args, "partial", False)))
+
+
+def cmd_invalidate(args):
+    """PostToolUse invalidator: remove path from tracker if present.
+
+    getattr rather than args.session_id: callers that build a Namespace
+    directly (tests, and any in-process caller) predate the flag, and an
+    AttributeError inside a PostToolUse hook is swallowed — it would silently
+    disable invalidation entirely, which is a worse failure than the one it
+    guards against (the full session-routing rationale is in the engine's
+    run_invalidate).
     """
-    try:
-        parts = path.read_text(encoding="utf-8").split()
-        return int(parts[0]), int(parts[1])
-    except Exception:
-        return 0, 0
+    _run(_engine.run_invalidate, _SCOPE, args.file_path,
+         session_id=getattr(args, "session_id", None))
 
 
-def _write_pulse_state(path, last_n, streak):
-    """Best-effort atomic write. Never raises — this runs inside a PostToolUse hook."""
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text("%d %d\n" % (last_n, streak), encoding="utf-8")
-        tmp.replace(path)
-    except Exception:
-        pass
+def cmd_check(args):
+    """Batch check: print convention file paths NOT yet in tracker."""
+    _run(_engine.run_check, _SCOPE, args.names, session_id=args.session_id)
 
 
-PULSE_ADVISORY = (
-    "[retrieval-pulse] ADVISORY: {n} substantive tool calls this session with no new "
-    "recorded store consultation. If you are about to edit an existing file (point 10), "
-    "file a goal that prescribes a fix (11), run a probe whose empty result authorizes an "
-    "action (12), report a count or census (13), or declare something absent/impossible (8) "
-    "— retrieve first: bash core/scripts/retrieve.sh --category \"<topic>\" --depth shallow. "
-    "Consultations made with cat/curl/grep are invisible to the manifest (guard-4407), so "
-    "this is a prompt to check, never a claim that you have retrieved nothing."
-)
+def cmd_check_file(args):
+    """Check if file paths are tracked. Print untracked ones (in scope only).
+
+    The default-output contract (bare path per line; a partial counts as not
+    in context) is what the FIVE digest-loader callers rely on; only
+    pre-edit-context-gate.sh passes --partial-aware. Full rationale in the
+    engine's run_check_file docstring.
+    """
+    _run(_engine.run_check_file, _SCOPE, args.file_paths,
+         session_id=args.session_id,
+         partial_aware=bool(getattr(args, "partial_aware", False)))
+
+
+def cmd_clear(args):
+    """Delete the tracker file THIS session uses (session-aware since
+    g-115-7188 — rationale in the engine's run_clear)."""
+    _run(_engine.run_clear, _SCOPE,
+         session_id=getattr(args, "session_id", None))
+
+
+def cmd_status(args):
+    """Print tracker contents for debugging — this session's tracker."""
+    _run(_engine.run_status, _SCOPE,
+         session_id=getattr(args, "session_id", None))
+
+
+def cmd_record_prov(args):
+    """PostToolUse: record one non-file retrieval into the session manifest."""
+    _run(_engine.run_record_prov, _SCOPE, args.kind, args.value,
+         session_id=args.session_id)
+
+
+def cmd_retrieval_floor(args):
+    """exit 0 = this session HAS consulted something; exit 1 = zero.
+
+    THE NEGATIVE IS NARROW AND MUST BE READ AS SUCH (guard-4407) — see the
+    engine's run_retrieval_floor docstring; every consumer is ADVISORY.
+    """
+    _run(_engine.run_retrieval_floor, _SCOPE, session_id=args.session_id,
+         quiet=bool(getattr(args, "quiet", False)))
 
 
 def cmd_retrieval_pulse(args):
     """exit 0 = pulse FIRED (advisory printed); exit 1 = silent.
 
-    The exit code IS the answer, as in cmd_retrieval_floor — main() calls fn(args)
-    and discards the return value, so a returned code would be dropped and every
-    tick would read as "fired".
+    The exit code IS the answer (the original sys.exit, not a return, because
+    a return would be discarded by the dispatcher) — see the engine's
+    run_retrieval_pulse docstring for the REUSE count_deliberate_retrievals
+    constraint (g-357-47 layer 2).
     """
-    threshold = args.threshold
-    if threshold is None:
-        try:
-            threshold = int(os.environ.get("RETRIEVAL_PULSE_THRESHOLD", "")
-                            or DEFAULT_PULSE_THRESHOLD)
-        except ValueError:
-            threshold = DEFAULT_PULSE_THRESHOLD
-    if threshold <= 0:          # 0 / negative disables the pulse entirely
-        sys.exit(1)
-
-    path = pulse_state_path(session_id=args.session_id)
-    if path is None:
-        sys.exit(1)
-
-    n = count_deliberate_retrievals(session_id=args.session_id)
-    last_n, streak = _read_pulse_state(path)
-
-    # ANY movement in the deliberate count resets the streak, in EITHER
-    # direction. An increase means the agent consulted something. A DECREASE
-    # means the manifest was cleared (new context window after autocompact), so
-    # the streak that preceded it describes a session that no longer exists —
-    # continuing to count it would fire an advisory about someone else's work.
-    if n != last_n:
-        _write_pulse_state(path, n, 0)
-        sys.exit(1)
-
-    streak += 1
-    if streak >= threshold:
-        _write_pulse_state(path, n, 0)
-        if not args.quiet:
-            print(PULSE_ADVISORY.format(n=streak))
-        sys.exit(0)
-
-    _write_pulse_state(path, n, streak)
-    sys.exit(1)
-
-
-def cmd_record_prov(args):
-    """PostToolUse: record one non-file retrieval into the session manifest."""
-    append_provenance(args.kind, args.value, session_id=args.session_id)
+    _run(_engine.run_retrieval_pulse, _SCOPE, session_id=args.session_id,
+         threshold=getattr(args, "threshold", None),
+         quiet=bool(getattr(args, "quiet", False)))
 
 
 def cmd_provenance_check(args):
-    """Answer 'was this retrieved this session?' — exit 0 yes, 1 no.
-
-    Accepts a URL, a file path, or a tree-node key. File paths are answered from
-    the SAME full/partial sets the read tracker already maintains, so a Read and
-    a WebFetch are queryable through one interface; anything else is answered
-    from the provenance lane.
-    """
-    query = args.query.strip()
-    hits = []
-
-    for kind, ts, value in read_provenance(session_id=args.session_id):
-        if value == query:
-            hits.append((kind, ts, value))
-
-    # File-path lane: a tracked path is provenance too, recorded by the Read hook.
-    full, partial = _read_tracker_split(session_id=args.session_id)
-    normalized = normalize_path(query)
-    if normalized in full:
-        hits.append(("read", "", normalized))
-    elif normalized in partial:
-        hits.append(("read-partial", "", normalized))
-
-    if not hits:
-        if not args.quiet:
-            print(f"NOT RETRIEVED this session: {query}")
-        sys.exit(1)
-
-    if not args.quiet:
-        for kind, ts, value in hits:
-            when = ts or "(this session)"
-            print(f"RETRIEVED\t{kind}\t{when}\t{value}")
-    sys.exit(0)
+    """Answer 'was this retrieved this session?' — exit 0 yes, 1 no."""
+    _run(_engine.run_provenance_check, _SCOPE, args.query,
+         session_id=args.session_id,
+         quiet=bool(getattr(args, "quiet", False)))
 
 
 # ---------------------------------------------------------------------------

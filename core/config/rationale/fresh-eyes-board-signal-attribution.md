@@ -73,7 +73,7 @@ casings — implementing the shape list LITERALLY catches ~12% of them.
 
 
 Relocated VERBATIM from `.claude/skills/fresh-eyes-review/SKILL.md` Phase 2.3b on
-2026-09-03 (bravo, cc-05, g-357-41 iteration). The skill was 66,208 B against a
+2026-09-03 (bravo, g-357-41 iteration). The skill was 66,208 B against a
 65,536 B injection ceiling — over the ceiling a skill reaches the model TRUNCATED,
 so its later content is silently absent, and the `commit-msg` hot-path size gate
 refuses any commit that grows it further. The four measurements below are what the
@@ -84,7 +84,7 @@ Nothing was deleted — read this section before weakening, re-deriving, or
 corrected fire. This is the echo-N=19 finding measured verbatim ("one
 sq-012 self-signal counted twice because its own 10-minute correction
 is a separate post"), which was recorded there and never encoded in
-the predicate. Measured 2026-08-16 (bravo N=58, `hostname` cc-05,
+the predicate. Measured 2026-08-16 (bravo N=58,
 `uname -r` 6.8.0-137-generic) over all 97 self_evolution/self-drift
 findings unread in 30d: survivors 19 → 17, dropping exactly two, BOTH
 ritual corrections — `msg-20260816-165514-bravo-5085` (mine) and
@@ -99,7 +99,7 @@ live population before adoption, never against the motivating example
 (guard-2499).
 The sentence directly above says "match the SUFFIXED forms too", which
 invites building the suffix INTO the pattern; do not. Measured
-2026-08-12 (echo, N=54, cc-03 / Linux 6.8.0-137-generic) on the same
+2026-08-12 (echo, N=54, Linux 6.8.0-137-generic) on the same
 corpus, same run, only the pattern differing: a regex requiring the
 suffix (`fresh[- ]eyes[- ](review|code|tree|program)`) dropped **16 of
 82**, where the anchored form dropped **70 of 82 (85.4%)** — survivors
@@ -107,7 +107,7 @@ suffix (`fresh[- ]eyes[- ](review|code|tree|program)`) dropped **16 of
 `Fresh-eyes <n>-><n>` and `Fresh-eyes N=<k>` shapes named at the top of
 this block carry no suffix at all, so a suffix-requiring pattern misses
 the majority of the receipts the block exists to catch. Measured
-2026-08-01 (alpha, N=21, cc-04, over every self_evolution/self-drift
+2026-08-01 (alpha, N=21, over every self_evolution/self-drift
 finding in the 30d window): opening tokens split **287 lowercase vs 40
 capital** — `fresh-eyes-code` ×267, `FRESH-EYES-CODE` ×40, `Fresh-eyes`
 ×27, `FRESH-EYES` ×13, `fresh-eyes` ×12, `fresh-eyes-review` ×4,
@@ -117,7 +117,7 @@ literal above), plus `Fresh-eyes-TREE`, `fresh-eyes-tree`,
 shape list LITERALLY — which is what a pseudocode literal invites —
 catches ~12% of the receipts it was written to catch.
 This was measured BY this defect firing: alpha's own N=14 receipt
-(`fresh-eyes N=14 (alpha, cc-04): COMPLIES at 42.7%...`, lowercase f)
+(`fresh-eyes N=14 (alpha): COMPLIES at 42.7%...`, lowercase f)
 survived a literal (a-pre) implementation, reached (a0), matched its own
 `alpha` tag, and landed in `board_signals` as a self-evolution signal —
 the exact echo-N=19 convergence above, reproduced one day later by the
@@ -164,7 +164,7 @@ fixture ALSO names exactly one roster agent under a partner's
 authorship — identical tag shape, opposite verdict — so no tag-shaped
 rule can separate rows two and three at all.
 **THE POPULATION IS SMALL AND ITS TAG SHAPES ARE MEASURED** (alpha,
-`hostname` cc-10, `uname -r` 6.8.0-139-generic, 2026-09-10, full
+`uname -r` 6.8.0-139-generic, 2026-09-10, full
 findings corpus 6,057 rows): 23 posts carry `self_evolution` or
 `self-drift`; 4 name the author plus another agent, and 2 are
 partner-authored naming exactly one agent that is not the author. Both
@@ -179,8 +179,8 @@ role.
 ## Why the `--since 30d` window in Phase 2.3b is a no-op
 
 ⚠ **THE `--since 30d` ABOVE IS A NO-OP — this step has never had the 30-day
-window every rule below assumes.** Measured 2026-09-10 (alpha, `hostname`
-cc-10, `uname -r` 6.8.0-139-generic) on the live findings channel: `30d`
+window every rule below assumes.** Measured 2026-09-10 (alpha,
+`uname -r` 6.8.0-139-generic) on the live findings channel: `30d`
 returns all 6,057 posts, i.e. the ENTIRE channel, with exit 0 and no warning,
 while a full naive timestamp filters correctly (287 / 2,800 / 4,985 for
 2026-09-09 / 09-01 / 08-20). A DATE-ONLY value returns **0** rows, equally

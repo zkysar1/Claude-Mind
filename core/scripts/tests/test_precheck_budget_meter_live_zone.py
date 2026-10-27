@@ -35,8 +35,8 @@ from _bash_helpers import BASH  # guard-580: never a bare "bash" argv[0]
 _SCRIPTS = Path(__file__).resolve().parent.parent
 _METER = _SCRIPTS / "aspirations-precheck-budget-meter.sh"
 
-# A deferrable sweep that is NOT retrospection-class. `pending-questions-sweep`
-# (the name the filing goal used) is in _precheck_budget_reserve's
+# A deferrable sweep that is NOT retrospection-class. A sweep such as
+# `parent-supersession-sweep` is in _precheck_budget_reserve's
 # RETROSPECTION_SWEEPS, so a tight-zone drop on it can be legitimately overridden
 # back to 'run' by the reservation -- which would make a 'drop' assertion pass or
 # fail for reasons that have nothing to do with the zone.
