@@ -317,7 +317,7 @@ if [ -z "$SHA" ]; then
     # because the defect class here is a false ok. A stale subject is precisely
     # an unreadable probe wearing a green.
     #
-    # MEASURED BEFORE CHOOSING (2026-08-08, cc-07, 56 repos under /opt/GitHub):
+    # MEASURED BEFORE CHOOSING (2026-08-08, 56 repos under /opt/GitHub):
     #   42 of 56 (75%) would have been verified at the WRONG sha
     #    7 genuinely current — the only calls this gate newly rejects is zero of them
     #    7 on unpushed feature branches (no remote ref; see below)

@@ -2,7 +2,7 @@
 """Handoff currency gate — decide whether boot Step 0.5's ABBREVIATED
 auto-continuation path may run, or must fall through to a full boot.
 
-WHY (g-115-4671, measured fleet-wide 2026-08-08 by zeta on cc-02): boot Step
+WHY (g-115-4671, measured fleet-wide 2026-08-08 by zeta on a fleet box): boot Step
 0.5 sub-step 5 "Delete handoff.yaml (consumed)" is a LOCAL unlink with no
 backend delete. Under own-cloud the S3 object survives the consume, and
 handoff.yaml is in the continuity pull-set, so the NEXT /start re-materializes

@@ -120,6 +120,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -273,13 +274,13 @@ _EXCLUDE_NAMES = {
     #
     # Left out, both sides rewrite it hourly and it both-diverges forever: the
     # sync conflict-skips it every sweep and never self-resolves, so this box's
-    # mirror sits wedged. Measured on cc-02: streak 38 at filing, 797 ~25h
+    # mirror sits wedged. Measured on a fleet box: streak 38 at filing, 797 ~25h
     # later, with its excluded sibling gate-firings.spool.last-flush clean.
     "citation-credit-ledger.last-sweep",
     # domain-suite ratchet baseline (). SAME SHAPE as the entry
     # directly above, and the same measured symptom: two boxes rewrite one
     # shared object, it both-diverges, and the sync conflict-skips it forever.
-    # Streak was 123 consecutive sweeps on cc-07 and 417 on cc-02 at filing.
+    # Streak was 123 consecutive sweeps on one box and 417 on another box at filing.
     #
     # WHY MACHINE-LOCAL IS THE RIGHT CLASS HERE, per guard-3018 (read the
     # CONSUMER, never infer from the name): the only reader/writer in the tree
@@ -305,7 +306,7 @@ _EXCLUDE_NAMES = {
     "domain-suite-baseline.json",
     # knowledge-tree summary cache (). SAME SHAPE as the two entries
     # above: every box rebuilds it, it both-diverges, and the sync skips it
-    # forever. Measured on desktop-host (93 consecutive sweeps) and zc-09
+    # forever. Measured on desktop-host (93 consecutive sweeps) and another box
     # (407, ); the findings board held _summary.json wedge alerts
     # from at least 3 boxes, and the store took a PUT every 20-90 min.
     #
@@ -365,7 +366,7 @@ _EXCLUDE_GLOBS = ("*.lock", "*.pyc", "*.tmp", "*.swp", "*~", "*.sock",
 # box has materialized an archive, pull_sweep never refreshes it again, so a
 # reader that refreshes only the first time, or that opens the local file
 # directly (path.exists() + open()), reads a copy frozen at that box's last
-# pull. Measured: board.py's archive reach served cc-02 a findings archive
+# pull. Measured: board.py's archive reach served one box a findings archive
 # frozen at 2026-09-06 (8,075 local ids against 10,218 in the store) until
 #  refreshed on every read. The 2026-09-17 audit found 24 direct-local
 # readers of world/meta archives in core/scripts; the classification and the
@@ -1057,7 +1058,7 @@ def _commit_manifest(new: dict, base: dict) -> None:
 
     Until this existed every bulk writer saved its whole copy, so a baseline
     stamped while a sweep walked was put back to the value the sweep had read,
-    and one more edit wedged the file (bravo, cc-05, 2026-09-23). Fail-open
+    and one more edit wedged the file (bravo, 2026-09-23). Fail-open
     like _save_manifest: a lock timeout or unreadable file loses this pass's
     entries, which the next pass re-derives, never the entries on disk. An
     unparseable file is left as it is for repair (g-115-13068): rewriting it
@@ -1392,7 +1393,7 @@ def _sync_print(msg, *, file=None):
     """Emit a ``[sync]`` log line prefixed with a naive-UTC ISO timestamp.
 
     g-115-2815 / g-115-2797: the un-timestamped ``[sync]`` lines made the
-    2026-07-20 cc-02 forensics unable to reconstruct arrival/sweep timing —
+    2026-07-20 forensics unable to reconstruct arrival/sweep timing —
     "when did this conflict-skip actually fire?" was unanswerable. Every
     ``[sync]`` line now carries a timestamp. TZ is UTC fleet-wide
     (g-115-2546), so ``time.strftime`` yields a comparable naive-UTC stamp on
@@ -1436,7 +1437,7 @@ def _try_merge_put(be, full: Path, local_bytes: bytes, stats: dict, *,
         # failure SILENTLY, so a merge-REGISTERED store whose coordination_merge
         # import failed in the sweep process fell through to the identical
         # CONFLICT skip below — undiagnosable from the logs (candidate cause (b)
-        # of the 2026-07-20 cc-02 incident). Log + count + record the reason so
+        # of the 2026-07-20 incident). Log + count + record the reason so
         # the both-diverged CONFLICT line can name WHY the merge lane bailed.
         stats["merge_na_import_error"] = \
             stats.get("merge_na_import_error", 0) + 1
@@ -1971,7 +1972,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
             # : distinguish a merge-lane bail (a merge-REGISTERED store
             # whose union-merge returned _MERGE_NA — a bug to chase) from a
             # genuinely-unregistered conflict skip. Both reached this identical
-            # line before, which is why the 2026-07-20 cc-02 incident was
+            # line before, which is why the 2026-07-20 incident was
             # undiagnosable from the logs.  adds the same distinction
             # for a LOCAL-WINS stale-local refusal: the lane already counted and
             # reasoned its own line, but a CONFLICT line that cannot say WHICH
@@ -2022,7 +2023,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
             # hook push takes: with the baseline, an in-place edit under an
             # unchanged remote takes the fenced mirror_put instead of the
             # base-less union merge that refused it (7 of 8 tree-node Edits on
-            # cc-13, 2026-09-15).
+            # 2026-09-15).
             #
             #  deterministic reconcile (root cause #3 of the 2026-07-04
             # own-cloud fleet-wedge): the pre- behavior returned None here,
@@ -2049,7 +2050,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                 # : for a merge-REGISTERED store the deterministic
                 # reconcile is the UNION, not the pull — adopting S3 wholesale
                 # drops any locally-authored-but-unpushed tail (the
-                # LocalBackend-degraded-append lane behind the cc-02
+                # LocalBackend-degraded-append lane behind the
                 # gate-firings franken-copy). The union preserves both sides
                 # and still terminates: merged bytes land on S3 + local, the
                 # returned md5 is the baseline, next sweep reads in-sync.
@@ -2133,7 +2134,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
     # read it oppositely: a stale-copy REGRESSION (union restores; a plain put
     # destroys) versus an intentional REMOVAL (union re-adds what was deliberately
     # pruned, local never converges, and the divergence re-evaluates every sweep —
-    # the cc-08 lane-B wedge). The regression reading was the basis for keeping the
+    # the lane-B wedge). The regression reading was the basis for keeping the
     # union, on the asymmetry that destroyed bytes need version history while a
     # wedge is merely loud. What defeats it is the gate side's own scope note: the
     # narrowing CANNOT reach the  head-replacement, because that came
@@ -2462,7 +2463,7 @@ _SWEEP_LOG_KEEP_BYTES = 1_000_000
 
 
 # --- error identity capture () -----------------------------------
-# The counter alone is not a diagnostic. Measured 2026-08-10 (cc-02): errors==7
+# The counter alone is not a diagnostic. Measured 2026-08-10 (a fleet box): errors==7
 # on 2126 of 2713 rows, a step change with a datable onset — and NOTHING in the
 # durable record said WHICH 7 objects, so a durability failure ran 3.5 days with
 # a bare integer as its only surviving trace. The per-file detail existed all
@@ -2811,6 +2812,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
         if not root_path.exists():
             _sync_print(f"[sync] root absent (skipped): {root_path}", file=sys.stderr)
             continue
+        top = os.fspath(root_path)  # every dirpath os.walk yields starts with it
         for dirpath, dirnames, filenames in os.walk(root_path):
             dirnames[:] = [d for d in dirnames if not _is_excluded_dir(d)]
             # H4a: at the agents-root level, prune agent dirs this machine does
@@ -2844,19 +2846,27 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
             # itself IS walked now (sync-by-default per the manifest).
             if prefix == "agents" and os.path.basename(dirpath) == "session":
                 dirnames[:] = [d for d in dirnames if d != "scratch"]
+            # Per file, one lstat answers both the symlink test and the mtime, and
+            # the key comes from the walk's own strings: dirpath is `top` plus
+            # separator-joined names, so the slice is relative_to(root_path).
+            # is_symlink() + stat() + relative_to() took 34 s of CPU per pass over
+            # the 41k-file world on a Windows box and this shape 15.5 s, with the
+            # same (key, mtime) for every file (measured 2026-10-29, ).
+            rel_dir = dirpath[len(top):].lstrip(os.sep).replace(os.sep, "/")
             for fn in filenames:
                 full_path = Path(dirpath) / fn
                 if _is_machine_local(fn, prefix, full_path=full_path,
                                      root_path=root_path):
                     continue
-                if long_path(full_path).is_symlink():
+                try:
+                    st = os.lstat(long_path(full_path))
+                except OSError:
+                    st = None  # gone mid-walk: scanned with no mtime, as before
+                if st is not None and stat.S_ISLNK(st.st_mode):
                     continue
                 stats["scanned"] += 1
-                rel_key = f"{prefix}/{full_path.relative_to(root_path).as_posix()}"
-                try:
-                    mtime_ns = long_path(full_path).stat().st_mtime_ns
-                except OSError:
-                    mtime_ns = None
+                rel_key = f"{prefix}/{rel_dir}/{fn}" if rel_dir else f"{prefix}/{fn}"
+                mtime_ns = st.st_mtime_ns if st is not None else None
                 base_mtime, base_md5 = _manifest_entry(manifest.get(rel_key))
                 # manifest skip: unchanged (same mtime) since last confirmed sync
                 if (not full and use_manifest and mtime_ns is not None
@@ -3292,7 +3302,7 @@ def sync_file(be, target: Path, *, dry_run, stats_out=None) -> int:
     # push gate routed EVERY push of an object S3 already held into the
     # union-merge lane — and the tree-node section-union has no base, so any
     # in-place edit under an UNCHANGED remote was refused as a same-heading
-    # divergence (measured bravo/cc-13 2026-09-15: 7 of 8 Edit-tool writes to
+    # divergence (measured bravo 2026-09-15: 7 of 8 Edit-tool writes to
     # one node refused, 54 of 111 hook pushes since 09-04; the 120 s sweep,
     # which does pass the baseline, landed every one of them two minutes later
     # through the fenced mirror_put). With the baseline this lane classifies
@@ -3515,7 +3525,7 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
     the temp/ sweep. It exists because a caller that needs ONE file per agent —
     /open-questions refreshing every peer's pending-questions.yaml before it
     reads them — otherwise pays a full sweep per agent: measured 59s for one
-    peer (904 files) on cc-04, i.e. ~5min fleet-wide, which is not a viable cost
+    peer (904 files) on a fleet box, i.e. ~5min fleet-wide, which is not a viable cost
     for an interactive dashboard. Names are matched against the continuity set,
     so `only` can never widen the pull beyond it or reach a non-continuity file;
     an unknown name simply selects nothing (reported via requested_missing).
@@ -3528,11 +3538,11 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
     at all, and pull_temp was bolted on beside the manifest walk rather than
     derived from it. The default swept it anyway, so the /start pull's cost was
     driven by scratch population instead of by the continuity set, and it broke
-    precisely in the machine-move case it exists for: measured cc-04 2026-08-02,
+    precisely in the machine-move case it exists for: measured on a fleet box 2026-08-02,
     164.6s against a 90s RT_CURL_TIMEOUT ceiling, scanned=1590 (17 continuity +
     ~1573 temp), pulled=125 of which exactly 2 were continuity (handoff.yaml,
     goal-reads.jsonl) and 123 were probe leftovers from closed goals. Earlier
-    readings: 1054/95.4s (cc-03), 904/59s (cc-04) — the ceiling re-erodes as
+    readings: 1054/95.4s (one box), 904/59s (another box) — the ceiling re-erodes as
     temp/ grows, which is why raising the timeout was rejected as the fix.
 
     WHAT A MACHINE-MOVED AGENT LOSES, stated rather than left implicit: its
@@ -3553,8 +3563,8 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
     DIVERGENCE, local md5 != baseline md5 != S3 md5. The gate reads that as
     "local has unpushed writes", skips as `local_ahead_skipped`, and does so
     FOREVER -- nothing below the pull re-derives a baseline, so a poisoned one
-    is a PERMANENT wedge, not a transient skip. Measured 2026-09-02: cc-09 and
-    cc-13 carry the IDENTICAL poisoned baseline md5 (08ae6a83...), so it is not
+    is a PERMANENT wedge, not a transient skip. Measured 2026-09-02: two
+    fleet boxes carry the IDENTICAL poisoned baseline md5 (08ae6a83...), so it is not
     box-specific; 40 continuity files across five agents are pull-skipped on one
     box, with alpha/foxtrot/zeta working-memory.yaml all three-way diverged.
     The class is governed-mirror class (b) -- no reconciler below the write
@@ -3568,7 +3578,7 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
     argument left fence (2) reading the poisoned value: it returned
     "no_clobber", kept local, and _pull_one -- already committed to pulling --
     counted pulled += 1 and re-stamped the baseline to LOCAL's md5. Measured
-    2026-09-02 on cc-09: `pulled=1 adopted=1/1 errors=0` over a file that kept
+    2026-09-02 on a fleet box: `pulled=1 adopted=1/1 errors=0` over a file that kept
     its 10-day-old bytes and mtime. So the drop is PERSISTED to the manifest
     before the loop; an absent baseline is the S3-authoritative first-pull state
     both fences already implement.
@@ -3641,7 +3651,7 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
         # poisoned baseline still on disk it returns "no_clobber" and keeps
         # local, while _pull_one -- having already decided to pull -- counts
         # pulled += 1 and re-stamps the baseline to LOCAL's md5. Measured
-        # 2026-09-02 (cc-09): the adopt reported pulled=1 adopted=1/1 errors=0
+        # 2026-09-02 (a fleet box): the adopt reported pulled=1 adopted=1/1 errors=0
         # and wrote nothing; the file kept its 10-day-old bytes and mtime.
         # An ABSENT baseline is what BOTH gates treat as S3-authoritative
         # first-pull, so persisting the drop here is what makes the lane

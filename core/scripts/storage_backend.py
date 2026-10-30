@@ -753,7 +753,7 @@ def _warn_registry_unresolved(env_id: str, reg_file: Path, why: str) -> None:
     ``get_backend()``'s ``os.environ.get("STORAGE_BACKEND", "local")`` then
     selects LocalBackend with ``errors=0`` on every downstream surface. That
     is lane A of ``_bootstrap_env_defaults``' docstring, and it has burned
-    this fleet twice — the cc-02 gate-firings franken-copy (a month of
+    this fleet twice — the gate-firings franken-copy (a month of
     local-tail rot), and the 2026-07-26 flip where 28 of 49 daemon starts came
     up local-only inside one 12-minute restart storm, stranding ~8 encodings.
 
@@ -784,7 +784,7 @@ def _apply_registry_defaults(root: Path) -> None:
     ``_bootstrap_env_defaults``' docstring, reached by following the system's
     own migration advice.
 
-    Observed on cc-02: g-115-2158 removed precisely the five registry-derived
+    Observed on a fleet box: g-115-2158 removed precisely the five registry-derived
     keys on 2026-07-14; every bare subprocess on that box read LocalBackend for
     11 days until the keys were restored by hand on 2026-07-25.
 
@@ -856,7 +856,7 @@ def _bootstrap_env_defaults(root: Optional[Path] = None) -> None:
     box's sourced environment degrades in one of two silent lanes:
 
       A. ``STORAGE_BACKEND`` absent  -> LocalBackend -> local-only appends that
-         S3 never sees (the cc-02 gate-firings franken-copy: a month of
+         S3 never sees (the gate-firings franken-copy: a month of
          local-tail rot behind the authoritative store).
       B. ``STORAGE_BACKEND=own-cloud`` ambient but bucket/roots/creds absent ->
          ``OwnCloudBackend.from_env()`` raises -> never-raises callers

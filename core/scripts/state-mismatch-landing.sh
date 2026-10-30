@@ -47,9 +47,9 @@ export MIND_AGENT="$AGENT"
 # that the incident this script was built for demoted "LIVE reducers
 # RUNNING->IDLE"; a worker never held RUNNING to lose.
 #
-# Without this guard the landing fired at EVERY worker close (measured on cc-08,
+# Without this guard the landing fired at EVERY worker close (measured on a fleet box,
 # 2026-09-04, : exit 0 on a healthy worker whose reducer was LIVE on
-# cc-04) and emitted an emphatic "STOP EXECUTING" directive whose step 1 is
+# another box) and emitted an emphatic "STOP EXECUTING" directive whose step 1 is
 # "invoke /aspirations-consolidate" — a reducer-only phase a worker MUST NOT run
 # over its own unmerged state (the Nth-reducer defect). Firing wrongly here is
 # strictly worse than not firing: it stops a healthy loop AND prescribes a

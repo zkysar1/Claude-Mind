@@ -10,7 +10,7 @@ turn-end. A Body that dies without one (crash, kill, or the text-death-under-
 API-storm shape in `.claude/rules/schedule-wakeup-correctness.md`) leaves a LIVE
 row carrying `goal_id` and `claimed_at`, permanently.
 
-MEASURED 2026-08-08 (bravo, hostname cc-05, uname -r 6.8.0-136-generic): four
+MEASURED 2026-08-08 (bravo, uname -r 6.8.0-136-generic): four
 live body rows fleet-wide, the oldest 66.3h (`alpha/41baa470…`, goal g-306-227).
 The filing goal predicted the population would be ~0 and said to re-price the
 moment it was not; it is not.
@@ -31,7 +31,7 @@ Two consumers read these rows, and only one of them is reachable here:
   what the filing suspected. But Source 1 is gated behind
   `partners = _discover_known_agents(project_root) - {self}`, and that helper
   requires a per-agent `local-paths.conf`, which on any single-resident box
-  exists only for the resident agent. Measured on cc-05: `known_agents ==
+  exists only for the resident agent. Measured on a fleet box: `known_agents ==
   {'bravo'}` -> `partners == set()` -> `partner_epochs == {}`. A controlled
   A/B/C/D (real 66.3h phantom present vs removed, crossed with self-claim held
   vs absent) returned IDENTICAL kept/dropped in all four cells.

@@ -5,7 +5,7 @@ Called by iteration-close.sh at every phase entry so `--source` is DERIVED from 
 goal id instead of demanded from the caller, and by do_verify before a
 `--status blocked` write so the refusal comes with a shell-level remedy.
 
-WHY (measured 2026-08-30, coach@zc-03, small-model Bodies): a Body that had
+WHY (measured 2026-08-30, coach, small-model Bodies): a Body that had
 correctly diagnosed a human-gated block (a third-party API returning 403 until
 the operator re-authorizes the app) tried `iteration-close.sh --phase verify
 --status blocked` FOUR times — with `--source external` (not a store), then
@@ -14,7 +14,7 @@ daemon refused `blocker_ref_required_for_blocked_status` with a remedy that
 names an HTTP header). Every recovery hint parroted the Body's own invalid
 `--source` back as the retry command. The goal never recorded its block.
 
-SECOND DEFECT (measured 2026-10-14, alpha@cc-16, closing g-115-11911): the probe reads the
+SECOND DEFECT (measured 2026-10-14, alpha, closing g-115-11911): the probe reads the
 aspiration the id's `g-<n>-` prefix names, but a groom rehome (g-353-65) moves a goal to
 another aspiration under the SAME id. 24 pending goals rehomed asp-115 -> asp-378 had no row
 left in asp-115, so `iteration-close.sh --phase verify --source world` refused each with

@@ -15,13 +15,13 @@ WHAT IT CHECKS
   (a) .env.local KEY SET      — names only; required keys present, unknown keys surfaced
   (b) toolchain               — node major, claude version, kernel
   (c) STORAGE_BACKEND et al.  — AS RESOLVED BY THE RUNNING DAEMON (/proc/<pid>/environ),
-                                NOT as read from the file. cc-02 would have PASSED a
+                                NOT as read from the file. One box would have PASSED a
                                 naive file check for four days while its live daemon
                                 disagreed, so the FILE IS NOT THE AUTHORITY.
  (c2) LANE PARITY             — the same three keys as resolved by the BARE-SUBPROCESS
                                 (CLI) lane, sampled with them unset. The daemon environ
                                 is not the authority either: the registry derivation
-                                lived only in the daemon's main(), so on cc-02 for 11
+                                lived only in the daemon's main(), so on a fleet box for 11
                                 days the daemon resolved own-cloud while every bare CLI
                                 subprocess resolved 'local'. DRIFT is (a) a lane
                                 disagrees with the manifest, OR (b) THE LANES DISAGREE
@@ -243,8 +243,8 @@ if [ -n "$RL" ]; then
   # for its whole life (identical mechanism to the foxtrot  case above).
   # THAT ABSENCE IS START-PATH DEPENDENT, NOT UNIVERSAL — corrected 2026-08-11 from
   # alpha's resolution of hyp 2026-08-09_machineid-logline-arm-clears-drift-on-restart,
-  # which measured MACHINE_ID **PRESENT** in /proc/<pid>/environ on cc-03 (pid 1314666)
-  # and cc-04 (pid 1233253), and absent only on foxtrot/WSL2. A daemon exec'd from a
+  # which measured MACHINE_ID **PRESENT** in /proc/<pid>/environ on one box (pid 1314666)
+  # and another box (pid 1233253), and absent only on foxtrot/WSL2. A daemon exec'd from a
   # shell that already exported MACHINE_ID lands it in the EXEC-TIME block, which is
   # what Linux /proc/<pid>/environ shows; an in-process putenv would not appear there.
   # So on those two boxes this arm is REDUNDANT-BUT-HARMLESS today, and the node it
@@ -253,17 +253,17 @@ if [ -n "$RL" ]; then
   # config in-process, and which boxes those are is not a fixed property.
   # WHY THE EXEC ENV DIFFERS PER BOX IS NO LONGER UNMEASURED — and the answer is
   # that it is not a property of the BOX at all. Measured 2026-08-11T22:0x (echo,
-  # hostname cc-03, uname -r 6.8.0-137-generic; hyp
+  # uname -r 6.8.0-137-generic; hyp
   # 2026-08-04_machine-id-unset-follows-rt-spawn-lineage, resolved CONFIRMED),
   # reaching each node over THIS checker's own ssh transport with a CONTROL
   # hostname echo. The discriminator is whether the CURRENT daemon was started
   # through `_runtime.sh rt_spawn`, which unsets MACHINE_ID in the spawn subshell
   # before exec. Compare each node's daemon start time against the last
   # `rt_spawn -- attempting daemon start` stamp in its own mind_api/state/spawn.log:
-  #   cc-05  daemon 18:50:38  rt_spawn 18:50:39 (+1s)  -> environ ABSENT  -> unset
-  #   cc-02  daemon 19:01:09  rt_spawn 19:01:10 (+1s)  -> environ ABSENT  -> unset
-  #   cc-04  daemon 19:50:49  rt_spawn 08-10T04:15    -> environ PRESENT -> cc-04
-  #   cc-03  daemon 18:15:19  rt_spawn 08-11T05:46    -> environ PRESENT -> cc-03
+  #   box A  daemon 18:50:38  rt_spawn 18:50:39 (+1s)  -> environ ABSENT  -> unset
+  #   box B  daemon 19:01:09  rt_spawn 19:01:10 (+1s)  -> environ ABSENT  -> unset
+  #   box C  daemon 19:50:49  rt_spawn 08-10T04:15    -> environ PRESENT -> box C
+  #   box D  daemon 18:15:19  rt_spawn 08-11T05:46    -> environ PRESENT -> box D
   # Four for four, two positive and two negative controls, all on one kernel line.
   # So a node "flips" between PRESENT and ABSENT across its own restarts and the
   # per-box split above is a snapshot of launch lineage, not a stable fact about
@@ -275,10 +275,10 @@ if [ -n "$RL" ]; then
   # logline_MACHINE_ID (so drift was correctly clean on all four nodes), but the
   # `machine_id_resolved` field emitted for the caller read
   # fields.get("resolved_MACHINE_ID") DIRECTLY -- the exec-time environ read, with
-  # no logline fallback. That is why cc-05 and cc-02 published `unset` in --json
+  # no logline fallback. That is why boxes A and B published `unset` in --json
   # while simultaneously passing. Verified by hand on both boxes with the exact
-  # collector line from this template: RL is non-empty and the sed yields cc-05 /
-  # cc-02, and their state/*.log files carry zero NUL bytes, so nothing about the
+  # collector line from this template: RL is non-empty and the sed yields the ids of A and
+  # B, and their state/*.log files carry zero NUL bytes, so nothing about the
   # READ was broken. The field now reports the value the VERDICT used, and the new
   # `machine_id_arm` field says which arm produced it. The original warning still
   # stands and is the reason this note survives its own fix: the defect was never
@@ -302,7 +302,7 @@ fi
 # (ENVIRONMENT_ID -> core/config/environments/<id>.yaml -> STORAGE_*) lived only in
 # the daemon's main() (_apply_environment_registry); the bare-subprocess lane
 # (storage_backend.get_backend -> _bootstrap_env_defaults) never consulted it. On
-# cc-02 for 11 days the daemon resolved own-cloud (CORRECT) while every bare CLI
+# one box for 11 days the daemon resolved own-cloud (CORRECT) while every bare CLI
 # subprocess resolved 'local' (BROKEN) — and BOTH single-lane checks passed the
 # whole time, because each lane agreed with the manifest when asked alone. Sample
 # this lane independently, with the three keys UNSET, so we measure what the lane
@@ -490,7 +490,7 @@ def _is_self(node):
     Without this the local node is probed over ssh BACK TO ITSELF, which fails
     `Permission denied (publickey)` on every box that does not authorise its own
     key — so the ONE node whose config we can always read reported UNREACHABLE
-    (observed on cc-05, first live run). Hostname is the discriminator the rest of
+    (observed on a fleet box, first live run). Hostname is the discriminator the rest of
     the fleet conventions already use (fleet-topology.md re-sync probe).
 
     platform.node(), NOT os.uname() (g-115-3085): os.uname does not exist on
@@ -972,7 +972,7 @@ def _has_agent_identity(name, agents_root_dir=None):
 
     The discriminator for "is this roster row an agent at all". A roster is a
     HEARTBEAT TABLE: anything that ever stamped one appears in it, including
-    test fixtures. Measured 2026-08-02 (bravo, hostname cc-05, uname -r
+    test fixtures. Measured 2026-08-02 (bravo, uname -r
     6.8.0-136-generic): the composed roster carried `test-rb671` — no agent
     dir, no self.md, no team-state shard, last_active 3 months stale —
     alongside the five real agents. So the goal's own premise that manifest
@@ -1100,7 +1100,7 @@ def _live_boxes(agents_root_dir=None):
     same source, so this is an established fleet signal, not a new one.
 
     WHY THE CARRIER AND NOT THE OBVIOUS ALTERNATIVES — measured 2026-08-07 on
-    cc-08, because three sources look equally reasonable on paper and only one
+    a fleet box, because three sources look equally reasonable on paper and only one
     survives contact:
       - body-manifest.yaml (the shape g-115-5172 proposed): does NOT sync. The
         whole store holds exactly ONE, under zeta/temp/, and it is a test
@@ -1167,8 +1167,8 @@ def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
     rb-5514's move applied here: when an enumeration is stuck, change the AXIS it
     runs along rather than trying harder along the old one.
 
-    Measured 2026-08-07 from cc-08: manifest hosts {cc-04, cc-05, cc-03, cc-02,
-    laptop-host}; live boxes additionally {cc-07, cc-08, desktop-host}.
+    Measured 2026-08-07 from a fleet box: manifest hosts {four fleet boxes,
+    laptop-host}; live boxes additionally {two more fleet boxes, desktop-host}.
     Two of the three were running a node major the manifest pins against, which
     is precisely what this checker exists to catch and did not.
 
@@ -1241,12 +1241,12 @@ def _machine_id_uniqueness(*, fleet_complete, agents_root_dir=None, now=None):
     has. The value is load-bearing: `reducer_self_fence.decide` calls the
     `different-holder` trigger by comparing MACHINE_ID against the runner lease
     holder, so several boxes answering to one id can corrupt reducer election.
-    Measured 2026-08-23: cc-13 and cc-14 both carried MACHINE_ID=cc-10.
+    Measured 2026-08-23: two fleet boxes both carried a third box's MACHINE_ID.
 
     WHY THE PER-NODE CHECK ALREADY IN (a) DOES NOT COVER THIS, though it looks
     like it should. That check asserts `MACHINE_ID == node.host` and would flag
     a duplicate INDIRECTLY — but only for hosts the manifest LISTS, and only
-    where `machine_id_check != "skip"`. Neither cc-13 nor cc-14 was in the
+    where `machine_id_check != "skip"`. Neither of those boxes was in the
     manifest, so both were structurally invisible to it; the duplicate was found
     by a human. Deriving this check from the manifest would reproduce that blind
     spot exactly (guard-2325: a derived enumeration does not save a structural

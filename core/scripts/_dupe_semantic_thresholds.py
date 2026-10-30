@@ -9,7 +9,7 @@ set; 300 samples per store, rng seed 42; twin members excluded from the floor
 sample because they are true positives, not noise):
 
   index:    throwaway full-corpus build, 21,201 docs, all-MiniLM-L6-v2,
-            fastembed, dim 384 (zc-10, 1043.6 s build)
+            fastembed, dim 384 (1043.6 s build)
   twins:    the goal's named set, re-censused: guard-1485 vs guard-1486 is the
             ONLY surviving live pair (LIVE + active). rb-3927 vs rb-4038 and
             rb-4038 vs rb-615 are NOT live records (reader not_found x3 +

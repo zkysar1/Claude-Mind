@@ -1013,6 +1013,17 @@ def _has_recent_reports(asp_id, recent_goals, age_days, source=None):
     return False
 
 
+def _close_key(goal):
+    """cmd_cycles window order: close time, oldest first. A goal with no
+    completed_at sorts before every dated one, and sorted() is stable, so
+    undated goals keep store order among themselves (a compact built before the
+    daemon carried the key is undated throughout and orders as it did). The
+    field is the status writer's clock, event time except on backfilled rows
+    (guard-2613); goals stamped in the same second keep store order."""
+    stamp = goal.get("completed_at")
+    return stamp if isinstance(stamp, str) else ""
+
+
 def cmd_cycles(args, config, compact):
     """Detect repeated_failure or zero_learning_velocity cycles per aspiration."""
     cycle_cfg = config.get("cycle_detection") or {}
@@ -1162,7 +1173,7 @@ def cmd_cycles(args, config, compact):
         # actually attempted.
         if len(resolved) < lookback:
             continue
-        recent = resolved[-lookback:]
+        recent = sorted(resolved, key=_close_key)[-lookback:]
 
         skipped = [g for g in recent if g.get("status") == "skipped"]
         cycle_reason = None
@@ -1424,7 +1435,7 @@ def _temp_footprint(temp_dir, file_cap=_FOOTPRINT_FILE_CAP):
     questions and neither describes the problem alone — measured twice.
     guard-3260 (foxtrot, 2026-08-09): purging 484MB of 837MB moved the .json
     count only 1025 -> 1007, because the COUNT is dominated by small payloads
-    while the BYTES are dominated by a few huge ones. g-115-7121 (alpha, cc-09,
+    while the BYTES are dominated by a few huge ones. g-115-7121 (alpha,
     2026-09-05): 811 depth-1 files carrying 368,237,093 B — a count of 811 says
     nothing about a third of a gigabyte.
 
@@ -2006,7 +2017,7 @@ def cmd_claim_integrity(args, config, compact):
 
     IGNORES `compact` DELIBERATELY, and that is the whole correctness argument.
     Every sibling check here reads the compact, but the compact is a 16-key
-    projection that carries `claimed_by` on ZERO of its goals (measured cc-02
+    projection that carries `claimed_by` on ZERO of its goals (measured
     2026-08-22: 194 goals, none with a claim field, against 2,239 non-terminal
     in the live stores). A compact-backed version of this check would report
     `clean` permanently, on every box — the guard-2467 false-zero, wearing the

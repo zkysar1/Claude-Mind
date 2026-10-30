@@ -11,7 +11,7 @@
 # _shared_tick.SHARED_HEARTBEAT_INTERVAL_S). The hook caller is what makes a
 # runner's freshness independent of its ITERATION LENGTH: a served 27B whose
 # precheck alone outlasted OWNERSHIP_STALE_SECONDS read as a crashed reducer and
-# its worker Body parked (coach, zc-03, 2026-08-28). A non-reducer Body passes
+# its worker Body parked (coach, 2026-08-28). A non-reducer Body passes
 # `--body-only` (below) so it refreshes its own carrier and nothing agent-wide.
 # Since  the PostToolUse hook presence-tick.py also ticks a non-reducer
 # Body `--body-only` after EVERY tool call, on the same per-SID stamp, so a
@@ -224,11 +224,11 @@ if [ -n "${MIND_SID:-}" ]; then
         # : publish MACHINE_ID alongside host. `.env.local` is gitignored,
         # so a cloned container carrying a stale MACHINE_ID is drift that NO
         # promote, pull or preflight can ever reconcile (measured 2026-08-23:
-        # cc-13 and cc-14 both answered to cc-10). The carrier is the only
+        # two boxes both answered to the same hostname). The carrier is the only
         # fleet-readable, self-populating BOX enumeration -- body-manifest.yaml
         # lives under `sessions/`, which owncloud_sync walk-prunes, and
-        # fleet-manifest.yaml is hand-maintained and listed NEITHER cc-13 nor
-        # cc-14 -- so this is the one place a peer can compare the two boxes at
+        # fleet-manifest.yaml is hand-maintained and listed NEITHER of the two
+        # boxes -- so this is the one place a peer can compare the two boxes at
         # all (guard-2418: a cross-box condition must not read a machine_local
         # file; .env.local is exactly that).
         #
@@ -289,15 +289,46 @@ if [ -n "${MIND_SID:-}" ]; then
         # fields above: a carrier with no harness is counted under no harness.
         _HB_HARNESS="$(source "$(dirname "$0")/_runtime.sh" && rt_judge_provenance && printf '%s' "$RT_JUDGE_HARNESS")" || _HB_HARNESS=""
         [[ "$_HB_HARNESS" =~ ^[a-z-]{0,32}$ ]] || _HB_HARNESS=""
+        # : publish PROGRESS beside liveness. `ts` says this Body is
+        # ticking; only the stamp says it is working, because interruptible-sleep.sh
+        # ticks every minute through an idle day. Progress is the later of the
+        # body-progress stamp (claim/release/close/resume, written by
+        # body_progress.py) and the manifest's started_at, so a Body that never
+        # claimed is judged from its start. `role` rides along so the peer judges
+        # workers only. Pure-bash reads: this is the per-tool-call hot path.
+        # Unreadable or malformed publishes "", the reader's fail-open direction.
+        # Why: core/config/rationale/worker-progress-stamp.md
+        _HB_ROLE=""; _HB_STARTED=""; _HB_PROG_AT=""; _HB_PROG_KIND=""
+        if [ -f "$_HB_BODY_DIR/body-progress" ]; then
+            read -r _HB_PROG_AT _HB_PROG_KIND _ < "$_HB_BODY_DIR/body-progress" || true
+        fi
+        if [ -f "$_HB_BODY_DIR/body-manifest.yaml" ]; then
+            _hb_re_role="^role:[[:space:]]*['\"]?([a-z]{1,16})"
+            _hb_re_started="^started_at:[[:space:]]*['\"]?([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
+            while IFS= read -r _hb_line || [ -n "$_hb_line" ]; do
+                if [[ "$_hb_line" =~ $_hb_re_role ]]; then
+                    _HB_ROLE="${BASH_REMATCH[1]}"
+                elif [[ "$_hb_line" =~ $_hb_re_started ]]; then
+                    _HB_STARTED="${BASH_REMATCH[1]}"
+                fi
+            done < "$_HB_BODY_DIR/body-manifest.yaml"
+        fi
+        [[ "$_HB_PROG_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] \
+            || { _HB_PROG_AT=""; _HB_PROG_KIND=""; }
+        [[ "$_HB_PROG_KIND" =~ ^[a-z]{1,16}$ ]] || _HB_PROG_KIND=""
+        if [ -n "$_HB_STARTED" ] && { [ -z "$_HB_PROG_AT" ] || [[ "$_HB_STARTED" > "$_HB_PROG_AT" ]]; }; then
+            _HB_PROG_AT="$_HB_STARTED"; _HB_PROG_KIND="start"
+        fi
         _HB_TMP="$_HB_CARRIER.tmp.${BASHPID:-$$}"
-        printf '{"sid":"%s","agent":"%s","host":"%s","ts":"%s","body_state":"%s","machine_id":"%s","main_base":"%s","harness":"%s"}\n' \
+        printf '{"sid":"%s","agent":"%s","host":"%s","ts":"%s","body_state":"%s","machine_id":"%s","main_base":"%s","harness":"%s","role":"%s","last_progress_at":"%s","last_progress_kind":"%s"}\n' \
             "$MIND_SID" "${MIND_AGENT:-}" "$(hostname || echo unknown)" \
-            "$(date +%Y-%m-%dT%H:%M:%S)" "$_HB_STATE" "${MACHINE_ID:-}" "$_HB_BASE" "$_HB_HARNESS" > "$_HB_TMP" \
+            "$(date +%Y-%m-%dT%H:%M:%S)" "$_HB_STATE" "${MACHINE_ID:-}" "$_HB_BASE" "$_HB_HARNESS" \
+            "$_HB_ROLE" "$_HB_PROG_AT" "$_HB_PROG_KIND" > "$_HB_TMP" \
             && mv -f "$_HB_TMP" "$_HB_CARRIER" || { rm -f "$_HB_TMP" || true; }
     else
         # Say so. A silent skip here reads as "the tick ran and wrote nothing",
         # and the caller's next move is to hand-write the carrier (measured
-        # 2026-08-30, coach/zc-03: /start skipped Step 0, this branch was
+        # 2026-08-30, coach: /start skipped Step 0, this branch was
         # silent, a wrong-shape carrier was written by hand). Not a failure —
         # an observer or assistant session legitimately has no bound dir.
         echo "[heartbeat-tick] no liveness carrier written: bound session dir $_HB_BODY_DIR is missing — a runner must run /start Step 0 (session-binding-write.sh --sid \"\$MIND_SID\" --agent <agent> --mode autonomous --retire-legacy) before this tick; never write the carrier by hand" >&2
@@ -364,7 +395,7 @@ fi
 # by the goal's own note, and a provisioning REPORT that blocks a tick would be
 # worse than the gap it reports.
 #
-# CHANGE-GATED, NOT UNCONDITIONAL — measured on cc-07, not assumed: the git probe
+# CHANGE-GATED, NOT UNCONDITIONAL — measured on a fleet box, not assumed: the git probe
 # is 0.002s and one team-state publish is 0.649s. This file's header declares a
 # per-Bash-call latency budget and it ticks every iteration, so an unconditional
 # second publish would spend ~0.65s per tick forever restating a value that never
@@ -384,7 +415,7 @@ fi
 # in_flight clear unsafe, -d), so ONE agent spanning two boxes — a reducer
 # and a worker Body — publishes both answers into ONE key and the row keeps whichever
 # wrote last. Measured here: alpha's `last_active` advanced on this box while every
-# local tick exited 2, because the cc-04 REDUCER wrote it. A bare path would
+# local tick exited 2, because the REDUCER wrote it. A bare path would
 # therefore answer "some box of this agent", silently, while reading like a fleet
 # census. Prefixing the host makes the row say WHICH box answered, so a reader can
 # tell an unprovisioned box from an unreported one instead of averaging them. It
@@ -581,7 +612,7 @@ bash "$(dirname "$0")/live-phase-emit.sh" || true
 # only while own-cloud was the sole claim store:  added the local lease
 # and re-keyed the READ side (`status`) on capability, while this WRITE side kept
 # keying on the backend NAME — so a local-backend reducer acquired its lease at
-# /start and never renewed it. Measured 2026-08-28 (coach, zc-03, local backend):
+# /start and never renewed it. Measured 2026-08-28 (coach, local backend):
 # claim heartbeat 6544s old under a healthy reducer, `status` STALE, the worker
 # Body parked on it. rb-9476 shape — a scoped fix present, correct-looking and
 # inert. The daemon hop is the header's stated maximum; fail-open (|| true) so a
@@ -655,7 +686,7 @@ bash "$(dirname "$0")/live-phase-emit.sh" || true
     # failure VISIBLE; visibility tells a HUMAN, and this tells the SYSTEM to
     # defend itself. The lease had T_takeover=3900s and T_stepdown=INFINITY —
     # inverted from safe — so any renewal gap past T_takeover produced a zombie
-    # leader instead of a clean handover (cc-04, 2026-08-05: claim lost at 14:38,
+    # leader instead of a clean handover (2026-08-05: claim lost at 14:38,
     # kept executing as reducer 2.5+ hours while two peers acquired it).
     #
     # Deliberately OUTSIDE the rc branch above: the decisive signal is

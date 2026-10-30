@@ -38,6 +38,16 @@ content produce different filenames, so they never collide. An anchor (forced
 full blob) is written every `DEFAULT_ANCHOR_INTERVAL` (20) saves, bounding
 restore latency by capping patch-chain depth.
 
+A patch payload is gzip'd JSON in one of three formats, chosen at save time:
+`lines_v1` (difflib line opcodes: files up to `DEFAULT_FULL_BLOB_MAX_SIZE`,
+5 MB, when it is under half the full gzip), `suffix_v1` (a pure append's tail,
+any size) and `splice_v1` (an in-place edit's replaced byte ranges, one per
+changed place, found by splitting the changed span at unchanged blocks: files
+over 5 MB, when the new text is under `DEFAULT_SPLICE_MAX_FRACTION`, 10%, of
+the file; g-115-13524). Any other save stores a full blob. Every reader needs
+every decoder: a patch whose format the reader does not know fails restore
+with `Unknown delta format`, so a rollback of an encoder must keep its decoder.
+
 The legacy tree mirrors the path structure of the base directory
 (`world/` or `meta/`), one directory per versioned file.
 

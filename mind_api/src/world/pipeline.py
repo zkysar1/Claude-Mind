@@ -18,7 +18,7 @@ bare `stage` branch, and the difference is load-bearing. The bare branch reads t
 ARCHIVE FILE ONLY and skips the stage filter entirely; `narrative` unions live+archive
 with live-wins dedup (replay_candidates' ordering) and then filters on the record's own
 `stage`. For an id present in BOTH files with DIFFERENT stages, the live copy wins and
-is then excluded. Measured 2026-08-04 (echo, cc-03): 829 vs 827 — the two ids are
+is then excluded. Measured 2026-08-04 (echo): 829 vs 827 — the two ids are
 `2026-05-12_g-115-644-prune-steady-state` (live stage discovered) and
 `2026-07-08_cc05-gated-goals-churn-until-preconditioned` (live stage measurement-pending).
 `narrative` reports the FRESHER stage; the bare branch reports a stale archived label.

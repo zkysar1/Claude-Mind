@@ -8,7 +8,7 @@
 # ONLY because predicate.py's command_succeeds allowlist runs `bash
 # core/scripts/*.sh`, so a machine-evaluable gate on the rate cannot be
 # expressed without a .sh in that allowlist.  (Phase F, soak-gate
-# re-probe) deferred on 2026-10-14 (zc-04) with exactly this predicate.
+# re-probe) deferred on 2026-10-14 (a fleet box) with exactly this predicate.
 #
 # Exit codes are the Python module's, unchanged:
 #   0 = PASS or INSUFFICIENT DATA (window or population not yet measurable)
@@ -17,7 +17,7 @@
 #
 # NOTE on INSUFFICIENT DATA: it exits 0, so a recheck sweep CAN clear a
 # precondition_unmet defer on it. The live window is 51 days / population 79
-# at filing (2026-10-14, zc-04), so INSUFFICIENT DATA is not reachable on any
+# at filing (2026-10-14), so INSUFFICIENT DATA is not reachable on any
 # current box; the soak re-probe that lands must confirm the JSON verdict is
 # PASS, not just that the exit code is 0. The goal's outcome_note carries this.
 set -euo pipefail

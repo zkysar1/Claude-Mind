@@ -24,6 +24,8 @@ that an email opening with our own archaeology "caused anxiety"):
   3. Blocked          what is stuck, why, and what it holds up
   4. Done             this window, by agent and by aspiration
   5. In progress      active aspirations, progress fractions
+  5b. Queue burn      the burn meter's last week (intake_pressure.py): queued and
+                      parked stocks, filings with the HIGH ones, completions, trend
   6. Outcome + health fleet pulse, hypotheses, product signals (when configured)
   7. Notes            optional agent-written lines (--notes-file), bounded
 
@@ -648,9 +650,22 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
     # ---- spend (domain hook slot: world/scripts/digest-cost.sh) ------------------
     cost = _cost_from_hook(world, agent, since, now)
 
+    # ---- queue burn: the burn meter's rows (intake_pressure.py) -------------------
+    # `burn_read_ok` is a renderer input in both twins, like `asps_read_ok`: a meter
+    # that could not be read must never print as an empty or a quiet queue.
+    burn, burn_read_ok = {}, False
+    try:
+        import intake_pressure  # noqa: WPS433
+        rows, problem, burn_read_ok = intake_pressure.read_burn(world)
+        burn = intake_pressure.burn_report(rows, now)
+        burn["problem"] = problem
+    except Exception as e:  # noqa: BLE001 - the digest never dies on a read; the flag says it failed
+        burn, burn_read_ok = {"problem": f"the read raised {type(e).__name__}"}, False
+
     return {"done": done, "batches": batches, "recurring": recurring, "needs": needs, "pqs": pqs, "blocked": blocked,
             "blocked_total": blocked_total, "by_cause": by_cause, "active_asps": active_asps, "hyp": hyp,
             "pulse": pulse, "outcome": outcome, "cost": cost, "coverage": coverage,
+            "burn": burn, "burn_read_ok": burn_read_ok,
             # Degraded-mode visibility, not a renderer input: presence in the
             # structured output is what makes a dead exemption auditable.
             "owner_decided_predicate_loaded": _OWNER_DECIDED_LOADED,
@@ -693,6 +708,62 @@ def _cost_from_hook(world: Path, agent: str, since: datetime | None, now: dateti
 # --------------------------------------------------------------------------
 # render
 # --------------------------------------------------------------------------
+
+# The queue-burn text is built ONCE for both twins (guard-4392: two copies of one
+# rule diverge). Plain text; the HTML twin escapes it.
+_BURN_COLS = ("Date", "Queued", "Ready", "Parked", "Filed/day (HIGH)", "Completed/day",
+              "Depth (days)", "State")
+
+
+def _rate(x) -> str:
+    return f"{x:.3g}"
+
+
+def _burn_summary(data: dict) -> str:
+    burn = data.get("burn") or {}
+    # NO DEFAULT on the flag, for the asps_read_ok reason: an absent key is a failed read.
+    if not data.get("burn_read_ok"):
+        return ("Queue: UNKNOWN — the burn-meter read FAILED"
+                + (f" ({burn['problem']})" if burn.get("problem") else "") + ". This is not an empty queue.")
+    last = burn.get("latest")
+    if not last:
+        return ("Queue: no daily reading yet — the burn meter writes its first row when a loop box "
+                "measures intake pressure")
+    stale = f", STALE: {burn['age_hours']:.0f} h old" if burn.get("stale") else ""
+    s = (f"Queue ({last['date']}{stale}): "
+         f"{last['queued']:,} queued ({last['executable']:,} ready), {last['parked']:,} parked")
+    chg = burn.get("queued_change_per_day")
+    if chg is None:
+        s += "; the trend needs two days of rows"
+    else:
+        s += (f"; queued {chg:+,.0f}/day over {burn['span_days']:g} d, "
+              + (f"empty in ~{burn['eta_days']:,.0f} d" if burn.get("eta_days") is not None else "NOT draining")
+              + f"; parked {burn['parked_change_per_day']:+,.0f}/day")
+    if last["filed_per_day"] is None:
+        s += "; filings unmeasured"
+    else:
+        s += (f"; filed {_rate(last['filed_per_day'])}/day ({_rate(last['filed_high_per_day'])} HIGH, "
+              f"{_rate(last['filed_still_parked_per_day'])} still parked) vs completed "
+              f"{_rate(last['completions_per_day'])}/day")
+    if burn.get("problem") and burn["problem"] != "no rows yet":
+        s += f" [{burn['problem']}]"
+    return s
+
+
+def _burn_cells(r: dict) -> list:
+    filed = ("unmeasured" if r["filed_per_day"] is None
+             else f"{_rate(r['filed_per_day'])} ({_rate(r['filed_high_per_day'])})")
+    depth = "unbounded" if r["depth_days"] is None else f"{r['depth_days']:g}"
+    return [r["date"], f"{r['queued']:,}", f"{r['executable']:,}", f"{r['parked']:,}", filed,
+            _rate(r["completions_per_day"]), depth, r["state"]]
+
+
+def _burn_note(rows: list) -> str:
+    return ("Queued: open non-recurring goals of active aspirations outside the candidate tier. "
+            "Ready: the pending ones that could start now. Parked: the candidate tier. Filed and "
+            f"Completed are per-day rates over the trailing {rows[-1]['window_hours']:g} h. "
+            "Source: world/readings/burn-meter.jsonl, one row per day (intake_pressure.py report).")
+
 
 def render(data: dict, *, agent: str, since: datetime | None, now: datetime, notes: str, max_items: int) -> str:
     L = []
@@ -751,6 +822,7 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
         L.append(f"- Blocked: **{data['blocked_total']}** goal(s)" + (" (" + ", ".join(f"{v} {k}" for k, v in sorted(data['by_cause'].items(), key=lambda x: -x[1])) + ")" if data["by_cause"] else ""))
     else:
         L.append("- Blocked: **an unknown number of** goal(s) — the aspirations store READ FAILED (see below)")
+    L.append("- " + _burn_summary(data))
     h = data["hyp"]
     if h:
         _unpl = f" (+{h['window_unplaceable']} unplaceable)" if h.get("window_unplaceable") else ""
@@ -863,6 +935,22 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
         # array, which UNDERSTATES. Unlabelled, the two are indistinguishable.
         src = " — from the live queue only (lane counter unset); UNDERSTATED" if a.get("source") == "array" else ""
         L.append(f"- {a['id']} {_clip(a['title'], 60)}: {a['done']}/{a['total']} ({pct}%)" + (f", +{a['window_done']} this window" if a["window_done"] else "") + src)
+    L.append("")
+
+    # ---- queue burn
+    burn_rows = (data.get("burn") or {}).get("rows") or []
+    L.append(f"## Queue burn (last {len(burn_rows)} day(s))")
+    if not burn_rows:
+        L.append(_burn_summary(data))
+    else:
+        if not data.get("burn_read_ok"):
+            L.append(f"⚠ The burn-meter read was incomplete ({(data.get('burn') or {}).get('problem')}); "
+                     "these are the rows that could be read.")
+        L.append("| " + " | ".join(_BURN_COLS) + " |")
+        L.append("|" + "---|" * len(_BURN_COLS))
+        for r in burn_rows:
+            L.append("| " + " | ".join(_burn_cells(r)) + " |")
+        L.append(f"_{_burn_note(burn_rows)}_")
     L.append("")
 
     # ---- learning: what we got wrong
@@ -1041,6 +1129,9 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
         extra.append(f"+{data['recurring']} recurring sweeps ran.")
     if extra:
         tl += '<p style="margin:10px 0 0;font-size:12px;color:#555">' + " &nbsp;·&nbsp; ".join(extra) + "</p>"
+    _burn_alarm = not data.get("burn_read_ok") or (data.get("burn") or {}).get("stale")
+    tl += (f'<p style="margin:8px 0 0;font-size:12px;color:{"#b26a00" if _burn_alarm else "#555"}">'
+           f'{_e(_burn_summary(data))}</p>')
     out.append(_card("TL;DR", tl))
 
     # ---- Needs you
@@ -1149,6 +1240,22 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
                         + ('<br><span style="color:#b26a00">live queue only — understated</span>' if a.get("source") == "array" else "")
                         + "</td></tr>")
         out.append(_card("In progress", '<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%">' + "".join(rows) + "</table>"))
+
+    # ---- Queue burn
+    burn_rows = (data.get("burn") or {}).get("rows") or []
+    if not burn_rows:
+        inner = f'<p style="margin:0;color:#888">{_e(_burn_summary(data))}</p>'
+    else:
+        inner = ""
+        if not data.get("burn_read_ok"):
+            inner += (f'<p style="margin:0 0 8px;color:#b26a00">⚠ The burn-meter read was incomplete '
+                      f'({_e((data.get("burn") or {}).get("problem"))}); these are the rows that could be read.</p>')
+        inner += ('<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%"><tr>'
+                  + "".join(f"<th {TH}>{_e(c)}</th>" for c in _BURN_COLS) + "</tr>"
+                  + "".join("<tr>" + "".join(f"<td {TD}>{_e(c)}</td>" for c in _burn_cells(r)) + "</tr>"
+                            for r in burn_rows)
+                  + f'</table><p style="margin:6px 0 0;font-size:11px;color:#999">{_e(_burn_note(burn_rows))}</p>')
+    out.append(_card(f"Queue burn (last {len(burn_rows)} day(s))", inner, "#6f42c1", "#faf7ff"))
 
     # ---- learning + right now
     corr = h.get("corrected") or []

@@ -215,7 +215,7 @@ def _verify_counted_many(wm_path, goal_ids):
     the contract for iteration-close.sh's per-close self-heal. But an entry-time
     SWEEP asks the same question about every goal a session closed, and paying a
     process spawn per goal made that sweep cost 27.7s for 25 goals (measured,
-    cc-08 2026-08-29) -- disproportionate for a list-membership test, and enough
+    2026-08-29) -- disproportionate for a list-membership test, and enough
     to get a battery lane quietly dropped. One read, N answers: ~1.1s total.
 
     Added HERE rather than reimplemented in the caller because the retry

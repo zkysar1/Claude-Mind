@@ -5,7 +5,7 @@ THE CALLER U2e LEFT OPEN. `OwnCloudBackend.composite_gc_apply` deletes, `composi
 `composite_gc_restore` repairs; until this file nothing ran them. One `run_pass` is one scheduled pass: take the lease,
 read the cadence stamp, enumerate (or apply), persist the first-seen ledger, give every recent archive run its late
 restore, write the stamp, return one result. It runs as its own process and never inside the daemon: the daemon
-restarted eight times on 2026-10-03 between 00:41 and 18:28 UTC (mind_api/state/daemon.log on cc-08: 00:41, 03:26, 08:10,
+restarted eight times on 2026-10-03 between 00:41 and 18:28 UTC (mind_api/state/daemon.log on a fleet box: 00:41, 03:26, 08:10,
 10:23, 11:47, 14:25, 17:20, 18:28; gaps from 68 minutes to 4 h 44 min, 2.5 h on average), and one of them cut a claim write
 off mid-request. A pass hosted there would be killed that often.
 Nothing here schedules it: the caller is the next unit, and until one exists nothing runs this file.

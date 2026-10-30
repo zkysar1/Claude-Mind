@@ -104,7 +104,12 @@ def main() -> int:
     cases_run = 0
 
     mod = _import_aspirations_helper()
-    helper = mod._file_unblock_under_existing_lock
+
+    def helper(*args, **kwargs):
+        # `route` is the intake-routing hook every caller must pass (2026-10-28);
+        # a no-op here, because this suite pins the helper's targeting only.
+        return mod._file_unblock_under_existing_lock(
+            *args, route=lambda g: None, **kwargs)
 
     # Case 1: clean filing — no existing Unblock, asp-001 present
     cases_run += 1

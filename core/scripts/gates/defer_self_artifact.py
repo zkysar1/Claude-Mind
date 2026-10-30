@@ -36,7 +36,7 @@ the defer's own clause:
 
 WHY BOTH, MEASURED — the goal filing called the ownership match alone
 "zero-judgement, no false-positive surface". That was falsified on the live
-corpus before this shipped (2026-09-26, cc-08: 110 non-terminal deferred goals,
+corpus before this shipped (2026-09-26: 110 non-terminal deferred goals,
 110 carrying a structured prefix). Ownership alone refused 7, and all 7 were
 correct defers:
   * 4 of 7 were "<goal-id>-<slug>" tokens used as progress_note MARKERS and

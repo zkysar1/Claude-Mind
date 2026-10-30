@@ -11,7 +11,7 @@ predicate it had was "git says this path differs" -- which cannot tell
 from each other. Case (b) is the common case on an own-cloud fleet: a
 re-serializing JSON writer reorders keys, and a Windows box rewrites line
 endings. It NEVER self-clears, because the sync layer re-churns the file, so
-every later iteration defers again -- unbounded stranding (measured on cc-03:
+every later iteration defers again -- unbounded stranding (measured on a fleet box:
 3 consecutive defers, 49 commits behind, unable to push).
 
 THE FAIL-SAFE DIRECTION IS NOT SYMMETRIC AND MUST NOT BE INVERTED. Reporting

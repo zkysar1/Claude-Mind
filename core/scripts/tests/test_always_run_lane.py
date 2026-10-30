@@ -1,7 +1,9 @@
 """Tests for always-run-lane.py decide() ()."""
 import datetime as dt
 import importlib.util
+import json
 import os
+import subprocess
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location(
@@ -65,3 +67,21 @@ def test_main_fails_open_without_an_agent(capsys):
     assert arl.main(["--agent", ""]) == 0
     out = capsys.readouterr().out
     assert '"pin": null' in out and '"error"' in out
+
+
+def _stub_run(monkeypatch, stdout="", stderr=""):
+    monkeypatch.setattr(arl.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(
+        a[0], 0, stdout=stdout, stderr=stderr))
+
+
+def test_query_keeps_goals_when_a_narrative_quotes_the_refusal_token(monkeypatch):
+    quoting = goal(progress_note="7 of 10 rows were unknown_goal_field refusals")
+    _stub_run(monkeypatch, stdout=json.dumps([quoting, goal(id="g-900-02")]))
+    assert [g["id"] for g in arl._query("always-run")] == ["g-900-01", "g-900-02"]
+
+
+def test_query_reads_a_real_refusal_as_an_empty_set(monkeypatch):
+    _stub_run(monkeypatch, stderr="400 unknown_goal_field: dispatch_lane")
+    assert arl._query("always-run") == []
+    _stub_run(monkeypatch, stdout=json.dumps({"error": "unknown_goal_field"}))
+    assert arl._query("always-run") == []

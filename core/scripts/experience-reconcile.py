@@ -37,7 +37,7 @@ reported as an orphan and would have been backfilled into the live index
 by --apply. The two stores are near-disjoint by construction (measured
 fleet-wide: |live ∩ archive| is 0-2 per agent), because archival MOVES a
 row rather than copying it — so "absent from live" means "archived", not
-"unindexed". Measured effect of scanning both, 2026-08-02 on cc-04:
+"unindexed". Measured effect of scanning both, 2026-08-02 on a fleet box:
 
     agent    orphan (live-only)   orphan (both)   wrongly reported
     alpha            517               136              381

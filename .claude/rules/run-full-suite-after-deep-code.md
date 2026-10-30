@@ -33,8 +33,6 @@ must mean the FULL test suite for the module/package — not just the targeted
 new tests written for the change. Targeted tests are necessary but not
 sufficient: they confirm the new behavior is right, but they cannot detect
 regressions in adjacent code paths that the change broke as a side effect.
-Canonical failure (g-115-744 / g-115-746): the targeted test passed, an existing
-`testSymmetry` test was broken by the change, and the regression shipped.
 
 ## The second axis: ENVIRONMENT (guard-1515)
 
@@ -116,9 +114,7 @@ and `mind_api/tests`. `bash core/scripts/run-full-suite.sh` resolves its roots
 from that config, so a new test tree joins by being declared there, and it has
 collected all three since 2026-08-20 (g-115-6942). Prefer it over every bare
 `pytest <path>` command below: those are accurate for targeted runs and NOT
-sufficient for a deep-code closure claim. Until 2026-07-31 the runner collected
-only the first path: 1,448 gate and daemon-endpoint tests never ran, and 12 of
-them were red.
+sufficient for a deep-code closure claim.
 
 Lasting lesson (guard-1760): the runner reports what it RAN, never what it
 declined to look for. When a suite's scope is configurable, check the config
@@ -162,6 +158,10 @@ a transient `LocalBackend`, and leave local-only write residue (split-brain).
      world-writing tests MUST pin it themselves (`run-asp-257-suite.sh`
      `export`s it at the top). The conftest autouse pin (g-115-1875) protects
      ONLY pytest-collected tests. See guard-955 and rb-2983.
+   - **Pin the test runner's own process only, never a loop close or a script that
+     reaches git or a wrapper**: `mind-api-start.sh` hands the caller's env to the
+     SHARED daemon (g-115-13498, guard-5783; rationale: "Why the pin stops at the
+     runner's own process").
 2. Defer ONLY the `daemon_integration` subset to a quiescent window (agents
    stopped) or a separate clone / CI:
    `python -m pytest core/scripts/tests -m daemon_integration`.

@@ -20,7 +20,7 @@ source "$CORE_ROOT/scripts/_platform.sh"
 # sessionstart-orchestrator.sh, always pipes a finite payload, so the bound
 # never fires there. A hand-run is different: under the Bash tool stdin can be
 # the harness's never-EOF socket, and the old unbounded json.load blocked
-# forever (cc-02, 2026-09-22: three processes alive 46h, a 0-byte log, and a
+# forever (2026-09-22: three processes alive 46h, a 0-byte log, and a
 # restore that never ran). A timeout exits 3 and says so; it must never look
 # like the empty-payload exit below.
 SID_RC=0
@@ -87,7 +87,7 @@ AGENT=$(python3 "$CORE_ROOT/scripts/_resolve_agent_from_sid.py" "$SID" 2>/dev/nu
 # right here, before the worker-Body admission below can run. A cross-box
 # worker box never writes running-session-id (body-manifest.sh), so until
 # 2026-09-23 () this line silently skipped the compaction restore on
-# exactly the boxes that admission exists for. Measured on zc-01/zc-02 that
+# exactly the boxes that admission exists for. Measured on two fleet boxes that
 # day: 12 of 19 worker compactions got no restore at all; the other 7 got
 # through only while the file existed, the one way past this line (what wrote
 # it then is not recorded). The test that pinned the admission wrote an EMPTY

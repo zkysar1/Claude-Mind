@@ -13,14 +13,14 @@ description: "Never invoke /start, /stop or /open-questions or write session-sta
 ## Script-Level Restrictions
 
 The following scripts perform user-only state changes. Claude MUST NOT call them
-directly via Bash — they may only be executed as part of user-invoked skills:
+directly via Bash — only the callers named below may run them:
 
 - `session-state-set.sh` — only /start and /stop may change agent state.
   Authorized /start sub-paths (1)-(4), recovery-gate/recovery-yank-reverse and the vessel recipe:
   `core/config/conventions/stop-signal-writers.md` § "session-state-set.sh: /start's authorized sub-paths".
   /stop's authorized callers: `stop-hook-compliance.md`.
 - `session-mode-set.sh` — only /start and /stop may change agent mode
-- `init-mind.sh`, `init-world.sh`, `init-agent.sh`, `init-meta.sh` — only /start and /boot may initialize. /boot's Phase -2 also runs late, when the loop's entry battery dispatches it (`world_not_initialized`).
+- `init-mind.sh`, `init-world.sh`, `init-agent.sh`, `init-meta.sh` — only /start, /boot (Phase -2, late via the entry battery's `world_not_initialized`) and a worker's select-walk on selector exit 10 (user grant 2026-10-30).
 
 The following are restricted to specific callers:
 

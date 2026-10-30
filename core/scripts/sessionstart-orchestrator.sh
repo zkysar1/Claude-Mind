@@ -180,7 +180,7 @@ bash "$SCRIPT_DIR/local-backend-staleness-check.sh" || true
 # a maintenance capability wired only into the reducer's close path.
 # MEASURED 2026-08-29 from the zakbox1 LXD host: 231 GB of world/.history across
 # 10 Ayoai containers — >=43% of their total container space, a quarter of the
-# physical NVMe — while cc-08, the one box the vacuum had ever run on, was the
+# physical NVMe — while the one box the vacuum had ever run on was the
 # SMALLEST at 15 GB. The mechanism works; it did not reach the other nine boxes.
 # Session start is the right surface for the same reason Step 2.7 gives, and it
 # fires on SOURCE=compact too, so a long-running worker session keeps ticking at

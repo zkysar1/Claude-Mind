@@ -33,7 +33,8 @@ RESOLUTION ORDER
    the id does not exist, because silently substituting something else would
    discard an explicit operator statement. It is NOT existence-checked, so a
    typo'd value can reintroduce the original bug; that case is flagged in the
-   returned label rather than hidden.
+   returned label rather than hidden. Skipped when core_root is None: that is how
+   a PEER world is resolved, and the override never belongs to a peer.
 2. The catch-all named by THIS world's `conventions/deployment-routing.md` (the
    domain overlay `/encode-session` already routes through — g-001-195), when
    that id is live in a queue. The convention is deployment DATA, so it is the
@@ -46,7 +47,7 @@ RESOLUTION ORDER
 4. A title heuristic over the live queues (world first, then agent): the
    aspiration whose title reads as the framework's operating-rhythm /
    maintenance / hygiene home. Measured 2026-08-30 on a third deployment
-   (coach@zc-03, world queue asp-002 "Operating Rhythm", asp-003 "Memory
+   (coach, world queue asp-002 "Operating Rhythm", asp-003 "Memory
    Hygiene", asp-006/007 domain work): neither candidate existed, no convention
    file, so every watchdog escalation — 28 GitDriftProbe ticks in 5 h — failed
    `aspiration_not_found` and no goal ever landed. Loud-and-useless every tick
@@ -74,6 +75,11 @@ DEFAULT_CANDIDATES = ("asp-115", "asp-001")
 
 
 def _config_override(core_root) -> str:
+    # core_root=None (escalation-target.sh --world-dir, resolving a PEER world) is
+    # skipped by the except below: Path(None) raises. That is the intended skip, since
+    # the override is this operator's statement about THIS deployment and must never
+    # reach a peer ( site 5). Pinned by
+    # test_a_core_root_override_never_reaches_a_peer_world.
     try:
         import yaml
         p = Path(core_root) / "config" / "aspirations.yaml"

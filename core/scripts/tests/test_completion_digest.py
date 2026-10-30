@@ -1095,3 +1095,139 @@ def test_a_follow_up_that_shares_the_origin_is_still_a_goal_that_needs_you(world
     data = _question_world(world, monkeypatch, follow_up)
     assert "g-1-8" in [n["id"] for n in data["needs"]]
     assert "g-1-8" in [b["id"] for b in data["blocked"]]
+
+
+# ---------------------------------------------------------------------------
+# Queue burn: the burn meter's rows in both twins (intake_pressure.py; owner
+# directive 2026-10-28: "the queue report will count HIGH filings")
+# ---------------------------------------------------------------------------
+
+def _meter_row(t, queued, parked, **over):
+    row = {"schema": 1, "date": t.strftime("%Y-%m-%d"), "computed_at": t.strftime("%Y-%m-%dT%H:%M:%S"),
+           "computed_by": "alpha", "window_hours": 72.0, "queued": queued, "parked": parked,
+           "executable": queued - 60, "filed_per_day": 111.33, "filed_high_per_day": 29.33,
+           "filed_still_parked_per_day": 39.67, "completions_per_day": 45.67, "depth_days": 53.3,
+           "state": "pressured"}
+    row.update(over)
+    return row
+
+
+def _meter(world, *lines):
+    path = world / "readings" / "burn-meter.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join((ln if isinstance(ln, str) else json.dumps(ln)) + "\n" for ln in lines),
+                    encoding="utf-8")
+
+
+def _three_days(world):
+    _meter(world, _meter_row(NOW - timedelta(days=2, hours=1), 2600, 800),
+           _meter_row(NOW - timedelta(days=1, hours=1), 2550, 830),
+           _meter_row(NOW - timedelta(hours=1), 2496, 856))
+
+
+def _unbalanced(html):
+    from html.parser import HTMLParser
+
+    class P(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.bad = [], []
+
+        def handle_starttag(self, t, a):
+            if t not in ("br", "meta", "img", "hr"):
+                self.stack.append(t)
+
+        def handle_endtag(self, t):
+            if self.stack and self.stack[-1] == t:
+                self.stack.pop()
+            else:
+                self.bad.append(t)
+    p = P()
+    p.feed(html)
+    return p.bad + p.stack
+
+
+def test_the_queue_burn_reaches_both_twins_with_the_same_numbers(world):
+    import html as _h
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+    _three_days(world)
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data["burn_read_ok"] is True
+    line = cd._burn_summary(data)
+    assert line == ("Queue (2026-08-17): 2,496 queued (2,436 ready), 856 parked; queued -52/day over 2 d, "
+                    "empty in ~48 d; parked +28/day; filed 111/day (29.3 HIGH, 39.7 still parked) vs "
+                    "completed 45.7/day")
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "- " + line in md
+    assert "## Queue burn (last 3 day(s))" in md
+    assert "| 2026-08-17 | 2,496 | 2,436 | 856 | 111 (29.3) | 45.7 | 53.3 | pressured |" in md
+    assert md.index("## In progress") < md.index("## Queue burn") < md.index("## Product signals")
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert 'color:#555">' + _h.escape(line) + "</p>" in html, "the TL;DR line, in its quiet colour"
+    assert "Queue burn (last 3 day(s))" in html
+    assert html.count(">2,496</td>") == 1 and ">111 (29.3)</td>" in html
+    assert html.index(">In progress<") < html.index(">Queue burn (last")
+    assert _unbalanced(html) == []
+
+
+def test_no_meter_rows_yet_is_said_and_is_not_an_empty_queue(world):
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data["burn_read_ok"] is True and data["burn"]["latest"] is None
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "- Queue: no daily reading yet" in md and "## Queue burn (last 0 day(s))" in md
+    assert " 0 queued" not in md
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "Queue: no daily reading yet" in html and _unbalanced(html) == []
+
+
+def test_an_unreadable_meter_is_unknown_in_both_twins_not_a_quiet_queue(world):
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+    _meter(world, _meter_row(NOW - timedelta(hours=1), 2496, 856), "{torn")
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data["burn_read_ok"] is False
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert ("- Queue: UNKNOWN — the burn-meter read FAILED (1 unusable line(s)). "
+            "This is not an empty queue.") in md
+    assert "⚠ The burn-meter read was incomplete (1 unusable line(s))" in md
+    assert "| 2026-08-17 | 2,496 |" in md, "the readable row is still shown"
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "the burn-meter read FAILED" in html and "burn-meter read was incomplete" in html
+    assert _unbalanced(html) == []
+
+
+def test_an_absent_burn_flag_reads_as_a_failed_read(world):
+    """guard-1718: the flag that suppresses an unsupportable all-clear must fail CLOSED."""
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+    _three_days(world)
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data.pop("burn_read_ok") is True, "positive control: the live read IS ok"
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "- Queue: UNKNOWN" in md and "2,496 queued" not in md
+    assert "Queue: UNKNOWN" in cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="",
+                                              max_items=10)
+
+
+def test_a_meter_read_that_raises_is_a_failed_read_not_a_dead_digest(world, monkeypatch):
+    import intake_pressure
+
+    def boom(w):
+        raise RuntimeError("store unreachable")
+    monkeypatch.setattr(intake_pressure, "read_burn", boom)
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert (data["burn_read_ok"], data["burn"]) == (False, {"problem": "the read raised RuntimeError"})
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "- Queue: UNKNOWN — the burn-meter read FAILED (the read raised RuntimeError)." in md
+
+
+def test_a_stale_meter_says_how_old_its_newest_row_is(world):
+    import html as _h
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+    _meter(world, _meter_row(NOW - timedelta(hours=73), 2496, 856))
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    line = cd._burn_summary(data)
+    assert line.startswith("Queue (2026-08-14, STALE: 73 h old): 2,496 queued")
+    assert "the trend needs two days of rows" in line
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert 'color:#b26a00">' + _h.escape(line) + "</p>" in html, "a stale meter is not in the quiet colour"

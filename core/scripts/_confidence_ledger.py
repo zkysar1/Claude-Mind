@@ -13,7 +13,7 @@ audit posture): build a dict, `locked_append_jsonl`, and NEVER raise — a faile
 write must not break the caller, so failures print a stderr WARN rather than
 propagating. Silent loss is the one outcome worse than a noisy one.
 
-MEASURED CAVEAT — READ BEFORE WIRING A NEW SURFACE (g-306-399, 2026-09-01, alpha cc-08).
+MEASURED CAVEAT — READ BEFORE WIRING A NEW SURFACE (g-306-399, 2026-09-01, alpha).
 `declared_confidence` is NULL for almost every reasoning-bank and guardrail entry,
 because those stores do not carry the field:
 

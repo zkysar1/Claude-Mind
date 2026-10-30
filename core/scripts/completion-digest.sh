@@ -9,7 +9,7 @@
 # FLAG, never by the extension: `--out x.html` writes MARKDOWN into x.html and
 # reports a byte count, so the success echo confirms the write and not the
 # content. The HTML email twin has its own flag, `--html-out`, and it was absent
-# from this usage line until 2026-09-21 (, zeta/cc-02) -- a reader who
+# from this usage line until 2026-09-21 (, zeta) -- a reader who
 # consults the documented usage, as they should, finds no way to ask for HTML and
 # infers the extension does it. Measured that day: `--out …/fleet-digest.html`
 # silently replaced a 55,590-byte HTML digest with a 16,270-byte markdown one,

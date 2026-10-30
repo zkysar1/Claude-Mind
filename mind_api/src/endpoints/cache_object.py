@@ -256,7 +256,7 @@ def _purge_superseded(dest: Path) -> None:
     other etags OF THE SAME KEY. Those are dead by construction: a caller passes
     the etag its own S3 HEAD just returned, so it can never ask for a superseded
     one, and on any miss the client falls through to S3 anyway (the fail-open
-    contract). Measured on cc-03 2026-09-07 before this existed: 89 distinct
+    contract). Measured on a fleet box 2026-09-07 before this existed: 89 distinct
     keys occupying 592 entries, 95.4% of 4.38 GB held by superseded versions —
     `world/aspirations.jsonl` alone kept 130 copies for 3.68 GB, 84% of the whole
     cache. That is why the hit ratio sat at 0.60 with 1,290 evictions in 2.42h:

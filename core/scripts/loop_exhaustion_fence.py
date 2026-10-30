@@ -4,7 +4,7 @@
 WHY THIS EXISTS (g-115-8939, USER DIRECTIVE 2026-09-04: "the loop needs a
 branch for 'no context to execute' that isn't 'iterate emptily.'").
 
-MEASURED FAILURE (bravo, cc-05, 2026-09-04): context reached zero remaining
+MEASURED FAILURE (bravo, 2026-09-04): context reached zero remaining
 tokens.  No goal could be claimed and executed without stranding the claim, so
 the loop ran ~35 consecutive null iterations over 2h21m with ZERO phase advance
 -- the execution diary's mtime frozen at 13:18:36 across every one of them.
@@ -136,8 +136,8 @@ def _cause_note(budget_zone):
 
     The streak+frozen-diary predicate proves the loop is NOT ADVANCING.  It does
     not prove WHY.  "Exhaustion" in this module's name is the one cause it was
-    built from (bravo/cc-05, context genuinely at zero) -- not a finding about
-    any later firing.  Measured counter-case: alpha/cc-04 2026-09-11 fired the
+    built from (bravo, context genuinely at zero) -- not a finding about
+    any later firing.  Measured counter-case: alpha 2026-09-11 fired the
     stop rung at 307 BLOCKs with the diary frozen since 06:29:19 while the
     session's context was only ~half consumed.  The stop was CORRECT (a loop
     that has not advanced in 307 turn-ends cannot execute); the cause everyone

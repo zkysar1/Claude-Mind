@@ -34,12 +34,12 @@ span stayed 2-4 days; the 14-day window could never be computed from the source)
 guard-676: a time dimension counted toward a threshold MUST come from the full
 record history, never a bounded window. Two readings pinned the fix:
 
-    2026-09-16 (zeta, cc-02):  archive 3 worker-stamped non-routine closes
+    2026-09-16 (zeta, box A):  archive 3 worker-stamped non-routine closes
                                (2x 2026-08-24, 1x 2026-09-03); live span 2 days.
                                Union span 22 days -> the guard could already
                                clear; zeta's "no 14-day worker span" conclusion
                                was refuted by her own numbers.
-    2026-09-24 (alpha, zc-02): archive 3 (same rows); live N=23 span 2 days
+    2026-09-24 (alpha, box B): archive 3 (same rows); live N=23 span 2 days
                                (2026-09-22..24). Union N=26, span 31 days
                                (2026-08-24..2026-09-24).
 
@@ -47,8 +47,8 @@ Caveats that are part of the contract, not footnotes:
 
   - THE UNION IS A SINGLE-BOX READING. The local tree is a read-through cache
     (guard-980): worker-stamped closes of 2026-09-05..2026-09-21 (where the
-    cc-10 population of 228 would sit) are present in NEITHER store as read
-    from cc-02/zc-02. That is an absence of visibility, not an absence of
+    population of 228 from one box would sit) are present in NEITHER store as read
+    from two other boxes. That is an absence of visibility, not an absence of
     closes — treat the union as a floor on the true fleet population.
   - PER-AGENT QUEUES ARE OUT OF SCOPE BY MEASUREMENT. Worker-stamped non-routine
     completes live in the world queue (25/25 live + 3/3 archive as of

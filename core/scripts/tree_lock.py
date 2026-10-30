@@ -9,7 +9,7 @@ is not gated by it, which is why (quoting the goal) "any fix that strengthens
 claim semantics without touching the working-tree layer will pass its own tests
 and change nothing here."
 
-Two measured instances, cc-07 2026-08-21:
+Two measured instances, 2026-08-21:
   A (18:23) a sibling Body swept another live Body's uncommitted files into a
     commit. The content happened to be byte-identical and the tests happened to
     pass, so nothing looked wrong -- which is the problem. The adjacent cases are
@@ -40,7 +40,7 @@ This lock sits in front of `iteration-push.sh`, which EVERY Body runs EVERY
 cycle and which is fail-soft by contract. A lock that wrongly refuses does not
 cause one bad merge -- it silently freezes framework sync for a whole box, and
 "resume on local code" then becomes permanent staleness (the g-306-315 /
-g-115-6934 shape, where cc-08 ran 85 commits behind while a blocked merge
+g-115-6934 shape, where one box ran 85 commits behind while a blocked merge
 concealed a peer's fix). Stopping a healthy loop on a plumbing fault is worse
 than the disease (guard-1562).
 
@@ -68,7 +68,8 @@ from pathlib import Path
 LOCK_FILENAME = "tree-lock.json"
 # 90 minutes. Sized from the measured full-suite runtime (~32 min) with room for
 # a contended box, since a suite is the longest thing that legitimately holds the
-# tree. It is a BACKSTOP, not the primary release: a live holder refreshes and a
+# tree. It is a BACKSTOP, not the primary release: a live holder refreshes (the
+# `refresh` verb, which the suite runner calls on a timer, ) and a
 # dead one is detected by pid probe, so this only matters when a pid is missing
 # or recycled.
 DEFAULT_TTL_SECONDS = 5400
@@ -237,8 +238,10 @@ def acquire(project_root: Path, my_sid: str, agent: str, reason: str,
     to be refused and sailed through instead.
 
     So the pid is the CALLER'S to supply (`--holder-pid`), because only the
-    caller knows which process actually holds the tree: `$$` for run-full-suite,
-    the agent process for a Body holding across a unit. When it is absent the
+    caller knows which process actually holds the tree: the runner shell's OS
+    pid for run-full-suite (under Git Bash that is /proc/$$/winpid, not `$$`,
+    which is an MSYS pid no Windows probe can find, g-115-12085), the agent
+    process for a Body holding across a unit. When it is absent the
     record simply carries no pid, `_pid_alive` returns None ("unknown"), and the
     TTL governs alone — the safe direction, since unknown liveness must not let
     a lock be stolen.
@@ -300,17 +303,59 @@ def release(project_root: Path, my_sid: str) -> tuple[int, dict]:
     return RC_OK, {"state": "released", "reason": "released"}
 
 
+def refresh(project_root: Path, my_sid: str) -> tuple[int, dict]:
+    """Restart the TTL on a LIVE lock this sid holds ().
+
+    A suite run can outlast the TTL (measured 2026-10-28: one chunk of four took
+    1 h 47 min on a contended box), so its runner calls this on a timer. It never
+    creates a lock and never revives one. A lock that is mine but no longer live
+    (expired, holder pid gone, or malformed) is refused as `stale`: once it lapsed,
+    another sid may have taken the tree between this read and the write below,
+    and renewing would overwrite that sid's lock. A live lock cannot be taken
+    without --force, so renewing only live locks keeps that window closed.
+
+    Refused (rc 1) is the caller's signal to stop renewing. rc 2 is plumbing,
+    which a renewer may retry.
+    """
+    if not isinstance(my_sid, str) or not my_sid:
+        return RC_PLUMBING, {"state": "no-sid",
+                             "reason": "MIND_SID is unset — nothing to refresh"}
+    rec = read_lock(project_root)
+    if rec is None:
+        return RC_REFUSED, {"state": "absent",
+                            "reason": "no lock present — refresh never creates one"}
+    holder = rec.get("holder_sid")
+    if holder != my_sid:
+        return RC_REFUSED, {"state": "not-mine", "holder_sid": holder,
+                            "reason": f"lock belongs to {holder} — left untouched"}
+    if evaluate(rec, my_sid).get("live") is not True:
+        return RC_REFUSED, {"state": "stale", "holder_sid": my_sid,
+                            "reason": "my lock is STALE (expired, holder gone, or malformed) — "
+                                      "not revived"}
+    rec["acquired_at"] = _now()
+    try:
+        tmp = lock_path(project_root).with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(rec, indent=1), encoding="utf-8")
+        tmp.replace(lock_path(project_root))
+    except OSError as exc:
+        return RC_PLUMBING, {"state": "write-failed", "reason": str(exc)}
+    return RC_OK, {"state": "refreshed", "holder_sid": my_sid,
+                   "reason": f"refreshed (ttl {rec.get('ttl_seconds')}s from now)"}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("verb", choices=["acquire", "release", "check", "status", "held-by-me"])
+    ap.add_argument("verb", choices=["acquire", "release", "refresh", "check", "status",
+                                     "held-by-me"])
     ap.add_argument("--reason", default="unspecified",
                     help="what is holding the tree (shown to whoever is blocked)")
     ap.add_argument("--ttl", type=int, default=DEFAULT_TTL_SECONDS)
     ap.add_argument("--force", default=None, metavar="WHY",
                     help="take the lock even if another live holder has it; recorded in the lock")
     ap.add_argument("--holder-pid", type=int, default=None, metavar="PID",
-                    help="pid of the LONG-LIVED process this lock protects (e.g. $$ from the "
-                         "suite runner). Omit it and the TTL governs alone — never pass this "
+                    help="OS pid of the LONG-LIVED process this lock protects (e.g. the "
+                         "suite runner's shell; under Git Bash /proc/$$/winpid, since $$ is "
+                         "an MSYS pid). Omit it and the TTL governs alone — never pass this "
                          "process's own pid, which exits immediately and would make every lock "
                          "read as a dead holder")
     ap.add_argument("--project-root", default=None)
@@ -344,6 +389,8 @@ def main(argv=None) -> int:
                            holder_pid=args.holder_pid)
     elif args.verb == "release":
         rc, info = release(root, sid)
+    elif args.verb == "refresh":
+        rc, info = refresh(root, sid)
     elif args.verb == "held-by-me":
         # A PREDICATE, not a gate: 0 only for a LIVE lock this sid holds, 1 for
         # everything else. Never 2 -- an unreadable lock must read "not mine",

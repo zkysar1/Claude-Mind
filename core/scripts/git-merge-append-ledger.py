@@ -5,7 +5,7 @@ WHY THIS EXISTS (g-115-10127). The core/config readings ledgers are evidence
 series that several boxes append dated readings to. Two boxes appending between
 pushes insert at the same point (end of file), which git's default text merge
 cannot resolve, so with no routing (merge=unspecified) iteration-push's
-integrate aborts and the box wedges. Measured 2026-09-16: cc-05 at behind=37 on
+integrate aborts and the box wedges. Measured 2026-09-16: a fleet box at behind=37 on
 core/config/replay-instrument-readings.md, cleared by hand.
 
 WHY NOT merge=union — MEASURED, NOT INFERRED. union keeps both sides of a

@@ -130,7 +130,7 @@ if [ "$MY_SID" = "$RUNNER_SID" ]; then
     # -- Same-SID duplicate-instance eject () -----------------------
     # THE GAP THIS CLOSES: everything above ejects on a definite SID MISMATCH,
     # so two processes carrying the SAME $MIND_SID both reach here and both
-    # continue, every iteration, forever. Measured on cc-02 2026-08-22: two live
+    # continue, every iteration, forever. Measured on a fleet box 2026-08-22: two live
     # `claude` processes under one SID duplicated a full /replay pass and, later
     # that day, one OVERWROTE the other's 6,930-char outcome_note on a
     # product-lane goal with a note belonging to a different goal -- silent data

@@ -77,9 +77,11 @@ for a in ${AGENTS[@]+"${AGENTS[@]}"}; do
   if [ -r "$SDIR/agent-state" ]; then
     STATE="$(tr -d ' \t\r\n' < "$SDIR/agent-state" 2>/dev/null)"
     SMTIME="$(stat -c %Y "$SDIR/agent-state" 2>/dev/null || stat -f %m "$SDIR/agent-state" 2>/dev/null)"
+    case "$SMTIME" in *[!0-9]*) SMTIME="" ;; esac  # a GNU `stat -f` report is not an mtime: empty = could not read
   fi
   [ -r "$SDIR/agent-mode" ] && \
     MMTIME="$(stat -c %Y "$SDIR/agent-mode" 2>/dev/null || stat -f %m "$SDIR/agent-mode" 2>/dev/null)"
+  case "$MMTIME" in *[!0-9]*) MMTIME="" ;; esac
 
   # The claim probe must NOT be piped — a pipeline's $? is the last stage's, and
   # this rc IS the signal (measured: `... | tail -4` reported rc=0 for an ABSENT

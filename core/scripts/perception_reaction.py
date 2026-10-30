@@ -23,7 +23,7 @@ SHAPE, NOT SPELLING (g-373-87). Every predicate here used to be a substring
 search, and each one fired on MENTIONS: the frame quoted in a diff, in a goal
 title, in the rule file's own example (which ships in every seeded vessel's
 always-loaded rule set), and a writer's name in "do NOT call X". Measured on
-cc-03: 100 of 105 frame-bearing transcript records failed, all of them
+a fleet box: 100 of 105 frame-bearing transcript records failed, all of them
 mentions. Meanwhile four real writers never registered at all. So each
 predicate now keys on the shape production emits:
 

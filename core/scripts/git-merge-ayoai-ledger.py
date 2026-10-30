@@ -56,7 +56,7 @@ population that GROWS on its own — into a dispatcher keyed by hand-enumerated
 basename. Measured 2026-07-31: 167 of 253 routed files (66%) have no handler.
 Each was a hard stop on first both-sides-touch, and a hard stop is not local to
 the file: it leaves the path unmerged, so iteration-push.sh's integrate aborts
-and the box stops integrating EVERYTHING. cc-06 stranded 54 commits for 6.2h
+and the box stops integrating EVERYTHING. One box stranded 54 commits for 6.2h
 behind exactly one such file (backpressure.yaml) with no error anywhere.
 
 The .gitattributes rationale claimed "AN UNREGISTERED BASENAME IS A STRICT
@@ -316,7 +316,7 @@ def _is_agent_ledger_delete_aware(pathname: str) -> bool:
     own, rotation-gated predicate (``_is_rotated_changelog``), never this one.
 
     The agent-local queue has no such remedy WIRED. Measured 2026-09-06 (alpha
-    worker Body, cc-10, g-115-9132), three signals: ``agent-aspirations-archive.sh`` -- the
+    worker Body, g-115-9132), three signals: ``agent-aspirations-archive.sh`` -- the
     wrapper that forces ``--source agent`` -- has ZERO invoking callers anywhere
     outside itself, only a convention table row whose cadence column is ``--``
     and one agent's experience note; a repo-wide grep for any caller passing

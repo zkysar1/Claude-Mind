@@ -14,6 +14,8 @@ Imported by all write scripts to provide:
 
 import fnmatch
 import gzip
+import hashlib
+import io
 import contextvars
 import copy
 import json
@@ -283,7 +285,7 @@ _SNAPSHOT_BLACKLIST = {
         # cutover of its writer off bare open(...,"a") onto
         # locked_append_jsonl_many — the guard-2415 pair-decision taken at the
         # same time rather than after it. The monitor appends on every state
-        # change from a 2-minute systemd timer on cc-07, so unblacklisted it
+        # change from a 2-minute systemd timer on a fleet box, so unblacklisted it
         # would snapshot the whole file on each problem/level/cleared/email row.
         # Restore value is nil: append-only telemetry, the file IS the history,
         # and the changelog still records every write. No .history subtree to
@@ -434,7 +436,7 @@ _PER_FILE_SNAPSHOT_CAP = {
         "changelog.jsonl":          100,
         "improvement-velocity.yaml": 50,
         "goal-selection-strategy.yaml": 50,
-        "spark-questions.jsonl":    100,  # 877 snapshots in 4 days on cc-04 ()
+        "spark-questions.jsonl":    100,  # 877 snapshots in 4 days on a fleet box ()
     },
 }
 
@@ -602,13 +604,13 @@ def save_history(path, base_dir, agent_name, summary=""):
     # snapshot read_jsonl_with_recovery depends on for recovery.
     if _is_jsonl_path(path):
         try:
-            _items, _parse_errors, _total_lines = _parse_jsonl_skip_corrupt(path)
+            _records, _parse_errors, _total_lines = _jsonl_canary_counts(path)
         except Exception as e:
             raise CorruptSourceError(
                 f"save_history: parse-validation of {path} failed: {e!r} — "
                 f"refusing to snapshot (cannot verify source is healthy)."
             )
-        if _total_lines > 0 and len(_items) == 0:
+        if _total_lines > 0 and _records == 0:
             raise CorruptSourceError(
                 f"save_history: source {path} has {_total_lines} lines but "
                 f"0 records parsed — refusing to snapshot corrupt state. "
@@ -847,7 +849,7 @@ def append_changelog(base_dir, agent_name, file_path, action, summary="", lines_
 
     #  part (3) — session_id/body attribution is DELIBERATELY ABSENT
     # here, and must NOT be added as `os.environ.get("MIND_SID")`. Measured
-    # 2026-08-03 (cc-02): the live daemon process carries the MIND_SID of
+    # 2026-08-03 (a fleet box): the live daemon process carries the MIND_SID of
     # whichever session happened to SPAWN it (observed pid 3155606 holding
     # zeta's SID), and every agent's writes route through that one long-lived
     # process. A process-env read here would therefore stamp EVERY daemon-routed
@@ -1563,21 +1565,26 @@ def read_jsonl_with_recovery(path):
 
 def _parse_jsonl_skip_corrupt(path):
     """Parse JSONL skipping corrupt lines. Returns (items, parse_errors, total_lines)."""
+    with open(path, "r", encoding="utf-8") as f:
+        return _parse_jsonl_lines(f, path)
+
+
+def _parse_jsonl_lines(lines, path):
+    """_parse_jsonl_skip_corrupt's loop over any iterable of text lines; `path` only names the file in a WARN."""
     items = []
     parse_errors = 0
     total_lines = 0
-    with open(path, "r", encoding="utf-8") as f:
-        for line_no, line in enumerate(f, start=1):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            total_lines += 1
-            try:
-                items.append(json.loads(stripped))
-            except json.JSONDecodeError as e:
-                parse_errors += 1
-                print(f"[read_jsonl] WARN: skipped corrupt line {line_no} "
-                      f"in {path}: {e}", file=sys.stderr)
+    for line_no, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        total_lines += 1
+        try:
+            items.append(json.loads(stripped))
+        except json.JSONDecodeError as e:
+            parse_errors += 1
+            print(f"[read_jsonl] WARN: skipped corrupt line {line_no} "
+                  f"in {path}: {e}", file=sys.stderr)
     return items, parse_errors, total_lines
 
 
@@ -1591,6 +1598,32 @@ def _parse_jsonl_skip_corrupt(path):
 def _is_jsonl_path(path):
     """True iff path's suffix is .jsonl."""
     return str(path).endswith(".jsonl")
+
+
+# Both canaries need counts, not records, and consecutive writes hand them the same bytes:
+# the post-write parse of write N and the pre-snapshot parse of write N+1 read one file
+# state, each a whole parse (0.75 s of every 39 MB world goal store write, ).
+# So a canary records the md5 of bytes it parsed with no corrupt line, and a canary handed
+# the same bytes returns the recorded counts without parsing. The counts are a function of
+# the bytes, so they cannot differ; other bytes are parsed in full, including a corruption
+# that keeps the length (rb-7128). Process-local, one entry per path.
+_CANARY_CLEAN = {}  # resolved path -> (md5 digest, record count) of its last clean parse
+
+
+def _jsonl_canary_counts(path):
+    """(records, corrupt_lines, non_blank_lines) of `path`, as _parse_jsonl_skip_corrupt
+    counts them, from one read of its bytes."""
+    data = Path(path).read_bytes()
+    digest = hashlib.md5(data).digest()
+    key = str(Path(path).resolve())
+    known = _CANARY_CLEAN.get(key)
+    if known is not None and known[0] == digest:
+        return known[1], 0, known[1]
+    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as f:
+        items, corrupt, total = _parse_jsonl_lines(f, path)
+    if corrupt == 0:
+        _CANARY_CLEAN[key] = (digest, len(items))
+    return len(items), corrupt, total
 
 
 def _post_write_validate_jsonl(target_path):
@@ -1611,12 +1644,12 @@ def _post_write_validate_jsonl(target_path):
     if not _is_jsonl_path(target_path):
         return
     try:
-        items, _parse_errors, total_lines = _parse_jsonl_skip_corrupt(target_path)
+        records, _parse_errors, total_lines = _jsonl_canary_counts(target_path)
     except Exception as e:
         print(f"[_post_write_validate_jsonl] WARN: parse helper failed for "
               f"{target_path}: {e!r} — skipping validation", file=sys.stderr)
         return
-    if total_lines == 0 or len(items) > 0:
+    if total_lines == 0 or records > 0:
         return
     # Severe corruption: zero parseable records in a non-empty file.
     snapshot = _find_latest_history_snapshot(target_path)

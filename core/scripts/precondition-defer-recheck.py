@@ -323,9 +323,9 @@ def _clear_defer(source, goal_id):
     (g-115-9621). Three separate reasons, each sufficient:
       - no-python-cli-fallback.md: the migrated CLI path is not a fallback to
         keep, and the daemon is the live write path.
-      - The CLI is BOX-DEPENDENT. Measured 2026-09-11: on cc-13 it printed
+      - The CLI is BOX-DEPENDENT. Measured 2026-09-11: on one box it printed
         `Error: 'NoneType' object has no attribute 'get'` and the sweep
-        reported clear_failed for every eligible goal, while on cc-02
+        reported clear_failed for every eligible goal, while on another box
         (also STORAGE_BACKEND=own-cloud) the identical argv succeeded and the
         write landed. A path that works on one box and silently no-ops on
         another is worse than one that fails everywhere.

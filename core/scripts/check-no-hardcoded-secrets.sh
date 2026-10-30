@@ -137,7 +137,7 @@ esac
 # credential-shaped residue (the guard-1802 narrow-predicate shape, at fleet
 # scale).
 #
-# WHY NAME-SHAPE AND NOT SIZE. Measured (echo, cc-03, 2026-09-18): the two
+# WHY NAME-SHAPE AND NOT SIZE. Measured (echo, 2026-09-18): the two
 # instances on the record are 342 B (.tok, bearer-token shape) and 20 B (.ea-pw,
 # password shape) — and 20 B is ALSO the exact width of six benign ISO-8601
 # cadence stamps on that same box. Any detector keyed on size alone must either
@@ -201,11 +201,11 @@ if [[ "$MODE" == "untracked" ]]; then
     done < <(find agents/*/temp -maxdepth 1 -name '.*' -type f                   -printf '%p|%s|%m|%TY-%Tm-%Td
 ' 2>/dev/null | sort)
 
-    # PER-DIR COVERAGE (, zeta/cc-02 leg 2026-09-20). The verdict below
+    # PER-DIR COVERAGE (, zeta leg 2026-09-20). The verdict below
     # is a PER-BOX reading of a READ-THROUGH-CACHED surface, and without this it
     # does not say so: `agents/*/temp/` materialises lazily under own-cloud, so a
     # box that has never pulled a peer's temp globs an absent or bare directory
-    # and folds it into one fleet-shaped "CLEAN" sentence. Measured on cc-02:
+    # and folds it into one fleet-shaped "CLEAN" sentence. Measured on a fleet box:
     # foxtrot/temp ABSENT entirely, alpha+bravo+echo at exactly 1 entry (their
     # tracked .gitkeep), zeta at 79 — so 16 of 17 scanned files were one agent's,
     # and neither named instance on this goal's record was disposable from here.

@@ -72,14 +72,17 @@ AGE_DAYS="${AGE_DAYS:-3}"; APPLY="${APPLY:-false}"
 # --- 24h time-gate (machine-local stamp) -------------------------------------
 if [ -f "$STAMP" ]; then
     now=$(date +%s)
-    last=$(stat -c %Y "$STAMP" 2>/dev/null || stat -f %m "$STAMP" 2>/dev/null || echo 0)
+    last=$(stat -c %Y "$STAMP" 2>/dev/null || stat -f %m "$STAMP" 2>/dev/null)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac  # unreadable: GNU `stat -f` prints a report, not an mtime
     elapsed=$(( now - last ))
     [ "$elapsed" -ge $(( INTERVAL_HOURS * 3600 )) ] || exit 0
 fi
 
 # --- Per-box lock (stale locks reclaimed after 2h, mirroring the vacuum) -----
 if ! mkdir "$LOCKDIR" 2>/dev/null; then
-    lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCKDIR" 2>/dev/null || stat -f %m "$LOCKDIR" 2>/dev/null || date +%s) ))
+    lock_mtime=$(stat -c %Y "$LOCKDIR" 2>/dev/null || stat -f %m "$LOCKDIR" 2>/dev/null)
+    case "$lock_mtime" in ''|*[!0-9]*) lock_mtime=$(date +%s) ;; esac  # vanished mid-check: fresh
+    lock_age=$(( $(date +%s) - lock_mtime ))
     if [ "$lock_age" -ge 7200 ]; then
         rmdir "$LOCKDIR" 2>/dev/null || rm -rf "$LOCKDIR" 2>/dev/null || true
         mkdir "$LOCKDIR" 2>/dev/null || exit 0

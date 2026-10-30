@@ -67,6 +67,12 @@ corrupt that reading. Convention wins over the goal text. An override the gate d
 honor, because another mind is listed, is not an override: it is logged on the block as
 `override_refused` and never reaches the ledger (g-375-147).
 
+--pre-pass (g-115-13103). do_verify runs check B once more, before the domain
+suite, when the suite is about to run. A refusal there is B's refusal, printed and
+logged the same way. Anything else returns 0 and prints and logs nothing: the run
+after the suite logs the verdict. Check A is not pre-checked, because its refusal
+requests a review and writes a note.
+
 rc: 0 = pass / noop / override / gate error (fail-open).  1 = REFUSED.
 Anything else is a gate fault; the caller treats it as fail-open.
 """
@@ -217,7 +223,7 @@ def verdict_path(goal_id: str) -> Path | None:
     reviewer is not exempt, because it inherits its own agent binding and hits
     the same wall. All 32 tests passed throughout, because every one built the
     artifact under the SAME agent that then closed — a fixture shape that
-    cannot express the defect. Found by fresh-eyes review (bravo, cc-05,
+    cannot express the defect. Found by fresh-eyes review (bravo,
     2026-09-02) BEFORE the producer half was built, which is the only reason
     this is one function instead of two coordinated halves.
 
@@ -491,6 +497,9 @@ def main(argv=None) -> int:
     ap.add_argument("--summary-stdin", action="store_true",
                     help="read the close's summary from stdin (do_verify's path); the note a "
                          "refusal writes when no --outcome-note-file is given")
+    ap.add_argument("--pre-pass", action="store_true",
+                    help="do_verify's check before the domain suite (g-115-13103): check B "
+                         "only, and only a refusal prints or logs")
     args = ap.parse_args(argv)
     # Drain stdin FIRST, as the closure-evidence gate does: do_verify pipes the summary in,
     # and a return below must not leave its writer on a closed pipe. Decoded as UTF-8 so a
@@ -500,6 +509,8 @@ def main(argv=None) -> int:
 
     agent = args.agent or os.environ.get("MIND_AGENT") or ""
     flags = _flags()
+    if args.pre_pass and (not flags["note_marker_enabled"] or args.override_note_marker):
+        return 0  # nothing here could refuse
 
     if not flags["enabled"] and not flags["note_marker_enabled"]:
         _emit("noop", args.goal, "both", reason="both flags dormant")
@@ -514,7 +525,8 @@ def main(argv=None) -> int:
     else:
         goal = load_goal(args.goal, args.source)
     if not goal:
-        _emit("error", args.goal, "both", reason="goal record unavailable — fail-open")
+        if not args.pre_pass:
+            _emit("error", args.goal, "both", reason="goal record unavailable — fail-open")
         return 0
 
     # ── check B: note marker (runs first; cheapest, and independent of tier) ──
@@ -543,14 +555,17 @@ def main(argv=None) -> int:
                           "(logged to world/close-review-overrides.jsonl).", file=sys.stderr)
                     _emit("block", args.goal, "note-marker", hits=hits[:5])
                     return 1
-            else:
+            elif not args.pre_pass:
                 # A pass is logged too (). With check A off, nothing else emits
                 # for this close, so without this line a quiet field window could not be
                 # told from a check that never ran (guard-5501).
                 _emit("pass", args.goal, "note-marker",
                       confidence=confidence(hits) if hits else "none")
         except Exception as e:  # detector fault -> fail open
-            _emit("error", args.goal, "note-marker", reason=f"detector fault: {e}")
+            if not args.pre_pass:
+                _emit("error", args.goal, "note-marker", reason=f"detector fault: {e}")
+    if args.pre_pass:
+        return 0
 
     # ── check A: tier-2 close review ──
     if flags["enabled"]:

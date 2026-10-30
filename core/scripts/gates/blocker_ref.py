@@ -240,7 +240,7 @@ def _parse_iso(value: Any) -> Optional[datetime]:
 
 
 def is_live_lease(ref: Any, *, now: Optional[datetime] = None) -> bool:
-    """True iff `ref` is a blocker_ref carrying an UNEXPIRED explicit expiry.
+    """True iff `ref` is a deploy-hold blocker_ref carrying an UNEXPIRED expiry.
 
     The one predicate both defer-clear sites consult before dropping a
     blocker_ref (g-115-9535). It lives here, beside `validate`, because
@@ -257,8 +257,18 @@ def is_live_lease(ref: Any, *, now: Optional[datetime] = None) -> bool:
     (an unparseable expiry is a refusal, never a pass) and the domain rule
     that governs these leases: "a lease nobody renewed has ended"
     (`world/conventions/deploy-holds.md`).
+
+    DEPLOY-HOLD ONLY (g-115-9722). `validate` stamps an `expires_at` from the
+    per-type TTL on every ref it normalizes, so an expiry test alone admitted
+    all eight types and a defer clear kept an ordinary blocker's ref for its
+    whole TTL. The lease is the deploy-hold reservation, so this keys on the
+    external_id prefix, as `validate` does, not on `type`.
     """
     if not isinstance(ref, dict):
+        return False
+    ext_id = ref.get("external_id")
+    if not (isinstance(ext_id, str)
+            and ext_id.strip().startswith(DEPLOY_HOLD_PREFIX)):
         return False
     expires = _parse_iso(ref.get("expires_at"))
     if expires is None:

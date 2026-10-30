@@ -50,7 +50,7 @@ FIRST-CLAUSE SIMILARITY (g-115-11476). Whole-rule subject Jaccard is necessary b
 not sufficient for near-duplicates whose identity lives in the opening clause:
 a pair whose first clause is verbatim identical hides as the members'
 elaborations diverge in length — the richer the evidence paragraph, the lower
-the whole-rule score. Measured by echo (cc-03, 2026-09-21, in g-115-9438's
+the whole-rule score. Measured by echo (2026-09-21, in g-115-9438's
 progress_note): guard-7131 and guard-7149 share 88 identical opening characters,
 category, severity, author and source goal; whole-rule Jaccard 0.140 against
 the 0.6 floor, first_clause() Jaccard 1.000 — the pair was COMPARED and

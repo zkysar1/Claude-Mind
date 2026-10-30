@@ -205,6 +205,51 @@ def caller_channel(new_status: Optional[str], raw_evidence: Any = None,
     return verdict, evidence, None
 
 
+# --- The progress_note companion () -------------------------------
+#
+# A status write may also carry {"progress_note": "<text>"} beside its value.
+# The text is APPENDED to the goal's progress_note inside the same locked write
+# (the outcome_note companion REPLACES its field), and a ledger row due records
+# it as evidence.progress_note. It exists for the one transition that leaves a
+# goal OPEN, candidate -> pending: a promote's audit block used to ride the
+# outcome_note companion, and the completed-not-closed slate admits any open
+# goal with a non-empty outcome_note, so every promoted goal read as finished
+# work. Both write paths hand the key to these two helpers, so the policy
+# exists once.
+#
+# An older daemon ignores the key like the ledger channel above: the status
+# flips and the text is NOT stored. A writer reads the stored goal back before
+# it believes the text landed (guard-5505).
+
+def progress_companion(raw: Any):
+    """Validate the writer's progress_note companion. Pure; no I/O.
+
+    Returns (text, error). `text` is None when the writer sent none.
+    """
+    if raw is None:
+        return None, None
+    if not isinstance(raw, str) or not raw.strip():
+        return None, ("BLOCKED: the progress_note companion on a status write "
+                      "must be a non-empty string")
+    return raw, None
+
+
+def append_progress(prior: Any, text: str):
+    """The progress_note value after the companion lands. Pure; no I/O.
+
+    Returns (value, error). PRIOR, a blank line, TEXT: the shape
+    goal-field-append composes, so a block written here and one written there
+    read alike. A structured prior is refused, never replaced (guard-2444).
+    """
+    if prior is None or prior == "":
+        return text, None
+    if not isinstance(prior, str):
+        return None, (f"BLOCKED: progress_note holds {type(prior).__name__}, not "
+                      f"text; the companion appends to text and will not "
+                      f"replace a structured value")
+    return f"{prior}\n\n{text}", None
+
+
 # --- The ledger (spec §5) ----------------------------------------------------
 
 LEDGER_NAME = "candidate-grooming-ledger.jsonl"

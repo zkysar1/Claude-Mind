@@ -15,7 +15,7 @@ counted list). So a goal this session closed which is NOT in the list is a goal
 whose state-update did not run -- the counter bump, the journal append, the
 iteration commit and the tree-drift reset all silently did not happen.
 
-THE STRUCTURAL POINT (measured 2026-08-29, zeta/cc-02, during g-326-447 -- the
+THE STRUCTURAL POINT (measured 2026-08-29, zeta, during g-326-447 -- the
 goal being CLOSED at the time, i.e. the incident victim, not an analysis of
 this shape; see the role note at the runtime message below): an
 autocompact resume dropped the loop back in at the CLOSE sequence, so
@@ -305,7 +305,7 @@ def _resolve_pass_close(rows, close_row, closing_agent, resolution):
     machinery for a goal it never claimed, so only the last phase was lost and
     the work is genuinely unbooked. Here the closer ran no close machinery at
     all: the resolve pass is itself an iteration of an enclosing recurring goal
-    whose own state-update booked the pass (measured 2026-10-11, zeta/cc-02:
+    whose own state-update booked the pass (measured 2026-10-11, zeta:
     g-115-11976 and g-115-12073, closed 02:56:50 and 03:16:23, inside g-001-02
     occurrence 81, whose journal block is stamped 03:25 and which reads counted).
     Repairing the resolver goal with `--phase state-update` would book the same

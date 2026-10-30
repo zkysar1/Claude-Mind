@@ -37,7 +37,7 @@ On a hit, the remediation is NOT to bulk-delete: follow archive-before-delete
 (retire via aspirations status, re-close resurrected archives), AND investigate
 the leaking test run (which box, was the STORAGE_BACKEND=local pin present).
 
-STORE BOUNDARY (decided g-115-4371, 2026-08-01, zeta, cc-02 / Linux
+STORE BOUNDARY (decided g-115-4371, 2026-08-01, zeta, Linux
 6.8.0-136-generic -- measured, not inherited). The scanner covered 3 stores and
 carried signatures from ONE leaking test (test_asp_id_auto_allocation.py). A
 census of every candidate world JSONL store found 53 fixture-shaped records, 38

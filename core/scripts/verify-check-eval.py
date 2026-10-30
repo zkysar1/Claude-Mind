@@ -42,7 +42,10 @@ from gates.check_schema import is_schema_failure  # type: ignore
 # of predicate.py: predicate.py evaluates `verification.preconditions`, this
 # script evaluates `verification.checks`. Same allow-list, same timeouts,
 # same path resolution, same clock-skew grace. Add new check types to
-# predicate.PREDICATE_TYPES, not here.
+# predicate.PREDICATE_TYPES, not here. Every evaluation here passes
+# command_cache=False: a check judges the work AFTER it is done, so a
+# command_succeeds verdict memoised before the work must never answer it
+# () — even if a check copies a precondition's cache_ttl_minutes.
 from predicate import evaluate_all  # type: ignore
 
 
@@ -181,7 +184,7 @@ def cmd_goal(args):
         sys.exit(0)
 
     mode = "all" if args.all else "fail_fast"
-    results = [r.to_dict() for r in evaluate_all(structured, mode=mode)]
+    results = [r.to_dict() for r in evaluate_all(structured, mode=mode, command_cache=False)]
     passed_count = sum(1 for r in results if r["passed"])
     total = len(results)
     all_passed, flags = _disposition(results, len(structured))
@@ -264,7 +267,7 @@ def cmd_checks(args):
         sys.exit(0)
 
     mode = "all" if args.all else "fail_fast"
-    results = [r.to_dict() for r in evaluate_all(structured, mode=mode)]
+    results = [r.to_dict() for r in evaluate_all(structured, mode=mode, command_cache=False)]
     passed_count = sum(1 for r in results if r["passed"])
     total = len(results)
     all_passed, flags = _disposition(results, len(structured))

@@ -503,13 +503,16 @@ C9.9. RUNNER CLAIM — the agent-state RUNNING flip (Fix 2 critical section).
       (F4 reorder: moved before the state flip. Same rationale as IDLE→autonomous
       step 3 — wm-set is a pure-Bash write to a top-level WM key, safe at IDLE.)
     - **DDB runner-claim acquire (single-runner lifecycle, design §4).**
-      Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh acquire --agent <agent-name>; echo "ACQUIRE_RC=$?"`
+      Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh acquire --agent <agent-name>; RC=$?; echo "ACQUIRE_RC=$RC"; bash core/scripts/runner-claim-acquire-verdict.sh "$RC" --reducer-only`
       (Cross-machine claim taken just before the local state-set below, using the
       runner-token from the triple-write above. Under STORAGE_BACKEND=own-cloud the
       daemon does the real DDB IDLE->RUNNING CAS; on any other backend it no-ops
-      (exit 0). **HALT ON ACQUIRE_RC=4** (a peer holds a live DDB
-      claim) — do NOT proceed to RUNNING; state stays IDLE. Any OTHER non-zero rc
-      is FAIL-OPEN: log and PROCEED. Mirrors the IDLE→autonomous step-3 acquire.)
+      (exit 0). Act on the verdict word: **`refuse`** (a peer holds a live DDB
+      claim; a first boot never joins as a worker, hence `--reducer-only`) — HALT,
+      do NOT proceed to RUNNING; state stays IDLE. **`halt`** (rc=2: the acquire
+      never reached the backend) — do what its stderr line says; never write
+      RUNNING. **`proceed`** (acquired, or a daemon error: fail-open) — continue.
+      Mirrors the IDLE→autonomous step-3 acquire.)
     - Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-state-set.sh RUNNING`
       (State flip — final write in the RUNNING-claim sequence. heartbeat-tick
       + triple-write are seeded first per rb-323/guard-403 so observers never

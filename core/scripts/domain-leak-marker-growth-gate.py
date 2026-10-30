@@ -7,7 +7,7 @@ term-addition gate). M3 stops NEW domain terms reaching framework files; this
 stops the EXEMPTION POPULATION growing: every file that claims the marker is
 skipped by the domain-term scanner for EVERY blocklist term, with a one-line
 rationale as the only review, so a rising count is the wall quietly shrinking
-from the inside. The measured growth (bravo, cc-13, 2026-09-15) was ~two new
+from the inside. The measured growth (bravo, 2026-09-15) was ~two new
 opt-outs a day while nothing counted them.
 
 WHY THIS LIVES IN commit-msg. A trailer bypass cannot be seen by pre-commit

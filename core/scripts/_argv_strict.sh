@@ -136,7 +136,7 @@ argv_strict_refuse_unknown() {
 # so the five wrappers with real flag tables of their own cannot use it. They
 # adopted the refusal, inherited the flag guarantee, and kept the swallow.
 #
-# MEASURED on aspirations-release.sh (cc-07, 2026-08-07), which is what this was
+# MEASURED on aspirations-release.sh (2026-08-07), which is what this was
 # written for. Its catch-all arm was `[ -z "$GOAL_ID" ] && GOAL_ID="$1"; shift`,
 # so a queue name passed as a bare second positional vanished and the release went
 # to the DEFAULT queue with no complaint:
@@ -183,7 +183,7 @@ argv_strict_refuse_extra_positional() {
 # value-taking flag whose value is MISSING therefore swallows the NEXT FLAG as its
 # value, and the command answers a question nobody asked with exit 0.
 #
-# MEASURED on aspirations-query.sh (cc-07, uname -r 6.8.0-136-generic,
+# MEASURED on aspirations-query.sh (uname -r 6.8.0-136-generic,
 # 2026-08-10), same store, same term, varying only the trailing flag:
 #     --title-contains 'directive-lane'                         -> n=20
 #     --title-contains 'directive-lane' --goal-field status pending -> n=12  (composes)
@@ -236,7 +236,7 @@ argv_strict_refuse_flaglike_value() {
 # scoped. Decided here instead, so an adopter reads one rule.
 #
 # DECISION: refuse a dash-prefixed value at EVERY value-arg site. No numeric
-# carve-out. Measured on the sweep's own value domains, 2026-08-22 (echo, cc-03):
+# carve-out. Measured on the sweep's own value domains, 2026-08-22 (echo):
 #
 #   enum   (--source: world|agent)      no legitimate dash value exists.
 #   id     (--id: asp-NNN)              no legitimate dash value exists.
@@ -309,7 +309,7 @@ argv_strict_help() {
 #     aspirations-add-goal.sh --override-duplication $'a\nb'  < valid.json
 #       -> {"error": "invalid_body", "detail": "body must be JSON goal object: empty body"}
 #     the same value on one line -> aspiration_not_found (the body arrived)
-# (echo, cc-03, 2026-09-26; first hit 2026-09-22 with a 3596-byte justification,
+# (echo, 2026-09-26; first hit 2026-09-22 with a 3596-byte justification,
 # guard-7278). It is worst for the CAREFUL caller: a long, structured
 # justification is exactly where the line breaks come from.
 #

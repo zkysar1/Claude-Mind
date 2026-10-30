@@ -14,7 +14,7 @@ That is narrower than the path that CREATES the population (guard-1802 class):
 a worker's unit ends at `pending` as often as at `in-progress` (its own claim
 released by stranded-claim-sweep, or a pre-4a Body that never wrote status),
 and a released row keeps its outcome_note but loses its holder — so the lane
-reported clean while zeta measured (cc-02, msg-20260816-195023-zeta-5111) 220
+reported clean while zeta measured (msg-20260816-195023-zeta-5111) 220
 pending goals carrying an outcome_note against a detector population of 7.
 Re-measured here the same day: of those, 75 are RECURRING (a note between
 cycles is normal) and 118 carry a `defer_reason` (parked on purpose — the
@@ -29,7 +29,7 @@ THAT PREDICATE HAS NO EXIT ON ITS OWN, and the hold TTL does not give it one
 (g-115-7000). `outcome_note` on an OPEN goal is very often a PROGRESS note, not
 a completion note, and nothing in the record distinguishes them — so a row
 correctly judged not-cnc re-qualifies the moment its 24h lease lapses, forever.
-Measured 2026-08-27 (zeta, cc-02): the `(unattributed)` lane served 3 rows, all
+Measured 2026-08-27 (zeta): the `(unattributed)` lane served 3 rows, all
 re-serves, 13 prior dispositions between them, every one reaching the same
 verdict, while 14 never-looked-at rows queued behind them.
 
@@ -132,6 +132,7 @@ import sys
 from datetime import datetime
 
 import goal_id_patterns  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
+from closed_against_own_note import FIELD_PRECEDENCE_RULE  # : one sentence for both readers of the two note fields
 from typing import Any, Dict, List, Optional, Set
 
 _DEFAULT_PER_ITERATION = 3
@@ -568,8 +569,8 @@ def render_show(g: Dict[str, Any], *, note_from: int = 0, note_chars: int = 3500
     Fixed fields first (status/holder/source/asp/recurring/outcome_class/
     completed_by, title, key_finding, defer_reason, blocked_by, description
     head, verification outcomes+checks), then progress_note (if any — a
-    SEPARATE, often NEWER field that can retract outcome_note), then the
-    outcome_note from `note_from`
+    SEPARATE field that can retract outcome_note; FIELD_PRECEDENCE_RULE says
+    which governs), then the outcome_note from `note_from`
     for `note_chars` chars with a "re-run with --note-from N" tail. Never the
     raw record: 10k+ chars per goal, three per iteration, twice each, is what
     thrashed a triage agent's context on 2026-08-16.
@@ -621,8 +622,8 @@ def render_show(g: Dict[str, Any], *, note_from: int = 0, note_chars: int = 3500
     if pnote:
         lines.append(
             f"\u26a0 progress_note PRESENT ({len(pnote)} chars) — a DIFFERENT field from "
-            "outcome_note and often NEWER. It can retract the outcome_note outright. "
-            "Read it BEFORE disposing; when the two disagree, the newer one governs."
+            "outcome_note, and it can retract the outcome_note outright. Read it BEFORE "
+            f"disposing. {FIELD_PRECEDENCE_RULE}"
         )
         phi = max(0, note_chars)
         lines.append(f"progress_note: showing [0:{phi}]")

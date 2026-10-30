@@ -420,8 +420,8 @@ files:
     required_when_idle: false
     required_when_running: false
 
-  # The three Phase 5.5 digest artifacts. Registered 2026-08-17 (, echo,
-  # cc-03): the SKILL.md has named all three paths since the phase shipped, and
+  # The three Phase 5.5 digest artifacts. Registered 2026-08-17 (, echo):
+  # the SKILL.md has named all three paths since the phase shipped, and
   # none was declared here — so the Write-tool manifest gate REFUSED the one an
   # LLM writes by hand (digest-notes.md) while the two a bash script writes went
   # through unnoticed. The gate is Write-tool-only, so the gap was invisible
@@ -472,6 +472,14 @@ files:
     writer: recovery-gate.sh
     recovery_action: preserve
     sync_tier: continuity
+    required_when_idle: false
+    required_when_running: false
+
+  - file: recovery-force-audit.jsonl
+    purpose: append-only audit of /start --recover --force overrides of the liveness gate on THIS box. machine_local so the write needs no runner claim, which is the case --force exists for (unregistered, it synced and the claim fence refused it on a worker Body, 2026-10-27)
+    writer: /start Step 0.7 (--recover --force)
+    recovery_action: preserve
+    sync_tier: machine_local
     required_when_idle: false
     required_when_running: false
 
@@ -631,7 +639,7 @@ files:
 
   # ── Cross-box Body WM transport staging (pending-body-merges/) ───────
   # Registered twice, independently and simultaneously, by -b and
-  # ; merged 2026-08-02 (alpha, cc-04). Both sides agreed on all
+  # ; merged 2026-08-02 (alpha). Both sides agreed on all
   # three globs and every field except `writer`, and that field is the one
   # worth reading carefully — see the writer note below.
   #
@@ -664,7 +672,7 @@ files:
   # the transport's entire life, while these three entries sat here reading
   # correct. FOUR Bodies read this block and still could not explain the
   # stranding; that is the cost of a registration that documents one of two
-  # independent gates. Measured first-person on cc-09 2026-09-11T18:51:42
+  # independent gates. Measured first-person on a fleet box 2026-09-11T18:51:42
   # (core/logs/abandoned-sessions.log): three NoClaimErrors, result
   # `marked-push-failed`, 13 files / 26,975,224 B across 4 Bodies left behind.
   #
@@ -689,7 +697,7 @@ files:
   # set — so the hash sidecar classified machine_local and could never
   # reach S3, while its two .yaml siblings synced — a successful-looking
   # WriteResult on a file that never left the box. Measured 2026-08-02
-  # (alpha, cc-04): wm.yaml False, wm-baseline.yaml False, wm.hash True.
+  # (alpha): wm.yaml False, wm-baseline.yaml False, wm.hash True.
   # That silently disabled _consume_staged's Guard-2 no-op short-circuit
   # for every cross-box orphan (a never-diverged Body would be merged as
   # if divergent). Latent since  because same-box staging reads
@@ -735,7 +743,7 @@ files:
   # included) and push-staged relocates it world-rooted. body-merge neither reads
   # nor deletes it, so the staged copy is the archive's durable home. It would
   # sync unregistered (.jsonl is in _SESSION_DATA_EXTS — measured 2026-09-14,
-  # alpha, cc-08: _is_machine_local False); it is registered for `preserve`,
+  # alpha: _is_machine_local False); it is registered for `preserve`,
   # because it holds the only copy of the captures it archived.
   - file: '*-capture-evictions-archive.jsonl'
     glob: true
@@ -784,8 +792,8 @@ files:
   # that should have been released. Cheap to lose, dangerous to keep.
   - file: 'body-heartbeat-*.json'
     glob: true
-    purpose: cross-box Body liveness carrier — {sid, agent, host, ts, body_state}; consulted by stranded-claim-sweep's foreign-SID grace and by worker_stall's peer-side stall probe. body_state (g-306-319) mirrors body-manifest.yaml, which a peer CANNOT read (it lives under sessions/, an owncloud_sync._EXCLUDE_DIRS walk-prune); without it a Body that closed and a Body that died between units are byte-identical to the probe. Empty string when the manifest is unreadable — the reader renders that as stale_state_unknown, which never alerts.
-    writer: heartbeat-tick.sh (per-SID, above the IDLE state gate); body_state ALSO mirrored on transition by body-manifest.py set_state / park_body / resume_body, because a Body's last tick precedes its close
+    purpose: cross-box Body liveness carrier — {sid, agent, host, ts, body_state, role, last_progress_at, last_progress_kind} plus machine_id, main_base and harness; consulted by stranded-claim-sweep's foreign-SID grace and by worker_stall's peer-side stall probe. body_state (g-306-319) mirrors body-manifest.yaml, which a peer CANNOT read (it lives under sessions/, an owncloud_sync._EXCLUDE_DIRS walk-prune); without it a Body that closed and a Body that died between units are byte-identical to the probe. Empty string when the manifest is unreadable — the reader renders that as stale_state_unknown, which never alerts. role and last_progress_at (g-115-11084) let the probe tell a Body that is ticking from one that is working. last_progress_at is the later of the Body's last claim, release, close or resume (sessions/<SID>/body-progress, written by body_progress.py) and its manifest started_at, and last_progress_kind says which. A fresh, active, claimless worker whose progress is older than worker_stall.DEFAULT_PROGRESS_STALE_MINUTES reads idle_no_progress. Empty when unreadable, and the reader leaves that Body unjudged.
+    writer: heartbeat-tick.sh (per-SID, above the IDLE state gate); body_state ALSO mirrored on transition by body-manifest.py set_state / park_body / resume_body, because a Body's last tick precedes its close; resume_body also mirrors last_progress_at in the same write
     recovery_action: clear
     sync_tier: continuity
     required_when_idle: false
@@ -1093,12 +1101,12 @@ files:
   # a union of two sessions' private state is semantically wrong. The
   # discriminator between working-memory.yaml (heals itself, same
   # single-writer shape, also no handler) and drain-lane-state.json (wedged
-  # ~36h / 212 conflict-skips on cc-02) is REGISTRATION, not the handler.
+  # ~36h / 212 conflict-skips on a fleet box) is REGISTRATION, not the handler.
   #
   # THE POPULATION IS BOX-DEPENDENT AND THIS LIST IS A UNION, NOT A CENSUS.
-  # The filing scan (zeta, cc-02, 2026-08-15) found 11; an independent re-scan
-  # (bravo, cc-05, 2026-08-16) found 7 — six overlap, five of cc-02's are
-  # absent here, and agent-inbox-inverse-audit.json is one cc-02 never saw. A
+  # The filing scan (zeta, 2026-08-15) found 11; an independent re-scan
+  # (bravo, 2026-08-16) found 7 — six overlap, five of the filing scan's are
+  # absent here, and agent-inbox-inverse-audit.json is one the filing scan never saw. A
   # session-dir scan enumerates what THIS box happens to hold, so NO single
   # box can observe the whole population and a same-box re-scan reporting zero
   # is not evidence the class is closed. The manifest is fleet-wide and
@@ -1109,12 +1117,12 @@ files:
   #
   # NOT registered, deliberately: sel2.json / sel3.json (stale zeta selector
   # debug captures, ~100KB each, 2026-07-19). They are debris to be deleted,
-  # not state — registering would legitimize them. They do not exist on cc-05,
+  # not state — registering would legitimize them. They do not exist on the re-scan's box,
   # so they could not be READ before deleting (archive-before-delete), and
   # deleting another agent's files sight-unseen is exactly what that rule
   # forbids. Left for a session on their own box.
   - file: drain-lane-state.json
-    purpose: per-BOX goal-selector cadence counter (invocations_since_pick, k, eligible_count, last_pick_goal_id, ts). machine_local because merging or syncing two boxes' selector counters is meaningless — and because never being pushed means it can never diverge, which ELIMINATES the wedge class rather than healing it. This is the worked specimen for this whole block — it wedged on cc-02 for ~36h / 212 conflict-skips, and it exists on 5 of 7 agents, so the exposure was fleet-wide.
+    purpose: per-BOX goal-selector cadence counter (invocations_since_pick, k, eligible_count, last_pick_goal_id, ts). machine_local because merging or syncing two boxes' selector counters is meaningless — and because never being pushed means it can never diverge, which ELIMINATES the wedge class rather than healing it. This is the worked specimen for this whole block — it wedged on a fleet box for ~36h / 212 conflict-skips, and it exists on 5 of 7 agents, so the exposure was fleet-wide.
     writer: goal-selector.py (write_baseline at every selector invocation)
     recovery_action: clear
     sync_tier: machine_local
@@ -1147,7 +1155,15 @@ files:
 
   - file: pr-merge-state-cache.json
     purpose: per-agent cache of PR merge state, so the merged-PR predicate does not re-query GitHub on every evaluation. ephemeral because it is a pure CACHE — the facts it holds are global (GitHub) and re-queryable, so losing it costs one re-query and nothing else. Note both ephemeral and continuity are auto-resolve eligible, so the wedge fix does not turn on this choice; the tier only decides whether it joins the continuity pull-set, and a rebuildable cache should not. g-115-3406 read the same writer and reached the same conclusion independently.
-    writer: predicate.py (_pr_cache_load / _pr_cache_save)
+    writer: predicate.py (_eval_pr_merged, via _pr_cache_store)
+    recovery_action: clear
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: command-result-cache.json
+    purpose: per-agent cache of command_succeeds results for predicates that opt in with cache_ttl_minutes, so a precondition whose command calls a per-call-billed or slow external service runs at most once per TTL instead of on every selector pass (g-374-920). ephemeral for the same reason as pr-merge-state-cache.json -- a pure CACHE, so losing it costs one re-run of each opted-in command and nothing else.
+    writer: predicate.py (_eval_command_succeeds, via _pr_cache_store)
     recovery_action: clear
     sync_tier: ephemeral
     required_when_idle: false
@@ -1156,6 +1172,14 @@ files:
   - file: tree-write-conflicts.jsonl
     purpose: append-only diagnostic log of tree-write fence conflicts, paired with the per-node tree-write-baselines directory. ephemeral rather than continuity — it is per-box diagnostic history, and ephemeral makes it auto-resolve eligible (LOCAL-WINS) so a divergence costs some diagnostic history instead of permanently wedging the file. Deliberately NOT given a merge handler despite being append-only (guard-907 — the union of two sessions' fence records is not meaningful).
     writer: tree_write_fence.py
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
+  - file: tree-write-conflicts.watermark
+    purpose: the set of tree-write-conflicts.jsonl row digests the always-run lane has already reported (g-115-3730), so one conflict is reported once and not every iteration. Paired with the ledger it reads, so it takes the ledger's disposition - preserve, ephemeral, per-box. Losing it re-reports the rows still in the ledger once; the lane rewrites it on its next apply.
+    writer: tree-write-conflict-check.py
     recovery_action: preserve
     sync_tier: ephemeral
     required_when_idle: false
@@ -1194,7 +1218,7 @@ files:
     required_when_running: false
 
   - file: agent-inbox-inverse-audit.json
-    purpose: output of the agent-inbox inverse audit (which expected inbound messages have no matching inbox record). Per-box audit artifact, regenerated by re-running the audit. Registered 2026-08-16 — this one was invisible to the cc-02 filing scan and is the direct evidence that the orphan population cannot be enumerated from a single box.
+    purpose: output of the agent-inbox inverse audit (which expected inbound messages have no matching inbox record). Per-box audit artifact, regenerated by re-running the audit. Registered 2026-08-16 — this one was invisible to the filing scan and is the direct evidence that the orphan population cannot be enumerated from a single box.
     writer: agent-inbox-inverse-audit.sh (domain)
     recovery_action: clear
     sync_tier: ephemeral

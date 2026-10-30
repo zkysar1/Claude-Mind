@@ -674,7 +674,7 @@ def project_goals(
 
     ⚠ THESE GATES ARE NECESSARY AND **NOT SUFFICIENT** — MEASURED, so do not ship a
     member-facing board on them alone without reading this. Live run 2026-08-30 (zeta,
-    cc-02, 6.8.0-137-generic): 377 goals projected, and **129 of them (34%) came from
+    6.8.0-137-generic): 377 goals projected, and **129 of them (34%) came from
     the framework/maintenance lane**, carrying titles like "Verify remote-filesystem connectivity"
     and "Scan for stale background processes" — internal ops chores that are
     nevertheless tagged ``work_class: product`` in the store. That is a DATA-quality

@@ -16,11 +16,15 @@
 # "not checked" line (). One `git diff` per such peer; no pointer, no
 # line. Detector and its limits: peer_surface.py::local_copy_report.
 #
-# Cost: ~1.5s end-to-end (measured cc-05 / Linux, warm daemon, 2026-07-30).
-# Two bounded board reads dominate (coordination ~350ms, findings ~340ms); the
-# rest is the team-state read plus three py -3 starts. Those two channels are
-# where peer traffic actually lands -- measured over the same 7d window,
-# coordination 19 / findings 17, and general / decisions / reasoning ZERO.
+# Cost: ~1.5s end-to-end (measured on a Linux fleet box, warm daemon, 2026-07-30,
+# when the reads ran one after another). Two bounded board reads dominate
+# (coordination ~350ms, findings ~340ms); the rest is the team-state read plus
+# three py -3 starts. Those two channels are where peer traffic actually lands --
+# measured over the same 7d window, coordination 19 / findings 17, and general /
+# decisions / reasoning ZERO. The three reads now run at the same time, so a run
+# costs about its slowest read plus the parsing: 10.3-14.1 s on a loaded Windows
+# box (2026-10-29, four interleaved rounds), against 19.6-78.4 s for the reads
+# made one after another.
 # Re-measure before quoting this number on another box or a cold daemon: the
 # first board read after a daemon spawn measured 8.2s here.
 #
@@ -47,6 +51,43 @@ while [ $# -gt 0 ]; do
 done
 
 cd "${PROJECT_ROOT:-$SCRIPT_DIR/../..}" 2>/dev/null || true
+
+# ── The three daemon reads start first, all at once ──────────────────────
+# Made one after another they were most of a run (2026-10-29, a loaded Windows
+# box: team-state 2.6 s, the 7d coordination window 7.4 s, findings 3.7 s, of
+# about 20 s). Each writes its own file while the registry and identity reads
+# below run, and the files are read back in the sequential order, so
+# peer_surface.py gets the same stdin and environment as before.
+READS_DIR="$(mktemp -d 2>/dev/null)" || READS_DIR=""
+if [ -z "$READS_DIR" ]; then
+    echo "Peers: not checked (no temp dir for the daemon reads) — see core/config/conventions/cross-deployment-channel.md"
+    exit 0
+fi
+trap 'rm -rf "$READS_DIR"' EXIT
+READ_PIDS=()
+
+# ── Live local roster (team-state agent_status), for excluding local authors ──
+# Fail-open to empty: an empty roster never inflates the peer count (attribution
+# requires independent @env-id evidence), it only makes the excluded-author
+# footnote noisier.
+(
+    ROSTER=$(bash core/scripts/team-state-read.sh --json 2>/dev/null | $PYLAUNCH -c '
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    print(",".join(sorted((d.get("agent_status") or {}).keys())))
+except Exception:
+    print("")
+' 2>/dev/null) || ROSTER=""
+    printf '%s' "$ROSTER" > "$READS_DIR/roster"
+) &
+READ_PIDS+=("$!")
+
+# ── Board scan: only the channels peer traffic actually lands on ─────────
+for ch in coordination findings; do
+    bash core/scripts/board-read.sh --channel "$ch" --since "$WINDOW" --json > "$READS_DIR/$ch" 2>/dev/null &
+    READ_PIDS+=("$!")
+done
 
 # ── Registry: one tiny committed YAML per known deployment ───────────────
 # Read with grep rather than a YAML parser: these files are two-field and
@@ -79,25 +120,13 @@ if [ -z "$SELF_ENV" ] && [ -f .env.local ]; then
     SELF_ENV=$(grep -m1 '^ENVIRONMENT_ID=' .env.local 2>/dev/null | cut -d= -f2- | tr -d '"'"'"' \r')
 fi
 
-# ── Live local roster (team-state agent_status), for excluding local authors ──
-# Fail-open to empty: an empty roster never inflates the peer count (attribution
-# requires independent @env-id evidence), it only makes the excluded-author
-# footnote noisier.
-ROSTER=$(bash core/scripts/team-state-read.sh --json 2>/dev/null | $PYLAUNCH -c '
-import sys, json
-try:
-    d = json.load(sys.stdin)
-    print(",".join(sorted((d.get("agent_status") or {}).keys())))
-except Exception:
-    print("")
-' 2>/dev/null) || ROSTER=""
-
-# ── Board scan: only the channels peer traffic actually lands on ─────────
-BOARD=$(
-    for ch in coordination findings; do
-        bash core/scripts/board-read.sh --channel "$ch" --since "$WINDOW" --json 2>/dev/null
-    done
-)
+# ── Collect the reads, in the order the sequential version made them ─────
+wait "${READ_PIDS[@]}"
+ROSTER=""
+[ -f "$READS_DIR/roster" ] && ROSTER=$(<"$READS_DIR/roster")
+# One cat inside one $( ): the bytes, and the trailing-newline strip, of the
+# old loop that captured both board reads in a single substitution.
+BOARD=$(cat "$READS_DIR/coordination" "$READS_DIR/findings" 2>/dev/null)
 
 printf '%s\n' "$BOARD" | \
     PEER_SELF_ENV="$SELF_ENV" PEER_REGISTRY="$REGISTRY" PEER_ROSTER="$ROSTER" \

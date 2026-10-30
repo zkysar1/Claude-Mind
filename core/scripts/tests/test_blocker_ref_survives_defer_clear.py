@@ -40,6 +40,11 @@ inside its lease (an explicit, parseable, future `expires_at`). Everything else
 still pops, so orphan cleanup is unchanged. That mirrors the domain rule these
 leases already live under: "a lease nobody renewed has ended".
 
+A LEASE IS A DEPLOY-HOLD REF (g-115-9722). `validate` stamps an expiry from the
+per-type TTL on every ref, so the expiry test alone kept an ORDINARY blocker's
+ref through a defer clear for its whole TTL. The predicate also requires the
+`deploy-hold:` external_id prefix, and the ordinary-ref controls below pin it.
+
 TEST SHAPE (guard-4166). The fix's effect is that something STOPS DISAPPEARING,
 so each call site gets a POSITIVE-EXISTENCE pin (the live ref is still there) AND
 an ABSENCE control (an expired ref is still gone). The pair is a partition: the
@@ -77,7 +82,7 @@ for _p in (str(SCRIPT_DIR), str(CORE_SCRIPTS)):
         sys.path.insert(0, _p)
 
 from _daemon_fixture import DaemonFixture  # noqa: E402
-from gates.blocker_ref import is_live_lease  # noqa: E402
+from gates.blocker_ref import BLOCKER_REF_TYPES, is_live_lease, validate  # noqa: E402
 
 GOAL_ID = "g-900-01"
 ASP_ID = "asp-900"
@@ -92,6 +97,16 @@ def _ref(expires_at):
         "expires_at": expires_at,
         "owner": "alpha",
         "why": "soak in flight; clears when the soak reports green",
+    }
+
+
+def _ordinary_ref(expires_at, btype="user_action"):
+    """A ref that is NOT a deploy-hold, in the shape `validate` stores for it."""
+    return {
+        "type": btype,
+        "external_id": "ticket-1234",
+        "created_at": "2026-09-09T00:00:00",
+        "expires_at": expires_at,
     }
 
 
@@ -213,6 +228,26 @@ def test_predicate_boundary_is_strictly_future():
     assert is_live_lease(_ref("2026-09-09T12:00:01"), now=now) is True
 
 
+def test_predicate_refuses_an_ordinary_ref_of_every_type():
+    """: only a deploy-hold ref is a lease, whatever its expiry says.
+
+    `validate` stamps an expiry from the per-type TTL on EVERY ref, so the
+    expiry test alone admitted all eight types. Each ref below comes straight
+    out of `validate` with its expiry still ahead and must read as no lease.
+    Mutation expectation: RED when the external_id prefix test is removed from
+    the predicate.
+    """
+    now = datetime(2026, 9, 9, 12, 0, 0)
+    for btype in BLOCKER_REF_TYPES:
+        ok, out = validate({"type": btype, "external_id": "ticket-1234"}, now=now)
+        assert ok, f"{btype}: validate refused an ordinary ref: {out}"
+        assert out["expires_at"] > now.isoformat(timespec="seconds"), (
+            f"{btype}: precondition, validate stamps an expiry still ahead")
+        assert is_live_lease(out, now=now) is False, (
+            f"an ordinary {btype} ref was read as a live lease (g-115-9722)")
+    assert is_live_lease(_ordinary_ref(_future())) is False
+
+
 # --- site 2: the DAEMON path (every aspirations-update-goal.sh call) ---------
 
 def test_daemon_defer_clear_preserves_live_lease():
@@ -264,6 +299,23 @@ def test_daemon_defer_clear_still_drops_ref_without_expiry():
         assert _read_goal(world).get("blocker_ref") is None
 
 
+def test_daemon_defer_clear_drops_an_ordinary_ref_inside_its_ttl():
+    """ABSENCE CONTROL 3 (): an expiry still ahead is not a lease.
+
+    An ordinary user_action ref, stored as `validate` stores it with its TTL
+    expiry still ahead, must be dropped when its defer clears. Mutation
+    expectation: RED when the predicate's external_id prefix test is removed.
+    """
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, _ = _make_world(Path(tmpd), _ordinary_ref(_future()))
+        with DaemonFixture(world) as df:
+            status, out = _daemon_clear_defer(df.port)
+            assert status == 200, f"update-goal status={status}; body={out!r}"
+        assert _read_goal(world).get("blocker_ref") is None, (
+            "an ordinary blocker_ref survived its defer clear because its TTL "
+            "expiry is still ahead (g-115-9722)")
+
+
 # --- site 1: the CLI path (the unattended defer-recheck sweeps) --------------
 
 def test_cli_defer_clear_preserves_live_lease():
@@ -294,6 +346,21 @@ def test_cli_defer_clear_still_drops_expired_lease():
     """
     with tempfile.TemporaryDirectory() as tmpd:
         world, agent_dir = _make_world(Path(tmpd), _ref(_past()))
+        proc = _cli_clear_defer(world, agent_dir)
+        assert proc.returncode == 0, (
+            f"CLI update-goal failed rc={proc.returncode}\n"
+            f"stdout={proc.stdout[-1500:]}\nstderr={proc.stderr[-1500:]}")
+        assert _read_goal(world).get("blocker_ref") is None
+
+
+def test_cli_defer_clear_drops_an_ordinary_ref_inside_its_ttl():
+    """ABSENCE CONTROL for the CLI site ().
+
+    Mutation expectation: RED when the predicate's external_id prefix test is
+    removed.
+    """
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, agent_dir = _make_world(Path(tmpd), _ordinary_ref(_future()))
         proc = _cli_clear_defer(world, agent_dir)
         assert proc.returncode == 0, (
             f"CLI update-goal failed rc={proc.returncode}\n"

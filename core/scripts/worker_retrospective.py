@@ -14,7 +14,7 @@ The originating spec said to scan the merged `goals_completed_this_session` slot
 for goals whose `claimed_by_sid != reducer SID`. Three measurements retire that:
 
   * the slot's rows carry no session id at all — the union of keys across all
-    372 live rows on cc-02 is {goal_id, aspiration_id, recurring, work_class,
+    372 live rows on a fleet box is {goal_id, aspiration_id, recurring, work_class,
     _item_ts};
   * `claimed_by` and `claimed_by_sid` are ERASED at close — 0 of 4015 completed
     goals carry either, against 24 of 24 in-progress — and that erasure is
@@ -372,7 +372,7 @@ def exp_anchor_objects(entries, losses=None) -> list:
     list at rc=0, meaning a silent drop produces no error anywhere. A count is
     what makes the conformance claim falsifiable instead of assumed.
 
-    MEASURED 2026-08-24 (alpha worker, cc-08) over a real populated slot — 20
+    MEASURED 2026-08-24 (alpha worker) over a real populated slot — 20
     entries / 173 anchors, ALL bare strings, 173 in -> 173 out, every path zero.
     Those zeros are vacuous for two of the paths and must not be read as
     coverage: there were 0 dict anchors, so `dict_missing_field` could not fire,

@@ -160,7 +160,7 @@ VALID_USER_LEG_SCOPES = {
     "principal-identity",
     # A quiesced or scheduled WINDOW that only the principal can open —
     # stopping/killing/starting agents across the fleet, or being physically at
-    # the terminal. Added 2026-09-07 (alpha, cc-13, ).
+    # the terminal. Added 2026-09-07 (alpha, ).
     # NOT A NEW COINAGE, and that is the point: `human-window` already existed
     # in gates/defer_scope.py's DEFER_SCOPES ("needs a quiesced / scheduled
     # window a human opens"), derived from the LIVE defer corpus on 2026-08-09.
@@ -285,6 +285,7 @@ from gates.defer_classifier import STRUCTURED_DEFER_PREFIXES  # noqa: E402,F401
 # create-blocker.py uses.
 from gates.blocker_ref import BLOCKER_REF_TYPES, is_live_lease  # noqa: E402
 from gates.field_shrink import evaluate as _field_shrink_eval  # noqa: E402
+from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402
 
 
 def _warn_missing_user_leg_scope(goal_id, participants, user_leg_scope):
@@ -1417,9 +1418,21 @@ def _find_asp_in_items(items: list, asp_id: str) -> tuple[int, dict] | None:
             return (idx, asp)
     return None
 
+def _route_new_goal(goal: dict, source: str) -> None:
+    """CLI twin of aspirations_write._route_new_goal (guard-2323 parity): route a
+    goal this script mints directly exactly as the daemon's add-goal pipeline
+    routes one — the intake decision, then the goal_source default."""
+    _intake_route_apply(goal, config=_intake_route_config(CORE_ROOT.parent, WORLD_DIR),
+                        source=source,
+                        agent_name=os.environ.get("MIND_AGENT", "").strip() or None)
+    _apply_goal_source_default(goal)
+
+
 def _file_unblock_under_existing_lock(items: list, original_goal_id: str,
                                       gate_result: dict,
-                                      original_asp: dict | None = None
+                                      original_asp: dict | None = None,
+                                      *,
+                                      route
                                       ) -> tuple[str | None, str]:
     """Atomically file an Unblock goal within the existing lock.
 
@@ -1578,6 +1591,7 @@ def _file_unblock_under_existing_lock(items: list, original_goal_id: str,
         "tags": ["unblock", "defer-gate-routed", "framework-maintenance"],
         "verification": {"outcomes": [], "checks": [], "preconditions": []},
     }
+    route(unblock_goal)
 
     try:
         validate_goal(unblock_goal)
@@ -1715,6 +1729,7 @@ def cmd_update_goal(args):
     companion_note = None
     companion_ledger_evidence = None
     companion_ledger_verdict = None
+    companion_progress = None
     if field == "status" and isinstance(value, dict) and "value" in value:
         _cn = value.get("outcome_note")
         companion_note = _cn if isinstance(_cn, str) else None
@@ -1722,6 +1737,15 @@ def cmd_update_goal(args):
         # daemon twin unwraps the same two keys.
         companion_ledger_evidence = value.get("ledger_evidence")
         companion_ledger_verdict = value.get("ledger_verdict")
+        # : the APPEND companion (a promote's audit block); the
+        # daemon twin unwraps it too. One validator, both paths.
+        from gates.candidate_transition import (
+            progress_companion as _ct_progress_companion)
+        companion_progress, _cp_err = _ct_progress_companion(
+            value.get("progress_note"))
+        if _cp_err:
+            print(_cp_err, file=sys.stderr)
+            sys.exit(1)
         value = value["value"]
 
     # UNKNOWN-FIELD GATE (). Twin of the daemon check in
@@ -2218,6 +2242,8 @@ def cmd_update_goal(args):
                         _rw_new_id = f"g-{_rw_asp_num}-{_rw_max_seq + 1:02d}"
                         _rw_goal = _rw_build_successor(
                             goal_id, rw_result, _rw_new_id)
+                        _route_new_goal(_rw_goal,
+                                        getattr(args, "source", "world"))
                         try:
                             validate_goal(_rw_goal)
                             _rw_target.setdefault("goals", []).append(
@@ -2351,6 +2377,8 @@ def cmd_update_goal(args):
                     "evidence": {
                         "outcome_note": goal.get("outcome_note"),
                         **_cc_evidence,
+                        **({"progress_note": companion_progress}
+                           if companion_progress is not None else {}),
                     },
                     "ledger": _ct_ledger,
                 }
@@ -2480,7 +2508,9 @@ def cmd_update_goal(args):
                     # silently. Three-strategy fallback in
                     # _file_unblock_under_existing_lock (rb-655).
                     filed_id, add_goal_status = _file_unblock_under_existing_lock(
-                        items, goal_id, gate_result, original_asp=asp
+                        items, goal_id, gate_result, original_asp=asp,
+                        route=lambda g: _route_new_goal(
+                            g, getattr(args, "source", "world")),
                     )
                     if filed_id is not None:
                         items_modified = True
@@ -2862,7 +2892,7 @@ def cmd_update_goal(args):
         # those writes keeps the anchor immutable for every automatic path, so
         # the cap cannot ratchet.
         #
-        # Measured 2026-08-13 (zeta, hostname cc-02, uname -r 6.8.0-137-generic)
+        # Measured 2026-08-13 (zeta, uname -r 6.8.0-137-generic)
         # over the live world store: of 50 recurring goals carrying both fields,
         # 25 had interval > original and 6 sat ABOVE the cap bound (up to 7.0x
         # —  at 168h vs anchor 24h). Those 6 are unreachable by
@@ -3077,7 +3107,7 @@ def cmd_update_goal(args):
             # This sentence read "already paired it at four of its five sites"
             # until 2026-08-22. Present-tense, that says one daemon site is
             # UNPAIRED, and it sent a  investigation to hunt it.
-            # Re-measured that day (zeta, cc-02, uname -r 6.8.0-137-generic) by
+            # Re-measured that day (zeta, uname -r 6.8.0-137-generic) by
             # mapping every claimed_by pop in aspirations_write.py to its
             # enclosing def and its sid partner: ALL FIVE ARE PAIRED —
             # L3126 update_goal/L3176, L4239 complete_by/L4248,
@@ -3122,6 +3152,17 @@ def cmd_update_goal(args):
                 if _cbs:
                     goal["completed_by_sid"] = _cbs
             goal.pop("claimed_by_sid", None)
+        # : apply the companion progress_note LAST, after every
+        # refusal point above (twin of aspirations_write.py::update_goal).
+        if companion_progress is not None:
+            from gates.candidate_transition import (
+                append_progress as _ct_append_progress)
+            _pn_value, _pn_err = _ct_append_progress(
+                goal.get("progress_note"), companion_progress)
+            if _pn_err:
+                print(_pn_err, file=sys.stderr)
+                sys.exit(1)
+            goal["progress_note"] = _pn_value
         recompute_progress(asp)
         items[asp_idx] = asp
         _write_live_under_lock(items, f"update-goal {goal_id} {field}")
@@ -3195,7 +3236,7 @@ def _emit_e9_skip_observation(goal_id, new_status, goal):
     desc = goal.get("description", "")
     # `outcome_note` is IN this chain because it is where the skip rationale
     # actually lands. `skip_reason` is not a field any writer sets — measured
-    # 2026-08-16 (bravo, cc-05, ): the key is structurally ABSENT from
+    # 2026-08-16 (bravo, ): the key is structurally ABSENT from
     # every goal record, so with only skip_reason+defer_reason the fallback
     # fired on 100% of skips and the buffer read "Reason: no reason given" for
     # five goals carrying 85-3316 chars of recorded rationale each. That is a

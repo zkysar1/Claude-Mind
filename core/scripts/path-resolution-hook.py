@@ -641,7 +641,7 @@ def main():
                         f"sanctioned writer is: {writer}.\n"
                         f"Hand-authoring it produces a file of the right NAME "
                         f"and the wrong SHAPE, which every reader then trusts "
-                        f"(measured 2026-08-30, coach/zc-03: a hand-written "
+                        f"(measured 2026-08-30, coach: a hand-written "
                         f"body-heartbeat carrier carried the wrong keys and a "
                         f"2025 timestamp).\n"
                         f"A script REFUSING to write this file is a real "

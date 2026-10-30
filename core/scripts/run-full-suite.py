@@ -787,7 +787,7 @@ def failing_tests(text):
 def _stem_forms(path):
     """Query strings to look this failing file up by. BOTH forms are required.
 
-    MEASURED 2026-07-31 (echo, cc-03), and this is the whole reason the
+    MEASURED 2026-07-31 (echo), and this is the whole reason the
     ownership step is worth automating rather than eyeballing:
     `aspirations-query.sh --title-contains` is a substring match on the TITLE
     ONLY, and goal titles routinely drop the `test_` prefix. Querying
@@ -848,14 +848,24 @@ def _read_open_queues(root):
         if r.returncode != 0:
             unsearched.append("%s (rc=%s)" % (status, r.returncode))
             continue
+        if not r.stdout:
+            # The query answers an EMPTY status with "[]" (measured 2026-10-28: rc=0, 2
+            # bytes), so rc=0 and nothing on stdout is a read that returned nothing, not a
+            # queue that holds nothing (, the residual of ).
+            unsearched.append("%s (empty output)" % status)
+            continue
         try:
-            rows = json.loads(r.stdout or "[]")
+            rows = json.loads(r.stdout)
         except Exception:
             unsearched.append("%s (unparseable output)" % status)
             continue
         if isinstance(rows, dict):
-            rows = rows.get("goals") or rows.get("results") or []
-        queues.append(rows or [])
+            rows = next((rows[k] for k in ("goals", "results") if isinstance(rows.get(k), list)), None)
+        if not isinstance(rows, list):
+            # `null` or an error object parses fine and used to become [] (guard-2521).
+            unsearched.append("%s (unexpected output shape)" % status)
+            continue
+        queues.append(rows)
     return queues, unsearched
 
 
@@ -863,7 +873,7 @@ def _owning_goals(path, root, tests=(), queues=None):
     """Open goals in EITHER queue that name this test, in ANY narrative field.
 
     SEARCHING TITLES ALONE IS NOT ENOUGH, and this cost a near-duplicate filing
-    on this feature's first live use (2026-07-31, echo, cc-03). Two genuine reds
+    on this feature's first live use (2026-07-31, echo). Two genuine reds
     -- test_merge_handlers_commutativity_property and
     test_meta_write_class_conflict_retry -- came back "owner: NONE". They were
     owned: g-115-4310 is pending and its DESCRIPTION names both files. Its title
@@ -891,7 +901,7 @@ def _owning_goals(path, root, tests=(), queues=None):
     which the caller used to render as "owner: NONE -- no goal in either queue
     names this test" -- byte-identical to a true negative, so a daemon-unreachable
     query silently authorises a duplicate filing. Measured 2026-08-01 (zeta,
-    cc-02): with `subprocess.run` stubbed to rc=1 (the routine
+    on a fleet box): with `subprocess.run` stubbed to rc=1 (the routine
     daemon-unreachable shape -- and no-python-cli-fallback.md means there is NO
     CLI fallback beneath it) this returns []; the same call against the live
     instrument returns 10 goals. An open queue of ~915 goals returning zero rows
@@ -910,7 +920,7 @@ def _owning_goals(path, root, tests=(), queues=None):
     nothing names the file or the test -- those hits are labelled `weak` and the
     caller prints them as needing verification rather than as settled ownership.
 
-    THREE STRENGTHS SINCE g-115-10242 (measured 2026-09-18, zeta, cc-02, on the
+    THREE STRENGTHS SINCE g-115-10242 (measured 2026-09-18, zeta, on the
     59 GENUINE reds of a 4-chunk run), because the two-field title+description
     scan produced BOTH error directions through one predicate:
 
@@ -920,7 +930,7 @@ def _owning_goals(path, root, tests=(), queues=None):
       test_table_defer_does_not_falsely_block in its progress_note and never
       printed; g-306-294 named test_reducer_promotion.py::
       test_shipped_config_is_default_off only in its outcome_note (the
-      2026-09-11 cc-13 run had to add it BY HAND). A reader following guard-1801
+      2026-09-11 run had to add it BY HAND). A reader following guard-1801
       then files a duplicate of a goal that has tracked the red for weeks.
 
       DIRECTION B, false positive: a goal that DISCLAIMS a red quotes the file by
@@ -936,9 +946,11 @@ def _owning_goals(path, root, tests=(), queues=None):
     test names for this file (`failing_tests`), and:
 
       ``exact``   -- names a failing test AND the file (the pytest node-id shape,
-                     separators flexible) in ANY of title / description /
-                     progress_note / outcome_note(s), outside a not-mine
-                     sentence. The only strength that is settled ownership.
+                     separators flexible), cited TOGETHER (`_beside_file`: within
+                     _CITE_WINDOW characters, no blank line between), in ANY of
+                     title / description / progress_note / outcome_note(s),
+                     outside a not-mine sentence. The only strength that is
+                     settled ownership.
       ``partial`` -- names the file OR a failing test but not both, or names the
                      node id only inside a not-mine sentence. A candidate the
                      reader must open; it never suppresses filing.
@@ -975,11 +987,15 @@ def _owning_goals(path, root, tests=(), queues=None):
             head = ((g.get("title") or "") + " " + (g.get("description") or "")).lower()
             hay = _narrative_hay(g)
             row = (gid, g.get("status") or "?", (g.get("title") or "")[:64])
-            names_file = bool(full_pat.search(hay))
+            names_file = list(full_pat.finditer(hay))
             names_test = [m for p in test_pats for m in p.finditer(hay)]
-            if names_file and names_test:
+            # The pair has to be cited TOGETHER: a file in one sentence and a same-named
+            # test in an unrelated one are two citations, not the failing node id
+            # ().
+            cited = [m for m in names_test if _beside_file(hay, m, names_file)]
+            if names_file and cited:
                 seen.add(gid)
-                if _all_disclaimed(hay, names_test):
+                if _all_disclaimed(hay, cited):
                     partial.append(row)
                 else:
                     exact.append(row)
@@ -1024,7 +1040,7 @@ def _form_pattern(form):
 
     SEPARATORS: the file stem spells its words with underscores and a goal
     title spells the same words with spaces. Measured 2026-09-03 (g-357-47,
-    cc-09): triage printed FILE THESE for test_reducer_selection_policy.py while
+    a fleet box): triage printed FILE THESE for test_reducer_selection_policy.py while
     g-306-419 "Reducer selection policy: ..." was pending and owned it --
     `--title-contains 'reducer_selection_policy'` 0, `'reducer selection
     policy'` 1. So every `_` in the form matches any run of `_`, `-` or
@@ -1070,7 +1086,28 @@ def _narrative_hay(g):
             parts.extend(x if isinstance(x, str) else json.dumps(x) for x in v)
         else:
             parts.append(json.dumps(v))
-    return " ".join(parts).lower()
+    return "\n\n".join(parts).lower()  # a blank line between fields: `_beside_file` must not read across two
+
+
+# A test counts as cited WITH its file when the two sit within about a sentence of each
+# other in one paragraph of one field. Wide enough for `file.py::test`, `file.py (test_a,
+# test_b)` and "test_a updated (66/66 green in file.py)"; narrow enough that a file named
+# in one sentence and a same-named test in another are not the pair ().
+_CITE_WINDOW = 120
+
+
+def _beside_file(hay, test, files):
+    """True when this citation of a failing test sits beside a citation of its file."""
+    for f in files:
+        if f.end() <= test.start():
+            gap = hay[f.end():test.start()]
+        elif test.end() <= f.start():
+            gap = hay[test.end():f.start()]
+        else:
+            return True
+        if len(gap) <= _CITE_WINDOW and "\n\n" not in gap:
+            return True
+    return False
 
 
 def _all_disclaimed(hay, matches):
@@ -1103,7 +1140,7 @@ def _solo(path, root, env):
     A RUN THAT EXECUTED NO TESTS IS NOT A GREEN. It reaches `_parse_counts` as
     (0, 0, 0) -- byte-identical to a clean pass -- and the caller's `f == 0`
     branch then prints "-> ENVIRONMENTAL (do not file)" and drops a real red on
-    the floor. Measured 2026-08-01 (zeta, hostname cc-02, uname -r
+    the floor. Measured 2026-08-01 (zeta, uname -r
     6.8.0-136-generic): `_parse_counts("")`, `_parse_counts("bash: pytest:
     command not found")` and `_parse_counts("no tests ran in 0.01s")` all return
     (0, 0, 0), and a live `_solo` on a file pytest collects nothing from returns
@@ -1358,7 +1395,7 @@ def _pytest_expands_argfile(out, env):
     on the stated premise that "pytest reads arguments from a file given an `@`
     prefix (argparse fromfile_prefix_chars)". That premise is FALSE on pytest
     7.4.4, which does not set `fromfile_prefix_chars` at all -- measured on
-    cc-07 2026-09-04: zero occurrences of the token in
+    a fleet box 2026-09-04: zero occurrences of the token in
     `_pytest/config/argparsing.py`, and `pytest @<file>` naming ONE real test
     file collected 0 tests where the same path on argv collected 25.
 
@@ -1379,7 +1416,7 @@ def _pytest_expands_argfile(out, env):
 
     AND THE POSITIVE CONTROL WAS NOT SKIPPED -- that is the instructive part.
     `test_pytest_still_honours_an_argfile` was written as an external-contract
-    pin for exactly this, and it WORKED: measured at HEAD on cc-07 2026-09-04
+    pin for exactly this, and it WORKED: measured at HEAD on a fleet box 2026-09-04
     it was the ONE failure in its file, naming the cause in a single line. The
     gap was never a missing test. It is that the pin's answer DEPENDS ON THE
     BOX -- green where the change was authored (Windows), red on Linux/pytest
@@ -1398,7 +1435,7 @@ def _pytest_expands_argfile(out, env):
     direct measurement and it was the wrong call, on two counts:
 
       1. IT TIMED OUT, AND THE BARE `except` TURNED THAT INTO A CONFIDENT WRONG
-         ANSWER. Measured on cc-04 (Linux 6.8.0-138-generic, pytest 9.1.1)
+         ANSWER. Measured on a fleet box (Linux 6.8.0-138-generic, pytest 9.1.1)
          2026-09-04: `subprocess.TimeoutExpired` after the full 60s -- pytest
          starting up inside this project root is not a cheap process, whatever
          the argfile asks it to do -- caught by `except Exception` and returned
@@ -1421,7 +1458,7 @@ def _pytest_expands_argfile(out, env):
 
     THE SPLIT IS BY PYTEST VERSION, MEASURED ON BOTH SIDES (folded in from the
     g-115-8876 twin of this function at the 2026-09-04 merge, which reached the
-    same answer independently): pytest 7.4.4 on cc-02 REFUSES the argfile
+    same answer independently): pytest 7.4.4 on a fleet box REFUSES the argfile
     (fromfile_prefix_chars unset); pytest 9.0.2 on desktop-host accepts it
     and collects identically to direct paths. Two boxes disagreeing is the
     whole reason this is probed rather than version-compared -- a version
@@ -1595,7 +1632,7 @@ def _populated_agents(agents_root_dir=None):
 
       - `local-paths.conf` is WRONG here and the mistake is pre-recorded. Per
         agent-dir-resolution.md, on any given box only the RESIDENT agent has a
-        conf (cc-04 has one for alpha alone), so conf-enumeration "would silently
+        conf (a fleet box has one for alpha alone), so conf-enumeration "would silently
         degrade fleet mode to single-agent" -- i.e. it would produce exactly the
         false single-agent verdict this function must never produce.
       - The team-state roster is wrong for a DIFFERENT reason, and this is the

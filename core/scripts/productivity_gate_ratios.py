@@ -10,7 +10,7 @@ advanced on EVERY routine close) by a DISTINCT-GOAL denominator
 loop-state-bump-counters.py's idempotency gate). In a session where recurring
 goals re-fire, closes exceed distinct goals and the distinct denominator
 inflates the ratio toward its clamp: at zeta's measured values (2026-09-28,
-cc-02: routine 21, distinct 25, closes 60) the term read 21/25 = 0.84 where the
+routine 21, distinct 25, closes 60) the term read 21/25 = 0.84 where the
 per-close reading is 21/60 = 0.35 — a 0.064 composite-score error against a
 0.25 stop_threshold.
 

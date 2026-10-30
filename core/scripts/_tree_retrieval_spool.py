@@ -3,7 +3,7 @@
 WHY THIS EXISTS. `retrieve.py` ends every non-`--read-only` retrieval that
 matched any node by bumping `retrieval_count` / `last_retrieved` on the matched
 nodes through `locked_modify_yaml(TREE_PATH, ...)`. On an own-cloud box that is
-a whole-object PUT of the entire index: measured 2026-09-17 (echo, cc-03,
+a whole-object PUT of the entire index: measured 2026-09-17 (echo,
 closing g-358-163) `_tree.yaml` wrote 804 versions / 1,479,642,382 summed PUT
 bytes in 24 h, average PUT 1,840,351 B against a live file of 1,854,264 B — i.e.
 every PUT is the whole file — and 186 of that box's 201 changelog rows (92.5%)

@@ -149,12 +149,19 @@ a default would backfill a null onto every historical guardrail a later path rew
 Only a path containing `/` can be checked: the census reads a path that does not exist as
 `stale-gate`, and a bare file name or hook name as `gated-unverified`.
 
-`guardrail-enforcement-census.sh [--json] [--honor-system-only]` (read-only) lists every
-guardrail that carries an owner or user directive with its enforcing gate or `honor-system`.
+`guardrail-enforcement-census.sh [--json] [--honor-system-only] [--created-since STAMP]`
+(read-only) lists every guardrail that carries an owner or user directive with its
+enforcing gate or `honor-system`.
 The population is a user-origin tag, a speech-act phrase in `source` ("user directive",
 "owner ruling", …), or a rule that opens `STANDING` and names an owner, user, grant or
 directive. Each row also lists the non-test files that cite the id, a hint for backfilling
-`enforced_by` and never a verdict. Definition and measured boundary:
+`enforced_by` and never a verdict. `--created-since STAMP` (a date or
+`YYYY-MM-DDTHH:MM:SS`, boundary inclusive) lists only rows created at or after STAMP, so a
+recurring caller sees what is new since its own last run. A row with no usable `created`
+is excluded and counted, and the summary's `created_since` entry closes the partition
+(`rows + older + created_unknown = candidates`). It is a window over the listing, not a
+stored baseline: a ratchet over a legitimately growing population pins at REGRESSED and
+stops detecting (rb-10903). Definition and measured boundary:
 `core/scripts/guardrail_enforcement_census.py`.
 
 ID format: `guard-NNN` (regex: `^guard-\d+$`, open-ended per guard-1161; new IDs zero-padded to 3+ digits, but legacy sub-3-digit record IDs exist, e.g. guard-97)
@@ -172,7 +179,7 @@ The LLM NEVER reads or edits `world/guardrails.jsonl` directly. All operations g
 | `guardrails-add.sh` | Validate + append new guardrail | JSON |
 | `guardrails-update-field.sh <id> <field> <value>` | Update single field | — |
 | `guardrails-increment.sh <id> <field>` | Atomic increment of utilization/trigger field | — |
-| `guardrail-enforcement-census.sh [--json] [--honor-system-only]` | Read-only census: owner/user-directive guardrails with their `enforced_by` gate or `honor-system` | — |
+| `guardrail-enforcement-census.sh [--json] [--honor-system-only] [--created-since STAMP]` | Read-only census: owner/user-directive guardrails with their `enforced_by` gate or `honor-system` | — |
 | `utilization-correct.sh --store <s> --id <id> --counter <c> --reason <why> [--by N]` | Correct a MIS-CREDITED utilization counter (both stores) — see “Correcting a mis-credit” below | — |
 
 All backed by the `core/scripts/guardrails-*.sh` wrappers above (Python 3, stdlib only). Direct read/write of `world/guardrails.jsonl` is prohibited — use the wrappers exclusively.

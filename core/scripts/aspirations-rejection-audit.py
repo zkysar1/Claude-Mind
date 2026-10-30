@@ -43,7 +43,7 @@ What it counts (per agent transcript):
     suite) means the net went un-re-armed far too long. `resurrection_risk` is
     raised only for a HIGH-CONFIDENCE gap — one that ALSO contains a structured
     API-error event (`isApiErrorMessage`, the flag Claude Code sets on genuine
-    transport errors) — the exact 2026-07-19 cc-04 shape (last arm 23:38,
+    transport errors) — the exact 2026-07-19 shape (last arm 23:38,
     storm-killed resurrection attempts through 00:04, then silence, next arm
     07:32 after zombie-recovery, 3 API errors in the gap). A structured error in
     the gap discriminates a real storm-death from a legitimate /stop idle period

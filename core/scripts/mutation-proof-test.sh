@@ -143,7 +143,7 @@ if command -v python3 >/dev/null 2>&1; then PY="python3"; else PY="py -3"; fi
 # When the target ALREADY contains the injected string at entry, the backup
 # captures that residue, restore faithfully writes it back, cmp matches, and the
 # run emits verdict PASS whose reason literally reads "restore left no sabotage
-# behind" while the sabotage is live. MEASURED 2026-08-16 (alpha, hostname cc-08,
+# behind" while the sabotage is live. MEASURED 2026-08-16 (alpha,
 # uname -r 6.8.0-137-generic): deterministic, one run, on a two-site fixture with
 # one site pre-sabotaged. That is STRICTLY WORSE than the  incident it
 # was filed from, which at least returned FAIL.
@@ -166,7 +166,7 @@ if command -v python3 >/dev/null 2>&1; then PY="python3"; else PY="py -3"; fi
 # entry (rc=2) over residue that was not there. That made the fleet's only
 # sanctioned mutation-proof tool a permanent false ALARM on multi-line payloads
 # and pushed callers into the hand-rolled cp/pytest/cp-back mutation guard-1621
-# forbids. Positive-controlled 2026-09-13 (alpha, hostname cc-07, uname -r
+# forbids. Positive-controlled 2026-09-13 (alpha, uname -r
 # 6.8.0-139-generic): `grep -qF -- $'LINE_A\nLINE_B'` MATCHED a file whose only
 # content was `LINE_A`; the replacement below did not, and still matched a file
 # genuinely carrying both lines.

@@ -23,7 +23,7 @@ Invariants checked (HARD = exit 1 on failure; ADVISORY = report only):
       file-absent and file-present-carrying-no-deny emit the IDENTICAL
       advisory, so A1 can never distinguish them and a reader must never
       infer file-absence from it. Measured present-with-zero-denies on every
-      box checked (cc-03/cc-04/cc-05/cc-08), so A1 firing is EXPECTED STATE,
+      box checked (four boxes), so A1 firing is EXPECTED STATE,
       not drift — nothing in the repo provisions the mirror and the agent
       must not create one (an anchor the agent can write is one it can
       un-write). The in-repo self-anchor is the whole mechanism regardless.

@@ -165,7 +165,7 @@ fi
 # WORKER-BODY FALLBACK (). `in_flight` is REDUCER-OWNED -- a worker Body's
 # claim writes agent_status.<agent>.in_flight_bodies.<sid> instead ("SKIP stamp:
 # non-reducer body ... in_flight is reducer-owned"), so the read above returns null
-# STRUCTURALLY on every worker edit and every row lands unattributed. Measured on cc-08
+# STRUCTURALLY on every worker edit and every row lands unattributed. Measured on a fleet box
 # 2026-09-07: 197 of 242 .claude source rows had an empty goal_id, including an Edit made
 # under a live claim. Read the FULL nested path (guard-4455: a bare leaf silently returns
 # null), and only when the reducer-owned read came back empty, so a reducer is unchanged.

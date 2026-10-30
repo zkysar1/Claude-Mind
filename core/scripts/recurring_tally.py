@@ -21,7 +21,7 @@ misses worker closes INFLATES the rate -- same hits, fewer counted runs -- so a
 low-value recurring goal executed mostly by workers looks MORE productive than
 it is, which is the exact inverse of what the detector exists to catch.
 
-MEASURED 2026-08-29 (alpha, cc-07): of 80 recurring goals that track
+MEASURED 2026-08-29 (alpha): of 80 recurring goals that track
 substantive_runs, 36 (45%) had their most recent close performed by a worker
 Body -- each one definitively lost that close's increment. Read
 `completed_by_role` as POSITIVE identification of worker closes only; absent

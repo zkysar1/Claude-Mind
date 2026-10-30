@@ -99,8 +99,9 @@ Bash: bash core/scripts/verify-preflight.sh --goal <goal-id> --source <source> \
 
 rc 0 = nothing failed, 3 = a FAIL, 4 = a check could not run (not a pass).
 Never pipe it (guard-1150). Fix EVERY finding, then re-run it once. SKIPPED
-means the check did not apply and is not evidence. The sections below say
-what each of its lines means. Why: `core/scripts/verify-preflight.py`.
+means the check did not apply and is not evidence. With an `--artifact`, run
+`retrieve.sh` first, whatever `checks` holds: Q4 SKIPS on an empty manifest
+(g-115-10759). Why: `core/scripts/verify-preflight.py`.
 
 ### Scripted Check Evaluation
 
@@ -182,10 +183,7 @@ IF len(checks) == 0 AND NOT (prior_checks.q1_passed AND prior_checks.q2_passed A
       echo '{"entry_type":"finding","goal_id":"<goal.id>","content":"Verification retrieval: rb=<N> guard=<M> loaded"}' | bash core/scripts/execution-diary.sh append
 
 ELSE:
-    # checks[] is non-empty (scripted path) OR all Q-checks already passed via prior_checks.
-    # Skip pre-escalation retrieval — checks evaluation is already structured,
-    # and prior_checks means a prior turn loaded what it needed.
-    Skip
+    Skip   # checks[] non-empty, or prior_checks already loaded what it needed
 ```
 
 ### Collaborative Goal Agent-Leg Terminal State (g-305-04)
@@ -356,16 +354,17 @@ on sources this session actually fetched?" Runs only when Q1 named a concrete
 file artifact; skip otherwise.
 - `IF prior_checks.q4_passed`: log `"Q4 reused (prior checkpoint)"`; proceed.
 - Else the pre-flight runs the sampler, `q4-provenance-sample.sh`, over each
-  `--artifact`. You do NOT choose which claims it checks — that is the point.
-  Add `--source-file` when the goal cites a source the artifact must be faithful to.
+  `--artifact`; it picks the claims, not you. Add `--source-file` when the goal
+  cites a source the artifact must be faithful to.
   A code artifact (`.py .sh .java .js .ts .lua .luau`) is sampled on its comments
   and docstrings only, so its FAIL is fixed in a comment (g-115-11480).
 - `q4` FAIL (a sampled claim is uncited, decoratively cited, or reversed against
   its source) → `all_passed = false`, status → pending. SKIPPED is **not a
   pass**; never count it as evidence. No override flag and no adjudicated close.
+- A compaction empties the manifest, so a file read before it FAILs as decorative:
+  Read each cited file whole again, then re-run (g-115-10759, Trap 6).
 - **On Q4 assessed**, the pre-flight records BOTH keys, `phase_progress.q4_passed`
-  and `q4_verdict` (pass | fail | skipped), and the diary line.
-  Why, the traps and the code scope:
+  and `q4_verdict` (pass | fail | skipped), and the diary line. Why and traps:
   `core/config/rationale/verify-check-unevaluatable.md` § Q4.
 
 ### Standard Checks

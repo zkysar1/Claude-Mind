@@ -821,9 +821,9 @@ def _clear_defer(source, goal_id):
     The half of it that is STILL TRUE — do not shell out to the .sh wrapper
     from Python — is now enforced by guard-1322 / guard-555 and satisfied by
     this typed client, which reaches the daemon over urllib with no bash in
-    the path at all. Measured 2026-09-11: the old CLI call failed on cc-13
+    the path at all. Measured 2026-09-11: the old CLI call failed on one box
     ('NoneType' object has no attribute 'get', every eligible goal
-    clear_failed) while succeeding on cc-02 — same own-cloud backend. Box-
+    clear_failed) while succeeding on another box — same own-cloud backend. Box-
     dependent silence is the failure mode this replaces."""
     try:
         _rt.aspirations_update_goal(goal_id, "defer_reason", None,

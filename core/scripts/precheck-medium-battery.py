@@ -9,9 +9,9 @@ execution". It never mentions the medium/deferrable tail, and the tail's own
 phase bodies live ~2,700 lines below in a SKILL.md larger than the context
 window. So from the day that script landed, the tail stopped running:
 
-    cc-04 (alpha): last precheck with sweeps_ran > 6 was 2026-08-17T11:34 -- the
+    box A (alpha): last precheck with sweeps_ran > 6 was 2026-08-17T11:34 -- the
                    SAME DAY iteration-open.py landed. 208h dark.
-    cc-02 (zeta):  last was 2026-08-22T05:32. 94.3h dark. Over the final 24h,
+    box B (zeta):  last was 2026-08-22T05:32. 94.3h dark. Over the final 24h,
                    sweeps_ran == always_run_count on EVERY one of 35 rows.
 
 Two agents, two boxes, one cause: fleet-wide, on evidence.
@@ -31,12 +31,12 @@ That is this battery: iteration-open.sh runs it unconditionally, so no election
 happens anywhere.
 
 WHAT IT COSTS. A snapshot, and it has ROTTED -- keep it dated, never treat it
-as current. All seven lanes as then registered, measured end-to-end on cc-02
+as current. All seven lanes as then registered, measured end-to-end on a fleet box
 2026-08-26: ~16.1 s (monitor-stale 0.1, precheck-eval 9.0, blocker-recheck 0.6,
 defer-recheck 2.2, precondition-defer-recheck 2.3, starvation 1.9), comfortably
 inside iteration-open's 180 s per-stage budget AT THAT TIME. The corpus-scaling
 lanes have since grown with the goal corpus (~5,000 goals now): measured on
-zc-07 2026-10-20 the full battery is 112.8 s end-to-end, with
+2026-10-20 the full battery is 112.8 s end-to-end, with
 precondition-defer-recheck 64.7 s standalone as the new slowest lane
 (precheck-eval 27.4 s; 74-180 s on the fleet's slow boxes as the queue grew).
 Inside the 180 s stage cap here with 63% headroom, but NOT comfortably: on a
@@ -464,7 +464,7 @@ def _meter(action, runner, sweep=None):
     """Call the budget meter. REFUSED ON A WORKER BODY -- inherited verbatim from
     iteration-open._meter, whose docstring carries the measurement: the state file
     `agents/<agent>/session/precheck-budget-state.json` is agent-wide and MEASURED
-    SYNCABLE (owncloud_sync._is_machine_local returns False for it, cc-07
+    SYNCABLE (owncloud_sync._is_machine_local returns False for it,
     2026-08-17). Its ruling is that "the LANES are safe to run from either role,
     the agent-wide METER WRITE is not", and that applies with EXTRA force to the
     `executed` records this battery writes: a worker's lane runs appended into the

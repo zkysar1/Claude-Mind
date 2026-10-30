@@ -10,11 +10,11 @@
 #
 # THE GAP IS STRUCTURAL, NOT WITNESSED. It rests on the grep (worker-loop/SKILL.md
 # had 0 mentions of ScheduleWakeup), and no worker text-death has ever been
-# observed.  was originally filed citing a cc-08/foxtrot outage; that
-# attribution was RETRACTED before work began — cc-08 had lost its Claude Code
+# observed.  was originally filed citing a foxtrot outage; that
+# attribution was RETRACTED before work began — that box had lost its Claude Code
 # login. The tell is `CTX: 0%/0% [fresh]`: a text-death PRESERVES context, so a
 # fresh context means a session restart, not a return-protocol violation. Do not
-# use cc-08 as the regression scenario, and do not expect this net to prevent an
+# use that outage as the regression scenario, and do not expect this net to prevent an
 # auth-loss stall — ScheduleWakeup cannot fire a turn with no valid login.
 #
 # guard-2676 (no-transcription contract) governs how the fix had to be built: a
@@ -145,7 +145,7 @@ fi
 DELAY=600
 
 # THE RESURRECTION PROMPT CHECKS CLOSURE FIRST, AND ON THE DURABLE RECORD
-# (2026-08-09, cc-08 04:39->04:49). The original prompt branched on the
+# (2026-08-09, 04:39->04:49). The original prompt branched on the
 # body-closing SENTINEL's existence and re-armed BEFORE checking. Both halves
 # were wrong for a closed Body: stop-hook Phase 2B CONSUMES the sentinel on a
 # genuine close (body-manifest.py close_body_on_genuine unlinks it on every
@@ -185,7 +185,7 @@ DELAY=600
 # THE NET FIRES ON HEALTHY BODIES, AND THE PROMPT HAD NO BRANCH FOR IT
 # (). The 600s net is re-armed at every terminal pair, so it fires
 # whenever a SINGLE work unit runs longer than the delay — witnessed first-hand
-# 2026-08-26 (alpha worker, cc-08, during : suite alone 40 min, unit
+# 2026-08-26 (alpha worker, during : suite alone 40 min, unit
 # ~55 min). "Never fires on a healthy loop" holds only for units SHORTER than
 # the delay, and a deep-code unit routinely is not. So the firing is correct and
 # the DEFECT IS THE INSTRUCTION: body_state was active, the prompt said

@@ -10,7 +10,7 @@ forever. The legacy file drains under G5 over 40 days and then sits empty while
 the real store grows unbounded beside it.
 
 WHY A SEPARATE SCRIPT AND NOT A jsonl_hygiene EXTENSION. Resolved by
-MEASUREMENT, not preference (echo, cc-03, 2026-09-16, recorded on g-358-10):
+MEASUREMENT, not preference (echo, 2026-09-16, recorded on g-358-10):
 the general `path_glob:` + `mode: drop-file` form is justified by two
 consumers; `aspirations-query.sh --goal-field id g-358-05 --full` returned []
 -- g-358-05 does not exist -- so there is ONE consumer, and

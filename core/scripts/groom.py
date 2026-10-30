@@ -29,10 +29,30 @@ with the rb-id in its outcome_note evidence (candidate_transition.py).
 THE FIRING WINDOW IS DERIVED, NEVER SUPPLIED. A caller-supplied firing id
 would let a caller mint a fresh promote budget — the honor system §5 forbids
 ("enforced by the promote script, not honor"). A firing is the trailing
-touch_stale_hours span: §5 already treats a touch as one firing's for that
-long, and the 24h grooming interval is longer, so each firing gets exactly one
-budget and no argument can reset it. Count-then-write runs under a per-agent
-lock, so two Bodies of one agent cannot both spend the last slot.
+promote_window_hours span: while the grooming interval is longer, each firing
+gets exactly one budget and no argument can reset it. A shorter interval starts
+a firing with part of its budget already spent (g-353-199: 16-18h firings
+promoted 3, 0, 2, 1, 1 against a cap of 3), which is why the window is its own
+key and not touch_stale_hours, the bite's re-entry timer. Count-then-write runs
+under a per-agent lock, so two Bodies of one agent cannot both spend the last
+slot.
+
+FOCUS-LANE RELIEF (g-115-13618). Intake pressure caps a non-HIGH promote on the
+WHOLE queue's depth, so a deep pile in one lane held the candidates of the lanes
+the owner boosts exactly as hard as its own. While pressured, a candidate of a
+focus lane (an aspiration strategic_focus names) is judged on its lane's own
+queue instead (intake_pressure.focus_verdicts): it promotes past the pressure
+cap while its lane is starved or shallow, and is held only while the lane is
+full AND deep. A closing lane relieves its closing work and nothing else. The
+firing's own cap still binds a relieved promote, and a focus that cannot be read
+leaves the queue-wide cap in force.
+
+WHERE THE AUDIT BLOCK GOES. A verdict that leaves the goal OPEN (promote, and the
+drain) writes its block to progress_note, appended in the same status write; every
+terminal verdict (merge, close-moot, rb-route) keeps writing outcome_note. The
+completed-not-closed slate admits any open goal with a non-empty outcome_note, so a
+promote that wrote one made every promoted goal read as finished work (g-115-12984).
+The groomer's text stays in the §5 row too, as evidence.progress_note.
 
 THE DRAIN (§9) IS NOT A VERDICT AND CARRIES NO CAP. Switching
 candidate_tier.enabled off stops NEW candidates, but the ones already filed stay
@@ -51,7 +71,8 @@ follow-up leg is distinct from success (guard-946):
   5  CAP      this firing's promote budget is spent
   6  INVALID  an argument failed live validation; nothing was written
   7  PARTIAL  the verdict landed, a follow-up leg (survivor pointer,
-              re-home, keep ledger row) did not confirm; drain: a
+              re-home, keep ledger row, a progress_note block an older
+              daemon did not store) did not confirm; drain: a
               candidate is still there after the pass
   1  error    daemon unreachable, unreadable config, unexpected failure
 """
@@ -59,8 +80,10 @@ follow-up leg is distinct from success (guard-946):
 import argparse
 import datetime
 import hashlib
+import importlib.util
 import json
 import re
+import shlex
 import subprocess
 import sys
 from operator import itemgetter
@@ -76,6 +99,7 @@ from _paths import AGENT_NAME, META_DIR, WORLD_DIR  # noqa: E402
 from _sweep_write_guard import PROV_LOCAL_MIRROR, stale_candidate_reason  # noqa: E402
 from gates import candidate_transition as ct  # noqa: E402
 from gates import intake_route  # noqa: E402
+import intake_pressure  # noqa: E402
 
 RC_OK, RC_ERROR, RC_STALE, RC_CAP, RC_INVALID, RC_PARTIAL = 0, 1, 4, 5, 6, 7
 
@@ -86,9 +110,14 @@ VERDICTS = ("promote", "merge", "rb-route", "close-moot", "keep")
 #: verdict -> the status update-goal writes (keep writes no status)
 VERDICT_STATUS = {"promote": "pending", "merge": "superseded",
                   "rb-route": "skipped", "close-moot": "skipped"}
-#: §8 values, used only while the candidate_tier block is absent (B2 adds it)
+#: statuses a verdict writes that leave the goal OPEN; their block goes to
+#: progress_note, a terminal status keeps outcome_note ()
+OPEN_AFTER = ("pending",)
+#: §8 values, used only while the candidate_tier block is absent (B2 adds it).
+#: promote_window_hours has its own default and no fallback to touch_stale_hours:
+#: a fallback would let a change to the re-entry timer move the budget ().
 SPEC_DEFAULTS = {"groom_bite": 20, "promote_cap_per_firing": 3,
-                 "touch_stale_hours": 20}
+                 "touch_stale_hours": 20, "promote_window_hours": 20}
 CONFIG_PATH = SCRIPT_DIR.parent / "config" / "aspirations.yaml"
 #: §4 starvation fail-safe rows and §9 kill-switch drain rows are not grooming
 #: promotes, so neither spends a groomer's cap. Two stamps, not one: metric (e)
@@ -245,14 +274,91 @@ def affinity_tier(goal, agent, mults, roster):
     return None
 
 
-def promote_budget(cfg, agent, now):
+def pressure_state(now):
+    """The intake-pressure state this firing obeys (intake_pressure.py; spec §3a):
+    None while pressure is off, else {"state", "cap", "depth_days", "reason", "cfg"}. While
+    `pressured`, a non-HIGH promote is capped at `cap`
+    (promote_cap_under_pressure); a HIGH one is never capped, and neither is a
+    candidate of a relieved focus lane (`cfg` carries the relief knobs)."""
+    pcfg = intake_pressure.load_config(SCRIPT_DIR.parent.parent)
+    if not pcfg["enabled"]:
+        return None
+    st = intake_pressure.current_state(WORLD_DIR, pcfg, now)
+    return {"state": st["state"], "cap": pcfg["promote_cap_under_pressure"],
+            "depth_days": st.get("depth_days"), "reason": st.get("reason"), "cfg": pcfg}
+
+
+def _pressured(pressure):
+    return bool(pressure) and pressure["state"] == intake_pressure.PRESSURED
+
+
+def focus_lanes():
+    """The aspirations strategic_focus names, the set the selector boosts. A mapping only: the
+    selector's load_strategic_focus() reads nothing else, so a string focus boosts nothing and
+    names no lane here. The extraction is directive_mix_check's own (guard-7207). Asked for
+    JSON (`json`, mind_api team_state.read): the default answers a dict as YAML and a string
+    as bare text, and YAML would read prose as structure. Raises when the focus cannot be
+    read: relief_verdicts() is the fail-open edge."""
+    from directive_mix_check import focus_aspirations
+    raw = _rt.rt_call("GET", "/v1/team-state/read",
+                      query={"field": "strategic_focus", "json": "1"})
+    focus = json.loads(raw)
+    return focus_aspirations({"strategic_focus": focus})[0] if isinstance(focus, dict) else []
+
+
+def relief_verdicts(asps, pressure, now, lanes=None):
+    """{lane: verdict} (intake_pressure.focus_verdicts) for the focus lanes among `asps`,
+    limited to `lanes` when given; {} while the queue is not pressured or relief is off.
+    The one fail-open edge: a focus or a predicate that cannot be read leaves the
+    queue-wide cap in force, which is how it stood before relief existed (I1)."""
+    cfg = (pressure or {}).get("cfg") or {}
+    if not _pressured(pressure) or not (cfg.get("focus_lane_relief") or {}).get("enabled"):
+        return {}
+    try:
+        wanted = set(focus_lanes())
+        if lanes is not None:
+            wanted &= set(lanes)
+        if not wanted:
+            return {}
+        ready, active, terminal_dt = intake_pressure.predicates()
+        return intake_pressure.focus_verdicts(sorted(wanted), asps, now=now, cfg=cfg, ready=ready,
+                                              active=active, terminal_dt=terminal_dt)
+    except Exception as e:  # noqa: BLE001 - relief is the extension; the cap is the base
+        print(f"[groom] focus-lane relief unavailable ({type(e).__name__}: {e}): the "
+              f"queue-wide pressure cap holds", file=sys.stderr)
+        return {}
+
+
+def candidate_relief(asps, holder, goal, pressure, now):
+    """The focus-lane verdict that lifts the pressure cap off this candidate, else None. A
+    HIGH candidate is never capped, so it never asks."""
+    if not _pressured(pressure) or str(goal.get("priority") or "").upper() == "HIGH":
+        return None
+    verdict = relief_verdicts(asps, pressure, now, lanes=[holder]).get(holder)
+    asp = next((a for a in asps if a.get("id") == holder), None)
+    return verdict if asp is not None and intake_pressure.relieves(verdict, asp, goal) else None
+
+
+def promote_budget(cfg, agent, now, pressure=None, relief=None):
     rows, malformed = read_ledger()
-    since = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
+    since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
     used = promotes_in_window(rows, agent, since)
     cap = cfg["promote_cap_per_firing"]
-    return {"cap": cap, "used": used, "remaining": max(0, cap - used),
-            "window_hours": cfg["touch_stale_hours"], "since": _stamp(since),
-            "ledger_malformed_rows": malformed}
+    # A HIGH candidate promotes whatever `remaining` reads (owner 2026-10-28: HIGH is
+    # never hidden for budget); its promotes still count in `used`.
+    out = {"cap": cap, "used": used, "remaining": max(0, cap - used),
+           "window_hours": cfg["promote_window_hours"], "since": _stamp(since),
+           "high_uncapped": True, "ledger_malformed_rows": malformed}
+    if _pressured(pressure):
+        # every non-HIGH candidate gets the lower cap
+        low = min(cap, pressure["cap"])
+        out["pressure"] = {"depth_days": pressure["depth_days"], "non_high_cap": low,
+                           "non_high_remaining": max(0, low - used),
+                           "reason": pressure["reason"]}
+        if relief:
+            # a relieved lane's candidates meet `remaining`, the firing's own cap, not `low`
+            out["pressure"]["focus_lane_relief"] = relief
+    return out
 
 
 def _age(goal):
@@ -261,7 +367,7 @@ def _age(goal):
     return goal.get("created_at") or goal.get("created")
 
 
-def build_bite(asps, agent, roster, mults, cfg, now):
+def build_bite(asps, agent, roster, mults, cfg, now, relief=None):
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
     picked, total, visible, touched = [], 0, 0, 0
     for asp in asps:
@@ -282,7 +388,7 @@ def build_bite(asps, agent, roster, mults, cfg, now):
     picked.sort(key=itemgetter(0, 1, 2))  # tier, then age, then id
     rows = []
     for tier, _created, _gid, asp, goal in picked[:cfg["groom_bite"]]:
-        rows.append({
+        row = {
             "goal_id": goal.get("id"),
             "aspiration_id": asp.get("id"),
             "title": str(goal.get("title") or "")[:160],
@@ -294,7 +400,11 @@ def build_bite(asps, agent, roster, mults, cfg, now):
             "recurring": bool(goal.get("recurring")),
             "moves_on_touch": (asp.get("id") == LEGACY_INBOX_ASP
                                and not goal.get("recurring")),
-        })
+        }
+        lane = (relief or {}).get(asp.get("id"))
+        if intake_pressure.relieves(lane, asp, goal):
+            row["lane_relief"] = lane["why"]  # a non-HIGH promote passes the pressure cap
+        rows.append(row)
     # §5: promote picks product_outcome-bearing candidates first
     promote_order = ([r["goal_id"] for r in rows if r["product_outcome"]]
                      + [r["goal_id"] for r in rows if not r["product_outcome"]])
@@ -315,8 +425,11 @@ def cmd_bite(args):
            "config_source": cfg_source, "roster": roster,
            "in_roster": agent in roster,
            "top_classes": sorted(top_classes(mults.get(agent)))}
-    out.update(build_bite(read_aspirations(args.source), agent, roster, mults, cfg, now))
-    out["promote_budget"] = promote_budget(cfg, agent, now)
+    asps = read_aspirations(args.source)
+    pressure = pressure_state(now)
+    relief = relief_verdicts(asps, pressure, now)
+    out.update(build_bite(asps, agent, roster, mults, cfg, now, relief))
+    out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief)
     print(json.dumps(out, indent=2))
     return RC_OK
 
@@ -475,18 +588,59 @@ def _refusal_kind(err):
     return body.get("error") if isinstance(body, dict) else None
 
 
-def write_status(goal_id, source, goal, new_status, block, verdict=None, evidence=None):
+_GFA = None
+
+
+def _gfa():
+    """goal-field-append.py's pure helpers (sentinel_for, has_sentinel_line),
+    loaded once by path: imported, not re-typed, so the sentinel line this
+    module writes and the one a retry looks for cannot fork. The filename is
+    hyphenated, so it is not importable by name (store-field-append.py loads
+    it the same way)."""
+    global _GFA
+    if _GFA is None:
+        spec = importlib.util.spec_from_file_location(
+            "_goal_field_append", SCRIPT_DIR / "goal-field-append.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _GFA = mod
+    return _GFA
+
+
+def write_status(goal_id, source, goal, new_status, block, verdict=None, evidence=None,
+                 marker=None):
     """Status and note land in ONE write (the update-goal companion body), so
-    a refusal leaves neither; the note APPENDS — the field-shrink guard refuses
-    a note that would drop prior text (guard-5228).
+    a refusal leaves neither. Returns the warnings of a leg that did not confirm.
+
+    WHERE THE NOTE GOES turns on whether the status leaves the goal open. A goal
+    that stays open (promote, drain: -> pending) sends `block` as a progress_note
+    companion, APPENDED in that write above the sentinel line `marker` names; its
+    outcome_note is left alone, because the completed-not-closed slate admits any
+    open goal with a non-empty one (g-115-12984). A terminal status keeps the
+    outcome_note companion, which APPENDS too — the field-shrink guard refuses a
+    note that would drop prior text (guard-5228).
+
+    A daemon without the progress_note key ignores it and answers 200
+    (guard-5505), so the stored goal in the answer is read back for the sentinel
+    line. When it is missing the block goes in a second write, which is NOT atomic
+    with the status: if that write fails the verdict stands, the failure returns
+    as a warning (rc 7) carrying the retry command, and no §5 row holds the
+    groomer's text either, so that retry is the only copy.
 
     `verdict` names the §5 ledger label when it is not the table default for
     this status (rb-route lands as `skipped`, whose default is close-moot); it
     rides the same body as ledger_verdict (g-353-166). `evidence` rides it as
     ledger_evidence: the drain stamps its promoted_by that way."""
-    prior = goal.get("outcome_note") or ""
-    note = f"{prior}\n\n{block}" if prior else block
-    body = {"value": new_status, "outcome_note": note}
+    to_progress = new_status in OPEN_AFTER
+    body = {"value": new_status}
+    if to_progress:
+        if not marker:
+            raise GroomError(RC_ERROR, f"{goal_id}: no marker for the progress_note block")
+        sentinel = _gfa().sentinel_for(marker)
+        body["progress_note"] = f"{block}\n{sentinel}"
+    else:
+        prior = goal.get("outcome_note") or ""
+        body["outcome_note"] = f"{prior}\n\n{block}" if prior else block
     if verdict and verdict != ct.ALLOWED_TRANSITIONS.get(new_status):
         body["ledger_verdict"] = verdict
     if evidence:
@@ -498,10 +652,36 @@ def write_status(goal_id, source, goal, new_status, block, verdict=None, evidenc
             raise GroomError(RC_STALE, f"{goal_id}: the write path refused {new_status} "
                                        f"({_refusal_kind(e)}) — re-bite")
         raise GroomError(RC_ERROR, f"{goal_id}: update-goal failed: {e.body or e}")
-    landed = ((resp or {}).get("goal") or {}).get("status") if isinstance(resp, dict) else None
+    stored = (resp or {}).get("goal") if isinstance(resp, dict) else None
+    landed = (stored or {}).get("status")
     if landed != new_status:
         raise GroomError(RC_ERROR, f"{goal_id}: update-goal answered but the stored "
                                    f"status reads {landed!r}, not {new_status!r}")
+    if not to_progress:
+        return []
+    kept = (stored or {}).get("progress_note")
+    if isinstance(kept, str) and _gfa().has_sentinel_line(kept, sentinel):
+        return []
+    print(f"[groom] NOTE {goal_id}: the daemon did not store the progress_note companion "
+          f"(older code; restart it with mind-api-start.sh --restart). Appending the block "
+          f"in a second write.", file=sys.stderr)
+    ok, detail = append_progress_block(source, goal_id, marker, block)
+    if ok:
+        return []
+    return [f"progress_note block for {goal_id} not stored ({detail}); the verdict stands. "
+            f"Retry, idempotent by marker: bash core/scripts/goal-field-append.sh --source "
+            f"{source} {goal_id} progress_note {marker} {shlex.quote(block)}"]
+
+
+def append_progress_block(source, goal_id, marker, text):
+    """Append `text` to a goal's progress_note through goal-field-append (read,
+    compose above the marker's sentinel, write, verify), idempotent per marker.
+    Returns (ok, detail)."""
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT_DIR / "goal-field-append.py"), "--source", source,
+         goal_id, "progress_note", marker, text],
+        capture_output=True, text=True, cwd=str(SCRIPT_DIR.parent.parent))
+    return proc.returncode == 0, (proc.stderr or proc.stdout or "").strip()[-300:]
 
 
 def append_survivor_pointer(survivor, source, goal, evidence, ts):
@@ -509,11 +689,7 @@ def append_survivor_pointer(survivor, source, goal, evidence, ts):
     text = (f"MERGED IN by grooming ({ts}): candidate {goal.get('id')} "
             f"({str(goal.get('title') or '')[:120]}) folds into this goal. "
             f"Evidence: {evidence}")
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT_DIR / "goal-field-append.py"), "--source", source,
-         survivor, "progress_note", f"groom-merge-{goal.get('id')}", text],
-        capture_output=True, text=True, cwd=str(SCRIPT_DIR.parent.parent))
-    return proc.returncode == 0, (proc.stderr or proc.stdout or "").strip()[-300:]
+    return append_progress_block(source, survivor, f"groom-merge-{goal.get('id')}", text)
 
 
 def promote_lock_path(agent):
@@ -577,7 +753,9 @@ def cmd_verdict(args):
     block = note_block(verdict, agent, ts, evidence, args.survivor, args.rb_id)
     if verdict == "promote":
         result["product_outcome"] = bool(goal.get("product_outcome"))
-        _promote(cfg, agent, now, goal_id, source, goal, block, move, result, args.dry_run)
+        pressure = pressure_state(now)
+        _promote(cfg, agent, now, goal_id, source, goal, block, move, result, args.dry_run,
+                 pressure, candidate_relief(asps, holder, goal, pressure, now))
     elif not args.dry_run:
         _move_then_write(goal_id, source, goal, VERDICT_STATUS[verdict], block, move, verdict, result)
     if args.dry_run:
@@ -606,27 +784,55 @@ def _move_then_write(goal_id, source, goal, new_status, block, move, verdict, re
                 result["warnings"].append(f"re-home to {move['to']} not confirmed: {moved}")
         except _rt.RtError as e:
             result["warnings"].append(f"re-home to {move['to']} failed: {e.body or e}")
-    write_status(goal_id, source, goal, new_status, block, verdict)
+    result["warnings"].extend(write_status(goal_id, source, goal, new_status, block, verdict,
+                                           marker=f"groom-{verdict}-{goal_id}"))
 
 
-def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_run):
+def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_run,
+             pressure=None, relief=None):
     """The HARD cap: count, move and write under one per-agent lock, so the
-    count a promote is admitted on is the count it is written against."""
+    count a promote is admitted on is the count it is written against. Under
+    intake pressure a non-HIGH candidate's cap is promote_cap_under_pressure,
+    unless `relief` (candidate_relief's verdict) lifts it: then only the firing's
+    own cap binds. A HIGH candidate is never capped (owner 2026-10-28), but its
+    promote still counts against the cap every other candidate meets."""
     from _fileops import acquire_lock, release_lock
     lock = promote_lock_path(agent)
     acquire_lock(str(lock), timeout=60, stale_seconds=120)
     try:
         rows, _malformed = read_ledger()
-        since = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
+        since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
         used = promotes_in_window(rows, agent, since)
         cap = cfg["promote_cap_per_firing"]
+        high = str(goal.get("priority") or "").upper() == "HIGH"
+        held = _pressured(pressure) and not high and not relief
+        if held:
+            cap = min(cap, pressure["cap"])
         result["promote_budget"] = {"cap": cap, "used_before": used,
-                                    "window_hours": cfg["touch_stale_hours"],
+                                    "window_hours": cfg["promote_window_hours"],
                                     "since": _stamp(since)}
-        if used >= cap:
+        if held:
+            result["promote_budget"]["pressure"] = pressure["reason"]
+        if relief:
+            result["promote_budget"]["focus_lane_relief"] = relief["why"]
+        if high:
+            result["promote_budget"]["high_uncapped"] = True
+        if used >= cap and not high:
+            why = ""
+            if held:
+                depth = pressure["depth_days"]
+                queued = (f"{depth} days of work queued" if depth is not None
+                          else "unbounded: nothing completed in the window")
+                why = (f"; intake pressure ({queued}): a non-HIGH candidate promotes "
+                       f"at most {cap} per firing")
+            elif relief:
+                why = (f"; focus-lane relief ({relief['lane']}: {relief['why']}) lifted the "
+                       f"intake-pressure cap, so only this firing's own cap binds")
             raise GroomError(RC_CAP, f"promote cap reached: {used}/{cap} promotes by "
-                                     f"{agent} since {_stamp(since)} (this firing)")
+                                     f"{agent} since {_stamp(since)} (this firing){why}")
         if not dry_run:
+            if relief:  # rides the goal's progress_note AND the §5 row's evidence.progress_note
+                block = f"{block} Focus-lane relief ({relief['lane']}): {relief['why']}."
             _move_then_write(goal_id, source, goal, "pending", block, move, "promote", result)
     finally:
         release_lock(str(lock))
@@ -683,8 +889,9 @@ def cmd_drain(args):
     for source, rows in found.items():
         for _asp_id, goal in rows:
             try:
-                write_status(goal.get("id"), source, goal, "pending", block, "promote",
-                             {"promoted_by": DRAIN_PROMOTER})
+                result["warnings"].extend(write_status(
+                    goal.get("id"), source, goal, "pending", block, "promote",
+                    {"promoted_by": DRAIN_PROMOTER}, marker=f"groom-drain-{goal.get('id')}"))
                 result["promoted"].append(goal.get("id"))
             except GroomError as e:
                 result["refused"].append({"goal_id": goal.get("id"), "rc": e.rc,

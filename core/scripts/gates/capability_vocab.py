@@ -23,9 +23,9 @@ THREE MEASURED LIVE INSTANCES, none of which anything refused at write time:
   * `win32` (g-369-61, 2026-09-03) — sat block_reason=not_my_lane for 5 DAYS
     while an idle Windows box with the target repo sat next to it.
   * free text `"live runner claim for agent dir foxtrot"` (g-115-9215,
-    2026-09-06, bravo/cc-05) — the cleanest signal was the candidate COUNT:
+    2026-09-06, bravo) — the cleanest signal was the candidate COUNT:
     1615 with the field set, 1616 with it null. Not ranked low; ABSENT.
-  * `vinheim-operator-api-key` (g-369-404, 2026-09-20, bravo/cc-05) — HIGH, and
+  * `vinheim-operator-api-key` (g-369-404, 2026-09-20, bravo) — HIGH, and
     the goal measuring that 8 of 29 active customers (27.6%) have runs but no
     LEDGER row and therefore cannot be billed.
 

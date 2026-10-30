@@ -17,9 +17,9 @@ Per-goal (default): py cargo-cult-detector.py <goal-id> [--source world|agent]
     5. Idea path dedupes against "Idea: Extend interval for <goal-id>".
 
 Batch (--audit-all): sweep every recurring goal across world + agent queues,
-score by consecutive_routine + signal_ratio, and file ONE ranked Idea
-("Batch: Calibrate recurring intervals") on asp-001. Caller (recurring-close.sh)
-dedupes against cargo_cult.batch_audit_dedupe_hours before invoking this mode.
+score by consecutive_routine + signal_ratio, and file ONE ranked Idea titled
+BATCH_AUDIT_TITLE on asp-001. The only dedup is _recent_audit_all_batch here;
+recurring-close.sh invokes this mode without a check of its own (g-115-12694).
 
 Exits 0 on success (extended / filed / dedup hit / dry-run), 1 on failure.
 """
@@ -68,11 +68,15 @@ DEFAULT_PRIORITY = "MEDIUM"
 DEFAULT_CATEGORY = "framework-maintenance"
 
 # Single source of truth for the batch-Idea title. Used both by the
-# emission path (cmd_audit_all) and the self-dedup scan
-# (_recent_audit_all_batch). recurring-close.sh has a sibling literal at
-# its line ~256; keep them in lockstep until that script imports the
-# constant or both move to a shared config key (bravo-355 SSOT finding).
+# emission path (cmd_audit_all) and the dedup scan (_recent_audit_all_batch).
+# recurring-close.sh kept a sibling literal for its own dedup until
+#  removed that check (bravo-355 SSOT finding).
 BATCH_AUDIT_TITLE = "Batch: Calibrate recurring intervals"
+#: a batch goal in one of these statuses is closed; any other status (pending,
+#: in-progress, blocked, candidate) is open and suppresses at any age
+BATCH_CLOSED_STATUSES = ("completed", "skipped", "expired", "superseded", "decomposed")
+#: a stamp further in the future than this is not read as fresh (guard-7500)
+CLOCK_SKEW_TOLERANCE_HOURS = 1.0
 
 
 class SourceUnavailable(Exception):
@@ -136,7 +140,7 @@ ARTIFACT_PRODUCING_KEYWORDS = (
 )
 
 
-def is_artifact_producing(goal: dict) -> tuple[bool, str | None]:
+def is_artifact_producing(goal: dict, title_only: bool = False) -> tuple[bool, str | None]:
     """Return (True, matched_keyword) if goal title/description signals artifact generation.
 
     Heuristic — errs toward suppression. If the flag `artifact_producing`
@@ -144,13 +148,21 @@ def is_artifact_producing(goal: dict) -> tuple[bool, str | None]:
     title (primary) and description (secondary) against ARTIFACT_PRODUCING_KEYWORDS.
     The explicit flag takes precedence; this lets future goals opt-out of
     heuristic suppression when the keyword match would be wrong.
+
+    title_only=True is cmd_audit_all's form (g-115-13513). A long description
+    contains these words by chance (guard-3233): measured 2026-10-28, 60 of the
+    143 goals the audit skipped matched only in the description, and 11 of those
+    60 produce an artifact every fire. Those 11 carry the explicit flag. The
+    per-goal path keeps the description match, because there a miss means an
+    unreviewed interval auto-extend; in the batch it means one advisory row.
     """
     explicit = goal.get("artifact_producing")
     if explicit is True:
         return True, "artifact_producing:true"
     if explicit is False:
         return False, None
-    haystack = f"{goal.get('title','')} {goal.get('description','')}".lower()
+    haystack = (goal.get("title", "") if title_only
+                else f"{goal.get('title','')} {goal.get('description','')}").lower()
     for kw in ARTIFACT_PRODUCING_KEYWORDS:
         if kw in haystack:
             return True, kw
@@ -908,23 +920,35 @@ def _propose_new_interval(goal: dict, cfg: dict) -> float | None:
     return proposed
 
 
-def _recent_audit_all_batch(hours: float) -> bool:
-    """Self-side temporal dedup gate ().
+def _recent_audit_all_batch(hours: float) -> tuple[str, str] | None:
+    """The batch goal that stops --audit-all filing another, as (goal_id, why), or None.
 
-    Scan world + agent queues for ANY goal titled BATCH_AUDIT_TITLE created
-    within the last `hours`, REGARDLESS of status. Defense-in-depth against
-    the recurring-close.sh caller-side dedup gap: that gate filters by
-    status in (completed, skipped, expired) — once a prior batch closes,
-    the next routine cycle re-fires --audit-all with the same 15
-    candidates. Bravo session 58 saw three duplicate batches in 4
-    iterations (g-248-64 → g-001-187 → g-001-188); the second and third
-    landed on signal the first had already covered.
+    The one dedup for the batch (g-115-12694). Scan world + agent queues for a
+    goal titled BATCH_AUDIT_TITLE that is OPEN at any age, or was CREATED
+    within the last `hours` whatever its status (g-248-74: bravo session 58
+    saw three batches in 4 iterations), or was CLOSED within them.
 
-    Returns True iff a batch goal exists with created_at >= (now - hours).
+    The open clause: the check used to test creation age alone, so a batch left
+    open past the window stopped suppressing and the next routine streak filed a
+    second one on top (four in 25 days, 2026-09-21..10-16; g-115-11202 sat open
+    a month while others merged into it). The closed clause: a new batch must
+    not propose against what the last one decided at its close (g-115-11202
+    closed 2026-10-28T09:28 having set g-115-8602 3 -> 12 h; g-115-13488 was
+    filed 2 h 15 min later). completed_at is backfill time on a minority of
+    goals (guard-2613), which can only lengthen a suppression.
     """
     if hours <= 0:
-        return False
-    cutoff = datetime.now() - timedelta(hours=hours)
+        return None
+    now = datetime.now()
+    cutoff = now - timedelta(hours=hours)
+    latest = now + timedelta(hours=CLOCK_SKEW_TOLERANCE_HOURS)
+
+    def _within(stamp) -> bool:
+        try:
+            return cutoff <= datetime.fromisoformat(str(stamp)) <= latest
+        except (ValueError, TypeError):
+            return False
+
     # : scan world + EVERY agent queue (not just the current agent). The
     # batch goal files to world () by default, so the world scan already dedups
     # cross-agent for the common path; enumerating all agent queues via discover_agents()
@@ -953,19 +977,18 @@ def _recent_audit_all_batch(hours: float) -> bool:
                 for g in asp.get("goals", []):
                     if g.get("title") != BATCH_AUDIT_TITLE:
                         continue
-                    ca = g.get("created_at")
-                    if not ca:
-                        continue
-                    try:
-                        if datetime.fromisoformat(str(ca)) >= cutoff:
-                            return True
-                    except (ValueError, TypeError):
-                        continue
+                    status = g.get("status")
+                    if status not in BATCH_CLOSED_STATUSES:
+                        return g.get("id"), f"open ({status})"
+                    if _within(g.get("created_at")):
+                        return g.get("id"), f"created {g.get('created_at')}"
+                    if _within(g.get("completed_at")):
+                        return g.get("id"), f"closed {g.get('completed_at')}"
         except OSError:
             # Read failure on one source should not crash the detector;
             # let the other source decide. Fail-open: treat as no-match.
             continue
-    return False
+    return None
 
 
 def cmd_audit_all(args, cfg) -> int:
@@ -977,13 +1000,11 @@ def cmd_audit_all(args, cfg) -> int:
     Do not add update_interval_hours calls here without reconciling with
     the per-goal path's cap accounting.
 
-    Caller-dedupe: recurring-close.sh checks cargo_cult.batch_audit_dedupe_hours
-    against an existing pending "Batch: Calibrate recurring intervals" Idea
-    before invoking --audit-all. That gate filters by status — completed
-    batches don't suppress the next firing. This function adds a self-side
-    gate (audit_all_batch_dedup_hours) that checks ANY status within the
-    window, closing the duplicate-batch hole observed in bravo session 58
-    (g-248-74).
+    Dedup: _recent_audit_all_batch(audit_all_batch_dedup_hours) is the only
+    check (g-115-12694). It suppresses while a batch is open at any age, or
+    was created (g-248-74) or closed within the window. recurring-close.sh
+    calls this mode with no check of its own and resets the goal's streak on
+    exit 0, so a suppressed run and a filed batch end the same way there.
     """
     # cfg is the cargo_cult sub-dict (see _load_detector_config), not the
     # parent aspirations.yaml — read keys directly without re-indexing.
@@ -1001,10 +1022,16 @@ def cmd_audit_all(args, cfg) -> int:
     # invent a second threshold).
     score_min_samples = int(
         _load_contract_config()["contract_suppress_min_samples"])
-    if self_dedup_hours > 0 and _recent_audit_all_batch(self_dedup_hours):
+    hit = _recent_audit_all_batch(self_dedup_hours) if self_dedup_hours > 0 else None
+    # A dry run files nothing, so the dedup does not stop it. An open batch
+    # suppresses at any age, and an agent executing that batch re-runs the dry
+    # run for current rows (the bravo  note), so returning here would
+    # blind it for the batch's whole life. The dry-run branch reports the hit.
+    if hit and not args.dry_run:
+        batch_id, why = hit
         print(
-            f"[cargo-cult audit-all] self-dedup HIT — batch goal landed "
-            f"within {self_dedup_hours:g}h; skipping emission"
+            f"[cargo-cult audit-all] self-dedup HIT — batch {batch_id} is {why} "
+            f"(window {self_dedup_hours:g}h); skipping emission"
         )
         # gate_id MUST match core/config/gates.yaml id.
         _gate_log(
@@ -1015,6 +1042,8 @@ def cmd_audit_all(args, cfg) -> int:
                 "would_block": True,
                 "decision_path": "audit-all-self-dedup",
                 "self_dedup_hours": self_dedup_hours,
+                "batch_goal_id": batch_id,
+                "suppressed_because": why,
             },
         )
         return 0
@@ -1039,10 +1068,10 @@ def cmd_audit_all(args, cfg) -> int:
             # fail-open doesn't hide bugs.
             items = []
         for asp, goal in items:
-            # Respect the artifact-producing suppression from the per-goal path.
-            is_artifact, _ = is_artifact_producing(goal)
-            if is_artifact:
-                continue
+            # Respect the artifact-producing suppression from the per-goal path,
+            # matched on the title only and applied after the chronic gate
+            # below ().
+            is_artifact, artifact_kw = is_artifact_producing(goal, title_only=True)
             scored = _score_recurring(goal)
             #  (bravo 2026-08-30 append): min-samples floor on the
             # EVIDENCE term, applied here the same way the chronic policy is
@@ -1071,6 +1100,13 @@ def cmd_audit_all(args, cfg) -> int:
             chronic = (scored["substantive_runs"] >= chronic_min_runs
                        and scored["lifetime_hit_rate"] < chronic_threshold)
             scored["chronic"] = chronic
+            # : a producer stays out of the batch unless it is
+            # chronic-low; then it is listed, tagged, because its routine
+            # closes may be normal output rather than nothing found.
+            if is_artifact:
+                if not chronic:
+                    continue
+                scored["artifact_kw"] = artifact_kw
             if chronic:
                 scored["score"] = round(
                     scored["score"] + chronic_weight * (1.0 - scored["lifetime_hit_rate"]),
@@ -1167,6 +1203,8 @@ def cmd_audit_all(args, cfg) -> int:
         lifetime_cell = f"{c['lifetime_hit_rate']}"
         if c.get("chronic"):
             lifetime_cell += f" [chronic {c['substantive_hits']}/{c['substantive_runs']}]"
+        if c.get("artifact_kw"):
+            lifetime_cell += f" [artifact: {c['artifact_kw']}]"
         #  (sub-fix 1): a not-overdue row has NO proposed_interval_hours
         # key (the arrow was suppressed) — render the marker instead of an arrow.
         # The row is KEPT: the low-signal finding is the detector's job; only the
@@ -1176,6 +1214,9 @@ def cmd_audit_all(args, cfg) -> int:
         else:
             interval_cell = (f"{c['interval_hours']:g}h → "
                              f"{c['proposed_interval_hours']:g}h")
+        # The dry-run listing prints this same cell (: it read
+        # proposed_interval_hours directly and raised KeyError on this row).
+        c["interval_cell"] = interval_cell
         lines.append(
             f"| {c['goal_id']} ({src_label}) — {c['title']} "
             f"| {scope_label} "
@@ -1210,6 +1251,11 @@ def cmd_audit_all(args, cfg) -> int:
         "consecutive-routine streak. Chronic rows are the strongest retirement/"
         "recalibration candidates: little real signal over many runs, yet they "
         "never tripped the consecutive-routine trigger.",
+        "",
+        "An **[artifact: keyword]** tag (g-115-13513) marks a goal whose title "
+        "classes it as artifact-producing. It is listed only because it is "
+        "chronic-low. A routine close on it may be normal output, so weigh (b) "
+        "and (c) before (a).",
         "",
         "This batch replaces the per-goal Idea filing to collapse "
         "symptom-chasing into one calibration pass. See "
@@ -1262,13 +1308,16 @@ def cmd_audit_all(args, cfg) -> int:
         target_source = top[0]["source"]
 
     if args.dry_run:
-        print("[cargo-cult audit-all] DRY-RUN — would file:")
-        print(f"  target: {target_asp} ({target_source})")
-        print(f"  title:  {dedup_title}")
+        if hit:
+            print(f"[cargo-cult audit-all] DRY-RUN — would NOT file: batch {hit[0]} "
+                  f"is {hit[1]} (window {self_dedup_hours:g}h); current ranking:")
+        else:
+            print("[cargo-cult audit-all] DRY-RUN — would file:")
+            print(f"  target: {target_asp} ({target_source})")
+            print(f"  title:  {dedup_title}")
         print(f"  candidates ranked: {len(top)}")
         for c in top[:5]:
-            print(f"    - {c['goal_id']}: {c['interval_hours']:g}h → "
-                  f"{c['proposed_interval_hours']:g}h (score {c['score']})")
+            print(f"    - {c['goal_id']}: {c['interval_cell']} (score {c['score']})")
         _gate_log(
             "cargo-cult-detector",
             "noop",

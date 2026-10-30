@@ -11,7 +11,7 @@ larger:
   Gate A — the Body must CLOSE. body-merge._enumerate_pending filters on
            `manifest.body_state == "closed-pending-merge"`, so an ACTIVE Body's
            captures are never merged at all, no matter how often consolidation
-           runs. Measured 2026-08-15 (alpha, cc-08): one Body 21 work units deep
+           runs. Measured 2026-08-15 (alpha): one Body 21 work units deep
            held 237 capture entries no reducer could see, and would have held
            them under a one-minute consolidation cadence.
   Gate B — the reducer must run consolidation. This is the gate the goal names.
@@ -25,7 +25,7 @@ entry, so on a long-running Body the early findings — the ones that have been
 waiting longest, i.e. the ones this lane exists to rescue — are destroyed first.
 Same Body, same measurement: 237 entries EVICTED (spark 144, exp 74, hyp 19)
 against caps of 50/20/10, ~74% of everything spark_capture was ever handed.
-Second instance of the g-306-289 measurement (215 on cc-07), so it is the rule.
+Second instance of the g-306-289 measurement (215 on a fleet box), so it is the rule.
 That is why `load_bearing` also buys eviction-exemption in wm.py /
 wm_write.py::_eviction_sort_key: a priority lane whose entries are gone before
 the lane runs is decorative.

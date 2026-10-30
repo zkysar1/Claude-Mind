@@ -71,7 +71,7 @@ _agent_dir() { if [ -n "$_APD" ]; then printf '%s/%s/%s' "$PROJECT_ROOT" "$_APD"
 # still exited 0 printing nothing.
 #
 # The rename is not the only route, and this is the wider finding (measured
-# 2026-08-04, hostname cc-04, uname -r 6.8.0-136-generic): this box has ZERO
+# 2026-08-04, uname -r 6.8.0-136-generic): this box has ZERO
 # .bak files yet bravo — resident, and in_flight at measurement time — carries
 # no conf AT ALL, because /start under .mind-data never writes one. So the
 # population is every agent started on self-contained storage, not just
@@ -112,7 +112,7 @@ _should_delete_binding() {
     #
     # The marker SET is _has_residency_marker () — see its header for
     # why one filename was not enough and why every accepted marker is
-    # machine_local. Measured 2026-08-03 on cc-03: 4 local-paths.conf keys exist
+    # machine_local. Measured 2026-08-03 on a fleet box: 4 local-paths.conf keys exist
     # in the authoritative store (all from one 2026-06-06T10:3x legacy bulk push
     # that predates the exclusion enforcement) yet only 1 is on disk here — the
     # pull side filters the same _EXCLUDE_DIRS/_is_machine_local set, so a
@@ -390,7 +390,7 @@ for _ASR in "$(_agents_root)"/*; do
         # WAS: `[ -f "$_BFILE" ] || continue` — a bare existence test. A
         # per-session dir whose binding.yaml is GONE but whose other artifacts
         # remain was skipped on EVERY sweep, permanently, because it never got
-        # as far as the predicate that would have reaped it. Measured on cc-04
+        # as far as the predicate that would have reaped it. Measured on a fleet box
         # 2026-08-06: agents/bravo/sessions/aae8287f-… survived 29 days (702h)
         # holding only body-manifest.yaml + session-summary.yaml, with all three
         # reap signals firing the whole time.
@@ -470,7 +470,7 @@ for _ASR in "$(_agents_root)"/*; do
             # SURVIVES the move-aside and is what worker_stall.py actually reads.
             # Without this, every reap mints a permanent orphan carrier reading
             # `active` that the stall probe counts as a live stall forever
-            # (measured: 78777e3c and a7fe3fd4 on cc-10, which unit 1 correctly
+            # (measured: 78777e3c and a7fe3fd4 on a fleet box, which unit 1 correctly
             # noted have "no manifest left to close").
             #
             # Safe by three properties of close_body_late, each read from its
@@ -495,7 +495,7 @@ for _ASR in "$(_agents_root)"/*; do
             # what worker_stall actually reads. So a session whose manifest was
             # already gone got no carrier repair at all, which is exactly unit
             # 1's own "no manifest left to close" note (78777e3c, a7fe3fd4 on
-            # cc-10) and the 3 `active` orphans measured on cc-03 2026-09-12.
+            # a fleet box) and the 3 `active` orphans measured on another box 2026-09-12.
             # Widening to EITHER file reaches close-body-late's carrier-
             # reconcile path while keeping the cost intent: a non-Body session
             # has neither file, so it still spawns nothing.
@@ -530,7 +530,7 @@ _reap_stale_sessions
 # The sweep above iterates SESSION DIRS, so it can only repair a carrier whose
 # dir still exists at reap time. A carrier whose dir is ALREADY gone is never
 # revisited by it — and that is the steady state, because the carrier lives in
-# session/ (singular) and deliberately SURVIVES the move-aside. Measured on cc-03
+# session/ (singular) and deliberately SURVIVES the move-aside. Measured on a fleet box
 # 2026-09-12: 3 carriers reading `active` with no session dir, the oldest 20
 # days, all three permanently invisible to the loop above while the stall probe
 # counted each as a live stall. unit 24 taught close_body_late to repair them and
@@ -571,7 +571,7 @@ for _ASR in "$(_agents_root)"/*; do
         # so a false positive costs one spawn and a wrong shape cannot mis-write.
         grep -Eq '"body_state"[[:space:]]*:[[:space:]]*"active"' "$_HB" || continue
         # READ THE VERDICT ( unit 28). This is THE call site unit 26
-        # measured: it fired on 3 cc-09 carriers, every push was refused
+        # measured: it fired on 3 carriers, every push was refused
         # `no_claim`, and it reported rc=0 with empty stdout and empty stderr —
         # because stdout went to /dev/null, stderr was folded into it, and the
         # handler exits 0 on every outcome. The local write then clears the

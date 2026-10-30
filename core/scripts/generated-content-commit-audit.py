@@ -25,7 +25,7 @@ Exit codes: 0 = clean (or findings without --exit-on-hits), 1 = findings with
 
 READ `roots_unreachable` BEFORE READING `findings`. AGENT_WRITE_PATH is a
 semicolon-separated list and an entry naming a path that does not exist on THIS
-box is normal, not exceptional — measured 2026-08-11 on cc-03, 1 of the 3
+box is normal, not exceptional — measured 2026-08-11 on a fleet box, 1 of the 3
 configured roots was absent. A zero-finding run over 2 of 3 roots and a
 zero-finding run over 3 of 3 print the same `findings: []`, so the coverage
 line is what makes the zero falsifiable (guard-1760, rb-245).

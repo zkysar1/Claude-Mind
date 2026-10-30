@@ -242,7 +242,7 @@ def _determine(r, occ_rec):
     required -- the goal's counterexample guard-343 -> guard-388 fails A/B
     (differing stamps) and IS a true displacement.
 
-    MEASURED PRECISION CAVEAT (bravo cc-05, 2026-09-21, this goal's
+    MEASURED PRECISION CAVEAT (bravo, 2026-09-21, this goal's
     progress_note): on 31 live UNRELATED events, condition A was a CONSTANT
     (the displacement pointer is written on the SUCCESSOR, never on the id
     left behind), so the rule collapses to created-equality -- and all six

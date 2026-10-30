@@ -69,7 +69,10 @@ _gate goal-claim-commit-gate $PY "$REPO/core/scripts/goal-claim-commit-gate.py" 
 # pre-commit structurally cannot see:
 #   domain-leak-override: <why this term must live in a framework file>
 # audited to world/override-bypass-ledger.jsonl. Merge commits are skipped
-# inside the gate (MERGE_HEAD). Terms: core/config/domain-term-blocklist.txt.
+# inside the gate (MERGE_HEAD). Terms: core/config/domain-term-blocklist.txt. It also checks
+# added lines for a box-hostname series (HOSTNAME_PATTERNS, mirrored from domain-leak-check.sh;
+# g-115-10654): that class WARNS and allows the commit until HOSTNAME_MODE is flipped to
+# "block", then refuses it under the same scope, exemptions and trailer.
 _gate domain-leak-commit-gate $PY "$REPO/core/scripts/domain-leak-commit-gate.py" --commit-msg-file "$MSG_FILE"
 
 # Gate M4: domain border wall, MARKER-GROWTH half (g-115-10050 outcome 2,

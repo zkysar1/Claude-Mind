@@ -39,7 +39,7 @@ POSTURE: advisory, cheap, and silent when it has nothing to say -- deliberately
 matching `pre-edit-context-gate` / `full-suite-recommender`. It never blocks,
 never mutates, and always exits 0.
 
-VERIFIED IN THE PRODUCTION INVOCATION SHAPE on cc-03, Linux 6.8.0-136-generic,
+VERIFIED IN THE PRODUCTION INVOCATION SHAPE on a fleet box, Linux 6.8.0-136-generic,
 2026-07-31 -- box and OS recorded because a portability claim without them is
 unreconcilable later (the run-full-suite baseline table spent a day unable to
 reconcile two runs for exactly this omission). Production shape means: invoked
@@ -471,7 +471,7 @@ def _integration_branch(repo, split_names):
     reaches main only on the promotion PR (sdlc-environments.md, "The branch
     model"). So a checkout of `main` that every count here calls current can be
     hundreds of commits behind where the work is, and a grep of it returns a
-    false 'this code does not exist' (g-115-11429: on cc-08 2026-09-04
+    false 'this code does not exist' (g-115-11429: on a fleet box 2026-09-04
     AssignAyoEnvironmentServerInstance sat on main 5 behind origin/dev, and a
     grep found zero hits for a symbol merged in its PR #38). Same rule as
     completed-not-committed-sweep.resolve_landing_ref: a registry row whose
@@ -659,7 +659,7 @@ def _patches_absent_upstream(repo, branch, default_branch, fallback):
     (g-115-6355) — do not read a `+` from here as "content is stranded".
 
     This is not a theoretical refinement. On the first real run of this sweep
-    (cc-08, 56 repos, 2026-08-06) FOUR branches were flagged and `git cherry`
+    (56 repos, 2026-08-06) FOUR branches were flagged and `git cherry`
     classified TWO of them as already-merged — a 50% false-positive rate on
     day one, against exactly the population a reader would check first. A
     periodic sweep that is half noise on its first outing does not get a
@@ -753,7 +753,7 @@ def prune_merged_local_branches(repo, default_branch, apply=False):
     rarely the only box holding one -- a peer never learns the merge happened.
     So every box accumulates one dead local ref per merged PR, permanently,
     and NO merge-time hook can fix it for the boxes that were not there.
-    Measured cc-08 2026-09-20: 176 local branches / 23 repos, 152 already
+    Measured 2026-09-20: 176 local branches / 23 repos, 152 already
     merged, oldest 2 months.
 
     TWO INDEPENDENT SIGNALS, because this is the only classifier in this file
@@ -772,7 +772,7 @@ def prune_merged_local_branches(repo, default_branch, apply=False):
          reachability by construction (g-115-6355).
 
     `gone` ALONE IS NOT SUFFICIENT, and not hypothetically: closing a PR with
-    --delete-branch also removes the remote ref, and 19 branches on cc-08 were
+    --delete-branch also removes the remote ref, and 19 branches on a fleet box were
     closed-UNMERGED that way. Containment is the only thing separating them.
 
     REPORTS BY DEFAULT. `--pull` itself shipped report-first and was actuated
@@ -1041,7 +1041,7 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
 
     Every other mode here DETECTS. Line 825 renders the literal remedy
     `git -C <repo> pull --ff-only` as text, and nothing in the tree ever runs
-    it: measured on cc-08 2026-08-20, 35 of 61 enumerated repos were behind
+    it: measured on a fleet box 2026-08-20, 35 of 61 enumerated repos were behind
     origin (worst 33), 0 ahead, 0 dirty, with 43 last fetched at the
     provisioning clone 6.1 days earlier. The framework's response to that gap
     has been NINE guardrails (guard-3822 / 2000 / 1385 / 3566 / 2204 / 1044 /
@@ -1535,7 +1535,7 @@ def vacuity(enumerated_count, selected_count, lookup_ok=True):
     loud answer instead of having to remember to ask for it.
 
     WHY THE JSON CHANNEL NEEDS THIS WHEN STDERR ALREADY WARNS. The stderr
-    notice added by g-115-5013 fires correctly (verified on cc-08 2026-08-12:
+    notice added by g-115-5013 fires correctly (verified on a fleet box 2026-08-12:
     `--goal-id g-326-98` emits the full CANNOT CHECK line, `goal_lookup_ok`
     True, `selected_count` 0). But `--json` is a SEPARATE CHANNEL on a separate
     stream, and it carried only `selected_count: 0` — so a caller that consumes
@@ -1598,7 +1598,7 @@ def check_read(path, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
     BRANCH, which cannot be fast-forwarded into safety because advancing the
     branch would leave the tree still missing origin/<default>'s content.
 
-    MEASURED 2026-08-26 on cc-08: 16 of 63 enumerated repos were off-default,
+    MEASURED 2026-08-26 on a fleet box: 16 of 63 enumerated repos were off-default,
     among them the very repo whose stale read produced the incident that filed
     g-306-370 (StartAyoServerEnvironment, on a feature branch, 5 behind main).
     A `--pull` pass reports those repos and moves on, by design. Nothing then

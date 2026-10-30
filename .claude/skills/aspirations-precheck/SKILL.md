@@ -151,6 +151,7 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5g.7 | completed-not-closed-drain | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e; named in full because the nearest preceding rows are the CADENCE battery's) → Phase 0.5g.7, which RE-RUNS `bash core/scripts/completed-not-closed-slate.sh` for the ROWS — the battery reports `slate=N`, a count. Sweep name ≠ script name |
 | 0.5g.8 | world-script-crlf-check | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/world-script-crlf-check.sh`. Report-only, no --apply. WHY in the script docstring (g-115-7288) |
 | 0.5g.9 | close-phase-skip-check | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/close-phase-skip-check.sh`. Report-only, no --apply. n/a on a worker (state-update is reducer-only). WHY in the script docstring (g-115-8219) |
+| 0.5g.10 | tree-write-conflict-check | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e), which marks the rows seen as it counts them (a re-run reports 0): read them in the agent's `session/tree-write-conflicts.jsonl` (newest `new_diverged` lines), re-Read each node, and file an Investigate goal only if text is missing. Standalone `bash core/scripts/tree-write-conflict-check.sh --apply`. WHY in the script docstring (g-115-3730) |
 | 0.5h | health-regression-cadence | deferrable | `bash core/scripts/health-regression-check.sh --json` (then Phase 0.5h verify/revert steps on a trip) |
 | 0.5i | curriculum-cadence | deferrable | same cadence battery |
 | 0.5j | evolution-cadence | deferrable | same cadence battery |
@@ -1052,6 +1053,15 @@ Bash: bash core/scripts/execution-diary.sh phase-end phase-0.5.0-scripted
 # action block to enter; the payload lives with the subcommand's result.
 #
 #   zombies:needs_complete_review      → for each entry in results.zombies.zombies[]:
+#                                        FIRST, before any write (rb-8064, g-115-13424): the flag
+#                                        can be a union-merge RESURRECTION that other agents are
+#                                        already coordinating on, and aspirations-complete.sh
+#                                        upserts the archive row but restamps its completed_at
+#                                        with the day it runs. Read the coordination channel and
+#                                        the owner goals for the aspiration id and follow any ask
+#                                        found there:
+#                                        `board-read.sh --channel coordination --last 60 | grep -F <asp-id>`
+#                                        `aspirations-query.sh --title-contains <asp-id> --goal-status "$(py -3 core/scripts/sq013-dedup-probe.py --corpus-statuses)"`
 #                                        route by entry.kind (rb-4906 — the asp-352 mis-route):
 #                                        · all_terminal (every non-recurring goal already
 #                                          terminal; unfinished EMPTY) → invoke

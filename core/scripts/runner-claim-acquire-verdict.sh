@@ -3,7 +3,7 @@
 # into a /start verdict. Thin wrapper over runner_claim_acquire.py.
 #
 #   runner-claim-acquire-verdict.sh <rc> [--reducer-only]
-#     stdout: exactly one of  proceed | join-as-worker | refuse
+#     stdout: exactly one of  proceed | join-as-worker | refuse | halt
 #     stderr: one line naming the rc and why
 #     exit:   always 0 -- the VERDICT is the product; an exit code here would
 #             just be a second thing to interpret, which is the failure this

@@ -195,7 +195,7 @@ def main(argv=None) -> int:
             f"\"{result.get('unscoped_fleet_negative_claim')}\" -- this defer "
             f"asserts a capability negative for the WHOLE fleet but names no "
             f"box. guard-1412: name the machine it was measured FROM "
-            f"(\"...unreachable FROM cc-04\", or \"measured on <host>\"). A "
+            f"(\"...unreachable FROM <host>\", or \"measured on <host>\"). A "
             f"single-box measurement generalised fleet-wide freezes the goal "
             f"for boxes that can do it. Not refused -- the defer still applies.",
             file=sys.stderr,

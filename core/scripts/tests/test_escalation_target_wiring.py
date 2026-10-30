@@ -29,6 +29,7 @@ the iteration-close path. Neither test is meaningful without the other.
 
 Hermetic: pure filesystem scan + tmp-dir fixtures. No daemon, no credentials.
 """
+import json
 import os
 import re
 import subprocess
@@ -71,19 +72,18 @@ FILING_PATH = re.compile(
 # that scope too narrow — the defect is hardcoding a deployment-specific
 # aspiration id in a write path, and the same bug wears other numbers.
 ALLOWLIST = {
-    # WRONG-FIX. Names an aspiration in the TARGET world of a cross-world
-    # injection. Resolving it against THIS deployment's queue would silently
-    # inject a locally-resolved id into a remote world — a wrong fix that passes
-    # every grep. Correct answer is caller-specified or target-resolved.
-    "core/scripts/cross-world-inject-goal.sh": "wrong-fix: names a REMOTE world's queue (g-115-4216)",
     # DOC. This script IS the add-goal CLI; the literal is a usage example
     # inside its own --help heredoc, not a filing call.
     "core/scripts/aspirations-add-goal.sh": "doc: usage example in the --help heredoc",
     # The four QUARANTINE entries that stood here (stall-goal-filer,
     # insight-trigger-gate, inactivity-detector, cargo-cult-detector) were
     # deleted 2026-09-07 when  wired all four through the resolver.
-    # Deleting them is the point: the predicate tightens on its own, so this
-    # ALLOWLIST now holds only the two sites that must NEVER be wired.
+    # The WRONG-FIX entry for cross-world-inject-goal.sh went with 
+    # site 5: its default now resolves in the TARGET world through
+    # `escalation-target.sh --world-dir` (never this deployment's queue), so the
+    # predicate guards that file too. Deleting entries is the point: the
+    # predicate tightens on its own, so this ALLOWLIST now holds only the one
+    # site that must NEVER be wired.
 }
 
 
@@ -399,3 +399,99 @@ def test_shell_wrapper_emits_parseable_pair():
     assert len(parts) == 2, "expected '<asp-id> <source>', got %r" % proc.stdout
     assert re.fullmatch(r"asp-\d{3}", parts[0]), parts[0]
     assert parts[1] in ("world", "agent"), parts[1]
+
+
+# --- TARGET MODE: escalation-target.sh --world-dir ( site 5) -----
+# Resolves against ANOTHER world's own data, fail-closed. These run the real
+# wrapper as a subprocess: the property is the exit code and the stdout/stderr
+# split, which an in-process call cannot see.
+
+def _run_wrapper(*args, script=None):
+    from _runtime_bash import bash_cmd  # rb-1472: never a bare "bash" argv[0]
+    script = script or (REPO / "core" / "scripts" / "escalation-target.sh").as_posix()
+    return subprocess.run(bash_cmd(script, *args), capture_output=True, text=True,
+                          timeout=60, cwd=str(REPO))
+
+
+def test_world_dir_mode_resolves_from_the_given_worlds_data_only(tmp_path):
+    """Flip the source and the answer moves (rb-1737): the id comes from the named
+    world, so two worlds give two different answers from one unchanged script."""
+    a, b = tmp_path / "a", tmp_path / "b"
+    _write_queue(a / "aspirations.jsonl", ["asp-050", "asp-777"],
+                 titles={"asp-050": "Operating Rhythm", "asp-777": "Domain work"})
+    _write_queue(b / "aspirations.jsonl", ["asp-115", "asp-007"])
+    _write_routing(b, "asp-007")  # outranks asp-115, which is also live in b
+    ra = _run_wrapper("--world-dir", str(a), "--asp")
+    rb = _run_wrapper("--world-dir", str(b), "--asp")
+    assert (ra.returncode, ra.stdout.strip()) == (0, "asp-050"), ra.stderr
+    assert (rb.returncode, rb.stdout.strip()) == (0, "asp-007"), rb.stderr
+
+    pair = _run_wrapper("--world-dir", str(a))
+    assert pair.stdout.split() == ["asp-050", "world"], pair.stdout
+    js = json.loads(_run_wrapper("--world-dir", str(a), "--json").stdout)
+    assert js["aspiration"] == "asp-050"
+    assert js["resolved_via"].startswith("resolved:title-heuristic"), js
+
+
+def test_world_dir_mode_is_fail_closed_and_its_failures_are_distinguishable(tmp_path):
+    """Nothing resolvable is an EXIT CODE, never the upstream default: the legacy
+    mode's fail-open is exactly the bug here, a local id written into a remote
+    world. And 'looked and found nothing' (4) is not 'could not look' (2), which
+    must not share an outcome (guard-2586)."""
+    only_retired = tmp_path / "only-retired"
+    _write_queue(only_retired / "aspirations.jsonl", ["asp-115"],
+                 statuses={"asp-115": "retired"})
+    r = _run_wrapper("--world-dir", str(only_retired), "--asp")
+    assert r.returncode == 4, (r.returncode, r.stdout, r.stderr)
+    assert r.stdout.strip() == "", "a default leaked to stdout: %r" % r.stdout
+    assert "no live aspiration" in r.stderr and str(only_retired) in r.stderr
+
+    r = _run_wrapper("--world-dir", str(tmp_path / "missing"), "--asp")
+    assert r.returncode == 2 and r.stdout.strip() == "", (r.returncode, r.stdout)
+    assert "not a directory" in r.stderr
+
+    r = _run_wrapper("--world-dir")
+    assert r.returncode == 2 and "usage" in r.stderr, (r.returncode, r.stderr)
+
+
+def test_world_dir_mode_fails_closed_when_the_resolver_cannot_run(tmp_path):
+    """rc 5, on a wrapper copy with no resolver module beside it. Legacy mode
+    degrades to the upstream default there (its documented posture); target mode
+    must NOT, because a default is a local id. The legacy run is the positive
+    control that the copy really is broken."""
+    import shutil
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    shutil.copy(REPO / "core" / "scripts" / "escalation-target.sh",
+                lone / "escalation-target.sh")
+    world = tmp_path / "w"
+    _write_queue(world / "aspirations.jsonl", ["asp-050"])
+    script = (lone / "escalation-target.sh").as_posix()
+
+    legacy = _run_wrapper(script=script)
+    assert (legacy.returncode, legacy.stdout.strip()) == (0, "asp-115 world"), (
+        "control failed: the copy is not broken, so the next assertion proves nothing: "
+        "%r %r" % (legacy.stdout, legacy.stderr))
+
+    r = _run_wrapper("--world-dir", str(world), "--asp", script=script)
+    assert r.returncode == 5, (r.returncode, r.stdout, r.stderr)
+    assert r.stdout.strip() == "", "a default leaked to stdout: %r" % r.stdout
+    assert "could not run the resolver" in r.stderr
+
+
+def test_a_core_root_override_never_reaches_a_peer_world(tmp_path):
+    """core_root=None is what target mode passes. The operator override is a
+    statement about THIS deployment: with a core root it wins (the control), and
+    without one it cannot be consulted."""
+    core = tmp_path / "core"
+    (core / "config").mkdir(parents=True)
+    (core / "config" / "aspirations.yaml").write_text(
+        "stale_cadence:\n  escalation_aspiration: asp-777\n", encoding="utf-8")
+    peer = tmp_path / "peer"
+    _write_queue(peer / "aspirations.jsonl", ["asp-050"],
+                 titles={"asp-050": "Operating Rhythm"})
+    asp, via = resolve(core, peer, None)
+    assert asp == "asp-777" and via.startswith("config:"), (
+        "control failed: the override must apply when a core root IS given: %r" % ((asp, via),))
+    asp, via = resolve(None, peer, None)
+    assert asp == "asp-050" and via.startswith("resolved:title-heuristic"), (asp, via)

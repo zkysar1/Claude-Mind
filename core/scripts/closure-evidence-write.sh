@@ -346,9 +346,9 @@ fi
 # message that reads like correct behaviour.
 #
 # Measured twice, independently, against world/aspirations.jsonl:
-#   cc-08 2026-08-26 — recurring=90, note-absent=17, note-present=73, marked=0,
+#   box A 2026-08-26 — recurring=90, note-absent=17, note-present=73, marked=0,
 #                      wedged (unmarked, achievedCount>=2) = 63
-#   cc-07 2026-08-26 — same file at 19,263,903 B / 2,978 goals parsed as a
+#   box B 2026-08-26 — same file at 19,263,903 B / 2,978 goals parsed as a
 #                      positive control: 90 / 17 / 73 / 0, wedged = 64
 # The counts agree; the extra wedged goal is one that closed in between. Skewed
 # to the HIGHEST-frequency goals —  (achievedCount 349), 
@@ -485,7 +485,7 @@ if [[ -n "$_existing" ]]; then
     # occurrence, and Phase 4a then calls do_verify with a one-line --summary
     # seconds later. The branch cannot tell stale-prior from fresh-this-occurrence
     # and guesses stale, so it destroyed the richest artifact a worker produces.
-    # Measured 3x in one session on cc-07 (4916 chars -> 563 on ;
+    # Measured 3x in one session on a fleet box (4916 chars -> 563 on ;
     # 5454 -> 380 on ), each at rc=0 behind a message reading as
     # correct behaviour. Compounded by : the header's "recoverable from
     # git history" recovery route does not exist on own-cloud, so the loss is
@@ -600,7 +600,7 @@ $CE_DEFER_MARK written $(date +%Y-%m-%dT%H:%M:%S) by closure-evidence-write.sh (
         # gitignored, so on a STORAGE_BACKEND=own-cloud box git carries no
         # version of this file at all. It was still what this line, the one text
         # actually STORED in the superseded note, told every future reader.
-        # The route that does exist was measured on cc-07 2026-08-26:
+        # The route that does exist was measured on a fleet box 2026-08-26:
         # world/.history/snapshots/aspirations.jsonl/ held 5,309 versioned
         # snapshots, newest 2026-08-26T02-14-29, i.e. current to the minute on an
         # own-cloud box. Both are named rather than one swapped for the other —
@@ -792,7 +792,7 @@ if [[ "$_upd_rc" -eq 0 ]]; then
     # : the DEFERRED path must not report as a plain write. There,
     # SUMMARY is the PRESERVED note plus the stamp -- so "outcome_note written
     # to X (N chars)" is true of text the caller never passed, and the caller's
-    # own narrative was dropped. Measured 2026-08-27T16:50:06 (cc-07,
+    # own narrative was dropped. Measured 2026-08-27T16:50:06 (one box,
     # ): a 6,744-byte --summary-file was dropped and the run printed
     # "written to  (8265 chars)" -- 8265 being preserved+stamp.
     # iteration-close then compounded it with its own literally-true line, so

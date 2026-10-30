@@ -11,6 +11,7 @@ Covers:
 - Identical content dedup: second save of same bytes adds a manifest only.
 - Binary content skips delta.
 - Huge content (>5MB) skips delta.
+- A >5MB in-place edit stores a splice_v1 delta (g-115-13524).
 - list_snapshots returns newest-first.
 - restore on dropped manifest raises ValueError.
 - vacuum dry-run makes no changes.
@@ -682,10 +683,10 @@ def large_file_pure_append_uses_suffix_delta_not_full(sandbox, store):
 
 @with_sandbox
 def large_file_non_append_edit_restores_byte_exact(sandbox, store):
-    """ o2 regression control: a NON-append edit to a >5MB file may
-    still store a full blob (the difflib path stays size-capped — it is O(n^2)
-    and rarely beats a full gzip on large non-appends), but it MUST restore
-    byte-exact. Dropping the cap for appends must not break large non-appends."""
+    """ o2 regression control: a NON-append edit to a >5MB file
+    never takes the size-capped difflib path (O(n^2)); since g-115-13524 it
+    stores a splice_v1 delta, and either way it MUST restore byte-exact.
+    Dropping the cap for appends must not break large non-appends."""
     file_path = _make_file(sandbox, "big2.jsonl", b"")
     base = b"".join(
         f"row_{i:06d}_gamma_delta_epsilon_{i * 131}_{i * 71}\n".encode("utf-8")
@@ -705,6 +706,267 @@ def large_file_non_append_edit_restores_byte_exact(sandbox, store):
     newest = snaps[0]
     restored = store.restore(file_path, newest["snapshot_id"], sandbox)
     assert_eq(restored, mutated, ">5MB non-append edit restores byte-exact")
+
+
+# ---------------------------------------------------------------------------
+#  — a >5MB in-place edit stores a splice delta, not a full gzip
+# ---------------------------------------------------------------------------
+
+def _over_cap(store, tag):
+    """~6MB of hard-to-compress unique lines: over DEFAULT_FULL_BLOB_MAX_SIZE."""
+    content = b"".join(
+        f"row_{i:06d}_{tag}_alpha_beta_gamma_{i * 97}_{i * 137}\n".encode("utf-8")
+        for i in range(120000)
+    )
+    assert_true(len(content) > store.DEFAULT_FULL_BLOB_MAX_SIZE,
+                f"baseline must exceed the 5MB cap, got {len(content)}")
+    return content
+
+
+def _patch_json(store, sandbox, current, base):
+    """The stored patch from base to current, decoded, and its on-disk size."""
+    import gzip
+    import json
+    patch = _patch_path_for(store, sandbox, current, base)
+    return json.loads(gzip.decompress(patch.read_bytes()).decode("utf-8")), patch.stat().st_size
+
+
+@with_sandbox
+def large_file_in_place_edit_stores_a_splice_delta(sandbox, store):
+    """ o1: an in-place edit of one record in a >5MB file stores a
+    splice_v1 delta of the replaced bytes and restores byte-exact. Pre-fix the
+    same save wrote a whole-file gzip (the 39 MB goal store: 4.4 s a save)."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "splice")
+    store.save(file_path, base, sandbox, agent="alpha")
+    edited = base.replace(b"row_060000_splice", b"row_060000_EDITED", 1)
+    assert_true(edited != base and len(edited) == len(base), "a same-length in-place edit")
+    time.sleep(0.01)
+    store.save(file_path, edited, sandbox, agent="beta")
+    newest = store.list_snapshots(file_path, sandbox)[0]
+    assert_eq(newest["encoding"], "delta", "an in-place edit over the cap is a delta")
+    delta, size = _patch_json(store, sandbox, edited, base)
+    assert_eq(delta["format"], "splice_v1", "the delta is a splice")
+    assert_true(size < 4096, f"the splice must be tiny, got {size} bytes")
+    assert_eq(store.restore(file_path, newest["snapshot_id"], sandbox), edited,
+              "the splice restores byte-exact")
+
+
+@with_sandbox
+def splice_keeps_two_distant_line_edits_small(sandbox, store):
+    """ o1: one write that changes two far-apart lines (measured:
+    11 of 40 real goal-store writes) is split at an unchanged block between
+    them and stores each change alone. As one span it would cover ~90% of the
+    file and land a full blob."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "far")
+    store.save(file_path, base, sandbox, agent="alpha")
+    lines = base.split(b"\n")
+    lines[5] += b"_first"
+    lines[110000] = lines[110000].replace(b"_alpha_", b"_ALPHA_")
+    edited = b"\n".join(lines)
+    time.sleep(0.01)
+    store.save(file_path, edited, sandbox, agent="beta")
+    newest = store.list_snapshots(file_path, sandbox)[0]
+    assert_eq(newest["encoding"], "delta", "two distant line edits are a delta")
+    delta, size = _patch_json(store, sandbox, edited, base)
+    assert_eq([text for _, _, text in delta["edits"]], ["_first", "ALPHA"],
+              "one edit per changed line, each only its changed bytes")
+    assert_true(size < 4096, f"the splice must be tiny, got {size} bytes")
+    assert_eq(store.restore(file_path, newest["snapshot_id"], sandbox), edited,
+              "restores byte-exact")
+
+
+@with_sandbox
+def splice_keeps_two_distant_edits_inside_one_long_line_small(sandbox, store):
+    """: the case a per-line span missed (16 of 40 real goal-store
+    writes): one write changes two far-apart places INSIDE one multi-MB line,
+    as when a single record holds thousands of entries. The anchor split still
+    stores just the two changes."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "long").replace(b"\n", b"|") + b"\n"  # one ~6MB line
+    store.save(file_path, base, sandbox, agent="alpha")
+    edited = (base.replace(b"row_000100_long", b"row_000100_LONG", 1)
+              .replace(b"row_119000_long", b"row_119000_LONG", 1))
+    time.sleep(0.01)
+    store.save(file_path, edited, sandbox, agent="beta")
+    newest = store.list_snapshots(file_path, sandbox)[0]
+    assert_eq(newest["encoding"], "delta", "two edits inside one long line are a delta")
+    delta, size = _patch_json(store, sandbox, edited, base)
+    assert_eq([text for _, _, text in delta["edits"]], ["LONG", "LONG"],
+              "each change stored alone")
+    assert_true(size < 4096, f"the splice must be tiny, got {size} bytes")
+    assert_eq(store.restore(file_path, newest["snapshot_id"], sandbox), edited,
+              "restores byte-exact")
+
+
+@with_sandbox
+def splice_splits_around_a_change_at_the_middle(sandbox, store):
+    """: the first anchor probe sits at the middle of the changed
+    span. When a change sits there too, the splice tries a quarter in from
+    either end, so three changes still store as three one-byte edits."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "mid")
+    store.save(file_path, base, sandbox, agent="alpha")
+    first, last = 1000, len(base) - 1000
+    middle = first + 2 * ((last + 1 - first) // 4)  # where the middle probe starts
+    edited = bytearray(base)
+    for at in (first, middle + 100, last):
+        edited[at:at + 1] = b"#"
+    edited = bytes(edited)
+    time.sleep(0.01)
+    store.save(file_path, edited, sandbox, agent="beta")
+    newest = store.list_snapshots(file_path, sandbox)[0]
+    assert_eq(newest["encoding"], "delta", "a change at the middle still splits")
+    delta, _ = _patch_json(store, sandbox, edited, base)
+    assert_eq([text for _, _, text in delta["edits"]], ["#", "#", "#"],
+              "three one-byte edits")
+    assert_eq(store.restore(file_path, newest["snapshot_id"], sandbox), edited,
+              "restores byte-exact")
+
+
+@with_sandbox
+def splice_gives_up_past_max_splits(sandbox, store):
+    """: anchor searches are bounded. 199 changes at random places
+    would take ~150 splits (measured: 150 edits when uncapped); after
+    SPLICE_MAX_SPLITS the leftover spans stay merged, their text is over
+    budget, and the save stores a full blob, the cost every such write paid
+    before. (Random places: evenly spaced changes land on the probes.)"""
+    import random
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "many")
+    store.save(file_path, base, sandbox, agent="alpha")
+    edited = bytearray(base)
+    for at in random.Random(13524).sample(range(1000, len(base) - 1000), 199):
+        edited[at:at + 1] = b"#"
+    edited = bytes(edited)
+    assert_true(store._encode_splice(base, edited) is None,
+                f"past {store.SPLICE_MAX_SPLITS} splits the splice gives up")
+    time.sleep(0.01)
+    manifest = store.save(file_path, edited, sandbox, agent="beta")
+    assert_eq(store._read_manifest(manifest)["encoding"], "full", "stored as a full blob")
+    assert_eq(store.restore(file_path, manifest.name, sandbox), edited, "restores byte-exact")
+
+
+@with_sandbox
+def splice_covers_a_removed_then_an_inserted_line(sandbox, store):
+    """: when the line count changes, the whole file is one span.
+    A removed line (an archived record) and then an inserted one both store a
+    splice; the second is a splice on a splice and still restores exactly."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "count")
+    store.save(file_path, base, sandbox, agent="alpha")
+    lines = base.split(b"\n")
+    removed = b"\n".join(lines[:70000] + lines[70001:])
+    inserted = b"\n".join(lines[:70000] + [b'{"id":"inserted"}'] + lines[70001:])
+    time.sleep(0.01)
+    m_removed = store.save(file_path, removed, sandbox, agent="beta")
+    time.sleep(0.01)
+    m_inserted = store.save(file_path, inserted, sandbox, agent="gamma")
+    for manifest, content, label in ((m_removed, removed, "removed line"),
+                                     (m_inserted, inserted, "inserted lines")):
+        meta = store._read_manifest(manifest)
+        assert_eq(meta["encoding"], "delta", f"{label}: a delta")
+        assert_eq(store.restore(file_path, manifest.name, sandbox), content,
+                  f"{label}: restores byte-exact")
+    assert_eq(store._read_manifest(m_inserted)["chain_length"], 2, "a splice on a splice")
+    delta, _ = _patch_json(store, sandbox, removed, base)
+    assert_eq(len(delta["edits"]), 1, "a changed line count is one span")
+    assert_eq(delta["edits"][0][2], "", "a removed line adds no text")
+
+
+@with_sandbox
+def splice_spans_start_and_end_on_utf8_boundaries(sandbox, store):
+    """: an edit to a multi-byte character shares bytes with it.
+    'é'->'è' shares the lead byte, 'é'->'©' the continuation byte, and one
+    emoji shares 3 bytes with the next. Each span must hold the WHOLE new
+    character, or its text is not valid UTF-8 and the save falls back to full."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    lines = _over_cap(store, "utf8").split(b"\n")
+    lines[100] = "café row".encode("utf-8")
+    lines[60000] = "é mark".encode("utf-8")
+    lines[110000] = "smile \U0001F600".encode("utf-8")
+    base = b"\n".join(lines)
+    store.save(file_path, base, sandbox, agent="alpha")
+    lines[100] = "cafè row".encode("utf-8")
+    lines[60000] = "© mark".encode("utf-8")
+    lines[110000] = "smile \U0001F601".encode("utf-8")
+    edited = b"\n".join(lines)
+    time.sleep(0.01)
+    store.save(file_path, edited, sandbox, agent="beta")
+    newest = store.list_snapshots(file_path, sandbox)[0]
+    assert_eq(newest["encoding"], "delta", "multi-byte edits are still a splice")
+    delta, _ = _patch_json(store, sandbox, edited, base)
+    assert_eq([text for _, _, text in delta["edits"]], ["è", "©", "\U0001F601"],
+              "each span holds exactly the whole new character")
+    assert_eq(store.restore(file_path, newest["snapshot_id"], sandbox), edited,
+              "restores byte-exact")
+
+
+@with_sandbox
+def wide_rewrite_and_invalid_utf8_over_the_cap_store_full(sandbox, store):
+    """: a splice is only for a small edit. A rewrite of every line
+    (new text far over DEFAULT_SPLICE_MAX_FRACTION) and an edit whose new text
+    is not valid UTF-8 both store a full blob, and restore byte-exact."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "wide")
+    store.save(file_path, base, sandbox, agent="alpha")
+    rewritten = base.upper()
+    time.sleep(0.01)
+    m_wide = store.save(file_path, rewritten, sandbox, agent="beta")
+    invalid = rewritten.replace(b"ROW_050000_WIDE", b"ROW_050000_\xff\xfe", 1)
+    time.sleep(0.01)
+    m_invalid = store.save(file_path, invalid, sandbox, agent="gamma")
+    for manifest, content, label in ((m_wide, rewritten, "wide rewrite"),
+                                     (m_invalid, invalid, "invalid UTF-8")):
+        assert_eq(store._read_manifest(manifest)["encoding"], "full", f"{label}: full blob")
+        assert_eq(store.restore(file_path, manifest.name, sandbox), content,
+                  f"{label}: restores byte-exact")
+
+
+@with_sandbox
+def splice_that_does_not_rebuild_is_logged_and_stored_full(sandbox, store):
+    """: the splice is checked against the content before it is
+    written. If applying it does not rebuild the new bytes, save() says so on
+    stderr and writes a full blob: a wrong delta never lands in the store."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    base = _over_cap(store, "check")
+    store.save(file_path, base, sandbox, agent="alpha")
+    edited = base.replace(b"row_060000_check", b"row_060000_CHECK", 1)
+    real_apply = store._apply_delta
+    store._apply_delta = lambda base_bytes, delta_bytes: b"not the content"
+    err = io.StringIO()
+    try:
+        from contextlib import redirect_stderr
+        time.sleep(0.01)
+        with redirect_stderr(err):
+            manifest = store.save(file_path, edited, sandbox, agent="beta")
+    finally:
+        store._apply_delta = real_apply
+    assert_eq(store._read_manifest(manifest)["encoding"], "full", "a bad splice is not stored")
+    assert_true("splice_v1 delta does not rebuild" in err.getvalue(),
+                f"the fallback is logged, got stderr {err.getvalue()!r}")
+    assert_eq(store.restore(file_path, manifest.name, sandbox), edited, "restores byte-exact")
+
+
+@with_sandbox
+def splice_chain_restores_every_version(sandbox, store):
+    """: consecutive in-place edits chain splice on splice; every
+    version restores byte-exact and chain_length counts up from the anchor."""
+    file_path = _make_file(sandbox, "big.jsonl", b"")
+    content = _over_cap(store, "chain")
+    store.save(file_path, content, sandbox, agent="alpha")
+    versions = []
+    for k in range(1, 6):
+        content = content.replace(f"row_{k * 20000:06d}_chain".encode("utf-8"),
+                                  f"row_{k * 20000:06d}_CHAIN".encode("utf-8"), 1)
+        time.sleep(0.01)
+        manifest = store.save(file_path, content, sandbox, agent="beta")
+        versions.append((manifest, content))
+        assert_eq(store._read_manifest(manifest)["chain_length"], k, f"edit {k} chains")
+    for k, (manifest, expected) in enumerate(versions, start=1):
+        assert_eq(store.restore(file_path, manifest.name, sandbox), expected,
+                  f"version {k} restores byte-exact")
 
 
 # ---------------------------------------------------------------------------
@@ -1041,6 +1303,17 @@ TESTS = [
     #  regressions (2026-10-01): >5MB appends get a suffix delta
     large_file_pure_append_uses_suffix_delta_not_full,
     large_file_non_append_edit_restores_byte_exact,
+    #  regressions (2026-10-28): >5MB in-place edits get a splice delta
+    large_file_in_place_edit_stores_a_splice_delta,
+    splice_keeps_two_distant_line_edits_small,
+    splice_keeps_two_distant_edits_inside_one_long_line_small,
+    splice_splits_around_a_change_at_the_middle,
+    splice_gives_up_past_max_splits,
+    splice_covers_a_removed_then_an_inserted_line,
+    splice_spans_start_and_end_on_utf8_boundaries,
+    wide_rewrite_and_invalid_utf8_over_the_cap_store_full,
+    splice_that_does_not_rebuild_is_logged_and_stored_full,
+    splice_chain_restores_every_version,
     #  regressions (2026-10-01): forced 259-char limit (cross-platform)
     forced_max_path_delta_saves_and_restores_byte_for_byte,
     forced_max_path_delta_write_raises_falls_back_to_full,

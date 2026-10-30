@@ -21,7 +21,7 @@ Cross-agent diary enumeration routes through ``_fleet_diary.read_fleet_diaries``
 (g-115-4154), which derives a ROSTER and backend-reads each agent's diary. It
 replaced a ``base.glob("*/session/execution-diary.jsonl")`` that enumerated by
 what the local read-through cache happened to hold — cold, 1 of 5 agents on
-cc-02; warm, 5 of 5 enumerated with 4 diverged from S3. Both shrink the
+a fleet box; warm, 5 of 5 enumerated with 4 diverged from S3. Both shrink the
 recurrence denominator silently. The helper still routes through ``_paths``
 ``agents_root()`` per CLAUDE.md "Agent-dir Resolution" (the cross-agent-glob
 table), so it auto-tracks an ``AGENTS_PARENT_DIR`` rename and never

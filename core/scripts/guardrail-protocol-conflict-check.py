@@ -9,7 +9,7 @@ decorative while still reading `active`, and the store shows a healthy rule whos
 behaviour is the opposite of what it says.
 
 WHY THE OBVIOUS PREDICATE DOES NOT WORK -- measured on this corpus 2026-08-01
-(alpha, cc-04), NOT assumed. The originating spec proposed: extract command tokens
+(alpha), NOT assumed. The originating spec proposed: extract command tokens
 from guardrail rules, grep SKILL.md for the same token, report co-occurrence, on the
 argument that "the false-positive cost is one human/LLM read". Measured against 1,969
 active guardrails and 93 SKILL.md files:
@@ -51,7 +51,7 @@ WHAT ACTUALLY DISCRIMINATES, and why each part earns its place:
      re-reads such a signature as compliance, but ONLY when EVERY owner prescribes
      it -- one owner prescribing while another forbids is a real conflict and the
      row stays actionable. Rows carry `compliance_reason` (narrated|prescribed).
-     Measured on the live corpus 2026-09-20 (echo, cc-03, g-115-7411), one run,
+     Measured on the live corpus 2026-09-20 (echo, g-115-7411), one run,
      two scans over the same corpus: hits 150 -> 150 (nothing dropped),
      actionable 137 -> 109; guard-6732 supplied 28 of those 137 and goes to 0.
      guard-3572's 35 rows are UNCHANGED and are a DIFFERENT defect -- its

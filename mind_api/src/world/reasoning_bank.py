@@ -109,7 +109,7 @@ def _live_util(rec, counters):
     the counters were loaded, used to sort, and discarded before the response
     was written — correct-looking code producing a stale answer.
 
-    MEASURED 2026-09-06 (cc-10) on guard-4956, one call apart: embedded read
+    MEASURED 2026-09-06 (a fleet box) on guard-4956, one call apart: embedded read
     times_active 7 / times_helpful 0 / retrieval_count 0 against a live sidecar
     of 12 / 14 / 21. Corpus-wide, 5,559 of 5,600 active guardrails (99.3%)
     disagree between the two surfaces, and they disagree in BOTH directions —

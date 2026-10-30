@@ -103,6 +103,38 @@ def test_park_due_fails_toward_polling(tmp_path):
     assert bm.park_due(SID, AGENT, project_root=pr) == (True, 0)
 
 
+def test_a_park_on_an_unready_meta_tier_is_due_once_the_tier_is_ready(tmp_path, monkeypatch):
+    """: on 2026-10-29 a worker parked on selector rc 10 and, with the
+    tier fixed minutes later, waited ~50 more minutes on the clock. The park
+    records its cause, and park_due ends it on the cause."""
+    ready = {"now": False}
+    monkeypatch.setattr(bm, "_meta_tier_ready", lambda: ready["now"])
+    pr = _parked(tmp_path)
+    assert bm.read_manifest(SID, AGENT, project_root=pr)["park_cause"] == bm.META_NOT_READY_CAUSE
+    due, remaining = bm.park_due(SID, AGENT, project_root=pr)
+    assert due is False and 3500 < remaining <= 3600, "still unready: the clock decides"
+    ready["now"] = True
+    assert bm.park_due(SID, AGENT, project_root=pr) == (True, 0)
+    assert bm.resume_body(SID, AGENT, project_root=pr) == "resumed"
+    assert "park_cause" not in bm.read_manifest(SID, AGENT, project_root=pr)
+
+
+def test_a_park_on_a_ready_tier_records_no_cause_and_keeps_its_clock(tmp_path, monkeypatch):
+    monkeypatch.setattr(bm, "_meta_tier_ready", lambda: True)
+    pr = _parked(tmp_path)
+    assert "park_cause" not in bm.read_manifest(SID, AGENT, project_root=pr)
+    assert bm.park_due(SID, AGENT, project_root=pr)[0] is False
+
+
+def test_a_re_park_after_the_tier_is_ready_drops_the_cause(tmp_path, monkeypatch):
+    ready = {"now": False}
+    monkeypatch.setattr(bm, "_meta_tier_ready", lambda: ready["now"])
+    pr = _parked(tmp_path)
+    ready["now"] = True
+    assert bm.park_body(SID, AGENT, project_root=pr) == "already-parked"
+    assert "park_cause" not in bm.read_manifest(SID, AGENT, project_root=pr)
+
+
 def test_park_due_cli_contract(monkeypatch, capsys):
     """rc is the verdict; the LAST stdout line is the integer seconds remaining."""
     monkeypatch.setattr(bm, "park_due", lambda sid, agent: (False, 1234))

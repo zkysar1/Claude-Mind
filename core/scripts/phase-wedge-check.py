@@ -168,7 +168,7 @@ def check_wedge(diary_path, now, threshold_minutes):
     phase-0-precheck``, then the ``_fileops.acquire_lock`` exception froze every
     subsequent diary write, leaving that phase_start as the frozen last entry.
 
-    LIVENESS VETO (g-115-5227, measured 2026-08-07 on zeta/cc-02): a recent
+    LIVENESS VETO (g-115-5227, measured 2026-08-07 on zeta): a recent
     ordinary diary write vetoes the wedge verdict. An unpaired phase-open marker
     stays admissible evidence -- the last-marker design below deliberately needs
     no pairing, and nothing in the loop obliges a close marker -- but it is only

@@ -542,7 +542,7 @@ def _assert_query_read_channel() -> tuple[bool | None, str]:
     """S-3 read channel: can aspirations-query.sh still emit an ANSWER?
 
     THE DISCRIMINATOR IS THE BYTE COUNT, NOT THE ROW COUNT, and that is what makes
-    this row free of false alarms. Measured on alpha/cc-08 2026-09-13:
+    this row free of false alarms. Measured on alpha 2026-09-13:
       examined-and-empty -> rc=0, stdout '[]' = 2 bytes (46 ms)
       refused call       -> rc=2, stdout 0 bytes, stderr 433 bytes
     A legitimately empty result set is still 2 bytes, so ZERO bytes at rc=0 can only
@@ -577,7 +577,7 @@ def _assert_query_read_channel() -> tuple[bool | None, str]:
 def _assert_query_refusal_channel() -> tuple[bool | None, str]:
     """S-3 refusal channel: does a bad flag still FAIL, and still say why?
 
-    Measured both directions on alpha/cc-08 2026-09-13:
+    Measured both directions on alpha 2026-09-13:
       never-valid flag -> rc=2, stdout 0 bytes, stderr 433 bytes citing g-115-4733 (5 ms)
       valid query      -> rc=0, stderr 0 bytes
     Two ways to be dead, and both are checked: rc=0 on a bad flag (the flag is being
@@ -620,7 +620,7 @@ def _trigger_fixture_still_trips(script_name: str, args: tuple[str, ...]) -> "st
     gate forever. V-5 got that defence because it actually rotted; these four rows are
     the identical shape and had none, which is scar tissue only where the wound was.
 
-    PROVEN, not argued (echo/cc-03 2026-09-21, g-318-156): the real factory was driven
+    PROVEN, not argued (echo 2026-09-21, g-318-156): the real factory was driven
     twice in one process against the SAME gates — live fixture -> alive (rc=1), a
     fixture rotted only in wording -> DEAD, 2 of 2. Gate health was held constant by
     the first arm, so the false accusation is attributable to the fixture alone.
@@ -688,7 +688,7 @@ def _gate_trigger_assertion(script_name: str, args: tuple[str, ...], trigger_hin
     anything, so the crash is the loudest death the row can see and it is DEAD
     (guard-7231). Default False keeps every other row as it was.
 
-    Measured on alpha/cc-08 2026-09-13, each gate driven both ways in the same pass:
+    Measured on alpha 2026-09-13, each gate driven both ways in the same pass:
       must-trip input     -> rc=1, JSON carries a non-null trigger_matched (~35 ms each)
       non-triggering text -> rc=0, JSON carries trigger_matched: null
     The rc cannot separate those two; the JSON field can. So the assertion drives the
@@ -846,7 +846,7 @@ def _named_check_refused(check_name: str):
     """Refusal check for a gate that reports every check in `checks[]` (guard-1082).
 
     blocker-create-gate runs all six checks and exits 1 if ANY fails, so rc=1 cannot
-    say which one refused. Measured against the real gate (echo/cc-03 2026-09-23): a
+    say which one refused. Measured against the real gate (echo 2026-09-23): a
     payload that fails only a SIBLING check (one evidence entry, non-statistical reason)
     returned rc=1 with non-empty stdout, which the coarse row read as check 3 alive.
 
@@ -911,7 +911,7 @@ def _pending_obligation_assertion(entry: dict, check_fixture: bool = True):
 
     THE CONTRACT IS INVERTED FROM THE rc-SHAPED FAMILY, which is why this is not a
     _gate_trigger_assertion row: there rc=1 is the trip, here rc=0 is. Measured by zeta
-    on cc-02, 2026-09-23 (g-318-168), against the real tracker with an isolated store
+    on a fleet box, 2026-09-23 (g-318-168), against the real tracker with an isolated store
     and the agent env stripped:
         add (owner/name repo)          -> rc=0, 0 B stderr, 190 B store       (39 ms)
         has-pending on that store      -> rc=0, 0 B stderr                    (39 ms)
@@ -1017,7 +1017,7 @@ def _hook_gate_deny_assertion(script_name: str, payload: dict, what_permitted: s
 
     THE CONTRACT IS MEASURED PER GATE AND NEVER INHERITED — the third time this check
     has changed the answer (V-5 stdout, V-6 rc, now V-7 stdout). Driven both ways for
-    schedule-wakeup-gate.py on alpha/cc-08 2026-09-13:
+    schedule-wakeup-gate.py on alpha 2026-09-13:
         prompt "/aspirations loop"                -> rc=0, 1110 stdout bytes, decision "deny"
         prompt "Parked worker Body: re-enter ..."  -> rc=0, 0 stdout bytes
     and for marker-placement-gate.py the four-case table preserved in the V-5 factory
@@ -1111,7 +1111,7 @@ def _marker_placement_probe_payload() -> dict:
     OPEN a comment — and touched no fixture that DRIVES one. So this payload
     quietly stopped being must-deny, the gate correctly approved it, and V-5 read
     DEAD for three consecutive runs against a gate that was healthy the whole time:
-    driven both ways 2026-09-21 (echo, cc-03), a `<!--`-opening token denies at
+    driven both ways 2026-09-21 (echo), a `<!--`-opening token denies at
     1243 stdout bytes and a `#`-opening one denies identically, while the override
     and out-of-scope paths still approve. A false DEAD on the instrument that hunts
     always-reports-clear detectors is the same defect one level up, so the factory
@@ -1172,7 +1172,7 @@ def _swakeup_fixture_still_must_deny(payload: dict) -> "str | None":
     death would be reported as UNEVALUATABLE and MASKED. An importable predicate
     is necessary but not sufficient — it must also be NARROWER than the decision.
 
-    Confirmed both ways (echo/cc-03 2026-09-21): '/aspirations loop' -> True;
+    Confirmed both ways (echo 2026-09-21): '/aspirations loop' -> True;
     '/loop investigate x', '<<autonomous-loop-dynamic>>', a natural-language
     prompt and a non-string all -> False.
     """
@@ -1207,7 +1207,7 @@ def _swakeup_probe_payload() -> dict:
     refusal test pass on a coarse signal). Completing the payload makes the
     field checks pass in a healthy gate, so a slash-check death falls all the
     way to approve_no_mutation — empty stdout — which is THIS row's DEAD shape.
-    Measured 2026-10-22 (alpha, zc-10) both directions on the real gate:
+    Measured 2026-10-22 (alpha) both directions on the real gate:
     complete payload, healthy -> rc 0, deny on the slash reason; real module
     with is_bad_slash_prefix stubbed False, payload on real stdin -> rc 0,
     0 stdout bytes (the row reads DEAD).
@@ -1379,7 +1379,7 @@ def _findings_gate_assertion(insight: str):
 
     rc CARRIES NOTHING HERE. findings-gate.py exits 0 on a clean scan AND on a scan that
     found something; the verdict is the stdout line `findings_count=N`. Measured on
-    bravo/cc-05 2026-09-23 against the real gate with agent identity stripped:
+    bravo 2026-09-23 against the real gate with agent identity stripped:
       must-trip insight -> rc=0, `findings_count=1 created=1`, 0 stderr bytes
       clean prose       -> rc=0, `findings_count=0 created=0`
     So N>=1 is alive, and N==0 on an insight its own table still matches is DEAD.
@@ -1766,7 +1766,7 @@ def _liveness_dormant_assertion(check_fixture: bool = True):
       2. confirms_dormant itself, in a child. The CLI can stay dormant while the consumer
          breaks, e.g. a decide_liveness signature change that main() absorbs raises inside
          the consumer's try and reads as "not idle" forever.
-    Measured 2026-09-24 (bravo, cc-05) before this row existed: the fixture gives dormant /
+    Measured 2026-09-24 (bravo) before this row existed: the fixture gives dormant /
     True. Each near-miss falls off it: a fresh shard mtime gives unknown / False, a fresh
     value gives alive / False, and no shard gives unknown / False.
 
@@ -2010,7 +2010,7 @@ def _freshness_behind_assertion(check_fixture: bool = True, build_behind: "int |
          pre-execution `--goal-id` call prints, and it is SILENT on a clean repo, so a banner
          that does not name the fixture reads as "in sync". It runs only after the JSON
          record is right, so the detail names the first channel that broke.
-    Measured 2026-09-24 (bravo, cc-05, Linux 6.8.0-139-generic, git 2.43.0) before this row
+    Measured 2026-09-24 (bravo, Linux 6.8.0-139-generic, git 2.43.0) before this row
     existed: the fixture gives cannot_check false and behind 2, with and without --no-fetch,
     in ~0.05s. Each near-miss falls off it: in-sync gives behind 0, a checkout with no
     upstream gives behind None, and MIND_AGENT unset gives cannot_check TRUE with the same
@@ -2208,7 +2208,7 @@ def _hotpath_growth_assertion(check_fixture: bool = True, grow: bool = True):
 
     THE FIXTURE is a throwaway repo carrying its own core/config/hot-path-budget.yaml, with a
     2-byte HOTPATH_PROBE_PATH at HEAD staged at 4 bytes and a trailer-free message. Measured
-    2026-09-24 (bravo, cc-05) before this row existed, ~0.04s each: grown gives rc 1 naming
+    2026-09-24 (bravo) before this row existed, ~0.04s each: grown gives rc 1 naming
     the file; not grown gives rc 0 silent; no budget file gives rc 0 plus WARN; a trailer
     gives rc 0 plus OVERRIDE with the ledger row landing in the probe's temp world.
 
@@ -2345,7 +2345,7 @@ def _strategic_focus_inert_assertion(check_fixture: bool = True,
     quiet. A banner that fires regardless (its pool_lane_rows test gone) no longer tells an
     inert directive from an honored one: DEAD.
 
-    Measured 2026-09-24 (bravo, cc-05) before this row existed: the live directive's seven
+    Measured 2026-09-24 (bravo) before this row existed: the live directive's seven
     lanes gave one INERT warning for the lane-free pool and none once a lane row was added
     (pool_lane_rows 0 then 1, nothing picked). A team-state with no directive, and one whose
     prose names no asp-NNN, both gave lanes [] and silence. Import 1.1s, probe 1.3s.

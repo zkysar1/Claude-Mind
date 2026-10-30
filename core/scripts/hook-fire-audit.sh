@@ -57,7 +57,8 @@ if [[ "$PLAIN" -eq 1 ]]; then
     for hook in "${HOOKS[@]}"; do
         f="$HOOKDIR/$hook"
         if [[ -f "$f" ]]; then
-            mtime=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 0)
+            mtime=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)
+            case "$mtime" in ''|*[!0-9]*) mtime=0 ;; esac  # unreadable: GNU `stat -f` prints a report, not an mtime
             now=$(date +%s)
             age=$(( now - mtime ))
             ts=$(HF_MTIME="$mtime" $PYLAUNCH -c "import os,time; print(time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(int(os.environ['HF_MTIME']))))" 2>/dev/null || echo "?")

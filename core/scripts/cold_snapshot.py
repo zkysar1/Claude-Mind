@@ -13,7 +13,7 @@ They do not, and the reason is structural rather than a bug:
   `.history` is in owncloud_sync._EXCLUDE_DIRS, so snapshot files are
   MACHINE-LOCAL and never reach the object store at all.
 
-Measured three independent ways on 2026-07-31 (cc-03): `.history` is a literal
+Measured three independent ways on 2026-07-31 (a fleet box): `.history` is a literal
 member of `_EXCLUDE_DIRS`; `OwnCloudBackend._machine_local()` returns True for a
 snapshot path; and a list of the corresponding S3 prefix returns 0 objects. So
 `.history` protects against a local mistake on ONE box and dies with that box —
@@ -246,7 +246,7 @@ def _roots():
     AGENT DIRS ARE NOT OPTIONAL, and leaving them out is the easy mistake: the
     originating goal named `agents/<agent>/health/*.jsonl` as its one known
     example, so it is tempting to treat agent state as a footnote to world/meta.
-    Measured on cc-03 2026-07-31, agent dirs are the LARGEST synced surface of
+    Measured on a fleet box 2026-07-31, agent dirs are the LARGEST synced surface of
     the three -- 6089 files reach the object store, against 1959 for
     world+meta -- and they carry 3914 experience records, 424 journal entries
     and every agent's `self.md` identity file. Only one agent dir on that box

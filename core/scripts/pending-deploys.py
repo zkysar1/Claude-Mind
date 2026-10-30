@@ -201,7 +201,7 @@ def _repo_is_qualified(repo):
 
     Measured (g-335-1313): two Ayoai-Operator entries recorded 2026-08-05 with a
     bare repo sat unresolvable for 19 days. Two independent diagnoses on two
-    boxes blamed cc-04's gh auth — both had hand-probed the OWNER-QUALIFIED
+    boxes blamed one box's gh auth — both had hand-probed the OWNER-QUALIFIED
     string that production never stored. Side by side on one box, one second
     apart, with gh healthy: _landed_on_default("Ayoai-Operator", "1aa65b9") ->
     (False, "") and _landed_on_default("example-owner/Ayoai-Operator", "1aa65b9") ->

@@ -949,7 +949,7 @@ CHARS_PER_TOKEN = 2.3
 # HENCE THE BOLD ARM BELOW. A section marker is counted whether it is delimited
 # by a heading or by a line-start bold run — the delimiter is a formatting
 # accident, the STAMP is the signal, and both arms apply the identical test.
-# Re-measured over the whole live tree 2026-09-07 (3,065 nodes, alpha/cc-07):
+# Re-measured over the whole live tree 2026-09-07 (3,065 nodes, alpha):
 # 366 nodes scored append_grown under heading-only, 423 under heading+bold, so
 # 57 nodes move; ZERO of them are over the read cap today, which is why this is
 # a latent-correctness fix and not a behaviour change. Precision on the two

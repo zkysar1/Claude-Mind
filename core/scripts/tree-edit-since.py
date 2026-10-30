@@ -28,7 +28,7 @@ tree mid-iteration. Two corrections:
      auto-detect is never weakened below its prior behavior for that class.
 
      COVERAGE, AND IT IS NOT A RESIDUAL ANY MORE (re-measured 2026-09-09,
-     g-115-9470, alpha/cc-10, over all 3,079 nodes with THIS module's own
+     g-115-9470, alpha, over all 3,079 nodes with THIS module's own
      `_front_matter` + `_SESSION_RE` — a hand-rolled `^session:` grep answers
      wrongly because the real regex allows leading whitespace):
 
@@ -66,7 +66,7 @@ tree mid-iteration. Two corrections:
      driven by nodes written by paths that stamp no attribution at all.
 
      A THIRD POPULATION, AND IT IS THE ONE THAT FAILS *CLOSED* (g-115-9689,
-     measured 2026-09-12 by alpha on box cc-08). The two classes above are "stamp seen"
+     measured 2026-09-12 by alpha on a fleet box). The two classes above are "stamp seen"
      (skip if foreign) and "no stamp" (keep). A third exists: a stamp that is
      present, parseable, and STALE — because `session` and `source` are rotated
      by different writers on different triggers.
@@ -91,7 +91,7 @@ tree mid-iteration. Two corrections:
      auto-filled); this one hits the 1,461-node BLOCK population, the class the
      coverage table counts as covered.
 
-     Canonical instance (g-115-9689, from the 2026-09-11 incident on bravo, box cc-05):
+     Canonical instance (g-115-9689, from the 2026-09-11 incident on bravo, a fleet box):
      world/…/billing-architecture/vinheim-retail-settlement.md carried
      `session: 0720c4fe…` (zeta, g-369-248) beside `source: g-369-256` (bravo).
      The detector emitted its "attributed to another session" note,

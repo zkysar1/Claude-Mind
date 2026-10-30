@@ -1,0 +1,451 @@
+# Hook Dispatcher: One Pre Slot and One Post Slot
+
+The hook-tax plan (§24-27) holds that a session slows with the number of hook
+SLOTS its harness sees, not with the processes those slots start. The dispatcher
+cuts the slot count. `settings.json` names ONE `PreToolUse` slot and ONE `PostToolUse` slot
+(matcher `*`), each running `hook-dispatcher.sh pre|post`. The real hook list
+lives in a registry shaped like `settings.json`'s own `hooks` object. On every
+tool call the dispatcher selects the registered hooks whose matcher fires, runs
+them, and answers the harness with ONE result that folds theirs the way that
+harness would have folded separate slots.
+
+Goal g-115-13503 (the owner chose this lever on 2026-10-28). It has to work under
+both harnesses the Mind runs under, Claude Code and the Zak-Code harness, without
+changing either.
+
+## Status, 2026-10-28
+
+- **Built and verified:** the engine, the registry builder, the wrapper and 69
+  tests.
+  - The sequential fold equals separate slots under the REAL Zak-Code
+    `HookManager` over 23 scenarios: blocked, message, rewrite, extra context
+    when not blocked, and the order the children ran in.
+  - The dispatcher-shaped settings built from the live `.claude/settings.json`
+    lose no hook (100 per-slot tool hooks = 91 registry + 9 kept as own slots)
+    and pass `settings-structural-validator`.
+  - 5 of 5 deliberate mutations of the engine fail the tests: exit 2 stops
+    blocking, a rewrite is not threaded on, the block message is not first, the
+    chain continues after a block, the alias table is dropped.
+- **Verified against a real Claude Code (2.1.287), the lab below:** 54 cases run
+  as separate slots and behind the dispatcher; 33 identical in everything
+  compared, 21 with the same effect and a different form of report, **0 differences
+  in effect**. Matcher parity 63 of 63. The lab found four real differences, now
+  fixed and pinned by tests.
+- **Readers of the hook list repointed, 2026-10-29** (Reading the hook list):
+  `hook_registry.effective_settings` gives an installed pair the per-slot view,
+  and the one runtime reader and 12 tests read through it. On a simulated pair the
+  14 tests of the 11 wiring files pass through the accessor and 12 fail without it;
+  `test_hook_stdin_timeout_ordering.py` resolves 28 of 28 hook scripts through it
+  and 3 without. 13 deliberate mutations of the accessor and of two repointed
+  readers each turn a named test red.
+- **Not applied:** `.claude/settings.json` is unchanged and
+  `core/config/hook-registry.json` does not exist, so no live call reaches the
+  dispatcher.
+- **Not established:** see Known gaps. The lab used scripted children, not the
+  91 live hooks. The premise above was not reproduced: the dispatcher cost 53 to
+  85 ms MORE per call than 25 separate slots (a single-call run and two 120-call
+  sessions) and no slot-count slowdown could be told from noise (Overhead). The
+  harness's cost per slot over a day of real work is the pilot's to measure.
+
+## Files
+
+| File | Role |
+|---|---|
+| `core/scripts/hook-dispatcher.sh` | The command settings.json names. Resolves the interpreter and `exec`s the engine with `-S` (standard library only). |
+| `core/scripts/hook_dispatch.py` | The engine: select, run, fold, answer. `explain pre\|post TOOL` prints the children a call would run. |
+| `core/scripts/hook_registry.py` | Matching rules, the alias table, the builder (`check`, `candidate --out-dir`), and the accessor every reader of the hook list goes through (`effective_settings`, below). |
+| `core/scripts/tests/test_hook_dispatcher.py` with `hook_dispatch_child.py` and `hook_dispatch_zak_driver.py` | The tests, a scripted child, and the driver that runs scenarios through the real Zak-Code `HookManager`. Those tests skip when `/opt/zak-code/.venv/bin/python` is absent (`ZAKCODE_CHECKOUT` overrides). |
+| `core/scripts/tests/hook_dispatch_cc_lab.py` with `hook_dispatch_lab_child.py` | The Claude Code lab: the same children through a real headless `claude -p`, as slots and behind the dispatcher. Spends model tokens, so it is not part of the suite. Re-run it on a new Claude Code version before trusting the parallel fold on it. |
+
+## What it does to the slot count
+
+Matched hook entries per call on the live settings, counted by
+`hook_registry.select_children` (deduped by command, as both harnesses do):
+
+| Tool | Pre + Post now | Pre + Post with the dispatcher |
+|---|---|---|
+| Bash | 18 + 7 = 25 | 1 + 1 = 2 |
+| Edit, MultiEdit | 15 + 10 = 25 | 3 + 2 = 5 |
+| Write | 14 + 10 = 24 | 3 + 2 = 5 |
+| Read | 3 + 5 = 8 | 1 + 1 = 2 |
+| Skill | 3 + 3 = 6 | 1 + 1 = 2 |
+
+Nine hooks stay as slots of their own because the constitutional anchor requires
+them registered under an exact matcher (`PROTECTED_HOOKS` in
+`settings-structural-validator.py`; the builder reads that list, it does not copy
+it): `evolution-prepare.sh` and `settings-structural-validator.sh` on Pre Write,
+Edit and MultiEdit; `evolution-record.sh` on Post Write, Edit and MultiEdit. Never
+edit the anchor to change this.
+
+## The registry
+
+Same shape as `settings.json`'s `hooks` object plus a schema marker, read from
+`core/config/hook-registry.json` (override: `HOOK_DISPATCHER_REGISTRY`):
+
+```json
+{"schema": 1, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+  {"type": "command", "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/example-gate.sh", "timeout": 15}]}]}}
+```
+
+- A hook definition moves between the registry and settings.json unchanged.
+  Block order and hook order are kept, because the sequential harness runs them
+  in that order.
+- Matching is the harnesses' own contract (rb-12503). `""` and `"*"` fire on
+  every tool. A matcher made only of name characters, spaces, `|` and `,` is a
+  list of exact names. Anything else is an unanchored regular expression
+  searched in each spelling of the tool name; an invalid one fires on nothing.
+  Case-sensitive.
+- The Zak-Code harness answers to more than one spelling of a tool, so the
+  sequential reading tests a matcher against the wire name plus its aliases
+  (`SEQUENTIAL_TOOL_ALIASES`, pinned equal to the harness's own tables by a
+  test). The parallel reading tests the wire name only.
+- A command is `bash $CLAUDE_PROJECT_DIR/<path> [simple args]`. Claude Code runs
+  the string through a shell; the Zak-Code harness substitutes
+  `$CLAUDE_PROJECT_DIR` textually and splits it into argv. Only this shape runs
+  the same way in both, so `check` reports any other.
+- Give every hook an explicit `timeout`. One without it is sized at each
+  harness's own default (600 s Claude Code, 10 s Zak-Code). The live Post list
+  has one such hook (`retrieval-pulse-hook.sh`), which is why its slot comes out
+  at 610 s and not 170 s.
+
+Build and inspect. Both read the live settings and write nothing there; the
+second refuses an out-dir inside `core/` or `.claude/`:
+
+```
+py -3 core/scripts/hook_registry.py check
+py -3 core/scripts/hook_registry.py candidate --out-dir <dir outside core/ and .claude/>
+```
+
+`check` fails when the registry plus the kept slots differ from the per-slot
+hooks, when the structural validator refuses the candidate, when a tool event
+does not carry exactly one dispatcher slot, or when a command is outside the
+simple shape. The builder refuses a settings file that already carries the
+dispatcher slot, so an installed pair cannot be re-split by mistake.
+
+The slot's timeout is the worst single call under either harness plus 10 s: the
+children's timeouts added up (sequential) or the longest one (parallel),
+whichever is larger. It has to outlast the children, because a harness that
+kills the dispatcher while a child is still inside its own timeout loses every
+other child's answer, a deny included. Live values: Pre 310 s, Post 610 s.
+
+## Reading the hook list
+
+Once the pair is installed, `settings.json` names the two dispatcher slots and the
+nine kept ones, and the rest of the list is in the registry. Anything that asks
+which hooks are registered, for which tool, or which scripts they run reads
+`hook_registry.effective_settings(settings)`, never the `hooks` key of the file.
+
+- **What it returns.** The settings as separate slots would list them: each tool
+  event is the registry's blocks in the registry's order, each kept slot is joined
+  into the registry block with its matcher, and the dispatcher slot is gone. The
+  join matters: the builder splits a block that holds both protected and other hooks
+  (Write, Edit, MultiEdit) into a registry part and a kept part under one matcher,
+  and a reader keyed by matcher expects the one block it had. A kept slot whose
+  matcher the registry lacks follows the registry's blocks. Other events are
+  untouched and the input is not modified.
+- **Before the install it is the identity.** Settings without the dispatcher slot
+  come back as the same object, so a repointed reader answers the same before and
+  after the install and changes nothing today.
+- **What it does not keep.** The hooks and the blocks are the per-slot file's; the
+  order of a kept hook against a moved one inside a split block is not (`check`
+  compares the same way). A reader that needs that order has no source for it once
+  the pair is installed.
+- **It fails loud.** `registry_path()` (also the engine's) names the registry. With
+  the slot present and the registry missing, unparseable or not an object with a
+  `hooks` object, it raises `RegistryUnreadable`, so two slots are never read as the
+  whole list. The one runtime reader, `scripts-referenced-gate.py`, treats that like
+  any unreadable settings file (an empty set, so its static exemptions apply); the
+  wiring tests let it fail.
+- **A test holds the rule.** `test_every_reader_of_the_hook_list_goes_through_the_accessor`
+  scans the Python files under `core/` and `mind_api/` that name settings.json and
+  parse its `hooks` key, and fails on one that does not call `effective_settings(`.
+  Its allowlist (`_MAY_READ_RAW`, each entry with its reason) holds the accessor, the
+  anchor (it validates the file being proposed), the dispatcher tests, and a test of
+  the Zak-Code settings file, which carries a non-tool event. The scan sees a
+  Python file that writes the name `settings.json` in its text. It does not see a
+  reader that builds the name from pieces or imports the path, a shell reader, or
+  prose.
+
+## One call
+
+1. Read the payload from stdin, bounded to 8 s (the bound `hook_helpers` uses).
+2. Pick the semantics (below), read the registry, select the children for this
+   event and tool.
+3. Run them: all at once (parallel) or in list order (sequential), each in its
+   own process group with its own timeout. A timed-out child's whole tree is
+   killed.
+4. Fold their answers into one JSON document on stdout and exit 0. In the
+   parallel reading the children's stderr is forwarded, prefixed with the script
+   name.
+5. Touch `core/logs/hook-fires/hook-dispatcher-<pre|post>` and append anomalies
+   to `core/logs/hook-dispatcher.jsonl` (both only when `core/logs` exists).
+
+**Semantics** (`detect_semantics`): `HOOK_DISPATCHER_SEMANTICS` =
+`parallel`/`claude-code`/`sequential`/`zakcode` wins; else `CLAUDECODE` set means
+parallel; else sequential. An unknown harness gets the deterministic one. A
+Zak-Code session started from a Claude Code shell inherits `CLAUDECODE` and would
+get parallel: set the override on a box that does that.
+
+## The fold
+
+| | parallel (Claude Code) | sequential (Zak-Code harness) |
+|---|---|---|
+| Children start | together | in list order |
+| A child is handed | the original input | the previous child's rewrite, a relative `file_path` made absolute against the workspace as the harness hands it |
+| A deny | the others still run; the strongest decision wins, deny over defer over ask over allow, and the reasons of the winning decision are kept, all of them in list order | stops the chain at once |
+| Exit 2 | blocking error; the reason is `[<command as written>]: <stderr>`, `No stderr output` when empty, the wording Claude Code gives it | block; the reason is the stdout message, else stderr (first 4000 characters), else `blocked by hook` |
+| Other non-zero exit, timeout, cannot start | a notice to the user (`systemMessage`), no decision; logged. A non-zero exit that wrote nothing to stderr is silent, as in Claude Code | a warning: the child's message, `hook exited with code N`, `hook timed out after Ns`, or `hook failed to start: …`; the chain goes on |
+| An answer that breaks the schema | dropped whole, the user told, logged as `invalid-answer`: `hookSpecificOutput` without `hookEventName`, a wrong event name, a wrong type or enum, a JSON `null` for an optional field. An unknown extra key passes | read as before (the harness's tolerant reading) |
+| Rewrite (`updatedInput`) | the last in list order; differing rewrites are logged as `conflicting-updatedInput` | threaded from child to child |
+| Extra context | all kept, list order, one entry joined by newlines | from exit-0 children only |
+| Plain-text stdout | ignored (Claude Code reads JSON only on exit 0) | a message |
+| Post-event block | `decision: block` with the reasons | downgraded to a warning |
+| Default child timeout | 600 s | 10 s |
+
+The sequential column is ported from the harness's `HookManager.run`,
+`_run_shell` and `_parse_stdout`. The parallel column was first read from the
+installed CLI bundle (2.1.287) and is now measured against it (the lab below).
+
+## Where it differs from separate slots
+
+Under Claude Code (measured in the lab; none changes whether a call runs):
+
+1. **Several hooks block one call.** Claude Code shows ONE reason, the one of the
+   hook that finished last (a 2 s gap, either list order: 4 of 4; hooks finishing
+   together: random). The dispatcher shows every blocker's reason, list order, one
+   per line, so the model hears all of them. A deny against a late allow is NOT a
+   difference: all four orderings blocked both ways.
+2. **Two hooks rewrite the same call.** Claude Code applies whichever finished
+   last; the same case gave `INJECTED=2` in one run and `1` in another. The
+   dispatcher applies the last in list order and logs `conflicting-updatedInput`.
+   Every hook is handed the original input under both.
+3. **Extra context.** Claude Code delivers each hook's context as its own entry,
+   in the order the hooks finished. The dispatcher delivers one entry, list order,
+   joined by newlines (a hook's answer holds one string, so one entry is the most
+   a single slot can send).
+4. **How a failed child is reported.** Claude Code writes a non-blocking error
+   line for a non-zero exit with stderr, a timeout, a missing command or a refused
+   answer. The dispatcher exits 0, so it says the same in a `systemMessage` line;
+   the user sees a notice instead of an error line. A failed exit without stderr is
+   silent in both. A blocking hook's `blockingError.command` names the dispatcher
+   slot, not the child.
+5. **A trailing newline.** Claude Code passes a blocking hook's stderr verbatim;
+   the dispatcher strips its trailing whitespace.
+
+Under the Zak-Code harness (the differential test):
+
+6. **A warning label becomes allow.** When a sequential chain ends in a warning,
+   the harness reads the dispatcher's answer as `allow` carrying the same
+   message. Blocked, message, rewrite and context are identical; only the label
+   differs. It is the one label difference the differential test permits.
+7. **Context gathered before a block is not delivered.** Separate slots leave the
+   earlier children's extra context on the blocked result; the dispatcher's
+   blocked answer carries the block message only (differential run: `ctx-A`
+   against empty). The harness never reads that field for a blocked call
+   (`loop.py`, `if pre.blocked: return ToolResultBlock(...)`, read 2026-10-28),
+   so the model sees the same thing either way. The test does not compare context
+   on a blocked result.
+
+Under both:
+
+8. **The protected hooks run after the registry's children** under the sequential
+   harness, because the dispatcher slot is first in each tool event. They see the
+   rewrites, and a registry block stops the chain before them. Under the parallel
+   reading there is no order.
+9. **One failure silences many hooks.** An unreadable registry, a missing
+   interpreter or an engine error stops every registry hook for that call;
+   separate slots lose one hook per broken script. The mitigation is loudness
+   (next section), and the protected hooks keep running as their own slots.
+
+## Failure behaviour
+
+| Situation | Result | Where it shows |
+|---|---|---|
+| Registry missing or unparseable | exit 1, no registry hook ran | stderr `cannot read the hook registry … NO hook ran for this call`; `registry-unreadable` |
+| Engine error | exit 1 | stderr `internal error … NO hook result for this call`; `internal-error` |
+| Wrapper cannot find `_python_launcher.sh` | exit 1 | stderr `… NO hook ran for this call` |
+| stdin does not reach EOF in 8 s | exit 0, no hook ran | stderr; `stdin-no-eof` |
+| Payload not JSON, or no tool name | exit 0, nothing selected | `payload-not-json`, `payload-without-tool-name` |
+| Child cannot start, times out, or exits other than 0 or 2 | see the fold; the rest still run | `spawn`, `timeout`, `exit` |
+| Child JSON breaks Claude Code's schema (parallel reading) | that child's whole answer is dropped, the rest still run | a `systemMessage` line; `invalid-answer` |
+| Child JSON carries keys the parallel fold does not model | the known keys are folded | `unmodelled-keys` |
+| SIGTERM to the dispatcher | the children's process groups are killed, exit 143 | |
+
+Both harnesses treat exit 1 as non-blocking, so a registry failure fails OPEN for
+the registry's hooks. Watch `core/logs/hook-dispatcher.jsonl` and the
+`hook-fires` sentinels during any pilot.
+
+## Overhead
+
+Measured 2026-10-28 on a loaded box (load 11.4): a scratch registry of `/bin/true`
+children, 40 runs each.
+
+| | median | p90 |
+|---|---|---|
+| dispatcher, no matching child | 38 ms | 46 ms |
+| dispatcher, 18 children, sequential | 81 ms | 106 ms |
+| dispatcher, 18 children, parallel | 88 ms | 114 ms |
+| a bare shell starting the same 18 together | 7 ms | 16 ms |
+| a bare shell running them one after another | 21 ms | 34 ms |
+
+The fixed cost is about 38 ms plus 2.4 to 2.8 ms to start each child. With instant
+children the parallel mode is no faster than the sequential one; it pays only
+when children take real time, which this table does not measure. Nor does it
+measure the quantity the plan cares about, the harness's own cost per slot; the
+next subsection is a first try at that.
+
+### Through Claude Code (the lab's `tax` and `slope`, 2026-10-28)
+
+The children a live Bash call matches (18 Pre, 7 Post; each logs one line and
+answers nothing) through the real `claude -p`, as 25 separate slots, behind the
+dispatcher, and with no hooks. The measure is the time from the tool request to its
+result: the hooks, the permission check and the tool. Scripted children, NOT the
+live hooks, on a shared box.
+
+| Median per call | One call, 12 runs interleaved, bash children (load 41) | 120-call session, python children, arms one after another (load 33 to 44) | 120-call session, arms side by side (load 15 to 26) |
+|---|---|---|---|
+| no hooks | 113 ms | 33 ms | 14 ms |
+| 25 separate slots | 305 ms | 282 ms | 116 ms |
+| the dispatcher | 358 ms | 357 ms | 201 ms |
+| dispatcher minus slots | +53 ms | +75 ms | +85 ms |
+
+- **Per call, the dispatcher is slower here, not faster.** +53, +75 and +85 ms in
+  the three measurements. It starts the same children (26 processes against 25) and
+  adds its own interpreter and process-group handling, so the lab gives no reason to
+  expect a per-call gain.
+- **The premise is neither reproduced nor refuted.** The plan holds that a session
+  slows with the slot count. The unhooked session was flat in both 120-call
+  runs (median pairwise slope -0.07 and -0.01 ms per call). The hooked sessions
+  drifted up in three of the four 120-call ones (+0.3 to +0.5 ms per call, +33 to
+  +65 ms over the session; the dispatcher's in one of its two) and in both 30-call
+  ones, so no effect of the arrangement can be read off them. The runs are short
+  against a day of calls, and the box load moved while they ran.
+- **What decides it is the pilot:** real hooks, a day of real calls, the Bash floor
+  measured as a slope over the whole run on both Bodies. A fixed cost of +50 to
+  +90 ms per call repays itself only if the slope gain is larger. The live hooks'
+  own cost was not measured here (replaying them writes ledgers and spools); it
+  adds to both arrangements alike.
+
+## Claude Code lab (2026-10-28, CLI 2.1.287)
+
+`core/scripts/tests/hook_dispatch_cc_lab.py` runs the test rig's scripted children
+through a REAL headless Claude Code (`claude -p`, Haiku, one turn per case,
+`--setting-sources project`, a scrubbed environment, a throwaway project directory
+outside the repository), once as separate slots and once behind the dispatcher, and
+compares what the harness delivered: whether the tool ran and with which rewrite,
+the tool result the model got, the notices the user saw, and the hook attachments
+Claude Code wrote for the model. Those come from the persisted transcript; only its
+`hook_*` attachments are kept (it also holds account context) and the file is
+removed. It spends tokens, so it is not part of the suite:
+
+```
+py -3 core/scripts/tests/hook_dispatch_cc_lab.py run --lab-dir /tmp/<dir outside the repo>
+```
+
+`smoke`, `matrix`, `tax`, `slope` and `report` are its other commands. A case is
+SAME (nothing compared differs), EFFECT (the call ran or was blocked identically,
+the same things reached the model and the user, and only the form of a report
+differs) or DIFF. A case Claude Code itself leaves to whichever hook finishes last
+is compared on the part that is fixed.
+
+**Result, 54 cases** (the 20 Bash cases of the Zak-Code differential plus 34 asked
+only here): 33 SAME, 21 EFFECT, **0 DIFF**. The tool ran, or was blocked,
+identically in all 54.
+
+| Question | Measured |
+|---|---|
+| Does `CLAUDECODE` reach a hook child, also one the dispatcher starts? | Yes (`1`), so autodetection picks the parallel reading |
+| Does the registry select what Claude Code would? | 21 matcher spellings × Bash, Write and Read = 63 of 63 as `matcher_matches` predicts: case sensitivity, `Edit, Write`, `Ba.`, `^Write$` and an invalid `(` included |
+| Can a late `allow` undo a `deny`? | No. Four orderings (deny fast or slow, allow fast or slow, both list orders) blocked both ways. Claude Code folds after every hook has answered; the race suspected from reading its code does not exist in 2.1.287 |
+| `ask`, alone or with allow or deny | The call does not run (headless cannot ask), identical |
+| Rank | deny over defer over ask over allow; `defer` pauses the call; identical |
+| Rewrites | Taken; every other hook is handed the original input; identical |
+| `continue: false`, `suppressOutput`, a system message, an unknown extra key, a Post `decision: block` | identical |
+
+**What the lab changed in the dispatcher.** Each was a difference in what the model
+or the user saw; each is pinned by a test.
+
+1. A blocking exit is worded `[<command as written>]: <stderr>`, `No stderr output`
+   when empty. It had been the bare stderr.
+2. Claude Code validates every answer against its published schema and drops ALL of
+   it on one violation, telling the user. The dispatcher now does the same
+   (`answer_error`). Before, an answer Claude Code ignores today (a `deny` with a
+   mistyped decision, `hookSpecificOutput` without `hookEventName`, a JSON `null` in
+   an optional field) would have started to take effect behind the dispatcher. Of
+   the 23 files that mention `hookSpecificOutput`, one is the engine and three only
+   mention or read the shape; in the other 19 every emission names its event (in 8
+   the counts of mentions and event names differed, so each emission was read). So
+   nothing live is affected today; this closes the door for the next hook.
+3. A child that exits other than 0 or 2 and wrote nothing to stderr is silent, as in
+   Claude Code (it is logged). Reporting it would have put a line on screen per
+   call for any hook that ends on a quiet failing command.
+4. The rank put `defer` below `allow`. Claude Code puts it above `ask`, below `deny`.
+
+**Claude Code is not deterministic where hooks finish together.** Which blocker's
+reason it shows, which of two rewrites it applies and the order of the context
+entries all follow completion order, and changed between runs of the same case.
+The lab compares those cases on the fixed part (the call was blocked; the one
+reason shown is among the dispatcher's) and the dispatcher's rule is the
+deterministic one (differences 1 to 3 above).
+
+## Known gaps
+
+- The lab used scripted children, not the 91 live hooks. Replaying the live set
+  over recorded calls was not done: the hooks write ledgers and spools. What stands
+  in for it is the census of the answer shapes the live hooks emit (item 2 above)
+  and the 63-of-63 matcher check.
+- The timing lab is short (120 calls against a day), uses scripted children on a
+  shared box whose load moved during the runs, and ran the arrangements one after
+  another once and side by side once. It cannot separate a slot-count slope from
+  noise, in either direction.
+- Windows is untested: process-group start, `taskkill` and argv splitting differ.
+- Same-box A/B isolation for the pilot is unresolved. `--settings` MERGES with
+  the project's settings and cannot remove project hooks, so two Bodies on one
+  checkout cannot differ by settings. Claude Code re-reads settings mid-session
+  (rb-9625), so installing the pair reaches live sessions at their next tool
+  call. Options: a separate checkout for the pilot Body, or a second box of the
+  same class.
+- There is no checker for an INSTALLED pair beyond the shape rules, and where the
+  per-slot source lives once the pair is installed is open. A hook added to
+  settings.json by hand after the install is an ordinary slot and defeats the
+  purpose; nothing flags it yet.
+- Readers of the hook list, separated 2026-10-29 by scanning the 3256 Python files
+  under `core/` and `mind_api/`: 17 name settings.json and parse its `hooks` key. 13
+  read through the accessor (the gate and 12 tests, one of them
+  `test_hook_stdin_timeout_ordering.py`, which the first census had missed) and 4
+  may read the raw list (above). 40 shell files name settings.json and none parses
+  its hook list (read by hand: the three that mention a `hooks` word name a
+  directory, an output key and a comment). Not examined: skills, rules, tree nodes
+  and conventions that send a reader to settings.json for the hook list; after the
+  install they send it to two slots.
+- The sequential reading matches a tool against the harness's static alias
+  tables. An alias the harness attaches to a call outside those tables is
+  invisible to the dispatcher.
+- Under the Zak-Code harness, not covered by the differential: `ask` and
+  `continue: false`, which the sequential harness has no reading for.
+
+## What is still open on g-115-13503
+
+This document covers outcome 1, the machinery, including the readers of the hook
+list, which are repointed and must stay so before any install (Reading the hook
+list). Open on the goal: one Claude Code
+Body running the dispatcher for a day beside a per-slot Body, the result and a
+go/no-go in plain language to the owner through the fleet-manager seat, and on a
+go the dev → staging → production promotion (`promotion-cycle.md`) with a
+Zak-Code resident verified running it. A hook-definition change is the one
+promotion that needs resident restarts (`promotion-cycle.md` rule 5).
+
+The pilot's measure is the slope of the Bash floor over the whole day on both
+Bodies, with the real hooks, not a daily median: the dispatcher's fixed cost per
+call is already known (Overhead) and only a slope gain can repay it.
+
+## Cross-references
+
+- rb-12503 — the matcher contract; rb-12604 — the Zak-Code list-order semantics
+  (first deny stops the chain, rewrites threaded); rb-9625 — Claude Code re-reads
+  settings mid-session
+- `core/scripts/hook_helpers.py` — the deny and advisory vocabulary the children
+  speak, and the bounded stdin read
+- `core/scripts/settings-structural-validator.py` — the anchor whose
+  `PROTECTED_HOOKS` the builder follows
+- `.claude/rules/promotion-cycle.md` — the promotion chain

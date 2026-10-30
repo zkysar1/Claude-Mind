@@ -22,7 +22,7 @@
 #
 # --all-agents (FLEET MODE, ): repeat the pull for EVERY agent in the
 # fleet instead of one. Motivation: this script is --agent-scoped, so an
-# alpha-bound session never refreshes PEER agents' session files. On cc-04 that
+# alpha-bound session never refreshes PEER agents' session files. On a fleet box that
 # left bravo's pending-questions.yaml 18 days stale and echo/foxtrot/zeta's
 # ABSENT entirely — so /open-questions showed the user a fraction of the fleet
 # backlog (user-surfaced 2026-07-25). pending-questions.yaml is sync_tier
@@ -33,7 +33,7 @@
 #
 # Fleet roster comes from team-state agent_status (the live fleet roster per
 # coordination.md), NOT from local-paths.conf enumeration: on a given box only
-# the RESIDENT agent has a conf (cc-04 has one for alpha only), so conf-based
+# the RESIDENT agent has a conf (a fleet box has one for alpha only), so conf-based
 # enumeration would silently degrade fleet mode back to single-agent — the exact
 # defect being fixed. Falls back to on-disk agent dirs if team-state is
 # unreadable. Per-agent failures are isolated: one bad agent does not abort the
@@ -50,7 +50,7 @@
 # DOES distinguish the two cases -- but the three signals a caller reads to
 # decide "did anything change" are pulled, errors and rc, and those are
 # IDENTICAL to a matched scope that was already in sync. Measured 2026-08-28
-# (alpha, cc-08, own-cloud), same box, one turn:
+# (alpha, own-cloud), same box, one turn:
 #     --only handoff.yaml      -> pulled=0 in_sync=1 scanned=1 errors=0 rc=0
 #     --only no-such-file.yaml -> pulled=0 in_sync=0 scanned=0 errors=0 rc=0
 # So a caller that force-freshes a file and diffs it concludes UNCHANGED off a
@@ -66,7 +66,7 @@
 # better contract: `backend-cat.sh head <path>` reports the authoritative
 # version/size and the local-mirror drift for ANY governed path (absolute, or
 # a world//meta/ virtual prefix), and `--exit-on-drift` turns that verdict into
-# an exit code -- verified on world/conventions/pre-execution.md, cc-08
+# an exit code -- verified on world/conventions/pre-execution.md,
 # 2026-08-28. Widening --only would also break the invariant pull_continuity's
 # docstring states as a safety property: "names are matched against the
 # continuity set, so `only` can never widen the pull beyond it or reach a
@@ -76,11 +76,11 @@
 # default. It is off because temp/ is NOT continuity-tier — session-manifest.yaml
 # does not list it — yet sweeping it made this command's cost scale with scratch
 # population instead of with the continuity set, and pushed it past its own
-# RT_CURL_TIMEOUT ceiling exactly when it had work to do. Measured cc-04
+# RT_CURL_TIMEOUT ceiling exactly when it had work to do. Measured on a fleet box
 # (uname -r 6.8.0-136-generic, own-cloud, live fleet, 2026-08-02): default-on
 # 164.6s / scanned=1590 / pulled=125, of which just 2 were continuity files and
 # 123 were temp probe leftovers from closed goals. Prior readings 1054/95.4s
-# (cc-03) and 904/59s (cc-04) show the ceiling re-eroding as temp/ grows, which
+# (one box) and 904/59s (another box) show the ceiling re-eroding as temp/ grows, which
 # is why raising RT_CURL_TIMEOUT was rejected as the fix. Cost of the default:
 # a machine-moved agent does not auto-resume its temp/ docs; pass --with-temp to
 # fetch them (nothing is deleted — the objects stay in S3).
@@ -92,7 +92,7 @@
 # that as "local has unpushed writes" and skips it as `local_ahead`, and it does
 # so FOREVER -- nothing below the pull re-derives a baseline, so a poisoned
 # baseline is a PERMANENT wedge rather than a transient skip. Measured
-# 2026-09-02: cc-09 and cc-13 carry the IDENTICAL poisoned baseline md5
+# 2026-09-02: two fleet boxes carry the IDENTICAL poisoned baseline md5
 # (08ae6a83...), so the defect is not box-specific; 40 continuity files across
 # five agents were pull-skipped on one box, alpha/foxtrot/zeta working-memory.yaml
 # all three-way diverged. Hand-writing the file instead is refused by guard-996
@@ -321,7 +321,7 @@ _pull_one_agent() {
         # autospawns against a HEALTHY daemon, which is the orphan hazard
         # _runtime.sh:52-55 names.
         #
-        # Measured (, cc-03, 2026-08-02): RT_CURL_TIMEOUT=5 took
+        # Measured (, 2026-08-02): RT_CURL_TIMEOUT=5 took
         # 20.2s wall — 4x the ceiling — decomposing as 5s + ~10s autospawn + 5s.
         # At the 90s default that is ~190s of TOTAL SILENCE before the caller's
         # rt_no_daemon_error can print its (accurate) message, so an observer

@@ -80,7 +80,7 @@ os.environ["RT_STALENESS_WARNED"] = "1"
 # _BOOTSTRAP_ENV snapshot below — the snapshot captures whatever is live at
 # import time, so clearing after it would be a no-op.
 #
-# MEASURED 2026-08-01 (zeta, cc-02 / Linux 6.8.0-136-generic). This is the
+# MEASURED 2026-08-01 (zeta, Linux 6.8.0-136-generic). This is the
 # mechanism the  scope note below records as OPEN, and it is now
 # closed. mind_api/src/agent_paths.py::_resolve_src resolves in the order
 # 1. MIND_WORLD env -> 2/3. .mind-data/ (when the dir exists) -> 4.
@@ -115,7 +115,7 @@ os.environ["RT_STALENESS_WARNED"] = "1"
 # aspirations_write.py::_emit_e9_skip_observation shells out to wm.py with
 # `os.environ.copy()` -- so an unpopped BODY_WM_PATH sends the E9 sensory_buffer
 # append into the LIVE Body's working memory instead of the tmp path the test
-# asserts on. Measured on cc-08: the two e9 cascade tests fail `assert 262 > 262`
+# asserts on. Measured on a fleet box: the two e9 cascade tests fail `assert 262 > 262`
 # on a worker box and pass on a reducer box, and six synthetic fixture goal
 # titles ("A clearly substantive goal title", ...) had accumulated in live fleet
 # state, bound for the reducer's encoding pipeline. That second half is the worse
@@ -279,7 +279,7 @@ def _scrub_daemon_client_env():
     The fixture daemons inherit whatever the launching shell exported; the test
     clients send no header. On a box whose shell carries the variable, every
     fixture-backed test fails 401 upstream of the code under test. Measured on
-    cc-03 2026-09-15: 432 failures with 1130 `missing or invalid bearer token`
+    a fleet box 2026-09-15: 432 failures with 1130 `missing or invalid bearer token`
     lines, against 8 failures and ZERO bearer lines for the same selection run
     under `env -u`. The suite was not broken — it was unauthenticated.
 

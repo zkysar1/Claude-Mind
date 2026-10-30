@@ -187,7 +187,7 @@ env['MIND_RETRIEVAL_AUTO'] = '1'
 # UX bound, not a correctness bound -- blowing it costs one un-injected
 # message, which is exactly the pre-hook state and never an error.
 #
-# MEASURED (alpha worker Body, hostname cc-08, uname -r 6.8.0-138-generic,
+# MEASURED (alpha worker Body, uname -r 6.8.0-138-generic,
 # own-cloud, 2026-09-03) on this script's exact invocation -- same flags, warm
 # daemon: 957ms / 1037ms / 1575ms across three unrelated queries. 5s is ~3.2x
 # the observed max, while capping worst-case dead air at 5s.

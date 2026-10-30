@@ -97,7 +97,7 @@ done
 # ---- 3. goals frozen waiting on a quiesced window --------------------------
 # SUBSTRING scan over every non-terminal goal, NOT the exact-match query, and
 # not the structured prefix the convention names. Measured 2026-08-13 (bravo,
-# cc-05): `--goal-field defer_reason <v>` is EXACT-match -- proven with a
+# a fleet box): `--goal-field defer_reason <v>` is EXACT-match -- proven with a
 # positive control that round-tripped a known defer verbatim and returned 1,
 # while the same query on a substring of it returned 0. And the ONE goal in the
 # fleet actually frozen on this window (, which is manifest row Q1)

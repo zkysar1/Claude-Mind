@@ -127,7 +127,12 @@ source "$CORE_ROOT/scripts/_runtime.sh"
 # posts and are deliberately NOT matched -- the predicate is anchored on the
 # metadata keys, not on "looks like JSON" (guard-2860: never relax a predicate
 # into a pattern).
-if [ "$ALLOW_JSON_BODY" != "1" ]; then
+# The check below can refuse only a body that starts with { and ends with }
+# once stripped, so a body without both braces skips the python launch (about
+# 0.3 s a post). One body changes outcome: one Python cannot decode (not
+# UTF-8) used to crash the check, refusing the post with a traceback; without
+# braces it now goes on to the data-class gate and the daemon.
+if [ "$ALLOW_JSON_BODY" != "1" ] && [[ $BODY == *"{"* && $BODY == *"}"* ]]; then
     _jb_rc=0
     printf '%s' "$BODY" | $(rt_python_launcher) -c '
 import json, sys
@@ -195,8 +200,14 @@ fi
 # Not a daemon fallback: a content filter in FRONT of the daemon call with no
 # endpoint behind it (.claude/rules/no-python-cli-fallback.md governs fallbacks).
 # --override-data-class "<why>" is for a FALSE POSITIVE only; its use is ledgered.
+# Windows python needs a native path (): a post made inside a close
+# inherits iteration-close.sh's MSYS_NO_PATHCONV=1, so MSYS no longer rewrites the
+# /c/... form resolved above, python opened C:\c\..., and every such post went out
+# UNCHECKED. One cygpath call, none off Windows; if it fails, the old path stands.
+_dc_py="$CORE_ROOT/scripts/outbound_data_class.py"
+if command -v cygpath >/dev/null 2>&1; then _dc_py="$(cygpath -m "$_dc_py" || printf '%s' "$_dc_py")"; fi
 _dc_rc=0
-printf '%s' "$BODY" | $(rt_python_launcher) "$CORE_ROOT/scripts/outbound_data_class.py" \
+printf '%s' "$BODY" | $(rt_python_launcher) "$_dc_py" \
     --surface board-post --override "$OVERRIDE_DATA_CLASS" || _dc_rc=$?
 case $_dc_rc in
     0) ;;
@@ -216,6 +227,26 @@ QUERY="channel=$(rt_url_encode "$CHANNEL")"
 # reply_to) go to STDERR, keeping stdout = just the id so id-parsing callers
 # are unaffected.
 _extract_id() {
+    # The daemon's reply is json.dumps of board_write.post's dict, ok then id:
+    # {"ok": true, "id": "msg-...", ...}. When it starts that way, the id has
+    # no character JSON would escape (so its raw text is its value), and no
+    # "warnings" string appears, print the id here, without the python launch:
+    # the same bytes python's print writes, CRLF on a Windows shell. Every
+    # other reply takes the parse below.
+    local _id
+    case "$1" in
+        '{"ok": true, "id": "'*)
+            _id="${1#'{"ok": true, "id": "'}"
+            _id="${_id%%'"'*}"
+            if [[ $_id != *[!-._0-9A-Za-z]* && $1 != *'"warnings"'* ]]; then
+                case "${OSTYPE:-}" in
+                    msys*|cygwin*) printf '%s\r\n' "$_id" ;;
+                    *) printf '%s\n' "$_id" ;;
+                esac
+                return 0
+            fi
+            ;;
+    esac
     # shellcheck disable=SC2086
     printf '%s' "$1" | $(rt_python_launcher) -c "
 import json, sys

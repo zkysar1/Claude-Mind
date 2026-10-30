@@ -21,6 +21,25 @@ would fail every subsequent commit for every agent. Only lines this commit ADDS
 are gated; an untouched pre-existing line can never block. The whole-tree
 backlog stays with domain-leak-check.sh and its tracking goals.
 
+THE BOX-HOSTNAME CLASS (g-115-10654). A machine name in framework text is a leak the blocklist
+cannot name, because it is a SERIES and not a word (guard-6792 lists box hostnames among the
+leaks). This gate therefore also checks every added line for one, matched as a whole word
+and case-sensitively, exactly as `domain-leak-check.sh --hostnames` does. HOSTNAME_PATTERNS below
+mirrors that script's array and test_hostname_patterns_match_scanner parses the bash to keep it so.
+Same scope, same exemptions and same override trailer as the blocklist terms; the class does not
+read the blocklist, so an unreadable blocklist still checks it. The hostname lines already on the
+tree never block (domain-leak-hostname-ratchet.sh counts them); this gate stops the count growing.
+
+THE CLASS SHIPS IN WARN MODE (HOSTNAME_MODE). Measured 2026-10-29 by replaying main through it (git log
+-p -U0 over the scan directories, every added line through hostname_series): the last 14 days would have
+refused 167 of 544 commits that touch a scan directory (30.7%), but 246 of the 333 flagged lines sat in the
+six readings/baselines ledgers that g-115-10047 moved out of core/config on 2026-10-22. Since 2026-10-24,
+with those gone, 11 of 147 such commits (7.5%) would still be refused, 10 of the 11 under the shared agent
+identity, whose commits include sweeps of a box's pending edits that carry no override trailer. A refusal
+there leaves work uncommitted iteration after iteration (guard-5335), so the class prints a WARN and ALLOWS
+the commit until the same replay reads near zero (under 2% of such commits across 7 days); then flip the
+one constant to "block". Terms from the blocklist are unaffected and still refuse.
+
 THE MARKER PREDICATE IS ANCHORED HERE, AND THAT IS A DELIBERATE DIVERGENCE
 (guard-6989 / g-115-10246). domain-leak-check.sh:193 honours the exemption with
 an unanchored substring test, so a file that merely MENTIONS the token in prose
@@ -32,7 +51,7 @@ COMMENT, which is the construct that actually claims the exemption per
 
 The divergence is MEASURED to be a no-op on the current tree, not assumed
 (guard-6989 action_hint 1). Census over the real scan scope 2026-09-18 (alpha,
-cc-07): 3,394 files walked, 118 token-carrying, 110 anchored/deliberate, 8
+a fleet box): 3,394 files walked, 118 token-carrying, 110 anchored/deliberate, 8
 unanchored-only. Of those 8, three are already suppressed by other filters
 (domain-leak-check.sh and domain-free-examples.md by the self-reference filter,
 test_session_manifest_write_gate.py by the test-file filter); the remaining five
@@ -72,6 +91,19 @@ DEFAULT_TRAILER = "domain-leak-override:"
 # A leak override should name the term and why it must stay. 8 (the hot-path
 # gate's floor) admits "because"; 12 does not.
 MIN_JUSTIFICATION = 12
+# The box-hostname class (): one BRE-compatible pattern per series, a mirror of
+# HOSTNAME_PATTERNS in domain-leak-check.sh. Whole-word and case-sensitive, like its `grep -w`.
+HOSTNAME_PATTERNS = ("cc-[0-9][0-9]", "zc-[0-9][0-9]")
+_HOST_RX = tuple((p, re.compile(r"\b" + p + r"\b")) for p in HOSTNAME_PATTERNS)
+# "warn" prints an advisory and ALLOWS the commit; "block" refuses like a blocklist term. See THE CLASS
+# SHIPS IN WARN MODE in the module docstring for why it ships as "warn" and when to flip it.
+HOSTNAME_MODE = "warn"
+HOSTNAME_HINT = (
+    "  A box hostname (the two-letter series followed by two digits) names a machine, not a",
+    "  concept (guard-6792). Write 'a fleet box', 'one box' / 'another box' or 'that box'; keep",
+    "  the date, goal id and kernel string. Provenance that must name the box belongs in",
+    "  world/ (readings, audit-reports), not in a framework file.",
+)
 
 # --- scope: MIRRORS core/scripts/domain-leak-check.sh SCAN_DIRS + extensions ---
 # Kept honest by test_domain_leak_commit_gate.py::test_scope_matches_scanner,
@@ -195,11 +227,16 @@ def added_lines(repo: Path):
     return res
 
 
+def hostname_series(text: str):
+    """The HOSTNAME_PATTERNS entries this line of text carries (empty list = none)."""
+    return [p for p, rx in _HOST_RX if rx.search(text)]
+
+
 def evaluate(repo: Path):
-    """[{path, line, term, text}] — one entry per (added line, matched term)."""
+    """[{path, line, term, class, text}] — one entry per (added line, matched term or hostname
+    series). `class` is "hostname" for a HOSTNAME_PATTERNS series, else "term". The hostname
+    class does not depend on the blocklist, so an empty term list still checks it."""
     terms = load_terms(repo)
-    if not terms:
-        return []
     forged = forged_skill_names(repo)
     rx = {t: re.compile(r"\b" + re.escape(t) + r"\b") for t in terms}
     violations = []
@@ -209,8 +246,11 @@ def evaluate(repo: Path):
         for no, text in lines:
             for t in terms:
                 if rx[t].search(text):
-                    violations.append({"path": rel, "line": no, "term": t,
+                    violations.append({"path": rel, "line": no, "term": t, "class": "term",
                                        "text": text.strip()[:160]})
+            for p in hostname_series(text):
+                violations.append({"path": rel, "line": no, "term": p, "class": "hostname",
+                                   "text": text.strip()[:160]})
     return violations
 
 
@@ -287,6 +327,8 @@ def refusal_text(violations, trailer: str, note: str) -> str:
         lines.append("        + " + v["text"])
     if len(violations) > 25:
         lines.append("    ... and %d more" % (len(violations) - 25))
+    if any(v.get("class") == "hostname" for v in violations):
+        lines += ["", *HOSTNAME_HINT]
     lines += [
         "",
         "  Only lines THIS COMMIT ADDS are gated; pre-existing lines never block",
@@ -311,6 +353,30 @@ def refusal_text(violations, trailer: str, note: str) -> str:
     return "\n".join(lines)
 
 
+def split_violations(violations):
+    """(blocking, advisory). The hostname class is advisory while HOSTNAME_MODE is "warn"."""
+    if HOSTNAME_MODE == "block":
+        return list(violations), []
+    return ([v for v in violations if v.get("class") != "hostname"],
+            [v for v in violations if v.get("class") == "hostname"])
+
+
+def advisory_text(sites) -> str:
+    lines = [
+        TAG + " WARN — this commit ADDS a box hostname to a framework file (allowed while "
+              "HOSTNAME_MODE is \"warn\"; it will become a refusal).",
+        "",
+        "  Added lines carrying a box hostname (file:line:series):",
+    ]
+    for v in sites[:10]:
+        lines.append("    %s:%d:%s" % (v["path"], v["line"], v["term"]))
+        lines.append("        + " + v["text"])
+    if len(sites) > 10:
+        lines.append("    ... and %d more" % (len(sites) - 10))
+    lines += ["", *HOSTNAME_HINT]
+    return "\n".join(lines)
+
+
 def run_gate(repo: Path, msg_file, out=sys.stdout) -> int:
     if in_merge(repo):
         print(TAG + " merge commit — not gated (merges combine already-gated commits)", file=out)
@@ -320,6 +386,11 @@ def run_gate(repo: Path, msg_file, out=sys.stdout) -> int:
     except Exception as e:
         print(TAG + " WARN: could not evaluate staged additions (%s) — allowing commit" % e, file=out)
         return 0
+    if not violations:
+        return 0
+    violations, advisory = split_violations(violations)
+    if advisory:
+        print(advisory_text(advisory), file=out)
     if not violations:
         return 0
     message = ""
@@ -363,8 +434,12 @@ def main(argv=None) -> int:
         except Exception as e:
             print(TAG + " WARN: could not evaluate (%s)" % e)
             return 0
+        violations, advisory = split_violations(violations)
+        if advisory:
+            print(advisory_text(advisory))
         if not violations:
-            print(TAG + " CLEAN: no blocklisted term on any added line.")
+            if not advisory:
+                print(TAG + " CLEAN: no blocklisted term on any added line.")
             return 0
         print(refusal_text(violations, DEFAULT_TRAILER, ""))
         return 0 if args.staged_report else 1

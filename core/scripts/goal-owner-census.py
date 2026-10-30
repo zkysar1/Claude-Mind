@@ -22,7 +22,7 @@ to write, and each way of writing it is too narrow in a different way:
     state lives); --deep fetches the whole live queue so a note-only mention is
     found too.
 
- 3. A CONFLICT HAS NO SYMBOL (gap-132's third encounter: echo, cc-03, 2026-10-19,
+ 3. A CONFLICT HAS NO SYMBOL (gap-132's third encounter: echo, 2026-10-19,
     g-375-20 i296). The subject was a precedence gap between two lanes. A dedup
     that named BOTH lanes found no owner, and the duplication gate refused on 23
     structural neighbours that shared one file path and generic words without

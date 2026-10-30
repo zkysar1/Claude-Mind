@@ -123,6 +123,7 @@ Preconditions (all must hold, else fail loud — do NOT change any state):
    import json, os, sys, datetime
    sys.path.insert(0, 'core/scripts')
    from _fileops import locked_append_jsonl
+   from _paths import agent_dir
    record = json.loads(os.environ['HELPER_JSON'])
    record.update({
        'timestamp': datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S'),
@@ -130,7 +131,7 @@ Preconditions (all must hold, else fail loud — do NOT change any state):
        'trigger':   '/start --recover --force',
    })
    locked_append_jsonl(
-       f'agents/{os.environ[\"AGENT_NAME\"]}/session/recovery-force-audit.jsonl',
+       agent_dir(os.environ['AGENT_NAME']) / 'session/recovery-force-audit.jsonl',
        record,
    )
    "
@@ -733,7 +734,8 @@ DONE.
      Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh acquire --agent <agent-name>; RC=$?; echo "ACQUIRE_RC=$RC"; bash core/scripts/runner-claim-acquire-verdict.sh "$RC"` (add ` --reducer-only` if Step 0.5 set `reducer_only`)
 
      **Act on the verdict word, not the integer:**
-     - **`proceed`** (acquired, or any non-refusal rc: fail-open) → skip CW-pre..CW3; continue at `current_focus` below.
+     - **`proceed`** (acquired, or a daemon error: fail-open) → skip CW-pre..CW3; continue at `current_focus` below.
+     - **`halt`** (rc=2: the acquire never reached the backend) → do what its stderr line says; never write RUNNING.
      - **`join-as-worker`** (live reducer elsewhere) → run CW-pre..CW3: this box joins as a SECOND BODY. It is NOT a refusal; do not stop to offer options.
      - **`refuse`** (only with `--reducer-only`) → HALT; get the holder from `runner-claim.sh status --agent <agent-name>` and display:
 
@@ -770,18 +772,20 @@ DONE.
      `ERROR:SID_COLLISION` cross-agent or `ERROR:SID_COLLISION_SAME_AGENT`), and on
      `SIDCOL_RC=1` (script/usage error).** Only rc=0 continues.
 
+     **CW0.6 — initialize this box.** A worker never runs `/boot`, whose Phase -2
+     init pulls `world/` and `meta/`; without it a fresh box's first SELECT dies
+     `meta tier NOT READY`:
+     Bash: `bash core/scripts/init-mind.sh <agent-name>; echo "CW06_RC=$?"`
+     **HALT on non-zero `CW06_RC`** and show its stderr: this box could not pull its
+     tiers from the store, so it cannot select goals.
+     # Rationale (WHY CW0.6): core/config/rationale/start-runner-claim-and-body-fork.md
+
      **CW1a — force-fresh the canonical WM from the shared store.** The fork must
      start from the reducer's LATEST push, not this box's read-through cache:
      Bash: `CW1A_OUT="$(bash core/scripts/owncloud-pull.sh --agent <agent-name> --only working-memory.yaml 2>&1)"; CW1A_FRESH_RC=$?; printf '%s\n' "$CW1A_OUT"; case "$CW1A_OUT" in *" local_ahead=0 "*) ;; *" local_ahead="*) [ "$CW1A_FRESH_RC" -eq 0 ] && CW1A_FRESH_RC=3 ;; esac; echo "CW1A_FRESH_RC=$CW1A_FRESH_RC"`
-     (Same sanctioned path the `/start` IDLE branch already uses, narrowed by `--only`
-     (g-115-3074) — no new writer. It REPLACES a redirect-plus-rename shell copy that
-     `bash-store-write-guard` correctly refuses (guard-996: a temp-file-then-rename IS
-     an authored raw write). Do NOT restore the copy; do NOT override the guard
-     (g-306-375). Under `STORAGE_BACKEND=local` it is a no-op by construction — the
-     local tree IS the store. Under own-cloud the local tree is a read-through CACHE
-     (guard-980), and forking a stale mirror hands the reducer a merge baseline that
-     existed on neither box; `pull_continuity` records the new baseline so the file
-     ends in-sync, not diverged (guard-4681).)
+     Do NOT restore the shell copy this pull replaced, and do NOT override
+     `bash-store-write-guard` (g-306-375).
+     # Rationale (WHY CW1a pulls, never copies): core/config/rationale/start-runner-claim-and-body-fork.md
      Non-zero `CW1A_FRESH_RC` HALTS, except `3` = `local_ahead>0`: the pull skipped a
      locally-diverged copy and exited 0 unrefreshed, and forking it is g-306-494. On
      `3` run CW1a-adopt (`load-conventions.sh working-memory`): adopt the store only on

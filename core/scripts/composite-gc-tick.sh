@@ -137,14 +137,17 @@ INTERVAL_MIN=$((10#$INTERVAL_MIN))   # base 10: a leading zero must not read as 
 # like the runner's own: honouring it would stop the tick until the clock caught up.
 if [ -f "$STAMP" ]; then
     now=$(date +%s)
-    last=$(stat -c %Y "$STAMP" 2>/dev/null || stat -f %m "$STAMP" 2>/dev/null || echo 0)
+    last=$(stat -c %Y "$STAMP" 2>/dev/null || stat -f %m "$STAMP" 2>/dev/null)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac  # unreadable: GNU `stat -f` prints a report, not an mtime
     elapsed=$(( now - last ))
     [ "$elapsed" -lt 0 ] || [ "$elapsed" -ge $(( INTERVAL_MIN * 60 )) ] || exit 0
 fi
 
 # --- Per-box lock (a stale lock is reclaimed after 2h, mirroring the siblings) --
 if ! mkdir "$LOCKDIR" 2>/dev/null; then
-    lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCKDIR" 2>/dev/null || stat -f %m "$LOCKDIR" 2>/dev/null || date +%s) ))
+    lock_mtime=$(stat -c %Y "$LOCKDIR" 2>/dev/null || stat -f %m "$LOCKDIR" 2>/dev/null)
+    case "$lock_mtime" in ''|*[!0-9]*) lock_mtime=$(date +%s) ;; esac  # vanished mid-check: fresh
+    lock_age=$(( $(date +%s) - lock_mtime ))
     [ "$lock_age" -ge 7200 ] || exit 0
     rmdir "$LOCKDIR" 2>/dev/null || rm -rf "$LOCKDIR" 2>/dev/null || true
     mkdir "$LOCKDIR" 2>/dev/null || exit 0
@@ -158,7 +161,7 @@ route_result() {
         ROUTE_REPOST_S="$REPOST_S" ROUTE_BOUND_S="$RUNNER_MAX_S" ROUTE_ELAPSED_S="$elapsed" python3 - <<'PY'
 import hashlib, json, os, re, sys, time
 
-sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.stdout.reconfigure(encoding="utf-8", errors="replace", newline="\n")  # LF: a piped Windows python writes CRLF, and "anomaly\r" posted every anomaly as a finding
 rc = int(os.environ.get("ROUTE_RC") or 0)
 bound, elapsed = int(os.environ["ROUTE_BOUND_S"]), int(os.environ["ROUTE_ELAPSED_S"])
 # timeout answers 124 when it stopped the runner; 137 is the KILL that follows a TERM the runner ignored, but any

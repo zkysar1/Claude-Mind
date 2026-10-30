@@ -11,7 +11,7 @@ guard-399 warns about ("write the corresponding bash gate or hook").
 WHY THE OBVIOUS PREDICATE IS NOT THE ONE IMPLEMENTED (measured, do not re-derive)
 --------------------------------------------------------------------------------
 The originating goal proposed: fire when the description contains the literal
-`retrieve.sh --category`. Measured 2026-08-10 (bravo, cc-05, uname -r
+`retrieve.sh --category`. Measured 2026-08-10 (bravo, uname -r
 6.8.0-136-generic) over the full live corpus -- 6,155 distinct goal records
 across pending/in-progress/blocked/completed:
 

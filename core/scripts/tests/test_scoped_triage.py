@@ -696,3 +696,190 @@ def test_emit_prints_the_triage_block(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.index("VERDICT: FAIL") < out.index("TRIAGE: 1 red(s)")
     assert "FAST TIER: DOES NOT QUALIFY" in out and "full tier is owed" in out
+
+
+# ── the two A/B arms must be this run's, in the copy's own environment () ──
+
+def _arm_tree(tmp_path, body):
+    tree = tmp_path / "t"
+    tree.mkdir()
+    (tree / "test_arm.py").write_text(textwrap.dedent(body).lstrip("\n"), encoding="utf-8")
+    return tree
+
+
+def test_an_arm_killed_before_its_report_leaves_no_stale_report(tmp_path):
+    tree = _arm_tree(tmp_path, '''
+        import time
+        def test_slow():
+            time.sleep(60)
+    ''')
+    nodeid = "test_arm.py::test_slow"
+    xml = _junit(tmp_path / "triage-head.xml", ("test_arm", "test_slow", None, "", ""))  # the last triage's
+    rc = ST.run_nodeids(tree, [nodeid], xml, tmp_path / "arm.log", timeout=3)
+    assert rc == 124 and not xml.exists()
+    with pytest.raises(ST.TriageError, match="no readable JUnit report"):
+        ST.junit_outcomes(xml, tree, [nodeid])
+
+
+def test_an_arm_runs_with_the_copys_project_root_not_the_live_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path / "live"))
+    tree = _arm_tree(tmp_path, '''
+        import os, pathlib
+        def test_root():
+            pathlib.Path("seen-root.txt").write_text(os.environ.get("PROJECT_ROOT", ""))
+    ''')
+    rc = ST.run_nodeids(tree, ["test_arm.py::test_root"], tmp_path / "arm.xml", tmp_path / "arm.log", 120)
+    assert rc == 0
+    assert (tree / "seen-root.txt").read_text() == str(tree)
+
+
+def test_a_rename_lists_both_its_old_and_its_new_path(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.invalid")
+    git("config", "user.name", "t")
+    (root / "old_name.py").write_text("VALUE = 1\n" * 20, encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    base = ST.base_commit(root, None)
+    git("mv", "old_name.py", "new_name.py")
+    assert {"old_name.py", "new_name.py"} <= set(ST.change_set(root, base, []))
+
+
+# ── the triage's own error paths () ──────────────────────────────
+
+def test_a_change_set_that_cannot_be_read_leaves_every_label_unmet(tmp_path, monkeypatch):
+    """Probe A4. base_commit answered and change_set raised, so `changed` was never
+    bound and the A/B setup died with UnboundLocalError, out of a function that
+    documents it never raises. The base alone proves nothing: every label stays
+    unmet, and the reason names the step that failed."""
+    def unreadable(*a, **k):
+        raise ST.TriageError("git diff failed (simulated)")
+
+    monkeypatch.setattr(ST, "base_commit", lambda root, since: "a" * 40)
+    monkeypatch.setattr(ST, "change_set", unreadable)
+    tri = ST.triage(tmp_path, _LOG, _junit(tmp_path / "r.xml", *_CASES), [CHANGED], None,
+                    RSS._variants, tmp_path, 60, rfs=_owned_by_everyone())
+    assert tri["reds"] and tri["qualifies"] is False
+    assert "git diff failed" in tri["problem"]
+    for red in tri["reds"]:
+        assert red["pre_existing"] is False and "git diff failed" in red["pre_existing_why"]
+        assert red["references"].startswith("cannot tell"), "no change set is not 'outside the change'"
+
+
+def test_a_worktree_add_that_times_out_leaves_no_temp_dir(repo, tmp_path, monkeypatch):
+    """Probe A8. build_base_tree cleaned up on a failed `worktree add` and on OSError
+    but not on the timeout, which leaves the ayoai-sb-* directory behind."""
+    monkeypatch.setattr(ST.tempfile, "tempdir", str(tmp_path))
+    real_git = ST._git
+
+    def add_times_out(root, *args, **kw):
+        if "add" in args:
+            raise subprocess.TimeoutExpired(["git", *args], 900)
+        return real_git(root, *args, **kw)
+
+    monkeypatch.setattr(ST, "_git", add_times_out)
+    with pytest.raises(subprocess.TimeoutExpired):
+        ST.build_base_tree(repo, _head(repo), None)
+    assert list(tmp_path.glob("ayoai-sb-*")) == []
+
+
+def test_a_wedged_git_does_not_stop_the_copy_being_removed(tmp_path, monkeypatch):
+    """remove_base_tree asked git first and nothing after it ran if git timed out:
+    each step has to run whatever the one before it did."""
+    tree = tmp_path / "ayoai-sb-x" / "t"
+    tree.mkdir(parents=True)
+    (tree / "f.txt").write_text("x", encoding="utf-8")
+
+    def wedged(root, *args, **kw):
+        raise subprocess.TimeoutExpired(["git", *args], 600)
+
+    monkeypatch.setattr(ST, "_git", wedged)
+    ST.remove_base_tree(tmp_path, tree)
+    assert not tree.parent.exists()
+
+
+def test_a_copy_that_cannot_be_removed_is_reported_not_swallowed(tmp_path, monkeypatch, capsys):
+    tree = tmp_path / "ayoai-sb-y" / "t"
+    tree.mkdir(parents=True)
+    monkeypatch.setattr(ST, "_git", lambda root, *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr(ST.shutil, "rmtree", lambda *a, **k: None)
+    ST.remove_base_tree(tmp_path, tree)
+    assert str(tree.parent) in capsys.readouterr().err
+
+
+def _real_failure(path, message, text):
+    """A JUnit report the way pytest writes it: the message attribute keeps its
+    newlines as &#10;, which a hand-built attribute string cannot (a parser folds a
+    literal newline in an attribute to a space)."""
+    from xml.etree import ElementTree as ET
+    suites = ET.Element("testsuites")
+    case = ET.SubElement(ET.SubElement(suites, "testsuite", name="pytest"), "testcase",
+                         classname="core.scripts.tests.test_w", name="test_x")
+    ET.SubElement(case, "failure", message=message).text = text
+    ET.ElementTree(suites).write(path, encoding="utf-8", xml_declaration=True)
+    return path
+
+
+def _assert_failure(tmp_path, tag, statement, cause, line):
+    """The signature of `assert proc.returncode == 0, proc.stderr` failing with this
+    cause: the message's first line is 'AssertionError: Traceback...' whatever the cause."""
+    message = f"AssertionError: Traceback (most recent call last):\n  {cause}\nassert 1 == 0"
+    text = ("def test_x():\n"
+            f">       {statement}\n"
+            "E       AssertionError: Traceback (most recent call last):\n"
+            f"E         {cause}\n"
+            "E       assert 1 == 0\n\n"
+            f"core/scripts/tests/test_w.py:{line}: AssertionError")
+    node = f"{TESTS}/test_w.py::test_x"
+    return ST.junit_outcomes(_real_failure(tmp_path / f"{tag}.xml", message, text),
+                             tmp_path, [node])[node]
+
+
+def test_two_causes_behind_one_assert_are_not_the_same_failure(tmp_path):
+    """Probe A9, the coarse half: 'same failure' was the last location plus the
+    message's FIRST line, which for an assert carrying a child's stderr is the same
+    for every cause."""
+    stmt = "assert proc.returncode == 0, proc.stderr"
+    boom = _assert_failure(tmp_path, "a", stmt, "ValueError: boom", 12)
+    other = _assert_failure(tmp_path, "b", stmt, "KeyError: 'other'", 12)
+    assert boom[0] == other[0] == "failure"
+    assert boom == _assert_failure(tmp_path, "c", stmt, "ValueError: boom", 12)  # control: same in, same out
+    assert boom[1] != other[1]
+
+
+def test_the_same_failure_at_a_shifted_line_reads_the_same_but_another_statement_does_not(tmp_path):
+    """Probe A9, the fine half: a line number moves with any edit above it, so it
+    cannot be part of what 'the same failure' means. The statement text can: a red
+    that moved from one assert to another is not the standing one."""
+    stmt = "assert proc.returncode == 0, proc.stderr"
+    here = _assert_failure(tmp_path, "a", stmt, "ValueError: boom", 12)
+    assert here == _assert_failure(tmp_path, "b", stmt, "ValueError: boom", 15)
+    other_stmt = _assert_failure(tmp_path, "c", "assert proc.stdout == '', proc.stderr",
+                                 "ValueError: boom", 20)
+    assert here[1] != other_stmt[1]
+
+
+def test_the_fail_verdict_is_printed_before_the_triage_starts(one_selected, monkeypatch, capsys):
+    """The triage runs two pytest arms, a worktree add and the queue reads: minutes.
+    main() printed nothing until it returned, so a caller that stopped waiting never
+    learned the run had FAILED. The verdict line comes first and is not printed twice."""
+    seen = {}
+
+    def slow_triage(*a):
+        seen["before"] = capsys.readouterr().out
+        return {"qualifies": False, "reason": "1 of 1 red(s) fail a condition", "problem": None,
+                "base": "abc", "reds": [], "elapsed_s": 1.0}
+
+    monkeypatch.setitem(sys.modules, "_scoped_triage", ST)
+    monkeypatch.setattr(RSS, "_triage_fail", slow_triage)
+    monkeypatch.setattr(sys, "argv", ["run-scoped-suite.py", "--changed", CHANGED, "--triage"])
+    assert RSS.main() == 1
+    after = capsys.readouterr().out
+    assert seen["before"].startswith("VERDICT: FAIL"), "the verdict waited for the triage"
+    assert "VERDICT" not in after and "TRIAGE:" in after

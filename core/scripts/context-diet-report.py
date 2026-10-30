@@ -12,7 +12,7 @@ THREE SECTIONS, and the split is not cosmetic:
 
   STATIC     deterministic from the git tree — byte-identical on every box, so it
              is the half that can be ratcheted fleet-wide without flapping.
-             (Verified 2026-08-17: cc-07 reproduced cc-09's numbers exactly.)
+             (Verified 2026-08-17: one box reproduced another's numbers exactly.)
   DYNAMIC    read from THIS session's transcript — role- and box-dependent, noisy,
              and NOT comparable across roles. See the role split below.
   READINESS  does the fixed preamble fit a 125k-token local-inference window.
@@ -20,10 +20,10 @@ THREE SECTIONS, and the split is not cosmetic:
 THE ROLE SPLIT IS THE LOAD-BEARING DESIGN POINT. A worker Body and a reducer are
 structurally different populations, not two samples of one:
 
-  - measured 2026-08-17, alpha WORKER on cc-07 (37.4h): 39 compactions / 35 closes
+  - measured 2026-08-17, alpha WORKER on one box (37.4h): 39 compactions / 35 closes
     = 0.90 closes per compaction, channel mix 14% skill-injection / 42% tool-result
     / 37% tool-input.
-  - measured 2026-08-17, alpha REDUCER on cc-04 (12.5h, per the brief): 1.6
+  - measured 2026-08-17, alpha REDUCER on another box (12.5h, per the brief): 1.6
     iterations per compaction, channel mix 39% skill-injection / 37% tool-result /
     21% tool-input.
 
@@ -366,7 +366,7 @@ def detect_role(agent: str) -> str:
     is the session named by running-session-id. MODE IS CHECKED FIRST: an
     `assistant` / `reader` session never runs the loop, so its iteration-close
     count is STRUCTURALLY zero and must not be ratcheted against a loop role.
-    Measured 2026-08-17 (alpha, cc-09): an assistant session that had served as
+    Measured 2026-08-17 (alpha): an assistant session that had served as
     a hand-driven worker Body still carried a body-manifest, was classified
     `worker`, and ratcheted 0.0 closes/compaction against the worker baseline
     of 1 -> a REGRESSED verdict from a session in which the loop never ran.

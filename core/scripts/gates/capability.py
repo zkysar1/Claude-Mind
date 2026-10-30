@@ -81,11 +81,12 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-import yaml  # type: ignore
-
 from _fileops import locked_append_jsonl  # type: ignore
 from _gate_log import log as _gate_log  # type: ignore
 from _skill_md import parse_front_matter  # type: ignore
+# libyaml-speed reads that never refuse what the pure loader read: forged-skills.yaml
+# (212 KB) is parsed on goal filings that route work (g-115-13511).
+from _yaml_load import safe_load as _yaml_safe_load  # type: ignore
 
 
 # --- Default path constants (caller may override) ----------------------------
@@ -459,7 +460,7 @@ def _load_forged_skills(world_dir) -> list:
     if not path.is_file():
         return []
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = _yaml_safe_load(path.read_text(encoding="utf-8")) or {}
         skills_map = data.get("skills") or {}
         return [{
             "source": "forged-skills.yaml",
@@ -1194,7 +1195,7 @@ def _load_noise_phrases(world_dir) -> list:
     if not path.is_file():
         return []
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = _yaml_safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception:
         return []
     raw = data.get("phrases") if isinstance(data, dict) else None

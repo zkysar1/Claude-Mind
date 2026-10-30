@@ -36,7 +36,7 @@
 #      (refused-colocated), by design ().
 #   P3 `cold-snapshot.sh --print-target` prints a [target] line — proves the
 #      guard-bearing cold_snapshot.py is on this box. A stale checkout loses it
-#      SILENTLY (cc-14, 2026-09-11: 294 commits behind, Aug-5 file, no guard).
+#      SILENTLY (a fleet box, 2026-09-11: 294 commits behind, Aug-5 file, no guard).
 #   P4 this checkout's daemon loader carries the endpoint key
 #      (_N3_ALLOWED_EXACT in mind_api/src/__main__.py) — before 2026-09-11 the
 #      flipped value reached the daemon only through a best-effort self-heal.

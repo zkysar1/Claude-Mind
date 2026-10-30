@@ -17,10 +17,10 @@ WHAT IT COSTS, MEASURED. Serial: 549-552 s on foxtrot (44-47 lanes); seven lanes
 56 s, recurring-precondition-sweep 54 s, check-tests-no-live-agent-wm 40 s,
 guardrail-pair-audit 29 s, narrative-clobber-audit 20 s). Two groups, run as three
 independent hand-runners converged on: the mutating/state lanes (group A) run
-SEQUENTIALLY in protocol order; the read-only audits (group B) run in PARALLEL, slowest
-first, so the long lanes overlap the short ones. echo measured 41 lanes in ~90 s this
-way (8 mutating in 10 s, 13 audits in 6 s, 20 ratchets/audits in 70 s); bravo 44 lanes
-in ~62 s wall at parallelism 5.
+SEQUENTIALLY in protocol order; the read-only audits (group B) run in PARALLEL, so the
+long lanes overlap the short ones (the order they start in: WHO STARTS FIRST below). echo
+measured 41 lanes in ~90 s this way (8 mutating in 10 s, 13 audits in 6 s, 20
+ratchets/audits in 70 s); bravo 44 lanes in ~62 s wall at parallelism 5.
 
 BOUNDED, NOT HOPED-FOR. iteration-open kills a stage at 180 s and then reports the
 WHOLE stage BLIND, which would discard every finding the lanes had already produced. So
@@ -31,6 +31,21 @@ silent omission (guard-1760) -- and both degrade `completeness`, so a slow box r
 `partial`, never `complete`. That is the bound g-115-7844 asked for (its --apply rc=124
 on WSL2 came from an unbounded wrapper): the new stage cannot extend a run past its
 own budget plus kill latency.
+
+WHO STARTS FIRST (g-115-13278). Slowest-first alone starved the same tail every run: on
+a 4-slot box the slow lanes held three slots to the deadline and the ~28 quick lanes
+behind them were never started (control: those 28 lanes alone finished in 25 s). Two
+rules now decide the start. (1) ROTATION: a lane dropped over budget in the runs just
+before leads group B, most runs in a row first, then the slowest first among the rest.
+A lane not reached in one run is first in line in the next, and a run where a lane got a
+slot (executed, or started and went BLIND) ends its streak. (2) A lane is NOT STARTED
+when its own `est_s` exceeds the time left: it would be killed at the deadline and read
+BLIND, which a crash cannot be told from. It is dropped instead, the cause named. Every
+over-budget drop carries `consecutive` (runs in a row) and prints that count in its
+reason, so a lane that stays dark reads as a lane that stays dark, not as a routine
+partial. A lane whose `est_s` exceeds the whole budget never starts here at all: it needs
+its own cadence and budget. Raising `_BUDGET_S` is not the remedy, and cannot pass
+iteration-open's 180 s stage kill.
 
 OUTPUT IS BOUNDED TOO. One lane (hardcoded-scope-audit) overflowed a 300 KB capture
 cap and came back as unparseable JSON, blinding the whole hand-run. Each lane's stdout
@@ -93,6 +108,10 @@ row carries the dropped / blind / held lanes WITH reasons, the executed names, t
   note named as not built). The NEXT apply reads the newest earlier `deferrable-battery-
   end` row from that same log and prints changed lanes first, unchanged lanes as
   one-line rows: a standing finding is a diff, not a repetition.
+* `lane_ms` -- every lane that STARTED, with its wall milliseconds (g-115-13278). A lane's
+  `est_s` was measured on one box and other boxes read slower; this is the per-box figure,
+  readable from the log with no hand rerun. A BLIND lane killed at the deadline shows the
+  whole window it held.
 * the CLASSIFIER (classify_shortfall) reads stored data ALONE -- a `precheck-end` row
   plus the newest `deferrable-battery-end` row -- and explains any apply where
   tail_considered > tail_executed and sweeps_dropped == 0 (the 2026-10-07T01:08:22
@@ -115,6 +134,7 @@ Invocation: `bash core/scripts/precheck-deferrable-battery.sh [--apply] [--json]
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures as _cf
 import datetime as _dt
 import json
@@ -136,8 +156,13 @@ _METER = "aspirations-precheck-budget-meter.sh"
 _BUDGET_S = 100
 # Parallel read-only lanes. echo used 3, bravo 5; 4 is the middle of two measured runs.
 _JOBS = 4
-# A lane is not worth STARTING with less than this left: it would be killed at once.
+# A lane is not worth STARTING with less than this left: it would be killed at once. A
+# slower lane needs its own `est_s` left (see `_exec_lane`).
 _MIN_START_S = 3
+# How many of the newest `deferrable-battery-end` rows are read to find the lanes the
+# runs just before dropped over budget (): they lead this run, and a streak of
+# drops is counted over these rows, so it reads at most this many runs back.
+_ROTATION_ROWS = 24
 # Bytes of one lane's stdout the battery will PARSE. hardcoded-scope-audit's body measured
 # 398 KB here (144 KB in the digest's day, 300 KB overflowed a hand-runner's capture), so
 # the cap sits well above the largest measured lane; a lane over it is BLIND with the cause
@@ -155,7 +180,8 @@ _IDS_SHOWN = 8
 # the meter's `sweep_tier()` key, which is why it is never derived from the script.
 #
 #   group      "A" sequential in protocol order (state-changing lanes), "B" parallel
-#              read-only audits scheduled slowest-first by `est_s`
+#              read-only audits: lanes dropped in the runs just before lead, then
+#              slowest-first by `est_s`
 #   args       the invocation WITHOUT any apply flag
 #   apply_args appended only in --apply mode (a lane with none runs identically in both)
 #   dry_args   appended only OUTSIDE --apply: the lane's own non-recording flag. A
@@ -164,9 +190,21 @@ _IDS_SHOWN = 8
 #   apply_only the lane has NO non-recording form (measured: its script has no
 #              --dry-run), so outside --apply it is HELD rather than silently recording
 #   timeout    hard per-lane cap, further clamped to the remaining budget
-#   est_s      measured typical seconds, ONLY used to order group B (slowest first)
+#   est_s      measured wall seconds with four lanes running together, on one box (name its
+#              hostname and `uname -r` beside the figure). It orders group B (slowest first,
+#              after the rotation) AND is the time a lane needs left to be STARTED at all
 #   hold       the lane is registered and named but NOT run; the reason is printed
 #   covers     tier-table rows this lane accounts for when it is not 1:1 (cadence)
+#
+# est_s PROVENANCE (). Measured 2026-10-28 on one fleet box (its hostname is in that
+# goal's progress note; `uname -r` 6.8.0-142-generic, 20 CPUs, load average 9-14): four lanes
+# at once through `_run_script`, two runs. est_s is the larger of the two, rounded up to 5:
+# dropped-field-audit 67.3 s and 57.9 s (54.6 s solo), displaced-id-audit 51.7 s and 46.7 s,
+# stalled-goal-ratchet --dry-run 21.4 s and 19.3 s (23.8 s solo). Other boxes read slower (the
+# module docstring's 141 s and 56 s are foxtrot's), so on them a lane near its est_s can still
+# be killed BLIND. Not measured, est_s unchanged: domain-term-ratchet (apply-only, no
+# non-recording form) and recurring-precondition-sweep's apply form (its --dry-run form took
+# 0.3 s and 0.2 s).
 def _lane(name, phase, script, *args, group="B", timeout=120, est_s=3,
           apply_args=(), dry_args=(), apply_only=False, hold=None, covers=None,
           meter=True):
@@ -247,7 +285,7 @@ LANES = (
     _lane("guardrail-pair-audit", "0.5k.10", "guardrail-pair-audit.sh",
           timeout=90, est_s=12),
     _lane("dropped-field-audit", "0.5k.11", "dropped-field-audit.py",
-          timeout=170, est_s=60),
+          timeout=170, est_s=70),
     _lane("unchecked-write-ratchet", "0.5k.12", "unchecked-write-ratchet.sh",
           apply_only=True),
     _lane("tree-last-updated-drift-check", "0.5k.13", "tree-last-updated-drift-check.py"),
@@ -257,12 +295,12 @@ LANES = (
           timeout=90, est_s=15),
     _lane("embedded-python-audit", "0.5k.16", "embedded-python-audit.py"),
     _lane("tree-adjudication-scan", "0.5k.17", "tree-adjudication-scan.py"),
-    _lane("displaced-id-audit", "0.5k.18", "displaced-id-audit.py", timeout=90, est_s=25),
+    _lane("displaced-id-audit", "0.5k.18", "displaced-id-audit.py", timeout=90, est_s=55),
     _lane("repo-hygiene-sweep", "0.5k.19", "repo-hygiene-sweep.sh", est_s=60,
           hold="held until g-115-8556 lands (guard-5885); the table Invocation is the "
                "manual path"),
     _lane("stalled-goal-ratchet", "0.5k.20", "stalled-goal-ratchet.sh",
-          timeout=150, est_s=40, dry_args=("--dry-run",)),
+          timeout=150, est_s=25, dry_args=("--dry-run",)),
     _lane("domain-term-ratchet", "0.5k.21", "domain-term-ratchet.sh",
           timeout=150, est_s=60, apply_only=True),
     _lane("domain-leak-marker-ratchet", "0.5k.22", "domain-leak-marker-ratchet.sh",
@@ -698,10 +736,14 @@ def _judge(lane, res):
 
 # --- the run -------------------------------------------------------------------
 def _exec_lane(lane, runner, apply, deadline, clock):
-    """Run one lane (thread-safe: no meter, no report mutation). Honors the deadline."""
+    """Run one lane (thread-safe: no meter, no report mutation). Honors the deadline.
+
+    A lane whose own `est_s` no longer fits the time left is NOT started: it would be
+    killed at the deadline and read BLIND, which a crash is byte-identical to. Dropped
+    instead, the cause is named and the next run leads with it (g-115-13278)."""
     remaining = deadline - clock()
-    if remaining < _MIN_START_S:
-        return {"state": "over-budget"}
+    if remaining < max(_MIN_START_S, lane["est_s"]):
+        return {"state": "over-budget", "left_s": max(0, int(remaining))}
     argv = [lane["script"], *lane["args"],
             *(lane["apply_args"] if apply else lane["dry_args"])]
     t0 = clock()
@@ -776,15 +818,16 @@ def _emit(report, as_json):
 
 
 # --- the persisted end record + the signature diff () -----------------
-def _newest_battery_end(drop_log):
-    """The newest `deferrable-battery-end` row in the drop log, or None.
+def _recent_battery_ends(drop_log, limit):
+    """The newest `limit` `deferrable-battery-end` rows in the drop log, NEWEST FIRST
+    ([] when there are none or the log cannot be read).
 
     File order is append order for this event (one writer: this battery, on the
     reducer). Corrupt lines are skipped, not fatal -- the log also carries the
     meter's rows, which are not this shape."""
     if drop_log is None or not drop_log.is_file():
-        return None
-    newest = None
+        return []
+    newest = collections.deque(maxlen=limit)
     try:
         with drop_log.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -796,10 +839,29 @@ def _newest_battery_end(drop_log):
                 except Exception:
                     continue
                 if isinstance(rec, dict) and rec.get("event") == _END_EVENT:
-                    newest = rec
+                    newest.append(rec)
     except OSError:
-        return None
-    return newest
+        return []
+    return list(reversed(newest))
+
+
+def _drop_streaks(rows):
+    """Per lane, in how many runs in a row (newest first, `rows` as `_recent_battery_ends`
+    returns them) it was dropped over budget (g-115-13278).
+
+    Only a run where the lane got a slot -- executed, or started and went BLIND -- ends
+    its streak. A run that does not say the lane was dropped over budget says nothing else
+    about it: a narrower `--only` run, a lane held in dry mode, a meter drop. Those are
+    stepped over, so a dry run does not erase the starvation an apply left behind."""
+    streak, ended = collections.Counter(), set()
+    for row in rows:
+        for d in row.get("dropped") or []:
+            if (isinstance(d, dict) and "over budget" in str(d.get("reason", ""))
+                    and d.get("name") not in ended):
+                streak[d.get("name")] += 1
+        ended.update(row.get("executed") or [])
+        ended.update(b.get("name") for b in row.get("blind") or [] if isinstance(b, dict))
+    return dict(streak)
 
 
 def _sig_diff(prev_sigs, now_sigs):
@@ -842,6 +904,7 @@ def _persist_battery_end(report, env, errors):
         "blind": report["blind"],
         "held": report["held"],
         "sigs": sigs,
+        "lane_ms": {r["name"]: r["ms"] for r in report["lanes"] if "ms" in r},
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -956,6 +1019,10 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
         return 0
 
     errors = []
+    # The earlier runs' end rows are read BEFORE the clock starts, so the read is not
+    # charged to the lane budget: they are the signature diff's base AND the rotation's input.
+    recent = _recent_battery_ends(_drop_log_path(env), _ROTATION_ROWS)
+    streaks = _drop_streaks(recent)
     t_start = clock()
     deadline = t_start + budget
     chosen = [l for l in LANES
@@ -984,14 +1051,23 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
         to_run.append(lane)
 
     group_a = [l for l in to_run if l["group"] == "A"]
-    group_b = sorted((l for l in to_run if l["group"] == "B"), key=lambda l: -l["est_s"])
+    # Lanes dropped over budget in the runs just before lead (most runs in a row first), then
+    # the slowest first: a lane not reached in one run is first in line in the next.
+    group_b = sorted((l for l in to_run if l["group"] == "B"),
+                     key=lambda l: (-streaks.get(l["name"], 0), -l["est_s"]))
 
     def _record(lane, res):
         row = {"name": lane["name"], "state": res["state"]}
         if res["state"] == "over-budget":
+            n = streaks.get(lane["name"], 0) + 1
+            why = f"over budget ({budget}s) — not started"
+            if res["left_s"] >= _MIN_START_S:
+                why += f": est_s {lane['est_s']}s exceeds the {res['left_s']}s left"
+            if n > 1:
+                why += f"; dropped {n} runs in a row"
             report["dropped"].append({
-                "name": lane["name"], "phase": lane["phase"],
-                "reason": f"over budget ({budget}s) — not started"})
+                "name": lane["name"], "phase": lane["phase"], "reason": why,
+                "consecutive": n})
             report["lanes"].append(row)
             return
         row.update({"rc": res["rc"], "ms": res["ms"],
@@ -1065,7 +1141,7 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
     # append order for this event -- one writer, the reducer). A log with no earlier
     # row is a FIRST apply: every lane with a signature is new, and new is a change,
     # so it prints first.
-    prev = _newest_battery_end(_drop_log_path(env))
+    prev = recent[0] if recent else None
     if prev is not None:
         report["prev_checked_at"] = prev.get("checked_at")
     report["sig_diff"] = _sig_diff((prev or {}).get("sigs") or {}, report["sigs"])

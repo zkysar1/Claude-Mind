@@ -191,7 +191,7 @@ def _audit_allowlist_for(strategy_file, audit_only_fields):
     ::_audit_allowlist_for exactly (guard-130; the two files may not import
     each other — core/BOUNDARY.md).
 
-    WHY (g-115-6413, measured 2026-08-17 on cc-02). `strategy_file` is stored
+    WHY (g-115-6413, measured 2026-08-17 on a fleet box). `strategy_file` is stored
     VERBATIM from the caller: the CLI writes `args.file` (cmd_monitor) and the
     daemon writes `body["file"]` (register) with no normalization anywhere. The
     live registrar is `meta-yaml.py::cmd_set`, which gates on a SUBSTRING test

@@ -191,7 +191,7 @@ def count_agent_completions(world_dir: Path, agent_dir: Path, agent_name: str) -
     `aspirations-archive.jsonl` as part of ordinary lifecycle, so a live-store-only
     count measures a population whose members exit on their own: it would SAWTOOTH
     DOWNWARD every time archival runs, reporting a competence REGRESSION no
-    behaviour caused. Measured on cc-08 2026-08-26: 2,372 completed goals in the
+    behaviour caused. Measured on a fleet box 2026-08-26: 2,372 completed goals in the
     archive against 555 live -- a live-only count sees 19% of the history.
     """
     # The eager pull never re-pulls an archive, so refresh before counting

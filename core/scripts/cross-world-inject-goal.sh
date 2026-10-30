@@ -35,7 +35,10 @@
 #   --category <cat>      Goal category (default: cross-world-signal)
 #   --reason <text>       Why this injection is happening (required; G5 provenance)
 #   --shared              Mark artifact as Shared (required; G1 default-Vault)
-#   --target-aspiration <id>  Standard aspiration for selector-visible goal (default: asp-115)
+#   --target-aspiration <id>  Standard aspiration for the selector-visible goal. Default: resolved
+#                             in the TARGET world (its deployment-routing catch-all, else the first
+#                             of its live candidates), never from this world. Either way it must
+#                             EXIST in the target store; otherwise exit 4 and nothing is written.
 #                             Layer 1 fix: injects goal in g-{N}-{seq} format, visible to selector.
 #   --dry-run             Print what would be written; do not write
 #   --help                Show this help
@@ -124,7 +127,7 @@ ORIGIN="${ORIGIN_AGENT}@${ORIGIN_ENV}"
 # ── Constants ────────────────────────────────────────────────────────────────
 M2_RATE_LIMIT=3          # G4: max goal injections per source per 24h per target
 LOCK_TIMEOUT_TRIES=50    # 50 × 100ms = 5s max wait for file lock
-TARGET_ASPIRATION="asp-115"  # Layer 1: default standard aspiration for selector-visible goal
+TARGET_ASPIRATION=""     # Layer 1 target: --target-aspiration, else resolved in the TARGET world (below)
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 usage() {
@@ -159,7 +162,10 @@ GUARDRAILS (automatic — no opt-in required):
   G5: Stamps cross_world_origin, cross_world_reason, cross_world_timestamp
 
 OPTIONS:
-  --target-aspiration <id>  Standard aspiration for the selector-visible goal (default: asp-115).
+  --target-aspiration <id>  Standard aspiration for the selector-visible goal. Default: resolved in
+                            the TARGET world (its deployment-routing catch-all, else its first live
+                            candidate), never from this world. It must EXIST in the target store,
+                            else exit 4 and nothing is written (no audit record either).
                             Defense-in-depth (Layer 1): the asp-xw-* record's goals[]
                             is ALREADY selector-visible (goal-selector collect_candidates
                             iterates it + scores via live effective_counts), but the goal
@@ -363,6 +369,58 @@ ASP_FILE="$TARGET_DIR/aspirations.jsonl"
 # enforced invariant; tightening it means moving this call inside the lock.
 check_rate_limit "$ASP_FILE"
 
+# ── Target aspiration: resolved in the TARGET world, asserted present BEFORE any write
+# The default used to be a literal naming the UPSTREAM deployment's queue, so against
+# any peer that lacked it Write [1] appended the audit record and Write [2] then
+# failed `not found`: a dangling record in a world this box does not own (g-115-4216
+# site 5). Two rules replace that.
+#   1. The default comes from the TARGET world's own data, through the shared accessor
+#      (escalation-target.sh --world-dir). Never this world's resolver, and no fallback
+#      id when it finds nothing: an id that is right here is a wrong write there.
+#   2. Whatever the id's origin, it must exist in the target store BEFORE the first
+#      write. Same predicate Write [2] applies (id match + a goals key), moved ahead
+#      of Write [1] so a refusal leaves the peer untouched. Exit 4, distinct from 3
+#      (peer not hosted) and 1 (generic), so a caller can branch on it.
+# The refusals print different text on purpose (guard-2586): "the peer names nothing",
+# "the resolver could not run" and "the id is not in the store" are different faults.
+TARGET_ASPIRATION_VIA="--target-aspiration flag"
+if [ -z "$TARGET_ASPIRATION" ]; then
+    _et_rc=0
+    TARGET_ASPIRATION="$(bash "$SCRIPT_DIR/escalation-target.sh" --world-dir "$TARGET_DIR" --asp)" || _et_rc=$?
+    if [ "$_et_rc" -ne 0 ]; then
+        {
+            if [ "$_et_rc" -eq 4 ]; then
+                echo "ERROR: the target world names no live aspiration to file under: $TARGET_DIR"
+            else
+                echo "ERROR: could not resolve a target aspiration in the target world (accessor rc=$_et_rc): $TARGET_DIR"
+            fi
+            echo "  Nothing was written. Pass --target-aspiration <id> naming one that exists there."
+        } >&2
+        exit 4
+    fi
+    TARGET_ASPIRATION_VIA="resolved in the target world"
+fi
+if ! $PYLAUNCH -c "
+import json, sys
+asp_file, target = sys.argv[1], sys.argv[2]
+try:
+    with open(asp_file, 'r', encoding='utf-8') as fh:
+        for line in fh:
+            try:
+                rec = json.loads(line.strip())
+            except Exception:
+                continue
+            if isinstance(rec, dict) and rec.get('id') == target and 'goals' in rec:
+                sys.exit(0)
+except OSError:
+    pass
+sys.exit(1)
+" "$ASP_FILE" "$TARGET_ASPIRATION"; then
+    echo "ERROR: target aspiration $TARGET_ASPIRATION ($TARGET_ASPIRATION_VIA) is not in the target store: $ASP_FILE" >&2
+    echo "  Nothing was written." >&2
+    exit 4
+fi
+
 # ── Build the injected records ────────────────────────────────────────────────
 TIMESTAMP="$(date +%Y-%m-%dT%H:%M:%S)"
 ID_SLUG="$(date +%Y%m%dT%H%M%S)"
@@ -453,7 +511,7 @@ if [ "$DRY_RUN" = "true" ]; then
     echo "    cross_world_audit_ref: $ASP_ID"
     echo ""
     echo "Audit asp ID  : $ASP_ID"
-    echo "Target asp    : $TARGET_ASPIRATION (Layer 1 selector-visible goal)"
+    echo "Target asp    : $TARGET_ASPIRATION ($TARGET_ASPIRATION_VIA; present in the target store; Layer 1 selector-visible goal)"
     echo "G2 sandbox    : true + injected_by=$ORIGIN"
     echo "G3 approval   : participants=[agent,user]"
     echo "G4 rate-limit : checked (cap $M2_RATE_LIMIT/24h)"

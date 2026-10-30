@@ -13,7 +13,7 @@ ONLY in the object store.
 
 Before the 2026-09-14 cutover that was still safe: `transcript_archive.py` wrote
 to AWS, so AWS held the only copy and it was off-site by construction. The
-cutover repointed it at the basement store. Measured 2026-09-16 (bravo, cc-13):
+cutover repointed it at the basement store. Measured 2026-09-16 (bravo):
 every one of the 12 machines' last AWS-side transcript write is 2026-09-14
 18:13-19:16Z, and MinIO has since accumulated objects with no off-box copy at
 all. A single-drive loss on the basement box takes them.

@@ -103,7 +103,7 @@ _AUDIT_FIELD_BOUNDARY = ("[", ".", "_")
 def _is_audit_only_field(field, allowlist) -> bool:
     """True when `field` is an allowlisted append-only key, or a sub-part of one.
 
-    WHY THIS EXISTS HERE (g-115-5305, measured 2026-08-08 on cc-07). g-115-4552
+    WHY THIS EXISTS HERE (g-115-5305, measured 2026-08-08 on a fleet box). g-115-4552
     replaced the exact-match test `field in file_audit` with this boundary match
     in the CLI copy ONLY. Under the daemon-only architecture
     (.claude/rules/no-python-cli-fallback.md) `meta-backpressure.sh` routes every
@@ -181,7 +181,7 @@ def _audit_allowlist_for(strategy_file, audit_only_fields) -> list:
     is inert in production (guard-2323 / guard-547; that exact divergence is
     what g-115-5305 fixed one expression below this one).
 
-    WHY (g-115-6413, measured 2026-08-17 on cc-02). `strategy_file` is stored
+    WHY (g-115-6413, measured 2026-08-17 on a fleet box). `strategy_file` is stored
     VERBATIM from the caller: the CLI writes `args.file` (cmd_monitor) and this
     module writes `body["file"]` (register) with no normalization anywhere. The
     live registrar is `meta-yaml.py::cmd_set`, which gates on a SUBSTRING test

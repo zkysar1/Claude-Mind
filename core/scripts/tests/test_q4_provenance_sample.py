@@ -22,8 +22,11 @@ the heuristic a day a test turns red rather than a silent behaviour change
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -149,6 +152,23 @@ def test_OUTCOME_1_q4_is_WIRED_into_the_verify_skill():
     assert "phase_progress.q4_passed" in skill
     # prior_checks must list the key, or a resumed verify re-runs Q4 forever.
     assert "`q4_passed`" in skill
+
+
+def test_the_verify_skill_states_the_post_compaction_remedy_where_Q4_is_run():
+    """ outcome 2. Nine reports from five agents rediscovered the remedy
+    although rb entries and a guardrail held it: a store entry is read only if someone
+    retrieves it before the action (sig-55). So the skill states it at the pre-flight
+    call and at the Q4 step. The skill is a Tier-1 ratchet file (it may not grow), so the pins are short
+    distinctive phrases on whitespace-normalised text, not the sentences."""
+    skill = (SCRIPTS.parent.parent / ".claude" / "skills" /
+             "aspirations-verify" / "SKILL.md").read_text(encoding="utf-8")
+    norm = lambda s: " ".join(s.split())  # noqa: E731 - the file hard-wraps at ~80 cols
+    preflight = norm(skill.split("### Mechanical Pre-flight", 1)[1]
+                     .split("### Scripted Check Evaluation", 1)[0])
+    assert "run `retrieve.sh` first, whatever `checks` holds" in preflight, preflight
+    q4 = norm(skill.split("**Q4 ENTITY-FACT PROVENANCE**", 1)[1].split("### Standard Checks", 1)[0])
+    assert "A compaction empties the manifest" in q4, q4
+    assert "Read each cited file whole again" in q4, q4
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +326,22 @@ def test_an_unreadable_manifest_yields_SKIPPED_and_says_why(tmp_path, monkeypatc
     assert result["verdict"] != "pass"
     assert "NOT a pass" in result["skip_reason"]
     assert result["sampled_count"] == 1
+
+
+def test_the_empty_manifest_skip_names_the_compaction_and_its_remedy(tmp_path, monkeypatch):
+    """. The SKIPPED line is read at the moment of action, which a store
+    entry is not (sig-55), so the remedy is IN it. The pins are the shortest distinctive
+    prefix of each clause (guard-3981), so a rewording that keeps the instruction passes
+    and one that drops a clause fails. Sibling guards the remedy must satisfy
+    (guard-2237): a ranged read never counts (guard-6205), so it says "no offset or limit"."""
+    art = _write(tmp_path, "art.md",
+                 "Acme Corporation reported revenue of 4.2 billion in 2024,\n"
+                 "per https://example.invalid/some-url.\n")
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate", lambda sid: None)
+    reason = run("g-357-44", [str(art)], n=5, session_id="x")["skip_reason"]
+    assert "A compaction empties it too" in reason, reason
+    assert "run the verification retrieve.sh" in reason, reason
+    assert "no offset or limit" in reason, reason
 
 
 def test_the_cli_exit_code_is_the_answer(tmp_path):
@@ -958,3 +994,111 @@ def test_REGRESSION_analyze_reports_unadjudicable_for_both_citation_styles():
         text, retrieved=lambda k, v: False,
         expressible=expressible_predicate("any-sid")))
     assert kinds == ["unadjudicable-citation", "unadjudicable-citation"], kinds
+
+
+# ---------------------------------------------------------------------------
+# THE COMPACTION CYCLE () — Q4 reads the manifest that every compaction
+# empties, so its verdict follows what was read AFTER the last clear
+# ---------------------------------------------------------------------------
+
+_CYCLE_SID = "d4d4d4d4-0000-4000-8000-000000010759"
+# Two real in-scope files (the recorder covers core/config): the one the artifact
+# cites, and an unrelated one a session reads after the clear.
+_CYCLE_CITED = "core/config/conventions/board.md"
+_CYCLE_OTHER = "core/config/conventions/session-state.md"
+_CYCLE_ART = ("Widget Industries employs 12,000 people across its plants, "
+              f"per {_CYCLE_CITED}.\n")
+
+
+@contextmanager
+def _compaction_cycle(tmp_path):
+    """Yield (record, clear, verdict, cr) over a throwaway agent whose ONE bound
+    session owns a per-session tracker, the layout every bound session has since
+    g-115-11179. Record and clear are the real context-reads.py CLI, the verdict is
+    the real q4-provenance-sample.py in the production call shape (MIND_SID in the
+    env, no --session-id). `context-reads-clear.sh` is a one-line exec of the `clear`
+    call made here, which is the call sessionstart-orchestrator.sh Step 2.9 makes on
+    every compact resume, so its effect is reproduced without a shell. The agent is
+    torn down in finally and named by pid so two concurrent runs cannot collide.
+    Measured first by hand against the same code on 2026-10-27 (rationale
+    verify-check-unevaluatable.md, Q4 Trap 6)."""
+    root = SCRIPTS.parent.parent
+    name = "_q4_compaction_cycle_%d_agent_" % os.getpid()
+    adir = root / "agents" / name
+    art = _write(tmp_path, "art.md", _CYCLE_ART)
+    try:
+        (adir / "session").mkdir(parents=True, exist_ok=True)
+        # newline="" (guard-1688): the shell layer sources this conf.
+        (adir / "local-paths.conf").write_text(
+            "WORLD_PATH=\nMETA_PATH=\n", encoding="utf-8", newline="")
+        sdir = adir / "sessions" / _CYCLE_SID
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "binding.yaml").write_text(
+            f"session_id: {_CYCLE_SID}\nagent: {name}\nmode: assistant\n"
+            "started_at: '2026-01-01T00:00:00'\nstarted_by: test\n",
+            encoding="utf-8", newline="")
+        env = dict(os.environ)
+        for k in ("BODY_WM_PATH", "BODY_ROLE", "MIND_GOAL_ID", "MIND_RETRIEVAL_AUTO"):
+            env.pop(k, None)   # guard-1515: the launching shell's Body must not steer this
+        env.update(MIND_AGENT=name, MIND_SID=_CYCLE_SID, STORAGE_BACKEND="local")  # guard-955
+
+        def cr(*args):
+            p = subprocess.run([sys.executable, str(SCRIPTS / "context-reads.py"), *map(str, args)],
+                               capture_output=True, text=True, env=env, cwd=str(root), timeout=60)
+            assert p.returncode == 0, f"context-reads {args[0]} rc={p.returncode}: {p.stderr[-400:]}"
+
+        def record(rel, partial=False):
+            cr("record", "--session-id", _CYCLE_SID, *(["--partial"] if partial else []), root / rel)
+
+        def clear():
+            cr("clear", "--session-id", _CYCLE_SID)
+
+        def verdict():
+            p = subprocess.run([sys.executable, str(SAMPLER_CLI), "--goal", "g-115-10759",
+                                "--artifact", str(art), "--json"],
+                               capture_output=True, text=True, env=env, cwd=str(root), timeout=120)
+            d = json.loads(p.stdout)
+            assert (p.returncode == 1) == (d["verdict"] == "fail"), (p.returncode, d["verdict"])
+            return d["verdict"], [f["kind"] for f in d["findings"]], d["provenance_manifest"]
+
+        yield record, clear, verdict, cr
+    finally:
+        if adir.name == name and adir.is_dir():
+            shutil.rmtree(adir, ignore_errors=True)
+
+
+def test_q4_provenance_a_compaction_skips_Q4_then_fails_a_citation_read_before_it(tmp_path):
+    """ outcome 1: the false-FAIL hazard, reproduced, and cleared by the
+    remedy. The first assertion is the positive control (guard-4166): the instrument
+    CAN pass on this artifact, so every later non-pass is the manifest's doing."""
+    with _compaction_cycle(tmp_path) as (record, clear, verdict, _cr):
+        record(_CYCLE_CITED)
+        assert verdict() == ("pass", [], "readable"), "control: the cited file was read whole"
+        clear()   # the resume after a compaction
+        assert verdict() == ("skipped", [], "unreadable-or-empty"), (
+            "nothing fetched since the clear: Q4 must SKIP, never pass")
+        record(_CYCLE_OTHER)   # ANY one whole read of an unrelated in-scope file re-arms the check
+        assert verdict() == ("fail", ["decorative-citation"], "readable"), (
+            "the hazard: the cited file was read before the clear and no longer counts")
+        record(_CYCLE_CITED)
+        assert verdict() == ("pass", [], "readable"), "the remedy: re-Read the cited file whole"
+
+
+def test_q4_provenance_only_a_whole_read_after_the_last_clear_counts_in_any_order(tmp_path):
+    """The second half of the measurement: what does and does not re-arm or satisfy
+    the check after a clear. A retrieval arms it and vouches for no file (guard-6848);
+    a ranged read neither arms it nor clears a citation (guard-6205)."""
+    with _compaction_cycle(tmp_path) as (record, clear, verdict, cr):
+        record(_CYCLE_CITED)
+        clear()
+        cr("record-prov", "--session-id", _CYCLE_SID, "--kind", "retrieval", "framework verification")
+        assert verdict() == ("fail", ["decorative-citation"], "readable"), (
+            "one retrieve.sh-shaped row arms the check; it vouches for no file")
+        record(_CYCLE_CITED)
+        assert verdict() == ("pass", [], "readable"), "retrieval first, THEN the whole read"
+        clear()
+        record(_CYCLE_CITED, partial=True)
+        assert verdict() == ("skipped", [], "unreadable-or-empty"), "a ranged read alone arms nothing"
+        record(_CYCLE_OTHER)
+        assert verdict() == ("fail", ["decorative-citation"], "readable"), (
+            "a ranged read of the cited file never clears its citation")

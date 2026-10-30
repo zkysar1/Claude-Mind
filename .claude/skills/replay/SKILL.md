@@ -598,6 +598,8 @@ the safety net that hard-stops cycling even if this encoding step is skipped.
 
 When a strategy is recalled during replay, it enters a reconsolidation window. The strategy becomes temporarily "labile" — updatable based on new evidence.
 
+**Per-pick encoded-ness labels** (STATED / NEIGHBOUR-ONLY / NOT ENCODED — the verdict words are defined in the readings ledger; codifying them is g-115-12626). Before ANY such label is written, a delegate's rows included, search the FULL id of each replayed record as an exact string over the complete rows of both memory stores (guardrails and reasoning bank) and read each hit whole: the text that states the lesson is often an `action_hint` or an amendment that a title or rule scan never shows, so a label that a citing entry contradicts is wrong. Then follow the record's own forward pointers; rb-13272 carries the rest of the test.
+
 ```
 For each strategy referenced during replay:
   1. Read the strategy's current state from node articles at any tree depth

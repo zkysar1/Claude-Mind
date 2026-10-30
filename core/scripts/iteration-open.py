@@ -5,7 +5,7 @@ iteration: `iteration-close.sh --phase verify|state-update|learning-gate|
 productivity-check` is bash-driven with a small LLM contribution, and
 Skill(aspirations-verify/state-update/learning-gate) were invoked 0 times in 25h
 without harm. The FRONT half is the outlier -- 41 lanes still driven by a
-174 KB SKILL.md, invoked in 12 of 52 iterations over 25h. Measured on the cc-04
+174 KB SKILL.md, invoked in 12 of 52 iterations over 25h. Measured on a fleet box's
 reducer transcript (session ed59f154, 6 days, 203 autocompacts): what survives
 compaction is what a SCRIPT enumerates (orchestrator-entry-battery 95%,
 precheck-sentinel-battery 80%), what dies is what the LLM must remember to READ
@@ -143,7 +143,7 @@ def _crumb(msg):
     120s default), the process is killed before a single byte of that report is
     written, and BOTH of the wrapper's own alarms — `wrapper_failed` and `SILENT
     RUN — ZERO bytes` — are downstream of the kill and never execute. Measured on
-    cc-08 2026-08-31: a clean run emitted stdout 2,648 bytes / stderr 0 bytes, so
+    2026-08-31: a clean run emitted stdout 2,648 bytes / stderr 0 bytes, so
     there was nothing whatsoever to distinguish "killed at 68s" from "ran clean".
     Zero bytes on both streams is exactly what a quiet clean pass looks like.
 
@@ -264,6 +264,8 @@ STAGES = (
             "board-ask-age-check",
             #  u5, registered in the same change as the battery lane.
             "pending-questions-migrate",
+            # , registered in the same change as the battery lane.
+            "tree-write-conflict-check",
         ),
         # Count re-derived from the tuple, never re-typed: the sibling battery's
         # own docstring records seven stale "five lanes" claims from doing that.
@@ -468,7 +470,7 @@ def _meter(action, runner, sweep=None):
     REFUSED ON A WORKER BODY, and this is not a courtesy. The state file is
     `agents/<agent>/session/precheck-budget-state.json` -- agent-wide, and MEASURED
     SYNCABLE (owncloud_sync._is_machine_local returns False for it, checked
-    2026-08-17 on cc-07). `end` UNLINKS that file. So a worker Body running this
+    2026-08-17 on a fleet box). `end` UNLINKS that file. So a worker Body running this
     battery would destroy the REDUCER's in-flight meter session cross-box, and the
     damage lands on precheck-gap-check's stamps -- the very signal outcome 2 of
     this goal measures. Same family as the standing rule that a worker Body must

@@ -200,6 +200,12 @@ ALLOWED_PREFIXES = (
     # The domain script now stamps `detector:<its-name>:{since}`, so core stays
     # domain-free and its window discriminator survives the write.
     "detector:",                # infer -> cycle-detector (automated detectors, detector:<name>[:<key>])
+    # The residual-work gate's Layer-D successor (gates/residual_work.py
+    # build_successor_goal stamps residual:<parent-goal-id>). It appended
+    # directly and was never in this tuple, so it skipped routing and landed
+    # with goal_source null; now routed like any filing (2026-10-28). Locked
+    # with the cycle-detector branch in _goal_source.infer().
+    "residual:",                # infer -> cycle-detector (residual-work gate successor)
     "investigation:",           # infer -> agent-self (sibling of investigate:)
     "apply:",                   # infer -> agent-self (Apply decomposition goals)
     "brief:",                   # infer -> agent-self (analyst briefs)

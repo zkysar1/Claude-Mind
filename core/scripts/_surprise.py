@@ -99,7 +99,7 @@ def compute_surprise(outcome, confidence):
     confidence ever written was 0.35 (0.40 in the later n=86 sweep)", and the
     same unit's own Q2 check FALSIFIED it before the goal closed. Re-measured
     the SAME DAY over the live pipeline (619 records, 198 scoreable with a
-    numeric confidence, alpha worker cc-08, uname -r 6.8.0-138-generic):
+    numeric confidence, alpha worker, uname -r 6.8.0-138-generic):
     min confidence 0.30, max 0.95, ONE record at conf <= 0.30 and 21 at
     conf >= 0.70. So the low arm is REACHABLE and holds one record — sparse,
     not impossible — and the floor has moved DOWN since the figure that was

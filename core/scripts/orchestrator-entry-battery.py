@@ -297,12 +297,12 @@ def _context_line() -> str:
     WHY THIS LIVES HERE (g-115-9588). The harness injects
     `<total_tokens>N tokens left</total_tokens>` into EVERY turn, and it can read
     0 while the framework's own sensor reads zone=normal with 200,000 tokens of
-    headroom — measured 2026-09-09, alpha, cc-04, SID ed7229e3 (guard-6380). An
+    headroom — measured 2026-09-09, alpha, SID ed7229e3 (guard-6380). An
     agent that believes the marker narrows its own scope: it releases claims,
     declines to select, abbreviates obligations and ends turns early. The
     falsifier for that belief already existed and was reachable only through
     PROSE: `context-budget-banner.sh` had ZERO script callers anywhere in the
-    tree (measured cc-10, 2026-09-10), and exactly 1 of alpha's 163 journal
+    tree (measured 2026-09-10), and exactly 1 of alpha's 163 journal
     entries carried its line. A misleading signal present on every turn cannot be
     beaten by a correct signal that depends on someone remembering to look.
 

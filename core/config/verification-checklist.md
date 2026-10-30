@@ -484,7 +484,7 @@ No intermediate snapshot file is used — `/prime` and `retrieve.sh` read source
 6. `aspirations/SKILL.md` has sq-007 handler section ("Aspiration Generation Spark Handler")
 7. sq-013 handler step 2 has three-tier routing: current aspiration → other active → `/create-aspiration`
 8. sq-013 handler step 2c skips to step 9 (log + increment) — `/create-aspiration` handles its own goals
-9. sq-013 handler adds goals via aspirations-update.sh (not direct JSONL edit)
+9. sq-013 handler adds goals via aspirations-add-goal.sh, the gated single-goal writer (never the aspirations-update.sh whole-aspiration form)
 10. sq-013 handler discovery types include `fix` and `capability_gap` (not just requirement/dependency/follow-up/opportunity)
 11. sq-007 handler invokes /create-aspiration from-self
 12. Both handlers log via evolution-log-append.sh
@@ -737,7 +737,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 4. Phase 6.5 creates guardrails via `guardrails-add.sh` (not direct JSONL edit)
 5. Phase 6.5 comment distinguishes execution-time learning from `/reflect`'s hypothesis-resolution learning
 6. Phase 6.5 has forge awareness block: detects recurring manual procedures that should be skills
-7. Phase 6.5 forge awareness registers/increments gaps in `agents/<agent>/skill-gaps.yaml`, checks forge criteria, creates forge goals via `aspirations-update.sh`
+7. Phase 6.5 forge awareness registers/increments gaps in `agents/<agent>/skill-gaps.yaml`, checks forge criteria, creates forge goals via `aspirations-add-goal.sh`
 8. Phase 6.5 forge awareness has `gap.status == "forged"` guard (prevents re-forging already-forged skills)
 
 ### X2. Batch-Micro Actionable Discoveries
@@ -841,7 +841,7 @@ _(Domain-specific items live in `world/verification-checklist.md`, seeded from `
 ### Z2. /decompose Skill Completeness
 7. `decompose/SKILL.md` has 5-point primitiveness test (Step 2) and 6-point compound detection (Step 3)
 8. `decompose/SKILL.md` sets parent goal status to `"decomposed"` (Step 6)
-9. `decompose/SKILL.md` adds sub-goals to aspiration via `aspirations-update.sh` (Step 6)
+9. `decompose/SKILL.md` adds sub-goals to aspiration via `aspirations-add-goal.sh` (Step 6)
 10. `core/scripts/goal-selector.py` treats `"decomposed"` as terminal status (same as `"completed"`)
 11. `core/scripts/aspirations.py` has `"decomposed"` in `VALID_GOAL_STATUSES`
 

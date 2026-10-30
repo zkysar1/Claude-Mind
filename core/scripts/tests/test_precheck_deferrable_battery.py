@@ -305,6 +305,123 @@ def test_a_lane_timeout_is_blind_and_names_the_cause(capsys):
     assert rep["status"] == "clean" and rep["completeness"] == "partial"
 
 
+# -- who starts first, and what is not started () ---------------------
+
+# Six read-only lanes with the default est_s, in registry order: equal on every key except
+# the rotation, so the start order of a run is the rotation alone.
+_ROT = ("locus-sweep", "phantom-goal-audit", "hardcoded-scope-audit", "abandoned-claim-check",
+        "check-stderr-json-merge", "hook-slot-contract-check")
+
+
+def _timed(rec, now, step=10):
+    """Wrap an injected runner so every LANE call advances the fake clock by `step`
+    seconds (a meter call costs nothing): the battery's wall clock, made deterministic."""
+    def runner(argv, timeout):
+        if argv[0] != db._METER:
+            now[0] += step
+        return rec(argv, timeout)
+    return runner
+
+
+def test_a_lane_is_not_started_when_its_est_s_exceeds_the_time_left(capsys):
+    """Outcome 2, first pin: a lane that cannot finish in the time left would be killed at
+    the deadline and read BLIND, holding a slot the quick lanes need. It is dropped over
+    budget instead, the cause named. The second run is the positive control: the SAME lane
+    with exactly est_s left must start, so the pin cannot pass by dropping it always."""
+    slow, quick = BY_NAME["dropped-field-audit"], BY_NAME["locus-sweep"]
+    est, both = slow["est_s"], {slow["name"], quick["name"]}
+    assert est > db._MIN_START_S >= quick["est_s"], "the premise: one slow lane, one quick"
+
+    short = Rec()
+    rep = _run(capsys, runner=short, only=both, jobs=1, clock=lambda: 0.0, budget_s=est - 1)
+    assert slow["script"] not in short.lane_argvs() and quick["script"] in short.lane_argvs()
+    [drop] = rep["dropped"]
+    assert drop["name"] == slow["name"] and drop["consecutive"] == 1
+    assert "over budget" in drop["reason"]
+    assert f"est_s {est}s exceeds the {est - 1}s left" in drop["reason"]
+    assert rep["blind"] == [] and quick["name"] in rep["executed"]
+
+    exact = Rec()
+    rep = _run(capsys, runner=exact, only=both, jobs=1, clock=lambda: 0.0, budget_s=est)
+    assert slow["script"] in exact.lane_argvs() and rep["dropped"] == []
+
+
+def test_a_lane_dropped_in_one_run_starts_before_the_lanes_that_ran_in_the_last_one(
+        capsys, tmp_path):
+    """Outcome 2, second pin, through run() (the caller layer) with the end rows of the
+    earlier runs as the only input. Room for four of six lanes: run 1 starts the first four
+    in registry order and drops the last two; run 2 must start those two FIRST, so no lane
+    waits out more than one run (the union of any two consecutive runs is all six)."""
+    ag, now = tmp_path / "alpha", [0.0]
+    lanes = [l for l in db.LANES if l["name"] in _ROT]
+    assert len(lanes) == 6 and {l["est_s"] for l in lanes} == {3}
+    assert all(l["group"] == "B" and not l["apply_only"] and not l["hold"] for l in lanes)
+    scripts, names = [l["script"] for l in lanes], [l["name"] for l in lanes]
+
+    def one_run():
+        rec = Rec(agent_dir=ag)
+        rep = _run(capsys, runner=_timed(rec, now), only=set(names), jobs=1,
+                   clock=lambda: now[0], budget_s=35, env={"MIND_AGENT_DIR": str(ag)})
+        return list(rec.lane_argvs()), rep
+
+    order1, rep1 = one_run()
+    order2, rep2 = one_run()
+    order3, rep3 = one_run()
+    assert order1 == scripts[:4]                       # no history: registry order
+    assert {d["name"] for d in rep1["dropped"]} == set(names[4:])
+    assert order2 == scripts[4:] + scripts[:2]         # last run's drops lead
+    assert {d["name"] for d in rep2["dropped"]} == set(names[2:4])
+    assert order3 == scripts[2:4] + scripts[:2]
+    assert set(rep1["executed"]) | set(rep2["executed"]) == set(names)
+    assert set(rep2["executed"]) | set(rep3["executed"]) == set(names)
+    # the per-lane wall time of every lane that started is readable from the end row
+    first = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
+    assert first["lane_ms"] == {n: 10000 for n in names[:4]}
+
+
+def test_with_no_history_the_slowest_lane_still_starts_first(capsys):
+    slow, quick = BY_NAME["dropped-field-audit"], BY_NAME["locus-sweep"]
+    assert db.LANES.index(quick) < db.LANES.index(slow), "registry order would start quick first"
+    rec = Rec()
+    _run(capsys, runner=rec, only={slow["name"], quick["name"]}, jobs=1)
+    assert list(rec.lane_argvs()) == [slow["script"], quick["script"]]
+
+
+def test_a_dropped_lane_counts_its_runs_in_a_row_and_only_a_start_ends_the_count(
+        capsys, tmp_path):
+    """The count a permanently dark lane reads as. Reading the log newest first: only a run
+    that STARTED the lane ends its count; a run that says nothing about it (a narrower run,
+    a dry-mode hold, a meter drop, another event's row, a corrupt line) is stepped over."""
+    ag = tmp_path / "alpha"
+    (ag / "session").mkdir(parents=True)
+    la, lb, lc, ld = ("locus-sweep", "phantom-goal-audit", "hardcoded-scope-audit",
+                      "abandoned-claim-check")
+    over = lambda n: {"name": n, "phase": "x", "reason": "over budget (100s) — not started"}
+    end = lambda **kw: {"event": db._END_EVENT, "dropped": [], "executed": [], "blind": [],
+                        "held": [], **kw}
+    history = [  # oldest first
+        end(dropped=[over(la)]),     # older than the run that started la: never counted
+        end(executed=[la]),          # ends la's count
+        end(dropped=[over(la)]),     # la: 1
+        {"event": "precheck-end", "dropped": [over(lc)]},   # the meter's row, not this event
+        "this line is not json",
+        end(held=[{"name": la, "phase": "x", "reason": "dry mode", "standing": False}],
+            dropped=[{"name": lb, "phase": "x", "reason": "budget meter returned drop"}]),
+        end(executed=[ld]),          # a narrower run that named none of la, lb, lc
+        end(dropped=[over(la), over(lb)]),                   # newest: la 2, lb 1
+    ]
+    (ag / "session" / "precheck-drops.jsonl").write_text(
+        "\n".join(r if isinstance(r, str) else json.dumps(r) for r in history) + "\n",
+        encoding="utf-8")
+    rep = _run(capsys, runner=Rec(), only={la, lb, lc}, budget_s=0,
+               env={"MIND_AGENT_DIR": str(ag)})
+    assert {d["name"]: d["consecutive"] for d in rep["dropped"]} == {la: 3, lb: 2, lc: 1}
+    why = {d["name"]: d["reason"] for d in rep["dropped"]}
+    assert why[la].endswith("dropped 3 runs in a row") and why[lb].endswith("dropped 2 runs in a row")
+    # a first drop keeps the exact prefix classify_shortfall counts, and says no count
+    assert why[lc] == "over budget (0s) — not started"
+
+
 # -- judging a lane -----------------------------------------------------------
 
 def test_unexpected_rc_is_blind_a_spec_rc_is_a_finding_an_ok_rc_is_clean(capsys):

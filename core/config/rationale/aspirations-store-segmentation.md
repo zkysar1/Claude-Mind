@@ -2187,6 +2187,18 @@ Outcome 5, pre-trigger: the listing taken at 02:24:13Z holds 0 head-key versions
 
 The owed suite is settled by a recorded choice: the fast tier on the executable change PASSES (1 file, 0.05% of the corpus, 0 unmapped); the 18 composite-GC files pass with the delete flag set and unset (1,185 passed, 17 skipped, 0 failed); the hub selection's 12 reds fail solo at HEAD for causes with no path through the comment-only edit of `iteration-close.sh`. The full run is declined, not claimed green.
 
+### The closing read: sixteen passes, the oversized cohort at zero, and the owed suite settled (U74)
+
+2026-10-27T07:04Z to 07:18Z, alpha (reducer, `uname -r` 6.8.0-142-generic), goal g-374-941; every figure below is in the sealed bundle `audit-reports/g-374-941/u74-closing-read-20261027/` (SHA256SUMS). Read-only on the store, at or after the 06:00Z trigger of outcome 5, so this is the read that can close the goal.
+
+Sixteen apply passes (2026-10-24T15:28:43Z to 2026-10-27T06:37:00Z): 7,364 archived = 7,364 deleted, 0 restored, 0 skipped, 1,184,251,406 B; 7,364 of 7,364 source keys absent; 0 residual versions or delete markers; no deleted name in the ledger; the live head names 0 segments the store lacks. The ledger rebuilt pass by pass reproduces U73's ten rows and ends on the readback's own 25,665. Outcome 4 holds on both bases: the ledger (25,665) and the pass-end orphans (26,165) are below 27,298, and the head key in the 24 h window ending 07:05Z is 524,550,144 B = 33.51x below 17,577,753,534 B (head plus segments 18.86x).
+
+The cap bound once more. The 06:37:00Z pass found 809 aged names and deleted exactly 500, after four passes under the cap (488, 239, 253, 384). One pass at the cap is not U73's discriminating test (deletable at or above 500 on consecutive passes), so cap and interval stay as armed and widening stays a separate decision; the next two passes' readbacks are the evidence for it.
+
+Outcome 5 is met. The first head-key listing at or after 06:00Z through the hypothesis's own channel (07:12:56Z: scoped store pair, rc 0, stderr 0 B, not truncated, 11,686 head-key versions, one latest, both lineage markers listed) holds 0 versions of 471,859 B or more dated before 2026-10-24T06:00Z, and none of the 142 formation versions. The 24 h churn fetch of 07:05:45Z agrees (0 of 11,671; positive control, 22,237 such versions on 2,914 other keys). The prefix listing carries a second key, the pre-segmentation migration backup (3,407,534 B, dated 2026-09-11), that meets the size-and-age predicate: the count is per exact key, and a prefix-wide count would have read 1. The ratio (1.0105) is reported beside the count and is not the pass test. This is an end-state reading; the hypothesis's path windows and its resolution belong to its resolver goal (g-115-13199).
+
+The owed suite is settled by the recorded choice, now with evidence that it still describes the code: the fast tier on the executable change passes (1 file, 0.05% of 1,870, 0 unmapped, 32.2 s), and no GC-family path changed in the 23 commits since U73's family run with the flag set and unset. The question goal g-374-963 closed with the default stood (the standing approval of fleet recommendations; no owner override on the boards). The bundle's table reads all five outcomes as met.
+
 ## Staged plan
 
 1. Names, key function and the segment merge handler, registered and dark (outcome

@@ -38,7 +38,7 @@ never this list (g-115-11317):
     overdue_ratio 2.175, i.e. age = 3.17x interval. The starvation detector's own
     threshold is 2.0x, so the clamp binds 0.175 ABOVE the ratio that DEFINES a goal
     as starved — past that point this term carries ZERO information about how
-    overdue a goal is. Live on 527 candidates (zeta, cc-02, 2026-07-30): 11 of 12
+    overdue a goal is. Live on 527 candidates (zeta, 2026-07-30): 11 of 12
     recurring rows with ratio >= 2.0 sat at exactly 4.0, spanning 2.12x .. 97.85x
     (a 46x spread) for one identical urgency. See g-115-4103 / g-115-4047.
   recurring_saturation: -(ratio * max_penalty) penalty when recurring goals dominate recent selections (CLASS level)
@@ -465,10 +465,10 @@ def _is_handoff_gated_defer(goal):
     the TIMER, and the timer hands it to whichever Body ranks it next — which is
     precisely the Body the routing said must not act.
 
-    Measured (g-326-184, cc-07 2026-08-25T17:37): defer_reason
+    Measured (g-326-184, 2026-08-25T17:37): defer_reason
     "precondition_unmet:studio_session_required", handoff_to=foxtrot,
     intended_agent=alpha; it fail-opened at TTL to rank #1 of 1399 for
-    alpha-on-cc-07. Both halves — fail-open AND misroute — are visible in that
+    alpha. Both halves — fail-open AND misroute — are visible in that
     one record, and `handoff_to` is what distinguishes it.
 
     Deliberately NARROW. It keys on handoff_to, so it covers routing-gated
@@ -849,7 +849,7 @@ def _agent_is_resident():
     standing directive prescribes for its own exit condition
     (`MIND_AGENT=<name> goal-selector.sh` once per live agent) FABRICATES
     selector state for each partner as a side effect of measuring them. Measured
-    on cc-02 (`uname -r` 6.8.0-137-generic) 2026-08-13: zeta is the ONLY agent
+    on a fleet box (`uname -r` 6.8.0-137-generic) 2026-08-13: zeta is the ONLY agent
     with a `local-paths.conf` here, yet alpha, bravo, echo and foxtrot each
     carried both files, all stamped 2026-08-11T20:23-20:25 — the exact timestamp
     of the probe this goal's own description records as its second instance.
@@ -1440,7 +1440,7 @@ def load_pull_boost_config():
     THE DEFAULT BOOST IS MEASURED, NOT PICKED. guard-1895 (2): sizing a scorer fix
     against the deterministic deficit rather than the NOISE WIDTH is what makes an
     intervention look like a fix while changing almost nothing. Measured live on
-    this queue 2026-08-17 (cc-07, 1163 candidates): exploration_noise ~ U(0, 1.210)
+    this queue 2026-08-17 (1163 candidates): exploration_noise ~ U(0, 1.210)
     applied to 99.6% of candidates, with 44 candidates inside one noise width of
     the deterministic top. The goal's own acceptance bar is a pulled goal beating a
     top substantive 2 points above it, so the boost must clear 2 + 1.210 = 3.21.
@@ -2011,7 +2011,7 @@ def _load_skill_quality_cached():
 
     skill_affinity (criterion 12) previously called read_yaml_file per
     CANDIDATE — the same ~18KB YAML parsed once per scored goal. Measured
-    2026-08-21 (alpha, cc-09, 1,335 candidates): 27.9ms of the 29.9ms
+    2026-08-21 (alpha, 1,335 candidates): 27.9ms of the 29.9ms
     per-goal scoring cost — ~37s of a ~40s selector invocation spent
     re-parsing one unchanged file for the second-lowest-weighted criterion.
     One snapshot per process is also the CORRECT read, not merely the cheap
@@ -2100,7 +2100,7 @@ def _refresh_declined(backend, path) -> bool:
     -- local holds unpushed writes AND a peer wrote -- so the call succeeds, the
     caller reads bytes, and the bytes are the very stale snapshot the refresh
     was added to replace. The refresh's own docstring already names this hole
-    and calls it rare; MEASURED on this box (cc-10, 2026-09-06) FOUR of five
+    and calls it rare; MEASURED on this box (2026-09-06) FOUR of five
     peer aspiration queues met its precondition (local md5 != sync-manifest
     baseline) while two actually diverged, so the silent surface is wider than
     the observable damage and "rare" is not a reason to stay quiet about it.
@@ -2149,7 +2149,7 @@ def refresh_aspiration_caches(paths=None):
     ``read_jsonl(WORLD_ASP_PATH)`` opens. Under STORAGE_BACKEND=own-cloud the
     local tree is a read-through cache (guard-980, rb-2636), so between a peer's
     completion and this box's next sync the selector scores a snapshot in which
-    that goal is still pending. MEASURED (zeta, cc-02, own-cloud, 2026-09-06):
+    that goal is still pending. MEASURED (zeta, own-cloud, 2026-09-06):
     26 terminal goals inside a 1604-candidate pool with ranked_goals[0] =
     g-115-9106, already skipped four hours earlier; after the local store
     refreshed, 26 -> 0. Same code, same box, five minutes apart. rank #1 is
@@ -2263,7 +2263,7 @@ def _anomalies_path():
 def _anomalies_write_refused():
     """True when writing would append FIXTURE output to real deployment evidence.
 
-    Measured on cc-02 2026-08-01: goal-selector-anomalies.jsonl held 1014
+    Measured on a fleet box 2026-08-01: goal-selector-anomalies.jsonl held 1014
     records and ALL 1014 were fixture output (first/retry aspiration+goal counts
     of 1/1/1/1, reproducing _world_with_blocked / _world_with_pending), spanning
     2026-05-31 to a run that same morning. Zero real anomalies. The evidence file
@@ -2354,7 +2354,7 @@ def _allblocked_marker_write_refused():
     bash-agent-inject.py sets BODY_WM_PATH on EVERY Bash call of EVERY worker
     Body, so the guard evaluated False precisely on the boxes it was written to
     protect, and its first control run stamped a live marker into a running
-    Body's WM (measured 2026-09-04, cc-07). An isolation signal must be one that
+    Body's WM (measured 2026-09-04). An isolation signal must be one that
     PRODUCTION NEVER SETS; anything production sets makes the guard inert where
     it matters.
 
@@ -2766,7 +2766,7 @@ def days_until(date_str):
     written in the framework's own timestamp format scored deadline_urgency 0
     -- silently, and SELECTIVELY against the most urgent deadlines, because a
     same-day deadline is the one an author naturally writes with a time while a
-    week-out deadline gets a bare date. Measured 2026-09-07 (bravo, cc-05) over
+    week-out deadline gets a bare date. Measured 2026-09-07 (bravo) over
     2453 live goal records: 6 non-terminal goals were losing ALL deadline pull,
     incl. one due in <1d (+3.0 raw) and one in ~2d (+2.0). The sibling
     ``hours_since`` already parsed both forms; the workaround comment at the
@@ -4093,13 +4093,15 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
             # BLOCKED_TAIL_REASONS is wanted, because branches 7 and 8 are
             # reachable only by passing THROUGH this evaluation.
             #
-            # NO SENSOR DIES WITH THE SKIPPED RUN (guard-6299): the only write
-            # anywhere under predicate.evaluate_all is _pr_cache_store ->
-            # agents/<agent>/session/pr-merge-state-cache.json, an explicitly
-            # labelled optimization memo whose only readers are predicate.py and
-            # its own test (grep-measured across core/ and .claude/ 2026-09-21) —
-            # and collect_candidates evaluates the identical predicate set on
-            # every ordinary selector run, so even that memo keeps refreshing.
+            # NO SENSOR DIES WITH THE SKIPPED RUN (guard-6299): the only writes
+            # anywhere under predicate.evaluate_all are _pr_cache_store into two
+            # explicitly labelled optimization memos under agents/<agent>/session/
+            # -- pr-merge-state-cache.json, and command-result-cache.json for
+            # command_succeeds predicates that opt in with cache_ttl_minutes
+            # (, 2026-10-28) -- whose only readers are predicate.py and
+            # its own tests (grep-measured across core/ and .claude/ 2026-09-21)
+            # — and collect_candidates evaluates the identical predicate set on
+            # every ordinary selector run, so both memos keep refreshing.
             if _skip_tail:
                 continue
 
@@ -4296,7 +4298,7 @@ def _blocked_reason_counts(blocked):
     all-blocked summary and cmd_blocked's tally so the two surfaces cannot
     drift again. They drifted once: cmd_blocked hard-coded the 5
     BLOCKED_PRESET_REASONS while collect_blocked had grown to 7
-    (precondition_unmet, not_my_lane). Measured 2026-08-21 (alpha, cc-09):
+    (precondition_unmet, not_my_lane). Measured 2026-08-21 (alpha):
     9 of 250 live blocked rows were present in blocked_goals[] and counted
     in summary.total_blocked but absent from by_reason — sum(by_reason) !=
     total_blocked, and a reader tallying by_reason concluded those classes
@@ -4428,7 +4430,7 @@ def _suggest_category(text):
     category-suggest.py. The CLI is a thin shim over this same function, so the
     result is identical; what is removed is one interpreter startup per lookup.
 
-    MEASURED (g-115-6972, echo, cc-03, 2026-08-21) — and the first two fixes
+    MEASURED (g-115-6972, echo, 2026-08-21) — and the first two fixes
     tried were both wrong, so the reasoning is recorded here:
       * a MEMO on (title, description) buys NOTHING: instrumented over a real
         select, category lookups were hits=0 / misses=5 — five uncategorized
@@ -4875,13 +4877,13 @@ def lane_nominee_exclusion(s):
     (i)  hypothesis-resolution -- a TITLE heuristic, and the directive itself
          records it as carrying "a known under-count (g-115-4855)". Kept anyway:
          under-counting means some hypothesis goals still slip through as
-         nominees, which is the safe direction. Measured miss 2026-08-19 (echo,
-         cc-03): the banner nominated g-326-221 'Resolve hypothesis: recency-decay
+         nominees, which is the safe direction. Measured miss 2026-08-19 (echo):
+         the banner nominated g-326-221 'Resolve hypothesis: recency-decay
          defaults rarely flip <scorer> argmax' -- non-recurring, so clause (ii) could
          not catch it.
     parked -- goals the OWNER has explicitly held. Not a directive clause; it is
          a stronger constraint that the directive never anticipated. Measured
-         2026-08-24 (alpha, cc-04): the banner nominated g-363-81, whose title
+         2026-08-24 (alpha): the banner nominated g-363-81, whose title
          begins "PARKED (LOW):" and whose description carries a dated first-person
          owner instruction not to pull it forward, and prescribed
          --deviation meta-tiebreaker to take it. The banner is persuasive by
@@ -6300,13 +6302,34 @@ def apply_fan_in_boost(scored, all_aspirations, config):
     trace_root_bottleneck, and cmd_select never sees it. That split is the whole
     defect, not a missing computation.
 
-    BLOCKED_BY ONLY, NEVER depends_on (guard-4554). blocked_by is the SEQUENCING
-    field and a list of id STRINGS; depends_on is the {goal_id, expects}
-    output-passing annotation whose values are DICTS. Teaching any part of this
-    selector to read depends_on is explicitly forbidden there: done_ids is a set,
-    so a dict union raises TypeError and crashes the fleet's mandatory selection
-    entry point. A goal sequenced with depends_on alone LOOKS sequenced and is
-    not -- it will not be suppressed and it will not lift its blocker here.
+    SEQUENCING EDGES ONLY, NEVER depends_on (guard-4554). blocked_by is the
+    SEQUENCING field and a list of id STRINGS; depends_on is the {goal_id,
+    expects} output-passing annotation whose values are DICTS. Teaching any part
+    of this selector to read depends_on is explicitly forbidden there: done_ids
+    is a set, so a dict union raises TypeError and crashes the fleet's mandatory
+    selection entry point. A goal sequenced with depends_on alone LOOKS sequenced
+    and is not -- it will not be suppressed and it will not lift its blocker here.
+
+    THE SECOND EDGE FIELD: goal_completed_after (g-115-11884). The same wait is
+    also written as a structured completion precondition,
+    verification.preconditions[{type: goal_completed_after, goal_id, after_ref}],
+    and collect_candidates / collect_blocked already SUPPRESS the dependent on it
+    (struct_pcs). Reading it only on the suppress side left the lift blind to a
+    wait this selector itself enforces. Measured 2026-10-27 (alpha; 5,059
+    live goals): 36 goal_completed_after edges and 22 blocked_by edges, none in
+    both, so 36 of 58 distinct edges (62%) drew no lift, and 5 of those 36
+    blockers sat in the scored pool (3 of them under a HIGH dependent). Only the
+    STRING goal_id of a dict row of that type is read: a prose (string) row,
+    another predicate type, a non-string id or a malformed container is skipped
+    and never raises, and nothing but a str ever becomes a dict key (guard-4554's
+    hazard is a dict reaching a hash). No predicate is EVALUATED -- command_succeeds
+    rows run scripts, and a census taken on every selection must only read the
+    edge -- so an edge counts while its dependent is live, exactly as blocked_by
+    does. Once the precondition passes its blocker is almost always terminal and
+    never scored; a recurring blocker's lift ends when the dependent closes. One
+    dependent naming one blocker through both fields, or through two rows, is ONE
+    edge. The lift still cannot reach a blocker that pre-selection excluded
+    (claimed, deferred): guard-5957, rb-9584.
 
     DECAY IS STRUCTURAL, NOT SCHEDULED. Only NON-TERMINAL dependents are counted,
     so the lift falls as dependents close and is gone when the last one does.
@@ -6317,7 +6340,7 @@ def apply_fan_in_boost(scored, all_aspirations, config):
     THE DEFAULT IS MEASURED, NOT PICKED (guard-1895 (2): sizing a scorer fix
     against the deterministic deficit rather than the NOISE WIDTH is what makes
     an intervention look like a fix while changing almost nothing). Measured live
-    on this queue 2026-08-28 (cc-07, 1368 candidates): weighted exploration_noise
+    on this queue 2026-08-28 (1368 candidates): weighted exploration_noise
     is ~U(0, 1.220) on 100% of candidates. The acceptance bar is a goal with 3
     HIGH dependents outranking a SAME-PRIORITY lane goal, whose deterministic
     deficit is ~0, so the boost need only clear the noise width -- 3 x 1.2 = 3.6
@@ -6355,8 +6378,18 @@ def apply_fan_in_boost(scored, all_aspirations, config):
             w = float(pri_w.get(str(g.get("priority") or "").upper(), 0.0) or 0.0)
             if w <= 0:
                 continue
-            for bid in _ensure_list(g.get("blocked_by")):
-                bid = str(bid)
+            waits_on = [str(bid) for bid in _ensure_list(g.get("blocked_by"))]
+            # The same wait, written as a structured completion precondition
+            # (): only the string goal_id of a dict row of that type,
+            # and a blocker already named above is not counted twice.
+            verification = g.get("verification")
+            rows = verification.get("preconditions") if isinstance(verification, dict) else None
+            for row in rows if isinstance(rows, list) else ():
+                if isinstance(row, dict) and row.get("type") == "goal_completed_after":
+                    tid = row.get("goal_id")
+                    if isinstance(tid, str) and tid not in waits_on:
+                        waits_on.append(tid)
+            for bid in waits_on:
                 if not bid or bid == gid:
                     continue
                 weight_by_blocker[bid] = weight_by_blocker.get(bid, 0.0) + w
@@ -6395,7 +6428,7 @@ def overdue_exemption_level(ratio, interval_hours, config):
     normalized fractions, so relief phases in rather than switching on.
 
     CONSUMER MAP — FOUR call sites, not two (measured against live code
-    2026-09-16, zeta/cc-02; the "TWO consumers" line this paragraph replaced was
+    2026-09-16, zeta; the "TWO consumers" line this paragraph replaced was
     stale and was the thing an implementer sizing blast radius would trust):
       * recurring_saturation relief in score_goal   — CONTINUOUS, `*= (1.0 - level)`
       * apply_substantive_demotion (below)          — BINARY `>= 1.0`. This is
@@ -6403,7 +6436,7 @@ def overdue_exemption_level(ratio, interval_hours, config):
         escape valve, so a demoted recurring goal cannot earn its way out) and
         it is DELIBERATELY still here. The obvious repair — scale the demotion
         DISTANCE by `(1.0 - level)`, mirroring the recurring_saturation relief
-        above — was implemented and MEASURED on 2026-09-16 (alpha/cc-04) and is
+        above — was implemented and MEASURED on 2026-09-16 (alpha) and is
         WRONG: it lets a NON-exempt recurring row cross the substantive leader.
         On the g-306-284 tiebreak fixture the demoted cluster came back at
         {13.68, 13.80, 14.30, 14.38} against a substantive leader of 14.16, so
@@ -6533,9 +6566,9 @@ def reapply_substantive_demotion_cap(scored, config):
     moving the cap, so the bound actually delivered is `top_sub_post - cap`,
     not `margin`. Measured three times, three boxes:
 
-        alpha cc-08 2026-09-10  gap 3.32   (2018 candidates)
-        echo  cc-03 2026-09-16  gap 3.45 = 6.9x  (1867 candidates)
-        alpha cc-04 2026-09-16  gap 4.08 = 8.2x  (2283 candidates)
+        alpha 2026-09-10  gap 3.32   (2018 candidates)
+        echo  2026-09-16  gap 3.45 = 6.9x  (1867 candidates)
+        alpha 2026-09-16  gap 4.08 = 8.2x  (2283 candidates)
 
     The direction is one-signed and it is the harmful one: recurring rows are
     bound FURTHER below substantive work than the contract says, so monitors
@@ -6629,7 +6662,7 @@ def candidate_sort_key(x):
     information is gone by the time the sort runs (apply_drain_lane's docstring
     says the same of the urgency cap). Under the old key that cluster was
     ordered by aspiration-id STRING — unrelated to staleness, and a fixed
-    penalty on high-numbered aspirations. Measured 2026-08-17 (alpha, cc-09,
+    penalty on high-numbered aspirations. Measured 2026-08-17 (alpha,
     the g-306-284 stall): the reducer-only worker-ref drain lane (interval 8h)
     carried the HIGHEST pre-demotion score of all ~1150 candidates in four
     consecutive selector runs (15.45-16.02 vs a top substantive of
@@ -7075,7 +7108,7 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False):
 
     WHY A FLOOR AND NOT A LARGER BOOST. strategic_focus_boost is raw 1.0 x
     WEIGHTS["directive_boost"] 1.5 = +1.5 final. Measured on this queue
-    2026-08-29 (alpha, hostname cc-07, uname -r 6.8.0-137-generic, 1329
+    2026-08-29 (alpha, uname -r 6.8.0-137-generic, 1329
     candidates): the deterministic score span is 11.60..5.59 and the deficit
     from the lowest directive-eligible row to the top is 4.41, against an
     exploration_noise width of 1.22 applied to 1327 of 1329 rows. A +1.5 scalar
@@ -7578,7 +7611,7 @@ def emit_strategic_focus_inert_banner(status):
 
     Fires only when the directive names lanes AND zero of them reached the
     ranked pool — a state in which BOTH the +1.5 boost and the floor above are
-    provably inert, however they are tuned. Measured 2026-08-29 (cc-07): the
+    provably inert, however they are tuned. Measured 2026-08-29 (a fleet box): the
     live directive named asp-363/364/368/369; directive_boost was 0.00 on all
     1329 candidates, not because it was outweighed but because not one lane goal
     was in the pool to receive it.

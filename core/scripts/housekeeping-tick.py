@@ -422,7 +422,7 @@ def _node_tmpdir() -> str:
     NOT `tempfile.gettempdir()`, and the difference is not cosmetic. Lane B
     sweeps a root the HARNESS created, and the harness is Node -- so the only
     correct base is the one Node would have picked. Python's resolver differs
-    from Node's on BOTH axes that matter here (probed on cc-05, bravo, fresh-eyes
+    from Node's on BOTH axes that matter here (probed on a fleet box, bravo, fresh-eyes
     msg-20260917-062455-bravo-5481):
 
       ORDER    -- with TMPDIR unset and TEMP and TMP both set, Python takes TEMP
@@ -475,11 +475,11 @@ def _strip_trailing_sep(path: str) -> str:
     "C:claude-0" with is_absolute() False, resolving against the process's
     per-drive working directory instead of the drive root, so Lane B would
     sweep somewhere other than the root it reports. Measured against the
-    pre-fix form 2026-09-17 (alpha, cc-04, uname -r 6.8.0-139-generic).
+    pre-fix form 2026-09-17 (alpha, uname -r 6.8.0-139-generic).
 
     DELIBERATELY WIDER than Node's win32 rule (`!path.endsWith(':\\')`), which
     matches the BACKSLASH spelling only. Both drive-root spellings normalise
-    back to an absolute drive root here -- measured 2026-09-17 (alpha, cc-04,
+    back to an absolute drive root here -- measured 2026-09-17 (alpha,
     uname -r 6.8.0-139-generic), impl vs. a literal transcription of that rule:
 
         'C:\\'  -> 'C:\\'  (Node agrees)      'C:/'  -> 'C:\\'  (Node: 'C:')

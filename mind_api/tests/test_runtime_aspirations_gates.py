@@ -617,6 +617,38 @@ def test_residual_blocks_files_successor_then_citation_passes(
     assert code == 200, f"citing the live successor must pass: {body}"
 
 
+def test_residual_successor_is_routed_like_a_filing(
+        running_daemon, aspirations_write_module, monkeypatch):
+    """The Layer-D successor passes the routing step an add-goal filing does
+    (owner directive 2026-10-28): the intake route runs on it, and with
+    residual: registered as a detector-lane origin it lands attributed
+    (goal_source cycle-detector) instead of null."""
+    _, port = running_daemon
+    _seed_goal(port)
+    _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
+    routed = []
+    real = aspirations_write_module._route_new_goal
+
+    def _spy(ctx, goal, source):
+        real(ctx, goal, source)
+        routed.append(dict(goal))
+
+    monkeypatch.setattr(aspirations_write_module, "_route_new_goal", _spy)
+    code, _ = _update_goal(
+        port, "g-001-50", "outcome_note",
+        "Premises validated; verification criteria written. "
+        "No product code was written this pass.")
+    assert code == 200
+    code, body = _update_goal(port, "g-001-50", "status", "completed")
+    assert code == 400
+    err = json.loads(body)
+    assert err["successor_filing_status"] == "filed"
+    assert [g["id"] for g in routed] == [err["filed_successor_id"]]
+    assert routed[0]["origin_signal"] == "residual:g-001-50"
+    assert routed[0]["goal_source"] == "cycle-detector"
+    assert routed[0]["status"] == "pending"
+
+
 def test_residual_override_header_passes(running_daemon,
                                          aspirations_write_module,
                                          monkeypatch):

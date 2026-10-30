@@ -5,7 +5,7 @@ Imported by:
   - tests/test_silent_zero_gate.py
 
 LAYER C DOES NOT EXIST. This docstring named `silent-zero-audit.py` as a second
-importer from its first commit; verified absent 2026-08-14 (bravo, cc-05) by a
+importer from its first commit; verified absent 2026-08-14 (bravo) by a
 repo-wide find that located the gate files as its positive control. Corrected
 rather than left standing, because a reader who believes a detective is watching
 the committed corpus will not go looking for one -- and the population this class
@@ -17,7 +17,7 @@ CRITICAL: do not duplicate these predicates inline anywhere else. If a third
 caller needs the same check, import it from here. The layers MUST agree on what
 "bad" means, or the detective's signal diverges from the gate's enforcement.
 
-THE MECHANISM (g-318-80, measured 2026-08-10 on cc-02 / Linux 6.8.0-136-generic)
+THE MECHANISM (g-318-80, measured 2026-08-10 on a fleet box / Linux 6.8.0-136-generic)
 
 A framework wrapper fails. It writes a diagnostic to stderr and exits non-zero,
 leaving stdout EMPTY. The caller pipes stdout into a parser carrying an

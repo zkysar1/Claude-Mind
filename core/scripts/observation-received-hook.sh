@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # IRREDUCIBLY LOCAL -- runs on a vessel's POST /observe path, where no mind_api daemon need be running. Keep local: never add MCP or remote-service indirection here, and call only scripts that are local too.
-# observation-received-hook.sh — wake the autonomous loop when the vessel perceives a change.
+# observation-received-hook.sh — wake the autonomous loop when the vessel perceives a change or a body ends.
 #
 # Zak-Code's ObservationReceived hook: its own event, declared in .zakcode/settings.json,
 # a file Claude Code never reads. The vessel runtime stages each environment CHANGE frame
-# its POST /observe accepts, then runs this with the lifecycle payload on stdin:
+# and each body's FAREWELL frame its POST /observe accepts, then runs this with the
+# lifecycle payload on stdin:
 #   {"hook_event_name": "ObservationReceived", "session_id": "<the run's current session>",
-#    "cwd": "<workspace root>", "data": {"kind": "change", "observation_path": "<staged file>"}}
-# Heartbeats and unknown kinds never reach it: the runtime fires the hook for changes only.
+#    "cwd": "<workspace root>",
+#    "data": {"kind": "change" | "farewell", "observation_path": "<staged file>"}}
+# Heartbeats and unknown kinds never reach it: the runtime fires the hook for changes and
+# farewells only (Zak-Code ADR-0328). This script does not read `kind`: a farewell raises the
+# same signal a change does, because nothing follows a body's last report and the loop reads
+# the staged frame at its next perception either way.
 #
 # The frame is already on disk when this runs. This is only the EARLY wake: it raises the
 # agent's `perception-received` signal, which breaks a sleeping loop at once

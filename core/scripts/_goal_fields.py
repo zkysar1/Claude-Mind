@@ -18,7 +18,7 @@ daemon-only — so a copy hand-typed into one of them would drift silently and
 the CLI-side list would look correct while changing nothing at runtime
 (guard-742/547 class). One list, two importers, no twin.
 
-HOW THE SET WAS DERIVED (2026-08-18, alpha, cc-08). Census over every live goal
+HOW THE SET WAS DERIVED (2026-08-18, alpha). Census over every live goal
 in all statuses via `aspirations-query.sh --goal-status <s> --full`:
 2,791 goals, 147 distinct top-level keys. The allowlist is
 EVERY OBSERVED KEY MINUS the 27 positively-identified strays below — a
@@ -69,6 +69,15 @@ GOAL_KNOWN_FIELDS = frozenset({
     'claimed_by',                        # 24
     'claimed_by_sid',                    # 22
     'closes_knowledge_debt',             # 1
+    # : the adjudication memory of closed-against-own-note-check.py — a
+    # {marker-label: reason} dict saying "this closure stands despite that label".
+    # READ by closed_against_own_note.closure_stands(); WRITTEN by the adjudicator:
+    # `aspirations-update-goal.sh --source world <goal> closure_stands '{"<label>": "<why>"}'`.
+    # A structured field and NOT a line in a note, on purpose: the notes are the
+    # surface that detector SCANS, so a verdict written there quotes the marker it
+    # dismisses and adds hits (guard-4649). 0 live at introduction BY CONSTRUCTION —
+    # a going-forward memory, so the census that derived the counts here cannot show it.
+    'closure_stands',                    # 0 (new)
     'commit_sha',                        # 1
     'completed_at',                      # 821
     'completed_by',                      # 808
@@ -255,6 +264,15 @@ GOAL_KNOWN_FIELDS = frozenset({
     'requires_fresh_session',            # 0 (new)
     'resolves_by',                       # 196
     'resolves_no_earlier_than',          # 194
+    #  (bravo, measured 2026-10-27): the resurrection
+    # reconcile's stamp. WRITER is aspirations_write.py _reconcile_resurrected,
+    # daemon-direct (not through update-goal): it sets the time on every goal
+    # whose archived disposition it re-applies. First live run 2026-10-27
+    # 13:35 stamped 2 goals; no reader exists (grep of core/ and mind_api/src,
+    # 2026-10-27). Registered so the census reads that run as an extension,
+    # not as a bypassed gate; it sat undeclared (goal-field-census-ratchet
+    # REGRESSED 0 -> 1) until this line.
+    'resurrection_reconciled_at',        # 2
     # : WRITER is worker_retrospective._write_marker ();
     # READERS are its own already-marked skip and aspiration-trajectory
     # classify_credit. Both sides reach it through the MARKER_FIELD constant,

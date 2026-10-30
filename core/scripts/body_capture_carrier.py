@@ -6,8 +6,8 @@ WHY THIS EXISTS. capture_fast_lane (g-306-293) reads every Body's
 ANOTHER box that read can never succeed: `sessions` is in
 `owncloud_sync._EXCLUDE_DIRS` and `OwnCloudBackend._machine_local`, so a per-op
 backend read/write never touches the store. Measured 2026-08-16 (alpha worker
-Body d1aec55b on cc-07, `uname -r` 6.8.0-137-generic, own-cloud; live reducer on
-cc-04): this Body's `working-memory.yaml` and `body-manifest.yaml` both report
+Body d1aec55b on one box, `uname -r` 6.8.0-137-generic, own-cloud; live reducer on
+another box): this Body's `working-memory.yaml` and `body-manifest.yaml` both report
 `_machine_local=True`, and the store's ENTIRE `sessions/` listing for alpha held
 one unit key — not this one — while the Body held 107 flagged entries. So the
 lane could only ever see Bodies on the reducer's own box, which is precisely the
@@ -27,7 +27,7 @@ it. ** It read: "verified with the syncable `session/body-heartbeat-<SID>.json`
 carrier as the positive control (`_machine_local=False`), so a `session/`-rooted
 file reaches the store from any box." `_machine_local=False` is true and proves
 only that SYNC would not prune it; it says nothing about the claim fence, which
-is the guard that actually decides. Measured on cc-09 (alpha worker Body, SID
+is the guard that actually decides. Measured on a fleet box (alpha worker Body, SID
 2fda1f3e, `uname -r` 6.8.0-138-generic, own-cloud, 2026-09-03): that heartbeat
 carrier is 148 bytes locally and its S3 key is ABSENT
 (`read_authoritative_bytes` -> FileNotFoundError), exactly like the fastlane
@@ -65,7 +65,7 @@ merge. It loses the acceleration; it is never lost.
 
 THE KEY HAS TWO WRITERS, SO A LOST RACE IS RETRIED IN PLACE (g-115-9852). The
 daemon's own sync sweep mirrors `world/` and `body-carriers` is not excluded, so
-this push races the sweep for the same key. Measured on cc-09 (2026-09-14): the
+this push races the sweep for the same key. Measured on a fleet box (2026-09-14): the
 daemon log held both race shapes, `ConflictError` (412, a fence gone stale
 underneath) and a raw `ConditionalRequestConflict` (409, two conditional PUTs in
 flight). Waiting for the next append leaves the newest entry undelivered for as
@@ -211,8 +211,8 @@ def _world_carrier_dir(agent_name: str, world_dir=None) -> Path:
 def carrier_dir(agent_dir, world_dir=None) -> Path:
     """PRODUCER side. Derived from the agent NAME, not the agent PATH.
 
-    WHY THIS MOVED OUT OF THE AGENT TREE (g-306-420, measured cc-08 then
-    reproduced cc-09 2026-09-03). The original destination was
+    WHY THIS MOVED OUT OF THE AGENT TREE (g-306-420, measured on one box then
+    reproduced on another box 2026-09-03). The original destination was
     `agents/<agent>/session/pending-body-merges/`, chosen because `session`
     (singular) is NOT in `owncloud_sync._EXCLUDE_DIRS` while `sessions` (plural)
     is — so it solved the SYNC problem. It ran straight into a SECOND, entirely
@@ -229,7 +229,7 @@ def carrier_dir(agent_dir, world_dir=None) -> Path:
     to it are accepted (this session's own goal-record and board writes land
     from a worker box).
 
-    Measured on cc-09 (alpha worker Body, SID 2fda1f3e, 6.8.0-138-generic,
+    Measured on a fleet box (alpha worker Body, SID 2fda1f3e, 6.8.0-138-generic,
     own-cloud) before the move: the local carrier held 151,390 bytes and
     `read_authoritative_bytes` reported the S3 key ABSENT. The same probe at the
     world-rooted destination wrote and read back byte-identical, with the key
@@ -397,7 +397,7 @@ def push(path) -> bool:
     A FAILURE IS REPORTED ONCE PER PROCESS, and the never-raises contract is
     unchanged (g-306-420). This except used to discard the cause entirely, so a
     transport that could not work AT ALL was indistinguishable from one that had
-    nothing to send: measured 2026-09-03 on cc-08, a worker Body's carrier held
+    nothing to send: measured 2026-09-03 on a fleet box, a worker Body's carrier held
     101 undelivered rows while every push returned a quiet False. The cause was
     a structural `NoClaimError` — the carrier's destination is inside the
     claim-protected agent tree and a worker Body never holds the runner claim —
@@ -692,7 +692,7 @@ def verify_delivery(wm_path, backend=None, world_dir=None) -> "tuple[str, str]":
 
     It subtracts the fork BASELINE. A Body's WM starts as a byte copy of the
     agent-wide WM, flagged entries included, and none of those were this Body's
-    to carry. Measured on cc-09 (2026-09-14): 1,395 flagged entries in one Body's
+    to carry. Measured on a fleet box (2026-09-14): 1,395 flagged entries in one Body's
     WM, 1,245 of them inherited. Without the subtraction, a healthy carrier
     reports 1,245 missing. With no baseline the two populations cannot be told
     apart, so the verdict is "unverified", not a guess.

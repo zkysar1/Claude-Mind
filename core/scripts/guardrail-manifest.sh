@@ -25,7 +25,7 @@ source "$SCRIPT_DIR/_paths.sh"
 # This is not theoretical: _runtime.sh:259 emits `[runtime] WARNING: daemon is running
 # stale code ...` to stderr while the call still returns rc=0 — a state that arises
 # immediately after every framework commit. Measured 2026-08-19 with a positive control
-# (zeta, cc-02,  fresh-eyes): with 2>&1 the warning lands first, the
+# (zeta,  fresh-eyes): with 2>&1 the warning lands first, the
 # transformer sees a leading unparseable line with no record above it, and REFUSES with
 # rc=2 — so prime and worker-loop get NO guardrail index at all. Worse than the byte
 # cost this script exists to remove.

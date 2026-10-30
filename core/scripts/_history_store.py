@@ -25,7 +25,8 @@ Storage layout under <base_dir>/.history/:
 
     patches/<hash[:2]>/<hash[2:]>.from.<base>.gz
         Binary delta from blob <base> to content <hash>. Payload =
-        gzip(line-opcode JSON). Filename embeds both hashes so deltas
+        gzip(JSON): lines_v1 line opcodes, suffix_v1 an appended tail, or
+        splice_v1 replaced byte ranges. Filename embeds both hashes so deltas
         between different (target, base) pairs never collide.
 
     snapshots/<rel-path-to-file>/<ts>_<agent>.yaml
@@ -70,8 +71,12 @@ from pathlib import Path
 
 DEFAULT_ANCHOR_INTERVAL = 20
 DEFAULT_DELTA_SAVINGS_THRESHOLD = 0.5  # delta must be < 50% of gzip'd full
-DEFAULT_FULL_BLOB_MAX_SIZE = 5 * 1024 * 1024  # 5MB: skip delta attempt above
+DEFAULT_FULL_BLOB_MAX_SIZE = 5 * 1024 * 1024  # 5MB: no difflib delta above this
+DEFAULT_SPLICE_MAX_FRACTION = 0.1  # a splice's new text must be < 10% of the file
 BINARY_SAMPLE_BYTES = 8192  # bytes to scan for null when detecting text
+MATCH_BLOCK_BYTES = 64 * 1024  # bytes compared per step when measuring a shared run
+SPLICE_ANCHOR_BYTES = 4096  # unchanged block a splice looks for to split a changed span
+SPLICE_MAX_SPLITS = 64  # bounds the anchor searches one splice may make
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +270,94 @@ def _encode_suffix(base_bytes, current_bytes):
     return _gzip_bytes(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
 
+def _shared_run(a, a_lo, a_hi, b, b_lo, b_hi, from_end=False):
+    """How many bytes a[a_lo:a_hi] and b[b_lo:b_hi] share at their start (or,
+    from_end, at their end). Compares MATCH_BLOCK_BYTES slices, then bisects
+    the first slice that differs, so no step copies more than one block."""
+    def seg(x, lo, hi, i, j):  # bytes i..j of x[lo:hi], from its start or end
+        return x[hi - j:hi - i] if from_end else x[lo + i:lo + j]
+    limit = min(a_hi - a_lo, b_hi - b_lo)
+    n = 0
+    while (n + MATCH_BLOCK_BYTES <= limit
+           and seg(a, a_lo, a_hi, n, n + MATCH_BLOCK_BYTES)
+           == seg(b, b_lo, b_hi, n, n + MATCH_BLOCK_BYTES)):
+        n += MATCH_BLOCK_BYTES
+    lo, hi = n, min(n + MATCH_BLOCK_BYTES, limit)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if seg(a, a_lo, a_hi, n, mid) == seg(b, b_lo, b_hi, n, mid):
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _encode_splice(base_bytes, current_bytes):
+    """In-place edit fast path for a file over DEFAULT_FULL_BLOB_MAX_SIZE:
+    encode ONLY the bytes the edit replaced.
+
+    Trims the bytes both versions share at the start and end of the changed
+    span, then looks inside it for an unchanged SPLICE_ANCHOR_BYTES block (at
+    its middle, else a quarter in from either end) and repeats on each side of
+    it, up to SPLICE_MAX_SPLITS times. So a write that changes several distant
+    places, even inside one long line, stores only those places. Each span
+    starts and ends on a UTF-8 character boundary.
+
+    Returns:
+        bytes: gzip'd JSON {"format": "splice_v1", "edits": [[start, end,
+            text], ...]}: base_bytes[start:end] becomes text, in base order.
+        None: the new text is not valid UTF-8, or adds up to
+            DEFAULT_SPLICE_MAX_FRACTION of current_bytes or more (a wide
+            rewrite, where a full blob costs about as much to write and keeps
+            the restore chain short).
+
+    O(n), no difflib (g-115-13524): a >5MB in-place edit used to store a
+    whole-file gzip (the world goal store, 39 MB, cost 4.4 s per save).
+    Raises ValueError when the delta does not rebuild current_bytes; save()
+    logs it and writes a full blob instead.
+    """
+    base, cur = base_bytes, current_bytes
+    edits, text_bytes, splits = [], 0, 0
+    todo = [(0, len(base), 0, len(cur))]  # (base span, current span) pairs
+    while todo:  # left span popped first, so edits come out in base order
+        b_lo, b_hi, c_lo, c_hi = todo.pop()
+        p = _shared_run(base, b_lo, b_hi, cur, c_lo, c_hi)
+        b_lo, c_lo = b_lo + p, c_lo + p
+        s = _shared_run(base, b_lo, b_hi, cur, c_lo, c_hi, from_end=True)
+        b_hi, c_hi = b_hi - s, c_hi - s
+        if b_lo == b_hi and c_lo == c_hi:
+            continue
+        anchor = -1
+        if splits < SPLICE_MAX_SPLITS and c_hi - c_lo >= 2 * SPLICE_ANCHOR_BYTES:
+            quarter = (c_hi - c_lo) // 4
+            for at in (c_lo + 2 * quarter, c_lo + quarter, c_hi - quarter - SPLICE_ANCHOR_BYTES):
+                anchor = base.find(cur[at:at + SPLICE_ANCHOR_BYTES], b_lo, b_hi)
+                if anchor != -1:
+                    break
+        if anchor != -1:
+            splits += 1
+            todo.append((anchor + SPLICE_ANCHOR_BYTES, b_hi, at + SPLICE_ANCHOR_BYTES, c_hi))
+            todo.append((b_lo, anchor, c_lo, at))
+            continue
+        # Shared bytes surround every span, so widening it keeps the rebuild exact.
+        while 0 < c_lo < len(cur) and (cur[c_lo] & 0xC0) == 0x80:
+            b_lo, c_lo = b_lo - 1, c_lo - 1  # do not start inside a multi-byte character
+        while c_hi < len(cur) and (cur[c_hi] & 0xC0) == 0x80:
+            b_hi, c_hi = b_hi + 1, c_hi + 1  # nor end inside one
+        text_bytes += c_hi - c_lo
+        if text_bytes >= len(cur) * DEFAULT_SPLICE_MAX_FRACTION:
+            return None
+        try:
+            edits.append([b_lo, b_hi, cur[c_lo:c_hi].decode("utf-8")])
+        except UnicodeDecodeError:
+            return None
+    obj = {"format": "splice_v1", "edits": edits}
+    delta = _gzip_bytes(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    if _apply_delta(base_bytes, delta) != current_bytes:
+        raise ValueError("splice_v1 delta does not rebuild the new content")
+    return delta
+
+
 def _encode_delta(base_bytes, current_bytes):
     """Compute a line-based delta from base_bytes to current_bytes.
 
@@ -305,12 +398,20 @@ def _encode_delta(base_bytes, current_bytes):
 def _apply_delta(base_bytes, delta_bytes):
     """Apply a gzip'd-JSON delta to base_bytes; return reconstructed bytes.
 
-    Two formats: lines_v1 (line opcodes, the difflib path) and suffix_v1
-    (pure-append tail, the size-cap-free fast path)."""
+    Three formats: lines_v1 (line opcodes, the difflib path), suffix_v1
+    (pure-append tail) and splice_v1 (replaced byte ranges); the last two are
+    the size-cap-free fast paths."""
     delta_json = _gunzip_bytes(delta_bytes).decode("utf-8")
     delta = json.loads(delta_json)
     if delta.get("format") == "suffix_v1":
         return base_bytes + str(delta.get("suffix", "")).encode("utf-8")
+    if delta.get("format") == "splice_v1":
+        parts, pos = [], 0
+        for start, end, text in delta["edits"]:
+            parts += [base_bytes[pos:start], text.encode("utf-8")]
+            pos = end
+        parts.append(base_bytes[pos:])
+        return b"".join(parts)
     if delta.get("format") != "lines_v1":
         raise ValueError(f"Unknown delta format: {delta.get('format')!r}")
 
@@ -455,12 +556,12 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     # A delta is only worth attempting when the prior's storage is still
     # reconstructable (full/delta) and the chain is below the anchor limit.
     # The SIZE cap applies ONLY to the O(n^2) difflib delta below, NOT to the
-    # O(n) pure-append suffix fast path: an append stores just its tail, so a
-    # store that has outgrown DEFAULT_FULL_BLOB_MAX_SIZE still saves cheaply
-    # ( — every >5MB save was a whole-file gzip). A >5MB edit that
-    # is NOT a pure append still lands a full blob (byte-exact restore, the
-    # o2 regression control), so dropping the cap only widens what counts as
-    # a "cheap append", never what a large non-append costs.
+    # O(n) fast paths: an append stores just its tail and an in-place edit just
+    # the bytes it replaced, so a store that has outgrown
+    # DEFAULT_FULL_BLOB_MAX_SIZE still saves cheaply ( — every >5MB
+    # save was a whole-file gzip). A >5MB edit that rewrites a wide share of
+    # the file still lands a full blob; every path restores byte-exact (the o2
+    # regression control).
     can_try_delta = (
         prior_manifest is not None
         and prior_manifest.get("encoding") in ("full", "delta")
@@ -487,6 +588,14 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
                         base_hash = prior_manifest["hash"]
                         chain_length = prior_manifest.get("chain_length", 0) + 1
                         delta_bytes = candidate
+            # (3) Over the cap, an in-place edit stores only what it replaced.
+            else:
+                splice = _encode_splice(prior_content, content_bytes)
+                if splice is not None:
+                    encoding = "delta"
+                    base_hash = prior_manifest["hash"]
+                    chain_length = prior_manifest.get("chain_length", 0) + 1
+                    delta_bytes = splice
         except Exception as e:
             # Fall back to full blob, but log so silent regressions in
             # _encode_delta / _resolve_chain don't degrade the new store

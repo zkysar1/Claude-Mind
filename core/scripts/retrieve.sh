@@ -34,7 +34,7 @@ source "$CORE_ROOT/scripts/_runtime.sh"
 # : wrapper-local client bound, 240s, applied only when the caller
 # set nothing. The first /v1/retrieve after daemon idle pays a ONE-TIME
 # warmup measured ABOVE the old 90s default: 96s/99s (foxtrot, two runs),
-# 72.9s light-load and ~180s under load + include-framework (cc-08) — so the
+# 72.9s light-load and ~180s under load + include-framework (a fleet box) — so the
 # first consult of a session failed reliably by a few seconds while every
 # later call ran 2-3s, and the failure read as an empty consult. 240s clears
 # every measured warmup with headroom. This is the "bound raised above

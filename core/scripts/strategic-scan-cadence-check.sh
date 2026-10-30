@@ -14,7 +14,7 @@
 #
 # WHY (): orchestrator Phase 1.5 is an LLM-enumerated conditional and
 # NOTHING in bash read last_strategic_scan for a cadence decision, so the ritual
-# starved — measured 19.5h against the 4h cadence (alpha, cc-04, 2026-08-02).
+# starved — measured 19.5h against the 4h cadence (alpha, 2026-08-02).
 # A Phase-1.5-LOCAL bash gate cannot fix that: a bash call inside an LLM-skippable
 # block inherits the skippability, and the digest already proves it (the
 # phase-start/phase-end diary markers at L111/L113 exist to witness the phase and

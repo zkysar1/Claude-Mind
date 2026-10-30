@@ -33,7 +33,7 @@ never invoked -> the ritual starves"):
         so it met the IN criterion from day one — it was simply invisible here
         because its consumer phase lives at ORCHESTRATOR Phase 1.5 rather than
         in precheck, and this list was assembled from precheck phases. It then
-        starved exactly as predicted: 19.5h against a 4h cadence (alpha, cc-04,
+        starved exactly as predicted: 19.5h against a 4h cadence (alpha,
         2026-08-02), with nothing in bash reading last_strategic_scan at all.
         A Phase-1.5-local gate was considered and rejected as structurally
         impossible — a bash call inside an LLM-skippable block inherits the

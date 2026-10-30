@@ -372,7 +372,7 @@ def continuity_gaps(records, ts_field: str = "timestamp"):
     (guard-6871: a zero live/archive intersection is AMBIGUOUS, not healthy).
 
     Live reading on this box after the g-358-117 archive-refresh fix landed
-    (alpha, cc-04, 2026-09-17T02:0x): findings span 2026-08-15..2026-09-17 and
+    (alpha, 2026-09-17T02:0x): findings span 2026-08-15..2026-09-17 and
     coordination span 2026-09-02..2026-09-17 each return ZERO gap days — so this
     is a forward-looking guard for the N-segment case, not a live defect today.
     The 11-day findings / 9-day coordination holes measured at 00:5x the same

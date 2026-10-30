@@ -39,10 +39,12 @@ sys.path.insert(0, str(SCRIPTS))
 
 import runner_claim_acquire as rca  # noqa: E402
 from runner_claim_acquire import (  # noqa: E402
+    HALT,
     JOIN_AS_WORKER,
     PROCEED,
     REFUSE,
     REFUSE_RC,
+    USAGE_RC,
     decide,
     main,
 )
@@ -80,16 +82,34 @@ def test_rc4_with_reducer_only_refuses():
     assert decide(REFUSE_RC, reducer_only=True)[0] == REFUSE
 
 
-@pytest.mark.parametrize("rc", [2, 3, 5, 6, 127, -1, 99])
+@pytest.mark.parametrize("rc", [3, 5, 6, 127, -1, 99])
 def test_every_other_nonzero_rc_fails_open(rc):
-    """start-phase-c.md: "Any OTHER non-zero rc is FAIL-OPEN: log and PROCEED."
-
-    Policy is INHERITED here, not invented — including rc=2 (bad usage), which
-    fails open because that is what the existing contract says. It is surfaced
-    in the reason rather than silently promoted to a halt; changing that is a
-    separate decision from closing this hole.
-    """
+    """Every rc but 2 and 4 fails open: a fault there is the daemon's, and
+    halting on it would idle the agent exactly as the 2026-09-10 incident did."""
     assert decide(rc)[0] == PROCEED
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_rc2_bad_usage_halts(flag):
+    """2026-10-27, zc-08: the acquire ran before /start's runner-token
+    triple-write, exited 2 ("no runner token"), and the old `proceed` set the
+    worker Body RUNNING as a second reducer beside the live claim holder.
+
+    rc=2 means the acquire never asked the backend, so the box holds no claim.
+    The reason must name the remedy, or a halt repeats the 2026-09-10 failure
+    (an agent with no sanctioned next action).
+    """
+    verdict, reason = decide(2, reducer_only=flag)
+    assert verdict == HALT
+    assert "no runner token" in reason and "re-run the acquire" in reason
+    assert "RUNNING" in reason
+
+
+def test_rc2_is_the_only_halting_code():
+    """Non-vacuity control for the halt, as test_rc4_is_the_only_refusing_code
+    is for the refusal: one exit code halts, and the transient rc=1 is not it."""
+    halting = [rc for rc in range(0, 130) if decide(rc)[0] == HALT]
+    assert halting == [USAGE_RC] == [2]
 
 
 @pytest.mark.parametrize("rc", [None, "", "abc", object()])
@@ -121,10 +141,10 @@ def test_reducer_only_changes_nothing_except_the_rc4_case():
     assert decide(4, reducer_only=True)[0] != decide(4, reducer_only=False)[0]
 
 
-def test_verdict_is_always_one_of_three():
-    """Callers switch on the verdict with no fallback, so a fourth value —
+def test_verdict_is_always_one_of_four():
+    """Callers switch on the verdict with no fallback, so a fifth value —
     or an unmapped integer falling through — must be unreachable."""
-    allowed = {PROCEED, JOIN_AS_WORKER, REFUSE}
+    allowed = {PROCEED, JOIN_AS_WORKER, REFUSE, HALT}
     for rc in (0, 1, 2, 3, 4, 5, 99, None, "x"):
         for flag in (True, False):
             assert decide(rc, reducer_only=flag)[0] in allowed
@@ -212,6 +232,18 @@ def test_start_skill_accounts_for_non_refusing_exit_codes():
         "action and will halt, idling a paying member's agent for the whole "
         f"run. Delegate to {VERDICT_SCRIPT} or state the fail-open rule inline."
     )
+
+
+def test_first_boot_acquire_reads_the_same_verdict():
+    """guard-3448: a gate is only as broad as its entry points. The first-boot
+    flow (start-phase-c.md) runs its own acquire, and reading that rc by hand
+    would leave rc=2 failing open there after the IDLE flow learned to halt."""
+    body = (PROJECT_ROOT / "core" / "config" / "start-phase-c.md").read_text(encoding="utf-8")
+    start = body.index("runner-claim.sh acquire")
+    region = body[start : start + 1400]
+    assert f'{VERDICT_SCRIPT} "$RC" --reducer-only' in region, "the rc is read by hand again"
+    for verdict in (PROCEED, HALT, REFUSE):
+        assert f"`{verdict}`" in region, f"no branch for the verdict {verdict!r}"
 
 
 def test_verdict_script_exists_and_reaches_the_resolver():

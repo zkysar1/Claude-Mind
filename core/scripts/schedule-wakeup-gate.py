@@ -55,7 +55,7 @@ without `noop`. Claude Code 2.1.280 refuses every ScheduleWakeup that omits
 the deadman pair the batched Skill(aspirations) runs regardless, so loops
 looked healthy fleet-wide with NO net armed. This deny says so in the loop's
 own terms. It is reachable: a noop-less call with a slash prompt returned THIS
-gate's slash deny, not the harness's noop error (zeta, cc-02, 2026-09-25), so
+gate's slash deny, not the harness's noop error (zeta, 2026-09-25), so
 hooks see the call before the harness validates the field. The check mirrors
 the harness's rule and is coupled to it: if a later harness stops requiring
 `noop`, remove this check together with the `noop` in the documented shapes.
@@ -71,7 +71,7 @@ stricter rule.
 
 The same failure has a second field (2026-09-25, g-115-10936): the same harness
 refuses an arm without `reason` -- "`delaySeconds` and `reason` are required
-when `stop` is not true." (zeta, cc-02) -- with the same silent-disarm result.
+when `stop` is not true." (zeta) -- with the same silent-disarm result.
 Its deny mirrors the `noop` one: same harness scope, runs right after it, and an
 arm missing both gets the `noop` deny, whose example carries both fields.
 Zak-Code declares `reason` optional in its ScheduleWakeup schema (Zak-Code

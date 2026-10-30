@@ -4,7 +4,7 @@
 # Read-only. The population definition, verdicts and the cited-by hint are documented
 # in guardrail_enforcement_census.py and core/config/conventions/reasoning-guardrails.md.
 #
-# Usage: guardrail-enforcement-census.sh [--json] [--honor-system-only]
+# Usage: guardrail-enforcement-census.sh [--json] [--honor-system-only] [--created-since STAMP]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

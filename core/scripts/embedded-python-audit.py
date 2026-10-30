@@ -360,7 +360,7 @@ def _world_root_from_authority():
     `WORLD_PATH` is exported by `_paths.sh`, so reading ONLY the environment
     made this tool's scope a property of HOW IT WAS LAUNCHED. Sourced wrapper ->
     2 roots; bare `py -3 embedded-python-audit.py` -> 1 root, a "clean" verdict,
-    and rc=0 over half the corpus. Measured 2026-08-10 (zeta, hostname cc-02,
+    and rc=0 over half the corpus. Measured 2026-08-10 (zeta,
     uname -r 6.8.0-136-generic): 137 blocks / 1 root vs 276 blocks / 2 roots --
     139 of 276 (50.4%) unscanned, with nothing in the output saying so.
 

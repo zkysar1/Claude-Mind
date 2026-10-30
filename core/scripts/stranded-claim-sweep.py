@@ -38,7 +38,7 @@ justify itself with "a worker mid-unit writes no carrier". That was written
 heartbeat-tick.sh --body-only before EVERY Bash tool call, throttled by
 _shared_tick.SHARED_HEARTBEAT_INTERVAL_S (600s), so a worker's carrier is
 refreshed at TOOL-CALL cadence rather than once per unit. Measured live on
-cc-07 the same day: 4 of 6 Bodies carried `fresh-correct` carriers aged
+a fleet box the same day: 4 of 6 Bodies carried `fresh-correct` carriers aged
 1.5-8.1 min while holding claims.
 
 This matters beyond tidiness: the stale sentence was read as a live finding
@@ -706,7 +706,7 @@ def _holder_transcript_verdict(sid: str, fresh_minutes: float, now: dt.datetime,
     Why it exists: the body carrier is written at a worker's cycle top only, so a
     worker mid-unit for hours has none and the execution diary carries nothing
     between claim and close by construction (g-115-6677) — yet every model step
-    the holder takes lands in its transcript. Measured 2026-08-30 (coach, zc-03):
+    the holder takes lands in its transcript. Measured 2026-08-30 (coach):
     4 of 6 live holders had no carrier while the dead one's transcript had been
     silent for 18 h. Box-local by design: a fresh reading is proof of life, an
     `absent` reading is not proof of death.
@@ -820,7 +820,7 @@ def _diary_has_entry_after_authoritative(
     LOCAL file, and its False is the sweep's licence to release a claim.
     `execution-diary.jsonl` is `sync_tier: continuity` and
     `OwnCloudBackend._machine_local()` returns False for it — measured again on
-    cc-04 2026-08-05 — so S3 is authoritative and a peer Body's entries are
+    2026-08-05 — so S3 is authoritative and a peer Body's entries are
     simply ABSENT here until this box pulls. Cache-cold therefore reads as "no
     work is happening" and the sweep releases a LIVE worker's claim. That is the
     destructive direction, which is why the check is paid here and not skipped.
@@ -876,7 +876,7 @@ def _authoritative_diary_probe(
     in_flight guard directly above it is fleet-wide. A self-scoped diary probe
     on that population answers a question about the wrong agent.
 
-    MEASURED, not assumed (4/4, 2026-08-06, alpha on cc-07). For four goals with
+    MEASURED, not assumed (4/4, 2026-08-06, alpha on a fleet box). For four goals with
     a structured diary entry under a peer and none under alpha — g-335-847
     (bravo), g-335-898 (echo), g-350-120 (foxtrot), g-001-10 (zeta) — the
     self-scoped probe returned `hit=False, provenance=authoritative`: a
@@ -1199,7 +1199,7 @@ def _announce_release(goal_id: str, source: str, agent: str,
     AGENT, so it never reached this sweep — a correct, retrievable rule that
     nothing READS at the moment of the action.
 
-    Measured specimen (g-306-169, 2026-08-04, zeta on cc-02): world goal
+    Measured specimen (g-306-169, 2026-08-04, zeta on a fleet box): world goal
     g-315-518 was claimed by alpha at 14:28:22, its work landed on origin/main
     at 15:56:13Z (commit 66530d33, 2 files / 387 insertions), and this sweep
     released it at 18:53:22 with no board post. 22.3h later it was still
@@ -1691,7 +1691,7 @@ def _reap_stale_body_rows(
         THREE stores, not the two the terminal read uses, and the third is not
         thoroughness — it is what keeps the predicate from inverting. The reaper
         treats absence from this set as grounds to DELETE, so every store omitted
-        converts its whole population into phantoms. MEASURED on cc-09
+        converts its whole population into phantoms. MEASURED on a fleet box
         2026-09-04 at authoritative provenance: world 2,921 + alpha queue 32 +
         archive 2,480 = 5,432. A two-store census would have declared those 2,480
         archived goals "resolving nowhere" (guard-3379: an absence claim must name

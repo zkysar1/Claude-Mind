@@ -54,7 +54,7 @@ def _refresh(path: Path) -> None:
     for exactly this reason.
 
     WHAT THIS IS *NOT* FIXING, measured rather than assumed (2026-09-17, alpha,
-    cc-04, uname -r 6.8.0-139-generic, remote backend live): a stale-base
+    uname -r 6.8.0-139-generic, remote backend live): a stale-base
     rewrite here was NOT a data-loss path. All four targets carry the
     `merge_aspirations` handler -- resolved through
     `owncloud_backend._coordination_merge_handler`, the function `_put` itself

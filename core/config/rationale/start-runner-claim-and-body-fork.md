@@ -222,6 +222,13 @@ core/scripts/stop_checkpoint.py lines 37-38 and 65.
      Any OTHER non-zero rc (1 = daemon/DDB error) is FAIL-OPEN: log and PROCEED — a
      transient DDB hiccup must not block a legitimate start.)
 
+EXCEPT rc=2 (2026-10-27): bad usage means the acquire never asked the backend,
+so failing open runs a reducer that holds no claim. A worker Body on a fleet box ran
+the acquire before the runner-token triple-write, got rc=2 ("no runner token"),
+read `proceed`, and set RUNNING beside the live holder. `runner_claim_acquire.py`
+now returns `halt`, and its stderr names the remedy (run the triple-write, then
+re-run the acquire once). The module docstring has the full argument.
+
 ## - CW: Cross-box worker activation (ACQUIRERC=4 unless redu
 
 *(was `start/SKILL.md` L991-994)*
@@ -284,6 +291,64 @@ core/scripts/stop_checkpoint.py lines 37-38 and 65.
      same-agent risk this branch actually carries is two workers for the same agent on
      the same box sharing a SID, which the gate cannot see and which the per-session
      dir naming makes self-evident instead.
+
+## Why CW0.6 initializes the box (g-115-13654)
+
+A worker never runs `/boot` (CW3 forbids it), so boot Phase -2's `init-mind.sh`
+never ran on a box that only ever joins as a worker. Measured 2026-10-29 on a newly
+provisioned second box: the sync daemon's first pass materialized only
+`world/scripts` (1,172 files, 0 errors), so `world/.initialized` was absent locally
+although the store held it, and nothing pulled `meta/` at all. The session joined as
+a worker, and its first SELECT died on goal-selector's meta check (rc 10: the weights
+file `meta/goal-selection-strategy.yaml` was missing). The worker then parked on the
+hour-long park orbit, because the rules reserved the remedy for `/start` and `/boot`.
+A hand-run `init-mind.sh` pulled `meta/` (144 files, 0 errors, as that box's session
+reported), but the park check saw only its clock, so the Body stayed parked until it
+was resumed by hand; its next SELECT ranked 1,371 goals.
+
+**Why `init-mind.sh`, not only `init-meta.sh`.** A daemon pass is not a full mirror,
+so the world tier can be partial on a fresh box too, and `init-world.sh` pulls it in
+front of its marker gate exactly as `init-meta.sh` does for meta. `init-mind.sh` is
+also the one remedy every other surface already names: boot Phase -2, the reducer's
+entry battery and the selector's own failure message. Its agent tier is a no-op
+here (the marker is committed with the agent), and its birth-contract check runs
+only for a RUNNING mind, while a worker box stays IDLE.
+
+**Why it is safe on every join, not only the first.** On an initialized box each
+tier runs its additive backfill: it seeds only files missing both locally and in the
+store, and never overwrites one. That is the pass `/boot` runs at every reducer
+start.
+
+**Why HALT.** The init exits non-zero only when a tier path does not resolve or a
+bootstrap pull reports errors, and it refuses to seed stubs over a partial pull
+(g-328-35). Continuing would start a worker that cannot select. Halting puts the
+store error in front of the user at join time, not as a selector failure one
+iteration later.
+
+**The backstop if this step is skipped (guard-399).** The selector's meta check
+still refuses to rank, and its message names this same remedy, so a skipped CW0.6
+fails loudly at the first SELECT instead of silently. `select-walk` then runs this
+init itself, once, and ranks again (user grant 2026-10-30, `user-interaction.md`).
+Only when that does not heal the tier does it say so in a worker's terms (not an
+empty queue, with the init's outcome), and the park that follows records its cause
+(`body-manifest.py` PARK CAUSE): `park-due` answers due at the first park check
+after the tier is ready, not when the orbit ends.
+
+## CW1a: why the WM refresh is a scoped pull, never a shell copy
+
+*(was `start/SKILL.md` CW1a, moved 2026-10-29 by g-115-13654 to pay for CW0.6: the
+skill sat 27 B under its 65,536 B injection ceiling, measured LF-normalized — a
+Windows checkout's CRLF adds one byte per line and reads ~900 B over)*
+
+     (Same sanctioned path the `/start` IDLE branch already uses, narrowed by `--only`
+     (g-115-3074) — no new writer. It REPLACES a redirect-plus-rename shell copy that
+     `bash-store-write-guard` correctly refuses (guard-996: a temp-file-then-rename IS
+     an authored raw write). Do NOT restore the copy; do NOT override the guard
+     (g-306-375). Under `STORAGE_BACKEND=local` it is a no-op by construction — the
+     local tree IS the store. Under own-cloud the local tree is a read-through CACHE
+     (guard-980), and forking a stale mirror hands the reducer a merge baseline that
+     existed on neither box; `pull_continuity` records the new baseline so the file
+     ends in-sync, not diverged (guard-4681).)
 
 ## (--reducer-sid remote is a SENTINEL, not a SID — the reduc
 

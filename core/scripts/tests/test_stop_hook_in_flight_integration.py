@@ -254,7 +254,8 @@ def _seed_world(world: Path, claimed_by_sid: str) -> Path:
 
 
 def _run_hook(root: Path, runtime_dir: Path,
-              scrub_env: bool = False) -> subprocess.CompletedProcess:
+              scrub_env: bool = False,
+              stdin_payload: dict | None = None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["RT_DIR"] = str(runtime_dir)
     env["MIND_SID"] = BODY_SID
@@ -277,7 +278,7 @@ def _run_hook(root: Path, runtime_dir: Path,
         # reaches the System32 WSL launcher (guard-580). _bash_helpers resolves
         # both cases and is the house helper for exactly this ().
         [BASH, str(root / "core" / "scripts" / "stop-hook.sh")],
-        input=json.dumps({"session_id": BODY_SID}),
+        input=json.dumps(stdin_payload or {"session_id": BODY_SID}),
         capture_output=True, text=True, timeout=180, env=env,
     )
 
@@ -294,7 +295,8 @@ def _in_flight(shard: Path):
 def _drive(tmp_path, claimed_by_sid=BODY_SID, mutate=None, closing=True,
            scrub_env=False, stop_requested=False, runner_file=True,
            body_wm=True, body_state="active",
-           session_stop_requested=False, foreign_session_stop=False):
+           session_stop_requested=False, foreign_session_stop=False,
+           stdin_payload=None):
     """Run the whole chain once. `mutate` edits stop-hook.sh before the run.
 
     `session_stop_requested` writes the SESSION-SCOPED sessions/<BODY_SID>/
@@ -333,7 +335,8 @@ def _drive(tmp_path, claimed_by_sid=BODY_SID, mutate=None, closing=True,
         hook.write_text(mutate(hook.read_text(encoding="utf-8")),
                         encoding="utf-8")
     with DaemonFixture(world) as df:
-        proc = _run_hook(root, df.runtime_dir, scrub_env=scrub_env)
+        proc = _run_hook(root, df.runtime_dir, scrub_env=scrub_env,
+                         stdin_payload=stdin_payload)
     return proc, shard, root
 
 

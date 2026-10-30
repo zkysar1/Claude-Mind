@@ -35,7 +35,7 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 # and `exp_capture`. The lane has never existed in any revision. So 
 # retired a WORKING drain (exp_capture_drain.py, deleted in 659dbef14) in favour
 # of a lane that was never built, and exp_capture has had ZERO consumers since.
-# Consequence, measured on cc-07 the same day: the slot sits at its array_limits
+# Consequence, measured on a fleet box the same day: the slot sits at its array_limits
 # cap of 20 with no drain, so the next worker capture is the first to FIFO-evict
 # the oldest. Nothing is lost yet; everything after this is.
 #
@@ -45,7 +45,7 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 # than to revert : its merge-scoped placement argument below is sound
 # and independent of the false ownership claim.
 #
-# ── RESOLVED 2026-08-15 (measured, alpha worker cc-07). THE REMEDY LANDED; the
+# ── RESOLVED 2026-08-15 (measured, alpha worker). THE REMEDY LANDED; the
 # paragraphs above are now HISTORY, not a live defect. worker_retrospective.py
 # RUN_LANES is ("team_state", "journal", "findings", "experience", "impk") and
 # `_lane_experience` exists (~L525) with EXP_SLOT = "exp_capture" / EXP_SKILL_SLUG

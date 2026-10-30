@@ -272,7 +272,7 @@ stores:
   # The glob above caps every channel at 5000 LINES, but the write cost is BYTES
   # (each post re-PUTs the whole object), and line density is a property of each
   # channel's purpose, so one line cap is unevenly loose (guard-5993).
-  # MEASURED 2026-09-16 (bravo, hostname cc-05, uname -r 6.8.0-139-generic;
+  # MEASURED 2026-09-16 (bravo, uname -r 6.8.0-139-generic;
   # local-mirror wc for density, board-read 7d counts for rate):
   #   coordination    871 B/line  613 posts/day  5000 lines =  4.36 MB (glob)
   #   general       1,054 B/line   11 posts/day  5000 lines =  5.27 MB (glob)
@@ -292,7 +292,7 @@ stores:
   # longer a function of the live cap until the ceiling binds, and the empty set
   # closes. NOT a hand-raised BOARD_ARCHIVE_TAIL_BYTES (guard-3560).
   #
-  # RE-MEASURED 2026-09-17 (echo, hostname cc-03, uname -r 6.8.0-139-generic) on
+  # RE-MEASURED 2026-09-17 (echo, uname -r 6.8.0-139-generic) on
   # the STORE OF RECORD via backend-cat.sh, with reader reach read through
   # board-read.sh itself rather than simulated, on a daemon started 03:30:16 --
   # i.e. AFTER d7d3d544d0 (02:02:32), which is the precondition for the reach
@@ -363,9 +363,9 @@ stores:
   # (no cleanup-stale-bindings.sh entry, no inline rotation at write time), and
   # they were absent from THIS registry too -- the third mechanism the guardrail
   # text does not name. Checked all three before building anything.
-  # MEASURED 2026-08-29 (alpha worker Body, hostname cc-08, uname -r
+  # MEASURED 2026-08-29 (alpha worker Body, uname -r
   # 6.8.0-137-generic, own-cloud): 37,637 lines / 6,508,511 B across the six,
-  # oldest record 2026-04-23. At filing (bravo, cc-05, 2026-08-11) it was 28,177
+  # oldest record 2026-04-23. At filing (bravo, 2026-08-11) it was 28,177
   # lines / 4,804,328 B -- +33% lines in 18 days, ~525 lines/day family-wide, so
   # the growth is live and compounding. Per file 47-75 lines/day.
   #
@@ -460,9 +460,9 @@ stores:
   # _STREAM_FILENAME), and merge_handler_for resolves BOTH to
   # merge_evolution_stream (SSOT classifier, not a grep guess).
   #
-  # MEASURED 2026-09-05 (alpha worker Body, hostname cc-09, uname -r
+  # MEASURED 2026-09-05 (alpha worker Body, uname -r
   # 6.8.0-138-generic, own-cloud). guard-5201 positive control against zeta's
-  # cc-02 numbers of 2026-09-04 (13,167 lines / 13,361,870 B): this box reads
+  # numbers of 2026-09-04 (13,167 lines / 13,361,870 B): this box reads
   # 13,337 / 13,536,747 -- +170 lines / +174,877 B in ~1 day, i.e. the same
   # store still growing at the rate the filing measured. Control PASSES.
   #

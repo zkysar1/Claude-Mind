@@ -856,6 +856,181 @@ def test_both_status_update_paths_wire_the_channel_through_one_validator():
 
 
 # ---------------------------------------------------------------------------
+# 8. THE PROGRESS_NOTE COMPANION () — an APPEND for a write that
+#    leaves the goal open
+# ---------------------------------------------------------------------------
+#
+# A promote's audit block used to ride the outcome_note companion, and the
+# completed-not-closed slate admits any open goal with a non-empty outcome_note,
+# so every promotion was an arrival by construction. The block now rides
+# {"value": "pending", "progress_note": "<text>"}: APPENDED to progress_note in
+# the same locked write, recorded on the §5 row as evidence.progress_note, and
+# outcome_note is left alone. These tests drive the REAL CLI and the REAL daemon.
+
+BLOCK = ("GROOM promote (2026-10-27T09:00:00, alpha): premise re-measured\n"
+         "[appended:groom-promote-g-995-40]")
+
+
+def _pbody(text=BLOCK, status="pending") -> dict:
+    return {"value": status, "progress_note": text}
+
+
+def test_pure_progress_companion_accepts_text_and_refuses_everything_else():
+    assert ct.progress_companion(None) == (None, None)
+    assert ct.progress_companion(BLOCK) == (BLOCK, None)
+    for bad in ("", "  \n", 7, ["x"], {"a": 1}, True):
+        text, err = ct.progress_companion(bad)
+        assert text is None and err and err.startswith("BLOCKED"), (bad, err)
+        assert "non-empty string" in err, (bad, err)
+        # one wording for both transports (guard-1189)
+        assert not any(w in err for w in ("--", "header", "HTTP", "flag")), err
+
+
+def test_pure_append_progress_keeps_the_prior_and_refuses_a_structured_one():
+    assert ct.append_progress(None, "T") == ("T", None)
+    assert ct.append_progress("", "T") == ("T", None)
+    assert ct.append_progress("P", "T") == ("P\n\nT", None)
+    for structured in ({"k": "v"}, ["a"], 7):
+        value, err = ct.append_progress(structured, "T")
+        assert value is None and err and err.startswith("BLOCKED"), (structured, err)
+
+
+@pytest.mark.parametrize("prior,expected", [
+    (None, BLOCK),
+    ("earlier progress", "earlier progress\n\n" + BLOCK),
+])
+def test_cli_progress_companion_appends_and_lands_on_the_one_row(prior, expected):
+    extra = {"outcome_note": "earlier finding"}
+    if prior is not None:
+        extra["progress_note"] = prior
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-40", **extra))
+        res = _cli_update(world, "g-995-40", json.dumps(_pbody()))
+        assert res.returncode == 0, res.stderr
+        g = _goal_in(world, "g-995-40")
+        assert g["status"] == "pending" and g["outcome_note"] == "earlier finding"
+        assert g["progress_note"] == expected
+        (row,) = _ledger_rows(world, "g-995-40")
+        assert row["verdict"] == "promote"
+        assert row["evidence"]["progress_note"] == BLOCK
+        assert row["evidence"]["outcome_note"] == "earlier finding"
+        assert (row["evidence"]["from"], row["evidence"]["to"]) == ("candidate", "pending")
+
+
+def test_daemon_progress_companion_appends_echoes_the_stored_goal_and_lands_on_the_row():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), [
+            _goal("g-995-41", outcome_note="earlier finding", progress_note="earlier progress"),
+            _goal("g-995-42")])
+        with DaemonFixture(world, agent=AGENT) as df:
+            code, body = _daemon_update(df.port, "g-995-41", _pbody())
+            assert code == 200, (code, body)
+            # the answer carries the stored goal: this is the read-back a writer
+            # uses to tell this daemon from an older one that ignores the key
+            assert body["goal"]["progress_note"] == "earlier progress\n\n" + BLOCK
+            code, body = _daemon_update(df.port, "g-995-42", _pbody())
+            assert code == 200, (code, body)
+            assert body["goal"]["progress_note"] == BLOCK
+        g1, g2 = _goal_in(world, "g-995-41"), _goal_in(world, "g-995-42")
+        assert g1["status"] == g2["status"] == "pending"
+        assert g1["outcome_note"] == "earlier finding" and "outcome_note" not in g2
+        assert g1["progress_note"] == "earlier progress\n\n" + BLOCK
+        (row1,) = _ledger_rows(world, "g-995-41")
+        (row2,) = _ledger_rows(world, "g-995-42")
+        assert row1["evidence"]["progress_note"] == row2["evidence"]["progress_note"] == BLOCK
+        assert row1["evidence"]["outcome_note"] == "earlier finding"
+        assert row2["evidence"]["outcome_note"] is None
+        assert row1["verdict"] == row2["verdict"] == "promote"
+
+
+@pytest.mark.parametrize("bad", ["", "   ", 7, ["x"]])
+def test_cli_a_malformed_progress_companion_refuses_and_writes_nothing(bad):
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-43"))
+        res = _cli_update(world, "g-995-43", json.dumps(_pbody(bad)))
+        assert res.returncode != 0 and "BLOCKED" in res.stderr, (res.returncode, res.stderr)
+        g = _goal_in(world, "g-995-43")
+        assert g["status"] == "candidate" and "progress_note" not in g
+        assert _ledger_rows(world, "g-995-43") == []
+
+
+@pytest.mark.parametrize("bad", ["", "   ", 7, ["x"]])
+def test_daemon_a_malformed_progress_companion_is_a_400_that_writes_nothing(bad):
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-44"))
+        with DaemonFixture(world, agent=AGENT) as df:
+            code, body = _daemon_update(df.port, "g-995-44", _pbody(bad))
+            assert code == 400 and body.get("error") == "invalid_companion", (code, body)
+        g = _goal_in(world, "g-995-44")
+        assert g["status"] == "candidate" and "progress_note" not in g
+        assert _ledger_rows(world, "g-995-44") == []
+
+
+def test_both_paths_refuse_to_append_onto_a_structured_progress_note():
+    """A dict or list in progress_note is a data defect the append will not paper
+    over by replacing it (guard-2444). The refusal comes after every gate and
+    before the commit, so the status, the field and the ledger are all unchanged."""
+    structured = {"k": "v"}
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-45", progress_note=structured))
+        res = _cli_update(world, "g-995-45", json.dumps(_pbody()))
+        assert res.returncode != 0 and "BLOCKED" in res.stderr, (res.returncode, res.stderr)
+        g = _goal_in(world, "g-995-45")
+        assert g["status"] == "candidate" and g["progress_note"] == structured
+        assert _ledger_rows(world, "g-995-45") == []
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-46", progress_note=structured))
+        with DaemonFixture(world, agent=AGENT) as df:
+            code, body = _daemon_update(df.port, "g-995-46", _pbody())
+            assert code == 400 and body.get("error") == "invalid_companion", (code, body)
+        g = _goal_in(world, "g-995-46")
+        assert g["status"] == "candidate" and g["progress_note"] == structured
+        assert _ledger_rows(world, "g-995-46") == []
+
+
+def test_a_progress_companion_on_a_write_owing_no_row_appends_and_writes_no_row():
+    """blocked -> pending is no candidate transition: nothing is due on the ledger,
+    but the text the writer sent is still appended, not dropped."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-47", status="blocked",
+                                              progress_note="earlier progress"))
+        with DaemonFixture(world, agent=AGENT) as df:
+            code, body = _daemon_update(df.port, "g-995-47", _pbody())
+            assert code == 200, (code, body)
+        g = _goal_in(world, "g-995-47")
+        assert g["status"] == "pending" and g["progress_note"] == "earlier progress\n\n" + BLOCK
+        assert _ledger_rows(world, "g-995-47") == []
+
+
+PROGRESS_MARKERS = {
+    "shared validator import": "progress_companion as _ct_progress_companion",
+    "validator call": "_ct_progress_companion(",
+    "shared append import": "append_progress as _ct_append_progress",
+    "append call": "_ct_append_progress(",
+    "row evidence": '"progress_note": companion_progress',
+}
+
+
+def test_both_status_update_paths_wire_the_progress_companion_through_the_shared_helpers():
+    """guard-742 parity. The policy lives ONCE in gates/candidate_transition.py. The
+    append must come after the row evidence is built and before progress is recomputed
+    for the commit, so a refusal above it leaves the field as it was."""
+    for path, pattern, recompute in (
+            (CLI_PATH, r"^def cmd_update_goal\(", "recompute_progress(asp)"),
+            (DAEMON_PATH, r"^(async )?def update_goal\(", "_recompute_progress(asp)")):
+        body = _func_span(path, pattern)
+        missing = [k for k, m in PROGRESS_MARKERS.items() if m not in body]
+        assert not missing, f"{path.name} is missing progress-companion wiring {missing}"
+        applied = body.index("_ct_append_progress(")
+        assert body.index('"progress_note": companion_progress') < applied < body.index(
+            recompute, applied), f"{path.name} applies the companion out of order"
+    for path in (CLI_PATH, DAEMON_PATH):
+        text = path.read_text(encoding="utf-8")
+        assert "def progress_companion" not in text and "def append_progress" not in text, (
+            f"{path.name} carries its own copy of the companion policy")
+
+
+# ---------------------------------------------------------------------------
 # The untouched-parity pin (the goal names it explicitly)
 # ---------------------------------------------------------------------------
 

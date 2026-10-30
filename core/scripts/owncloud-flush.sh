@@ -128,7 +128,8 @@ print(f"[owncloud-flush] backend={backend} scope={scope} "
       f"scanned={r.get('scanned',0)} conflicts={r.get('conflicts',0)} "
       f"skipped_unchanged={r.get('skipped_unchanged',0)} "
       f"pruned_agents={pruned} "
-      f"errors={errs}")
+      f"errors={errs} "
+      f"manifest_saves_lost={r.get('manifest_saves_lost',0)}")
 if pruned:
     # stderr, so a caller parsing the single summary line above is unaffected.
     # `pruned_agent_names` may be ABSENT against a daemon that has not been

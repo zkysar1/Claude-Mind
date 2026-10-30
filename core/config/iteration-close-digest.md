@@ -47,13 +47,17 @@ Read this once per session. Reference it at each of the three orchestrator phase
    MET row names no live (pending or in-progress) carrier. If the record already
    carries an outcome_note, the gate reads THAT note, not the file (guard-4246):
    append the rows BEFORE the first attempt (`goal-field-append.sh --source <src>
-   <goal> outcome_note <marker> --value-file <rows>`), because this gate runs after
-   the domain-suite gate (up to 25 min) and every refusal re-pays it (g-115-10146).
+   <goal> outcome_note <marker> --value-file <rows>`); when the domain suite would
+   run, this gate refuses before it starts (g-115-13103).
    The refusal prints the fix: append a `(corrected)` row per failing outcome, then
    re-run the same close. `--outcome-note-file <file>`
    rewrites the whole note instead: it REPLACES it, so put the rows above its text.
    Spec: goal-schemas.md § Closure Evidence Table. Blocked/skipped closes take a
-   one-line `--summary`. A worker hands the same file to the close as
+   one-line `--summary`. A unit that did not finish, on a goal that stays valid,
+   closes `--status released` with its measurement as `--summary` (appended to
+   outcome_note; the first line is the release reason). That close releases the
+   claim itself: run no `aspirations-release.sh`, state-update or learning-gate
+   after it (g-115-4113). A worker hands the same file to the close as
    `--narrative-file`; the status write lands it (g-374-495).
 
 5. **Gate D primary-outcome env (only when `gate-d-check.sh` returns "on";

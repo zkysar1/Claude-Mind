@@ -28,7 +28,7 @@ and `_blind_from` lifts `payload["blind"]` — those key NAMES are the whole
 interface. Emitting only `set` made this battery invisible inside
 `iteration-open.sh --apply`, which then printed "no findings; all dispatched
 lanes clean" while four always-run gates sat undispatched (measured 2026-08-18,
-zeta/cc-02: force_tree_maintain, force_experience_archival,
+zeta: force_tree_maintain, force_experience_archival,
 fresh_eyes_dispatch_pending, force_metric_encoding_pending — all set, none
 surfaced). guard-318: confirm the producer's shape, never the caller's
 intuition. `set` is retained unchanged for direct readers; `findings` mirrors

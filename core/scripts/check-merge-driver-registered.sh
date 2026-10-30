@@ -37,10 +37,29 @@
 # exactly the set git will use. Cost measured on this clone: 27ms for 10,116
 # tracked files.
 #
-# Exit 0 = clean (SILENT unless --json). Exit 1 = a referenced driver is not
-# registered, or a registered driver is referenced by nothing.
+# Exit 0 = clean (SILENT unless --json), or clean with one `info:` line on stderr
+# per registered driver that nothing resolves to (ORPHANS ARE INFO, below).
+# Exit 1 = a tracked path resolves to a driver that is not registered here.
 # Exit 0 also on "cannot determine" — this is a DETECTOR, and a false alarm on
 # a fresh clone or a non-git checkout is worse than a miss.
+#
+# ORPHANS ARE INFO, NOT FAILURES (, 2026-10-27). A driver registered
+# in .git/config that no tracked path resolves to is harmless to git: nothing
+# invokes it. That case used to share the exit-1 verdict with the missing
+# registration, so a clone that had done everything right printed the NOT USABLE
+# headline and an install-git-hooks.sh FIX that cannot clear it, on every
+# iteration-push that integrated origin commits, on every box holding the retained
+# ayoai-append-ledger driver ( retired its routing on 2026-10-22 and
+# kept the driver on purpose; see the RETIRED note in .gitattributes).
+# DECISION: demote it, do not allow-list it and do not unregister it. An
+# allow-list is a second place that must name every retained driver, and
+# unregistering would reverse 's keep (it needs an install-git-hooks.sh
+# change; the driver's own behavior stays pinned by test_git_merge_append_ledger.py)
+# and leave the entry in every clone until it ran the changed installer.
+# WHAT THE DEMOTION GIVES UP: at run time, an orphan of a driver that SHOULD be
+# routed (a lost .gitattributes mapping) is one info line, not a failure, and
+# check-merge-driver-drift.sh misses it too (`unspecified` is not drift). At suite
+# time test_real_repo_union_scope_is_evidence_gated pins it for the record stores.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -78,6 +97,17 @@ is_builtin() {
     esac
 }
 
+# A multi-line finding as one JSON string (newlines become `;`, quotes escaped).
+json_str() { printf '%s' "$1" | tr '\n' ';' | sed 's/"/\\"/g; s/^/"/; s/$/"/'; }
+
+# Orphans, stated once each at info level. Never part of the failure block.
+info_orphans() {
+    [ -n "$orphan" ] || return 0
+    printf '%s' "$orphan" | while IFS= read -r line; do
+        echo "check-merge-driver-registered: info: $line" >&2
+    done
+}
+
 # Resolve EVERY tracked path in one pass. check-attr --stdin -z emits NUL
 # separated (path, attr, value) triples; `paste - - -` reassembles them.
 resolved="$(git ls-files -z 2>/dev/null \
@@ -105,15 +135,15 @@ for name in $names; do
     fi
 done
 
-# The inverse half: a driver registered in .git/config that NOTHING resolves to
-# means the attributes side went missing (or the driver was renamed). Harmless
-# to git, but it is the other way this pairing breaks, and the goal asks for
-# both directions.
+# The inverse half: a driver registered in .git/config that NOTHING resolves to.
+# Harmless to git, so it is collected for the info line and never moves the
+# verdict (ORPHANS ARE INFO, above). It can be a driver retired on purpose, or an
+# attributes mapping that went missing or was renamed.
 while IFS= read -r cfg; do
     [ -n "$cfg" ] || continue
     name="${cfg#merge.}"; name="${name%.driver}"
     if ! printf '%s\n' "$names" | grep -qx -- "$name"; then
-        orphan="${orphan}${name}: merge.${name}.driver is configured but NO tracked path resolves to it — the .gitattributes mapping is missing or renamed"$'\n'
+        orphan="${orphan}${name}: merge.${name}.driver is configured but no tracked path resolves to it. Harmless to git, and expected when a routing was retired and its driver kept; if a path should route to it, its .gitattributes mapping is missing or renamed"$'\n'
     fi
 done <<EOF
 $(git config --name-only --get-regexp '^merge\..*\.driver$' 2>/dev/null)
@@ -133,14 +163,24 @@ if [ -z "$missing" ] && [ -z "$orphan" ]; then
     exit 0
 fi
 
+if [ -z "$missing" ]; then
+    # Orphans only: every driver a tracked path resolves to is registered, so
+    # nothing here is unusable. State the orphan at info level and pass.
+    if [ "$JSON" = "1" ]; then
+        printf '{"status":"clean","custom_drivers":%s,"checked":%s,"detail":%s}\n' \
+            "$custom" "$checked" "$(json_str "$orphan")"
+    else
+        info_orphans
+    fi
+    exit 0
+fi
+
 if [ "$JSON" = "1" ]; then
     printf '{"status":"unregistered","custom_drivers":%s,"checked":%s,"detail":%s}\n' \
-        "$custom" "$checked" \
-        "$(printf '%s%s' "$missing" "$orphan" | tr '\n' ';' | sed 's/"/\\"/g; s/^/"/; s/$/"/')"
+        "$custom" "$checked" "$(json_str "${missing}${orphan}")"
 else
     echo "check-merge-driver-registered: MERGE DRIVER NOT USABLE ON THIS CLONE" >&2
     printf '%s' "$missing" >&2
-    printf '%s' "$orphan" >&2
     echo "" >&2
     echo "CAUSE: the driver is registered per-clone by core/scripts/install-git-hooks.sh" >&2
     echo "       into .git/config, which is NOT version-controlled. A clone where that" >&2
@@ -152,5 +192,6 @@ else
     echo "       concurrent tail appends CONFLICT rather than resolving by record id," >&2
     echo "       which strands this box behind a merge that retrying can never clear" >&2
     echo "       (the g-306-315 repeating-conflict wedge)." >&2
+    info_orphans
 fi
 exit 1

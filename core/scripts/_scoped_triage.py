@@ -7,11 +7,12 @@ fast tier only when EVERY red carries all three:
 
   (i)   PRE-EXISTING -- re-run alone in one copy of the tree, the test fails the
         same way without the change as with it, and as it failed in the scoped
-        run (rb-12410's A/B, run by the tool, kept in one tree per rb-9464)
+        run (rb-12410's A/B, run by the tool, kept in one tree per rb-9464). A
+        change git does not hold cannot be left out of the copy: no A/B
   (ii)  OWNED -- an open goal names the failing TEST, not just its file
         (guard-1801), read through run-full-suite.py's ownership join
   (iii) OUTSIDE THE CHANGE -- the test file is unchanged, and nothing the test
-        reaches names a changed file
+        reaches names a changed file or sweeps a directory that could list one
 
 WHY: criterion (a) used to read "verdict is PASS", which is a property of the
 SELECTION, not of the change (rb-11248). One standing red in a commonly selected
@@ -31,6 +32,7 @@ from __future__ import annotations
 
 import ast
 import filecmp
+import fnmatch
 import importlib.util
 import os
 import re
@@ -41,6 +43,8 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+import _paths
 
 # More reds than this is not a standing red or two in someone else's file, and
 # the node ids would also crowd the command line. The full tier is owed.
@@ -279,6 +283,51 @@ def _names_change(node, spelled):
     return None
 
 
+# A test that loops over a directory names none of the files in it, so the name
+# match above never sees the file the change is in (rb-100252). `walk` is
+# os.walk: ast.walk walks a syntax tree.
+_SWEEP_GLOBS = frozenset({"glob", "rglob", "iglob"})
+_SWEEP_LISTINGS = frozenset({"iterdir", "listdir", "scandir", "walk"})
+
+
+def _sweep_of(call):
+    """The name of the directory enumeration `call` makes, or None."""
+    f = call.func
+    if isinstance(f, ast.Attribute):
+        name, owner = f.attr, f.value
+    elif isinstance(f, ast.Name):
+        name, owner = f.id, None
+    else:
+        return None
+    if name == "walk" and isinstance(owner, ast.Name) and owner.id == "ast":
+        return None
+    return name if name in _SWEEP_GLOBS | _SWEEP_LISTINGS else None
+
+
+def _sweeps_change(node, spelled):
+    """(lead, line, what) for the first directory enumeration in `node` that
+    can list a changed file, or None. A glob whose pattern is one literal lists
+    the names its last component matches. A listing, and a pattern that is not
+    one literal, could list any file: "cannot tell" counts as reaching it.
+
+    Reached code only, never the modules it imports: the import closure of a
+    typical test holds dozens of sweeps, and following them made 99.3% of 2,299
+    sampled tests reach a change that touched nothing they use (2026-10-27)."""
+    for call in ast.walk(node):
+        name = _sweep_of(call) if isinstance(call, ast.Call) else None
+        if name is None or not spelled:
+            continue
+        arg = call.args[0] if call.args else None
+        if name in _SWEEP_GLOBS and isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            last = arg.value.replace("\\", "/").rsplit("/", 1)[-1]
+            for changed, _, _ in spelled:
+                if fnmatch.fnmatch(Path(changed).name, last):
+                    return changed, call.lineno, f"sweeps a directory with {name}('{arg.value}') and so lists it"
+            continue
+        return "cannot tell", call.lineno, f"sweeps a directory with {name}() and may list {spelled[0][0]}"
+    return None
+
+
 def _parametrize_names(decorators) -> set:
     names = set()
     for dec in decorators:
@@ -429,6 +478,9 @@ def reference_evidence(root: Path, nodeid: str, spelled, cache: ReachCache):
         hit = _names_change(node, spelled)
         if hit:
             return f"{hit[0]}: {_rel(m.path, root)}:{getattr(node, 'lineno', '?')} names '{hit[1]}'"
+        sweep = _sweeps_change(node, spelled)
+        if sweep:
+            return f"{sweep[0]}: {_rel(m.path, root)}:{sweep[1]} {sweep[2]}"
     # The repo modules the reached code imports, followed through their own
     # imports at whole-module grain: coarser than above, so it errs toward
     # "reaches the change".
@@ -468,16 +520,35 @@ def base_commit(root: Path, since):
     return sha
 
 
+def _in_loop_state(rel: str) -> bool:
+    """True for a path in the agents namespace: the loop's own stores and
+    archives (aspirations, changelog, health, journal, skill-invocations), which
+    the running agents keep dirty. They are never the change under test, and
+    counting them made a test that merely NAMES a store read as reaching the
+    change, so its red could never qualify (g-115-13237). Only this namespace
+    goes: the A/B copy gets the change set and nothing else, so a changed config
+    or skill file left out of it is missing from the head arm too and the arms
+    agree (guard-1901, guard-7186). With no AGENTS_PARENT_DIR there is no prefix
+    to match, and nothing is dropped."""
+    top = _paths.AGENTS_PARENT_DIR
+    return bool(top) and (rel == top or rel.startswith(top + "/"))
+
+
 def change_set(root: Path, base: str, listed):
     """Every file that differs between the base and the working tree, plus the
     runner's own list. Wider than the selection's source files on purpose: a
-    changed config or test file is part of the change too (guard-7186)."""
+    changed config or test file is part of the change too (guard-7186). A rename
+    lists BOTH paths (--no-renames): the old one is a deletion the copy must hold.
+    What the running loop keeps dirty (_in_loop_state) is not, unless the runner
+    listed it."""
     files = set(listed)
-    for args in (("diff", "--name-only", base), ("ls-files", "--others", "--exclude-standard")):
+    for args in (("diff", "--name-only", "--no-renames", base),
+                 ("ls-files", "--others", "--exclude-standard")):
         r = _git(root, *args)
         if r.returncode != 0:
             raise TriageError(f"git {args[0]} failed ({r.stderr.strip()[:200]})")
-        files |= {f.strip() for f in r.stdout.splitlines() if f.strip()}
+        found = {f.strip() for f in r.stdout.splitlines() if f.strip()}
+        files |= {f for f in found if not _in_loop_state(f)}
     return sorted(files)
 
 
@@ -489,6 +560,20 @@ def differs_from_base(root: Path, base: str, rel: str):
     if not (root / rel).exists():
         return True
     return {0: False, 1: True}.get(_git(root, "diff", "--quiet", base, "--", rel).returncode)
+
+
+def outside_git(root: Path, base: str, listed):
+    """The listed files git does not hold: neither at the base nor reported
+    against it (changed, staged, or untracked and not ignored). The base copy
+    cannot be made to lack such a change, so an A/B over it reads the live file
+    in both arms and the arms agree (rb-100253). When git will not answer, every
+    path not at the base counts as outside."""
+    try:
+        seen = set(change_set(root, base, ()))
+    except TriageError:
+        seen = set()
+    return [c for c in listed
+            if c not in seen and _git(root, "cat-file", "-e", f"{base}:{c}").returncode != 0]
 
 
 def build_base_tree(root: Path, base: str, conf: Path | None,
@@ -514,8 +599,12 @@ def build_base_tree(root: Path, base: str, conf: Path | None,
             raise TriageError("a world or meta path holds a quote; the copy cannot be pointed at it")
     parent = Path(tempfile.mkdtemp(prefix="ayoai-sb-"))
     tree = parent / "t"
-    r = _git(root, "-c", "core.longpaths=true", "worktree", "add", "--detach", "--quiet",
-             str(tree), base, timeout=900)
+    try:
+        r = _git(root, "-c", "core.longpaths=true", "worktree", "add", "--detach", "--quiet",
+                 str(tree), base, timeout=900)
+    except BaseException:  # a timeout kills git mid-checkout: neither the temp dir nor a half-listed worktree may outlive it
+        remove_base_tree(root, tree)
+        raise
     if r.returncode != 0:
         shutil.rmtree(parent, ignore_errors=True)
         raise TriageError(f"git worktree add failed ({r.stderr.strip()[:200]})")
@@ -561,9 +650,21 @@ def overlay_change(root: Path, tree: Path, files) -> None:
 
 
 def remove_base_tree(root: Path, tree: Path) -> None:
-    _git(root, "worktree", "remove", "--force", str(tree), timeout=600)
+    """Take the copy down. Each step runs whatever the one before it did (git can
+    time out and the directory still has to go), and a copy that is still there
+    afterwards is said so on stderr: nothing else would ever notice the leak."""
+    try:
+        _git(root, "worktree", "remove", "--force", str(tree), timeout=600)
+    except (subprocess.SubprocessError, OSError):
+        pass  # the directory goes next either way, and prune drops what git still lists
     shutil.rmtree(tree.parent, ignore_errors=True)
-    _git(root, "worktree", "prune")
+    try:
+        _git(root, "worktree", "prune")
+    except (subprocess.SubprocessError, OSError):
+        pass
+    if tree.parent.exists():
+        print(f"[triage] WARNING: could not remove the base copy {tree.parent}; remove it "
+              "by hand (git worktree remove --force, then delete the directory)", file=sys.stderr)
 
 
 def run_nodeids(tree: Path, nodeids, xml_path: Path, log_path: Path, timeout: int) -> int:
@@ -573,6 +674,9 @@ def run_nodeids(tree: Path, nodeids, xml_path: Path, log_path: Path, timeout: in
     env = dict(os.environ)
     env.update(STORAGE_BACKEND="local", PYTHONUNBUFFERED="1", RT_NO_AUTOSPAWN="1")
     env.pop("PYTHONPATH", None)  # the copy imports its own modules, never the live tree's (rb-11605)
+    if "PROJECT_ROOT" in env:
+        env["PROJECT_ROOT"] = str(tree)  # a test resolving paths through it reads the copy, not the live changed tree
+    xml_path.unlink(missing_ok=True)  # an arm killed before pytest writes its report leaves none, never the last triage's
     cmd = [sys.executable, "-u", "-m", "pytest", "-q", "-m", "not daemon_integration",
            f"--junitxml={xml_path}", *nodeids]
     with log_path.open("w", encoding="utf-8") as fh:
@@ -609,8 +713,11 @@ def normalize(text: str, tree: Path) -> str:
 
 def junit_outcomes(xml_path: Path, tree: Path, nodeids):
     """{node id: (outcome, signature)}. A node id with no testcase is
-    'missing'. The signature -- the failure's last traceback location plus the
-    first line of its message -- is the "same failure" bar of condition (i)."""
+    'missing'. The signature -- the failure's last traceback file and exception,
+    the failing statement, and the WHOLE message -- is the "same failure" bar of
+    condition (i). Not the line number, which moves with any edit above it; not the
+    message's first line, which for an assert carrying a child's stderr is
+    'AssertionError: Traceback...' whatever the cause (g-115-13238)."""
     try:
         cases = list(ET.parse(xml_path).getroot().iter("testcase"))
     except (OSError, ET.ParseError) as exc:
@@ -629,9 +736,13 @@ def junit_outcomes(xml_path: Path, tree: Path, nodeids):
             out[nodeid] = ("skipped" if case.find("skipped") is not None else "passed", "")
             continue
         lines = [ln.strip() for ln in (bad.text or "").splitlines()]
-        loc = next((ln for ln in reversed(lines) if _LOCATION_RE.match(ln)), "")
-        msg = (bad.get("message") or "").strip().splitlines()
-        out[nodeid] = (bad.tag, normalize(f"{loc} | {msg[0] if msg else ''}", tree))
+        last = next((i for i in range(len(lines) - 1, -1, -1) if _LOCATION_RE.match(lines[i])), None)
+        where = stmt = ""
+        if last is not None:
+            at = _LOCATION_RE.match(lines[last])
+            where = f"{at.group(1)}: {at.group(3)}"
+            stmt = next((ln for ln in reversed(lines[:last]) if ln.startswith(">")), "")
+        out[nodeid] = (bad.tag, normalize(f"{where} | {stmt} | {bad.get('message') or ''}", tree))
     return out
 
 
@@ -721,7 +832,7 @@ def triage(root: Path, log_text: str, junit: Path, listed, since, variants,
                   "owner": {"strength": "unknown", "goals": [], "note": "not checked"}}
               for n in reds}
 
-    base = None
+    base = changed = None
     try:
         base = base_commit(root, since)
         changed = change_set(root, base, listed)
@@ -729,7 +840,7 @@ def triage(root: Path, log_text: str, junit: Path, listed, since, variants,
     except (TriageError, OSError, subprocess.SubprocessError) as exc:
         out["problem"] = str(exc)
 
-    if base:
+    if base and changed is not None:  # a base without its change set proves nothing either
         spelled = spellings(changed, variants)
         cache = ReachCache()
         for n in reds:
@@ -746,9 +857,15 @@ def triage(root: Path, log_text: str, junit: Path, listed, since, variants,
                 labels[n]["references"] = f"cannot tell: {type(exc).__name__}: {exc}"
 
         held = [c for c in listed if differs_from_base(root, base, c) is not True]
-        if held or not changed:
-            why = (f"the base {base[:10]} already holds the change to {', '.join(held)}"
-                   if held else f"nothing differs from the base {base[:10]}")
+        outside = outside_git(root, base, listed)
+        if outside or held or not changed:
+            if outside:
+                why = (f"{', '.join(outside)} is outside the git tree, where the copy "
+                       "cannot be made to lack the change")
+            elif held:
+                why = f"the base {base[:10]} already holds the change to {', '.join(held)}"
+            else:
+                why = f"nothing differs from the base {base[:10]}"
             for n in reds:
                 labels[n]["pre_existing_why"] = why + ", so an A/B against it proves nothing"
         else:
@@ -774,7 +891,7 @@ def triage(root: Path, log_text: str, junit: Path, listed, since, variants,
                     labels[n]["pre_existing_why"] = f"the A/B could not run: {exc}"
     else:
         for n in reds:
-            labels[n]["pre_existing_why"] = "no base commit"
+            labels[n]["pre_existing_why"] = out["problem"]  # the step that failed, as it reported itself
 
     try:
         rfs = rfs or load_full_suite(root)

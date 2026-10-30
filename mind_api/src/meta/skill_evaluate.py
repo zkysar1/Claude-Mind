@@ -249,7 +249,7 @@ def _judge_provenance(judge_model=None, harness=None):
 
     judge_model is never inferred from CLAUDE_CODE_SUBAGENT_MODEL: that names
     the SUBAGENT model while scoring runs on the MAIN loop, so the two
-    genuinely differ (measured 2026-09-01 on cc-04: subagent env read
+    genuinely differ (measured 2026-09-01 on a fleet box: subagent env read
     claude-opus-4-6 while the scoring session ran claude-opus-5).
 
     An unrecognised harness normalizes to "unknown" rather than passing

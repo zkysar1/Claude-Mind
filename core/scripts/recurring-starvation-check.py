@@ -152,7 +152,7 @@ def _read_source_lines(path: Path, backend, stats: dict | None = None) -> list |
     own-cloud the local tree is a READ-THROUGH CACHE, so a peer's file that
     nobody has read on this box never materialises locally and ``exists()``
     returns False for a file that is alive in the authoritative store
-    (guard-980). Measured on cc-03: 1 of 5 sources present locally before the
+    (guard-980). Measured on a fleet box: 1 of 5 sources present locally before the
     first backend-routed run, 5 of 5 after it — the read pulled 4 peer files
     (alpha 5,075 / bravo 28,789 / foxtrot 15,871 / zeta 38,631 bytes) that
     ``path.exists()`` had been skipping.
@@ -606,7 +606,7 @@ def _origin_signal(goal_id: str, source: str, agent: str | None = None,
     fresh key automatically — the lease releases itself with no close-on-clear
     branch to forget (guard-3419).
 
-    Measured live 2026-08-16 (alpha, cc-07): of 5 starved recurring goals, 2
+    Measured live 2026-08-16 (alpha): of 5 starved recurring goals, 2
     were silenced by terminal-only holders — g-326-85 by a COMPLETED g-326-293
     and g-326-84 by a SKIPPED g-326-135. The skipped case is the sharper one:
     a skipped Unblock is precisely where the anchor did NOT fire, so the
@@ -629,8 +629,8 @@ def _origin_signal(goal_id: str, source: str, agent: str | None = None,
     only the FIRST agent in the fleet to detect a starved `g-001-NN` can ever
     file, and every later agent's starvation is permanently un-filable while
     the sweep prints REFUSED on every run. Measured twice independently: echo
-    on cc-03 (g-001-02 starved 154.1h, g-001-05 145.3h, both refused against
-    foxtrot's identically-keyed g-001-61), and bravo on cc-05 (g-001-01
+    on one box (g-001-02 starved 154.1h, g-001-05 145.3h, both refused against
+    foxtrot's identically-keyed g-001-61), and bravo on another box (g-001-01
     refused against alpha's g-001-349 and zeta's g-001-70).
 
     WHY WORLD-SOURCE KEYS ARE LEFT ALONE. World goal ids are already globally

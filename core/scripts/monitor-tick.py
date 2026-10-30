@@ -13,6 +13,11 @@ cross-platform pure file I/O, self-gating via a per-probe last-run marker in
   - A clean probe (exit 0) records its last-run and emits NOTHING -- no goal slot.
   - A tripped probe (exit != 0) is converted to ONE deduped goal via
     monitor-finding-convert.py (origin_signal dedup, target_asp routing).
+  - A probe that exits one of its declared `error_exit_codes` (its PROBE-ERROR: "I
+    could not measure") never trips, but is recorded as last_outcome=probe_error
+    instead of "clean". PROBE_ERROR_STREAK of them in a row, with no measured
+    verdict between, file ONE deduped "detector dark" goal.
+    Rationale (WHY a probe-error is not "clean"): core/config/rationale/monitor-tick-probe-error.md
 
 Design: FW-1b monitoring-sweep demotion (g-317-13 / asp-317), implemented in this module.
 
@@ -43,6 +48,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
 
 DEFAULT_PROBE_TIMEOUT = 60  # seconds per probe (bounded; a hung probe must not stall the tick)
+PROBE_ERROR_STREAK = 3  # probe-error ticks in a row (no measured verdict between) before a detector-dark goal
 
 
 def _now_iso():
@@ -303,10 +309,31 @@ def run_tick(registry_path, state_path, *, now=None, project_root=None,
             clean_codes = {0}
         timeout_is_trip = bool(probe.get("timeout_is_trip", False))
 
+        # E4 -- probe-error outcome. A probe may also declare, in `error_exit_codes:
+        # list[int]`, the exit codes that mean "I could not measure" (rc 0 never
+        # does). Like a clean-listed code they never trip, but they are recorded as
+        # last_outcome=probe_error rather than "clean", so a detector that measures
+        # nothing stops reading as a healthy one (guard-6347). Listing a code here is
+        # enough; it need not also be in clean_exit_codes. Unset => none, and the
+        # probe behaves exactly as before.
+        # Rationale (WHY a probe-error is not "clean"): core/config/rationale/monitor-tick-probe-error.md
+        error_codes, raw_error_codes = set(), probe.get("error_exit_codes")
+        if raw_error_codes is not None:
+            try:
+                if not isinstance(raw_error_codes, list):
+                    raise ValueError("not a list")
+                error_codes = {int(c) for c in raw_error_codes} - {0}
+            except Exception:
+                result["errors"].append({"probe": pid, "error": "error_exit_codes is not a "
+                                         "list of ints; ignored, so its codes keep their old meaning"})
+
         if rc is None:
             # Launch failure: not a clean pass, not a trip. Log; do not convert.
             entry["last_outcome"] = "launch_error"
             result["errors"].append({"probe": pid, "error": output})
+        elif rc in error_codes:
+            entry["last_outcome"] = "probe_error"
+            result.setdefault("probe_errors", []).append(pid)
         elif rc in clean_codes:
             entry["last_outcome"] = "clean"
             result["clean"].append(pid)
@@ -332,6 +359,64 @@ def run_tick(registry_path, state_path, *, now=None, project_root=None,
                 result["filed"].append({"probe": pid, "goal_id": gid})
             elif conv.get("deduped"):
                 result["deduped"].append(pid)
+
+        if error_codes:
+            # The entry is rebuilt every tick, so the probe-error streak is carried from `prev` by hand.
+            entry.update({k: prev[k] for k in ("consecutive_probe_errors", "probe_error_since",
+                                               "dark_filed_at", "last_measured_at") if k in prev})
+            if entry["last_outcome"] in ("clean", "tripped"):
+                # A measured verdict ends the streak. A timeout or launch error is not one:
+                # it neither extends the streak nor resets it.
+                for k in ("consecutive_probe_errors", "probe_error_since", "dark_filed_at"):
+                    entry.pop(k, None)
+                entry["last_measured_at"] = entry["last_run"]
+            elif entry["last_outcome"] == "probe_error":
+                n = prev.get("consecutive_probe_errors")
+                n = n if isinstance(n, int) else 0  # a hand-edited state file must not crash the tick
+                entry["consecutive_probe_errors"] = n + 1
+                entry.setdefault("probe_error_since", entry["last_run"])
+                if entry["consecutive_probe_errors"] >= PROBE_ERROR_STREAK and not entry.get("dark_filed_at"):
+                    # ONE goal per streak. Its id carries the streak's start so a LATER streak
+                    # keys differently (a closed goal must not swallow every later episode,
+                    # guard-3419) and a bare mention of the probe id cannot dedup it away.
+                    dark = dict(probe)
+                    # A sanctioned prefix, so the origin-signal gate keeps this signal. The registry's own
+                    # prefix is not sanctioned: the gate would re-derive the signal from the title, which
+                    # reads the same for every streak and would drop the streak's start from the store.
+                    dark["origin_signal_prefix"] = "investigate"
+                    dark["id"] = "%s-detector-dark-%s" % (
+                        pid, entry["probe_error_since"].replace("-", "").replace(":", ""))
+                    dark["title"] = ("Investigate: detector dark - probe %s returned its probe-error "
+                                     "exit code on %d consecutive ticks" % (pid, entry["consecutive_probe_errors"]))
+                    dark["record_description"] = (
+                        "Probe '%s' has returned its declared PROBE-ERROR exit code (last rc=%s) on %d "
+                        "consecutive ticks since %s, with no measured verdict between them. A probe-error "
+                        "never trips, so this detector has measured nothing for that long: it is dark, "
+                        "not clean.\n\n"
+                        "Probe script: %s\n"
+                        "Last measured verdict: %s\n"
+                        "Last probe output:\n%s\n\n"
+                        "This concerns the probe's own read path (transport, credentials, scan limits), "
+                        "not the condition it watches: fix the probe so it measures again. The next "
+                        "measured verdict (exit 0, a clean-listed code, or a trip) ends the streak; "
+                        "monitor-tick files one goal per streak." % (
+                            pid, rc, entry["consecutive_probe_errors"], entry["probe_error_since"],
+                            probe.get("script") or "(unset)", entry.get("last_measured_at") or "none recorded",
+                            (output or "(no output captured)")[:1500]))
+                    try:
+                        conv = on_trip_fn(dark, output) or {}
+                    except Exception as e:
+                        conv = {"error": str(e)}
+                    if conv.get("filed"):
+                        entry["dark_filed_at"] = entry["last_run"]
+                        result["filed"].append({"probe": pid, "goal_id": conv.get("goal_id"),
+                                                "kind": "detector-dark"})
+                    elif conv.get("deduped"):
+                        entry["dark_filed_at"] = entry["last_run"]
+                        result["deduped"].append(pid)
+                    else:
+                        result["errors"].append({"probe": pid, "error": "detector-dark goal not filed: %s"
+                                                 % (conv.get("error") or "no result")})
         pstate[pid] = entry
 
     save_state(state_path, state)

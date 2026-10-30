@@ -4,7 +4,7 @@
 # CANNOT EXECUTE ().
 #
 # A loop with no room left to act has, until now, had exactly one legal move:
-# iterate emptily.  Measured 2026-09-04 (bravo, cc-05): ~35 null iterations over
+# iterate emptily.  Measured 2026-09-04 (bravo): ~35 null iterations over
 # 2h21m, execution-diary mtime frozen throughout, at roughly one full model turn
 # per 40s indefinitely.  This fence gives that condition a branch.
 #

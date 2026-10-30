@@ -65,6 +65,9 @@ SWEEP_LOGS = {
     # sweep that emits a metrics log and is absent from here is silently
     # unsurfaced, which is indistinguishable from a sweep that never fired.
     "monitor-stale-check-metrics.jsonl": "monitor-stale",
+    # alert-sweep's family supersession (burn plan step 4, 2026-10-28) writes status=skipped, so it is in
+    # guard-1231's scope; test_alert_sweep_family_wiring.sh V4 (world/scripts/tests) pins this entry.
+    "alert-family-supersession-metrics.jsonl": "alert-family",
 }
 
 #: Substring marking a REFUSAL record rather than a mutation. Refusal rows carry

@@ -26,8 +26,8 @@ word led it). RECHECK_LINE_RE below is unanchored (`finditer`), so the marker
 is found wherever it sits in the line; `recheck_marker.py <goal-id>` on that
 goal reports the leading-word line as bravo / 2026-10-04.
 
-WHY A MARKER LINE AND NOT A PARAGRAPH. Measured on cc-03 2026-09-30 (omni)
-and re-measured on cc-04 2026-10-02 (alpha, this goal): g-115-10165 accumulated
+WHY A MARKER LINE AND NOT A PARAGRAPH. Measured on one box 2026-09-30 (omni)
+and re-measured on another box 2026-10-02 (alpha, this goal): g-115-10165 accumulated
 35 appended readings in ~2 weeks — 27,242 chars of re-measured census numbers —
 while never being claimed, because NOTHING converted the repeats into work.
 A line is ~60 bytes; the note's rotation cap (goal-field-append.py, 32,768 B)

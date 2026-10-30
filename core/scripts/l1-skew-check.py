@@ -191,7 +191,7 @@ def compute_skew(by_l1, threshold, dominance_threshold=0.90,
 def _annotate_structural_echo(findings, real_buckets):
     """Mark metrics whose dominance is a mechanical echo of structural mass.
 
-    MEASURED 2026-08-30 (bravo, cc-05, live tree, 4 L1s, 1526 nodes /
+    MEASURED 2026-08-30 (bravo, live tree, 4 L1s, 1526 nodes /
     157,534 retrievals): the structural-mass share and the retrieval-volume
     share CO-MOVE at Pearson r = 0.986, and the same L1 (`intelligence`)
     tops both — 76.0% of nodes and 62.7% of retrievals. A big L1 accumulates

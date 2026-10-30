@@ -367,7 +367,7 @@ def board_channels():
     cost one JSON parse and are dropped by the same filter that already drops
     the ~97% of findings.jsonl carrying no routing tags.
 
-    Measured 2026-07-29 (alpha, cc-04), all-time counts of posts carrying BOTH
+    Measured 2026-07-29 (alpha), all-time counts of posts carrying BOTH
     required tags: findings 183, coordination 5, and general / decisions /
     reasoning / feedback 0 each. So the widening's live yield today is small —
     the value is that the next channel cannot go unswept, not a backlog.
@@ -729,7 +729,7 @@ def resolve_addressing(triggers):
          silently default to local: a wrong route passes validation cleanly;
          a refusal names the post so the author can qualify it.
       3b. EXCEPT when the AUTHOR is a non-colliding local (amended g-115-4980,
-         2026-08-08, zeta/cc-02). An unqualified name means "in the speaker's
+         2026-08-08, zeta). An unqualified name means "in the speaker's
          namespace", so a bare target from an author who is unambiguously ours
          is ours. Tagged `addressing: author_scoped_local` and counted in the
          summary — distinguishable from a clause-2 resolve, never silent.
@@ -1293,7 +1293,7 @@ def _title_subject(text, limit=TITLE_SUBJECT_MAX):
     ("implement", "investigate", "fix") produced a title naming NO OBJECT at all.
     guard-6141 is the governing rule — every consumer validates the RECORD, none
     validates the TASK, so the selector ranks a non-action as high as real work.
-    Measured 2026-09-20 (zeta, cc-02) over the 317 goals this sweep has filed:
+    Measured 2026-09-20 (zeta) over the 317 goals this sweep has filed:
     34 read `Apply: <verb> (from <author> insight_trigger <msg-id>)`, ALL 34
     still pending, oldest g-115-913 from 2026-05-18. By fleet convention the
     post's first line IS the finding's headline, so it supplies the object.

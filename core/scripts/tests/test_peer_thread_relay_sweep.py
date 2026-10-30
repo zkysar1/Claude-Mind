@@ -12,6 +12,8 @@ population that is genuinely stranded, and that test is what fails.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from _peer_registry import (  # noqa: E402
@@ -30,9 +32,13 @@ SELF = "ayoai-mind"
 ROSTER = {"alpha", "bravo", "echo", "foxtrot", "zeta"}
 
 
-def _goal(gid, title, status="in-progress", sig="alert-email:x", created="2026-08-08T00:00:00"):
-    return {"id": gid, "title": title, "status": status, "priority": "HIGH",
-            "origin_signal": sig, "created_at": created}
+def _goal(gid, title, status="in-progress", sig="alert-email:x", created="2026-08-08T00:00:00",
+          subclass=None):
+    g = {"id": gid, "title": title, "status": status, "priority": "HIGH",
+         "origin_signal": sig, "created_at": created}
+    if subclass is not None:
+        g["subclass"] = subclass
+    return g
 
 
 def _relay(msg_id, goal_ids, target="omni@zds-mind"):
@@ -245,6 +251,108 @@ def test_agent_filed_goal_is_not_swept():
 def test_extract_bracket():
     assert extract_bracket("Directive: Re: [Omni] DoDEA") == "Omni"
     assert extract_bracket("no brackets here") is None
+
+
+# --------------------------------------------------------------------------
+# Machine-authored mail () — a fleet notification is not a person's
+# thread. `alert-email:` is the origin of EVERY mail the alert sweep files, so
+# the exclusion rides on the persisted `subclass`, and only on positive
+# evidence. Measured 2026-10-28 over the live store: the one `ambiguous` record
+# was  (subclass generic-failure, from the fleet's alert mailbox);
+# the real peer rows are person `user-reply` goals — which is why the filing
+# note's "exclude alert-email wholesale" remedy would have emptied the lane.
+#
+# EXPECTED PER MUTANT, written BEFORE the proof was run (guard-4166), so a case
+# that does not move is read as a finding and not explained away afterwards:
+#   A  is_machine_authored -> False          RED: not_ambiguous, counted_not_scanned,
+#                                            control_counts_the_swept_population
+#                                            GREEN: every positive control
+#   B  exclude every alert-email goal        RED: person_or_unplaced x3, no_subclass x3,
+#                                            control_counts_the_swept_population
+#                                            GREEN: not_ambiguous, counted_not_scanned,
+#                                            user_directed x2
+#   C  a missing subclass counts as machine RED: no_subclass x3 only
+#   D  origin check dropped                  RED: user_directed x2 only
+#   E  control's exclusion removed           RED: control_counts_the_swept_population only
+#   F/G/H  one kept label dropped from NOT_MACHINE_SUBCLASSES
+#                                            RED: that label's person_or_unplaced case
+#                                            (H also the control, which uses user-reply)
+#   I/J    sweep()'s counter increment / skip block disabled
+#                                            RED: counted_not_scanned / not_ambiguous
+#   K/L    the wrapper's printed line disabled / unconditional
+#                                            RED: wrapper_prints_the_set_aside_count /
+#                                            wrapper_is_silent_about_set_aside
+# --------------------------------------------------------------------------
+
+def test_machine_authored_alert_naming_a_shared_agent_is_not_ambiguous():
+    """'s shape: a fleet mail whose `[Zeta]` is the alerting agent's own
+    prefix. `zeta` is both a local agent and in zds-mind's known_agents, so the
+    token alone reads `ambiguous` — with no poster to ask for `zeta@<env-id>`."""
+    goals = [_goal("g-1-1", "Investigate: [Zeta] g-9-9 has waited 631 hours",
+                   subclass="generic-failure")]
+    out = sweep(goals, [], REGISTRY, SELF, ROSTER)
+    assert out["ambiguous"] == [] and out["undelivered"] == []
+
+
+def test_machine_authored_skips_are_counted_not_scanned():
+    """The filtered count travels beside the unfiltered one (guard-2273): a
+    `scanned` of 0 must read as "set aside", not "nothing there". Both verdicts
+    that reach the lane are covered — an ambiguous name and a peer-only one — and
+    one label embeds an environment id, the shape the live budget family has."""
+    goals = [
+        _goal("g-1-1", "Investigate: [Zeta] job failed", subclass="generic-failure"),
+        _goal("g-1-2", "Investigate: [Omni] budget burning", subclass="budget-critical:acme-env"),
+    ]
+    out = sweep(goals, [], REGISTRY, SELF, ROSTER)
+    assert out["machine_authored_skipped"] == 2
+    assert out["scanned"] == 0
+
+
+@pytest.mark.parametrize("subclass", ["user-reply", "user-direct", "third-party-to-alert"])
+def test_person_or_unplaced_mail_stays_in_the_lane(subclass):
+    """THE POSITIVE CONTROL for the exclusion (guard-4166): narrowing the lane must
+    not take its real population with it. A person's reply or direct mail, and mail
+    from a sender the classifier could not place, are NOT established machine
+    authors — so the same `[Zeta]` that is set aside above is still ambiguous."""
+    out = sweep([_goal("g-1-1", "Re: [Zeta] something", subclass=subclass)], [],
+                REGISTRY, SELF, ROSTER)
+    assert [r["goal_id"] for r in out["ambiguous"]] == ["g-1-1"]
+    assert out["machine_authored_skipped"] == 0
+
+
+@pytest.mark.parametrize("extra", [{}, {"subclass": None}, {"subclass": ""}],
+                         ids=["absent", "null", "empty"])
+def test_goal_with_no_subclass_stays_swept(extra):
+    """Fail-safe direction: a goal filed before the classifier stamped `subclass`,
+    or by another lane, carries none — as an absent key, a null or an empty string
+    — and "no evidence" must not read as "machine". Every older fixture here is
+    the absent shape."""
+    goal = dict(_goal("g-1-1", "Re: [Omni] x"), **extra)
+    out = sweep([goal], [], REGISTRY, SELF, ROSTER)
+    assert [r["goal_id"] for r in out["undelivered"]] == ["g-1-1"]
+    assert out["machine_authored_skipped"] == 0
+
+
+@pytest.mark.parametrize("sig", ["user_directed:k", "user-directed:k"])
+def test_user_directed_origin_is_never_set_aside(sig):
+    """A directive a person gave is not a fleet notification whatever `subclass`
+    says: the exclusion is scoped to the origin that carries the classifier's
+    stamp. Pinned with a machine-looking label so the origin check is what holds."""
+    out = sweep([_goal("g-1-1", "Re: [Omni] x", sig=sig, subclass="generic-failure")], [],
+                REGISTRY, SELF, ROSTER)
+    assert [r["goal_id"] for r in out["undelivered"]] == ["g-1-1"]
+    assert out["machine_authored_skipped"] == 0
+
+
+def test_status_keyed_control_counts_the_population_the_sweep_sweeps():
+    """A control measured over a different population than the claim is not a
+    control (status_keyed_control's own docstring). Two `pending` goals that differ
+    only in authorship: the control must see the person's and not the machine's,
+    exactly as sweep() does."""
+    person = _goal("g-1-1", "Re: [Omni] x", status="pending", subclass="user-reply")
+    machine = _goal("g-1-2", "Re: [Omni] y", status="pending", subclass="generic-failure")
+    assert sweep([person, machine], [], REGISTRY, SELF, ROSTER)["scanned"] == 1
+    assert status_keyed_control([person, machine], REGISTRY, SELF, ROSTER) == 1
 
 
 # --------------------------------------------------------------------------
@@ -535,3 +643,40 @@ def test_run_never_returns_stderr_on_success(monkeypatch):
     out, rc = mod._run("core/scripts/aspirations-read.sh")
     assert (out, rc) == ('[{"id": "g-1-1"}]', 0)
     assert "WARN" not in out
+
+
+# ---------------------------------------------------------------------------
+# The wrapper's human-readable surface (). `--json` already carries
+# `machine_authored_skipped`; the printed form is what an operator reads, and its
+# line only runs when the count is non-zero — which the live store has not been
+# since the flag it answers went down. Unpinned, a typo in it would surface on
+# exactly the day it is needed.
+# ---------------------------------------------------------------------------
+
+def _wrapper_output(monkeypatch, capsys, goals):
+    mod = _load_wrapper()
+    monkeypatch.setattr(mod, "load_goals", lambda: goals)
+    monkeypatch.setattr(mod, "load_board", lambda window: [])
+    monkeypatch.setattr(mod, "load_env_registry", lambda: REGISTRY)
+    monkeypatch.setattr(mod, "self_env", lambda: SELF)
+    monkeypatch.setattr(mod, "local_roster", lambda: ROSTER)
+    monkeypatch.setattr(sys, "argv", ["peer-thread-relay-sweep.py"])
+    rc = mod.main()
+    return rc, capsys.readouterr().out
+
+
+def test_wrapper_prints_the_set_aside_count(monkeypatch, capsys):
+    machine = _goal("g-1-1", "Investigate: [Zeta] job failed", subclass="generic-failure")
+    rc, out = _wrapper_output(monkeypatch, capsys, [machine])
+    assert rc == 0, "a set-aside machine alert must not read as a strand"
+    assert "1 machine-authored alert goal(s) set aside" in out
+
+
+def test_wrapper_is_silent_about_set_aside_when_nothing_was(monkeypatch, capsys):
+    """The positive control for the line above: a person's `[Zeta]` is still
+    ambiguous (rc 1) and the set-aside line must NOT print for a zero count."""
+    person = _goal("g-1-1", "Re: [Zeta] something", subclass="user-reply")
+    rc, out = _wrapper_output(monkeypatch, capsys, [person])
+    assert rc == 1
+    assert "AMBIGUOUS" in out
+    assert "set aside" not in out

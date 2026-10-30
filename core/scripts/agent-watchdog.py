@@ -1443,7 +1443,7 @@ def _health_request(url: str):
     """The /v1/admin/health request, carrying the FR-4 bearer when one is
     configured (g-115-10650). Once MIND_API_TOKEN is set, the daemon answers
     every request without a matching bearer with 401, health included, so a bare
-    probe read a live daemon as down and every tick respawned it (cc-03: 2,196
+    probe read a live daemon as down and every tick respawned it (on a fleet box: 2,196
     daemon_unreachable rows in a row). The token comes from _rt._api_token, the
     twin of _runtime.sh's _rt_api_token. With no token this returns the bare URL,
     so a token-less box sends exactly what it sent before."""
@@ -2528,7 +2528,7 @@ def _notify_decision_needed(subject: str, message: str, *,
     already refuses under pytest for the same reason -- which is also WHY this
     never self-limited: with no box-state to load, self.over is False on every
     fresh probe, so the hysteresis that would gate a real episode re-fires on
-    every run (cc-13: 144 rows, median gap 1.0s).
+    every run (on a fleet box: 144 rows, median gap 1.0s).
     Same PYTEST_CURRENT_TEST chokepoint as the daemon-spawn refusal
     (g-115-3329) and the _gate_log suppression (g-248-102). Emitter-side by
     guard-1041: a test-side stub alone fixes only the tests that exist today.
@@ -2922,12 +2922,14 @@ class MemoryHeadroomProbe(Probe):
 
 _GIT_DRIFT_ENV = {
     "ahead_threshold": "GIT_DRIFT_AHEAD",
+    "ahead_high_multiple": "GIT_DRIFT_AHEAD_HIGH_MULTIPLE",
     "behind_threshold": "GIT_DRIFT_BEHIND",
     "unconsumed_threshold": "GIT_DRIFT_UNCONSUMED",
     "disk_used_pct_threshold": "GIT_DRIFT_DISK_PCT",
     "disk_free_floor_gib": "GIT_DRIFT_DISK_FREE_GIB",
     "fetch_throttle_minutes": "GIT_DRIFT_FETCH_THROTTLE_MIN",
     "ticks_to_file": "GIT_DRIFT_TICKS_TO_FILE",
+    "clear_ratio": "GIT_DRIFT_CLEAR_RATIO",
     "ticks_to_revalidate": "GIT_DRIFT_TICKS_TO_REVALIDATE",
 }
 
@@ -2949,12 +2951,14 @@ def _git_drift_config() -> dict:
         cfg = {}
     out = {
         "ahead_threshold": 25,
+        "ahead_high_multiple": 2,
         "behind_threshold": 50,
         "unconsumed_threshold": 100,
         "disk_used_pct_threshold": 80,
         "disk_free_floor_gib": 15,
         "fetch_throttle_minutes": 30,
         "ticks_to_file": 2,
+        "clear_ratio": 0.8,
         # Re-validation interval for the `fired` latch below. GitDriftProbe
         # takes its thresholds from THIS config dict (env-overridable,
         # per-box tunable), so the interval is a config key here rather
@@ -2999,7 +3003,7 @@ def _disk_used_pct(path: Path) -> Optional[float]:
 
     df's Use% is used/(used+avail) — it EXCLUDES root-reserved blocks, so it
     runs a few points HIGHER than used/total and is both the number a human
-    sees and the more conservative of the two (cc-02 2026-08-14: 92% vs 88%).
+    sees and the more conservative of the two (2026-08-14: 92% vs 88%).
     shutil.disk_usage is used rather than shelling out to df because guard-326
     requires a probe to be implementable on every platform the fleet runs —
     df is absent on Windows, /proc is absent on macOS, and this call is neither.
@@ -3060,8 +3064,8 @@ class GitDriftProbe(Probe):
 
     THE GAP. Until 2026-08-14 nothing monitored any of these three, and every
     divergence measured on 2026-08-13 was found the same way — an operator asked
-    a question. cc-07 forked at 342 ahead since 2026-08-08; cc-08 accumulated 223
-    main-bound commits in 3 days; cc-03 sat DORMANT 163 behind (0 ahead, 0 dirty,
+    a question. One box forked at 342 ahead since 2026-08-08; a second box accumulated 223
+    main-bound commits in 3 days; a third box sat DORMANT 163 behind (0 ahead, 0 dirty,
     so no launch and no loop ever fired a heal path). The companion metric is here
     for the same reason and not as scope creep: zakbox1 reached 90% of 905G with
     450G of policy-retained .history payload, and was exactly as invisible. One
@@ -3089,7 +3093,7 @@ class GitDriftProbe(Probe):
     keyed on open-goal existence suppresses re-filing for as long as the goal is
     open, which means a dedup with no close silently disables the detector
     forever. `_close_drift_goal` retires the goal as `skipped` once every metric
-    is back under threshold — never `completed`, because no investigation
+    is back at or below its clear mark — never `completed`, because no investigation
     happened; the condition resolved. MirrorWedgeProbe learned this the
     expensive way (three goals open at 7, 14 and 17 days) and this probe inherits
     the fix rather than the defect.
@@ -3101,6 +3105,9 @@ class GitDriftProbe(Probe):
         super().__init__(ctx)
         self.consecutive_breach = 0
         self.fired = False
+        # The band ("HIGH"/"MEDIUM") the open goal was filed or raised at, None
+        # when unknown; a later HIGH reading over "MEDIUM" raises it in place.
+        self.filed_priority: Optional[str] = None
         self.last_fetch_ts = 0.0
         # Where this box's commits actually GO when `remote.origin.pushurl`
         # points somewhere other than the fetch URL: {"url": masked, "tip": sha}
@@ -3133,7 +3140,7 @@ class GitDriftProbe(Probe):
 
         `ahead` answers "is this box's work reaching everyone else?", and the
         answer lives at the URL the box PUSHES to. A deployment whose origin is
-        a read-only upstream pushes elsewhere (measured 2026-08-30, coach@zc-03:
+        a read-only upstream pushes elsewhere (measured 2026-08-30, coach:
         `url` = the staging repo it pulls from, `pushurl` = the box-local bare
         repo every commit lands in — HEAD was 0 ahead of that tip and 52 ahead
         of the fetch ref, so the probe fired on 28 consecutive ticks against
@@ -3229,10 +3236,16 @@ class GitDriftProbe(Probe):
         disk_free_gib = _disk_free_gib(root)
 
         breaches = []
+        # : the filed goal's priority. HIGH for a behind or disk
+        # breach and for ahead at ahead_high_multiple x the threshold; MEDIUM for
+        # the mild ahead band and a carrier-only breach (aspirations.yaml says why).
+        high = False
         if ab["ahead"] is not None and ab["ahead"] > cfg["ahead_threshold"]:
             breaches.append(f"ahead={ab['ahead']} (>{cfg['ahead_threshold']})")
+            high = ab["ahead"] >= cfg["ahead_high_multiple"] * cfg["ahead_threshold"]
         if ab["behind"] is not None and ab["behind"] > cfg["behind_threshold"]:
             breaches.append(f"behind={ab['behind']} (>{cfg['behind_threshold']})")
+            high = True
         if (carrier["max_unconsumed"] is not None
                 and carrier["max_unconsumed"] > cfg["unconsumed_threshold"]):
             breaches.append(f"live-carrier-unconsumed={carrier['max_unconsumed']} "
@@ -3275,6 +3288,7 @@ class GitDriftProbe(Probe):
                 f"<{cfg['disk_free_floor_gib']}GiB); filesystem containing "
                 f"{root} -- on a shared-fs container this is the HOST volume "
                 f"and is not reclaimable from inside)")
+            high = True
 
         # Every field a reader needs to act is in the payload, including the
         # ones that explain a SILENCE (guard-1955: a probe whose schema has no
@@ -3295,6 +3309,7 @@ class GitDriftProbe(Probe):
             "stale_basis": not fetched,
             "thresholds": cfg,
             "breaches": breaches,
+            "priority": "HIGH" if high else "MEDIUM",
             "consecutive_breach": self.consecutive_breach,
         }
 
@@ -3311,8 +3326,12 @@ class GitDriftProbe(Probe):
             # than an absent one: the fleet reads the quiet as health.
             # Re-validate on a cadence so a persistent breach can re-file.
             _revalidate = cfg.get("ticks_to_revalidate") or 0
+            # : a reading that crosses from the MEDIUM band into HIGH
+            # re-opens the latch once, so the filer's dedup branch raises the
+            # open goal in place instead of it waiting for re-validation.
+            _band_rose = payload["priority"] == "HIGH" and self.filed_priority == "MEDIUM"
             if self.consecutive_breach >= cfg["ticks_to_file"] and (
-                    not self.fired
+                    not self.fired or _band_rose
                     or (_revalidate and self.consecutive_breach % _revalidate == 0)
             ):
                 goal = self._file_drift_goal(payload)
@@ -3321,6 +3340,8 @@ class GitDriftProbe(Probe):
                 # rather than losing the episode (the  lesson).
                 if goal.get("filed") or goal.get("dedup"):
                     self.fired = True
+                    if not goal.get("raise_failed"):
+                        self.filed_priority = payload["priority"]
                 payload["goal"] = goal
                 payload["board"] = self._post_board_alert(payload, goal)
                 return [Event(
@@ -3334,16 +3355,29 @@ class GitDriftProbe(Probe):
                 )]
             return []
 
+        # : the clear mark. Under every threshold but still above
+        # threshold x clear_ratio on ahead, behind or live-carrier depth, the
+        # streak restarts and the open goal and the latch are kept, so a box
+        # hovering at a threshold does not close and re-file at each crossing.
+        ratio = cfg["clear_ratio"]
+        if any(v is not None and v > cfg[t] * ratio
+               for v, t in ((ab["ahead"], "ahead_threshold"),
+                            (ab["behind"], "behind_threshold"),
+                            (carrier["max_unconsumed"], "unconsumed_threshold"))):
+            self.consecutive_breach = 0
+            return []
+
         cleared = self._close_drift_goal()
         self.consecutive_breach = 0
         was_fired = self.fired
         self.fired = False
+        self.filed_priority = None
         if was_fired or cleared.get("closed"):
             payload["closed"] = cleared
             return [Event(
                 probe=self.name, event="git_drift_cleared", severity="info",
                 payload=payload,
-                summary=("git drift cleared — every metric back under threshold"
+                summary=("git drift cleared — every metric back at or below its clear mark"
                          + (f" ({cleared.get('detail')})" if cleared.get("detail") else "")),
             )]
         return []
@@ -3368,23 +3402,48 @@ class GitDriftProbe(Probe):
     def _file_drift_goal(self, payload: dict) -> dict:
         """File one deduped Investigate goal. Fail-open ({filed: False, error})."""
         origin_signal = self._origin_signal()
+        # The title names the BOX, as MirrorWedgeProbe's does (): the
+        # lease is one per box, and box-less titles read 8 boxes as 8 duplicates
+        # of one goal (). Outside the try, per _box_id()'s contract.
+        box = _box_id()
         try:
             from _paths import WORLD_DIR
             import importlib
             pf = importlib.import_module("pointer_freshness")
             if pf.open_goal_exists(origin_signal, WORLD_DIR, self.ctx.agent_dir):
-                return {"filed": False, "dedup": True, "goal_id": None,
-                        "error": "open goal exists (dedup)"}
+                out = {"filed": False, "dedup": True, "goal_id": None,
+                       "error": "open goal exists (dedup)"}
+                # : a HIGH reading raises this box's open goal in
+                # place rather than filing a twin. A payload with no grade
+                # (a caller that predates it) raises nothing.
+                if payload.get("priority") == "HIGH":
+                    from _runtime_bash import BASH as _bash
+                    raised, failed = [], []
+                    for g in pf.open_goal_records(origin_signal, WORLD_DIR,
+                                                  self.ctx.agent_dir):
+                        gid = g.get("id")
+                        if not gid or g.get("priority") == "HIGH":
+                            continue
+                        proc = subprocess.run(
+                            [_bash, "core/scripts/aspirations-update-goal.sh", gid,
+                             "priority", "HIGH", "--source", g.get("_source", "world")],
+                            capture_output=True, text=True,
+                            cwd=str(self.ctx.project_root_path), timeout=60,
+                        )
+                        (raised if proc.returncode == 0 else failed).append(gid)
+                    out.update({"goal_id": raised[0] if raised else None,
+                                "raised": raised, "raise_failed": failed})
+                return out
             refs = "; ".join(f"{r['ref']} ({r['unconsumed']} unconsumed)"
                              for r in payload.get("carrier_refs") or []) or "none live"
             body = {
                 "title": (f"Investigate: git/capacity drift on {self.ctx.agent_name}'s box "
-                          f"— {'; '.join(payload['breaches'])}"),
-                "priority": "HIGH",
+                          f"[{box}] — {'; '.join(payload['breaches'])}"),
+                "priority": payload.get("priority") or "HIGH",
                 "participants": ["agent"],
                 "description": (
                     f"agent-watchdog GitDriftProbe on {self.ctx.agent_name}'s box "
-                    f"breached threshold on {payload['consecutive_breach']} consecutive "
+                    f"[{box}] breached threshold on {payload['consecutive_breach']} consecutive "
                     f"ticks: {'; '.join(payload['breaches'])}. "
                     f"branch={payload['branch']} ahead={payload['ahead']} "
                     f"behind={payload['behind']} disk_used={payload['disk_used_pct']}% "
@@ -3401,7 +3460,8 @@ class GitDriftProbe(Probe):
                     f"Re-measure with `MIND_AGENT={self.ctx.agent_name} py -3 "
                     f"core/scripts/agent-watchdog.py --tick` before acting — this "
                     f"goal is a SNAPSHOT and the probe retires it automatically "
-                    f"once every metric is back under threshold. "
+                    f"once every metric is back at or below its clear mark "
+                    f"(git_drift.clear_ratio x threshold). "
                     f"Auto-filed by GitDriftProbe (g-115-6128)."
                 ),
                 "category": "framework-infrastructure",
@@ -3513,7 +3573,7 @@ class GitDriftProbe(Probe):
                 # a partial failure leaves an open goal carrying a TRUE sentence
                 # rather than a false claim that it was closed.
                 note = ("agent-watchdog GitDriftProbe re-measured this box and every "
-                        "git/capacity metric is back under threshold, so the drift this "
+                        "git/capacity metric is back at or below its clear mark, so the drift this "
                         "goal was filed for is gone. No investigation was performed — the "
                         "condition resolved. The probe is retiring this goal as `skipped`; "
                         "if the status still reads open, that write did not land and the "
@@ -3546,6 +3606,7 @@ class GitDriftProbe(Probe):
     def to_dict(self) -> dict:
         return {"consecutive_breach": self.consecutive_breach,
                 "fired": self.fired,
+                "filed_priority": self.filed_priority,
                 "last_fetch_ts": self.last_fetch_ts,
                 "push_basis": self.push_basis}
 
@@ -3553,6 +3614,8 @@ class GitDriftProbe(Probe):
         if isinstance(state, dict):
             self.consecutive_breach = int(state.get("consecutive_breach") or 0)
             self.fired = bool(state.get("fired"))
+            fp = state.get("filed_priority")
+            self.filed_priority = fp if fp in ("HIGH", "MEDIUM") else None
             try:
                 self.last_fetch_ts = float(state.get("last_fetch_ts") or 0.0)
             except (TypeError, ValueError):
@@ -4512,7 +4575,7 @@ class WorkerStallProbe(Probe):
     a `running-session-id` a worker is forbidden to set. So even after the tick is
     wired into the worker loop, the stall detectors do not fire there. Worse, an
     in-loop tick dies WITH the loop, and the incident that motivated this probe
-    (cc-08, ~2h stalled on a lost login) was process death: there was no loop left
+    (~2h stalled on a lost login) was process death: there was no loop left
     to tick. Detection of that class has to be out-of-process, which means a peer.
 
     This probe therefore runs on the REDUCER, inside the tick that already fires
@@ -4547,7 +4610,8 @@ class WorkerStallProbe(Probe):
     def check(self) -> list[Event]:
         try:
             from worker_stall import (  # type: ignore
-                scan, is_alerting, V_STALLED_PARKED, PARK_MAX_MINUTES)
+                scan, is_alerting, V_STALLED_PARKED, V_IDLE_NO_PROGRESS,
+                PARK_MAX_MINUTES)
             from _paths import WORLD_DIR, agents_root  # type: ignore
         except Exception as e:
             sys.stderr.write(f"agent-watchdog: worker-stall import failed: {e}\n")
@@ -4644,7 +4708,7 @@ class WorkerStallProbe(Probe):
                     payload={**body, "stale_minutes": report.get("stale_minutes"),
                              "degraded_read": report.get("degraded_read")},
                     summary=(
-                        # One sentence per alerting verdict (three since
+                        # One sentence per alerting verdict (four since
                         # ). This summary used to end "while
                         # holding {held_goal}" unconditionally -- for a Body
                         # that died BETWEEN units held_goal is None BY
@@ -4667,6 +4731,16 @@ class WorkerStallProbe(Probe):
                         f"{body.get('carrier_age_minutes')}m ago and its WM never "
                         f"reached the reducer (body_state='parked')"
                         if verdict == V_STALLED_PARKED else
+                        # : a FRESH carrier, so "last ticked" would be
+                        # false. Say what the carrier cannot: it ticks, and has
+                        # made no progress.
+                        f"WORKER IDLE (ticking, not working): {body.get('agent')} "
+                        f"body {sid} on {body.get('host')} holds no claim and has "
+                        f"made no progress for {body.get('progress_age_minutes')}m "
+                        f"(last: {body.get('last_progress_kind')}), though its "
+                        f"carrier is {body.get('carrier_age_minutes')}m old "
+                        f"(body_state={body.get('body_state')!r})"
+                        if verdict == V_IDLE_NO_PROGRESS else
                         f"WORKER STALL (died between units): {body.get('agent')} "
                         f"body {sid} on {body.get('host')} last ticked "
                         f"{body.get('carrier_age_minutes')}m ago holding no claim, "
@@ -4997,7 +5071,7 @@ class RetrievalIndexProbe(Probe):
     PACED, NOT PER-TICK. census() reads every peer shard from the AUTHORITATIVE
     store (own-cloud's local mirror is conflict-frozen for peer shards, so a
     mirror read is stale-or-absent and a mirror-vs-mirror census passes while
-    blind). Measured 2.7s on cc-09 for 15 shards. The watchdog tick runs every
+    blind). Measured 2.7s on a fleet box for 15 shards. The watchdog tick runs every
     iteration, so an unpaced census would spend ~2.7s per iteration restating a
     value that changes when someone rebuilds an index — i.e. rarely.
 
@@ -5913,7 +5987,7 @@ def is_worker_body(env: Optional[dict] = None) -> bool:
     behind g-306-233 (workers never pulled) and g-306-235.
 
     WHY FIVE PROBES ARE EXCLUDED RATHER THAN FIXED — measured on a live worker
-    (cc-08, 2026-08-06), not inferred:
+    (2026-08-06), not inferred:
       - A worker is `agent-state=IDLE` + `agent-mode=autonomous` BY DESIGN, and
         it writes NO `runner-heartbeat` and NO `running-session-id`; its liveness
         files are `sessions/<SID>/body-heartbeat` and the syncable
@@ -5928,7 +6002,7 @@ def is_worker_body(env: Optional[dict] = None) -> bool:
     WHY StalledProbe IS NOT SIMPLY TAUGHT THE WORKER SHAPE — the measurement that
     decided it. On a worker the execution-diary records ONE entry per GOAL, at
     claim time; there is no mid-unit progress write. So diary-staleness and
-    unit-duration are the SAME quantity. Measured consecutive gaps on cc-08:
+    unit-duration are the SAME quantity. Measured consecutive gaps on a fleet box:
     34min, 56min, 92min, 28min, 15min — and the 92min one was a real stall while
     the others were healthy work. No threshold separates them, so a diary-based
     stall detector on a worker is a false-positive generator, and the goal's
@@ -6001,7 +6075,7 @@ def _check_with_deadline(ctx: WatchdogContext, log_path: Path,
 
     A hung probe must degrade the tick (skip + log), not the close. This is
     the in-process twin of the incident the goal records: 2026-09-26T00:09-
-    00:20Z, cc-02, --tick ran 11 min on 5 s of CPU holding sockets to the
+    00:20Z, --tick ran 11 min on 5 s of CPU holding sockets to the
     own-cloud S3 endpoint — the call site's `|| true` is fail-open for
     ERRORS but had no bound on TIME, so the hang blocked the whole close
     until a manual SIGTERM.

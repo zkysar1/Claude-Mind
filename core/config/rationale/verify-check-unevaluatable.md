@@ -209,6 +209,86 @@ makes the disposition usable and not merely documented (guard-2285). That fix li
 not the verify skill, carries the pointer: the skill is a Tier-1 ratchet file
 (hot-path-size-budget.md) and the failure output is where a folder looks.
 
+**Trap 6 — a compaction empties the manifest, so the verdict follows incidental
+history (g-115-10759).** `sessionstart-orchestrator.sh` Step 2.9 (g-115-7188)
+clears the session's tracker on every `source=compact` resume, and PreCompact
+clears it too. That is right for the re-read dedup gate, which needs "what is in
+context now". Q4's `retrieved_predicate` reads the same file and needs "what this
+session fetched". Two consumers with different meanings share one lifecycle.
+
+Measured 2026-10-27 (alpha worker Body, uname -r
+6.8.0-142-generic) with the real `context-reads.py` CLI and the real sampler in
+the production call shape (`MIND_SID` in the env, no `--session-id`, `--json`;
+the clear is Step 2.9's own call), on a throwaway agent and a 97-byte artifact
+citing one 38,101-byte convention file. Row 2 is the positive control: the
+instrument can pass.
+
+| row | step | the manifest then holds | Q4 verdict |
+|---|---|---|---|
+| 1 | fresh session, nothing read | no tracker file | skipped (unreadable-or-empty) |
+| 2 | whole Read of the cited file | that file | pass |
+| 3 | Step 2.9 clear, nothing read since | no tracker file | skipped |
+| 4 | whole Read of an UNRELATED in-scope file | that file only | FAIL decorative-citation on the cited file |
+| 5 | re-Read the cited file whole | both files | pass |
+| 6 | clear, then one `retrieve.sh`-shaped `#prov` row | that row only | FAIL decorative-citation |
+| 7 | clear, then a RANGED Read of the cited file | a `#partial` row only | skipped |
+| 8 | clear, whole Read of the unrelated file, RANGED Read of the cited file | both | FAIL (retrieved ONLY IN PART) |
+| 9 | clear, retrieval first, THEN whole Read of the cited file | both | pass |
+
+Both harm directions occur in one session, and neither depends on the artifact.
+While nothing in scope has been fetched since a clear, Q4 SKIPS: a real FAIL
+degrades to a skip, which is alarm suppression. Once any one row lands, a
+citation read before the clear FAILs as decorative: an accurate citation
+accused, which is how a check gets switched off. Only a whole Read made AFTER the
+last clear counts, in any order, and a retrieval arms the check without vouching
+for any file (guard-6848). The goal's progress note holds nine post-compaction
+reports from five agents, one of them unverified as to where the compaction fell,
+so this is not a one-box artifact. The pair is pinned by
+`test_q4_provenance_a_compaction_skips_Q4_then_fails_a_citation_read_before_it`
+and `test_q4_provenance_only_a_whole_read_after_the_last_clear_counts_in_any_order`.
+The PARTIAL finding once asked for "the region that supports it"; its text in
+`ground_truth_citation.py` now says to Read the whole file (g-375-97).
+
+THE DISPOSITION (decided 2026-10-27, alpha worker Body): document
+the remedy where it is read, and do NOT add a compaction-surviving record. The
+remedy is one instruction: after a compaction, run `retrieve.sh` before the first
+pre-flight, then Read each cited file whole again. It now sits in the sampler's
+skip reason (the SKIPPED line), in the pre-flight's Q4 fix line (the FAIL), in the
+verify skill's Q4 step, and as one imperative above the skill's first pre-flight
+call. The skill is a Tier-1 ratchet file, so those edits were paid for by
+tightening prose in the same file: 29,005 bytes before, 28,998 after.
+
+Why the failure output and not another store entry: rb-11738, rb-12934, rb-12572,
+rb-100125, rb-100213 and guard-6848 already held the remedy, and nine reports
+still rediscovered it, because a store entry is read only if someone retrieves it
+before the action (sig-55). The skip line and the refusal are read at the moment of
+the action.
+
+Why not a lifetime record (design reasoning, argued and not measured): (1) the
+measured cost of the remedy is bounded, one whole Read per flagged file (rows 4
+and 5). (2) The single lifecycle also carries edit invalidation (rb-100213: an
+Edit removes that file's entry), which Q4 wants too, because an earlier read does
+not evidence edited content; a lifetime record would have to re-implement it with
+per-row content identity, or vouch for text it never saw. (3) The manifest is one
+engine behind the dedup gate, the pre-edit advisory and the retrieval floor and
+pulse, so a lifetime lane is a hub change with a wide test surface (21 test files
+match q4, provenance or context-reads by name) and a three-stage promotion. (4) A
+read before a compaction licensing a citation after it re-opens "a summary is a
+claim snapshot, not a filesystem snapshot" (verify-before-assuming, Post-Insertion
+Verification 3) for an artifact written after the compaction.
+
+Limits of the chosen disposition, stated so a later reader can overturn it on
+evidence. The re-Read is unaffordable for a cited file over the Read cap
+(guard-7786, g-115-9121), which takes the tag, reword or drop route the fix line
+already names. A compaction between authoring and verifying still costs a re-Read
+of every flagged file. Baseline taken 2026-10-27 for a re-check:
+`worker-closure-audit.py --asp asp-115 --source world --fraction 1.0 --dry-run`
+read 90 worker closures with `q4_states` pass 22, fail 1, skipped 37, unknown 0,
+absent 30. A skip has several causes, so that count bounds the empty-manifest
+share from above and does not measure it. Re-open the lifetime record if the
+skipped count has not fallen once this change has reached the residents, after
+reading the sampler's `skip_reason` on a sample of the skips.
+
 ## Q4 on code artifacts — why only comments and docstrings are sampled (g-115-11480)
 
 **The decision.** A code artifact is sampled on its comments and docstrings only

@@ -1231,7 +1231,7 @@ def _get_distill_candidates(ctx, tree, include_skipped=False):
     pool; and `maintain_exempt: distill` (g-115-1700/guard-896) went unhonoured.
 
     The consequence was not cosmetic. Measured at the fix (foxtrot, 2026-07-30,
-    cc-04/Linux) on ONE live tree of 1297 nodes, in one process: the pre-edit code
+    Linux) on ONE live tree of 1297 nodes, in one process: the pre-edit code
     at HEAD returned **809** candidates, the CLI returned **566**, and after the
     delegation both return 566 with identical key lists. g-115-4062 filed the same
     divergence as 807 vs 558 a few hours earlier — a different tree state, the same

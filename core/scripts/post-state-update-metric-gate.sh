@@ -174,7 +174,7 @@ def _add(val, ctx_start, ctx_end):
 # minute -- reads as two multipliers, "3x" and "4x". The gate then reports
 # `distinct_count: 2` and arms force_metric_encoding_pending, sending the next
 # iteration to encode a redacted timestamp into the tree as a Verified Value.
-# Measured 2026-08-14 (bravo, hostname cc-05, uname -r 6.8.0-137-generic) over
+# Measured 2026-08-14 (bravo, uname -r 6.8.0-137-generic) over
 # the LIVE world corpus -- 2535 goals, 832 carrying an outcome_note: the
 # lookbehind drops 114 occurrences across exactly 6 tokens (0x,1x,2x,3x,4x,5x)
 # and EVERY sampled instance is a fuzzed clock ("2026-08-11T22:0x",
@@ -206,7 +206,7 @@ for m in re.finditer(r"(?<![:\d.])\b(\d+(?:\.\d+)?[xX])\b", text):
 #    additionally drops clock fragments (":29\n-> 2026") and dotted versions,
 #    the guard-3790 lexical-class hazard that motivated Pattern A's lookbehind.
 #
-# Measured 2026-08-15 (alpha, hostname cc-04, uname -r 6.8.0-137-generic) over
+# Measured 2026-08-15 (alpha, uname -r 6.8.0-137-generic) over
 # the LIVE corpus of 825 outcome_notes, OLD vs NEW in one pass (guard-2201):
 # Pattern C 372 -> 349 matches, Pattern B 51 -> 49. EVERY one of the 27 drops
 # was classified rather than sampled, and GENUINE LOSSES = 0: each drop was

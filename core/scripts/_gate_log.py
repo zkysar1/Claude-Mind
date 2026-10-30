@@ -37,7 +37,7 @@ Liveness-probe suppression (g-318-168): log() is also a silent no-op when
 LIVENESS_PROBE_ENV is set. signal-liveness-canary.py sets it on the env of every
 probe subprocess it runs, and nothing else should. The canary drives registered
 gates with a MUST-TRIP input once per reducer iteration, so before this guard
-every probe landed here as a real `block`. Measured 2026-09-23 (bravo, cc-05,
+every probe landed here as a real `block`. Measured 2026-09-23 (bravo,
 6.8.0-139-generic): exhaustive-search-gate logged 1502 block of 1515 firings in
 two days, all on the canary fixture's trigger ("is not built"), and one canary
 run appended exactly 5 synthetic blocks to the spool, one per rc-shaped row. That
@@ -166,7 +166,7 @@ def firings_paths(meta_dir=None):
     The store is the legacy file PLUS every `gate-firings-YYYY-MM-DD.jsonl`
     segment, appended in lexical (== chronological, ISO dates) order. Reading
     the legacy file alone is NOT equivalent and has not been since the segment
-    writer flipped on: measured 2026-09-05 (alpha, cc-04) the legacy file held
+    writer flipped on: measured 2026-09-05 (alpha) the legacy file held
     174,493 of 354,624 rows across 21 paths, so a consumer that reads it
     directly silently drops 51% of the corpus. This docstring said the
     opposite until then and cost a real measurement (g-115-5311, which scanned

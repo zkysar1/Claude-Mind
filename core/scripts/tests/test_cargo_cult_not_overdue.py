@@ -199,7 +199,7 @@ def _run_audit(monkeypatch, goals, min_samples=3):
     captured: dict = {}
     monkeypatch.setattr(mod, "_recent_audit_all_batch", lambda hours: False)
     monkeypatch.setattr(mod, "discover_agents", lambda: [])
-    monkeypatch.setattr(mod, "is_artifact_producing", lambda g: (False, None))
+    monkeypatch.setattr(mod, "is_artifact_producing", lambda g, **_: (False, None))
     monkeypatch.setattr(mod, "_gate_log", lambda *a, **k: None)
     monkeypatch.setattr(
         mod, "_iter_recurring_goals",
@@ -385,7 +385,7 @@ def test_score_floor_wiring_is_single_sourced():
     def drive(monkeypatch, floor):
         monkeypatch.setattr(mod, "_recent_audit_all_batch", lambda hours: False)
         monkeypatch.setattr(mod, "discover_agents", lambda: [])
-        monkeypatch.setattr(mod, "is_artifact_producing", lambda x: (False, None))
+        monkeypatch.setattr(mod, "is_artifact_producing", lambda x, **_: (False, None))
         monkeypatch.setattr(mod, "_gate_log", lambda *a, **k: None)
         monkeypatch.setattr(
             mod, "_iter_recurring_goals",

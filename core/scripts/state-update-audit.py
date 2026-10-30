@@ -113,10 +113,10 @@ def _close_key(goal_id):
     by g-115-5549): it named `selected_at` from
     `agents/<agent>/session/iteration-checkpoint.json` [UNVERIFIED -- ephemeral
     box-local slot, absent on this box at verify time; the paragraph's
-    measurements are g-115-5549's own (2026-08-09, cc-04), not re-run here] —
+    measurements are g-115-5549's own (2026-08-09), not re-run here] —
     a single box-local slot written at claim time. Any interleaving between claim and close leaves it
     naming an EARLIER goal, the `cp.get("goal_id") != goal_id` guard fires, and
-    the key is silently "". Measured 2026-08-09 on cc-04: of the closes eligible
+    the key is silently "". Measured 2026-08-09 on a fleet box: of the closes eligible
     after that fix landed, NONE carried a key — including the fix's own close 11
     seconds later, where the checkpoint still held g-001-01 from 43 minutes
     prior. The protection was present in the code and inert at runtime.

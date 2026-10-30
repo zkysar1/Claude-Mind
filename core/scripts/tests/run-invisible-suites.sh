@@ -232,7 +232,7 @@ declare -A QUARANTINE=(
 # _TOP_LEVEL_TEST ( outcome 1): the old `^def test_`-only form
 # missed async defs, `class Test*` and unittest.TestCase subclasses, so it
 # flagged pytest-collectable files as invisible and the old runner passed 10
-# of them VACUOUSLY (rc=0, zero tests executed, measured 2026-09-27 zc-10
+# of them VACUOUSLY (rc=0, zero tests executed, measured 2026-09-27 on a fleet box
 # over the 58 old false positives: 41 executed / 10 vacuous in-scope).
 # ERE == PCRE for this pattern (no backrefs; [[:blank:]] == \s here), so the
 # port is exact: verified 2026-09-27 against the Python predicate over all

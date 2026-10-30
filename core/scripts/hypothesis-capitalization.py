@@ -8,7 +8,7 @@ instrumented:
                    Nothing reported this.
 `--accuracy` cannot cover the second: its `total_resolved: 760` is exactly
 CONFIRMED(430) + CORRECTED(330), so EXPIRED, UNRESOLVABLE and null-outcome records are
-in neither its numerator nor its denominator. Measured on cc-07 2026-08-15: 831 of 1591
+in neither its numerator nor its denominator. Measured on a fleet box 2026-08-15: 831 of 1591
 records (52.2%) sit outside it, and no flag includes them. Accuracy could hold at 57%
 while every newly-formed hypothesis expired unresolved and that instrument would not
 move. This is the guard-1700 class (a status-filtered denominator inflates
@@ -45,7 +45,7 @@ Any one of them is sufficient; do not re-derive them by shipping the ratchet.
 
 3. THE PROPOSED SEED VALUE IS MEASURED ON A BIASED SUBSAMPLE. `outcome_date` is present
    on only 82.8% of terminal records, so every dated trend — including the 78.0% seed —
-   silently excludes a fifth of the population. Measured cc-07 2026-08-15: the excluded
+   silently excludes a fifth of the population. Measured 2026-08-15: the excluded
    cohort capitalizes at 41.4% against the dated cohort's 75.1%, a 33.7-point gap, and
    is systematically OLD (193 of 249 formed 2026-04/05, three in 2026-08). So part of
    the "58% -> 78% rise" is the exclusion of a badly-performing old cohort rather than

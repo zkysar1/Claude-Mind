@@ -93,6 +93,11 @@ def _gate() -> dict:
     }
 
 
+def _no_route(goal: dict) -> None:
+    """`route` is the intake-routing hook every caller must pass (2026-10-28); a
+    no-op here, because these tests pin the circuit breaker, not the routing."""
+
+
 def _parent(items: list, parent_id: str = "g-115-149") -> dict:
     return next(g for asp in items for g in asp.get("goals", [])
                if g.get("id") == parent_id)
@@ -119,7 +124,8 @@ def test_below_threshold_no_escalation_unblock_filed():
     """2 resolved (< 3): no escalation, Unblock files normally."""
     mod = _import_asp()
     items = _items_with_resolved_unblocks(2)
-    filed_id, status = mod._file_unblock_under_existing_lock(items, "g-115-149", _gate())
+    filed_id, status = mod._file_unblock_under_existing_lock(items, "g-115-149", _gate(),
+                                                             route=_no_route)
     assert filed_id is not None, \
         f"below threshold: Unblock must still file, got None ({status})"
     parent = _parent(items)
@@ -132,7 +138,8 @@ def test_at_threshold_escalates_and_still_files():
     is STILL filed — the guard-487 non-suppression invariant (load-bearing)."""
     mod = _import_asp()
     items = _items_with_resolved_unblocks(3)
-    filed_id, status = mod._file_unblock_under_existing_lock(items, "g-115-149", _gate())
+    filed_id, status = mod._file_unblock_under_existing_lock(items, "g-115-149", _gate(),
+                                                             route=_no_route)
     # Non-suppression: the Nth+1 Unblock STILL files (fail-OPEN).
     assert filed_id is not None, \
         f"guard-487: Unblock MUST still file at threshold, got None ({status})"
@@ -157,7 +164,8 @@ def test_idempotent_when_parent_already_tracked():
                     "state_hash": None, "created_at": "2026-01-01T00:00:00",
                     "expires_at": "2026-01-06T00:00:00"}
     items = _items_with_resolved_unblocks(3, parent_extra={"blocker_ref": existing_ref})
-    filed_id, status = mod._file_unblock_under_existing_lock(items, "g-115-149", _gate())
+    filed_id, status = mod._file_unblock_under_existing_lock(items, "g-115-149", _gate(),
+                                                             route=_no_route)
     assert filed_id is not None, f"idempotent: Unblock still files ({status})"
     parent = _parent(items)
     assert parent["blocker_ref"]["external_id"] == "prior-block", \

@@ -78,12 +78,14 @@ wedge a close.
 
 Usage:
     python3 core/scripts/domain-suite-gate.py --goal <id> --source <world|agent>
-        [--since <iso>] [--override "<justification>"] [--timeout <s>]
+        [--since <iso>] [--override "<justification>"] [--timeout <s>] [--pre-suite-exit]
 
 stdout: exactly one JSON line —
     {"gate": "domain-suite-gate", "decision": noop|pass|block|override|error,
      "reason": "...", "runner": "...", "touched": [...], "rc": N, "tail": [...]}
 exit:   0 on noop/pass/override/error; 1 on block.
+        4 with --pre-suite-exit when the suite would run: it returns before the
+        suite starts and prints and logs no verdict (g-115-13103).
 """
 
 from __future__ import annotations
@@ -150,6 +152,9 @@ EDITS_LEDGER = "uncommitted-edits.jsonl"
 # figure is also quoted by hand in worker-loop SKILL.md, aspirations-loop-digest.md,
 # iteration-close-digest.md, domain-hooks.md and gates.yaml, which change with it.
 DEFAULT_TIMEOUT = 1500
+# --pre-suite-exit's code (): the suite would run. iteration-close runs the
+# close's cheap refusing gates on it, then calls again without the flag.
+PRE_SUITE_EXIT = 4
 # How long a timed-out runner gets between SIGTERM and SIGKILL ().
 # Enough for its EXIT trap to name the unit it was on; see run_suite.
 TERM_GRACE_SECONDS = 5
@@ -272,7 +277,7 @@ def classify_private_changes(before: dict, after: dict) -> dict[str, list[str]]:
     WHY THIS SPLIT EXISTS, stated so it is not "simplified" back: the predicate
     brackets a TIME WINDOW on a live multi-agent box, so it measures co-occurrence
     and never causation — any concurrent writer satisfies it exactly as a test
-    would. Two independent investigations (cc-04, 86 tests; cc-08, 82 tests plus a
+    would. Two independent investigations (one box, 86 tests; another box, 82 tests plus a
     full canonical runner pass under a 1-second watcher) found NO domain test that
     writes the live credential file, while the refusal it produced was hard and
     unoverridable. A guard that cannot be satisfied by any action available to the
@@ -496,7 +501,7 @@ def _retain_log(log_path: str, goal_id: str) -> str | None:
     below — so on a red run the ONLY surviving evidence was `tail` (25 lines).
     The domain runner reports one line per unit, and the suite is ~97 units, so a
     failure at [17/97] and every assertion line under it fell outside that window
-    and was destroyed. Measured 2026-09-09 on cc-04: exactly one real red,
+    and was destroyed. Measured 2026-09-09 on a fleet box: exactly one real red,
     `[17/93] FAIL test_deploy_hold_check_freshness.sh (rc=1)`, whose failure text
     no longer existed by the time anyone read the refusal. A red whose only
     evidence is auto-deleted is close to unfixable by anyone who was not watching
@@ -794,7 +799,8 @@ def _emit(decision: str, goal_id: str, override: str | None, **fields) -> dict:
 
 def evaluate(goal_id: str, source: str, since: datetime | None, override: str | None,
              timeout: int, world_dir: Path | None, *, ledger: Path | None = None,
-             project_root: Path | None = None, drained: bool = False) -> int:
+             project_root: Path | None = None, drained: bool = False,
+             pre_suite_exit: bool = False) -> int:
     _FIRING_EXTRA.clear()
     if drained:
         _FIRING_EXTRA["drained"] = True
@@ -844,6 +850,16 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
                   f"none of them{drained_note}. A write made through Bash is not in the edit log: if this unit wrote a "
                   "domain script that way, run the suite yourself.", file=sys.stderr, flush=True)
             return 0
+
+    if pre_suite_exit:
+        # : the caller asks before paying for the suite, so the close's cheap
+        # refusing gates can refuse first. Nothing is logged here (guard-502 holds per
+        # close, not per call): the call without the flag logs this close's verdict, and
+        # a refusal in between is logged by the gate that refused.
+        print(f"[domain-suite-gate] the domain suite would run for {goal_id}: {len(touched)} domain "
+              f"script(s) changed since the claim{scope_note}{drained_note}. Returned before it "
+              "started (--pre-suite-exit).", file=sys.stderr, flush=True)
+        return PRE_SUITE_EXIT
 
     _, runner_label = runner_command(scripts_dir)
     roots = private_roots(world_dir)
@@ -1045,6 +1061,9 @@ def main(argv=None) -> int:
     ap.add_argument("--drain", action="store_true",
                     help="a close by the completed-not-closed drain, whose closer ran none of the unit "
                          "(g-375-146): only the claim's sessions count as the unit's")
+    ap.add_argument("--pre-suite-exit", action="store_true",
+                    help="exit 4 instead of running the suite, printing and logging no verdict "
+                         "(g-115-13103); every other path is unchanged")
     args = ap.parse_args(argv)
     since = _parse_iso(args.since) if args.since else None
     if args.since and since is None:
@@ -1052,7 +1071,7 @@ def main(argv=None) -> int:
         return 2
     try:
         return evaluate(args.goal, args.source, since, args.override, args.timeout, WORLD_DIR,
-                        drained=args.drain)
+                        drained=args.drain, pre_suite_exit=args.pre_suite_exit)
     except Exception as e:  # noqa: BLE001 — fail OPEN: a broken gate must not wedge a close
         _emit("error", args.goal, args.override, reason=f"gate error, fail-open: {type(e).__name__}: {e}")
         return 0

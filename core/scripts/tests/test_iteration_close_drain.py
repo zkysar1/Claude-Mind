@@ -272,7 +272,7 @@ def test_a_drained_close_writes_no_checkpoint():
 
 def test_a_drained_close_overrides_the_uncommitted_work_gate_whatever_its_outcome():
     lines = _do_verify_body().splitlines()
-    i = _at(lines, 'OVERRIDE_UNCOMMITTED="auto: drained close')
+    i = _at(lines, 'AUTO_OVERRIDE_UNCOMMITTED="auto: drained close')
     head = _enclosing_heads(lines, i)[0]
     # The FIRST branch of the chain, so a deep drained close never takes the deep branch's
     # reason, which names a state-update phase that does not run for this goal.

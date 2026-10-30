@@ -55,7 +55,7 @@ half would have nothing to inspect.
 
 THRESHOLD, AND HOW IT WAS CHOSEN (guard-1562 — never widen blindly)
 -------------------------------------------------------------------
-Measured against the live corpus 2026-08-28 (echo, cc-03), asking "who NEWLY
+Measured against the live corpus 2026-08-28 (echo), asking "who NEWLY
 gets refused": all 14 files then resident in `agents/*/temp` predated the
 open claim (2.3h to 498.9h older) and ZERO postdated it. Every one of them
 would be refused, and every one is correctly refused — none is that unit's

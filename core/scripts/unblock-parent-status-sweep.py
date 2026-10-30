@@ -501,7 +501,7 @@ def _is_starvation_unblock(g):
     (guard-4946: a constant carried across a population split is still in the
     OLD unit — the fix is to restrict the population, never to retune).
 
-    WHY IT MATTERS, MEASURED (alpha, 2026-08-31/09-01, cc-04). g-306-284's
+    WHY IT MATTERS, MEASURED (alpha, 2026-08-31/09-01). g-306-284's
     close was returning HTTP 500 while the write LANDED, so each failed retry
     advanced `lastAchievedAt`. Two successive Unblock goals filed to
     investigate that exact defect (g-115-8485, then g-115-8501 sixty seconds
@@ -903,7 +903,7 @@ def _live_defer_guard(g):
     sweep's own 326-char string, destroying the text that names the condition
     -- so afterwards there is no record of what it was waiting for.
 
-    MEASURED INSTANCE (2026-09-14, zeta, hostname cc-02, uname -r
+    MEASURED INSTANCE (2026-09-14, zeta, uname -r
     6.8.0-139-generic): g-326-917, a live product goal in foxtrot's game-platform
     lane, `defer_reason: "precondition_unmet: g-326-918 ..."`, outcomes 1/2/4
     verified on ppe, 6,831-char outcome_note holding that evidence. Its parent

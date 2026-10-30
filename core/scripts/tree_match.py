@@ -349,7 +349,7 @@ def _prefetch_tree_root(node_count, world_root=None):
     copy current (md5 == ETag) — see OwnCloudBackend.prefetch.
 
     MEASURED here, on this call site, cold in-process caches, live store
-    (zeta, hostname cc-02, uname -r 6.8.0-137-generic, 1437 nodes / _tree.yaml
+    (zeta, uname -r 6.8.0-137-generic, 1437 nodes / _tree.yaml
     1,486,779 B):
         without: 1436 HEAD          , 135.1s, 3036 terms
         with   : 3 LIST + 1 HEAD    ,   1.8s, 3036 terms

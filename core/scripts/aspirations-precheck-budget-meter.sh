@@ -25,7 +25,7 @@
 #   (ii) the lane was never invoked at all             -> contributes NOTHING
 # Both render as an identical summary row, which is how 34 of 43 tier-table lanes
 # went dark for 90-208h across two boxes while `sweeps_dropped: 0` read as healthy
-# (: measured cc-04 dark 208h, cc-02 dark 94.3h, both fleet-confirmed).
+# (: measured one box dark 208h, another dark 94.3h, both fleet-confirmed).
 # `executed` is emitted BY THE SCRIPT THAT RUNS THE LANE, never by an LLM reading
 # a protocol file — guard-399's witness corollary: the observability of an
 # LLM-elected step is itself LLM-elected, so it cannot witness the step.
@@ -73,6 +73,10 @@
 #                incident killed the fleet's outbound email transport silently for
 #                17+ minutes; a dropped sweep here means the next one is silent too
 #                (). Sub-second over ~800 files, zero false-positive class.
+#                tree-write-conflict-check (0.5g.10): the only reader of the tree-write
+#                fence ledger (). A durable channel built because stderr is
+#                not reliable, with no consumer, is the state it closed; a dropped
+#                sweep here re-creates it. Reads one small file, sub-second.
 #   medium:      aspirations-recover-recurring, monitor-stale-check,
 #                precheck-eval, blocker-recheck, defer-recheck,
 #                defer-citation-parity-check, defer-scope-coverage,
@@ -157,7 +161,7 @@ now_ms() {
 # Section PB check that asserts the SKILL.md tier table matches.
 sweep_tier() {
     case "$1" in
-        tree-debt-gate|experience-archival-gate|evolution-finalize-gate|fresh-eyes-code-gate|dependency-timeout-check|inbox-alert-age-check|handoff-aging-check|user-blocker-escalation-check|directive-mix-check|completed-not-closed-drain|world-script-crlf-check|close-phase-skip-check|inbound-drain|board-ask-age-check|pending-questions-migrate)
+        tree-debt-gate|experience-archival-gate|evolution-finalize-gate|fresh-eyes-code-gate|dependency-timeout-check|inbox-alert-age-check|handoff-aging-check|user-blocker-escalation-check|directive-mix-check|completed-not-closed-drain|world-script-crlf-check|close-phase-skip-check|inbound-drain|board-ask-age-check|pending-questions-migrate|tree-write-conflict-check)
             echo "always-run" ;;
         aspirations-recover-recurring|monitor-stale-check|precheck-eval|blocker-recheck|defer-recheck|defer-citation-parity-check|defer-scope-coverage|precondition-defer-recheck|recurring-starvation-check)
             echo "medium" ;;
@@ -405,8 +409,8 @@ zone = state.get('zone', 'fresh')
 # reclaim lanes, every *-audit) on a precheck that then reports clean. The
 # freeze is ONE-SIGNED, which is what makes it a defect and not a tradeoff: a
 # stale 'fresh' merely runs lanes that could have been skipped; a stale 'tight'
-# starves the rituals (guard-6050, measured twice -- cc-03 20.5 min apart with
-# live='normal' vs frozen='tight', and cc-04 with live='fresh' vs frozen=
+# starves the rituals (guard-6050, measured twice -- one box 20.5 min apart with
+# live='normal' vs frozen='tight', and another box with live='fresh' vs frozen=
 # 'tight' where re-running `start` flipped the same check from drop to run).
 #
 # WHY MTIME IS ADMISSIBLE HERE, both halves verified rather than assumed:

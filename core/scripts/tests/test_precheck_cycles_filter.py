@@ -38,10 +38,16 @@ runs cmd_cycles on a projection-shaped compact, not hand-injected dicts.
    negative controls (no artifact, stale record, boundary miss, other
    queue) that keep the detector live (rb-3603, rb-2346, guard-6492).
 
+5. The lookback window is the newest closes by `completed_at`, not the last
+   entries in store order (g-115-12709). The key rides the compact projection
+   and a goal with no stamp sorts oldest. Four tests at the end pin both
+   directions on fixtures whose store order and close order disagree.
+
 Refs: g-115-1211 (audit + removal), g-115-615 (the dead synthetic exclusion),
 g-001-220 (the live Unblock: exclusion), g-002-23 (migration FP discovery),
 g-115-2175 (never-attempted exclusion + claim-time attempt marker),
-rb-1320 (repeated_failure is advisory noise), g-115-11657 (item 4).
+rb-1320 (repeated_failure is advisory noise), g-115-11657 (item 4),
+g-115-12709 (item 5).
 """
 
 import ast
@@ -609,6 +615,112 @@ def test_plateau_exempt_survives_the_real_aspiration_projection():
     print("PASS: plateau_exempt survives the real aspiration projection")
 
 
+def _real_compact_aspiration():
+    """The daemon's own _compact_aspiration, bound to the real keep-set."""
+    text = _DAEMON_ENDPOINT.read_text(encoding="utf-8")
+    node = next(n for n in ast.parse(text).body
+                if isinstance(n, ast.FunctionDef) and n.name == "_compact_aspiration")
+    ns = {"Dict": typing.Dict, "Any": typing.Any, "_COMPACT_GOAL_KEEP": _real_keep_set()}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), "_compact_aspiration", "exec"), ns)
+    return ns["_compact_aspiration"]
+
+
+def _closed(gid, status, closed_at=None):
+    """A terminal goal as the store holds it: attempted (`started`), carrying the
+    close stamp the status writer adds. closed_at=None models a goal with no stamp."""
+    g = {"id": gid, "status": status, "title": f"Apply: {gid}", "category": "framework",
+         "started": "2026-10-10T08:00:00", "outcome_note": "n"}
+    if closed_at is not None:
+        g["completed_at"] = closed_at
+    return g
+
+
+def _cycle_reasons(goals):
+    """cmd_cycles' reasons for goals given in STORE order, after the real projection."""
+    asp = _real_compact_aspiration()({"id": "asp-test", "status": "active", "goals": goals}, "world")
+    return [c.get("reason") for c in _run_cycles({"aspirations": [asp]}).get("cycles", [])]
+
+
+def _unstamped(goals):
+    return [{k: v for k, v in g.items() if k != "completed_at"} for g in goals]
+
+
+def test_close_order_clears_a_flag_the_store_order_window_would_raise():
+    """: two attempted skips sit LAST in store order but closed BEFORE
+    three later completions. The three newest closes hold no skip, so
+    repeated_failure must not fire; the store-order window holds both and would."""
+    goals = [
+        _closed("g-0", "completed", "2026-10-20T10:00:00"),
+        _closed("g-1", "completed", "2026-10-21T10:00:00"),
+        _closed("g-2", "skipped", "2026-10-01T10:00:00"),
+        _closed("g-3", "skipped", "2026-10-02T10:00:00"),
+        _closed("g-4", "completed", "2026-10-22T10:00:00"),
+    ]
+    assert "repeated_failure" not in _cycle_reasons(goals), (
+        "the three newest closes hold no skip; the store-order window must not decide"
+    )
+    assert "repeated_failure" in _cycle_reasons(_unstamped(goals)), (
+        "control: with no stamps the same goals order by store position and fire"
+    )
+    print("PASS: close order clears a flag the store-order window would raise (g-115-12709)")
+
+
+def test_close_order_raises_a_flag_the_store_order_window_would_miss():
+    """: two attempted skips closed most recently but sit FIRST in store
+    order. The store-order window (the last three) holds none and misses them."""
+    goals = [
+        _closed("g-0", "skipped", "2026-10-22T10:00:00"),
+        _closed("g-1", "skipped", "2026-10-23T10:00:00"),
+        _closed("g-2", "completed", "2026-10-01T10:00:00"),
+        _closed("g-3", "completed", "2026-10-02T10:00:00"),
+        _closed("g-4", "completed", "2026-10-03T10:00:00"),
+    ]
+    assert "repeated_failure" in _cycle_reasons(goals), (
+        "the two newest closes are skips and sit in the newest three"
+    )
+    assert "repeated_failure" not in _cycle_reasons(_unstamped(goals)), (
+        "control: with no stamps the store-order window holds none and stays quiet"
+    )
+    print("PASS: close order raises a flag the store-order window would miss (g-115-12709)")
+
+
+def test_goal_with_no_completed_at_sorts_oldest():
+    """: a goal with no usable stamp sorts before every dated one and
+    undated goals keep store order, so a compact built before the daemon carried
+    the key behaves as before. A non-string stamp counts as no stamp, not a crash."""
+    mixed = [
+        _closed("g-0", "skipped", "2026-10-22T10:00:00"),
+        _closed("g-1", "skipped", "2026-10-23T10:00:00"),
+        _closed("g-2", "completed"),
+        _closed("g-3", "completed"),
+        _closed("g-4", "completed"),
+    ]
+    assert "repeated_failure" in _cycle_reasons(mixed), (
+        "undated completions sort OLDER than both dated skips, which stay in the newest three"
+    )
+    bad_stamp = mixed[:4] + [dict(_closed("g-4", "completed"), completed_at=12345)]
+    assert _cycle_reasons(bad_stamp) == _cycle_reasons(mixed)
+    legacy = [_closed(f"g-{i}", "skipped") for i in range(3)]
+    assert "repeated_failure" in _cycle_reasons(legacy), "all undated: store order, as before"
+    print("PASS: a goal with no completed_at sorts oldest; undated windows keep store order")
+
+
+def test_completed_at_survives_the_real_projection():
+    """ class: an ordering key the projection strips is a dead branch.
+    Runs the daemon's own _compact_aspiration over a full record."""
+    assert "completed_at" in _real_keep_set(), (
+        "cmd_cycles orders its window on completed_at; stripped by the projection "
+        "it would never see the key (g-115-12709)"
+    )
+    out = _real_compact_aspiration()(
+        {"id": "asp-x", "goals": [{"id": "g-1", "status": "completed",
+                                   "completed_at": "2026-10-22T10:00:00", "outcome_note": "n"}]},
+        "world")
+    assert out["goals"] == [{"id": "g-1", "status": "completed",
+                             "completed_at": "2026-10-22T10:00:00"}], out
+    print("PASS: completed_at survives the real aspiration projection")
+
+
 if __name__ == "__main__":
     test_all_unblock_skips_no_cycle()
     test_genuine_repeated_failure_still_detected()
@@ -634,5 +746,9 @@ if __name__ == "__main__":
     test_plateau_exempt_aspiration_no_velocity_cycle()
     test_plateau_exempt_does_not_exempt_repeated_failure()
     test_plateau_exempt_survives_the_real_aspiration_projection()
+    test_close_order_clears_a_flag_the_store_order_window_would_raise()
+    test_close_order_raises_a_flag_the_store_order_window_would_miss()
+    test_goal_with_no_completed_at_sorts_oldest()
+    test_completed_at_survives_the_real_projection()
     print()
     print("ALL cmd_cycles FILTER TESTS PASS")

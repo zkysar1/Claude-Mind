@@ -147,10 +147,10 @@ Two things the delivery path must get right, both load-bearing:
      off the CANDIDATE. The second leg (item below) appends every member with
      `deliberate: False` HARDCODED, so a goal the owner explicitly parked through
      a `human_blocked:` defer could not hit that branch by construction and was
-     emailed every cadence. Measured 2026-09-15 (bravo, cc-05): 4 of 9 second-leg
+     emailed every cadence. Measured 2026-09-15 (bravo): 4 of 9 second-leg
      members were owner-decided parks, one carrying the owner's verbatim "Do not
      re-ask, re-file or re-email" (board msg-20260902-231119-alpha-599).
-     Re-derived on the live queue 2026-09-16 (echo, cc-03): 10 members, same 4
+     Re-derived on the live queue 2026-09-16 (echo): 10 members, same 4
      parks, the new member a genuine ask.
 
      THE EXEMPTION IS A DECLARED MARKER — `[owner-decided: <record-id>]` inside

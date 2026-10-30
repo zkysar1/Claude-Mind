@@ -52,7 +52,7 @@ attributed to whichever family is listed earlier — the cascade is tuned to
 EXCLUDE reliably, not to attribute correctly. Every non-candidate band is
 therefore a lower bound on itself and an upper bound on nothing.
 
-MEASURED (g-363-60, 2026-08-20, cc-07). Role-classifying all 33 `other-goal`
+MEASURED (g-363-60, 2026-08-20). Role-classifying all 33 `other-goal`
 rows by opening them: only 5 were genuine goal-waits (4 could adopt `blocked_by`,
 1 already had), 1 named a goal absent from every store, 5 cited their OWN id,
 and 11 were locus / date / accumulation / role blocks that merely CITED a goal

@@ -145,68 +145,6 @@ as-is — the helper is the canonical path for callers that would otherwise
 re-derive the prefix by hand. Regression coverage (mechanism + helper):
 `core/scripts/tests/test_cross_agent_write.py`.
 
-## Phase 4-lw: Lightweight Goal Mode — Trivial-Goal Classifier (g-305-15; design g-305-02)
-
-Runs ONCE at Phase-4 entry (after Setup, before the Cost-Ordered Preamble).
-Predicts whether this goal is TRIVIAL so the Phase 3.9-4.5 ceremony can be
-skipped. `trivial_mode` is carried in-context for the rest of Phase 4 (exactly
-like `effort_level`), NOT re-read per phase.
-
-```
-Bash: tg_json = py -3 core/scripts/trivial-goal-classify.py {goal.id} --source {source} --output json
-Parse tg_json.verdict → trivial_mode = (verdict == "trivial")
-# Master flag (aspirations.yaml lightweight_mode.enabled) defaults OFF (g-306-08):
-# verdict is "full" for EVERY goal until the flag is validated + flipped on, so
-# trivial_mode stays False and this spec is byte-identical to pre-change behavior.
-# Fail-to-full: any classifier error also yields "full" — never blocks execution.
-IF trivial_mode:
-    Output: "▸ Lightweight mode: TRIVIAL {tg_json.reasons} — skipping the SKIP-marked phases below (Step 5e Gate D STILL runs)"
-    Bash: loop-state-save.sh update --set "phase_progress.trivial_mode=true"   # compaction survival; auto-clears at LOOP_CONTINUE. On resume re-read this OR re-run the classifier (idempotent); absent either, default full (SAFE).
-    Bash: echo '{"entry_type":"observation","goal_id":"{goal.id}","content":"lightweight-mode trivial; skipping 3.9-4.5"}' | bash core/scripts/execution-diary.sh append
-ELSE:
-    trivial_mode = false   # full ceremony runs (default)
-```
-
-**Authoritative skip table** (consistent with `core/config/execute-protocol-digest.md`;
-both MUST stay in sync — supp-guard L1013: divergent dual specs silently regress).
-When `trivial_mode` is true, SKIP the **SKIP**-marked phases; **KEEP** phases ALWAYS
-run. The Phase 4-post escape hatch re-enables the SKIP phases if execution falsifies
-the prediction (diff / surprise / failure).
-
-| Phase | trivial_mode |
-|-------|--------------|
-| Phase 4 Setup (env routing) | KEEP |
-| Phase 4 Preamble — Cost-Ordered Preconditions | KEEP |
-| Phase 4-pre Target-State Probe | SKIP |
-| Phase 3.9 Pre-Execution Domain | SKIP (already conditional) |
-| Phase 3.95 Depth Estimate | SKIP |
-| Phase 3.97 Inbound Signal Sweep | SKIP |
-| Phase 4 Execute — Intelligent Retrieval Steps 1-5d | SKIP (largest single saving) |
-| **Phase 4 Execute — Step 5e Gate D** | **KEEP — UNTOUCHED (GATE-INTEGRITY; never gated by trivial_mode)** |
-| Phase 4 Execute — primary action | KEEP |
-| Phase 4.04 Decision-Rule Counter | SKIP |
-| Phase 4.05 Mid-Exec Drift + Chunked-Encoding | SKIP |
-| Phase 4-post Outcome Classification (+ escape hatch) | KEEP |
-| Phase 4-chain Episode Chain | SKIP |
-| Phase 4.0 SKIP Fast-Path | KEEP (conditional — infra-unavailable only) |
-| CREATE_BLOCKER | KEEP (conditional — failure only) |
-| Phase 4.1 Guardrails + Error Response | KEEP — SAFETY, never skip |
-| Phase 4.2 Domain Post-Execution | SKIP (already conditional) |
-| Phase 4.25 Experience Archival | SKIP (trivial⇒routine⇒already skipped) |
-| Phase 4.26 Utilization Feedback | SKIP (backstop applies --all-unknown) |
-| Phase 4.27 Causal Enabler Scan | SKIP |
-| Phase 4.28 Skill Co-Invocation | SKIP |
-| Phase 4.5 Knowledge Reconciliation | SKIP (no_diff ⇒ nothing to reconcile) |
-| Phase 4.6 Board Findings | SKIP (already conditional) |
-| Phase 4.7 Full-Suite Recommender | SKIP (already file-change-gated) |
-
-17 SKIP / 8 KEEP (2 conditional). The KEEP set is the irreducible spine: route
-writes (Setup, Preconditions), keep the experiment seam intact (Step 5e), do the
-work (primary), classify + escape-hatch (4-post), never skip safety (4.1) or the
-conditional failure handlers (4.0, CREATE_BLOCKER). Asymmetric risk is the design
-constraint: a false-negative costs only overhead; a false-positive skips learning
-and is recoverable only via the escape hatch — so the classifier fails to full.
-
 ## Phase 4 Preamble: Cost-Ordered Precondition Checking
 
 Before expensive data retrieval (SSH, large files, APIs), check local/cheap
@@ -251,7 +189,7 @@ precondition re-check defers the goal via `defer_reason` (auto-clears when
 the predicate flips). It does NOT create a blocker, does NOT cascade-block
 same-skill goals, does NOT notify the user.
 
-### Phase 4-pre: Target-State Probe (advisory, gated) — lightweight: SKIP if trivial_mode
+### Phase 4-pre: Target-State Probe (advisory, gated)
 
 Before spending retrieval + skill-invocation tokens, cheaply grep the
 target file(s) named in the goal description to check whether the
@@ -287,21 +225,16 @@ Guard: the probe is fail-open. A crash, a missing `aspirations-read.sh`,
 unreadable target files, or an extraction yielding zero identifiers all
 produce `verdict="unknown"` and a no-op — never a false block on real work.
 
-## Phase 3.9: Pre-Execution Domain Steps — lightweight: trivial_mode runs ONLY the repo-sync step
+## Phase 3.9: Pre-Execution Domain Steps
 
 ```
 Bash: load-conventions.sh pre-execution → IF path returned: Read it
 # Procedural convention — gate on file EXISTENCE, not load status.
 Bash: source core/scripts/_paths.sh && test -f "$WORLD_DIR/conventions/pre-execution.md"
-IF exists AND NOT trivial_mode: follow each step; any step returning SKIP → mark goal skipped, GOTO Phase 7.
-IF exists AND trivial_mode: run ONLY the repo-sync step (pre-execution.md
-  "Pull Latest") when the goal touches a shared git checkout; skip the rest.
-  # A trivial edit against a stale checkout is still a wrong edit
-  # (user directive 2026-07-19: religious pull-before / push-after on
-  # every shared checkout — read-only goals included).
+IF exists: follow each step; any step returning SKIP → mark goal skipped, GOTO Phase 7.
 ```
 
-## Phase 3.95: Depth Estimate — lightweight: SKIP if trivial_mode
+## Phase 3.95: Depth Estimate
 
 Pre-commit to an expected depth tier so post-hoc rationalization can't drift the
 classification. `reflect-on-outcome` logs mismatches to `meta/depth-calibration.jsonl`
@@ -320,7 +253,7 @@ Bash: ${ENV_PREFIX} aspirations-update-goal.sh --source {source} {goal.id} estim
 Bash: ${ENV_PREFIX} aspirations-update-goal.sh --source {source} {goal.id} estimated_seconds {sec}
 ```
 
-## Phase 3.96: Anticipatory Reflection (Devil's Advocate) — lightweight: SKIP if trivial_mode
+## Phase 3.96: Anticipatory Reflection (Devil's Advocate)
 
 Before executing a DEEP goal, predict the 1–4 most likely ways it will fail and record
 them — priming mitigation during execution AND producing an anticipation-accuracy signal
@@ -355,7 +288,7 @@ Bash: echo '<entry-json: goal_id, aspiration_id, category, estimated_depth:"deep
 Output: "Anticipated {N} failure mode(s) for {goal.id}: {short mode labels}"
 ```
 
-## Phase 3.97: Inbound Signal Sweep (G6 / R10) — lightweight: SKIP if trivial_mode
+## Phase 3.97: Inbound Signal Sweep (G6 / R10)
 
 Between goal selection and execution, inbound signals may have arrived —
 board posts from partner agents or partner team-state shifts. Without an
@@ -461,7 +394,7 @@ Parse JSON output from stdout:
 # ── End Unblock-intake probe ────────────────────────────────────────
 
 # ── Forged-Skill Surface (g-115-3811, sig-48) ───────────────────────
-# UNCONDITIONAL — no trivial_mode skip, no config gate, no enable flag.
+# UNCONDITIONAL — no config gate, no enable flag.
 # guard-1516 states the defect verbatim: "Nothing in Phase 4 surfaces the
 # forged registry automatically - retrieve.py does not index it and
 # aspirations-execute never reads it - so this check is entirely manual."
@@ -525,9 +458,6 @@ IF a listed skill covers this goal's procedure:
 # ── End Encode-Stable-Facts Gate ───────────────────────────────────
 
 # ── Intelligent Retrieval Protocol ──────────────────────────────────
-# LIGHTWEIGHT MODE (g-305-15): IF trivial_mode, SKIP this entire block (the
-# digest's Retrieval Steps 1-5d) — `no_retrieval_call` guarantees retrieval adds
-# nothing. Step 5e below STILL runs. IF NOT trivial_mode, proceed:
 # Full pseudocode lives in the execute-protocol digest. Load on-demand:
 Bash: load-execute-protocol.sh → IF path returned: Read it
 # The digest covers Steps 1-5c (tree summary → primary nodes → supplementary
@@ -542,11 +472,6 @@ Bash: load-execute-protocol.sh → IF path returned: Read it
 #   - Step 5b.1 persists deliberation onto the linked hypothesis record when present
 # ── End Intelligent Retrieval ───────────────────────────────────────
 
-# ════ Step 5e ALWAYS RUNS — NEVER gated by trivial_mode (lightweight mode, ═══
-# g-305-15 / brief §6). The lightweight retrieval-skip is scoped to Steps 1-5d
-# ONLY. GATE-INTEGRITY: the experiment seam stays byte-identical on BOTH the
-# trivial and full paths; the classifier never reads/infers/branches on Gate D
-# state, and no skip guard wraps this block.
 # ── Step 5e: Gate D commons-pattern injection (DORMANT — DEFAULT OFF) ──────
 # Gate D experiment seam (methodology §4.2, RATIFIED 2026-06-10; R1-R9 binding).
 # A/B test: do agents complete goals better when cross-world commons patterns
@@ -697,7 +622,7 @@ IF goal.inner_refinement is not null:
 # ── End Inner Refinement ───────────────────────────────────────────────────
 ```
 
-## Phase 4.04: Decision-Rule Application Counter (E8) — lightweight: SKIP if trivial_mode
+## Phase 4.04: Decision-Rule Application Counter (E8)
 
 Rationale (WHY rule counters must be encoded and why idempotent-per-call): `core/config/rationale/aspirations-execute.md`
 
@@ -726,7 +651,7 @@ IF cited_rules_by_node is non-empty:
 # legitimate — many goals are mechanical and run without rule citation.
 ```
 
-## Phase 4.05: Mid-Execution Drift Check (G4 / R11) — lightweight: SKIP if trivial_mode
+## Phase 4.05: Mid-Execution Drift Check (G4 / R11)
 
 Rationale (WHY drift-check fires for long executions and why the snapshot ages out): `core/config/rationale/aspirations-execute.md`
 
@@ -835,22 +760,9 @@ IF outcome_class == "routine" AND goal.closes_knowledge_debt is non-empty:
 
 # SAFETY: Non-recurring, failed, recurring-with-findings, or debt-closing
 # goals ALWAYS remain "deep". Bias toward full treatment on any uncertainty.
-
-# ESCAPE HATCH (lightweight mode — g-305-15 / brief §7): the trivial classifier
-# was a PREDICTION. If execution falsified it, re-enable the full post-execution
-# ceremony so no learning is lost — converting a dangerous false-positive into a
-# recoverable one. Runs HERE, before the Phase 4.25/4.26/4.27/4.5 SKIP guards
-# read trivial_mode. (No-op when trivial_mode is already false — the common path.)
-IF trivial_mode:
-    Bash: git -C {repo} diff --stat   # the repo(s) this goal could have touched
-    IF the goal produced a non-empty diff, OR a surprise fired, OR the goal failed:
-        trivial_mode = false
-        outcome_class = "deep"   # a falsified trivial prediction is deep by definition
-        Output: "▸ Lightweight mode: ESCAPE HATCH fired (diff/surprise/failure) — reverting to FULL; the SKIP phases (4.25/4.27/4.5) will run"
-        Bash: loop-state-save.sh update --set "phase_progress.trivial_mode=false"
 ```
 
-## Phase 4-chain: Episode Chain Protocol (MR-Search) — lightweight: SKIP if trivial_mode
+## Phase 4-chain: Episode Chain Protocol (MR-Search)
 
 After Phase 4-post outcome classification, before proceeding to Phase 4.0/4.1,
 check if this goal should be retried with accumulated reflection context.
@@ -1019,7 +931,7 @@ IF af_entry != "null" AND af_entry.outcome is null:
     Output: "Anticipation {goal.id}: {H} hit / {M} miss / {S} surprise"
 ```
 
-## Phase 4.2: Post-Execution Domain Steps — lightweight: SKIP if trivial_mode (already conditional)
+## Phase 4.2: Post-Execution Domain Steps
 
 ```
 # Load domain convention into context if not yet loaded (dedup).
@@ -1041,7 +953,7 @@ ELSE:
     behavioral_observations = null
 ```
 
-## Phase 4.25: Archive Goal Execution Trace — lightweight: SKIP if trivial_mode (trivial⇒routine⇒already skipped)
+## Phase 4.25: Archive Goal Execution Trace
 
 SKIP if outcome_class == "routine". Otherwise:
 
@@ -1089,7 +1001,7 @@ echo '<stdin-json>' | bash core/scripts/experience-archive-goal.sh \
 echo '["exp-{goal.id}-{goal.skill_name_slug}"]' | Bash: wm-set.sh active_context.experience_refs
 ```
 
-## Phase 4.26: Context Utilization Feedback — lightweight: SKIP if trivial_mode (backstop applies --all-unknown)
+## Phase 4.26: Context Utilization Feedback
 
 ```
 IF outcome_class != "routine":
@@ -1121,7 +1033,7 @@ MR-Search reflection-quality tracking: helpful items with `source_reflection_id`
 write positive downstream signal to `meta/reflection-strategy.yaml →
 reflection_quality_log`.
 
-## Phase 4.27: Causal Enabler Scan (MR-Search Temporal Credit) — lightweight: SKIP if trivial_mode
+## Phase 4.27: Causal Enabler Scan (MR-Search Temporal Credit)
 
 ```
 IF outcome_class != "routine" AND goal_succeeded:
@@ -1139,7 +1051,7 @@ IF outcome_class != "routine" AND goal_succeeded:
                 '<append {experience_id: "{enabler.id}", relationship: "provided_foundation", temporal_distance: goals_between}>'
 ```
 
-## Phase 4.28: Skill Co-Invocation Logging — lightweight: SKIP if trivial_mode
+## Phase 4.28: Skill Co-Invocation Logging
 
 ```
 invoked_skills = [goal.skill stripped of "/" and params]
@@ -1148,7 +1060,7 @@ IF len(invoked_skills) >= 2:
     Bash: skill-relations.sh co-invoke --goal {goal.id} --skills {comma_separated}
 ```
 
-## Phase 4.5: Knowledge Reconciliation Check — lightweight: SKIP if trivial_mode (no_diff ⇒ nothing to reconcile)
+## Phase 4.5: Knowledge Reconciliation Check
 
 After executing a goal, check if the knowledge that informed it needs updating.
 This closes the loop: knowledge -> action -> knowledge update.
@@ -1298,7 +1210,7 @@ detection is recoverable, blocking the loop is not.
 
 Rationale (WHY HIGH priority and dual-write to both knowledge_debt and sensory_buffer): `core/config/rationale/aspirations-execute.md`
 
-### Phase 4.6: Post Findings to Board — lightweight: SKIP if trivial_mode (already conditional)
+### Phase 4.6: Post Findings to Board
 
 After goal execution and knowledge reconciliation, post notable findings:
 
@@ -1310,7 +1222,7 @@ IF goal produced actionable findings OR hypothesis was resolved:
 
 Skip for routine/maintenance goals that produce no new knowledge.
 
-### Phase 4.7: Full-Suite Test Recommender (g-115-858) — lightweight: SKIP if trivial_mode (already file-change-gated)
+### Phase 4.7: Full-Suite Test Recommender (g-115-858)
 
 Advisory banner that detects code changes from this goal (Mind framework
 under `core/scripts/`, `mind_api/src/`, `.claude/skills/`, `.claude/rules/`,

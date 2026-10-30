@@ -443,6 +443,12 @@ def main(argv):
         if out.get("verdict") == "DIVERGED":
             out["agent"] = os.environ.get("MIND_AGENT", "unknown")
             out["ts"] = _now()
+            # The hash scheme the verdict was computed under. Rows written before
+            #  carry none and may be false DIVERGED (Layer A's own write),
+            # so the ledger reader (tree-write-conflict-check.py) trusts only rows
+            # that name a scheme. Without this field the only way to tell old from
+            # new is a box-local merge time ().
+            out["scheme"] = HASH_SCHEME
             append_ledger(ledger, out)
             banner = (
                 "[tree-write-fence] ⚠ CONFLICT: %s changed on disk since this "

@@ -64,7 +64,7 @@ GOAL=""
 # 143) — and killed HALF-APPLIED: lastAchievedAt advanced, claim released,
 # loop_state counters bumped and the commit created, while outcome_note still held
 # the PREVIOUS run's text and no health row was written. Every cheap signal reads
-# "closed", so a retry double-counts. Measured twice in one iteration (echo, cc-03,
+# "closed", so a retry double-counts. Measured twice in one iteration (echo,
 # 2026-08-11). 1 => 60s poll + 90s kill, which fits with headroom.
 #
 # Shortening the per-close CI wait does not weaken the obligation: an unresolved
@@ -110,7 +110,7 @@ fi
 # US (0x1f), NOT tab. `dir` is OPTIONAL (empty for a repo-root deploy) and sits
 # in the MIDDLE, and tab is an IFS *whitespace* character — so `IFS=$'\t' read`
 # collapses the two adjacent tabs and shifts goal_id left into _dir. Measured on
-# cc-02 2026-08-14 against the live store, which held two such entries:
+# 2026-08-14 against the live store, which held two such entries:
 #   printf 'REPO\tSHA\t\tGOALID\n' | IFS=$'\t' read -r a b c d  -> c=GOALID d=
 #   printf 'REPO\x1fSHA\x1f\x1fGOALID\n' | IFS=$'\x1f' read ... -> c=      d=GOALID
 # Consequence chain of the tab form: _dir receives the goal-id, so the `-n "$_dir"`

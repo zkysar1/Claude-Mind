@@ -12,7 +12,7 @@ single-use abstraction.
 THE DEFECT. The old projection dropped completed-non-recurring goals and kept
 15 fields, and that was the whole bound. A per-goal projection over a
 monotonically growing store has no upper bound at all, so it grew with the
-corpus: measured 2026-08-11 on cc-07, 672,651 bytes against a 262,144-byte
+corpus: measured 2026-08-11 on a fleet box, 672,651 bytes against a 262,144-byte
 Read-tool cap -- 2.57x over, and the caller contract ("IF path returned: Read
 it") was therefore unsatisfiable end-to-end.
 
@@ -135,7 +135,7 @@ def project_shell(asp):
     every eviction tick and is bounded by nothing. It rides in the SHELL, which
     build_summary budgets FIRST and unconditionally, so an eviction-heavy store
     starves the goal rows the projection exists to carry. Measured 2026-09-18
-    (bravo, hostname cc-05, uname -r 6.8.0-139-generic): shells were 186,671 B
+    (bravo, uname -r 6.8.0-139-generic): shells were 186,671 B
     of the 196,608 B budget and `evicted_ids` alone was 148,553 B of that,
     leaving 28 of 2,917 eligible rows and dropping 110 TIER-0 rows plus every
     one of the 135 pending-HIGH rows.

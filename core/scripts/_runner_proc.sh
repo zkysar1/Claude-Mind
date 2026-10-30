@@ -9,7 +9,7 @@
 # MISMATCH. When two processes share one SID, HOOK_SID == RUNNER_SID for BOTH, so
 # Gate 0 never fires for the non-owner: the pid-based gate ejects it on every
 # re-entry while the SID-based hook BLOCKs its every turn-end. The process can
-# neither iterate nor stop. Measured on zeta / cc-02 2026-08-22 over 3 consecutive
+# neither iterate nor stop. Measured on zeta 2026-08-22 over 3 consecutive
 # turns; it does not self-resolve.
 #
 # WHY SHARED RATHER THAN COPIED

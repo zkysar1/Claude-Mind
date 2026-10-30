@@ -435,3 +435,23 @@ def test_board_post_fails_open_and_loud_when_the_checker_cannot_run(board_tree, 
     assert p.returncode == 0, p.stderr
     assert "posting UNCHECKED" in p.stderr
     assert _posted(board_tree) == 1
+
+
+@pytest.mark.parametrize("pathconv", ["1", None], ids=["msys-no-pathconv-inherited", "default-shape"])
+def test_board_post_refuses_with_the_loops_msys_no_pathconv(board_tree, monkeypatch, pathconv):
+    # A post made inside a close inherits iteration-close.sh's MSYS_NO_PATHCONV=1
+    # (_platform.sh). MSYS then stopped rewriting the /c/... path board-post.sh
+    # hands the checker, Windows python opened C:\c\..., and every such post went
+    # out UNCHECKED (). Off Windows the variable changes nothing, so both
+    # cells are plain end-to-end checks; on Windows the inherited cell is the
+    # regression test and the default cell its control (rb-12388).
+    if pathconv is None:
+        monkeypatch.delenv("MSYS_NO_PATHCONV", raising=False)
+    else:
+        monkeypatch.setenv("MSYS_NO_PATHCONV", pathconv)
+    p = _post(board_tree, f"status: reached {AWS} today")
+    out = p.stdout + p.stderr
+    assert "can't open file" not in out and "posting UNCHECKED" not in out, out
+    assert p.returncode == 1 and "REFUSED by the outbound data-class gate" in p.stderr, out
+    assert AWS not in out
+    assert _posted(board_tree) == 0

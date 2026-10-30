@@ -28,6 +28,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
 
+import hook_registry  # noqa: E402
 from ground_truth_citation import analyze, source_tokens  # noqa: E402
 
 GATE = SCRIPTS / "ground-truth-citation-gate.py"
@@ -236,7 +237,8 @@ def test_hook_fails_open_on_garbage_stdin():
 def test_the_gate_is_REGISTERED_in_settings_json():
     """rb-9476: a scoped fix can be correct-looking and INERT. Every assertion
     above passes against a gate that no hook ever invokes; only this one fails."""
-    cfg = json.loads((PROJECT_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+    cfg = hook_registry.effective_settings(
+        json.loads((PROJECT_ROOT / ".claude/settings.json").read_text(encoding="utf-8")))
     for matcher in ("Write", "Edit", "MultiEdit"):
         blocks = [b for b in cfg["hooks"]["PreToolUse"] if b.get("matcher") == matcher]
         assert blocks, f"no PreToolUse block for {matcher}"

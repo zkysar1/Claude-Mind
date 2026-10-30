@@ -35,6 +35,8 @@ from pathlib import Path
 CORE_SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE_SCRIPTS))
 
+import hook_registry  # noqa: E402
+
 
 def _paths():
     """The _paths module main() will import NOW. Other tests in the same process
@@ -216,8 +218,8 @@ def test_a_bash_start_is_left_to_the_bash_hook(tmp_path, monkeypatch):
 
 def test_settings_run_the_hook_before_and_after_every_tool():
     """The PreToolUse half is wiring: a lost settings entry would silently undo it."""
-    settings = json.loads(
-        (CORE_SCRIPTS.parents[1] / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    settings = hook_registry.effective_settings(json.loads(
+        (CORE_SCRIPTS.parents[1] / ".claude" / "settings.json").read_text(encoding="utf-8")))
 
     def wired(event: str) -> bool:
         return any(

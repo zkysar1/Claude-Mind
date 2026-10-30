@@ -109,7 +109,10 @@ def _query(value: str) -> list[dict]:
     out = (p.stdout or "").strip()
     # The endpoint refuses a field NO goal carries yet (400 unknown_goal_field,
     # reported on stderr with empty stdout). That is a genuine empty, not a fault.
-    if "unknown_goal_field" in (p.stderr or "") + out:
+    # A stdout opening with "[" is a goal list, so its records are data: a narrative
+    # may quote the refusal by name, and screening it dropped every bare-lane goal.
+    refusal_text = (p.stderr or "") + ("" if out.startswith("[") else out)
+    if "unknown_goal_field" in refusal_text:
         return []
     if not out:
         raise RuntimeError(f"aspirations-query returned no bytes (rc={p.returncode})")

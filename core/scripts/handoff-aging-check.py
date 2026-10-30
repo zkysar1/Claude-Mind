@@ -380,7 +380,7 @@ def _inbound_age(g: dict, now: dt.datetime) -> tuple:
     or (None, None) when no field parses.
 
     THE FALLBACK IS NOT DEFENSIVE POLISH — WITHOUT IT THIS PASS SEES ALMOST
-    NOTHING. Measured on the live queue 2026-08-11 (cc-08): of the 196 pending
+    NOTHING. Measured on the live queue 2026-08-11 (a fleet box): of the 196 pending
     goals routed to alpha, only 2 carry `handoff_created_at` while 196 carry
     `created_at`. A pass aged solely on handoff_created_at would therefore
     report a 2-goal view of a 196-goal backlog — a number that looks like a

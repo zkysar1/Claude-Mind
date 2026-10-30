@@ -1,6 +1,6 @@
 """Section-level markdown merge — the pure algorithm, shared by two consumers.
 
-EXTRACTED from git-merge-journal-md.py (g-115-7071, echo/cc-03, 2026-08-22).
+EXTRACTED from git-merge-journal-md.py (g-115-7071, echo, 2026-08-22).
 Behavior-preserving move, not a rewrite: the functions below are byte-identical
 to the ones that file carried, and its 27 regression tests still exercise them
 through it.

@@ -19,7 +19,7 @@
 #
 # Ships inert. Phase-3 (Apply-3) migrates Bucket-A pure-probes first
 # (/03/106/151/831) one id at a time.
-# FIRST PROBE ENABLED 2026-09-16 (echo, cc-03, ). The registry is no
+# FIRST PROBE ENABLED 2026-09-16 (echo, ). The registry is no
 # longer inert on this deployment.
 #
 # THE PROMOTION HAZARD IS ACCEPTED IN WRITING, not overlooked ( /
@@ -68,6 +68,17 @@ enabled_probes:
 #                         (e.g. 0=clean, 2=fail, 3=fail-open) declare which codes
 #                         are non-tripping. Any rc NOT in this list (and not the
 #                         timeout sentinel below) trips (E2).
+#   error_exit_codes      (optional) list[int] of exit codes that mean "the probe could
+#                         not measure" (its own PROBE-ERROR code). Never a trip, whether
+#                         or not the code is also in clean_exit_codes; rc 0 never counts.
+#                         Recorded as last_outcome=probe_error instead of "clean", so a
+#                         probe stuck on that code no longer reads as a healthy detector:
+#                         after 3 probe-error runs in a row with no measured verdict (a
+#                         clean or a trip) between, ONE "detector dark" goal is filed into
+#                         target_asp, origin_signal "investigate:<probe-id>-detector-dark-
+#                         <streak start>". A timeout or launch error neither extends nor
+#                         resets the streak. Absent = state and results unchanged. Why:
+#                         core/config/rationale/monitor-tick-probe-error.md
 #   timeout_is_trip       (optional) bool (default false). When false, a probe
 #                         killed at the timeout boundary (runner sentinel rc=124)
 #                         is a LOGGED ERROR, never a trip -- a slow/hung probe
@@ -105,6 +116,11 @@ probes:
     # otherwise page about the TICK, and the resulting noise is how a real trip
     # gets ignored.
     clean_exit_codes: [0, 3]
+    # ...and declared an error code too, so rc 3 is recorded as probe_error rather
+    # than "clean": a probe that can no longer read the log store would otherwise
+    # report a healthy detector for ever. Three such runs in a row (at least 3h
+    # at this interval) with no measured verdict file one detector-dark goal.
+    error_exit_codes: [3]
     # false (the default, stated explicitly because it is load-bearing here): a
     # probe killed at the timeout boundary is a LOGGED ERROR, not a trip. The
     # log-store query is bounded server-side and runs in ~1s against a 60s

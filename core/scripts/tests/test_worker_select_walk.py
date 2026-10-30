@@ -28,6 +28,15 @@ THE CONTRACT PINNED HERE:
      the basis once, only when the walk meets a HIGH row, logs that walk once, and
      takes every row when the measurement fails. A park whose walk left HIGH rows
      to faster workers stamps supply_seen_at, and the park cap runs from it.
+  8. A goal this session already holds in-progress outranks the walk (g-115-13227):
+     select-walk prints only the held rows, runs no ranking and writes no census.
+     With nothing held, or no answer from the store, the walk runs as before.
+  9. `claim-top` is Phase 1 + Phase 2 in one call (g-375-213): one walk, then the
+     claim wrapper on the kept rows, the scorer's top first, each non-top row with
+     the --deviation code its reason names (dropped -> self-abstention, yielded ->
+     none, held elsewhere -> partner-claim, closed -> no-goals-rebound). Any other
+     refusal stops it; a held claim, an empty walk and a failed walk each end on
+     their own last line.
 """
 from __future__ import annotations
 
@@ -45,6 +54,16 @@ CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
 
 import worker_execute as we  # noqa: E402
+
+REAL_HELD_CLAIMS = we.held_claims
+
+
+@pytest.fixture(autouse=True)
+def _nothing_held(monkeypatch):
+    """Every walk here runs as a session that holds nothing, so no test reaches the
+    real store through the held-claim check. Section 8 patches it or calls
+    REAL_HELD_CLAIMS."""
+    monkeypatch.setattr(we, "held_claims", lambda sid: [])
 
 
 def _load_body_manifest():
@@ -208,6 +227,99 @@ def test_ranked_rows_raises_rather_than_returning_an_empty_ranking(tmp_path, mon
     monkeypatch.setattr(we, "_SELECTOR", _fake_selector(tmp_path, body))
     with pytest.raises(RuntimeError, match=words):
         we._ranked_rows()
+
+
+def test_ranked_rows_carries_the_selectors_exit_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(we, "_SELECTOR", _fake_selector(
+        tmp_path, "echo 'meta tier NOT READY' >&2; exit 10\n"))
+    with pytest.raises(we.SelectorFailed) as caught:
+        we._ranked_rows()
+    assert caught.value.returncode == we.SELECTOR_META_NOT_READY
+
+
+def test_the_meta_exit_code_is_the_selectors_own():
+    src = (Path(we.__file__).resolve().parent / "goal-selector.py").read_text(encoding="utf-8")
+    assert f"\nEXIT_META_NOT_READY = {we.SELECTOR_META_NOT_READY}\n" in src
+
+
+def _fake_init(tmp_path, monkeypatch, rc=0):
+    """A stand-in init-mind.sh that records the argument it was given."""
+    marker = tmp_path / "init-ran-with"
+    script = tmp_path / "fake-init-mind.sh"
+    script.write_text("#!/usr/bin/env bash\n"
+                      f"printf '%s' \"$1\" > '{marker.as_posix()}'\n"
+                      "echo 'init said: tier still missing' >&2\n"
+                      f"exit {rc}\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setattr(we, "_INIT_MIND", script)
+    return marker
+
+
+def _selector_answers(monkeypatch, *answers):
+    """_ranked_rows raises or returns each answer in turn; returns the calls made."""
+    calls = []
+
+    def ranked():
+        answer = answers[len(calls)]
+        calls.append(answer)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(we, "_ranked_rows", ranked)
+    return calls
+
+
+def _meta_not_ready():
+    return we.SelectorFailed(we.SELECTOR_META_NOT_READY,
+                             "goal-selector.sh select exited 10: meta tier NOT READY")
+
+
+def test_an_unready_meta_tier_is_initialized_once_and_ranked_again(tmp_path, monkeypatch, capsys):
+    """: on 2026-10-29 a worker on a fresh box hit selector exit 10 and
+    parked until a person ran the init. The user granted a worker that init
+    (2026-10-30): select-walk runs it once, with the agent as its argument, then
+    walks the second ranking as usual."""
+    marker = _fake_init(tmp_path, monkeypatch)
+    calls = _selector_answers(monkeypatch, _meta_not_ready(), ([_row(1)], ""))
+    (tmp_path / "sessions" / SID).mkdir(parents=True)
+    monkeypatch.setattr(we, "agent_session_dir", lambda agent, sid: tmp_path / "sessions" / sid)
+    monkeypatch.setenv("MIND_SID", SID)
+    monkeypatch.setenv("MIND_AGENT", "agent-x")
+    assert we._main(["select-walk", "--top", "10"]) == 0
+    cap = capsys.readouterr()
+    assert [r["goal_id"] for r in json.loads(cap.out)] == ["g-900-01"]
+    assert marker.read_text(encoding="utf-8") == "agent-x"
+    assert len(calls) == 2
+    assert "running init-mind.sh agent-x once" in cap.err
+    assert "NOT AN EMPTY QUEUE" not in cap.err
+
+
+@pytest.mark.parametrize("init_rc, still_unready, words", [
+    (3, False, "init-mind.sh exited 3: init said: tier still missing"),
+    (0, True, "init-mind.sh ran clean, but the selector still failed"),
+])
+def test_an_init_that_does_not_heal_the_tier_parks_and_says_so(
+        tmp_path, monkeypatch, capsys, init_rc, still_unready, words):
+    _fake_init(tmp_path, monkeypatch, rc=init_rc)
+    answers = [_meta_not_ready()] + ([_meta_not_ready()] if still_unready else [])
+    calls = _selector_answers(monkeypatch, *answers)
+    monkeypatch.setenv("MIND_AGENT", "agent-x")
+    assert we._main(["select-walk", "--top", "10"]) == 3
+    cap = capsys.readouterr()
+    assert cap.out == "", "a walk that ranked nothing prints no list"
+    assert len(calls) == len(answers), "the init runs once, never in a loop"
+    assert "NOT AN EMPTY QUEUE" in cap.err and words in cap.err
+    assert "`! bash core/scripts/init-mind.sh agent-x`" in cap.err
+
+
+def test_any_other_selector_fault_runs_no_init(tmp_path, monkeypatch, capsys):
+    marker = _fake_init(tmp_path, monkeypatch)
+    _selector_answers(monkeypatch, we.SelectorFailed(4, "goal-selector.sh select exited 4: ..."))
+    monkeypatch.setenv("MIND_AGENT", "agent-x")
+    assert we._main(["select-walk", "--top", "10"]) == 3
+    assert not marker.exists()
+    assert "NOT AN EMPTY QUEUE" not in capsys.readouterr().err
 
 
 # --- 4: the census write --------------------------------------------------------
@@ -554,6 +666,337 @@ def test_the_park_cap_runs_from_the_later_stamp(tmp_path, monkeypatch, seen, exp
     stamp = _ago(seen) if isinstance(seen, (int, float)) else seen
     _set_manifest(tmp_path, parked_at=_ago(bm.PARK_MAX_HOURS + 10), supply_seen_at=stamp)
     assert bm.park_expired(SID, AGENT, project_root=tmp_path) is expired
+
+
+# --- 8: a claim this session already holds () ------------------------
+
+def _held_walk(tmp_path, monkeypatch, capsys, held):
+    """Run select-walk with a stand-in held-claim answer; return (stdout rows, stderr,
+    the calls made in order, the session dir)."""
+    calls = []
+    monkeypatch.setattr(we, "held_claims", lambda sid: calls.append(("held", sid)) or held)
+    monkeypatch.setattr(we, "_ranked_rows", lambda: calls.append(("ranked",)) or ([_row(1)], ""))
+    monkeypatch.setattr(we, "_resume_if_parked", lambda agent, sid: calls.append(("resume", agent, sid)))
+    sess = tmp_path / "sessions" / SID
+    sess.mkdir(parents=True)
+    monkeypatch.setattr(we, "agent_session_dir", lambda agent, sid: tmp_path / "sessions" / sid)
+    monkeypatch.setenv("MIND_SID", SID)
+    monkeypatch.setenv("MIND_AGENT", AGENT)
+    assert we._main(["select-walk", "--top", "10"]) == 0
+    cap = capsys.readouterr()
+    return json.loads(cap.out), cap.err, calls, sess
+
+
+def test_a_held_claim_is_returned_instead_of_a_walk(tmp_path, monkeypatch, capsys):
+    """2026-10-28: a Body restarted a minute after its claim, walked again, and claimed
+    a second goal with the first never worked. What it holds comes back instead."""
+    held = [{"goal_id": "g-900-07", "source": "world", "title": "T7",
+             "claimed_at": "2026-10-28T07:07:44", "verdict": "held", "next": "work it"}]
+    rows, err, calls, sess = _held_walk(tmp_path, monkeypatch, capsys, held)
+    assert rows == held
+    assert calls == [("held", SID), ("resume", AGENT, SID)], (
+        "no ranking runs while a claim is held, and a parked Body holding it is resumed "
+        "(it skipped Phase 2, where the claim IS the resume)")
+    assert "HELD: this session already holds g-900-07 (claimed 2026-10-28T07:07:44)" in err
+    assert "do NOT claim another goal" in err
+    assert not (sess / we.SELECT_CENSUS_FILENAME).exists(), "no walk ran, so no census"
+
+
+@pytest.mark.parametrize("held, warned", [([], False), (None, True)])
+def test_with_nothing_held_or_no_answer_the_walk_runs_as_before(
+        tmp_path, monkeypatch, capsys, held, warned):
+    rows, err, calls, sess = _held_walk(tmp_path, monkeypatch, capsys, held)
+    assert [r["goal_id"] for r in rows] == ["g-900-01"]
+    assert calls == [("held", SID), ("ranked",)]
+    assert ("held-claim check unavailable" in err) is warned
+    assert (sess / we.SELECT_CENSUS_FILENAME).exists()
+
+
+def test_without_a_session_id_the_held_check_is_not_asked(monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(we, "held_claims", lambda sid: calls.append(sid) or [])
+    monkeypatch.setattr(we, "_ranked_rows", lambda: ([_row(1)], ""))
+    monkeypatch.delenv("MIND_SID", raising=False)
+    assert we._main(["select-walk", "--top", "10"]) == 0
+    assert calls == []
+    assert [r["goal_id"] for r in json.loads(capsys.readouterr().out)] == ["g-900-01"]
+
+
+def _fake_query(tmp_path, body):
+    script = tmp_path / "fake-aspirations-query.sh"
+    script.write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def test_held_claims_asks_by_session_and_keeps_only_in_progress_rows(tmp_path, monkeypatch):
+    """The real subprocess path, against a stand-in query that records its args."""
+    records = [
+        {"id": "g-900-01", "source": "world", "title": "T1", "status": "in-progress",
+         "claimed_at": "2026-10-28T07:07:44"},
+        {"id": "g-900-02", "source": "agent", "title": "T2", "status": "completed",
+         "claimed_at": "2026-10-27T01:00:00"},
+        {"id": "g-900-03", "source": "agent", "title": "T3", "status": "in-progress",
+         "claimed_at": "2026-10-28T08:25:33"},
+    ]
+    args_file = tmp_path / "args"
+    monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _fake_query(
+        tmp_path, f"echo \"$*\" > '{args_file}'\ncat <<'EOF'\n{json.dumps(records)}\nEOF\n"))
+    rows = REAL_HELD_CLAIMS(SID)
+    assert args_file.read_text(encoding="utf-8").split() == [
+        "--goal-field", "claimed_by_sid", SID, "--full"]
+    assert [(r["goal_id"], r["source"], r["claimed_at"], r["verdict"]) for r in rows] == [
+        ("g-900-01", "world", "2026-10-28T07:07:44", "held"),
+        ("g-900-03", "agent", "2026-10-28T08:25:33", "held")]
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("echo '[]'\n", []),
+    ("echo 'daemon unreachable' >&2; exit 1\n", None),
+    ("echo 'not json'\n", None),
+    ("echo '{\"id\": \"g-900-01\", \"status\": \"in-progress\"}'\n", None),
+])
+def test_held_claims_is_empty_for_nothing_held_and_None_for_no_answer(
+        tmp_path, monkeypatch, body, expected):
+    monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _fake_query(tmp_path, body))
+    assert REAL_HELD_CLAIMS(SID) == expected
+
+
+# --- 9: claim-top, Phase 1 + Phase 2 in one call () -------------------------
+
+REAL_WALK_ONCE = we._walk_once
+REAL_CLAIM_ONCE = we._claim_once
+REAL_RESUME = we._resume_if_parked
+
+
+def _kept(*ids, source="world"):
+    return [dict(_row(i), source=source, verdict="undetermined") for i in ids]
+
+
+def _refused(code, rc=1):
+    """A claim the daemon refused: the wrapper prints its JSON error on stderr."""
+    return rc, "", json.dumps({"error": code, "detail": f"stand-in {code}"})
+
+
+def _claim_top(tmp_path, monkeypatch, capsys, kept, scorer_top="g-900-01", census=None,
+               answers=None, walk=None, argv=(), resumed=None):
+    """Run claim-top over a stand-in walk, claim wrapper and parked-Body resume. Returns
+    (rc, stdout lines, stderr, the claims made as (goal_id, source, deviation)); the
+    resumes it asked for land in `resumed` when a list is passed."""
+    monkeypatch.setattr(we, "_resume_if_parked", lambda agent, sid: (
+        resumed if resumed is not None else []).append((agent, sid)))
+    state = tmp_path / "agents" / AGENT / "session"
+    sessions = tmp_path / "agents" / AGENT / "sessions"
+    state.mkdir(parents=True)
+    (sessions / SID).mkdir(parents=True)
+    monkeypatch.setattr(we, "agent_state_dir", lambda agent: tmp_path / "agents" / agent / "session")
+    monkeypatch.setattr(we, "agent_session_dir", lambda agent, sid: sessions / sid)
+    assert str(we.agent_state_dir(AGENT)).startswith(str(tmp_path))  # guard-7706
+    if scorer_top:
+        (state / "scorer-verdict.json").write_text(
+            json.dumps({"top_goal_id": scorer_top, "ts": "2026-10-29T16:00:00"}), encoding="utf-8")
+    if census is not None:
+        (sessions / SID / we.SELECT_CENSUS_FILENAME).write_text(json.dumps(census), encoding="utf-8")
+    walked = []
+    monkeypatch.setattr(we, "_walk_once", lambda top, agent: walked.append((top, agent)) or (
+        walk or (0, json.dumps(kept), "[select-walk] showing the census line\n")))
+    claims, answers = [], dict(answers or {})
+
+    def claim(goal_id, agent, source, deviation):
+        claims.append((goal_id, source, deviation))
+        return answers.get(goal_id, (0, json.dumps({"id": goal_id, "status": "in-progress"}), ""))
+
+    monkeypatch.setattr(we, "_claim_once", claim)
+    monkeypatch.setenv("MIND_SID", SID)
+    monkeypatch.setenv("MIND_AGENT", AGENT)
+    rc = we._main(["claim-top", *argv])
+    cap = capsys.readouterr()
+    assert len(walked) <= 1, "one walk per call: the selector is not idempotent (guard-2331)"
+    return rc, cap.out.strip().splitlines(), cap.err, claims
+
+
+def test_claim_top_claims_the_scorer_top_with_no_code(tmp_path, monkeypatch, capsys):
+    rc, out, err, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2))
+    assert rc == 0
+    assert claims == [("g-900-01", "world", "")]
+    assert out[-1] == "CLAIMED g-900-01", "the last line is the verdict"
+    assert '"id": "g-900-01"' in "\n".join(out[:-1]), "the claimed record comes back for Phase 2.9"
+    assert "showing the census line" in err, "the walk's stderr reaches the Body"
+
+
+@pytest.mark.parametrize("code", ["already_claimed", "same_agent_other_session"])
+def test_a_top_another_session_holds_passes_to_the_next_row_as_partner_claim(
+        tmp_path, monkeypatch, capsys, code):
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2, 3),
+                                    answers={"g-900-01": _refused(code)})
+    assert rc == 0
+    assert claims == [("g-900-01", "world", ""), ("g-900-02", "world", "partner-claim")]
+    assert out[-1] == "CLAIMED g-900-02"
+
+
+@pytest.mark.parametrize("code", ["goal_terminal", "goal_not_found"])
+def test_a_top_that_closed_since_the_walk_rebounds(tmp_path, monkeypatch, capsys, code):
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
+                                    answers={"g-900-01": _refused(code, rc=1)})
+    assert rc == 0
+    assert claims == [("g-900-01", "world", ""), ("g-900-02", "world", "no-goals-rebound")]
+
+
+def test_a_top_the_walk_dropped_is_passed_by_as_self_abstention(tmp_path, monkeypatch, capsys):
+    census = {"scorer_top": "g-900-01", "scorer_top_dropped": True, "scorer_top_yielded": False}
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(2, 3), census=census)
+    assert rc == 0
+    assert claims == [("g-900-02", "world", "self-abstention")]
+    assert out[-1] == "CLAIMED g-900-02"
+
+
+def test_a_top_the_walk_yielded_needs_no_code_its_census_sanctions_it(tmp_path, monkeypatch, capsys):
+    census = {"scorer_top": "g-900-01", "scorer_top_dropped": False, "scorer_top_yielded": True}
+    rc, _, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(2, 3), census=census)
+    assert rc == 0
+    assert claims == [("g-900-02", "world", "")]
+
+
+def test_with_no_verdict_no_code_is_passed_the_gate_fails_open(tmp_path, monkeypatch, capsys):
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2), scorer_top=None,
+                                    answers={"g-900-01": _refused("already_claimed")})
+    assert rc == 0
+    assert claims == [("g-900-01", "world", ""), ("g-900-02", "world", "")]
+
+
+def test_the_top_is_claimed_first_and_a_row_keeps_its_own_source(tmp_path, monkeypatch, capsys):
+    kept = _kept(2) + _kept(1, source="agent")
+    rc, _, _, claims = _claim_top(tmp_path, monkeypatch, capsys, kept)
+    assert claims == [("g-900-01", "agent", "")]
+
+
+@pytest.mark.parametrize("answer, said", [
+    ((2, "", "scorer-sovereignty: you claimed g-900-01 ..."), "aspirations-claim.sh exited 2"),
+    (_refused("cross_lane_refused", rc=2), "cross_lane_refused"),
+    (_refused("goal_id_collision"), "goal_id_collision"),
+    ((1, "", "aspirations-claim.sh: daemon unreachable"), "aspirations-claim.sh exited 1"),
+])
+def test_any_other_refusal_stops_and_no_code_is_guessed(tmp_path, monkeypatch, capsys, answer, said):
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
+                                    answers={"g-900-01": answer})
+    assert rc == 1
+    assert claims == [("g-900-01", "world", "")], "nothing past a refusal it cannot read"
+    assert out[-1].startswith("NO-CLAIM g-900-01 was refused") and said in out[-1]
+
+
+def test_every_row_held_elsewhere_is_no_claim_naming_the_deeper_walk(tmp_path, monkeypatch, capsys):
+    answers = {f"g-900-0{i}": _refused("already_claimed") for i in (1, 2, 3)}
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2, 3), answers=answers)
+    assert rc == 1
+    assert [c[2] for c in claims] == ["", "partner-claim", "partner-claim"]
+    assert out[-1].startswith("NO-CLAIM every kept row was refused")
+    assert "claim-top --top 40" in out[-1]
+
+
+def test_a_held_claim_comes_back_and_nothing_is_claimed(tmp_path, monkeypatch, capsys):
+    held = [{"goal_id": "g-900-07", "source": "world", "verdict": "held", "next": "work it"}]
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, held)
+    assert rc == 0
+    assert claims == []
+    assert out[-1] == "HELD g-900-07"
+
+
+def test_an_empty_walk_is_no_claim(tmp_path, monkeypatch, capsys):
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, [])
+    assert (rc, claims) == (1, [])
+    assert out[-1].startswith("NO-CLAIM the walk kept no row")
+
+
+@pytest.mark.parametrize("walk", [(3, "", "select-walk: goal-selector.sh select exited 1\n"),
+                                  (0, "not json", ""), (0, '{"rows": []}', "")])
+def test_a_failed_walk_is_a_plumbing_fault_not_an_empty_queue(tmp_path, monkeypatch, capsys, walk):
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, None, walk=walk)
+    assert (rc, claims) == (3, [])
+    assert out[-1].startswith("NO-CLAIM select-walk")
+
+
+def test_dry_run_names_the_claim_and_makes_none(tmp_path, monkeypatch, capsys):
+    census = {"scorer_top": "g-900-01", "scorer_top_dropped": True}
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(2, 3), census=census,
+                                    argv=["--dry-run"])
+    assert (rc, claims) == (0, [])
+    assert out[-1] == "WOULD-CLAIM g-900-02 --source world --deviation self-abstention"
+
+
+def test_claim_top_refuses_top_zero(capsys):
+    assert we._main(["claim-top", "--top", "0"]) == 2
+
+
+def test_a_claim_or_a_held_goal_resumes_a_parked_body_first(tmp_path, monkeypatch, capsys):
+    """worker-loop Phase 2: on a parked Body the claim IS the resume, before any execution;
+    without it the park gate ends every later re-entry until the park comes due."""
+    resumed = []
+    rc, out, _, _ = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2), resumed=resumed)
+    assert (rc, out[-1], resumed) == (0, "CLAIMED g-900-01", [(AGENT, SID)])
+    held = [{"goal_id": "g-900-07", "source": "world", "verdict": "held"}]
+    resumed = []
+    rc, out, _, _ = _claim_top(tmp_path / "held", monkeypatch, capsys, held, resumed=resumed)
+    assert (rc, out[-1], resumed) == (0, "HELD g-900-07", [(AGENT, SID)])
+
+
+@pytest.mark.parametrize("answers, argv", [({"g-900-01": _refused("goal_id_collision")}, ()),
+                                           ({}, ("--dry-run",))])
+def test_no_claim_and_a_dry_run_resume_nothing(tmp_path, monkeypatch, capsys, answers, argv):
+    resumed = []
+    _claim_top(tmp_path, monkeypatch, capsys, _kept(1), answers=answers, argv=argv, resumed=resumed)
+    assert resumed == []
+
+
+@pytest.mark.parametrize("said, steps", [
+    ("resumed", ["body-manifest.py", "stop-reason-record.py"]),
+    ("not-parked", ["body-manifest.py"]),
+    ("no-forked-wm", ["body-manifest.py"]),
+])
+def test_the_stop_reason_is_cleared_only_after_a_real_resume(monkeypatch, capsys, said, steps):
+    seen = []
+
+    class Done:
+        returncode, stderr = 0, ""
+
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    def run(argv, **kw):
+        seen.append(argv)
+        return Done(said + "\n" if argv[1].endswith("body-manifest.py") else "")
+
+    monkeypatch.setattr(we.subprocess, "run", run)
+    REAL_RESUME(AGENT, SID)
+    assert [Path(a[1]).name for a in seen] == steps
+    assert seen[0][2:] == ["resume", "--sid", SID, "--agent", AGENT]
+    if len(seen) > 1:
+        assert seen[1][2:] == ["--clear", "--agent", AGENT]
+    assert f"body-manifest resume: {said}" in capsys.readouterr().err
+
+
+def test_no_session_no_resume(monkeypatch):
+    monkeypatch.setattr(we.subprocess, "run", lambda *a, **k: pytest.fail("no SID, no resume"))
+    REAL_RESUME(AGENT, "")
+
+
+def test_the_walk_and_the_claim_run_as_phase_1_and_phase_2_run_them(monkeypatch):
+    """The call shapes, pinned (guard-920): select-walk --top N, then the claim wrapper with
+    --start, and --deviation only when there is a code."""
+    seen = []
+
+    class Done:
+        returncode, stdout, stderr = 0, "[]", ""
+
+    monkeypatch.setattr(we.subprocess, "run", lambda argv, **kw: seen.append(argv) or Done())
+    REAL_WALK_ONCE(10, AGENT)
+    REAL_CLAIM_ONCE("g-900-01", AGENT, "world", "")
+    REAL_CLAIM_ONCE("g-900-02", AGENT, "agent", "partner-claim")
+    assert seen[0][1].endswith("worker_execute.py")
+    assert seen[0][2:] == ["select-walk", "--top", "10", "--agent", AGENT]
+    assert seen[1][-6].endswith("aspirations-claim.sh")
+    assert seen[1][-5:] == ["g-900-01", AGENT, "--source", "world", "--start"]
+    assert seen[2][-7:] == ["g-900-02", AGENT, "--source", "agent", "--start",
+                            "--deviation", "partner-claim"]
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ import re
 import sys
 from pathlib import Path
 
+import hook_registry
 from _paths import CORE_ROOT, PROJECT_ROOT
 
 SCRIPTS_DIR = CORE_ROOT / "scripts"
@@ -231,15 +232,20 @@ def _settings_referenced_scripts() -> set:
 
     Walks every `hooks.<event>[].hooks[].command` field, extracts the
     invoked script basename via _SCRIPT_BASENAME_RE, and returns the set.
-    Fail-open at every layer: missing file, JSON parse error, unexpected
-    schema all return an empty set so the caller falls back to static
-    exemptions (g-248-41).
+    Reads through hook_registry.effective_settings, so an installed
+    dispatcher pair still yields the hooks it moved to the registry
+    (g-115-13503).
+    Fail-open at every layer: missing file, JSON parse error, unreadable
+    registry, unexpected schema all return an empty set so the caller falls
+    back to static exemptions (g-248-41).
     """
     if not SETTINGS_JSON.is_file():
         return set()
     try:
         data = json.loads(SETTINGS_JSON.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        if isinstance(data, dict):
+            data = hook_registry.effective_settings(data)
+    except (OSError, json.JSONDecodeError, hook_registry.RegistryUnreadable, AttributeError, TypeError):
         return set()
     out: set = set()
     hooks_block = data.get("hooks") if isinstance(data, dict) else None

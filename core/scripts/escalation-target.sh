@@ -19,6 +19,8 @@
 #   bash escalation-target.sh --asp      # "<asp-id>"
 #   bash escalation-target.sh --source   # "world" | "agent"
 #   bash escalation-target.sh --json     # {"aspiration","resolved_via","source_flag"}
+#   bash escalation-target.sh --world-dir <path> [--asp|--source|--json]
+#                                        # resolve against ANOTHER world (TARGET MODE below)
 #
 # CALLER PATTERN (both values, no process substitution):
 #   _et="$(bash "$SCRIPT_DIR/escalation-target.sh")"
@@ -29,23 +31,82 @@
 # so a broken resolver can never be worse than the literal it replaced. stderr
 # is NOT suppressed: a real error stays visible rather than becoming a silent
 # zero (verify-before-assuming rule 4).
+#
+# TARGET MODE (--world-dir,  site 5) is the OPPOSITE posture. It serves a
+# caller that files into a PEER world (cross-world-inject-goal.sh), where the id
+# must come from THAT world's own data: its deployment-routing convention, its live
+# candidates, its titles. No core root is passed, so this deployment's operator
+# override never reaches the peer, and this deployment's queue is never consulted.
+# The upstream default is a LOCAL id; written into a remote world it is the bug this
+# mode removes. So a miss is an exit code, never a default:
+#   rc 0  resolved (printed per mode)
+#   rc 2  usage, or <path> is not a directory
+#   rc 4  looked and found nothing: the peer's data names no live aspiration
+#   rc 5  could not look: the resolver failed to run
+# The two failures print different stderr text on purpose (guard-2586).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 MODE="pair"
-case "${1:-}" in
-    --asp)    MODE="asp" ;;
-    --source) MODE="source" ;;
-    --json)   MODE="json" ;;
-    "")       ;;
-    *) echo "usage: escalation-target.sh [--asp|--source|--json]" >&2; exit 2 ;;
-esac
+WORLD_ARG=""
+_USAGE="usage: escalation-target.sh [--world-dir <path>] [--asp|--source|--json]"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --asp)    MODE="asp" ;;
+        --source) MODE="source" ;;
+        --json)   MODE="json" ;;
+        --world-dir)
+            if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$_USAGE" >&2; exit 2; fi
+            WORLD_ARG="$2"; shift ;;
+        "")       ;;
+        *) echo "$_USAGE" >&2; exit 2 ;;
+    esac
+    shift
+done
 
 # _paths.sh puts the python3 shim on PATH (python-invocation.md). Inside a .sh
 # that has sourced it, plain `python3` is the sanctioned form.
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || true
+
+# TARGET MODE: an early, fail-closed branch, so the fail-open path below is unchanged.
+if [ -n "$WORLD_ARG" ]; then
+    if [ ! -d "$WORLD_ARG" ]; then
+        echo "escalation-target: --world-dir is not a directory: $WORLD_ARG" >&2
+        exit 2
+    fi
+    # guard-165: values reach python through the ENVIRONMENT, never the program text.
+    _out="$(ET_MODE="$MODE" ET_DIR="$SCRIPT_DIR" ET_WORLD="$WORLD_ARG" python3 -c '
+import json, os, sys
+sys.path.insert(0, os.environ["ET_DIR"])
+from _escalation_target import resolve, source_flag
+
+world = os.environ["ET_WORLD"]
+asp, via = resolve(None, world, None)
+if via.startswith("fallback:"):
+    sys.stderr.write("escalation-target: no live aspiration in %s - its routing convention, candidates and titles name none\n" % world)
+    sys.exit(4)
+src = source_flag(asp, world, None)
+mode = os.environ["ET_MODE"]
+if mode == "asp":
+    print(asp)
+elif mode == "source":
+    print(src)
+elif mode == "json":
+    print(json.dumps({"aspiration": asp, "resolved_via": via, "source_flag": src}))
+else:
+    print(asp, src)
+')"
+    _rc=$?
+    if [ "$_rc" -eq 4 ]; then exit 4; fi
+    if [ "$_rc" -ne 0 ] || [ -z "$_out" ]; then
+        echo "escalation-target: could not run the resolver against $WORLD_ARG (rc=$_rc); the target is UNRESOLVED and no default is substituted" >&2
+        exit 5
+    fi
+    printf '%s\n' "$_out"
+    exit 0
+fi
 
 # guard-165: values reach python through the ENVIRONMENT; the source is
 # single-quoted so the shell never interpolates into the program text.

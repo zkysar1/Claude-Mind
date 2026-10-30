@@ -405,7 +405,7 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
         elif grep -Eq "^body_state: '?parked'?[[:space:]]*$" \
                 "$HOOK_AGENT_DIR/sessions/$HOOK_SID/body-manifest.yaml" 2>/dev/null; then
             # THIS IS THE ONE PARK VALVE ( reducer ruling, 2026-08-17,
-            # zeta holding the runner claim on cc-02). A second valve keyed on a
+            # zeta holding the runner claim on a fleet box). A second valve keyed on a
             # `body-parked` FILE with a 70-minute freshness bound briefly existed
             # further down this chain — built concurrently for  by two
             # Bodies that could not see each other, git-auto-merged CLEANLY so
@@ -473,7 +473,7 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             # ARM THE PARK RE-POLL FROM HERE (, Zak-Code ADR-0102). The
             # park turn is supposed to end on the Body's own
             # ScheduleWakeup(<park-resume prompt>, 3600, noop=false, reason="park re-poll") — and measured across 26
-            # zc-03 sessions on 2026-08-29 the model armed a wake-up ONCE, so a
+            # sessions on 2026-08-29 the model armed a wake-up ONCE, so a
             # parked Body sat at its prompt exactly like a closed one. This hook
             # is the one process that positively knows the Body is parked, at
             # the last moment before the prompt, so it arms the re-poll itself:
@@ -491,7 +491,7 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             exit 0
         elif grep -Eq "^body_state: '?(closed-pending-merge|merged|closed-stale|closed-graceful)'?[[:space:]]*$" \
                 "$HOOK_AGENT_DIR/sessions/$HOOK_SID/body-manifest.yaml" 2>/dev/null; then
-            # 4th safety valve (2026-08-09, cc-08 04:39->04:49): a GENUINELY-
+            # 4th safety valve (2026-08-09, 04:39->04:49): a GENUINELY-
             # CLOSED Body's later turn-ends must stand the net down. After a
             # genuine close the branch above CONSUMED the body-closing sentinel
             # and the fork WM SURVIVES the close by design, so this elif's own
@@ -513,7 +513,63 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             printf '%s\n' '{"wakeup": {"cancel": true}}'
             exit 0
         else
-            echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=worker-net sid=$HOOK_SID agent=$HOOK_AGENT" >> "$LOG" 2>/dev/null || true
+            # THE REPLY'S SHAPE: a continue rail, or the whole skill ().
+            # The skill reason below names Skill('worker-loop'), and Zak-Code
+            # answers a reason that names a skill by delivering that skill's WHOLE
+            # body as the re-entry message (its ADR-0187/0190): 63,590 chars, ~16k
+            # tokens, and the model starts the pass over at Phase -0, mid-unit. It
+            # drops an ended skill body only when the whole TURN ends (its
+            # ADR-0045), and one worker turn spans many of these BLOCKs, so each
+            # one leaves another copy in context and brings the next compaction
+            # closer. Measured 2026-10-28 on the 11 zc Bodies: 66 restarts in
+            # 06:50-09:54Z, nearly every one after a text-only reply, and zero
+            # completions in those 3 h. So on Zak-Code, whose Stop input carries
+            # `iterations` (Claude Code's has none), a normal text-only end gets a
+            # rail in plain words that names no skill call, and no body comes
+            # with it. It falls back to the skill reason when the rail did not
+            # take (this sid's last BLOCK was at most ONE model call ago: the reply
+            # to the rail was text again), when the stop reason is not a plain
+            # `completed`, or when the state file is unreadable. That bound is
+            # what stops a model that cannot go on from being fed rails forever;
+            # the skill reason is the old behaviour, with Zak-Code's own
+            # veto_stall fence behind it.
+            _WN_RAIL="skill"
+            _WN_IN=""
+            if [ -n "$PY" ]; then
+                _WN_IN="$(printf '%s' "$STDIN_JSON" | $PY -c "import sys,json
+d = json.load(sys.stdin)
+i = d.get('iterations')
+print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/dev/null || true)"
+            fi
+            _WN_ITER="${_WN_IN%% *}"
+            _WN_STOP="${_WN_IN#* }"
+            case "$_WN_ITER" in ''|*[!0-9]*) _WN_ITER="" ;; esac
+            if [ -n "$_WN_ITER" ]; then
+                _WN_STATE="$HOOK_AGENT_DIR/sessions/$HOOK_SID/worker-net-last-block"
+                _WN_PREV=""
+                if [ -e "$_WN_STATE" ]; then
+                    _WN_PREV="$(sed -n 's/^iterations=\([0-9][0-9]*\)$/\1/p' "$_WN_STATE" 2>/dev/null | head -n 1)"
+                    [ -n "$_WN_PREV" ] || _WN_PREV="unreadable"
+                fi
+                if [ "$_WN_STOP" = "completed" ]; then
+                    case "$_WN_PREV" in
+                        unreadable) ;;
+                        '') _WN_RAIL="continue" ;;
+                        *) if [ "$_WN_ITER" -lt "$_WN_PREV" ] || [ $((_WN_ITER - _WN_PREV)) -gt 1 ]; then
+                               _WN_RAIL="continue"
+                           fi ;;
+                    esac
+                fi
+                if ! { printf 'iterations=%s\n' "$_WN_ITER" > "$_WN_STATE.tmp.$$" \
+                        && mv -f "$_WN_STATE.tmp.$$" "$_WN_STATE"; } 2>/dev/null; then
+                    # Unrecorded, the NEXT BLOCK could not tell a rail that did
+                    # not take, so it could never escalate: give the skill now.
+                    rm -f "$_WN_STATE.tmp.$$" 2>/dev/null || true
+                    _WN_RAIL="skill"
+                fi
+                unset _WN_STATE _WN_PREV
+            fi
+            echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=worker-net sid=$HOOK_SID agent=$HOOK_AGENT rail=$_WN_RAIL" >> "$LOG" 2>/dev/null || true
             unset _BODY_WM _CLOSE_SENTINEL
             # Worker loop-exhaustion fence (). Called AFTER the append
             # above so the streak counts the turn-end being decided, the order
@@ -532,7 +588,7 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             # Context sensor line (guard-6380, ): the SAME scoped call as
             # the reducer's CTX_MSG block below, which this branch exits before --
             # so a worker never saw the falsifier for a harness marker reading 0
-            # (cc-09 2026-09-25/26: ~145 worker-net BLOCKs answered with sleeps).
+            # (2026-09-25/26: ~145 worker-net BLOCKs answered with sleeps).
             # Fail-open: empty on any error; reason-only, never the decision.
             _WN_CTX=""
             if [ -n "$HOOK_AGENT" ]; then
@@ -540,11 +596,16 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
                     bash "$CORE_ROOT/scripts/context-budget-banner.sh" 2>/dev/null || true)"
                 _WN_CTX="$(printf '%s' "$_WN_CTX" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' || true)"
             fi
+            if [ "$_WN_RAIL" = "continue" ]; then
+                _WN_REASON="Worker Body turn ended on a text reply instead of a tool call. That is not a stop, and it is not a reason to start the pass over: carry on from the exact step you were on, and make your next action a tool call. Mid-unit (you hold a claimed goal): take that unit's next step. Unit just closed or released: begin the next pass by loading the worker-loop skill, never the reducer's aspirations loop. Do NOT write a text summary first; this loop never gives a final answer."
+            else
+                _WN_REASON="Worker Body turn ended without a Skill(worker-loop) re-entry (a text summary or autocompact terminated the turn). Your FIRST action MUST be: Skill('worker-loop') — NOT Skill('aspirations'), which is the REDUCER-only re-entry (guard-517/guard-463). Do NOT emit a text summary first. No eligible goal is NOT a close: worker-loop Phase 1 PARKS this Body (resumable). The ONLY close is an EXPIRED park, which Phase 1 takes itself."
+            fi
             printf '{"decision": "block", "reason": "%s%s%s"}\n' \
-                "Worker Body turn ended without a Skill(worker-loop) re-entry (a text summary or autocompact terminated the turn). Your FIRST action MUST be: Skill('worker-loop') — NOT Skill('aspirations'), which is the REDUCER-only re-entry (guard-517/guard-463). Do NOT emit a text summary first. No eligible goal is NOT a close: worker-loop Phase 1 PARKS this Body (resumable). The ONLY close is an EXPIRED park, which Phase 1 takes itself." \
+                "$_WN_REASON" \
                 "${_WN_FENCE:+ $_WN_FENCE}" \
                 "${_WN_CTX:+ $_WN_CTX}"
-            unset _WN_CTX _WN_FENCE
+            unset _WN_CTX _WN_FENCE _WN_REASON _WN_RAIL _WN_IN _WN_ITER _WN_STOP
             exit 0
         fi
     fi
@@ -558,8 +619,8 @@ fi
 # running-session-id — so the demoted session arrives here with NO runner file, Gate 0
 # ALLOWs and `exit 0`s, and Gate 1-pre is never reached. The reversal was therefore
 # UNREACHABLE IN PRODUCTION for the exact state it exists to repair.
-# Measured twice, two boxes: zeta/cc-02 2026-09-16 (demote 11:16:28 -> preconditions
-# ok=true 11:19:29 -> `ALLOW gate=no-runner` 11:19:46); bravo/cc-05 sid a2ac1676,
+# Measured twice, two boxes: zeta 2026-09-16 (demote 11:16:28 -> preconditions
+# ok=true 11:19:29 -> `ALLOW gate=no-runner` 11:19:46); bravo sid a2ac1676,
 # demoted 2026-08-07T08:27:03 with cause "heartbeat=FRESH" — the false-demotion-of-a-
 # live-loop case this reversal exists for — then EIGHT `gate=no-runner` exits across
 # 4h50m and a ninth three days later. `grep -c YANK-REVERSED` = 0 over a log carrying
@@ -690,7 +751,7 @@ fi
 # ejected process HOOK_SID == RUNNER_SID and the block above never fires: the
 # pid-based gate ejects it from the loop on every re-entry while the SID-based
 # hook BLOCKs its every turn-end. It can neither iterate nor stop. Measured on
-# zeta / cc-02 2026-08-22 over 3 consecutive turns; it does not self-resolve.
+# zeta 2026-08-22 over 3 consecutive turns; it does not self-resolve.
 #
 # THE ALLOW IS EXACTLY AS BROAD AS THE EJECT, AND NO BROADER. runner-identity-check
 # ejects when (SID matches) AND (a stamped runner-proc names a DIFFERENT process)
@@ -1002,8 +1063,8 @@ fi
 # --- Context sensor beside the harness marker (guard-6380) -------------------
 # The harness injects `<total_tokens>N tokens left</total_tokens>` into every
 # turn, and it can read 0 while the framework's own sensor reads zone=normal
-# with 200k headroom (measured 2026-09-09 alpha/cc-04; recurred 2026-09-15
-# zeta/cc-02: "out of token budget, so no goal work" -> diary frozen -> the
+# with 200k headroom (measured 2026-09-09 alpha; recurred 2026-09-15
+# zeta: "out of token budget, so no goal work" -> diary frozen -> the
 # fence's stop rung -> a half-finished graceful stop). The falsifier already
 # existed (context-budget-banner.sh; independent writer = the statusLine hook,
 # guard-6255) but ran INSIDE the iteration battery -- downstream of the "no work

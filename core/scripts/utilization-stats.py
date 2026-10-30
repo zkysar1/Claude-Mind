@@ -26,7 +26,7 @@ WHY attested_evidence AND NOT evidence (g-115-8350, 2026-08-30). The filter
 read `evidence == 0 AND retrieval_count >= 50` for its whole life, and that
 conjunction is EMPTY BY CONSTRUCTION: every term of the composite accrues as a
 function of retrieval, so the two conjuncts are anti-correlated. Measured on
-the live corpus (zeta, cc-02, 6.8.0-137-generic) — zero-evidence rate by
+the live corpus (zeta, 6.8.0-137-generic) — zero-evidence rate by
 exposure bucket, guardrails / rb:
 
     rc 0-9     23.8% / 18.3%

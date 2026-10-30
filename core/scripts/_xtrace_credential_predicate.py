@@ -20,7 +20,7 @@ moment of use.
 
 WHY THE PREDICATE RESOLVES THROUGH THE SOURCE EDGE, WHICH IS THE WHOLE DESIGN.
 The leaking script does not read the credential file; it sources a loader that
-does. MEASURED on this deployment 2026-09-06 (alpha worker, cc-08): 30 scripts
+does. MEASURED on this deployment 2026-09-06 (alpha worker): 30 scripts
 source the loader, and a naive "does this file mention the credential file"
 grep finds 5 of them. The other 25 -- including every canonical credential
 wrapper the framework documents -- are invisible to it. A direct-read predicate

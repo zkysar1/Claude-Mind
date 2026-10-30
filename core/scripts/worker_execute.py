@@ -70,6 +70,7 @@ from _paths import (  # noqa: E402
     SESSIONS_DIRNAME,
     SESSION_DIRNAME,
     agent_session_dir,
+    agent_state_dir,
 )
 
 # --------------------------- phase contract ---------------------------
@@ -315,7 +316,7 @@ LIFECYCLE_DISPOSITIONS = {
         why="A worker reasons with the same identity and rails as its reducer, so it needs "
             "prime's INPUT side; it must not run prime's reducer-side state writes. The "
             "per-unit recency tier exists because a session-scoped prime alone leaves every "
-            "unit after the first on entry-time rails -- measured at ~18.5h on cc-07 "
+            "unit after the first on entry-time rails -- measured at ~18.5h on a fleet box "
             "2026-08-16, against a user directive (g-306-211 addendum) whose rationale is "
             "unit gaps of 15-92 min. Landed by g-306-298; worker-loop/SKILL.md Phase -0.5 "
             "is the implementation."),
@@ -401,7 +402,7 @@ LIFECYCLE_DISPOSITIONS = {
             "split is not 'a worker has no stop obligations' -- it has the SID-scoped ones and had "
             "been running only two of five. D6.65's stranding case is strictly WORSE on a worker: "
             "a stopped Body has no later iteration to flush its commits, measured 2026-09-10 on "
-            "cc-09 (SID a30b1a3e) where the stop left agent store churn uncommitted and unpushed "
+            "a fleet box (SID a30b1a3e) where the stop left agent store churn uncommitted and unpushed "
             "until a user-invoked /encode-session shipped it."),
     "park-resume": LifecycleDisposition(
         kind=WORKER_ONLY, target="body-manifest.py park / resume / park-due / park-expired / rejoin-wait",
@@ -723,7 +724,7 @@ def skill_eligibility(skill: "str | None") -> _SkillEligibilityFields:
     """Whether a WORKER Body may claim a goal carrying `skill`.
 
     UNKNOWN SKILLS ARE ELIGIBLE, and the fail direction is deliberate. 919 of
-    938 live candidates carry no skill at all (measured cc-08 2026-08-10), so a
+    938 live candidates carry no skill at all (measured 2026-08-10), so a
     fail-closed default would refuse a worker essentially everything and strand
     the role outright. The refusal set is therefore a POSITIVE list whose
     cardinality is a property of THIS CODE and not of whatever happens to be in
@@ -908,10 +909,10 @@ def goal_eligibility(skill: "str | None",
     (`executable_by_role`) and an agent-queue goal carries NO field, so it
     answers `undetermined` on exactly the population a worker can never claim
     from its box (measured 2026-09-11: 24 of 2058 candidates, 7 in the top 50;
-    relayed cc-07/08/09/13). g-306-514 source-gated the DRAIN LANE only; this is
+    relayed from four boxes). g-306-514 source-gated the DRAIN LANE only; this is
     the SELECT-time twin. The key is CLAIM-HOLDING, not role, deliberately: a
     worker co-resident on the claim box CAN claim (g-001-06 closed
-    completed_by_role=worker from cc-08), so keying on role would fence the
+    completed_by_role=worker from a fleet box), so keying on role would fence the
     majority direction the role field exists to express.
 
     `claim_probe` replaces `_agent_queue_claim_probe` for one caller: the Phase 1
@@ -1222,7 +1223,7 @@ OUTPUT_CLASS_CARRIERS = {
             "alone: that rule's rationale is contention on shared store files, and a ref whose "
             "path contains the sid has exactly ONE writer by construction, so the rationale "
             "does not reach it. All three of the design's blocking unknowns were measured on a "
-            "real worker box rather than inferred (cc-07, 2026-08-08): the box authenticates to "
+            "real worker box rather than inferred (2026-08-08): the box authenticates to "
             "the Mind remote over SSH; a real push to refs/workers/* is accepted and branch "
             "protection does not reach it; and no consumer existed, which is why one shipped in "
             "the same change. Consumption is REPORT-ONLY by default — this goal rejected the "
@@ -1249,7 +1250,7 @@ OUTPUT_CLASS_CARRIERS = {
             "the sibling's own origin, and the failure mode is the commit that was made "
             "and never pushed — it survives locally, reads as done in the goal record, "
             "and is invisible to everyone including the reducer. Measured 2026-08-09 on "
-            "cc-08 (g-115-4651): the fix was committed, the goal was CLOSED, and the "
+            "a fleet box (g-115-4651): the fix was committed, the goal was CLOSED, and the "
             "repo sat ahead=1 behind=1; it was caught only by checking the push state by "
             "hand, because check-outputs did not know this class and exited 2 — the "
             "'unlisted class is not thereby carried' case this table exists to prevent, "
@@ -1287,7 +1288,7 @@ OUTPUT_CLASS_CARRIERS = {
             "archive to the target host's own convention BEFORE editing (so the box itself "
             "carries a recovery layer), and put the before/after diff in the outcome_note "
             "(so the fleet carries the reason). Measured 2026-08-24, g-326-629: an alpha "
-            "worker on cc-08 edited zakpod1:/etc/nginx/conf.d/llama-lb.conf and "
+            "worker on a fleet box edited zakpod1:/etc/nginx/conf.d/llama-lb.conf and "
             "check-outputs had no class for it at all — the same shape as g-306-263, where "
             "an unlisted class was not thereby carried."),
 }
@@ -1697,6 +1698,21 @@ def worker_view(rows, n, agent=None, pace=None):
 
 _SELECTOR = Path(__file__).resolve().parent / "goal-selector.sh"
 _SELECT_EVERY_ROW = 1_000_000  # a --top slice wide enough to hold the whole ranking
+# goal-selector.py's EXIT_META_NOT_READY: this box's meta tier cannot serve
+# selection. Pinned to the selector's own constant by test_worker_select_walk.py.
+SELECTOR_META_NOT_READY = 10
+
+
+class SelectorFailed(RuntimeError):
+    """goal-selector.sh select exited non-zero; `returncode` says how.
+
+    A RuntimeError, so every caller that caught the bare RuntimeError still
+    catches it. select-walk reads `returncode` to tell an unready meta tier from
+    every other fault."""
+
+    def __init__(self, returncode, message):
+        super().__init__(message)
+        self.returncode = returncode
 
 
 def _ranked_rows():
@@ -1708,8 +1724,8 @@ def _ranked_rows():
     proc = subprocess.run(bash_cmd(str(_SELECTOR), "select", "--top", str(_SELECT_EVERY_ROW)),
                           capture_output=True, text=True, timeout=1800)
     if proc.returncode != 0:
-        raise RuntimeError(f"goal-selector.sh select exited {proc.returncode}: "
-                           f"{proc.stderr.strip()[-400:]}")
+        raise SelectorFailed(proc.returncode, f"goal-selector.sh select exited "
+                             f"{proc.returncode}: {proc.stderr.strip()[-400:]}")
     try:
         rows = json.loads(proc.stdout)
     except ValueError as exc:
@@ -1718,6 +1734,76 @@ def _ranked_rows():
     if not isinstance(rows, list):
         raise RuntimeError(f"goal-selector.sh select printed a {type(rows).__name__}, not a list")
     return rows, proc.stderr
+
+
+_INIT_MIND = Path(__file__).resolve().parent / "init-mind.sh"
+
+
+def _rank_after_meta_init(agent):
+    """Selector exit 10 is not an empty queue: this box's meta tier cannot serve
+    selection (g-115-13654). The remedy is the init /start's CW0.6 runs at join,
+    and the user granted a worker that init (2026-10-30, user-interaction.md), so
+    run it once and rank again. Returns (rows, stderr), or None after saying why;
+    the caller then parks, and the park records the cause so park-due ends it once
+    the tier is ready. The agent goes in as init-mind.sh's argument, which binds
+    MIND_AGENT itself: a Python child gets no hook injection (guard-1322)."""
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    if not agent:
+        outcome = "was not run: no agent name"
+    else:
+        print(f"[select-walk] meta tier not ready: running init-mind.sh {agent} once "
+              f"(user grant 2026-10-30), then ranking again", file=sys.stderr)
+        try:
+            proc = subprocess.run(bash_cmd(str(_INIT_MIND), agent), capture_output=True,
+                                  text=True, errors="replace", timeout=900)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            outcome = f"did not finish: {exc}"
+        else:
+            if proc.returncode != 0:
+                outcome = (f"exited {proc.returncode}: "
+                           f"{(proc.stdout + proc.stderr).strip()[-400:]}")
+            else:
+                try:
+                    return _ranked_rows()
+                except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+                    outcome = f"ran clean, but the selector still failed: {exc}"
+    print(f"[select-walk] NOT AN EMPTY QUEUE: this box's meta tier is not ready, so "
+          f"nothing was ranked, and init-mind.sh {outcome}. Park, and tell the user: "
+          f"`! bash core/scripts/init-mind.sh {agent or '<agent>'}` shows the init's "
+          f"whole output on this box. Once the tier is ready the next park check "
+          f"answers due, so the user's next message resumes this Body.", file=sys.stderr)
+    return None
+
+
+_ASPIRATIONS_QUERY = Path(__file__).resolve().parent / "aspirations-query.sh"
+
+
+def held_claims(sid):
+    """The goals session `sid` holds in-progress, as select-walk rows ().
+
+    A worker that restarts mid-unit re-enters Phase 1 with no memory of its claim:
+    the worker net answers a text-only turn end with the whole skill, and
+    autocompact and the park orbit re-enter at Phase -0 too. The next walk then
+    claims a second goal and the first is left behind (measured 2026-10-28: one
+    Body claimed at 07:07, restarted a minute later, and claimed again at 08:25
+    with the first never worked). Returns [] when the session holds nothing and
+    None when the store gives no answer, so the caller walks as before.
+    """
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    try:
+        proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_QUERY), "--goal-field", "claimed_by_sid",
+                                       sid, "--full"),
+                              capture_output=True, text=True, timeout=300)
+        records = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    if not isinstance(records, list):
+        return None
+    return [{"goal_id": r.get("id") or r.get("goal_id"), "source": r.get("source"),
+             "title": r.get("title"), "claimed_at": r.get("claimed_at"), "verdict": "held",
+             "next": "you already hold this goal: do NOT claim it or any other; "
+                     "go to Phase 2.9 with it, then execute it"}
+            for r in records if isinstance(r, dict) and r.get("status") == "in-progress"]
 
 
 def write_select_census(census, session_dir) -> None:
@@ -1743,6 +1829,168 @@ def write_select_census(census, session_dir) -> None:
             Path(tmp).unlink(missing_ok=True)
         print(f"select-walk: census write skipped ({type(exc).__name__}: {exc})",
               file=sys.stderr)
+
+
+# PHASE 1 + PHASE 2 IN ONE CALL (fleet manager, 2026-10-29, ). Bodies ran
+# the walk and then lost the claim: on 2026-10-29 one Body walked at 13:12 with all 10
+# kept rows `undetermined` (Phase 1: claim now, read nothing first), made about 30
+# rule reads and no claim, and was parked by the loop-exhaustion fence after 4.7 h
+# with no goal activity; another had gone 12.3 h. `claim-top` runs ONE walk (the
+# selector is not idempotent, guard-2331, so never a second) and then the claim
+# wrapper on the kept rows in rank order, passing the --deviation code the scorer
+# gate asks for when the claim is not its top pick. Nothing is reimplemented: the
+# walk is select-walk and the claim is aspirations-claim.sh, each run as Phase 1 and
+# Phase 2 run them.
+_CLAIM = Path(__file__).resolve().parent / "aspirations-claim.sh"
+_CLAIM_HOLDER_CODES = ("already_claimed", "same_agent_other_session")  # another session has it
+_CLAIM_GONE_CODES = ("goal_terminal", "goal_not_found")  # it closed since the walk
+
+
+def _walk_once(top, agent):
+    """(rc, stdout, stderr) of one select-walk, as worker-loop Phase 1 runs it."""
+    argv = [sys.executable, str(Path(__file__).resolve()), "select-walk", "--top", str(top)]
+    if agent:
+        argv += ["--agent", agent]
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=2100)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _claim_once(goal_id, agent, source, deviation):
+    """(rc, stdout, stderr) of one aspirations-claim.sh run, as worker-loop Phase 2 runs it."""
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    args = [goal_id, agent, "--source", source, "--start"]
+    if deviation:
+        args += ["--deviation", deviation]
+    proc = subprocess.run(bash_cmd(str(_CLAIM), *args), capture_output=True, text=True,
+                          timeout=600)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _refusal_code(text):
+    """The daemon's error code in a refused claim ({"error": "<code>", ...}), or None:
+    a scorer-gate refusal carries no JSON, only its own text."""
+    m = re.search(r'"error"\s*:\s*"([a-z_]+)"', text or "")
+    return m.group(1) if m else None
+
+
+def _read_json_doc(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _resume_if_parked(agent, sid):
+    """worker-loop Phase 2: on a parked Body the claim IS the resume, before any
+    execution. `body-manifest.py resume` answers 'not-parked' and writes nothing on a
+    Body that is not parked; the stop-reason --clear follows only a real resume, as
+    Phase 2 pairs them (the --clear is the half that is easy to drop)."""
+    if not sid:
+        return
+    here = Path(__file__).resolve().parent
+    try:
+        proc = subprocess.run([sys.executable, str(here / "body-manifest.py"), "resume",
+                               "--sid", sid, "--agent", agent],
+                              capture_output=True, text=True, timeout=120)
+        said = (proc.stdout.strip().splitlines() or [f"rc={proc.returncode}"])[-1]
+        print(f"[worker_execute] body-manifest resume: {said}", file=sys.stderr)
+        if said == "resumed":
+            proc = subprocess.run([sys.executable, str(here / "stop-reason-record.py"), "--clear",
+                                   "--agent", agent], capture_output=True, text=True, timeout=120)
+            print(f"[worker_execute] stop-reason-record --clear: rc={proc.returncode}",
+                  file=sys.stderr)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[worker_execute] resume did not finish ({exc}): before executing, run worker-loop "
+              f"Phase 2's two resume lines yourself", file=sys.stderr)
+
+
+def claim_top(top, agent, sid, dry_run=False) -> int:
+    """Walk once, then claim the first kept row the claim wrapper accepts.
+
+    The deviation code for a row that is not the scorer's top (scorer-verdict.json,
+    which the walk's own selector run just wrote) follows WHY the top is not taken:
+    the walk dropped it (reducer-only) -> self-abstention; the walk yielded it to
+    faster sessions -> no code, the census sanctions it (pace-yield); another
+    session holds it -> partner-claim; it closed since the walk -> no-goals-rebound.
+    No verdict -> no code (the gate fails open). Any other refusal stops the call,
+    so no code is ever guessed and force-override is never used (guard-5817).
+
+    stdout ends with exactly one line: CLAIMED <id> (rc 0), HELD <ids> (rc 0, this
+    session already holds them), WOULD-CLAIM <id> ... (rc 0, --dry-run), NO-CLAIM
+    <reason> (rc 1), or NO-CLAIM for a failed walk (rc 3, a plumbing fault). Before
+    CLAIMED or HELD, a parked Body is resumed (worker-loop Phase 2).
+    """
+    rc, out, err = _walk_once(top, agent)
+    if err:
+        print(err.rstrip("\n"), file=sys.stderr)
+    if rc != 0:
+        print(f"NO-CLAIM select-walk exited {rc}: a plumbing fault, not an empty queue "
+              f"(its stderr is above); run claim-top again")
+        return 3
+    try:
+        rows = json.loads(out)
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        print(f"NO-CLAIM select-walk printed no row list ({len(out)} bytes of stdout); "
+              f"run claim-top again")
+        return 3
+    held = [r for r in rows if r.get("verdict") == "held"]
+    if held:
+        print(out.strip())
+        if not dry_run:
+            _resume_if_parked(agent, sid)
+        print("HELD " + ",".join(str(r.get("goal_id")) for r in held))
+        return 0
+    if not rows:
+        print("NO-CLAIM the walk kept no row a worker may take (its census line is above)")
+        return 1
+    verdict = _read_json_doc(agent_state_dir(agent) / "scorer-verdict.json")
+    scorer_top = str((verdict or {}).get("top_goal_id") or "").strip() or None
+    census = _read_json_doc(agent_session_dir(agent, sid) / SELECT_CENSUS_FILENAME) if sid else None
+    order = list(rows)
+    divergence = None  # the code a non-top row needs; set before any such row is tried
+    if scorer_top is None:
+        divergence = ""
+    elif scorer_top in {r.get("goal_id") for r in rows}:
+        order.sort(key=lambda r: r.get("goal_id") != scorer_top)  # the top first, then rank order
+    elif (census or {}).get("scorer_top") == scorer_top and census.get("scorer_top_yielded") is True:
+        divergence = ""
+    else:
+        divergence = "self-abstention"
+    refused = []
+    for row in order:
+        goal_id, source = str(row.get("goal_id")), row.get("source") or "world"
+        code = "" if goal_id == scorer_top else divergence
+        if dry_run:
+            print(f"WOULD-CLAIM {goal_id} --source {source}" + (f" --deviation {code}" if code else ""))
+            return 0
+        crc, cout, cerr = _claim_once(goal_id, agent, source, code)
+        if cerr:
+            print(cerr.rstrip("\n"), file=sys.stderr)
+        if crc == 0:
+            if cout.strip():
+                print(cout.strip())
+            _resume_if_parked(agent, sid)
+            print(f"CLAIMED {goal_id}")
+            return 0
+        why = _refusal_code(cerr) or _refusal_code(cout)
+        refused.append(f"{goal_id} {why or f'rc={crc}'}")
+        if why in _CLAIM_HOLDER_CODES:
+            if goal_id == scorer_top:
+                divergence = "partner-claim"
+            continue
+        if why in _CLAIM_GONE_CODES:
+            if goal_id == scorer_top:
+                divergence = "no-goals-rebound"
+            continue
+        print(f"NO-CLAIM {goal_id} was refused ({why or f'aspirations-claim.sh exited {crc}'}); "
+              f"its reason is above")
+        return 1
+    print(f"NO-CLAIM every kept row was refused ({'; '.join(refused)}): run claim-top --top 40")
+    return 1
 
 
 def _main(argv=None) -> int:
@@ -1883,10 +2131,24 @@ def _main(argv=None) -> int:
                                  "goal-eligible in rank order, reducer-only rows "
                                  "dropped BEFORE the cut to --top N. Prints the "
                                  "kept rows with their verdict and records the "
-                                 "census a supply-gap park checks")
+                                 "census a supply-gap park checks. A goal this "
+                                 "session already holds comes back alone, verdict "
+                                 "'held', with no walk (g-115-13227)")
     p_walk.add_argument("--top", type=int, required=True)
     p_walk.add_argument("--agent", default=None,
                         help="whose queue; defaults to this session's agent")
+    p_ct = sub.add_parser("claim-top",
+                          help="worker-loop Phase 1 + Phase 2 in one call: one select-walk, "
+                               "then aspirations-claim.sh --start on the kept rows in rank "
+                               "order with the --deviation code the scorer gate needs. Last "
+                               "line: CLAIMED <id> | HELD <ids> | WOULD-CLAIM <id> | NO-CLAIM "
+                               "<reason>")
+    p_ct.add_argument("--top", type=int, default=10)
+    p_ct.add_argument("--agent", default=None,
+                      help="whose queue; defaults to this session's agent")
+    p_ct.add_argument("--dry-run", action="store_true",
+                      help="print the claim it would make and make none. The walk still "
+                           "runs, and a select is not idempotent (guard-2331)")
     args = ap.parse_args(argv)
 
     if args.cmd == "phases":
@@ -2107,16 +2369,47 @@ def _main(argv=None) -> int:
         if args.top < 1:
             print("select-walk: --top must be at least 1", file=sys.stderr)
             return 2
+        sid = os.environ.get("MIND_SID") or ""
+        # A claim this session already holds outranks the whole walk ():
+        # no ranking and no census, only the held rows and what to do with them.
+        held = held_claims(sid) if sid else []
+        if held is None:
+            print("[select-walk] held-claim check unavailable (aspirations-query gave no "
+                  "answer); walking as before. If you claimed a goal earlier in this "
+                  "session, work it and do not claim another (g-115-13227)", file=sys.stderr)
+        elif held:
+            print("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in held) + "\n]")
+            names = ", ".join(f"{r['goal_id']} (claimed {r['claimed_at']})" for r in held)
+            print(f"[select-walk] HELD: this session already holds {names}. Work what you "
+                  f"hold: do NOT claim another goal and do NOT re-claim a held one. Go to "
+                  f"Phase 2.9 with it (re-read it: bash core/scripts/aspirations-query.sh "
+                  f"--goal-field id <goal-id> --full), then execute it. Release any held goal "
+                  f"that is not yours to run (aspirations-release.sh <goal-id> --source "
+                  f"<source> --reason \"<why>\" --reason-kind <kind>), then run select-walk "
+                  f"again (g-115-13227)", file=sys.stderr)
+            # A Body that holds its claim skips Phase 2, where on a parked Body the claim
+            # IS the resume, so resume it here: 2026-10-29 three Bodies held goals for 3-15 h
+            # with their manifests still reading `parked`, ending turns on hourly wakes
+            # (). A Body that is not parked answers 'not-parked', nothing written.
+            agent = args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME
+            if agent:
+                _resume_if_parked(agent, sid)
+            return 0
         try:
             rows, selector_err = _ranked_rows()
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             print(f"select-walk: {exc}", file=sys.stderr)
-            return 3
+            if getattr(exc, "returncode", None) != SELECTOR_META_NOT_READY:
+                return 3
+            ranked = _rank_after_meta_init(
+                args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME)
+            if ranked is None:
+                return 3
+            rows, selector_err = ranked
         for line in selector_err.splitlines():
             if not line.startswith("[goal-selector] --top "):
                 print(line, file=sys.stderr)
         agent = args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME or None
-        sid = os.environ.get("MIND_SID") or ""
         try:
             # The forecast both walks share (). An import that fails costs the
             # forecast, never the walk: every row is then shown, as before it existed.
@@ -2144,6 +2437,15 @@ def _main(argv=None) -> int:
         if sid and agent:
             write_select_census(census, agent_session_dir(agent, sid))
         return 0
+    if args.cmd == "claim-top":
+        if args.top < 1:
+            print("claim-top: --top must be at least 1", file=sys.stderr)
+            return 2
+        agent = args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME
+        if not agent:
+            print("claim-top: no agent (--agent, or MIND_AGENT in env)", file=sys.stderr)
+            return 2
+        return claim_top(args.top, agent, os.environ.get("MIND_SID") or "", args.dry_run)
     return 2
 
 

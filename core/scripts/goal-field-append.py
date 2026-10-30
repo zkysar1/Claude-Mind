@@ -92,7 +92,7 @@ statement SURVIVES every eviction and (b) the field STAYS under the read cap.
 Keep-newest satisfies (b) and fails (a); a bare exemption from rotation
 satisfies (a) and fails (b) — it restores unbounded growth on the one field
 that already reached 111 KB once, and its failure mode is SILENT TRUNCATION
-(guard-1478): the reader gets a prefix and cannot tell (bravo, cc-13).
+(guard-1478): the reader gets a prefix and cannot tell (bravo).
 
 The policy that satisfies both: a pin marker the AUTHOR writes makes a block
 non-evictable. ``[hoisted:...]`` is the measured in-corpus spelling (the evicted

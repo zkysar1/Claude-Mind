@@ -32,7 +32,7 @@ declared interval) and then applied to whatever unit the caller's window is in.
 That matters because the family is not purely time-based: `alert-sweep.sh
 --max 8` passes a literal COUNT which `email-read.sh check-alerts --max N`
 turns into "the N newest objects by LastModified" -- a recency window with the
-identical silent-tail mechanism in a different dimension. Measured on cc-04
+identical silent-tail mechanism in a different dimension. Measured on a fleet box
 2026-07-30: `--max 8` surfaced 4 alerts where `--max 60` surfaced 33, with a
 live `Ayoai (failure): AlertTest` sitting outside the production window.
 

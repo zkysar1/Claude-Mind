@@ -45,6 +45,15 @@ Measured 2026-07-30: of the 4 live arm members, `checker-input-assumption-
 defects` (21680 est / 50156 chars) is UNDER cap and must NOT be split; the
 other three (27820 / 29535 / 30633) clear 26413 and take the fork.
 
+Measured 2026-10-29 (zeta, run `maint-20261029T155914-zeta` in the maintenance
+log): `roblox-player-gui-map` (58455 B, est 25415 = 101.7% of cap) came back
+WHOLE from one full Read (160 lines, final line present, no truncation notice),
+so its real ratio is at least 2.34 bytes/token, inside the band above. The
+tree-write-fence "OVER-CAP ... reads come back TRUNCATED" line keys off est >
+25000, so it misfires in the 25000-26412 band. That read cost about 30k context
+tokens (banner 220,000 to 190,000 to-compact, 10k granularity): do not repeat it
+per pass. Rows in the band take the treat-as-under branch -- source: roblox-player-gui-map.
+
 ## Why the fork may not be shortened to "call split-overcap"
 
 Its step 0 is load-bearing: boundaries are INPUT, never inferred. Skipping the

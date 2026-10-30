@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only drain PLAN for outstanding worker carrier tips (, unit 1).
+"""Read-only drain PLAN and LANDING CHECK for worker carrier tips ().
 
 `worker-ref-consume.sh --drain` is the one-invocation form of the g-306-284
 carrier drain. This module is its first slice, the PLAN: it measures every
@@ -7,7 +7,10 @@ outstanding TIP the way the hand protocol does and says what a drain would do,
 in order, and where it would stop for a reader's judgment. It changes nothing:
 no merge, no push, no retire, no ref, index or working-tree write. (git itself
 writes unreferenced objects: the merge-tree result trees and one throw-away
-preview commit per planned tip.)
+preview commit per planned tip.) The plan also names the tree to VERIFY (the
+chained preview of the tips it cleared) and which tips it refused, and the
+LANDING CHECK (`landed`) is the tail of the hand protocol: after the real merges
+it proves the code that would deploy is the code that was verified.
 
 Input is the `--json` report of worker-ref-consume.sh. TIP selection, carry
 state, supersession and the per-ref counts stay with that instrument and are
@@ -43,11 +46,21 @@ Verdicts, one per tip. Every applicable reason is listed; the strongest decides:
 A read that failed is never a clean read. rc 1 from merge-tree is trusted as
 "conflict" only when stdout opens with a tree id: a bad ref also exits 1, with
 nothing on stdout. The plan assumes STOP and CARRY tips stay unmerged.
+
+The landing check reads a SAVED plan (`plan --save FILE`) after the merges and
+says one of: LANDED AS PLANNED (every cleared tip is an ancestor of HEAD, no
+refused tip was merged, and every path outside agents/ equals the tested tree),
+NOT AS PLANNED (one of those is false), or UNMEASURED (a read did not complete,
+or the plan file is not usable). agents/ is left out of the comparison on
+purpose: the reducer's own churn commits and any ledger it held at HEAD differ
+from the preview legitimately.
 Rationale (WHY a chained read-only plan): core/config/rationale/worker-ref-drain-plan.md
 
 CLI (used by worker-ref-consume.sh --drain):
-    plan --repo R --refs-json FILE|- --audit-py PATH [--json]
-Exit 0 whenever a plan was produced; 2 when the report does not parse.
+    plan --repo R --refs-json FILE|- --audit-py PATH [--json] [--tested-tree T] [--save FILE]
+    landed --repo R --plan FILE [--tested-tree T] [--json]
+`plan` exits 0 whenever a plan was produced, 2 when the report does not parse or
+`--save` failed. `landed` exits 0 LANDED AS PLANNED, 1 NOT AS PLANNED, 2 UNMEASURED.
 """
 from __future__ import annotations
 
@@ -70,7 +83,14 @@ OID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 # jsonl paths audited per tip: the bound worker-ref-consume.sh's own audit uses.
 AUDIT_CAP = 6
 RANK = {"MERGE": 0, "MERGE-VERIFY-FIRST": 1, "CARRY": 2, "STOP": 3}
-_IDENT = {"GIT_AUTHOR_NAME": "drain-plan", "GIT_AUTHOR_EMAIL": "drain-plan@localhost",
+# Subtrees whose OIDs the landing check prints beside its verdict: the evidence line the hand
+# protocol cites ( occ365). The GATE is wider: every path outside agents/ must equal
+# the tested tree, so a late tip that adds only a docs file reads as differing (re-verify is the
+# safe direction), never as missed.
+CODE_PATHS = ("core", ".claude", "mind_api", "CLAUDE.md", "conftest.py", "pytest.ini")
+LAND_RANK = {"LANDED AS PLANNED": 0, "UNMEASURED": 1, "NOT AS PLANNED": 2}
+LAND_RC = {"LANDED AS PLANNED": 0, "NOT AS PLANNED": 1, "UNMEASURED": 2}
+_IDENT ={"GIT_AUTHOR_NAME": "drain-plan", "GIT_AUTHOR_EMAIL": "drain-plan@localhost",
           "GIT_COMMITTER_NAME": "drain-plan", "GIT_COMMITTER_EMAIL": "drain-plan@localhost"}
 
 
@@ -374,6 +394,82 @@ def partition(repo, refs_doc):
     return tips, held, unreadable, others
 
 
+def _split_z(out):
+    return [x.decode("utf-8", "replace") for x in out.split(b"\0") if x]
+
+
+def resolve_tree(repo, name):
+    """A tree id for `name` (a tree id, or a commit whose tree is meant) -> oid or None."""
+    if str(name).startswith("-"):
+        return None  # an option, not a revision: never handed to rev-parse
+    rc, out, _ = git(repo, "rev-parse", "--verify", "-q", str(name) + "^{tree}")
+    oid = out.decode("ascii", "replace").strip()
+    return oid if rc == 0 and OID_RE.match(oid) else None
+
+
+def _oid_at(repo, rev, name):
+    rc, out, _ = git(repo, "rev-parse", "--verify", "-q", "%s:%s" % (rev, name))
+    oid = out.decode("ascii", "replace").strip()
+    return oid if rc == 0 and OID_RE.match(oid) else None
+
+
+def code_check(repo, tested, against):
+    """Everything OUTSIDE agents/ of `against` (a rev or a tree id) against the tested tree.
+
+    -> {"status": equal|differs|error, "non_agents": [...], "agents": [...], "subtrees": [...], "error"}.
+    A diff that failed is `error`, never `equal`: an empty list from a failed run is not a clean read."""
+    res = {"status": "error", "error": "", "non_agents": [], "agents": [], "subtrees": []}
+    rc, out, err = git(repo, "diff", "--name-only", "-z", "--no-renames", tested, against,
+                       "--", ".", ":(exclude)agents")
+    if rc != 0:
+        res["error"] = err or "git diff rc=%d" % rc
+        return res
+    res["non_agents"] = _split_z(out)
+    rc, out, err = git(repo, "diff", "--name-only", "-z", "--no-renames", tested, against, "--", "agents")
+    if rc != 0:
+        res["error"] = err or "git diff (agents) rc=%d" % rc
+        return res
+    res["agents"] = _split_z(out)
+    res["subtrees"] = [{"path": p, "against": _oid_at(repo, against, p), "tested": _oid_at(repo, tested, p)}
+                       for p in CODE_PATHS]
+    res["status"] = "differs" if res["non_agents"] else "equal"
+    return res
+
+
+_CLEARED = ("MERGE", "MERGE-VERIFY-FIRST")
+
+
+def planned_block(plan):
+    """What the plan cleared, what it refused, and the tree to verify: the landing check's input.
+
+    `tree` is the preview of the LAST cleared tip. Previews are chained, so it is the cumulative
+    result of merging every cleared tip in plan order onto `pre`."""
+    cleared = [t for t in plan["tips"] if t["verdict"] in _CLEARED]
+    refused = [{"ref": t["ref"], "tip": t["tip"], "verdict": t["verdict"]}
+               for t in plan["tips"] if t["verdict"] not in _CLEARED]
+    refused += [{"ref": h["ref"], "tip": h["tip"], "verdict": "HELD"} for h in plan["held"]]
+    return {"pre": plan["head"],
+            "merge": [{"ref": t["ref"], "tip": t["tip"], "verdict": t["verdict"]} for t in cleared],
+            "refused": refused,
+            "tree": cleared[-1]["preview"]["tree"] if cleared else None,
+            "verify_first": any(t["verdict"] == "MERGE-VERIFY-FIRST" for t in cleared)}
+
+
+def admission_of(repo, tested_arg, planned_tree):
+    """Is the tree this plan would merge the tree somebody already verified? A tip that arrives
+    between a verification and the merges rides on that verification when it changes no path
+    outside agents/, and is verified again when it does (g-306-284 it508)."""
+    a = {"given": tested_arg, "tested": resolve_tree(repo, tested_arg), "status": "error", "paths": [], "error": ""}
+    if a["tested"] is None:
+        a["error"] = "%r does not resolve to a tree" % (tested_arg,)
+    elif planned_tree is None:
+        a["status"] = "n/a"
+    else:
+        cc = code_check(repo, a["tested"], planned_tree)
+        a.update(status=cc["status"], paths=cc["non_agents"], error=cc["error"])
+    return a
+
+
 def _default_retire_gate(repo, ref, now):
     """What `--retire`'s independent-signal gate says about this ref, read WITHOUT the origin
     reads: --retire re-reads those inside its own call (guard-5952) and stays the authority.
@@ -387,7 +483,7 @@ def _default_retire_gate(repo, ref, now):
         return {"verdict": "CARRY", "code": "gate-error", "line": "CARRY gate-error: " + type(e).__name__}
 
 
-def build_plan(repo, refs_doc, audit_py, now=None, retire_gate=None):
+def build_plan(repo, refs_doc, audit_py, now=None, retire_gate=None, tested_tree=None):
     now = time.time() if now is None else now
     head = rev_commit(repo, "HEAD")
     tips, held, unreadable, others = partition(repo, refs_doc)
@@ -426,6 +522,9 @@ def build_plan(repo, refs_doc, audit_py, now=None, retire_gate=None):
                     "gate": ask(repo, r["ref"], now)})
     plan["head_end"] = rev_commit(repo, "HEAD")
     plan["head_moved"] = plan["head_end"] != head
+    plan["planned"] = planned_block(plan)
+    if tested_tree is not None:
+        plan["admission"] = admission_of(repo, tested_tree, plan["planned"]["tree"])
     counts = {v: 0 for v in RANK}
     for t in plan["tips"]:
         counts[t["verdict"]] += 1
@@ -486,6 +585,26 @@ def render(plan):
             out.append("  %s tip=%s age=%s gate: %s" % (
                 c["ref"], c["tip"][:12], "?" if c["tip_age_min"] is None else "%dmin" % c["tip_age_min"],
                 c["gate"]["line"]))
+    pl = plan["planned"]
+    if pl["merge"]:
+        out.append("planned merge: %d tip(s) in plan order, chained preview tree %s%s" % (
+            len(pl["merge"]), pl["tree"],
+            "; verify THIS tree before the first merge (a tip reads MERGE-VERIFY-FIRST)" if pl["verify_first"] else ""))
+    adm = plan.get("admission")
+    if adm:
+        if adm["status"] == "equal":
+            out.append("tested-tree check: the planned tree has the SAME content outside agents/ as the tested tree %s: "
+                       "the planned tips ride on that verification" % adm["tested"][:12])
+        elif adm["status"] == "differs":
+            out.append("tested-tree check: the planned tree DIFFERS from the tested tree %s in %d path(s) outside agents/ "
+                       "(%s): verify the planned tree again before the first merge" % (
+                           adm["tested"][:12], len(adm["paths"]), _names(adm["paths"])))
+        elif adm["status"] == "n/a":
+            out.append("tested-tree check: no tip is planned, so there is nothing to compare with the tested tree")
+        else:
+            out.append("tested-tree check: UNMEASURED (%s): do not treat the planned tips as verified" % adm["error"])
+    if plan.get("saved_to"):
+        out.append("plan saved: %s (after the merges: --drain --landed --plan that file)" % plan["saved_to"])
     ready = sum(1 for c in plan["retire_candidates"] if c["gate"]["verdict"] == "RETIRE")
     out.append("drain plan: %d tip(s): MERGE=%d MERGE-VERIFY-FIRST=%d CARRY=%d STOP=%d | held=%d unreadable=%d | "
                "retire-candidates=%d (gate RETIRE=%d) | base fresh=%s behind=%s ahead=%s | pin refs=%s sha256:%s | HEAD %s" % (
@@ -496,6 +615,121 @@ def render(plan):
     return out
 
 
+def _row_ok(r):
+    return (isinstance(r, dict) and str(r.get("ref") or "").startswith("refs/workers/")
+            and bool(OID_RE.match(str(r.get("tip") or ""))))
+
+
+def landed(repo, doc, tested_override=None):
+    """The landing check -> a dict whose `verdict` is LANDED AS PLANNED, NOT AS PLANNED or UNMEASURED.
+
+    Read-only. Three things must hold, each read from git and none taken from the caller's account
+    of what was done: every tip the plan cleared is an ancestor of HEAD; no tip the plan refused
+    was merged (one origin/main also holds arrived by a pull, which is not the reducer's act); and
+    every path outside agents/ equals the tested tree, so the code that would deploy is the code
+    that was verified. A read that failed is UNMEASURED, never a pass."""
+    reasons = []
+
+    def add(code, verdict, text):
+        reasons.append({"code": code, "verdict": verdict, "text": text})
+
+    pl = doc.get("planned") if isinstance(doc, dict) else None
+    res = {"verdict": "UNMEASURED", "reasons": reasons, "head": rev_commit(repo, "HEAD"), "pre": None,
+           "tested": None, "merge_total": 0, "merge_landed": 0, "refused_total": 0, "refused_merged": [],
+           "code": None}
+    if not (isinstance(pl, dict) and OID_RE.match(str(pl.get("pre") or "")) and isinstance(pl.get("merge"), list)
+            and isinstance(pl.get("refused"), list) and all(_row_ok(r) for r in pl["merge"] + pl["refused"])):
+        add("plan-unusable", "UNMEASURED", "the plan file has no usable 'planned' block (save one with "
+            "--drain --save FILE): nothing was compared")
+        return res
+    head = res["head"]
+    res.update(pre=pl["pre"], merge_total=len(pl["merge"]), refused_total=len(pl["refused"]))
+    if doc.get("head_moved"):
+        add("plan-head-moved", "UNMEASURED", "the plan recorded HEAD moving while it planned, so its HEAD and its "
+            "tree are not one snapshot: re-plan")
+    if head is None:
+        add("head-unresolved", "UNMEASURED", "HEAD does not resolve in this repository")
+    else:
+        pre_anc = _is_ancestor(repo, pl["pre"], head)
+        if pre_anc is False:
+            add("pre-not-ancestor", "NOT AS PLANNED", "the plan's HEAD %s is not an ancestor of HEAD now (%s): HEAD was "
+                "reset or moved onto another line since the plan" % (pl["pre"][:12], head[:12]))
+        elif pre_anc is None:
+            add("pre-unreadable", "UNMEASURED", "could not tell whether the plan's HEAD %s is an ancestor of HEAD"
+                % pl["pre"][:12])
+        for r in pl["merge"]:
+            a = _is_ancestor(repo, r["tip"], head)
+            if a is True:
+                res["merge_landed"] += 1
+            elif a is False:
+                add("tip-not-landed", "NOT AS PLANNED", "planned tip %s (%s) is not an ancestor of HEAD: it was not "
+                    "merged. Merge it, or re-plan if you chose to carry it" % (r["ref"], r["tip"][:12]))
+            else:
+                add("tip-unreadable", "UNMEASURED", "could not tell whether planned tip %s (%s) is an ancestor of HEAD"
+                    % (r["ref"], r["tip"][:12]))
+        for r in pl["refused"]:
+            a = _is_ancestor(repo, r["tip"], head)
+            if a is None:
+                add("refused-unreadable", "UNMEASURED", "could not tell whether refused tip %s (%s) is an ancestor of "
+                    "HEAD" % (r["ref"], r["tip"][:12]))
+            elif a and _is_ancestor(repo, r["tip"], "refs/remotes/origin/main") is not True:
+                res["refused_merged"].append(r["ref"])
+                add("refused-tip-merged", "NOT AS PLANNED", "the plan refused %s (%s, %s) and it is now an ancestor of "
+                    "HEAD that origin/main does not hold: it was merged against the plan. Read what it brought before "
+                    "the push" % (r["ref"], r["verdict"], r["tip"][:12]))
+    given = tested_override or pl.get("tree")
+    if given:
+        res["tested"] = resolve_tree(repo, given)
+        if res["tested"] is None:
+            add("tested-unresolved", "UNMEASURED", "the tested tree %r does not resolve in this repository (a plan's "
+                "tree is an unreferenced object: re-plan if it was collected)" % (given,))
+    elif pl["merge"]:
+        add("no-tested-tree", "UNMEASURED", "the plan cleared tips but names no tree to compare")
+    if res["tested"] and head:
+        cc = res["code"] = code_check(repo, res["tested"], head)
+        if cc["status"] == "differs":
+            add("code-differs", "NOT AS PLANNED", "%d path(s) outside agents/ differ from the tested tree %s: %s. The "
+                "code that would deploy is not the code that was verified: verify again, or account for the "
+                "difference, before the push" % (len(cc["non_agents"]), res["tested"][:12], _names(cc["non_agents"])))
+        elif cc["status"] == "error":
+            add("code-unmeasured", "UNMEASURED", "the comparison with the tested tree failed (%s)" % cc["error"])
+    res["verdict"] = max((r["verdict"] for r in reasons), key=LAND_RANK.get, default="LANDED AS PLANNED")
+    return res
+
+
+def render_landed(res):
+    cc = res["code"]
+    measured = cc is not None and cc["status"] != "error"
+    out = ["drain landing check (READ-ONLY): HEAD %s, plan HEAD %s, tested tree %s" % (
+        (res["head"] or "unresolved")[:12], (res["pre"] or "unresolved")[:12], (res["tested"] or "none")[:12])]
+    for r in res["reasons"]:
+        out.append("  - %s: %s" % (r["code"], r["text"]))
+    out.append("drain landed: %s | planned tips merged %d/%d | refused tips merged %d/%d | paths outside agents/ "
+               "differing from the tested tree: %s | subtrees %s | agents paths differing: %s | HEAD %s" % (
+                   res["verdict"], res["merge_landed"], res["merge_total"], len(res["refused_merged"]),
+                   res["refused_total"], len(cc["non_agents"]) if measured else "not compared",
+                   " ".join("%s=%s" % (s["path"], "EQUAL" if s["against"] == s["tested"] else "DIFFER")
+                            for s in cc["subtrees"]) if measured else "not compared",
+                   len(cc["agents"]) if measured else "not compared", (res["head"] or "unresolved")[:12]))
+    return out
+
+
+def _save_json(doc, path):
+    """Write `doc` atomically (a temp file beside it, then os.replace) -> "" or why it failed."""
+    tmp = "%s.tmp-%d" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(doc, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+        return ""
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return str(e)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -504,7 +738,23 @@ def main(argv=None):
     p.add_argument("--refs-json", required=True)
     p.add_argument("--audit-py", required=True)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--tested-tree")
+    p.add_argument("--save")
+    lp = sub.add_parser("landed")
+    lp.add_argument("--repo", required=True)
+    lp.add_argument("--plan", required=True)
+    lp.add_argument("--tested-tree")
+    lp.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.cmd == "landed":
+        try:
+            saved = json.loads(open(args.plan, "rb").read().decode("utf-8"))
+        except (OSError, ValueError) as e:
+            print("drain landed REFUSED: the plan file did not parse (%s); nothing was compared" % e, file=sys.stderr)
+            return 2
+        res = landed(args.repo, saved, args.tested_tree)
+        print(json.dumps(res, sort_keys=True) if args.json else "\n".join(render_landed(res)))
+        return LAND_RC[res["verdict"]]
     try:
         raw = sys.stdin.buffer.read() if args.refs_json == "-" else open(args.refs_json, "rb").read()
         doc = json.loads(raw.decode("utf-8"))
@@ -513,8 +763,15 @@ def main(argv=None):
     except (OSError, ValueError) as e:
         print("drain plan REFUSED: the --json report did not parse (%s); nothing was planned" % e, file=sys.stderr)
         return 2
-    plan = build_plan(args.repo, doc, args.audit_py)
+    plan = build_plan(args.repo, doc, args.audit_py, tested_tree=args.tested_tree)
+    save_err = _save_json(plan, args.save) if args.save else ""
+    if args.save and not save_err:
+        plan["saved_to"] = os.path.abspath(args.save)
     print(json.dumps(plan, sort_keys=True) if args.json else "\n".join(render(plan)))
+    if save_err:
+        print("drain plan NOT SAVED to %s (%s): the landing check has nothing to read" % (args.save, save_err),
+              file=sys.stderr)
+        return 2
     return 0
 
 

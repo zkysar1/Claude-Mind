@@ -473,7 +473,7 @@ close_review_gate:
   # it had written 257 verdicts by 2026-10-06. The flag STAYS OFF anyway, for measured
   # reasons that replace that one (guard-3503). This block is their one home: the gate
   # docstring, iteration-close.sh, coordination.md and gates.yaml point here.
-  # MEASURED 2026-10-06 (alpha, hostname cc-14, ) over the live queue's 209
+  # MEASURED 2026-10-06 (alpha, ) over the live queue's 209
   # non-recurring closes of 10-03..10-06: 178 were tier 2, and 165 of those had no
   # independent APPROVE when they closed, so enabling now would refuse about 93% of
   # tier-2 closes. Four things must land first:
@@ -505,7 +505,7 @@ close_review_gate:
   # population — the high tier is known to flag at least one legitimate close
   # (, "do not reopen this goal"). Refusal-with-context, never a hard
   # deny; and do NOT widen the detector to raise its yield (guard-2201).
-  # MEASURED (, zeta cc-02 2026-09-04): note-marker refusal rate = 0/448
+  # MEASURED (, zeta 2026-09-04): note-marker refusal rate = 0/448
   # = 0.0% at the gate's own HIGH-confidence threshold over the live completed
   # population (86 carry a marker at some confidence, 0 at high --  no
   # longer flags). Precondition (measure the rate first) is now SATISFIED green
@@ -528,7 +528,7 @@ close_review_gate:
   # skips them, reading the closer's BODY_ROLE (). Read by core/scripts/close-review-queue.py
   # (`list` ranks the unreviewed ones, `stats` gives the pass rate per role); the reviewer is the recurring
   # world goal that drains the queue. Why after and not blocking: a lesser-model Body
-  # handles a refused close by passing the override (measured 2026-09-23, zc-02 on the
+  # handles a refused close by passing the override (measured 2026-09-23, a worker box on the
   # uncommitted-work gate), and a refusal it cannot override stalls it on a branch the
   # worker loop does not have — reviewing after keeps the Body untouched and still puts a
   # stronger reader on every closure; a REJECT files a Fix goal (fix-forward).
@@ -734,76 +734,6 @@ exploration_mode:
     - tree_encoding                       # Knowledge encoded regardless of outcome
     - pattern_signatures                  # Patterns still matched and recorded
 
-# --- LIGHTWEIGHT GOAL MODE (; design ) ---
-# PRE-execution trivial-goal classifier. core/scripts/trivial-goal-classify.py
-# predicts whether a goal is TRIVIAL (no learning worth extracting) so Phase 4
-# can skip the ~17 ceremony sub-phases in the Phase 3.9-4.5 window (intelligent
-# retrieval, mid-exec drift/chunk encoding, episode chaining, causal-enabler
-# scan, experience archival, knowledge reconciliation). COMPLEMENTARY to the
-# POST-execution `routine` outcome_class (skips 4.25/6) and recurring-close.sh
-# (collapses 5/8/9.5/10) — this is the only mechanism that reaches the pre/mid/
-# immediate-post band, because it fires BEFORE execution.
-#
-# A goal is "trivial" ONLY when ALL THREE booleans hold (conservative AND-gate);
-# ANY uncertainty or error -> "full". Asymmetric risk is the decisive constraint:
-# a false-negative (trivial treated as full) costs only overhead, but a
-# false-positive (real goal treated as trivial) skips learning and is recoverable
-# only via the Phase-4-post escape hatch — so every ambiguity resolves to "full".
-#   1. empty_verification_checks — verification null OR checks empty
-#   2. no_diff_expected — explicit produces_diff:false, OR skill matches a
-#      pure_action_skills substring, OR category in action_only_categories.
-#      NEVER inferred from a code/framework/analysis category.
-#   3. no_retrieval_call — explicit retrieval:none, OR pure-action skill.
-#
-# `enabled` DEFAULTS OFF (: ship a behavior-changing factor flag-gated,
-# validate before activating). With enabled:false the classifier returns "full"
-# for every goal — byte-identical to pre-change loop behavior. Flip to true only
-# after an A/B / validation pass. Allowlists are domain-tunable (mirrors
-# class_balance.targets) — a domain extends them via world/config/aspirations.yaml.
-lightweight_mode:
-  enabled: false                    # master gate. Validated 2026-06-13 (g-305-16): kept OFF
-                                    # because INERT, not unsafe. With --assume-enabled, 0 of 1668
-                                    # recurring+completed goals classify trivial. Binding constraint is
-                                    # no_retrieval_call (boolean 3): NO goal sets retrieval:"none" /
-                                    # produces_diff:false, and no goal's skill-field matches a
-                                    # pure_action_skills substring. action_only_categories (boolean 2)
-                                    # CANNOT overcome boolean 3, so populating it is a no-op today.
-                                    # Flip ON only after the activation gap is closed (goals adopt the
-                                    # explicit-trivial fields, or boolean 3 gains a category path). See
-                                    # the  follow-up. ( ship-OFF-validate-enable pattern)
-                                    #  DECISION (2026-06-15, zeta): activation gap CLOSED by
-                                    # decision, not by flipping ON. Live-corpus repro (1840 active goals):
-                                    # b1=1723 pass, b2=0, b3=0 -> 0 trivial. Refines : b2 ALSO 0
-                                    # today (not just b3) -- both blocked by the same unpopulated metadata
-                                    # (retrieval=<absent> + produces_diff=<absent> on all 1723 empty-checks
-                                    # goals; skill=None on 1683, and the 40 with skill match 0 pure-action).
-                                    # Path (b) extend-boolean-3-to-category = REJECT (weakens the asymmetric-
-                                    # risk explicit-opt-in judgment guard -- the decisive design constraint).
-                                    # Path (c) align-pure_action_skills = REJECT (void: pure-action goals
-                                    # carry skill=None via forged-skill resolution; 0 corpus matches).
-                                    # Path (a) explicit per-goal retrieval:"none"/produces_diff:false (auto-
-                                    # stamp at goal-create) is the ONLY design-preserving route, but DEFERRED:
-                                    # the genuinely-trivial cohort is <=8 goals, all recurring -> already
-                                    # covered by recurring-close.sh (5/8/9.5/10) + routine (4.25/6); the only
-                                    # marginal gain is the Phase 3.9-4.5 band on those <=8, not worth a goal-
-                                    # create auto-stamp build now. Revisit (a) when the trivial cohort grows.
-                                    # Full trace: agents/zeta/experience/exp-. (rb-222: activate the
-                                    # existing explicit-field mechanism; don't add inference paths.)
-  pure_action_skills:               # skill-name substrings (case-insensitive) treated as pure-action
-    - notify
-    - health
-    - presence
-    - inbox
-  action_only_categories: []        # category names that are pure-action (no diff, no retrieval).
-                                     # Empty default = category inference disabled (explicit goal
-                                     # fields only); domain supplies monitoring/notification categories.
-  never_trivial_categories:         # asymmetric-risk denylist — these NEVER classify trivial even if
-                                     # the three booleans somehow hold (defense-in-depth for code/learning work)
-    - framework-architecture
-    - framework-engineering
-    - framework-meta
-    - framework-maintenance
-
 # --- STRATEGIC SCAN (Environmental Observation) ---
 # ── Per-runner capability filter () ──
 # Declares what THIS box can do, so goal-selector drops candidates whose explicit
@@ -908,10 +838,10 @@ fresh_eyes_review:
   # (`**/session/`) makes BOX-LOCAL, while the counter it is diffed against
   # sums the SHARED world queues (fresh-eyes-cadence-check.py:68-105). So one
   # AGENT moving between boxes carries no stamp with it: measured 2026-09-11,
-  # alpha read diff=785 against goal_cadence=25 on cc-14 (31x over, gate
+  # alpha read diff=785 against goal_cadence=25 on box A (31x over, gate
   # permanently open) having already fired four times that day on two other
   # boxes. THREE boxes, one agent, one afternoon, three different gate
-  # readings — cc-14 diff=785 (31x), desktop-host diff=8 (under), cc-04
+  # readings — box A diff=785 (31x), desktop-host diff=8 (under), box C
   # diff=59 (2.36x, fresh-eyes N=157) — is the spread this paragraph predicts,
   # and it is why no single box's reading can be quoted as "the" cadence state.
   # It fails OPEN — more ritual, never less, so no error and no alarm.
@@ -1050,7 +980,7 @@ l1_skew_check:
   # (). Structurally this looks like the guard-718 shared-resource
   # class: it reviews the world-level L1 taxonomy, it SELF-ACTS (--post-board),
   # and it carries the tightest cadence here, so N agents could each post about
-  # one shared tree. MEASURED 2026-09-07 (alpha, cc-07) before changing it:
+  # one shared tree. MEASURED 2026-09-07 (alpha) before changing it:
   # duplicate rate is ZERO — 7,296 coordination messages over 10 days
   # (2026-08-28 -> 2026-09-07) carry 0 posts tagged l1-skew or tree-taxonomy,
   # positive-controlled (the same query+parser returns 5 for type=finding).
@@ -1106,7 +1036,7 @@ l1_skew_check:
 # WHY IT NEEDS A CADENCE AT ALL. The population is already emitted every single
 # iteration by stranded-claim-sweep.py, and it still reads as HEALTH — the
 # headline is `scanned=346 / kept=346 / released=0`, and a 100%-kept sweep looks
-# cleaner than a partial one. Measured 2026-08-15 (zeta, cc-02): 338
+# cleaner than a partial one. Measured 2026-08-15 (zeta): 338
 # completed-not-closed, up from 305 on 08-14, while every iteration printed that
 # reassuring line. The triage script existed from 2026-08-15T14:22 with ZERO call
 # sites anywhere in the tree — the only reference was a suggestion string in the
@@ -1183,7 +1113,7 @@ scar_tissue_check:
 # scar_tissue_check above and l1_skew_check.
 #
 # WHY IT EXISTS: the detector () shipped with ZERO callers and was
-# hand-run exactly once. Measured 2026-08-21 (echo, cc-03) at wiring time:
+# hand-run exactly once. Measured 2026-08-21 (echo) at wiring time:
 # active_guardrails=4318, actionable=58, novel=58 — against the 1969/12 recorded
 # at that single hand-run. The corpus more than DOUBLED and actionable findings
 # rose 4.8x, entirely unobserved, which is the reclaim-routed-work anti-pattern
@@ -1353,7 +1283,7 @@ recurring:
                                   # weight). 4.0 default bounds asymmetry while
                                   # preserving relative ordering up to ~3x overdue.
                                   # KNOWN, DELIBERATELY UNFIXED (, measured
-                                  # 2026-07-30 cc-04): the hard clamp binds at elapsed
+                                  # 2026-07-30): the hard clamp binds at elapsed
                                   # 3.17x interval while the starvation predicate starts
                                   # at 2.00x, so 16 of 21 starved rows — spanning 5.1x to
                                   # 78.7x overdue — all scored the identical +3.20 and the
@@ -1631,7 +1561,7 @@ per_goal_saturation:
                                   # aspirations-store window ( F-2). 
                                   # repointed load_recent_class_completions at the store,
                                   # which carries at most ONE completion marker per goal
-                                  # id — measured 2026-08-27 (zeta, cc-02): 948 dated
+                                  # id — measured 2026-08-27 (zeta): 948 dated
                                   # entries, 948 distinct ids, 0 duplicates, against an
                                   # unfiltered population of 3130. The journal it replaced
                                   # carried one entry PER FIRING, so this knob's usable
@@ -1974,7 +1904,7 @@ starvation_boost:
 # that event into rank.
 pull_boost:
   enabled: true             # no-regression comes from the pull_signal REQUIREMENT (~no goal carries one), not from this flag
-  boost: 4.0                # MEASURED, not picked: exploration_noise is ~U(0, 1.210) over 99.6% of candidates (cc-07, 1163 candidates, 2026-08-17), and the acceptance bar is beating a top substantive 2 points up — so the boost must clear 2 + 1.210 = 3.21 (guard-1895 (2): sizing against the deterministic deficit instead of the NOISE WIDTH is what makes a scorer fix look real and do nothing). Kept BELOW directive_boost's 4.5 raw max so a fresh USER directive still outranks a machine-set pull.
+  boost: 4.0                # MEASURED, not picked: exploration_noise is ~U(0, 1.210) over 99.6% of candidates (1163 candidates, 2026-08-17), and the acceptance bar is beating a top substantive 2 points up — so the boost must clear 2 + 1.210 = 3.21 (guard-1895 (2): sizing against the deterministic deficit instead of the NOISE WIDTH is what makes a scorer fix look real and do nothing). Kept BELOW directive_boost's 4.5 raw max so a fresh USER directive still outranks a machine-set pull.
   max_age_hours: 24.0       # SAFETY VALVE, load-bearing: measured against coordination_merge._merge_goal, a one-sided SET survives cross-box merge (good) but CLEAR-BY-KEY-REMOVAL is RESURRECTED and CLEAR-BY-NULL loses on a same-or-older last_modified (seconds resolution — a same-second tie is reachable). Without an age bound a lost clear pins the goal at rank 1 forever, which is worse than the starvation being fixed.
   carrier_consumer_goal: g-306-284   # the FIRST consumer, and the one both shipped producers stamp
                             # (worker-loop Phase 3.8 via `pull-signal-set.sh --if-carrier-content`, and
@@ -1985,8 +1915,8 @@ pull_boost:
                             # the wrong record.
 
 fan_in_boost:
-  enabled: true             # no-regression comes from the blocked_by REQUIREMENT (a goal nothing waits on gets no map entry and is scored byte-identically), not from this flag
-  per_dependent: 1.2        # MEASURED, not picked: weighted exploration_noise is ~U(0, 1.220) over 100% of candidates (cc-07, 1368 candidates, 2026-08-28). The acceptance bar is a goal with 3 HIGH dependents outranking a SAME-PRIORITY lane goal, whose deterministic deficit is ~0, so the boost need only clear the NOISE WIDTH: 3 x 1.2 = 3.6 clears 1.220 about threefold (guard-1895 (2)).
+  enabled: true             # no-regression comes from the EDGE REQUIREMENT, a blocked_by id or a goal_completed_after precondition (g-115-11884): a goal nothing waits on gets no map entry and is scored byte-identically, whatever this flag says
+  per_dependent: 1.2        # MEASURED, not picked: weighted exploration_noise is ~U(0, 1.220) over 100% of candidates (1368 candidates, 2026-08-28). The acceptance bar is a goal with 3 HIGH dependents outranking a SAME-PRIORITY lane goal, whose deterministic deficit is ~0, so the boost need only clear the NOISE WIDTH: 3 x 1.2 = 3.6 clears 1.220 about threefold (guard-1895 (2)).
   cap: 4.0                  # holds the total BELOW directive_boost's 4.5 raw max so a fresh USER directive still outranks a machine-derived fan-in — the same ordering argument pull_boost and starvation_boost make for their own 4.0. NOTE the guard-1895 (3) tradeoff accepted here: at >=4 HIGH dependents the lift saturates, so intra-cohort order above the cap is decided by the terms below it rather than by degree of fan-in. That is deliberate — an uncapped graph term would outrank a user directive, which is worse.
   priority_weights:         # what one LIVE dependent is worth, by ITS priority. Only non-terminal dependents count, so the lift decays structurally as they close — no signal to clear, hence no lost-clear failure mode and no max_age valve needed (contrast pull_boost).
     HIGH: 1.0
@@ -2191,7 +2121,7 @@ quiescence_gate:
 # that state fell through to the immediate deadman-pair re-entry — the synchronous
 # Skill(aspirations) beats the 600s wakeup every iteration — so the loop spun at
 # full LLM speed re-deriving "nothing to do", burning tokens with no backoff
-# (observed 2026-07-13 on cc-04). quiescence_gate handles all-blocked-WITH-refs;
+# (observed 2026-07-13 on a fleet box). quiescence_gate handles all-blocked-WITH-refs;
 # this handles honestly-nothing-to-do-but-not-formally-blocked. Layer 3
 # (-c) routes the dry case to the interruptible-sleep bg terminal (the
 # same mechanism quiescence uses) and DROPS the synchronous re-entry (that
@@ -2298,8 +2228,8 @@ idle_supply:
 # When a single recurring goal hits cargo_cult_threshold, redirect to a
 # batch sweep instead of filing a per-goal Idea. The sweep evaluates EVERY
 # recurring goal in one pass (world + agent queues) and emits ONE ranked
-# Idea — collapses symptom-chasing into a single calibration. Dedupe gates
-# re-filing when a recent batch Idea is still outstanding.
+# Idea — collapses symptom-chasing into a single calibration. The detector's
+# own dedup (audit_all_batch_dedup_hours below) gates re-filing.
 #
 # Set batch_audit_dedupe_hours: 0 to disable the batch mode entirely and
 # fall back to the legacy per-goal Idea path. See
@@ -2316,12 +2246,14 @@ cargo_cult:
                                   # all suppress the identical 2 of 134 rows. Re-measure the band
                                   # before changing. 0 disables (zero-delta rows stay suppressed
                                   # by the explicit proposed<=interval check above it).
-  batch_audit_dedupe_hours: 24    # caller-side (recurring-close.sh) suppress: filters pending/in-progress only
-  # Self-side temporal dedup (): cargo-cult-detector.py audit_all() suppresses
-  # emission when ANY batch goal (regardless of status — completed/skipped/expired included)
-  # was created within this window. Defense-in-depth against the caller-side gap that let
-  # three duplicate batches land in 4 iterations during bravo session 58 (,
-  # , ). Set 0 to disable; default 72h spans typical recurring-cycle period.
+  batch_audit_dedupe_hours: 24    # > 0 selects batch mode in recurring-close.sh; the value is
+                                  # unread since  removed that caller's own dedup
+  # The one batch dedup (): cargo-cult-detector.py _recent_audit_all_batch
+  # suppresses emission while a batch goal is OPEN at any age (pending, in-progress,
+  # blocked, candidate), or was CREATED within this window whatever its status
+  # (: three batches in 4 iterations, bravo session 58: , ,
+  # ), or was CLOSED within it, so a new batch cannot re-propose what the
+  # last one just decided. Set 0 to disable; 72h spans a typical recurring cycle.
   audit_all_batch_dedup_hours: 72
   # Chronic-low lifetime-hit-rate detection (). The consecutive_routine
   # trigger above misses a goal that is chronically-but-INTERMITTENTLY low-signal
@@ -2607,7 +2539,7 @@ runner_heartbeat:
   # direction from every other invariant in this block (which require the
   # cross-machine value to EXCEED the local one), because this threshold governs
   # when the OWNER yields, not when a PEER may seize. Before 2026-08-05
-  # T_stepdown was effectively INFINITY: cc-04 lost its claim at 14:38 and kept
+  # T_stepdown was effectively INFINITY: one box lost its claim at 14:38 and kept
   # executing as reducer for 2.5+ hours while two other bodies acquired it, and
   # split-brain was avoided by luck, not by the mechanism.
   # 1950 = 3900/2, deliberately EQUAL to the escalation threshold heartbeat-tick.sh
@@ -2733,11 +2665,11 @@ reducer_promotion:
   # 2026-09-07 quiet-window kill-test lane --  outcome 3, runbook §2):
   # the long-lived lxc containers on zakbox1 that carry THIS world's Mind checkout
   # and were observed as live fleet Bodies on 2026-09-06 (fleet-live-bodies.sh),
-  # plus cc-10 (the agent-agnostic rehearsal box the runbook was rehearsed on).
-  # Ids are the runner-claim `machine_id` strings (short hostnames, e.g. 'cc-04').
+  # plus a fleet box (the agent-agnostic rehearsal box the runbook was rehearsed on).
+  # Ids are the runner-claim `machine_id` strings (short hostnames, e.g. 'box-a').
   # Deliberately OFF the list: laptop-host / desktop-host (sleep, WSL),
-  # zakpod1 (GPU host, no Mind), cc-06 / cc-11 / cc-12 (ZDS world), zc-0N (no
-  # checkout), cc-14 (not observed as a fleet Body; add when it hosts one).
+  # zakpod1 (GPU host, no Mind), three ZDS-world boxes, zc-0N (no
+  # checkout), one box not observed as a fleet Body (add it when it hosts one).
   # Populating this arms NOTHING: G1 `enabled` stays false and G2
   # `fence_verified_at` stays null; it only lets kill-test 2's dry_run() reach
   # G3/G4/G6 and produce evidence.
@@ -2797,8 +2729,8 @@ reducer_promotion:
 # ------------------------------------------------------------------
 # Nothing monitored per-box git divergence or host disk until 2026-08-14. Both
 # holes were found the same way — an operator asked a question. Measured
-# 2026-08-13: cc-07 forked at 342 ahead since 2026-08-08; cc-08 accumulated 223
-# main-bound commits in 3 days; cc-03 sat DORMANT 163 behind with no heal path
+# 2026-08-13: one box forked at 342 ahead since 2026-08-08; a second accumulated 223
+# main-bound commits in 3 days; a third sat DORMANT 163 behind with no heal path
 # (0 ahead, 0 dirty, so nothing ever fired). Companion: zakbox1 reached 90% of
 # 905G with 450G of policy-retained .history payload, equally invisible.
 #
@@ -2812,16 +2744,24 @@ git_drift:
   # ordinary in-flight work never trips it, low enough to catch a fork the day
   # it starts rather than at 342. Env: GIT_DRIFT_AHEAD.
   ahead_threshold: 25
+  # Priority of the filed goal (). HIGH for a behind or disk breach
+  # and for ahead at this multiple of ahead_threshold or more; MEDIUM below it
+  # and for a carrier-only breach. Measured 2026-10-28: 13 of 17 filings in 7
+  # days were ahead 26-32 against >25, every one HIGH, and a HIGH filing is born
+  # pending (9808d5ab1f), so the mild band reached every selector. When an open
+  # MEDIUM goal's box crosses into the band, the goal is raised to HIGH in place.
+  # Env: GIT_DRIFT_AHEAD_HIGH_MULTIPLE.
+  ahead_high_multiple: 2
   # Commits on origin/main this box has not merged. Deliberately LOOSER than
   # ahead: being behind is normal between pulls and self-heals at the next
-  # launch, whereas being ahead needs a human or a push. 50 catches the cc-03
+  # launch, whereas being ahead needs a human or a push. 50 catches the
   # dormant-box class (163 behind, no loop, no heal) without firing on a box
   # that simply has not pulled for an hour. Env: GIT_DRIFT_BEHIND.
   behind_threshold: 50
   # Commits on a LIVE Body's refs/workers/<agent>/<sid> carrier that are not
   # reachable from origin/main. worker-ref-consume.sh is report-only with no
   # scheduled caller ( owns the cadence), so durable-on-ref work can
-  # sit unlanded indefinitely — measured 58-318 across 6 refs on cc-02.
+  # sit unlanded indefinitely — measured 58-318 across 6 refs on a fleet box.
   # ONLY live Bodies count: a CLOSED body's ref is frozen history by design and
   # counting it is the false positive the first draft of  fell into.
   # Env: GIT_DRIFT_UNCONSUMED.
@@ -2829,7 +2769,7 @@ git_drift:
   # Host filesystem holding PROJECT_ROOT, as df reports Use% — used/(used+free),
   # which EXCLUDES root-reserved blocks and is therefore the number a human sees
   # and the more conservative of the two. (used/total is ~4 points lower on a
-  # default ext4; on cc-02 2026-08-14 that is 92% vs 88%.) 80 leaves room to act
+  # default ext4; on a fleet box 2026-08-14 that is 92% vs 88%.) 80 leaves room to act
   # before writes start failing. Env: GIT_DRIFT_DISK_PCT.
   disk_used_pct_threshold: 80
   # ...AND fewer than this many GiB actually free. BOTH must hold before disk
@@ -2853,6 +2793,15 @@ git_drift:
   # because a fetch that races a partner's push can read one transient spike.
   # Env: GIT_DRIFT_TICKS_TO_FILE.
   ticks_to_file: 2
+  # The clear mark, as a fraction of each threshold (). The goal is
+  # retired only once ahead, behind and live-carrier depth are all at or below
+  # threshold x clear_ratio. Between the mark and the threshold the open goal is
+  # held and the breach streak restarts. With one threshold for both directions
+  # the probe retired its goal on the first tick under it, so a box hovering
+  # there filed again at each crossing (one box: ahead 28, 26, 26, three goals).
+  # Disk keeps its two-condition test and has no clear band. 1 restores the
+  # single threshold. Env: GIT_DRIFT_CLEAR_RATIO.
+  clear_ratio: 0.8
   # Re-validation cadence for the probe's `fired` latch. `fired` is written only
   # in the CLEARED branch, so while a breach PERSISTS it never takes the negative
   # (guard-4870: a store written ONLY inside its own fire condition is a latch).
@@ -3105,7 +3054,7 @@ history_vacuum:
   # so a short LOCAL window is safe on the 98%-full disk. null disables
   # retention-drop (orphan-sweep only).
   # 30 -> 7 (2026-08-13, operator-directed): zakbox1 hit 90% of 905G and the
-  # measured cause was THIS window working as configured — cc-04 alone held
+  # measured cause was THIS window working as configured — one box alone held
   # 105G of blobs, 32,284 of 32,326 younger than 30d (~1,600 blobs/~3.5G per
   # day churn), so 4 resident mirrors ≈ 450G of policy-retained payload. A
   # 7-day window keeps a week of instant local restores and caps the fleet
@@ -3170,7 +3119,7 @@ history_vacuum:
 # (aspirations-evict-completed.py) is metric-neutral (census) and merge-safe
 # (evicted_ids tombstones, ) — but it had NO call site and its 45d default
 # delivered 0.02% of the measured saving (). First hand-run
-# 2026-08-14T12:54 (cc-04): world 36.6MB -> 16.6MB, 54% smaller, 4,809 goals;
+# 2026-08-14T12:54: world 36.6MB -> 16.6MB, 54% smaller, 4,809 goals;
 # the store was 54.4 GB/day of whole-object PUT churn () and regrows
 # ~2.9MB/day without a cadence. Daily per-box tick via
 # aspirations-evict-tick.sh at iteration-close (the history_vacuum sibling
@@ -3187,7 +3136,7 @@ history_vacuum:
 # header retracts as "infeasible in practice" (measured 2026-08-11; it had already
 # sent one investigation hunting a store that cannot answer the question). Both
 # false claims were written into these two files three days AFTER that retraction.
-# Measured 2026-08-18 (alpha, cc-04): 6,069 evicted-id tombstones, of which 34
+# Measured 2026-08-18 (alpha): 6,069 evicted-id tombstones, of which 34
 # (0.56%) resolve to a record in aspirations-archive.jsonl. Per
 # archive-before-delete.md step 2 an unverifiable recovery layer is treated as
 # ABSENT; here it is measurably absent. Eviction is a ONE-WAY drop of goal
@@ -3245,7 +3194,40 @@ candidate_tier:
   auto_promote_batch: 5     # starvation fail-safe promotion size
   groom_bite: 20            # candidates per grooming firing
   promote_cap_per_firing: 3
+  promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
   coverage_target_days: 14  # metric (d)
   keep_share_ceiling: 0.176    # ADOPTED 2026-08-31 (bravo) — see 8a
   promote_share_ceiling: 0.182 # ADOPTED 2026-08-31 (bravo) — see 8a
+  # Intake pressure (owner directive 2026-10-28; goal-intake-management.md §3a).
+  # core/scripts/intake_pressure.py measures the world queue's depth in days of
+  # work at the measured completion rate (window: aspirations_eviction.age_days)
+  # into world/readings/intake-pressure.json; intake-pressure-tick.sh refreshes it
+  # from iteration-close. While a fresh reading says `pressured` (depth reached
+  # enter_depth_days and has not yet fallen to exit_depth_days), a new goal whose
+  # origin head is a park origin files as `candidate` unless it is HIGH, names the
+  # user or is a resolve goal, and grooming promotes non-HIGH candidates at most
+  # promote_cap_under_pressure per firing. A reading older than stale_after_hours,
+  # or any problem reading it, means no pressure (I1). Only a literal
+  # `enabled: true` turns it on. parent_aspiration is not a park origin:
+  # create-aspiration stamps it on the seeds of user-directed aspirations too.
+  pressure:
+    enabled: true
+    enter_depth_days: 21
+    exit_depth_days: 14
+    recompute_hours: 6
+    stale_after_hours: 24
+    park_origins: [successor, investigation, program-change-proposal]
+    promote_cap_under_pressure: 0
+    # Focus-lane relief (owner directive 2026-10-29, ). The depth above is the
+    # WHOLE queue's, so a deep pile in one lane held the lanes the owner boosts as hard as
+    # its own. A non-HIGH candidate of a strategic_focus lane is judged on its lane's own
+    # queue instead: it promotes past promote_cap_under_pressure while the lane holds fewer
+    # than lane_floor executable goals or is under enter_depth_days deep, and is held only
+    # while it is both full and deep. A closing lane (non-empty closing_set) relieves its
+    # closing work only. promote_cap_per_firing still binds a relieved promote. lane_floor
+    # mirrors goal-generation-brief.md's lane_floor, which owns the number. Only a literal
+    # `enabled: true` turns it on; an unusable lane_floor reads it off.
+    focus_lane_relief:
+      enabled: true
+      lane_floor: 6

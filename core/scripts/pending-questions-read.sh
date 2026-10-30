@@ -279,7 +279,7 @@ if all_agents:
     # ( F3). This read leg enumerates the fleet from an ON-DISK GLOB,
     # while its sibling write leg (owncloud-pull.sh --all-agents) enumerates from
     # team-state agent_status. The two legs of one feature therefore disagree:
-    # on cc-04 the roster held 5 agents while the glob matched 6 dirs.
+    # on a fleet box the roster held 5 agents while the glob matched 6 dirs.
     #
     # Keeping them different is the correct call, because the legs have OPPOSITE
     # failure requirements:

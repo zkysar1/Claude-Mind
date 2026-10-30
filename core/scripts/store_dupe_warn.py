@@ -59,7 +59,7 @@ threshold catches it) AND cosine 0.6227 on all-MiniLM-L6-v2 (ranks 28th/13th of
 from the noise floor, so the guardrails tier is flagged THIN-MARGIN and its twin
 recall is UNVALIDATED; reasoning-bank and pattern-signatures have no surviving
 live twin to validate against (p99 rarity bound only). The class that DOES fire
-is the near-verbatim one (the goal's own cc-12 copies: cosine 0.694/0.659 at
+is the near-verbatim one (the goal's own copies: cosine 0.694/0.659 at
 rank 1–2) — and the reworded case remains in the recurring near-dup
 consolidation review's hands. The module says this in the warning text rather
 than implying the broader capability.

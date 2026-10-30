@@ -23,12 +23,12 @@ Callers — keep this list current, it is the caller inventory (g-115-8200):
     Bash tool call, detached, via `maybe_tick()`. This is what makes a runner's
     freshness independent of its iteration length: a served 27B whose precheck
     alone ran past OWNERSHIP_STALE_SECONDS read as a crashed reducer, and its
-    worker Body parked (measured 2026-08-28, coach on zc-03).
+    worker Body parked (measured 2026-08-28, coach on a fleet box).
   * core/scripts/presence-tick.py — after EVERY tool call (PostToolUse '*'),
     detached, via `maybe_tick(..., full_allowed=False)`: worker Bodies only
     (g-375-80). Before it, a worker's carrier aged through any stretch without
     a Bash call, and a slow Body's Read/Edit/Grep stretch lasted hours: the
-    stranded-claim sweep released zc-05's live claim at 04:42 on 2026-09-29.
+    stranded-claim sweep released a fleet box's live claim at 04:42 on 2026-09-29.
 """
 
 from __future__ import annotations

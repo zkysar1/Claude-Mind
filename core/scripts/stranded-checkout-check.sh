@@ -5,7 +5,7 @@
 # THE HAZARD
 # ----------
 # On a push-blocked box (an agent that may commit locally but may not push —
-# see the zeta/cc-02 policy), local commits accumulate that origin has never
+# see the zeta policy), local commits accumulate that origin has never
 # seen. `git checkout origin/main -- <file>` is routinely treated as a safe,
 # read-only-ish, "non-push, therefore compliant" operation. It is NOT safe.
 #
@@ -18,7 +18,7 @@
 #
 # CANONICAL INCIDENT (2026-07-14,  / commit c5814933)
 #   zeta ran an origin-checkout of core/scripts/owncloud_{backend,sync}.py to
-#   "activate post-07-03 own-cloud CAS fixes" that lived on origin. cc-02 was
+#   "activate post-07-03 own-cloud CAS fixes" that lived on origin. That box was
 #   ~200 commits ahead. Three fixes had landed LOCALLY in those exact files and
 #   had never been pushed:
 #       db6ff7ee    _stamp_manifest_baseline (persistent sync baseline)

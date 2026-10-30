@@ -6,7 +6,7 @@ graceful-stop D1 and `agent-mode` at D7 (stop/SKILL.md:312), and the obligation
 tail between them — consolidate, handoff, session-summary, board posts — keeps
 writing world stores. MEASURED 2026-09-14 (g-372-08, the first window this
 runbook was executed under): laptop **foxtrot** flipped IDLE at 19:03Z and wrote
-world stores until **19:43Z**; cc-04 released its runner claim only at stop
+world stores until **19:43Z**; a fleet box released its runner claim only at stop
 completion. The cutover driver's `verify` read IDLE on every box and passed. The
 delta copy's deep diff — not the verify — found the six mismatches.
 
@@ -26,7 +26,7 @@ not the order the runbook prose lists them in):
   3. **A live `claude` process on the box** — LOAD-BEARING, and on a worker box
      it is the ONLY signal with teeth. The other two read agent-WIDE files, and
      `agents/*/session/` is gitignored (`.gitignore:149 **/session/`), so each
-     box carries its own copy. Measured on cc-09 2026-09-17 while this very
+     box carries its own copy. Measured on a fleet box 2026-09-17 while this very
      session was writing: `agent-state` read `IDLE` and `agent-mode` read
      `autonomous` (mode newer than state) — both file signals said "stopped"
      about a box that was mid-unit. A worker Body is exactly the writer a
@@ -79,7 +79,7 @@ def live_claude_pids(proc_table, self_pid):
     on the command line: `pgrep -f claude` matches its own invocation and every
     command line that merely mentions the string. Comm-matching has the mirror
     hazard — the CLI execs its bundled search binary, which keeps comm
-    `claude.exe` while carrying someone else's argv (measured on cc-09) — so the
+    `claude.exe` while carrying someone else's argv (measured on a fleet box) — so the
     checker's OWN tree has to come out by ancestry, not by pid equality.
 
     Excluded: the nearest `claude` ancestor of `self_pid` and its whole subtree.

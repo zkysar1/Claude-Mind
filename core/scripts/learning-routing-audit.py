@@ -97,7 +97,7 @@ def world_owns_agent_corpus():
     That is not a reporting nicety. `learning-routing-repair.py --apply` NULLS
     whatever the audit calls dangling, writing to the files it resolves — which
     are the REAL agent files, because agents_root() is PROJECT_ROOT-based and
-    no world override moves it. Measured 2026-08-10 (cc-05): an EMPTY tmp world
+    no world override moves it. Measured 2026-08-10 (a fleet box): an EMPTY tmp world
     produced 2,739 dangling refs across 12 real agent files, every one of them
     valid. tree.py::_post_remove_sweep_dangling runs that repair with --apply on
     every tree-node removal, so three ordinary tree tests were one fast machine

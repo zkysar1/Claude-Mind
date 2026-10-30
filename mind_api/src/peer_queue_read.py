@@ -10,7 +10,7 @@ knew was structurally behind (guard-6156, guard-6166).
 
 MEASURED 2026-09-06/07 across three boxes: zeta closed g-001-109 at 19:19:21
 with its own read-back; `MIND_AGENT=zeta aspirations-query.sh --goal-field id
-g-001-109 --full` on cc-05 returned rc=0 with `status=pending`, `outcome_note`
+g-001-109 --full` on a fleet box returned rc=0 with `status=pending`, `outcome_note`
 empty, `completed_at`/`completed_by`/`outcome_class` all None — 6h48m later,
 from a mirror 8,545 B short of the store. Read alone that says the owner LOST a
 write. The same staleness put that closed goal at rank 1 of 1,562 in the
@@ -83,7 +83,7 @@ def _measure_divergence_is_not_free() -> None:
     diagnostic whose silence is not evidence.
 
     Getting a real divergence verdict therefore costs a `force_fresh` round
-    trip. MEASURED on cc-10 (own-cloud, 2026-09-07, alpha worker Body):
+    trip. MEASURED on a fleet box (own-cloud, 2026-09-07, alpha worker Body):
     `backend-cat.sh head --exit-on-drift` 452 ms (alpha queue) / 450 ms (zeta);
     a full authoritative GET 682 ms (148,655 B) / 549 ms (122,842 B); and the
     ownership consult below 330 ms uncached. This box owns ZERO agent dirs

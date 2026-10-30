@@ -59,7 +59,7 @@ mapping:
   aspirations: framework
   coordination: framework
   cross-agent-coordination: framework
-  fleet-management: framework  # g-353-132 (bravo, cc-05, 2026-09-21): was unmapped -> 'unclassified'
+  fleet-management: framework  # g-353-132 (bravo, 2026-09-21): was unmapped -> 'unclassified'
                                # -> role_affinity 0.30 vs 1.00 for classified peers. Surfaced by
                                #  (the closing-lanes fleet-manager check-in, HIGH,
                                # user_directive, 36h cadence) having NEVER fired since 2026-09-17:
@@ -73,7 +73,7 @@ mapping:
   self-program-evolution-historical-audit: framework  # g-115-1241: was unmapped -> unclassified -> role_affinity 0.0 -> 82.8h streak-break (g-115-760)
   framework-guardrails-and-gates: framework  # g-115-2438: was unmapped -> stamped unclassified -> consult-streak reset never fired on g-115-2416's consulted close
   framework-testing: framework               # g-115-2438 audit: sibling gap, same class as line above
-  #  (alpha worker, cc-07, 2026-09-03): framework-* near-synonyms still
+  #  (alpha worker, 2026-09-03): framework-* near-synonyms still
   # unmapped while 15 siblings above were mapped. framework-infrastructure alone
   # was 21 of 603 closes in the 14d window — the largest MAPPABLE family.
   framework-infrastructure: framework

@@ -10,6 +10,7 @@ mind_api/tests/test_rehome_goal_endpoint.py.
 """
 import copy
 import datetime
+import importlib.util
 import json
 import os
 import subprocess
@@ -48,6 +49,10 @@ class FakeDaemon:
     def __init__(self, asps, world):
         self.asps, self.world, self.calls = asps, world, []
         self.bodies = {}   # goal id -> the status body groom actually sent
+        # : False models a daemon that predates the progress_note
+        # companion: it ignores the key and still answers 200 (guard-5505).
+        self.knows_progress = True
+        self.fallback_fails = False
 
     def find(self, gid):
         pointer = None
@@ -73,14 +78,22 @@ class FakeDaemon:
             g[field] = value
             return {"ok": True, "goal": copy.deepcopy(g)}
         new, note = value["value"], value.get("outcome_note")
+        progress = value.get("progress_note") if self.knows_progress else None
         self.bodies[gid] = dict(value)
         prev = g["status"]
+        prev_note = g.get("outcome_note")
         if prev == "candidate" and not ct.evaluate(prev, new)["allowed"]:
             raise groom._rt.RtError("refused", status=400,
                                     body=json.dumps({"error": "candidate_transition_forbidden"}))
         g["status"] = new
         if note is not None:
             g["outcome_note"] = note
+        if progress is not None:
+            # the companion APPENDS, through the same helpers both real write paths use
+            text, err = ct.progress_companion(progress)
+            assert err is None, err
+            g["progress_note"], err = ct.append_progress(g.get("progress_note"), text)
+            assert err is None, err
         if prev == "candidate":
             # : the real write path validates the writer's half of the
             # row with ct.caller_channel and merges it, so the verdict groom names
@@ -88,9 +101,13 @@ class FakeDaemon:
             cc_verdict, cc_evidence, cc_err = ct.caller_channel(
                 new, value.get("ledger_evidence"), value.get("ledger_verdict"))
             assert cc_err is None, cc_err
+            # the real row records the note the goal holds once the write lands
+            evidence = {"outcome_note": note if note is not None else prev_note,
+                        **cc_evidence}
+            if progress is not None:
+                evidence["progress_note"] = progress
             ct.append_ledger(self.world, goal_id=gid, new_status=new, agent=AGENT,
-                             verdict=cc_verdict,
-                             evidence={"outcome_note": note, **cc_evidence})
+                             verdict=cc_verdict, evidence=evidence)
         return {"ok": True, "goal": copy.deepcopy(g)}
 
     def rehome(self, gid, to_asp, reason=None, source="world", dry_run=False):
@@ -104,6 +121,18 @@ class FakeDaemon:
 
     def survivor_pointer(self, survivor, source, goal, evidence, ts):
         self.calls.append(("pointer", survivor, goal["id"]))
+        return True, ""
+
+    def progress_fallback(self, source, goal_id, marker, text):
+        """goal-field-append reduced to its contract: PRE, a blank line, TEXT, then
+        the marker's sentinel line. Never a subprocess, so no test reaches a store."""
+        self.calls.append(("append", goal_id, marker))
+        if self.fallback_fails:
+            return False, "refused by the fake"
+        _asp, g = self.find(goal_id)
+        pre = g.get("progress_note") or ""
+        g["progress_note"] = ((pre + "\n\n" if pre else "") + text + "\n"
+                              + groom._gfa().sentinel_for(marker))
         return True, ""
 
 
@@ -124,6 +153,7 @@ def daemon(tmp_path, monkeypatch):
         monkeypatch.setattr(groom, "read_aspirations", d.read)
         monkeypatch.setattr(groom, "reread", d.reread)
         monkeypatch.setattr(groom, "append_survivor_pointer", d.survivor_pointer)
+        monkeypatch.setattr(groom, "append_progress_block", d.progress_fallback)
         monkeypatch.setattr(groom._rt, "aspirations_update_goal", d.update_goal)
         monkeypatch.setattr(groom._rt, "aspirations_rehome_goal", d.rehome)
         return d
@@ -172,6 +202,466 @@ def test_the_window_counts_only_this_agents_grooming_promotes():
         {"verdict": "promote", "agent": f"{AGENT}@env-1", "ts": "not-a-time"},   # fails CLOSED
     ]
     assert groom.promotes_in_window(rows, AGENT, since) == 2
+
+
+# --- (a2) intake pressure caps non-HIGH promotes (§3a) --------------------------
+
+PRESSURED = {"state": "pressured", "cap": 0, "depth_days": 62.9, "reason": "age 1.0h < 24h"}
+
+
+def _pressure(monkeypatch, state):
+    monkeypatch.setattr(groom, "pressure_state", lambda now: state)
+
+
+def _five(**kw):
+    return [{"id": "asp-200", "status": "active",
+             "goals": [_goal(f"g-200-0{i}", **kw) for i in range(1, 6)]}]
+
+
+def _promote(gid):
+    return verdict("--goal", gid, "--verdict", "promote", "--evidence", "real work")
+
+
+def test_under_pressure_a_non_high_promote_is_held_at_the_pressure_cap(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, PRESSURED)
+    d = daemon(_five(priority="MEDIUM"))
+    assert _promote("g-200-01") == groom.RC_CAP
+    assert d.asps[0]["goals"][0]["status"] == "candidate" and not d.calls
+    assert "intake pressure (62.9 days of work queued)" in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_an_unbounded_depth_is_named_in_the_held_message(daemon, monkeypatch, capsys):
+    """depth_days is None when nothing completed in the window (intake_pressure.measure)."""
+    _pressure(monkeypatch, dict(PRESSURED, depth_days=None))
+    daemon(_five(priority="MEDIUM"))
+    assert _promote("g-200-01") == groom.RC_CAP
+    err = json.loads(capsys.readouterr().err)["error"]
+    assert "intake pressure (unbounded: nothing completed in the window)" in err and "None" not in err
+
+
+@pytest.mark.parametrize("state", [PRESSURED, None])
+def test_a_high_promote_is_never_capped(daemon, monkeypatch, state):
+    """Owner 2026-10-28: HIGH is never hidden for budget, pressured or not."""
+    _pressure(monkeypatch, state)
+    d = daemon(_five(priority="HIGH"))
+    assert [_promote(f"g-200-0{i}") for i in range(1, 6)] == [0] * 5
+    assert all(g["status"] == "pending" for g in d.asps[0]["goals"])
+    rows, _ = groom.read_ledger()
+    assert [r["verdict"] for r in rows] == ["promote"] * 5
+
+
+def test_a_high_promote_still_spends_the_budget_other_candidates_meet(daemon, monkeypatch):
+    """cap 1: one non-HIGH promote spends it; HIGH promotes go through anyway and count,
+    so the next non-HIGH promote is still held."""
+    _pressure(monkeypatch, dict(PRESSURED, cap=1))
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01"), _goal("g-200-02"), _goal("g-200-03", priority="HIGH"),
+        _goal("g-200-04", priority="high"), _goal("g-200-05", priority="HIGH")]}])
+    assert [_promote(f"g-200-0{i}") for i in range(1, 6)] == [0, groom.RC_CAP, 0, 0, 0]
+    assert groom.promote_budget(dict(groom.SPEC_DEFAULTS), AGENT, NOW)["used"] == 4
+    assert _promote("g-200-02") == groom.RC_CAP
+
+
+def test_without_pressure_high_promotes_fill_the_cap_non_high_work_meets(daemon, monkeypatch):
+    _pressure(monkeypatch, None)
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", priority="HIGH"), _goal("g-200-02", priority="HIGH"),
+        _goal("g-200-03", priority="HIGH"), _goal("g-200-04"), _goal("g-200-05")]}])
+    assert [_promote(f"g-200-0{i}") for i in range(1, 6)] == [
+        0, 0, 0, groom.RC_CAP, groom.RC_CAP]
+
+
+@pytest.mark.parametrize("state", [None, {"state": "normal", "cap": 0, "depth_days": 9.0,
+                                          "reason": "age 1.0h < 24h"}])
+def test_without_pressure_the_firings_cap_is_unchanged(daemon, monkeypatch, state):
+    _pressure(monkeypatch, state)
+    daemon(_five(priority="MEDIUM"))
+    assert [_promote(f"g-200-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
+
+
+def test_pressure_holds_promotes_only(daemon, monkeypatch):
+    _pressure(monkeypatch, PRESSURED)
+    d = daemon(_five(priority="MEDIUM"))
+    assert verdict("--goal", "g-200-01", "--verdict", "keep", "--evidence", "still wanted") == 0
+    assert d.asps[0]["goals"][0]["groom_touched_at"] == STAMP
+
+
+def test_the_bite_reports_the_pressure_budget(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, PRESSURED)
+    daemon(_five())
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    budget = json.loads(capsys.readouterr().out)["promote_budget"]
+    assert (budget["cap"], budget["remaining"], budget["high_uncapped"]) == (3, 3, True)
+    assert budget["pressure"] == {"depth_days": 62.9, "non_high_cap": 0,
+                                  "non_high_remaining": 0, "reason": "age 1.0h < 24h"}
+
+
+def test_the_bite_carries_no_pressure_key_without_pressure(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, None)
+    daemon(_five())
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    assert "pressure" not in json.loads(capsys.readouterr().out)["promote_budget"]
+
+
+def test_pressure_state_reads_the_shared_reading(daemon, monkeypatch, tmp_path):
+    import intake_pressure as ip
+    cfg = ip.parse_config({"pressure": {
+        "enabled": True, "enter_depth_days": 21, "exit_depth_days": 14, "recompute_hours": 6,
+        "stale_after_hours": 24, "park_origins": ["successor"],
+        "promote_cap_under_pressure": 0}}, {"age_days": 3})
+    monkeypatch.setattr(groom.intake_pressure, "load_config", lambda root: cfg)
+    assert groom.pressure_state(NOW)["state"] == "normal"          # no reading yet
+    path = ip.reading_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema": ip.SCHEMA, "computed_at": STAMP, "controls_pass": True,
+                                "config": ip.meaning(cfg), "state": "pressured",
+                                "depth_days": 62.9}), encoding="utf-8")
+    st = groom.pressure_state(NOW)
+    assert (st["state"], st["cap"], st["depth_days"]) == ("pressured", 0, 62.9)
+    assert st["cfg"] is cfg                                       # relief reads its knobs from here
+    monkeypatch.setattr(groom.intake_pressure, "load_config", lambda root: dict(ip.OFF))
+    assert groom.pressure_state(NOW) is None
+
+
+# --- (a2b) focus-lane relief lifts the pressure cap off a boosted lane () -------
+
+RELIEF_CFG = {"enter_depth_days": 21.0, "window_hours": 72.0,
+              "focus_lane_relief": {"enabled": True, "lane_floor": 3}}
+
+
+def _ready(goal, completed_ids, now):
+    return all(b in completed_ids for b in goal.get("blocked_by") or [])
+
+
+def _active(asps):
+    return [a for a in asps if a.get("status") == "active"]
+
+
+def _terminal(goal):
+    return groom.parse_naive_iso(goal.get("completed_at"))
+
+
+def _focus(monkeypatch, lanes, cfg=RELIEF_CFG):
+    """Pressured with relief configured, strategic_focus naming `lanes`, stand-in predicates."""
+    _pressure(monkeypatch, dict(PRESSURED, cfg=cfg))
+    monkeypatch.setattr(groom, "focus_lanes", lambda: list(lanes))
+    monkeypatch.setattr(groom.intake_pressure, "predicates", lambda: (_ready, _active, _terminal))
+
+
+def _lane(num, candidates, pending=0, done=0, priority="MEDIUM", **extra):
+    """asp-<num>: `candidates` candidates of agent-a (g-<num>-01..), `pending` ready goals and
+    `done` goals completed inside the 72 hours before NOW."""
+    goals = [_goal(f"g-{num}-0{i}", priority=priority, intended_agent=AGENT)
+             for i in range(1, candidates + 1)]
+    goals += [_goal(f"g-{num}-p{i}", status="pending") for i in range(pending)]
+    goals += [_goal(f"g-{num}-d{i}", status="completed", completed_at="2026-10-01T10:00:00")
+              for i in range(done)]
+    return {"id": f"asp-{num}", "status": "active", "goals": goals, **extra}
+
+
+def _status(d, gid):
+    return d.find(gid)[1]["status"]
+
+
+def _last_error(capsys):
+    return json.loads(capsys.readouterr().err.strip().splitlines()[-1])["error"]
+
+
+def test_a_focus_lane_candidate_promotes_under_pressure_while_a_framework_one_is_held(
+        daemon, monkeypatch, capsys):
+    """: the queue-wide brake keeps holding the framework lane's candidate and lets
+    the boosted lane's through. The boosted lane completes nothing and holds one ready goal, so
+    it is starved, and a lane that completes nothing while it is starved is not overloaded."""
+    _focus(monkeypatch, ["asp-300"])
+    d = daemon([_lane(300, 2, pending=1), _lane(200, 2, pending=50, done=3)])
+    assert _promote("g-300-01") == 0
+    assert _status(d, "g-300-01") == "pending"
+    capsys.readouterr()
+    assert _promote("g-200-01") == groom.RC_CAP
+    assert _status(d, "g-200-01") == "candidate"
+    assert "intake pressure (62.9 days of work queued)" in _last_error(capsys)
+    rows, _ = groom.read_ledger()
+    assert [(r["goal_id"], r["verdict"]) for r in rows] == [("g-300-01", "promote")]
+
+
+def test_a_shallow_focus_lane_promotes_even_when_it_is_full(daemon, monkeypatch):
+    _focus(monkeypatch, ["asp-300"])
+    d = daemon([_lane(300, 2, pending=40, done=300)])             # 40 ready, 100 a day
+    assert _promote("g-300-01") == 0 and _status(d, "g-300-01") == "pending"
+
+
+def test_a_focus_lane_that_is_full_and_deep_is_held_like_any_other(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300"])
+    d = daemon([_lane(300, 2, pending=40, done=3)])               # 40 ready, 1 a day: 40 days
+    assert _promote("g-300-01") == groom.RC_CAP
+    assert not d.calls and _status(d, "g-300-01") == "candidate"
+    assert "intake pressure" in _last_error(capsys)
+
+
+def test_a_closing_lane_promotes_its_closing_work_and_holds_the_rest(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300"])
+    lane = _lane(300, 3, pending=60, closing_set=["g-300-p0"])
+    lane["goals"][2]["description"] = "WHICH CLOSING-SET OUTCOME THIS UNBLOCKS: g-300-p0 outcome 1"
+    d = daemon([lane])
+    assert _promote("g-300-01") == groom.RC_CAP                  # not closing work: the cap holds
+    assert "intake pressure" in _last_error(capsys)
+    assert _promote("g-300-03") == 0 and _status(d, "g-300-03") == "pending"
+
+
+def test_a_high_candidate_never_asks_for_relief(daemon, monkeypatch):
+    _focus(monkeypatch, ["asp-300"])
+    monkeypatch.setattr(groom, "focus_lanes", lambda: pytest.fail("a HIGH promote needs no relief"))
+    d = daemon([_lane(300, 2, pending=1, priority="HIGH")])
+    assert [_promote("g-300-01"), _promote("g-300-02")] == [0, 0]
+    assert _status(d, "g-300-02") == "pending"
+
+
+@pytest.mark.parametrize("state", [None, {"state": "normal", "cap": 0, "depth_days": 9.0,
+                                          "reason": "age 1.0h < 24h", "cfg": RELIEF_CFG}])
+def test_without_pressure_relief_is_never_asked_and_the_firings_cap_is_unchanged(
+        daemon, monkeypatch, state):
+    _pressure(monkeypatch, state)
+    monkeypatch.setattr(groom, "focus_lanes", lambda: pytest.fail("no pressure, no relief"))
+    daemon([_lane(300, 5, pending=1)])
+    assert [_promote(f"g-300-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
+
+
+def test_a_starved_lane_is_topped_up_to_its_floor_and_then_held_again(daemon, monkeypatch, capsys):
+    """Each promote adds a ready goal, so a lane that completes nothing is relieved only while
+    it holds fewer than lane_floor of them: 1 ready + 2 promoted reaches the floor of 3, and
+    from then on the queue-wide cap, not the firing's, is what refuses. One groomer at a time:
+    each verdict reads the lane afresh, but calls whose reads overlap see the same count, so
+    across groomers the floor is soft (goal-intake-management.md, focus-lane relief)."""
+    _focus(monkeypatch, ["asp-300"])
+    d = daemon([_lane(300, 5, pending=1)])
+    assert [_promote(f"g-300-0{i}") for i in range(1, 6)] == [
+        0, 0, groom.RC_CAP, groom.RC_CAP, groom.RC_CAP]
+    assert "intake pressure" in _last_error(capsys)
+    assert sorted(g["id"] for g in d.asps[0]["goals"] if g["status"] == "pending") == [
+        "g-300-01", "g-300-02", "g-300-p0"]
+
+
+def test_a_relieved_promote_still_meets_the_firings_own_cap(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300"])
+    daemon([_lane(300, 5, pending=1, done=30)])                   # shallow: 10 a day
+    assert [_promote(f"g-300-0{i}") for i in range(1, 6)] == [0, 0, 0, groom.RC_CAP, groom.RC_CAP]
+    err = _last_error(capsys)
+    assert "promote cap reached: 3/3" in err and "focus-lane relief (asp-300" in err
+    assert "only this firing's own cap binds" in err and "intake pressure" not in err
+
+
+def test_a_dry_run_promote_names_the_relief_it_was_admitted_on(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300"])
+    d = daemon([_lane(300, 1, pending=1)])
+    assert verdict("--goal", "g-300-01", "--verdict", "promote", "--evidence", "real work",
+                   "--dry-run") == 0
+    budget = json.loads(capsys.readouterr().out)["promote_budget"]
+    assert budget["cap"] == 3 and "starved" in budget["focus_lane_relief"]
+    assert "pressure" not in budget and not d.calls and _status(d, "g-300-01") == "candidate"
+
+
+def test_a_relieved_promote_names_its_relief_on_the_goal_and_on_its_ledger_row(daemon, monkeypatch):
+    """The §5 row's evidence.progress_note is what a count of relief-attributed promotes reads,
+    so the sentence rides it; a HIGH promote never asks for relief and carries none."""
+    _focus(monkeypatch, ["asp-300"])
+    d = daemon([_lane(300, 1, pending=1), _lane(301, 1, pending=1, priority="HIGH")])
+    assert [_promote("g-300-01"), _promote("g-301-01")] == [0, 0]
+    rows = {r["goal_id"]: r for r in groom.read_ledger()[0]}
+    sentence = "Focus-lane relief (asp-300): "
+    assert sentence in d.find("g-300-01")[1]["progress_note"]
+    assert sentence in rows["g-300-01"]["evidence"]["progress_note"]
+    assert "Focus-lane relief" not in d.find("g-301-01")[1]["progress_note"]
+    assert "Focus-lane relief" not in rows["g-301-01"]["evidence"]["progress_note"]
+
+
+def test_a_promote_asks_only_about_the_lane_that_holds_the_candidate(daemon, monkeypatch):
+    _focus(monkeypatch, ["asp-300", "asp-301"])
+    asked, real = [], groom.intake_pressure.focus_verdicts
+    monkeypatch.setattr(groom.intake_pressure, "focus_verdicts",
+                        lambda lanes, *a, **k: asked.append(list(lanes)) or real(lanes, *a, **k))
+    daemon([_lane(300, 1, pending=1), _lane(301, 1, pending=1)])
+    assert _promote("g-300-01") == 0
+    assert asked == [["asp-300"]]
+
+
+def test_the_bite_marks_the_relieved_candidates_and_reports_each_lanes_verdict(
+        daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300", "asp-301"])
+    daemon([_lane(300, 1, pending=1), _lane(301, 1, pending=40, done=3), _lane(200, 1, pending=1)])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert "starved" in rows["g-300-01"]["lane_relief"]
+    assert "lane_relief" not in rows["g-301-01"]                  # held: full and deep
+    assert "lane_relief" not in rows["g-200-01"]                  # not a focus lane
+    lanes = out["promote_budget"]["pressure"]["focus_lane_relief"]
+    assert {lane: v["relieved"] for lane, v in lanes.items()} == {"asp-300": True, "asp-301": False}
+    assert out["promote_budget"]["pressure"]["non_high_cap"] == 0   # the queue-wide cap is as it was
+
+
+def test_the_bite_does_not_mark_a_high_candidate_as_relieved(daemon, monkeypatch, capsys):
+    """HIGH is never capped, so a lane's relief is nothing to it: a promote names no relief for
+    it (test_a_relieved_promote_names...) and its bite row says none either."""
+    _focus(monkeypatch, ["asp-300"])
+    lane = _lane(300, 2, pending=1)
+    lane["goals"][1]["priority"] = "HIGH"                         # 
+    daemon([lane])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    rows = {r["goal_id"]: r for r in json.loads(capsys.readouterr().out)["bite"]}
+    assert "starved" in rows["g-300-01"]["lane_relief"]
+    assert "lane_relief" not in rows["g-300-02"]
+
+
+def test_with_relief_off_the_bite_and_the_verdict_are_as_they_were(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300"], cfg=dict(RELIEF_CFG, focus_lane_relief={"enabled": False}))
+    monkeypatch.setattr(groom, "focus_lanes", lambda: pytest.fail("relief is off"))
+    daemon([_lane(300, 2, pending=1)])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "focus_lane_relief" not in out["promote_budget"]["pressure"]
+    assert not any("lane_relief" in r for r in out["bite"])
+    assert _promote("g-300-01") == groom.RC_CAP
+
+
+@pytest.mark.parametrize("broken", ["focus", "predicates"])
+def test_relief_that_cannot_be_computed_leaves_the_pressure_cap_in_force(
+        daemon, monkeypatch, capsys, broken):
+    """Fail open to the brake, never to a promote: relief is the extension, the cap the base."""
+    _focus(monkeypatch, ["asp-300"])
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("daemon down")
+
+    monkeypatch.setattr(*((groom, "focus_lanes") if broken == "focus"
+                          else (groom.intake_pressure, "predicates")), boom)
+    d = daemon([_lane(300, 2, pending=1)])
+    assert _promote("g-300-01") == groom.RC_CAP
+    err = capsys.readouterr().err
+    assert "focus-lane relief unavailable (RuntimeError: daemon down)" in err
+    assert "intake pressure" in err and not d.calls
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert "focus_lane_relief" not in out["promote_budget"]["pressure"]
+    assert not any("lane_relief" in r for r in out["bite"])
+
+
+FOCUS = {"primary": "Boost asp-376 and asp-363", "secondary": "",
+         "rationale": "moved work out of asp-115", "set_by": "owner"}
+
+
+def test_focus_lanes_reads_the_focus_prose_through_the_selectors_own_extractor(monkeypatch):
+    """Asked for JSON (the endpoint's json=1: otherwise a dict comes back as YAML and a string
+    as bare text). The rationale names the lanes the directive moved work OUT of, so only
+    primary and secondary are scanned (g-115-10389)."""
+    seen = []
+
+    def rt_call(method, path, query=None, **kwargs):
+        seen.append((method, path, query))
+        return json.dumps(FOCUS)
+
+    monkeypatch.setattr(groom._rt, "rt_call", rt_call)
+    assert groom.focus_lanes() == ["asp-363", "asp-376"]
+    assert seen == [("GET", "/v1/team-state/read", {"field": "strategic_focus", "json": "1"})]
+    monkeypatch.setattr(groom._rt, "rt_call", lambda *a, **k: "null")
+    assert groom.focus_lanes() == []                             # no focus is no lane
+
+
+@pytest.mark.parametrize("focus", ["Boost asp-376 and asp-363", "PRODUCT FOCUS: boost asp-376",
+                                   "asp-376 #1 then asp-363", ["asp-376"], 7])
+def test_a_focus_that_is_not_a_mapping_boosts_no_lane_so_it_relieves_none(monkeypatch, focus):
+    """The selector's load_strategic_focus() reads a dict and nothing else, so a string focus
+    boosts nothing; directive_mix_check keeps its own reading of one for its report."""
+    monkeypatch.setattr(groom._rt, "rt_call", lambda *a, **k: json.dumps(focus))
+    assert groom.focus_lanes() == []
+
+
+def test_a_focus_the_daemon_answers_in_another_shape_is_unreadable_not_empty(monkeypatch, capsys):
+    """A daemon that ignores json=1 answers a dict as YAML: that raises, and the one fail-open
+    edge turns it into the queue-wide cap with a stderr line, not into 'no lane'."""
+    monkeypatch.setattr(groom._rt, "rt_call", lambda *a, **k: "primary: 'asp-376'\n")
+    with pytest.raises(ValueError):
+        groom.focus_lanes()
+    assert groom.relief_verdicts([], dict(PRESSURED, cfg=RELIEF_CFG), NOW) == {}
+    assert "focus-lane relief unavailable (JSONDecodeError" in capsys.readouterr().err
+
+
+# --- (a3) the promote window is its own key () -------------------------
+
+def _stamp_at(hours_before):
+    return (NOW - datetime.timedelta(hours=hours_before)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _promote_rows(*hours_before):
+    return [{"verdict": "promote", "agent": AGENT, "ts": _stamp_at(h)} for h in hours_before]
+
+
+def test_the_split_changed_no_default():
+    d = groom.SPEC_DEFAULTS
+    assert d["promote_window_hours"] == d["touch_stale_hours"] == 20
+
+
+def test_each_window_reads_its_own_key(monkeypatch):
+    base = dict(groom.SPEC_DEFAULTS)
+    cap = base["promote_cap_per_firing"]
+    monkeypatch.setattr(groom, "read_ledger", lambda: (_promote_rows(10, 10, 10), 0))
+    # three promotes 10 h ago stay in a 20 h budget window whatever the re-entry timer says
+    narrow_touch = groom.promote_budget(dict(base, touch_stale_hours=1), AGENT, NOW)
+    assert (narrow_touch["used"], narrow_touch["window_hours"]) == (3, 20)
+    # and leave a 5 h window whatever it says the other way
+    wide_touch = groom.promote_budget(dict(base, promote_window_hours=5, touch_stale_hours=1000),
+                                      AGENT, NOW)
+    assert (wide_touch["used"], wide_touch["remaining"]) == (0, cap)
+    # the bite fence reads touch_stale_hours: touched 10 h ago, fenced at 20 h, free at 5 h
+    asps = [{"id": "asp-200", "goals": [_goal("g-200-01", intended_agent=AGENT,
+                                               groom_touched_at=_stamp_at(10))]}]
+    fenced = groom.build_bite(asps, AGENT, [AGENT], {}, dict(base, promote_window_hours=1), NOW)
+    assert fenced["bite"] == [] and fenced["skipped_fresh_touch"] == 1
+    free = groom.build_bite(asps, AGENT, [AGENT], {},
+                            dict(base, touch_stale_hours=5, promote_window_hours=1000), NOW)
+    assert [r["goal_id"] for r in free["bite"]] == ["g-200-01"] and free["skipped_fresh_touch"] == 0
+
+
+@pytest.mark.parametrize("cadence, window", [(16, 15), (24, 20)])
+def test_a_16h_and_a_24h_cadence_each_get_a_full_budget_per_firing(monkeypatch, cadence, window):
+    """The window sits below the cadence, so none of the last firing's promotes is
+    inside it when the next one starts. The touch key stays at its default throughout."""
+    cap = groom.SPEC_DEFAULTS["promote_cap_per_firing"]
+    cfg = dict(groom.SPEC_DEFAULTS, promote_window_hours=window)
+    spent = []
+    monkeypatch.setattr(groom, "read_ledger", lambda: (list(spent), 0))
+    for firing in range(5):
+        now = NOW + datetime.timedelta(hours=cadence * firing)
+        budget = groom.promote_budget(cfg, AGENT, now)
+        assert (budget["used"], budget["remaining"]) == (0, cap), (firing, budget)
+        spent.extend({"verdict": "promote", "agent": AGENT, "ts": now.strftime("%Y-%m-%dT%H:%M:%S")}
+                     for _ in range(cap))
+
+
+def test_a_16h_cadence_against_the_20h_window_starts_a_firing_with_the_budget_spent(monkeypatch):
+    # the shape the split removes: the window outlasts the cadence (zeta's firings at
+    # 16-18 h gaps promoted 3, 0, 2, 1, 1), so this is the control that proves the test above can fail
+    cap = groom.SPEC_DEFAULTS["promote_cap_per_firing"]
+    monkeypatch.setattr(groom, "read_ledger", lambda: (_promote_rows(*[16] * cap), 0))
+    budget = groom.promote_budget(dict(groom.SPEC_DEFAULTS), AGENT, NOW)
+    assert (budget["used"], budget["remaining"]) == (cap, 0)
+
+
+def test_the_hard_cap_reads_the_promote_window_too(daemon, monkeypatch):
+    # three promotes 16 h ago: the default 20 h window still counts them, a 15 h window does not
+    daemon([{"id": "asp-200", "status": "active",
+             "goals": [_goal("g-200-01"), _goal("g-200-02")]}])
+    monkeypatch.setattr(groom, "read_ledger", lambda: (_promote_rows(16, 16, 16), 0))
+    assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "real work") == groom.RC_CAP
+    monkeypatch.setattr(groom, "load_config",
+                        lambda: (dict(groom.SPEC_DEFAULTS, promote_window_hours=15), "test"))
+    assert verdict("--goal", "g-200-02", "--verdict", "promote", "--evidence", "real work") == 0
+
+
+def test_the_live_config_declares_the_promote_window():
+    import yaml
+    block = yaml.safe_load(Path(groom.CONFIG_PATH).read_text(encoding="utf-8"))["candidate_tier"]
+    assert isinstance(block.get("promote_window_hours"), int)   # a value, not its number: rb-3469
+    assert groom.load_config()[1] == "core/config/aspirations.yaml"
 
 
 # --- (b) ledger schema + read API ---------------------------------------------
@@ -436,6 +926,124 @@ def test_rb_route_names_its_ledger_verdict_and_nothing_else_does(daemon, monkeyp
     assert all("promoted_by" not in r["evidence"] for r in rows)
 
 
+# --- (e) where the audit block goes () ---------------------------------
+#
+# A promote leaves the goal OPEN, and the completed-not-closed slate admits any open
+# goal with a non-empty outcome_note, so a promote that wrote one fed the slate by
+# construction. The block now rides the progress_note APPEND companion; a terminal
+# verdict keeps outcome_note because those goals never enter the slate.
+
+def _slate():
+    spec = importlib.util.spec_from_file_location(
+        "cnc_slate", SCRIPTS / "completed-not-closed-slate.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_promote_writes_its_block_to_progress_note_and_leaves_outcome_note_alone(daemon):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01"),
+        _goal("g-200-02", outcome_note="earlier finding", progress_note="earlier progress")]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "real work") == 0
+    assert verdict("--goal", "g-200-02", "--verdict", "promote", "--evidence", "more work") == 0
+    g1, g2 = d.asps[0]["goals"]
+    for gid in ("g-200-01", "g-200-02"):  # the APPEND companion, never the REPLACE one
+        assert "progress_note" in d.bodies[gid] and "outcome_note" not in d.bodies[gid], (
+            gid, d.bodies[gid])
+    assert "outcome_note" not in g1 and g2["outcome_note"] == "earlier finding"
+    assert g1["progress_note"] == (
+        f"GROOM promote ({STAMP}, {AGENT}): real work\n[appended:groom-promote-g-200-01]")
+    assert g2["progress_note"] == (
+        f"earlier progress\n\nGROOM promote ({STAMP}, {AGENT}): more work\n"
+        f"[appended:groom-promote-g-200-02]")
+    assert groom._gfa().has_sentinel_line(g1["progress_note"], "[appended:groom-promote-g-200-01]")
+    # a daemon that took the companion needs no second write
+    assert not [c for c in d.calls if c[0] == "append"]
+    # the §5 row still carries the verdict and the groomer's text
+    rows, _ = groom.read_ledger()
+    by_goal = {r["goal_id"]: r for r in rows}
+    assert {g: r["verdict"] for g, r in by_goal.items()} == {
+        "g-200-01": "promote", "g-200-02": "promote"}
+    assert by_goal["g-200-01"]["evidence"]["progress_note"] == d.bodies["g-200-01"]["progress_note"]
+    assert by_goal["g-200-01"]["evidence"]["outcome_note"] is None
+    assert by_goal["g-200-02"]["evidence"]["outcome_note"] == "earlier finding"
+
+
+def test_a_promoted_goal_is_not_completed_not_closed_but_executed_work_still_is(daemon):
+    """The consumer half. Positive controls (guard-2421): the slate's own predicate
+    admits the pre-fix shape (the block in outcome_note) and a goal an executor wrote a
+    completion note on, so it can fire; the promoted goal differs from the first only
+    in where the text sits."""
+    slate = _slate()
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "real work") == 0
+    promoted = d.asps[0]["goals"][0]
+    assert promoted["status"] == "pending" and not slate.is_drain_candidate(promoted)
+    block = d.bodies["g-200-01"]["progress_note"].split("\n[appended:")[0]
+    assert slate.is_drain_candidate(dict(promoted, outcome_note=block))           # the old shape
+    assert slate.is_drain_candidate(dict(promoted, status="in-progress",
+                                         outcome_note="OUTCOME 1: MET — measured."))  # executed work
+
+
+def test_a_terminal_verdict_still_writes_outcome_note(daemon, monkeypatch):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01"), _goal("g-200-02"), _goal("g-200-03"),
+        _goal("g-200-04", status="pending")]}])
+    monkeypatch.setattr(groom._rt, "rt_call",
+                        lambda method, path, query=None, body=None, headers=None:
+                        json.dumps({"id": "rb-1"}))
+    assert verdict("--goal", "g-200-01", "--verdict", "merge", "--survivor", "g-200-04",
+                   "--evidence", "same scope") == 0
+    assert verdict("--goal", "g-200-02", "--verdict", "close-moot", "--evidence", "moot") == 0
+    assert verdict("--goal", "g-200-03", "--verdict", "rb-route", "--rb-id", "rb-1",
+                   "--evidence", "encoded") == 0
+    for gid in ("g-200-01", "g-200-02", "g-200-03"):
+        assert "outcome_note" in d.bodies[gid] and "progress_note" not in d.bodies[gid], gid
+        assert "progress_note" not in d.find(gid)[1], gid
+
+
+def test_a_daemon_that_ignores_the_companion_gets_the_block_in_a_second_write(daemon, capsys):
+    """guard-5505: an older daemon ignores the unknown body key and answers 200, so the
+    status flips and the text does not land. groom reads the stored goal back and writes
+    the block itself, above the same sentinel the companion would have used."""
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
+    d.knows_progress = False
+    assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "real work") == 0
+    g = d.asps[0]["goals"][0]
+    assert g["status"] == "pending" and "outcome_note" not in g
+    assert [c[0] for c in d.calls] == ["update", "append"]
+    assert d.calls[1] == ("append", "g-200-01", "groom-promote-g-200-01")
+    assert g["progress_note"] == (
+        f"GROOM promote ({STAMP}, {AGENT}): real work\n[appended:groom-promote-g-200-01]")
+    assert "did not store the progress_note companion" in capsys.readouterr().err
+    rows, _ = groom.read_ledger()
+    assert "progress_note" not in rows[0]["evidence"]  # the row an older daemon cannot enrich
+
+
+def test_a_failed_second_write_is_partial_and_the_warning_carries_the_retry(daemon, capsys):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
+    d.knows_progress, d.fallback_fails = False, True
+    assert verdict("--goal", "g-200-01", "--verdict", "promote",
+                   "--evidence", "real work") == groom.RC_PARTIAL
+    g = d.asps[0]["goals"][0]
+    assert g["status"] == "pending" and "progress_note" not in g  # the verdict stands
+    err = capsys.readouterr().err
+    assert ("goal-field-append.sh --source world g-200-01 progress_note "
+            "groom-promote-g-200-01 ") in err
+    assert f"GROOM promote ({STAMP}, {AGENT}): real work" in err
+
+
+def test_a_drain_on_an_older_daemon_reports_each_block_it_could_not_store(daemon, capsys):
+    d = daemon(_drain_world())
+    d.knows_progress, d.fallback_fails = False, True
+    assert drain("--apply") == groom.RC_PARTIAL
+    out = json.loads(capsys.readouterr().out)
+    assert sorted(out["promoted"]) == ["g-200-01", "g-200-02", "g-201-01"]  # the promotes landed
+    retries = [w for w in out["warnings"] if "goal-field-append.sh" in w]
+    assert len(retries) == 3 and all("groom-drain-" in w for w in retries)
+
+
 def test_verdict_exit_codes_never_collide_with_python_or_argparse():
     assert {groom.RC_STALE, groom.RC_CAP, groom.RC_INVALID, groom.RC_PARTIAL}.isdisjoint({0, 1, 2})
 
@@ -495,8 +1103,15 @@ def test_a_drain_promotes_every_candidate_through_the_status_write_and_stamps_th
     assert {r["verdict"] for r in rows} == {"promote"}
     assert {r["evidence"]["promoted_by"] for r in rows} == {groom.DRAIN_PROMOTER}
     assert d.bodies["g-200-01"]["ledger_evidence"] == {"promoted_by": "kill-switch-drain"}
-    assert d.asps[0]["goals"][1]["outcome_note"].startswith(
-        "earlier finding\n\nKILL-SWITCH DRAIN (" + STAMP)
+    # : the drain leaves the goal open, so its block is APPENDED to
+    # progress_note and outcome_note keeps what it held
+    drained = d.asps[0]["goals"][1]
+    assert drained["outcome_note"] == "earlier finding"
+    assert drained["progress_note"].startswith("KILL-SWITCH DRAIN (" + STAMP)
+    assert drained["progress_note"].endswith("\n[appended:groom-drain-g-200-02]")
+    assert "outcome_note" not in d.bodies["g-200-02"]
+    assert {r["goal_id"]: r["evidence"]["progress_note"] for r in rows} == {
+        gid: d.bodies[gid]["progress_note"] for gid in ("g-200-01", "g-200-02", "g-201-01")}
 
 
 def test_a_drain_is_not_a_grooming_promote_and_spends_no_cap(daemon, capsys):

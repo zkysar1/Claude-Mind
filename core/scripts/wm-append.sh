@@ -29,7 +29,7 @@ CORE_ROOT="$PROJECT_ROOT/core"
 #   `wm-append.sh spark_capture --json`        -> slot=--json. Caught downstream
 #       since , but the wrapper discards the daemon's stderr, so the
 #       operator sees rc=1 with EMPTY stdout and stderr (measured 2026-08-19,
-#       alpha worker Body, hostname cc-07, uname -r 6.8.0-137-generic).
+#       alpha worker Body, uname -r 6.8.0-137-generic).
 #   `wm-append.sh spark_capture exp_capture`   -> slot=exp_capture. BOTH names
 #       are registered, so the unknown-lane refusal has no basis to object: the
 #       entry lands in the WRONG lane at HTTP 200. Nothing downstream can catch
@@ -95,7 +95,7 @@ source "$CORE_ROOT/scripts/_runtime.sh"
 # imprecision: a prior Body read that line, concluded that relaying through this
 # lane would destroy another goal's undelivered observation, and routed around the
 # lane entirely — when the append it declined to make would have evicted a
-# carrier-backed peer. Measured cc-08 2026-08-22 on the live path: spark_capture at
+# carrier-backed peer. Measured 2026-08-22 on the live path: spark_capture at
 # 50/50 with flagged=40 == limit-floor, one flagged append, unflagged held at 10.
 # That is worth one stderr line.
 # STDOUT stays silent on success (the documented contract above, and callers

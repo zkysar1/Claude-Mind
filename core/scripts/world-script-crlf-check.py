@@ -16,7 +16,7 @@ work here: for a shell script *bash itself* is the parser and it cannot be made
 tolerant. `world/scripts/*.sh` is therefore the one class where the standing
 mitigation does not reach, and nothing asserted LF over it.
 
-WHY THE DELIVERY PATH IS LIVE, NOT HISTORICAL (positive control, zeta/cc-02,
+WHY THE DELIVERY PATH IS LIVE, NOT HISTORICAL (positive control, zeta,
 2026-08-24): a full walk of `world/` found 6,738 CRLF-bearing files; excluding
 6,584 `.gz` history blobs (compressed binary) that is ~154 live text files —
 66 .json, 36 .md, 26 .yaml, 14 .jsonl, 4 .soln, 1 .log, 1 .py — and three of

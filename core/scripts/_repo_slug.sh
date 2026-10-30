@@ -8,13 +8,13 @@
 # repo value that is not an owner/name and that `gh api repos/<value>` can never
 # resolve. Two copies of one wrong rule is also why it stayed wrong in both.
 #
-# MEASURED on cc-07 2026-09-18 (alpha, uname -r 6.8.0-139-generic), and on cc-05
+# MEASURED on one box 2026-09-18 (alpha, uname -r 6.8.0-139-generic), and on another box
 # 2026-09-16 (bravo) before it. This clone's remotes:
 #   origin  rack:/srv/bulk/widget-service.git      -> old sed: "rack:/srv/bulk/widget-service"
 #   github  https://github.com/<owner>/<name>.git -> old sed gives "<owner>/<name>"
 # The malformed value then PASSES the write-time qualification check, because
 # that check only tested for a "/" and "rack:/srv/bulk/widget-service" has three.
-# Consequence measured on cc-04: 90 live obligations, 0 ever cleared, and
+# Consequence measured on a fleet box: 90 live obligations, 0 ever cleared, and
 # not_clean set on every framework-push close fleet-wide.
 #
 # THE RULE: derive ONLY from a GitHub URL. A non-GitHub origin is not an error

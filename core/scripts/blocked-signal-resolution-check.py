@@ -324,7 +324,7 @@ def _load_pq_index():
     MUST READ THE STORE OF RECORD, NEVER THE LOCAL TREE (guard-980). Under
     own-cloud the local tree is a READ-THROUGH CACHE: a file nobody has opened
     on this box never materializes locally, so a local glob sees only the
-    RESIDENT agent. Measured on cc-02 (2026-07-26): a local
+    RESIDENT agent. Measured on a fleet box (2026-07-26): a local
     `*/session/pending-questions.yaml` glob found 1 file (zeta's) while all FIVE
     agents' files were present in the authoritative store (alpha 65841B, bravo
     46233B, echo 28169B, foxtrot 12094B, zeta 21670B).

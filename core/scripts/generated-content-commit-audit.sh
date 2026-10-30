@@ -41,7 +41,7 @@ fi
 # passes the ENVIRONMENT, so without this line the Python child reads
 # os.environ.get("AGENT_WRITE_PATH") == "" and enumerates ZERO repos.
 #
-# Measured 2026-08-11 on cc-03 while building this script: the bare wrapper
+# Measured 2026-08-11 on a fleet box while building this script: the bare wrapper
 # printed `repos_scanned=0 findings=0`. Only the audit's own zero-repo coverage
 # line distinguished that from a clean corpus — a sweep without that line would
 # have reported a confident all-clear over nothing. Do not remove either half.

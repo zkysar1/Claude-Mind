@@ -221,10 +221,9 @@ Read core/config/memory-pipeline.yaml (replay_priority_order)
      # Actionable work from batch patterns
      IF batch_micro_result.actionable_discoveries is non-empty:
        FOR EACH discovery in actionable_discoveries:
-         # Route using same logic as sq-013 handler step 2
-         Determine target aspiration (current → other active → /create-aspiration)
-         Build goal object with discovery_type: "micro_batch"
-         Add goal to target aspiration via aspirations-update.sh --source {asp.source}
+         Determine target aspiration as sq-013 step 2 (current → other active → /create-aspiration)
+         Build goal: discovery_type "micro_batch", origin_signal "investigate:micro-batch-<tag>"
+         File via aspirations-add-goal.sh --source {asp.source} <target-asp-id>
          Log: evolution-log-append.sh with event "micro-batch-discovery"
 
 0.5. Unreflected Hypothesis Sweep:

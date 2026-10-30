@@ -12,7 +12,7 @@ paths:
 
   Enforcement does not depend on this text being in context:
   core/scripts/check-no-python-cli-fallback.sh is a pre-commit gate that REFUSES
-  the regression, and a 24h recurring audit greps the wrappers. See
+  the regression, and a recurring audit greps the wrappers. See
   core/config/conventions/rules-loading.md.
 -->
 
@@ -41,9 +41,8 @@ gate (`core/scripts/check-no-python-cli-fallback.sh`) will refuse.
    (stderr + exit 1). There is no silent degradation path.
 3. **New endpoints are daemon-only from day 1.** Never plumb a Python CLI subcommand
    alongside a daemon endpoint. The CLI path does not exist to fall back to.
-4. **Migration audits are continuous.** The Layer D recurring goal (24h interval,
-   asp-115) greps wrappers for the regression patterns. Hits produce an Investigate
-   goal.
+4. **Migration audits are continuous.** The Layer D recurring goal (asp-115) greps
+   wrappers for the regression patterns. Hits produce an Investigate goal.
 5. **When the daemon misbehaves, fix the daemon or revert the cutover.** Do NOT add
    a CLI fallback as a "temporary fix." Temporary fallbacks become permanent drift.
 6. **The Layer B pre-commit gate refuses commits introducing the regression.**

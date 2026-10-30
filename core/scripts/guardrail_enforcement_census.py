@@ -41,8 +41,19 @@ also lists the non-test files under SCAN_ROOTS that cite the guardrail id, and
 whether one of them is gate-like by name. That is a HINT for backfilling
 `enforced_by`, never a verdict: a citation proves a file mentions the rule, not that
 it checks it. It exists so the headline number does not overstate the gap.
+
+CREATED-SINCE WINDOW. `--created-since STAMP` lists only the rows whose guardrail was
+created at or after STAMP, so a recurring caller can re-run the census from its own
+last-achieved stamp and see only what is new. STAMP is a date or a date with seconds
+(the two shapes the store holds, measured 2026-10-29: 83 and 7200 of 7283 active
+records), the boundary is inclusive, and a row whose `created` is missing or malformed
+is excluded AND counted: a window that dropped rows silently would hide the gap it
+exists to surface. It is a window over the listing, not a stored baseline, because a
+ratchet pinned at REGRESSED by a legitimately growing population is a dead detector
+(rb-10903).
 """
 import argparse
+import datetime
 import json
 import os
 import re
@@ -74,6 +85,7 @@ _NO_GATE_TOKENS = frozenset({"honor-system", "honour-system", "none"})
 _GATE_LIKE_RE = re.compile(r"gate|hook|check|enforce|validat", re.I)
 _GUARD_ID_RE = re.compile(r"^guard-(\d+)$")
 _CITE_RE = re.compile(r"\bguard-(\d+)\b")
+_STAMP_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}:\d{2}))?")
 
 SCAN_ROOTS = ("core/scripts", "mind_api/src")
 _SCAN_SUFFIXES = (".py", ".sh", ".json", ".yaml", ".yml")
@@ -195,6 +207,7 @@ def classify(rec, repo_root, citations):
         "cited_count": len(cited_in),
         "cited_by_gate_like": any(is_gate_like(p) for p in cited_in),
         "category": rec.get("category"),
+        "created": _text(rec, "created"),
         "rule_head": _mask(_text(rec, "rule").replace("\n", " "))[:90],
     }
 
@@ -228,6 +241,40 @@ def census(records, repo_root, citations=None):
     return rows, summary
 
 
+def norm_stamp(value):
+    """A `created` value or a --created-since argument as 'YYYY-MM-DDTHH:MM:SS' (a bare
+    date reads as midnight), or None when it is neither shape or not a real date and
+    time. One shape on both sides makes the window a plain string comparison."""
+    if not isinstance(value, str):
+        return None
+    m = _STAMP_RE.fullmatch(value)
+    if not m:
+        return None
+    stamp = "%sT%s" % (m.group(1), m.group(2) or "00:00:00")
+    try:
+        datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return None
+    return stamp
+
+
+def split_by_created(rows, since):
+    """-> (rows created at or after `since`, how many were created before it, how many
+    have no usable `created`). `since` is a norm_stamp() result; the boundary is
+    inclusive. A row without a usable stamp is counted apart, never guessed into
+    either side."""
+    kept, older, unknown = [], 0, 0
+    for r in rows:
+        stamp = norm_stamp(r["created"])
+        if stamp is None:
+            unknown += 1
+        elif stamp >= since:
+            kept.append(r)
+        else:
+            older += 1
+    return kept, older, unknown
+
+
 def _id_key(row):
     m = _GUARD_ID_RE.match(row["id"])
     return int(m.group(1)) if m else 0
@@ -247,6 +294,12 @@ def render_text(rows, summary):
         "    of which cited by a gate-like file (candidates to backfill enforced_by): %d" %
         s["not_enforced_cited_by_gate_like"],
         "    of which cited by no non-test file under %s: %d" % (", ".join(SCAN_ROOTS), s["not_enforced_uncited"]),
+    ]
+    if "created_since" in s:
+        w = s["created_since"]
+        lines.append("  created-since window   : %d of %d candidate rows created since %s (%d older; %d with no usable created stamp, excluded)" % (
+            w["rows"], w["candidates"], w["since"], w["older"], w["created_unknown"]))
+    lines += [
         "",
         "%-11s %-16s %-17s %s" % ("id", "verdict", "signals", "enforcing gate | cited-by hint | rule head"),
     ]
@@ -292,11 +345,24 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="emit {summary, rows} as JSON")
     ap.add_argument("--honor-system-only", action="store_true",
                     help="list only NOT ENFORCED rows (the summary still covers the whole population)")
+    ap.add_argument("--created-since", metavar="STAMP",
+                    help="list only rows created at or after STAMP (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS, "
+                         "inclusive); a row with no usable created stamp is excluded and counted")
     args = ap.parse_args(argv)
+    since = None
+    if args.created_since is not None:
+        since = norm_stamp(args.created_since)
+        if since is None:
+            raise SystemExit("[census] --created-since %r is neither YYYY-MM-DD nor YYYY-MM-DDTHH:MM:SS" % args.created_since)
 
     records = load_records(args.guardrails_json_file)
     rows, summary = census(records, args.repo_root)
     shown = [r for r in rows if r["verdict"] in NOT_ENFORCED] if args.honor_system_only else rows
+    if since is not None:
+        candidates = len(shown)
+        shown, older, unknown = split_by_created(shown, since)
+        summary["created_since"] = {"since": since, "candidates": candidates, "rows": len(shown),
+                                    "older": older, "created_unknown": unknown}
     if args.json:
         print(json.dumps({"summary": summary, "rows": shown}, indent=2, ensure_ascii=False))
     else:

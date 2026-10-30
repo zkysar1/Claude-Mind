@@ -367,6 +367,318 @@ def test_timeout_is_trip_when_configured(tmp_path):
     assert res["filed"] == [{"probe": "p3", "goal_id": "g-9"}]
 
 
+# ---- E4: probe-error outcome + detector-dark goal (guard-6347) ---------------
+#
+# A probe that lists its PROBE-ERROR code in clean_exit_codes (so a transport fault
+# never files "the watched thing is broken") used to record that code as "clean":
+# a detector that exits its probe-error code on EVERY tick read as healthy forever.
+# `error_exit_codes` splits it out, and N such ticks in a row file ONE detector-dark
+# goal. Rationale: core/config/rationale/monitor-tick-probe-error.md
+
+PROBE_E4 = {**PROBE_P1, "id": "widget-probe", "clean_exit_codes": [0, 3], "error_exit_codes": [3]}
+_E4_BASE = dt.datetime(2026, 10, 1, 12, 0, 0)
+
+
+def _tick(reg, state, i, rc, on_trip=None):
+    """Tick number `i`, 25h after the one before it (interval 24h, so always due),
+    whose probe exits `rc`."""
+    return TICK.run_tick(str(reg), str(state), now=_E4_BASE + dt.timedelta(hours=25 * i),
+                         probe_runner=lambda s, a: (rc, "probe output rc=%s" % rc),
+                         on_trip_fn=on_trip or (lambda p, e: {}))
+
+
+def _ticks(tmp_path, probe, rcs, on_trip=None):
+    reg = _write_registry(tmp_path, enabled=[probe["id"]], probes=[probe])
+    state = tmp_path / "state.json"
+    return [_tick(reg, state, i, rc, on_trip) for i, rc in enumerate(rcs)], state
+
+
+def _entry(state, pid):
+    return json.loads(state.read_text(encoding="utf-8"))["probes"][pid]
+
+
+def _daemon():
+    """A fake daemon and the open-goal corpus it grows, so the REAL converter dedups
+    against what was already filed. Returns (filed, corpus, on_trip)."""
+    filed, corpus = [], []
+
+    def filer(target_asp, record, source, osig):
+        filed.append((target_asp, record))
+        corpus.append({"status": "pending", "origin_signal": osig, "title": record["title"],
+                       "description": record["description"]})
+        return "g-115-%d" % (9100 + len(filed) - 1)
+
+    def on_trip(probe, evidence):
+        return CONV.convert_finding(probe, evidence, goals=list(corpus), filer=filer)
+    return filed, corpus, on_trip
+
+
+def test_error_exit_code_is_recorded_as_probe_error_not_clean(tmp_path):
+    trips = []
+    (res,), state = _ticks(tmp_path, PROBE_E4, [3], on_trip=lambda p, e: trips.append(p) or {})
+    assert res["probe_errors"] == ["widget-probe"] and res["clean"] == [] and res["tripped"] == []
+    assert trips == []                                   # never a trip
+    st = _entry(state, "widget-probe")
+    assert st["last_outcome"] == "probe_error"
+    assert st["consecutive_probe_errors"] == 1 and st["probe_error_since"] == st["last_run"]
+    assert "last_measured_at" not in st                  # never measured: absent, not a made-up time
+
+
+def test_error_exit_code_need_not_also_be_clean_listed(tmp_path):
+    probe = {**PROBE_E4, "clean_exit_codes": [0]}
+    (res,), state = _ticks(tmp_path, probe, [3])
+    assert res["probe_errors"] == ["widget-probe"] and res["tripped"] == []
+    # control: the same rc without the field is a trip, as it always was
+    ctl = {k: v for k, v in probe.items() if k != "error_exit_codes"}
+    (tmp_path / "ctl").mkdir()
+    (res2,), _ = _ticks(tmp_path / "ctl", {**ctl, "clean_exit_codes": [0]}, [3])
+    assert res2["tripped"] == ["widget-probe"] and "probe_errors" not in res2
+
+
+def test_rc0_is_never_a_probe_error(tmp_path):
+    probe = {**PROBE_E4, "error_exit_codes": [0, 3]}
+    (res,), state = _ticks(tmp_path, probe, [0])
+    assert res["clean"] == ["widget-probe"] and "probe_errors" not in res
+    assert _entry(state, "widget-probe")["last_outcome"] == "clean"
+
+
+def test_n_consecutive_probe_errors_file_exactly_one_dark_goal(tmp_path):
+    """The positive control: a fake probe that always exits its probe-error code."""
+    filed, corpus, on_trip = _daemon()
+    calls = []
+    probe = {**PROBE_E4, "priority": "HIGH", "category": "ops", "script": "world/scripts/probe-x.sh"}
+    n = TICK.PROBE_ERROR_STREAK
+    assert n == 3                                        # the registry docs and the live row's comment say three
+    results, state = _ticks(tmp_path, probe, [3] * (n + 3),
+                            on_trip=lambda p, e: calls.append(p["id"]) or on_trip(p, e))
+    assert [bool(r["filed"]) for r in results] == [False] * (n - 1) + [True] + [False] * 3
+    assert results[n - 1]["filed"] == [{"probe": "widget-probe", "goal_id": "g-115-9100", "kind": "detector-dark"}]
+    assert len(filed) == 1 and len(calls) == 1           # ONE goal, and no re-attempt on the later dark ticks
+    target_asp, rec = filed[0]
+    assert target_asp == "asp-115" and rec["priority"] == "HIGH" and rec["category"] == "ops"
+    assert rec["title"].startswith("Investigate: detector dark - probe widget-probe") and str(n) in rec["title"]
+    # named for the streak's FIRST tick (the first run, 2026-10-01T12:00:00), not the tick that filed it
+    assert rec["origin_signal"] == "investigate:widget-probe-detector-dark-20261001T120000"
+    assert rec["origin_signal"] != "monitor-probe:widget-probe"    # distinguishable from the probe's own trip signal
+    desc = rec["description"]
+    assert "TRIPPED" not in desc and "it is dark, not clean" in desc
+    assert "Last measured verdict: none recorded" in desc and "probe output rc=3" in desc
+    assert "world/scripts/probe-x.sh" in desc
+    st = _entry(state, "widget-probe")
+    assert st["consecutive_probe_errors"] == n + 3 and st["dark_filed_at"]
+    assert st["probe_error_since"] == "2026-10-01T12:00:00"    # the start does not move while the streak runs
+
+
+def test_the_dark_goal_signal_is_one_the_origin_signal_gate_keeps(tmp_path):
+    """The gate re-derives an unsanctioned signal from the TITLE, which reads the same for every streak, so
+    the store would not carry the streak's start. A stub filer that captures the supplied signal cannot see it."""
+    import sys
+    sys.path.insert(0, str(SCRIPTS))
+    from gates import origin_signal as gate
+    filed, corpus, on_trip = _daemon()
+    _ticks(tmp_path, PROBE_E4, [3] * TICK.PROBE_ERROR_STREAK, on_trip=on_trip)
+    assert gate.is_valid(filed[0][1]["origin_signal"])   # kept as supplied, not re-derived from the title
+    assert not gate.is_valid(CONV.origin_signal_for(PROBE_E4)), (
+        "the registry's own prefix is now sanctioned: dark[\"origin_signal_prefix\"] in monitor-tick.py can go")
+
+
+def test_below_the_streak_nothing_is_filed(tmp_path):
+    calls = []
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_E4, [3] * (n - 1), on_trip=lambda p, e: calls.append(1) or {})
+    assert calls == [] and all(not r["filed"] for r in results)
+    assert _entry(state, "widget-probe")["consecutive_probe_errors"] == n - 1
+
+
+def test_a_measured_verdict_ends_the_streak(tmp_path):
+    calls = []
+    n = TICK.PROBE_ERROR_STREAK
+    rcs = [3] * (n - 1) + [0] + [3] * (n - 1)            # N-1 errors, a clean run, N-1 errors: never N in a row
+    _, state = _ticks(tmp_path, PROBE_E4, rcs, on_trip=lambda p, e: calls.append(1) or {})
+    assert calls == []
+    st = _entry(state, "widget-probe")
+    assert st["consecutive_probe_errors"] == n - 1
+    assert st["last_measured_at"] < st["probe_error_since"]   # the second streak began after the measurement
+
+
+def test_a_trip_is_a_measured_verdict_too(tmp_path):
+    trips = []
+    n = TICK.PROBE_ERROR_STREAK
+    rcs = [3] * (n - 1) + [1] + [3] * (n - 1)
+    _, state = _ticks(tmp_path, PROBE_E4, rcs,
+                      on_trip=lambda p, e: trips.append(p["id"]) or {"filed": True, "goal_id": "g-1"})
+    assert trips == ["widget-probe"]                                # the trip, and no detector-dark goal
+    assert _entry(state, "widget-probe")["consecutive_probe_errors"] == n - 1
+
+
+def test_the_streak_restarts_after_a_measurement_and_names_it(tmp_path):
+    filed, corpus, on_trip = _daemon()
+    n = TICK.PROBE_ERROR_STREAK
+    rcs = [3] * (n - 1) + [0] + [3] * n
+    _, state = _ticks(tmp_path, PROBE_E4, rcs, on_trip=on_trip)
+    assert len(filed) == 1
+    st = _entry(state, "widget-probe")
+    desc = filed[0][1]["description"]
+    assert "Last measured verdict: %s" % st["last_measured_at"] in desc
+    assert st["probe_error_since"].replace("-", "").replace(":", "") in filed[0][1]["origin_signal"]
+
+
+def test_a_timeout_or_launch_error_neither_extends_nor_resets_the_streak(tmp_path):
+    filed, corpus, on_trip = _daemon()
+    n = TICK.PROBE_ERROR_STREAK
+    rcs = [3] * (n - 1) + [124, None] + [3]              # a timeout and a launch error (rc None) are not measurements
+    results, state = _ticks(tmp_path, PROBE_E4, rcs, on_trip=on_trip)
+    assert [bool(r["filed"]) for r in results] == [False] * (len(rcs) - 1) + [True]   # not counted early, not reset
+    assert len(filed) == 1
+    assert _entry(state, "widget-probe")["consecutive_probe_errors"] == n
+
+
+def test_a_later_dark_episode_files_its_own_goal_after_the_first_was_completed(tmp_path):
+    """guard-3419 / rb-5101: a dedup key stable across episodes makes the FIRST goal the last.
+    Open goal swallows the next episode; a completed twin swallows it for ever."""
+    filed, corpus, _ = _daemon()
+    done = []
+
+    def filer(target_asp, record, source, osig):
+        filed.append((target_asp, record))
+        corpus.append({"status": "pending", "origin_signal": osig, "title": record["title"],
+                       "description": record["description"]})
+        return "g-115-%d" % (9200 + len(filed))
+
+    def on_trip(probe, evidence):
+        return CONV.convert_finding(probe, evidence, goals=list(corpus), completed_goals=list(done),
+                                    filer=filer)
+
+    n = TICK.PROBE_ERROR_STREAK
+    reg = _write_registry(tmp_path, enabled=["widget-probe"], probes=[PROBE_E4])
+    state = tmp_path / "state.json"
+    for i, rc in enumerate([3] * n + [0]):               # episode 1, then a measured verdict
+        _tick(reg, state, i, rc, on_trip)
+    assert len(filed) == 1
+    done.extend(dict(g, status="completed") for g in corpus)   # the first goal is worked and closed
+    corpus.clear()
+    for i, rc in enumerate([3] * n, start=n + 1):        # episode 2
+        _tick(reg, state, i, rc, on_trip)
+    assert len(filed) == 2                                # a second goal, not swallowed by the completed twin
+    assert filed[0][1]["origin_signal"] != filed[1][1]["origin_signal"]
+
+
+def test_an_open_goal_that_merely_names_the_probe_does_not_suppress_the_dark_goal(tmp_path):
+    corpus = [{"status": "pending", "origin_signal": "unblock:something-else",
+               "title": "Idea: look at probe widget-probe", "description": "widget-probe came up while reading the registry"}]
+    # control: this corpus DOES suppress a trip of the probe (the converter's fuzzy probe-id check)
+    assert CONV.convert_finding(PROBE_E4, "ev", goals=corpus, filer=lambda *a: "g")["deduped"] is True
+    filed = []
+
+    def on_trip(probe, evidence):
+        return CONV.convert_finding(probe, evidence, goals=list(corpus),
+                                    filer=lambda *a: filed.append(a[1]) or "g-115-9300")
+    results, _ = _ticks(tmp_path, PROBE_E4, [3] * TICK.PROBE_ERROR_STREAK, on_trip=on_trip)
+    assert len(filed) == 1 and results[-1]["filed"] and results[-1]["deduped"] == []
+
+
+def test_a_dark_goal_that_cannot_be_filed_is_a_visible_error_and_is_retried(tmp_path):
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_E4, [3] * (n + 1),
+                            on_trip=lambda p, e: {"filed": False, "deduped": False, "error": "daemon down"})
+    for r in results[n - 1:]:                             # the Nth tick and the retry after it
+        assert any("detector-dark goal not filed: daemon down" in e["error"] for e in r["errors"])
+    assert "dark_filed_at" not in _entry(state, "widget-probe")     # not marked filed, so the next tick tries again
+
+
+def test_a_malformed_error_exit_codes_is_a_visible_error_and_changes_nothing(tmp_path):
+    for i, bad in enumerate(["3", 3, ["x"]]):
+        sub = tmp_path / ("bad%d" % i)
+        sub.mkdir()
+        (res,), state = _ticks(sub, {**PROBE_E4, "error_exit_codes": bad}, [3])
+        assert res["clean"] == ["widget-probe"] and "probe_errors" not in res    # rc 3 keeps its old meaning
+        assert any("error_exit_codes" in e["error"] for e in res["errors"])
+        assert _entry(state, "widget-probe")["last_outcome"] == "clean"
+
+
+def test_probes_without_error_exit_codes_keep_their_state_and_result_shape(tmp_path):
+    """The contract the field must not disturb (byte-identical for a probe that declares none)."""
+    plain = {**PROBE_P1, "id": "plain", "clean_exit_codes": [0, 3]}
+    reg = _write_registry(tmp_path, enabled=["plain"], probes=[plain])
+    state = tmp_path / "state.json"
+    keys = {"inert", "due", "ran", "clean", "tripped", "filed", "deduped", "skipped_not_due", "errors"}
+    expect = [(0, "clean", {"last_run", "last_outcome"}), (3, "clean", {"last_run", "last_outcome"}),
+              (1, "tripped", {"last_run", "last_outcome", "last_goal_id"}),
+              (124, "timeout", {"last_run", "last_outcome"})]
+    for i, (rc, outcome, entry_keys) in enumerate(expect):
+        res = _tick(reg, state, i, rc, lambda p, e: {"filed": True, "goal_id": "g-1"})
+        assert set(res) == keys
+        st = _entry(state, "plain")
+        assert st["last_outcome"] == outcome and set(st) == entry_keys
+
+
+def test_a_dark_goal_whose_filing_raises_is_a_visible_error_and_is_retried(tmp_path):
+    def boom(probe, evidence):
+        raise RuntimeError("daemon exploded")
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_E4, [3] * n, on_trip=boom)
+    assert any("detector-dark goal not filed: daemon exploded" in e["error"] for e in results[-1]["errors"])
+    assert "dark_filed_at" not in _entry(state, "widget-probe")
+
+
+def test_a_deduped_dark_goal_is_not_attempted_again(tmp_path):
+    calls = []
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_E4, [3] * (n + 2),
+                            on_trip=lambda p, e: calls.append(1) or {"filed": False, "deduped": True})
+    assert len(calls) == 1 and results[n - 1]["deduped"] == ["widget-probe"] and not results[n - 1]["filed"]
+    assert all(r["deduped"] == [] for r in results[n:])
+    assert _entry(state, "widget-probe")["dark_filed_at"]
+
+
+def test_a_corrupt_streak_counter_in_the_state_file_restarts_the_count_not_the_tick(tmp_path):
+    reg = _write_registry(tmp_path, enabled=["widget-probe"], probes=[PROBE_E4])
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"probes": {"widget-probe": {
+        "last_run": "2026-09-01T00:00:00", "last_outcome": "probe_error",
+        "consecutive_probe_errors": "two", "probe_error_since": "2026-09-01T00:00:00"}}}), encoding="utf-8")
+    res = _tick(reg, state, 0, 3)
+    assert res["probe_errors"] == ["widget-probe"]
+    assert _entry(state, "widget-probe")["consecutive_probe_errors"] == 1
+
+
+def test_the_dark_goal_carries_a_bounded_slice_of_the_probe_output(tmp_path):
+    reg = _write_registry(tmp_path, enabled=["widget-probe"], probes=[PROBE_E4])
+    state = tmp_path / "state.json"
+    seen = []
+    for i in range(TICK.PROBE_ERROR_STREAK):
+        TICK.run_tick(str(reg), str(state), now=_E4_BASE + dt.timedelta(hours=25 * i),
+                      probe_runner=lambda s, a: (3, "x" * 5000),
+                      on_trip_fn=lambda p, e: seen.append(p["record_description"]) or {"filed": True, "goal_id": "g-1"})
+    assert len(seen) == 1
+    assert "x" * 1500 in seen[0] and "x" * 1501 not in seen[0]
+
+
+def test_the_converter_description_override_replaces_only_the_trip_text():
+    base = {"id": "widget-probe", "script": "s.sh", "target_asp": "asp-115", "origin_signal_prefix": "monitor-probe"}
+    plain = CONV.build_record(base, "ev")
+    custom = CONV.build_record({**base, "record_description": "custom text"}, "ev")
+    assert "TRIPPED" in plain["description"]
+    assert custom["description"] == "custom text"
+    assert {k: v for k, v in custom.items() if k != "description"} == {k: v for k, v in plain.items() if k != "description"}
+
+
+def test_a_real_probe_that_always_exits_its_error_code_goes_dark(tmp_path):
+    """End to end through the real subprocess runner: the exit code, not a stub, is what is read."""
+    script = tmp_path / "always-3.sh"
+    script.write_text("echo 'cannot read the store'\nexit 3\n", encoding="utf-8")
+    probe = {**PROBE_E4, "script": str(script)}
+    reg = _write_registry(tmp_path, enabled=["widget-probe"], probes=[probe])
+    state = tmp_path / "state.json"
+    calls = []
+    for i in range(TICK.PROBE_ERROR_STREAK):
+        TICK.run_tick(str(reg), str(state), now=_E4_BASE + dt.timedelta(hours=25 * i),
+                      project_root=tmp_path,
+                      on_trip_fn=lambda p, e: calls.append((p["id"], e)) or {"filed": True, "goal_id": "g-1"})
+    assert len(calls) == 1 and calls[0][0].startswith("widget-probe-detector-dark-")
+    assert "cannot read the store" in calls[0][1]
+
+
 # ---- E3: subprocess-env parity (real _subprocess_runner) -------------------
 
 def test_subprocess_runner_env_and_cwd(tmp_path, monkeypatch):

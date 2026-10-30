@@ -41,7 +41,7 @@ DENIED to this principal, so the prefix cannot be enumerated. A single fixed
 key can be read with GetObject, which is the same IAM action HeadObject already
 uses successfully in `cold_snapshot.py`.
 
-MEASURED, not assumed (bravo, cc-05, `uname -r` 6.8.0-136-generic, 2026-08-09,
+MEASURED, not assumed (bravo, `uname -r` 6.8.0-136-generic, 2026-08-09,
 per guard-2085 clause 3 — a store you can write is not a store you can read
 back until you read it back): against the live bucket, HEAD of the marker key
 returned 404 (key free), and a positive control on the SAME prefix returned

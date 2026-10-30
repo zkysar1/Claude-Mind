@@ -3,7 +3,7 @@
 rows HEAD holds (g-115-11674).
 
 WHY. When an integrate fails while the tree is being appended to, a store's
-working copy can come back as a near-empty NEW file (measured on cc-06: one
+working copy can come back as a near-empty NEW file (measured on a fleet box: one
 heartbeat row against 493,329 at HEAD). The churn self-heal and the goal commit
 then staged it, so a commit recorded the deletion. The merge driver restores
 HISTORY from the other side's full copy, but rows this box had not pushed yet

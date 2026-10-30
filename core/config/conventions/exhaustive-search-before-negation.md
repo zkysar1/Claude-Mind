@@ -164,7 +164,7 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    produce a tombstone)". `core/scripts/tests/test_body_staged_consumed_tombstone.py`
    already held all three arms — the failure injection, the guard-4166 positive
    control, and an ordering witness — passing 11/11, with its failure literally
-   labelled `"simulated non-persisting reducer (cc-07 shape)"` after the exact
+   labelled `"simulated non-persisting reducer"` (plus a box-shape suffix) after the exact
    incident the goal was filed about, and one assertion reading `"THAT IS THE
    g-115-9876 DEFECT"`. Its module docstring names **g-115-9750 outcome 3**, so it
    was never credited to g-115-9876, which then sat HIGH and open for 208 hours with

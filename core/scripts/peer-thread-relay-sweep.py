@@ -57,7 +57,7 @@ def _run(script, *args, timeout=90):
 
     On FAILURE with no stdout, fall back to stderr — that is where the
     wrappers put their refusal, so returning stdout alone reported every
-    failure as `output: ""`. Measured 2026-08-20 (zeta, cc-02): the
+    failure as `output: ""`. Measured 2026-08-20 (zeta): the
     close_acked failure row for g-115-6985 read {rc: 1, output: ""} while
     the discarded stderr carried 12,088 bytes naming the actual refusal
     (uncommitted-work-gate, stranded_would_block). A failure reporter that
@@ -232,6 +232,12 @@ def main():
         return 1
     print("peer-thread-relay: %d inbound peer-thread goal(s) over %d live goals, %d board rows"
           % (result["scanned"], len(goals), len(board)))
+    skipped = result.get("machine_authored_skipped") or 0
+    if skipped:
+        # The filtered count beside the unfiltered one (guard-2273): `scanned`
+        # above excludes these, so a reader can tell "set aside" from "gone".
+        print("  %d machine-authored alert goal(s) set aside (a fleet notification "
+              "is not a person's thread)" % skipped)
 
     if und:
         aged = [r for r in und if (r.get("age_days") or 0) >= ESCALATE_AGE_DAYS]

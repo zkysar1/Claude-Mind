@@ -30,7 +30,7 @@ bug, not a style choice. `_ere_to_python()` is a total function over the ERE we
 actually ship, and `test_domain_leak_marker.py` pins both engines against the
 shared FIXTURES corpus below so the two can never drift apart silently.
 
-CONSUMERS (measured 2026-09-20, zeta, cc-02 -- SEVEN, not the six the goal's
+CONSUMERS (measured 2026-09-20, zeta -- SEVEN, not the six the goal's
 progress note inherited; re-derive this list, never trust the count):
   bash   core/scripts/domain-leak-check.sh            marker-honor  -> SUPPRESS
   bash   core/scripts/domain-leak-check.sh            misplacement  -> REPORT

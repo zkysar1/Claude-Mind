@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """precheck-gap-check.py — is the reducer running Phase 0-1 (aspirations-precheck) at all?
 
-WHY THIS EXISTS (measured 2026-08-17 00:5x, alpha reducer, hostname cc-04,
+WHY THIS EXISTS (measured 2026-08-17 00:5x, alpha reducer,
 uname -r 6.8.0-137-generic, session ed59f154): between 16:36 and 00:28 the
 reducer closed 19 iterations and STARTED the precheck in only a handful of them
 (meter `start` mtime 23:05:47, no `end` since 22:40; slate last printed 23:05:54;
@@ -68,7 +68,7 @@ def _parse_ts(s):
     version of this file parsed ISO only, so every drop-log row was silently
     unreadable; and because the meter UNLINKS the state file at `end`, a
     COMPLETED precheck left no readable stamp at all and the detector printed
-    "NEVER … 19 iterations closed since" on cc-04 at 01:57 (2026-08-17) when
+    "NEVER … 19 iterations closed since" on a fleet box at 01:57 (2026-08-17) when
     the true gap was ~1 (precheck-end at 01:44:11). A production-shape fixture
     (guard-920) pins the ms form now.
     """

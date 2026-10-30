@@ -34,7 +34,7 @@ Modes:
     is a NEWER-wins merge field (coordination_merge._TREE_NEWER_FIELDS), so a
     backward index write cannot survive the next peer merge (rb-7277,
     guard-3209) -- and on a stale read-through mirror it can PERSIST and
-    overwrite a correct index (bravo cc-05, 2026-09-30, progress_note marker
+    overwrite a correct index (bravo, 2026-09-30, progress_note marker
     bravo-cc05-drift-apply-mirror-20260930). Each such node is skipped with a
     loud per-node line naming the merge class and the evidence trail.
 """

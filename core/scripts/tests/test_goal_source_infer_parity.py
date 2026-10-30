@@ -58,6 +58,7 @@ INFER_RECOGNIZED_SIGNALS = [
     "s3-churn:example-world/hot-object",
     "detector:rb-undiagnosed-cluster",
     "detector:widget-drift:2026-09-01T00:00:00",
+    "residual:g-115-1414",
     # -> agent-self
     "idle_fallback",
     "decomposition:parent-1",

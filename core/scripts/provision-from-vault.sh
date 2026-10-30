@@ -5,7 +5,7 @@
 # (bootstrap-key -> remote vault -> self-serviced credential set).
 #
 # ── VALIDATION STATUS ──────────────────────────────────────────────────────────
-# The PATTERN was validated 2026-07-02 on a fleet container (cc-02): one bootstrap
+# The PATTERN was validated 2026-07-02 on a fleet container: one bootstrap
 # shared-storage master key -> a fully self-serviced .env.local. THIS file is the re-encoding
 # per current framework conventions (guard-97/98 dev-origination): it DEFINES the
 # vault-file contract (see "Vault contract" below) and makes every deployment
@@ -62,7 +62,7 @@
 # That is correct on a file this script fully GENERATES and catastrophic on one
 # that has ACCRETED keys across many sessions -- rb-5914: the discriminator is
 # WHO OWNS THE FILE'S CONTENTS, not whether the tool rewrites or merges. Measured
-# on cc-03: --force would have replaced 25 accreted keys with the vault's 5,
+# on a fleet box: --force would have replaced 25 accreted keys with the vault's 5,
 # destroying ANTHROPIC_API_KEY / ARC_API_KEY / the operator key / STORAGE_BACKEND.
 # Three agents on three boxes within nine hours each read this script, recognised
 # the trap, and hand-built the safe append; a convention doc did not stop the
@@ -162,7 +162,7 @@ if [ -f "$OUT" ] && grep -q '^MIND_AWS_ACCESS_KEY_ID=..*' "$OUT" 2>/dev/null \
     echo "  To ADD OR ROTATE ONE KEY on this live file, use:" >&2
     echo "      provision-from-vault.sh --append-key <NAME> [--allow-replace]" >&2
     echo "  --force REWRITES $OUT from the vault and DELETES every key the vault" >&2
-    echo "  does not carry (measured on cc-03: 25 accreted keys -> 5). Use it only" >&2
+    echo "  does not carry (measured on a fleet box: 25 accreted keys -> 5). Use it only" >&2
     echo "  on a fresh container. (idempotent no-op by default; guard-2023)" >&2
     exit 0
 fi
@@ -195,7 +195,7 @@ fi
 # TRANSPORT RESOLUTION (). The raw-ssh path below is DEAD, not merely
 # discouraged: the world-open inbound-22 rule on the operator firewall was
 # removed 2026-08-06 () when the shell wrapper moved to AWS SSM.
-# Measured on cc-07 2026-08-11 -- port 22 connect times out, while the canonical
+# Measured on a fleet box 2026-08-11 -- port 22 connect times out, while the canonical
 # wrapper returns `ok` on the same box seconds later. The operator is healthy;
 # only this transport is gone.
 #
@@ -209,7 +209,7 @@ fi
 # The bootstrap-ordering property is RETIRED, explicitly, because it is no longer
 # satisfiable by anything (the goal permits "preserve or explicitly retire"). A
 # cold node's only bootstrap credential is the SSH key, and it now has NO
-# surviving transport. Measured on cc-07 2026-08-11: operator ports 22/443/8787/
+# surviving transport. Measured on a fleet box 2026-08-11: operator ports 22/443/8787/
 # 8686 all closed, 8080 the sole opening and nothing in core/ speaks it; SSM
 # requires the AWS credential THIS SCRIPT PROVISIONS, so routing through it is
 # circular. No ordering-preserving option remains, so the honest move is to name
@@ -232,7 +232,7 @@ _vault_read() {
         # script needs no edit.
         #
         # READABLE, not executable, is the bar (, measured 2026-09-22 on
-        # cc-03). This gated on `-x` alone and therefore could not engage ANYWHERE
+        # a fleet box). This gated on `-x` alone and therefore could not engage ANYWHERE
         # on an own-cloud deployment: world/ is a mounted store that carries no
         # exec bits, so every world/scripts/*.sh is mode 600 and every candidate
         # wrapper failed the test. The fall-through printed "NO USABLE VAULT

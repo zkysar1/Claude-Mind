@@ -103,7 +103,7 @@ for i, m in enumerate(muts):
     # The row below is a \x1f-separated TSV so the driving loop can stay pure
     # bash, and `read` is line-based -- so newlines structurally CANNOT survive
     # that bridge. Every field is newline-stripped, sabotage_old included.
-    # Measured (zeta, cc-02): a 7-mutation plan returned 4 survivors, all reading
+    # Measured (zeta): a 7-mutation plan returned 4 survivors, all reading
     # "sabotage-old string not found in target". The split was a perfect
     # partition on LINE COUNT -- every single-line sabotage killed, every
     # multi-line one "not found". That message is honest about the OUTCOME and

@@ -201,7 +201,7 @@ if [ -z "$AGENT" ]; then
     #                   that cross_lane_refused compares against intended_agent.
     # So for a goal in a PEER's queue that is routed to YOU, pass BOTH:
     #   MIND_AGENT=<owner> aspirations-claim.sh <goal-id> <self> --source agent
-    # Measured 2026-09-03 (echo, cc-03): same goal, env=alpha alone refuses
+    # Measured 2026-09-03 (echo): same goal, env=alpha alone refuses
     # "claimer is 'alpha'"; env=alpha + positional echo refuses "claimer is
     # 'echo'" — the queue stayed alpha's, the claimer moved. See guard-3584.
     echo "Error: agent_name is required." >&2
@@ -244,7 +244,7 @@ fi
 # --- Claim-announce board post () -------------------------------
 # After a SUCCESSFUL claim, atomically announce it on the coordination board —
 # the ONLY surface that survives cross-box store partitions (: on
-# 07-09 alpha's aspirations/team-state writes never left cc-04, but its board
+# 07-09 alpha's aspirations/team-state writes never left its box, but its board
 # posts did; the read-side  fix can only see claims that were POSTED).
 # This folds the honor-system Phase-4 board-post.sh step into the claim itself
 # so a claim can never land un-announced. Invariants:
@@ -479,13 +479,13 @@ except Exception:
     #
     # stranded-claim-sweep's liveness predicate is "an execution-diary entry
     # exists after claimed_at". Every diary-append point in aspirations-execute
-    # Phase 4 is CONDITIONAL (trivial_mode / non-empty inbound signals / infra
+    # Phase 4 is CONDITIONAL (non-empty inbound signals / infra
     # SKIP / Gate D, which is OFF by default / a size-or-duration threshold / a
     # probe surprise), and the unconditional phase_start/phase_end markers are
     # written by iteration-close -- i.e. at CLOSE, after the window has already
     # elapsed. So the uncovered window is exactly claim -> first close phase,
     # which for a deep goal is the ENTIRE execution. Measured first-hand
-    # 2026-08-18 (zeta, cc-02): the sweep released  26 minutes into an
+    # 2026-08-18 (zeta): the sweep released  26 minutes into an
     # execution that had already opened AND merged a PR, verdict "stranded",
     # against a 5-minute stale threshold.
     #
@@ -494,7 +494,7 @@ except Exception:
     # scorer-verdict-gate.py emits its scorer_override entry only "on a
     # sanctioned deviation", so an agent that DEVIATES is protected while one
     # that takes the scorer's top pick -- the compliant and far more common
-    # path -- writes nothing and is the exposed one. Measured on cc-08
+    # path -- writes nothing and is the exposed one. Measured on a fleet box
     # 2026-08-18: three claims in one session all carried --deviation and so all
     # had a claim-time entry; their claim->close gaps were 19m27s and 12m39s,
     # both far past the 5-minute threshold, i.e. each would have been releasable
@@ -519,7 +519,7 @@ except Exception:
     # MIND_SID does differ from the reducer's -- but that predicate reads the
     # LOCAL agents/<agent>/session/running-session-id, which a worker never
     # writes, so the absent file yields False. Probed through the production
-    # function on cc-08 rather than re-implemented (guard-4323).
+    # function on a fleet box rather than re-implemented (guard-4323).
     #
     # FAIL-OPEN like its three siblings: a breadcrumb failure must never fail a
     # claim that already committed in the daemon.
@@ -532,6 +532,20 @@ except Exception:
             >/dev/null 2>&1 \
         || echo "[aspirations-claim] WARN: claim-time diary breadcrumb failed for ${goal_id} (claim still succeeded)" >&2
 
+    # --- progress stamp () --------------------------------------
+    # FIFTH fold of the same kind: a claim is progress, and the stall probe's
+    # idle-worker verdict reads it. Here rather than in a loop's pseudocode, for
+    # the reason of the folds above: both orchestrators call this wrapper, and a
+    # prose step covers only the loop that carries it. ABOVE the claimed_by
+    # return like the breadcrumb, so an agent-queue claim counts too. The agent
+    # is the CLAIMANT: a cross-agent claim runs under the owner's MIND_AGENT,
+    # but this Body's session dir is its own agent's. FAIL-OPEN, and loud: the
+    # claim already committed, and body_progress.py prints its own reason.
+    # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+    MIND_AGENT="$agent" $(rt_python_launcher) "$CORE_ROOT/scripts/body_progress.py" stamp claim \
+        >/dev/null \
+        || echo "[aspirations-claim] WARN: progress stamp failed for ${goal_id} (claim still succeeded)" >&2
+
     # ROLE RE-CHECK AT THE CLAIM BOUNDARY (). WORKER BODIES ONLY.
     #
     # The worker's select-time role gate (worker-loop Phase 1) judges the SCORED
@@ -539,7 +553,7 @@ except Exception:
     # candidate it can ever see: goal-selector sets
     # `_skip_reducer_only = (_role != ROLE_REDUCER)` and drops reducer-only rows
     # BEFORE emission, so that gate sits downstream of a filter which already
-    # removed everything it could catch. MEASURED 2026-09-05 (alpha, cc-13):
+    # removed everything it could catch. MEASURED 2026-09-05 (alpha):
     # 1859/1859 emitted rows carried the key, 1859 null, and 0 of the 42 live
     # goals stamped `reducer` were in the pool (27 of them with no competing
     # explanation, against a control where 88% of comparable goals WERE present).
@@ -591,7 +605,7 @@ except Exception:
     #
     # SIZE-GATED, NOT PRESENCE-GATED, and that distinction is measured rather
     # than assumed. The presence predicate was censused over 2,403 open goals
-    # (alpha/cc-04 2026-09-07): progress_note OR outcome_note non-empty fires on
+    # (alpha 2026-09-07): progress_note OR outcome_note non-empty fires on
     # 715 (29.75%), while the combined read surface exceeds the ~25k-token read
     # cap on 16 (0.67%). Those two populations need OPPOSITE actions from the
     # claimer — read the 3.2 KB note, versus budget-or-leave the 304 KB one —

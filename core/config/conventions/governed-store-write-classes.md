@@ -1160,6 +1160,60 @@ restarts (rb-2952). `computed_at` is the producer's own wall clock; the reader r
 stamp dated more than five minutes ahead and otherwise lets a fast clock win for at most
 the skew.
 
+### Decision: `world/readings/intake-pressure.json` — class (a), the same newest-wins handler (owner directive 2026-10-28, alpha assistant session, `uname -r` 3.4.10-87d57229.x86_64)
+
+Recorded per guard-1816 step 4, at the registration (99 handlers before, 100 after). One
+JSON object: `computed_at` (naive UTC, second precision) plus one reading of the world
+queue's depth in days, the intake-pressure state the candidate tier acts on
+(`world/conventions/goal-intake-management.md` §3a). One producer writes it,
+`intake_pressure.publish` (through `intake-pressure-tick.sh` → `intake_pressure.py
+ensure`): the WHOLE object inside a `_fileops.locked_modify_json` cycle that keeps a
+peer's reading not older than its own, with `locked_write_json` only to replace a file
+that is not JSON. A grep of `intake-pressure` across `core/`, `.claude/` and `mind_api/`
+finds no second write site (read 2026-10-28).
+
+**Why newest-wins.** The strategic-scan reasoning applies unchanged: one point-in-time
+reading of one subject, no per-box field (`computed_by` is provenance, not a subject, so
+rb-9872 does not arise), nothing to union and no removal path to resurrect. Freshness is
+read from the in-file `computed_at` against `candidate_tier.pressure.recompute_hours` and
+`stale_after_hours`, never from mtime (guard-1871).
+
+**The handler.** `merge_strategic_scan_world_snapshot` is registered for the second
+basename instead of a third copy of the same function: its tests already pin the
+commutativity (guard-907), the torn-side ordering and the BOM read, and
+`core/scripts/tests/test_intake_pressure.py` pins this registration.
+
+**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952), like every
+registration. A fast clock can win for at most the skew; a stamp more than five minutes
+ahead reads as invalid, and an invalid reading reads as `normal` (I1, fail open).
+
+### Decision: `world/readings/burn-meter.jsonl` — class (b), fence NOT handler (owner directive 2026-10-28, alpha assistant session, `uname -r` 3.4.10-87d57229.x86_64)
+
+Recorded per guard-1816 step 4, at creation. Append-only JSONL, one row per UTC day: the
+burn meter of `intake_pressure.py`, the daily queue report the completion digest shows.
+One producer writes it, `intake_pressure.record_day` (through `intake-pressure-tick.sh` →
+`intake_pressure.py ensure`, and only when that box's measurement wins the publish), with
+`_fileops.locked_append_jsonl_with_allocator`: the store is refreshed and read INSIDE the
+locked cycle, and the builder refuses a date that already has a row (`_DayRecorded`), so a
+conflict retry re-reads and stops instead of appending twice. Nothing rotates or prunes it
+(about 365 rows a year), so it has no removal path. A grep of `burn-meter` across `core/`,
+`.claude/` and `mind_api/` finds no second write site (read 2026-10-28).
+
+**Why the fence and not a union handler.** Both cures are open to an append-only store
+(guard-1816), but this writer needs the in-cycle fresh read anyway: one row per day is a
+decision taken on what the store already holds, not a blind append. A line-union handler
+would add a second path that never takes that decision, since a conflict reconciled below
+the writer can keep two rows of one date. The reader (`burn_report`) keeps a day's earliest
+row, so a duplicate that got past both would still count once.
+`core/scripts/tests/test_intake_pressure.py` pins the class (no handler) and the in-lock
+check, including through the real own-cloud backend under moto.
+
+**NOT fixed.** Filings need `created_at`, which the compact read drops, so the row reads the
+FULL live queue (40.7 MB, about 1.8 s, measured 2026-10-28), once a day, on the box that
+publishes the day's first measurement. A day on which no box publishes one (pressure off, or
+no loop box ticking) has no row: the report shows the gap and calls the newest row stale
+past 36 h.
+
 ## Cross-references
 
 - `core/scripts/coordination_merge.py` — `merge_handler_for` + `_HANDLERS`, the

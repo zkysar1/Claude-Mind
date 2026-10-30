@@ -9,8 +9,8 @@ auto-derive may have just filled origin_signal), at both write sites:
   - mind_api/src/endpoints/aspirations_write.py :: _run_add_goal_pipeline
   - mind_api/src/endpoints/aspirations_write.py :: add (per goal of a batch)
 
-The CLI add path runs no origin-signal gate (wrappers are daemon-only since
-the 2026-05-14 cutover), so there is no CLI twin to keep in step.
+Every other site that appends a new goal calls it through _route_new_goal
+(aspirations_write.py, and its CLI twin in aspirations.py).
 
 THE TABLE (§3, BINDING):
 
@@ -20,8 +20,14 @@ THE TABLE (§3, BINDING):
   head maintain + status completed    -> completed  (inline-fix bookkeeping)
   head in candidate_origins AND a resolve goal (hypothesis_id, or skill
   /review-hypotheses as its first token) -> pending  (g-353-185: time-gated)
+  head in candidate_origins AND HIGH  -> pending    (owner 2026-10-28: HIGH is never parked)
   head in candidate_origins           -> candidate
+  PRESSURED and head in park_origins, filed pending, not HIGH, naming no
+  user, not a resolve goal            -> candidate  (§3a: intake pressure)
   any other head                      -> pending    (I1: unknown fails open)
+
+PRESSURED is read from the shared intake-pressure reading (intake_pressure.py)
+and only while it is fresh; every problem reading it reads as not pressured.
 
 ONLY `candidate` CHANGES A GOAL. apply() writes the verdict back only when it
 is "candidate"; every other verdict leaves the filer's status exactly as it
@@ -36,7 +42,9 @@ is turned on must read the missing key as False). A config that cannot be USED
 also reads as OFF but says so on stderr, so it is not byte-identical to a flag
 that is off (I1 fails open; guard-424, rb-6115): a file that cannot be read or
 parsed, a document that is not a mapping, or an `enabled: true` whose origin
-lists are not lists. Only a literal `enabled: true` turns the gate on.
+lists are not lists. Only a literal `enabled: true` turns the gate on. Its
+`pressure` sub-block is parsed by intake_pressure.parse_config, and a problem
+there switches off pressure alone, never the tier.
 """
 from __future__ import annotations
 
@@ -44,7 +52,12 @@ import sys
 from pathlib import Path
 from typing import Any, Dict
 
+import intake_pressure
 from gates.origin_signal import world_user_context
+# load_config parses the whole 214 KB core/config/aspirations.yaml on every add-goal:
+# 0.564 s pure-Python against 0.038 s through libyaml, identical objects (measured
+# 2026-10-28, ). _yaml_load says why it falls back.
+from _yaml_load import safe_load as _yaml_safe_load  # type: ignore
 
 CANDIDATE = "candidate"
 
@@ -52,6 +65,8 @@ OFF: Dict[str, Any] = {
     "enabled": False,
     "candidate_origins": frozenset(),
     "exempt_origins": frozenset(),
+    "park_origins": frozenset(),
+    "pressured": False,
 }
 
 
@@ -65,13 +80,13 @@ def _degraded(cfg_path: Path, why: str) -> Dict[str, Any]:
     return dict(OFF)
 
 
-def load_config(project_root) -> Dict[str, Any]:
-    """The `candidate_tier` block of core/config/aspirations.yaml, or OFF."""
-    import yaml
+def load_config(project_root, world_dir=None) -> Dict[str, Any]:
+    """The `candidate_tier` block of core/config/aspirations.yaml, or OFF. With a
+    world_dir and the pressure block on, `pressured` is the shared reading's state."""
     cfg_path = Path(project_root) / "core" / "config" / "aspirations.yaml"
     try:
         with open(cfg_path, "r", encoding="utf-8") as f:
-            doc = yaml.safe_load(f)
+            doc = _yaml_safe_load(f)
     except FileNotFoundError:
         return dict(OFF)   # a config that predates the block: the documented dark default
     except Exception as exc:  # noqa: BLE001 - OSError, YAMLError, UnicodeDecodeError: all OFF
@@ -87,11 +102,40 @@ def load_config(project_root) -> Dict[str, Any]:
     exempt = block.get("exempt_origins")
     if not isinstance(cand, list) or not isinstance(exempt, list):
         return _degraded(cfg_path, "enables the tier but its origin lists are not lists")
-    return {
+    cfg = {
         "enabled": True,
         "candidate_origins": frozenset(str(x) for x in cand),
         "exempt_origins": frozenset(str(x) for x in exempt),
+        "park_origins": frozenset(),
+        "pressured": False,
     }
+    pressure = intake_pressure.parse_config(block, doc.get("aspirations_eviction"))
+    if pressure["enabled"]:
+        cfg["park_origins"] = pressure["park_origins"]
+        if world_dir is not None:
+            cfg["pressured"] = (intake_pressure.current_state(world_dir, pressure)["state"]
+                                == intake_pressure.PRESSURED)
+    return cfg
+
+
+def _is_resolve_goal(goal: Dict[str, Any]) -> bool:
+    """A resolve goal is time-gated by its own window: a candidate sits past
+    resolves_by with no reviewer (g-353-185). The sq-009 handler files `skill`
+    WITH args ("/review-hypotheses --hypothesis <id>"; 21 of 21 candidates on
+    2026-10-06), so match its first token, never the whole string."""
+    skill = str(goal.get("skill") or "").split()
+    return bool(goal.get("hypothesis_id")) or skill[:1] == ["/review-hypotheses"]
+
+
+def _is_high(goal: Dict[str, Any]) -> bool:
+    return str(goal.get("priority") or "").upper() == "HIGH"
+
+
+def _names_user(goal: Dict[str, Any]) -> bool:
+    parts = goal.get("participants")
+    if isinstance(parts, str):
+        parts = [parts]
+    return isinstance(parts, list) and any(str(p).strip().lower() == "user" for p in parts)
 
 
 def route_intake(goal: Dict[str, Any], *, config: Dict[str, Any],
@@ -108,13 +152,15 @@ def route_intake(goal: Dict[str, Any], *, config: Dict[str, Any],
     if head in config["candidate_origins"]:
         if head == "maintain" and status == "completed":
             return "completed"
-        # A resolve goal is time-gated by its own window: a candidate sits past
-        # resolves_by with no reviewer (). The sq-009 handler files `skill`
-        # WITH args ("/review-hypotheses --hypothesis <id>"; 21 of 21 candidates on
-        # 2026-10-06), so match its first token, never the whole string.
-        skill = str(goal.get("skill") or "").split()
-        if goal.get("hypothesis_id") or skill[:1] == ["/review-hypotheses"]:
+        if _is_resolve_goal(goal) or _is_high(goal):
             return "pending"
+        return CANDIDATE
+    # §3a: while the queue holds too many days of work, optional self-generated
+    # work parks too. HIGH and anything naming the user stay visible.
+    if (config.get("pressured") and head in config.get("park_origins", ())
+            and status in (None, "", "pending")
+            and not _is_high(goal)
+            and not _names_user(goal) and not _is_resolve_goal(goal)):
         return CANDIDATE
     return "pending"
 

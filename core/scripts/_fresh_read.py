@@ -5,12 +5,12 @@ cache, and the eager pull deliberately skips the large `*-archive.jsonl`
 stores and never re-pulls one once it has been materialized
 (owncloud_sync `_EAGER_PULL_EXCLUDE_GLOBS`). So a reader that opens the local
 archive (`path.exists()` + `open()`) sees that box's first pull forever, and
-nothing errors (guard-6878). Measured 2026-09-17 on cc-02: the local
+nothing errors (guard-6878). Measured 2026-09-17 on a fleet box: the local
 guardrails-archive trailed the store by 28 records and the reasoning-bank
 archive by 7, both for 11 days. A reader stays current only if it refreshes
 on EVERY read, which is what this module does.
 
-WHAT A READ COSTS (measured 2026-09-17, cc-02, own-cloud; see the g-358-125
+WHAT A READ COSTS (measured 2026-09-17, own-cloud; see the g-358-125
 progress notes). On a gzip-stored archive (199,297 B stored, 773,392 B plain):
   - local copy current -> 1 HEAD, 0 GET
   - local copy stale   -> 1 HEAD + 1 GET of the COMPRESSED size (or a LAN
@@ -90,7 +90,7 @@ def read_text_authoritative(path: Path, *, label: str) -> str:
 
     WHY NOT `refresh_for_read`. agents/ is outside the eager pull, so the
     per-read refresh is the only refresh path, and on these objects it does
-    nothing. Measured 2026-09-17 on cc-02 (own-cloud): the local mirror was
+    nothing. Measured 2026-09-17 on a fleet box (own-cloud): the local mirror was
     short of the store for 3 of 5 skill-invocations.jsonl files, 3 of 7
     experience.jsonl files and 1 of 5 journal.jsonl files. `refresh_for_read`
     left a +612 B skill-invocations mirror byte-identical (same sha, same
@@ -101,7 +101,7 @@ def read_text_authoritative(path: Path, *, label: str) -> str:
     copy, this box has appended bytes the store does not have yet (its own
     recent write; guard-5369), so the local copy is returned. The consumers
     make destructive decisions from absence, so a short read is the harmful
-    direction. Otherwise the store bytes win. On cc-02 every peer ledger store
+    direction. Otherwise the store bytes win. On a fleet box every peer ledger store
     extended its local copy; experience and journal diverged.
 
     A backend error falls back to the local copy and says so on stderr under
@@ -144,7 +144,7 @@ def read_text_for_membership(path: Path, *, label: str) -> str:
     (rotation), not only appended, so the mirror and the store can each hold
     lines the other lacks — neither is a byte prefix of the other, and
     `read_text_authoritative`'s store-wins branch then drops every mirror-only
-    line. Measured 2026-09-17 on cc-02 (`uname -r` 6.8.0-139-generic, own-cloud)
+    line. Measured 2026-09-17 on a fleet box (`uname -r` 6.8.0-139-generic, own-cloud)
     by line-set diff: alpha local_only=30 / store_only=31, bravo 16/17,
     echo 19/20, foxtrot 10/11.
 

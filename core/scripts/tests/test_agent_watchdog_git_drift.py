@@ -49,12 +49,18 @@ Tests:
   11. Registered in build_probes() AND in WORKER_SAFE_PROBES — the boxes that
       forked (cc-07, cc-08) were not reducers.
   12. Fail-open on a non-git directory.
+  13. g-115-13512 — the filing is graded (HIGH for behind, disk, or ahead at
+      ahead_high_multiple x threshold; MEDIUM below), a reading that crosses
+      into HIGH raises the open goal in place instead of filing a twin, the
+      title names the box, and the goal is released only at the clear mark.
 """
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -752,3 +758,235 @@ def test_revalidate_interval_matches_the_twin_probe(monkeypatch):
         f"MirrorWedgeProbe.WEDGED_TICKS_TO_REVALIDATE={twin_interval}; the twin "
         "probes no longer re-file on one cadence"
     )
+
+
+# ── 13. : graded priority, raise in place, the box, the clear mark ─
+#
+# Measured 2026-10-28: 17 visible filings in 7 days on 14 boxes, all HIGH; 13
+# were ahead 26-32 against >25. Box-less titles let a triage skip 8 boxes as
+# duplicates of one goal, and a box hovering at the threshold (cc-08: 28, 26,
+# 26) filed again each time it crossed, because the goal was retired on the
+# first tick under it.
+
+def test_the_grade_and_the_clear_mark_have_env_overrides(monkeypatch):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_AHEAD_HIGH_MULTIPLE", "3")
+    monkeypatch.setenv("GIT_DRIFT_CLEAR_RATIO", "0.5")
+    cfg = WD._git_drift_config()
+    assert cfg["ahead_high_multiple"] == 3 and cfg["clear_ratio"] == 0.5
+
+
+def _graded_probe(monkeypatch, tmp_path, *, ahead=0, behind=0, carrier_max=None):
+    """A probe with pinned readings and the DEFAULT thresholds, so the grade is
+    tested at the goal's own numbers. The filer stub records each payload."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    p = _probe(monkeypatch, _seed_repo(tmp_path))
+    monkeypatch.setattr(p, "_ahead_behind", lambda root: {
+        "ahead": ahead, "behind": behind, "ahead_basis": "origin/main", "error": None})
+    if carrier_max is not None:
+        monkeypatch.setattr(p, "_carrier_depths", lambda root: {
+            "skipped": False, "reason": None, "max_unconsumed": carrier_max,
+            "refs": [{"ref": "refs/workers/testagent/s1", "sid": "s1",
+                      "unconsumed": carrier_max}]})
+    filed: list[dict] = []
+    monkeypatch.setattr(p, "_file_drift_goal",
+                        lambda payload: (filed.append(payload) or
+                                         {"filed": True, "goal_id": "g-test-01",
+                                          "error": None}))
+    return p, filed
+
+
+@pytest.mark.parametrize("ahead,behind,want", [
+    (28, 0, "MEDIUM"),   # the mild band
+    (49, 0, "MEDIUM"),
+    (50, 0, "HIGH"),     # ahead_high_multiple x ahead_threshold, inclusive
+    (60, 0, "HIGH"),
+    (0, 60, "HIGH"),     # any behind breach
+])
+def test_the_filing_is_graded(monkeypatch, tmp_path, ahead, behind, want):
+    p, filed = _graded_probe(monkeypatch, tmp_path, ahead=ahead, behind=behind)
+    events = p.check()
+    assert len(events) == 1 and len(filed) == 1
+    assert filed[0]["priority"] == want, filed[0]["breaches"]
+    assert p.filed_priority == want
+
+
+def test_a_disk_breach_files_high(monkeypatch, tmp_path):
+    p, filed = _graded_probe(monkeypatch, tmp_path)
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "80")
+    monkeypatch.setattr(WD, "_disk_used_pct", lambda _p: 92.0)
+    monkeypatch.setattr(WD, "_disk_free_gib", lambda _p: 3.0)
+    assert len(p.check()) == 1 and filed[0]["priority"] == "HIGH"
+
+
+def test_a_carrier_only_breach_files_medium(monkeypatch, tmp_path):
+    p, filed = _graded_probe(monkeypatch, tmp_path, carrier_max=150)
+    assert len(p.check()) == 1
+    assert filed[0]["breaches"] == ["live-carrier-unconsumed=150 (>100)"]
+    assert filed[0]["priority"] == "MEDIUM"
+
+
+def test_crossing_into_the_high_band_reaches_the_filer_once(monkeypatch, tmp_path):
+    """Real git: 3 ahead over a threshold of 2 is MEDIUM; one more commit makes
+    4 = 2 x 2, HIGH. The latch re-opens once so the filer's dedup branch can
+    raise the open goal; later HIGH ticks stay quiet."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "2")
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path, ahead=3)
+    p = _probe(monkeypatch, repo)
+    calls: list[str] = []
+
+    def filer(payload):
+        calls.append(payload["priority"])
+        if len(calls) == 1:
+            return {"filed": True, "goal_id": "g-test-01", "error": None}
+        return {"filed": False, "dedup": True, "goal_id": "g-test-01",
+                "raised": ["g-test-01"], "raise_failed": []}
+    monkeypatch.setattr(p, "_file_drift_goal", filer)
+
+    assert len(p.check()) == 1 and calls == ["MEDIUM"]
+    assert p.check() == [] and calls == ["MEDIUM"], "same band: the latch holds"
+    (repo / "x.txt").write_text("x\n", encoding="utf-8")
+    _run(repo, "add", "x.txt")
+    _run(repo, *_GIT_ID, "commit", "-m", "one more")
+    events = p.check()
+    assert calls == ["MEDIUM", "HIGH"], calls
+    assert len(events) == 1 and events[0].payload["goal"]["raised"] == ["g-test-01"]
+    assert p.filed_priority == "HIGH"
+    assert p.check() == [] and calls == ["MEDIUM", "HIGH"], "raised once, not every tick"
+
+
+def test_a_failed_raise_is_retried_next_tick(monkeypatch, tmp_path):
+    p, _ = _graded_probe(monkeypatch, tmp_path, ahead=60)
+    p.fired, p.filed_priority = True, "MEDIUM"
+    tries: list[int] = []
+    monkeypatch.setattr(p, "_file_drift_goal",
+                        lambda payload: (tries.append(1) or
+                                         {"filed": False, "dedup": True, "goal_id": None,
+                                          "raised": [], "raise_failed": ["g-med"]}))
+    p.check()
+    p.check()
+    assert len(tries) == 2 and p.filed_priority == "MEDIUM"
+
+
+_PAYLOAD = {"breaches": ["ahead=60 (>25)"], "consecutive_breach": 2, "branch": "main",
+            "ahead": 60, "behind": 0, "disk_used_pct": 40, "fetched_this_tick": True,
+            "carrier_refs": []}
+
+
+def _real_filer(monkeypatch, tmp_path, *, open_goals):
+    """The REAL _file_drift_goal over stubbed stores and subprocess: nothing
+    reaches a real queue (guard-1094). Returns the probe, every subprocess call,
+    and every open_goal_records read."""
+    import pointer_freshness as pf
+    monkeypatch.setitem(sys.modules, "_paths",
+                        types.SimpleNamespace(WORLD_DIR=str(tmp_path / "world")))
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    monkeypatch.setattr(WD, "_lane_pin_box_local_surface", lambda *a: None)
+    monkeypatch.setattr(pf, "open_goal_exists", lambda *a: bool(open_goals))
+    reads: list[int] = []
+    monkeypatch.setattr(pf, "open_goal_records",
+                        lambda *a: (reads.append(1), list(open_goals))[1])
+    runs: list[dict] = []
+
+    def runner(argv, **kw):
+        runs.append({"argv": argv, "input": kw.get("input")})
+        return types.SimpleNamespace(returncode=0, stdout='{"id": "g-new"}', stderr="")
+    monkeypatch.setattr(WD.subprocess, "run", runner)
+    return WD.GitDriftProbe(_Ctx(tmp_path)), runs, reads
+
+
+def test_a_high_reading_raises_the_open_medium_goal_in_place(monkeypatch, tmp_path):
+    p, runs, _ = _real_filer(monkeypatch, tmp_path, open_goals=[
+        {"id": "g-med", "priority": "MEDIUM", "_source": "world"},
+        {"id": "g-high", "priority": "HIGH", "_source": "world"}])
+    out = p._file_drift_goal(dict(_PAYLOAD, priority="HIGH"))
+    assert out["dedup"] is True and out["goal_id"] == "g-med"
+    assert out["raised"] == ["g-med"] and out["raise_failed"] == []
+    # One write, and it is the raise: no second goal is filed.
+    assert [r["argv"][1:] for r in runs] == [
+        ["core/scripts/aspirations-update-goal.sh", "g-med", "priority", "HIGH",
+         "--source", "world"]]
+
+
+@pytest.mark.parametrize("grade", ["MEDIUM", None])
+def test_a_medium_or_ungraded_dedup_raises_nothing(monkeypatch, tmp_path, grade):
+    """None is a caller that predates the grade (the lease tests' fixtures):
+    its dedup must not even read the open records."""
+    p, runs, reads = _real_filer(monkeypatch, tmp_path,
+                                 open_goals=[{"id": "g-med", "priority": "MEDIUM"}])
+    payload = dict(_PAYLOAD) if grade is None else dict(_PAYLOAD, priority=grade)
+    out = p._file_drift_goal(payload)
+    assert out["dedup"] is True and "raised" not in out
+    assert runs == [] and reads == []
+
+
+@pytest.mark.parametrize("grade,want", [("MEDIUM", "MEDIUM"), ("HIGH", "HIGH"),
+                                        (None, "HIGH")])
+def test_the_filed_goal_names_the_box_and_carries_the_grade(monkeypatch, tmp_path,
+                                                            grade, want):
+    p, runs, _ = _real_filer(monkeypatch, tmp_path, open_goals=[])
+    payload = dict(_PAYLOAD) if grade is None else dict(_PAYLOAD, priority=grade)
+    assert p._file_drift_goal(payload)["filed"] is True
+    body = json.loads(runs[-1]["input"])
+    assert body["title"].startswith(
+        "Investigate: git/capacity drift on testagent's box [cc-test] — ahead=60"), body["title"]
+    assert "box [cc-test] breached" in body["description"]
+    assert body["origin_signal"].endswith("-on-cc-test")
+    assert body["priority"] == want
+
+
+def test_a_reading_between_the_clear_mark_and_the_threshold_holds_the_goal(monkeypatch,
+                                                                         tmp_path):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "4")
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path, ahead=5)
+    p = _probe(monkeypatch, repo)
+    closes: list[int] = []
+    monkeypatch.setattr(p, "_close_drift_goal",
+                        lambda: (closes.append(1) or
+                                 {"attempted": True, "closed": ["g-test-01"],
+                                  "held": [], "detail": "closed g-test-01"}))
+    assert len(p.check()) == 1 and p.fired is True
+
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "6")   # 5: under 6, over the mark 4.8
+    assert p.check() == [] and closes == []
+    assert p.fired is True and p.consecutive_breach == 0
+
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "7")   # 5: at or below the mark 5.6
+    events = p.check()
+    assert closes == [1] and len(events) == 1
+    assert events[0].event == "git_drift_cleared"
+    assert p.fired is False and p.filed_priority is None
+
+
+def test_clear_ratio_one_restores_the_single_threshold(monkeypatch, tmp_path):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "4")
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    monkeypatch.setenv("GIT_DRIFT_CLEAR_RATIO", "1")
+    repo = _seed_repo(tmp_path, ahead=5)
+    p = _probe(monkeypatch, repo)
+    assert len(p.check()) == 1
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "6")
+    events = p.check()
+    assert len(events) == 1 and events[0].event == "git_drift_cleared"
+
+
+def test_filed_priority_round_trips_and_tolerates_garbage(tmp_path):
+    p = WD.GitDriftProbe(_Ctx(tmp_path))
+    p.filed_priority = "MEDIUM"
+    q = WD.GitDriftProbe(_Ctx(tmp_path))
+    q.from_dict(p.to_dict())
+    assert q.filed_priority == "MEDIUM"
+    for junk in (None, "LOW", 3, ["HIGH"]):
+        q.from_dict({"filed_priority": junk})
+        assert q.filed_priority is None

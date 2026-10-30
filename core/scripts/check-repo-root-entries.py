@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check-repo-root-entries.py — refuse a commit that INVENTS a new top-level entry.
 
-WHY (measured 2026-08-30, coach@zc-03, a third Mind deployment run by small-model
+WHY (measured 2026-08-30, coach, a third Mind deployment run by small-model
 Bodies): 8 top-level entries appeared in the repo that the upstream tree does not
 have — `.busy`, `.mind-data` (a force-added file under an ignored root), `.zakcode`,
 `temp`, `tests`, `wind` (an empty file), `yahoo`, plus untracked `world/` and

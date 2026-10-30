@@ -22,14 +22,27 @@
 # worse than no guard.
 set -uo pipefail
 
-_SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Every guarded write runs this file in a fresh bash, so the usual route makes
+# no fork: on Git Bash a $( ) costs 15-20 ms and a dirname or cygpath launch
+# 50-75 ms, several times that on a loaded box. Callers pass an absolute,
+# /-separated path ("$CORE_ROOT/scripts/..."), whose directory is ${0%/*}; any
+# other spelling takes cd/dirname/pwd as before.
+case "$0" in
+    /*/*) _SELF_DIR="${0%/*}" ;;
+    *) _SELF_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+esac
 GUARD_PY="$_SELF_DIR/subagent-write-guard.py"
 # guard-161: pwd gives a /c/... path. A caller that sourced _platform.sh exports
 # MSYS_NO_PATHCONV=1, so a native Windows python reads it as C:\c\..., exits 2,
 # and every guarded writer refuses. Hand python the C:/... form, as _platform.sh
-# does for the roots; cygpath exists only under MSYS (rb-2650).
-if [ -n "${MSYSTEM:-}" ] && command -v cygpath >/dev/null 2>&1; then
-    GUARD_PY="$(cygpath -m "$GUARD_PY")"
+# does for the roots; cygpath exists only under MSYS (rb-2650). A /x/... drive
+# path becomes X:/..., which is what cygpath -m prints for it; any other path
+# still goes through cygpath.
+if [ -n "${MSYSTEM:-}" ]; then
+    case "$GUARD_PY" in
+        /[a-zA-Z]/*) _drive="${GUARD_PY:1:1}"; GUARD_PY="${_drive^}:${GUARD_PY:2}" ;;
+        *) if command -v cygpath >/dev/null 2>&1; then GUARD_PY="$(cygpath -m "$GUARD_PY")"; fi ;;
+    esac
 fi
 CALLER="${1:-<unknown>}"
 
@@ -38,7 +51,7 @@ CALLER="${1:-<unknown>}"
 # so a sandbox copy of this script still resolves an interpreter.
 # shellcheck source=/dev/null
 source "$_SELF_DIR/_python_launcher.sh" 2>/dev/null || true
-PYLAUNCH="$(rt_python_launcher 2>/dev/null)" || PYLAUNCH=python3
+rt_python_launcher_into PYLAUNCH 2>/dev/null || PYLAUNCH=python3
 if command -v "${PYLAUNCH%% *}" >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     exec $PYLAUNCH "$GUARD_PY" "$CALLER"

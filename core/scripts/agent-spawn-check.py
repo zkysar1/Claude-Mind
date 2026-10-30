@@ -7,7 +7,7 @@ looks at a spawn today. Add one that refuses a brief without a role
 also refuse a fork for multi-step work unless the brief opens with 'you are
 not the parent; do only this; write only these files.'"
 
-THE DEFECT (bravo, cc-13, 2026-10-15; 34 subagent transcripts, as recorded
+THE DEFECT (bravo, 2026-10-15; 34 subagent transcripts, as recorded
 in the owner directive above, g-115-12588): a forked subagent continued
 its PARENT'S plan instead of executing its own self-contained brief,
 because a fork inherits the parent's whole conversation. 0 of 34 briefs

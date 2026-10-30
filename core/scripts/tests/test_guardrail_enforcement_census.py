@@ -16,6 +16,10 @@ every rule below is pinned from BOTH sides -- what must count and what must not:
     and symlinks out of the tree are `unverifiable`; a bare name is never resolved);
   * the cited-by hint ignores tests (a test that cites a rule enforces nothing);
   * a printed census never copies an address- or account-id-shaped value;
+  * the created-since window: the boundary is inclusive, a bare date reads as midnight, a
+    row whose `created` is missing or malformed is counted apart rather than guessed into
+    either side, the partition (listed + older + unknown = candidates) closes, and an
+    invalid stamp is refused before anything is printed;
   * the wrapper refuses a failed or empty read rather than printing a clean-looking
     census, and does not merge the reader's stderr into the payload (guard-1963).
 """
@@ -340,6 +344,97 @@ def test_honor_system_only_lists_the_gap_but_summarises_everyone(repo, tmp_path,
     assert "guard-906" not in {r["id"] for r in out["rows"]}       # the gated row is not listed
 
 
+# --- the created-since window ---------------------------------------------------
+
+def _windowed():
+    return [
+        _guard("guard-920", tags=["user-directive"], created="2026-10-28T23:59:59"),   # just before
+        _guard("guard-921", tags=["user-directive"], created="2026-10-29"),            # midnight: on the edge
+        _guard("guard-922", tags=["user-directive"], created="2026-10-29T08:30:00"),   # after
+        _guard("guard-923", tags=["user-directive"], created="2026-10-29T09:00:00",
+               enforced_by="core/scripts/real-gate.py"),                               # after, but gated
+        _guard("guard-924", tags=["user-directive"]),                                  # no created key
+        _guard("guard-925", tags=["user-directive"], created="29 Oct 2026"),           # not a stamp
+        _guard("guard-926", created="2026-10-29T10:00:00"),                            # outside the population
+    ]
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("2026-10-29", "2026-10-29T00:00:00"),
+    ("2026-10-29T08:30:00", "2026-10-29T08:30:00"),
+    ("", None), (None, None), (20261029, None), (["2026-10-29"], None), ("yesterday", None),
+    ("2026-10-29 08:30:00", None), ("2026-10-29T08:30:00Z", None), ("2026-10-29T08:30:00.5", None),
+    ("2026-13-01", None), ("2026-02-30", None), ("2026-10-29T25:00:00", None), ("2026-10-29\n", None)])
+def test_norm_stamp_reads_the_two_stored_shapes_and_nothing_else(value, expected):
+    assert c.norm_stamp(value) == expected
+
+
+def test_the_boundary_is_inclusive_and_a_bare_date_reads_as_midnight():
+    rows = [{"id": "guard-1", "created": "2026-10-28T23:59:59"},
+            {"id": "guard-2", "created": "2026-10-29"},
+            {"id": "guard-3", "created": "2026-10-29T00:00:01"}]
+    for since in ("2026-10-29", "2026-10-29T00:00:00"):            # one instant, two spellings
+        kept, older, unknown = c.split_by_created(rows, c.norm_stamp(since))
+        assert [r["id"] for r in kept] == ["guard-2", "guard-3"]
+        assert (older, unknown) == (1, 0)
+
+
+def test_a_row_without_a_usable_created_is_counted_apart(repo):
+    rows, _ = c.census([
+        _guard("guard-930", tags=["user-directive"]),                                  # no created key
+        _guard("guard-931", tags=["user-directive"], created=5),                       # wrong type
+        _guard("guard-932", tags=["user-directive"], created="soon"),                  # not a stamp
+        _guard("guard-933", tags=["user-directive"], created="2026-10-29T08:30:00")], str(repo))
+    assert [r["created"] for r in rows] == ["", "", "soon", "2026-10-29T08:30:00"]
+    kept, older, unknown = c.split_by_created(rows, c.norm_stamp("2026-01-01"))
+    assert [r["id"] for r in kept] == ["guard-933"]
+    assert (older, unknown) == (0, 3)
+
+
+def test_created_since_lists_the_window_and_still_summarises_everyone(repo, tmp_path, capsys):
+    f = tmp_path / "g.json"
+    f.write_text(json.dumps(_windowed()))
+    plain = ["--guardrails-json-file", str(f), "--repo-root", str(repo), "--json"]
+    assert c.main(plain) == 0
+    assert "created_since" not in json.loads(capsys.readouterr().out)["summary"]   # absent unless asked
+    window = plain + ["--created-since", "2026-10-29"]
+    assert c.main(window) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["summary"]["population"] == 6                       # the whole population
+    assert {r["id"] for r in out["rows"]} == {"guard-921", "guard-922", "guard-923"}
+    assert out["summary"]["created_since"] == {
+        "since": "2026-10-29T00:00:00", "candidates": 6, "rows": 3, "older": 1, "created_unknown": 2}
+    assert c.main(window + ["--honor-system-only"]) == 0           # the two filters compose
+    out = json.loads(capsys.readouterr().out)
+    assert {r["id"] for r in out["rows"]} == {"guard-921", "guard-922"}   # the gated row drops out
+    assert out["summary"]["created_since"] == {
+        "since": "2026-10-29T00:00:00", "candidates": 5, "rows": 2, "older": 1, "created_unknown": 2}
+
+
+def test_text_report_names_the_window_only_when_asked(repo, tmp_path, capsys):
+    f = tmp_path / "g.json"
+    f.write_text(json.dumps(_windowed()))
+    base = ["--guardrails-json-file", str(f), "--repo-root", str(repo)]
+    assert c.main(base) == 0
+    assert "created-since window" not in capsys.readouterr().out   # positive control
+    assert c.main(base + ["--created-since", "2026-10-29"]) == 0
+    text = capsys.readouterr().out
+    assert ("created-since window   : 3 of 6 candidate rows created since 2026-10-29T00:00:00 "
+            "(1 older; 2 with no usable created stamp, excluded)") in text
+    assert "guard-921" in text and "guard-920" not in text
+
+
+@pytest.mark.parametrize("bad", ["", "yesterday", "2026-13-01", "2026-02-30", "2026-10-29 08:30:00",
+                                 "2026-10-29T08:30:00Z", "2026-10-29T25:00:00", "2026-10-29\n"])
+def test_an_invalid_created_since_is_refused_and_prints_no_census(repo, tmp_path, capsys, bad):
+    f = tmp_path / "g.json"
+    f.write_text(json.dumps(_windowed()))
+    with pytest.raises(SystemExit) as exc:
+        c.main(["--guardrails-json-file", str(f), "--repo-root", str(repo), "--created-since", bad])
+    assert "--created-since" in str(exc.value) and repr(bad) in str(exc.value)
+    assert capsys.readouterr().out == ""
+
+
 # --- refusing a read that cannot be trusted -------------------------------------
 
 def test_load_records_returns_a_list(tmp_path):
@@ -388,9 +483,9 @@ def wrapper(tmp_path):
     tmpdir = tmp_path / "mktemp-dir"
     tmpdir.mkdir()
 
-    def run(mode):
+    def run(mode, *args):
         env = dict(os.environ, STUB_MODE=mode, STUB_PAYLOAD=str(payload), TMPDIR=str(tmpdir))
-        p = subprocess.run([BASH, (scripts / "guardrail-enforcement-census.sh").as_posix()],
+        p = subprocess.run([BASH, (scripts / "guardrail-enforcement-census.sh").as_posix(), *args],
                            env=env, capture_output=True, text=True, timeout=60)
         return p, tmpdir
     return run
@@ -424,3 +519,13 @@ def test_reader_stderr_does_not_poison_the_payload(wrapper):
     assert p.returncode == 0, p.stderr
     assert re.search(r"population\s*:\s*1\b", p.stdout)
     assert "WARNING: daemon is running stale code" in p.stderr
+
+
+def test_wrapper_passes_created_since_through(wrapper):
+    p, _ = wrapper("list")                          # control: no flag, no window line
+    assert p.returncode == 0 and "created-since window" not in p.stdout
+    p, tmpdir = wrapper("list", "--created-since", "2026-01-01")
+    assert p.returncode == 0, p.stderr
+    assert ("created-since window   : 0 of 1 candidate rows created since 2026-01-01T00:00:00 "
+            "(0 older; 1 with no usable created stamp, excluded)") in p.stdout
+    assert os.listdir(tmpdir) == []

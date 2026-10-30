@@ -136,10 +136,18 @@ def test_waiter_count_does_not_drift_across_many_acquires(victim):
 
 
 def test_default_threshold_is_a_minute():
-    """No legitimate hold survives a minute: the file-lock timeout is 10s and
-    the write queue steals a turn after 30s. Pinned so a future edit cannot
-    quietly lower it into false-positive territory."""
+    """No legitimate hold survives a minute: the file-lock timeout is 30s, the
+    longest measured whole-file rewrite under it is 10.5s (g-115-12887), and the
+    write queue steals a turn after 30s. Pinned so a future edit cannot quietly
+    lower it into false-positive territory, or raise the lock wait past it."""
     assert file_locks.WEDGE_SECONDS == 60.0
+    assert file_locks.LOCK_ACQUIRE_TIMEOUT_S + 10.5 < file_locks.WEDGE_SECONDS
+
+
+def test_both_lock_wrappers_wait_the_shared_acquire_timeout():
+    import inspect
+    for fn in (file_locks.locked, file_locks.locked_rmw):
+        assert inspect.signature(fn).parameters["timeout"].default == file_locks.LOCK_ACQUIRE_TIMEOUT_S
 
 
 # ─── outcome 3: the probe adds no store round trip ───────────────────────────

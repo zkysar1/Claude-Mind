@@ -68,10 +68,11 @@ _BLIND_TOKENS = ["gate-d", "gate_d", "commons pattern", "injected pattern",
 #: "gate-d step-5e skipped on resume" — seam resume announcement (post-compaction
 #:   case: bravo/, 2026-06-13; the seam ran after execution was already
 #:   complete; goal excluded from A/B analysis; see campaign log 2026-06-13).
-#: "gate-d-5e-outside-skip" — verify-learning check identifier for Step 5e seam
-#:   structural integrity (asserts Step 5e ALWAYS RUNS, NEVER gated by trivial_mode;
-#:   check names: gate-d-5e-outside-skip-digest, gate-d-5e-outside-skip-skill).
-#:   Framework maintenance work; no arm-assignment or injection data revealed.
+#: "gate-d-5e-outside-skip" — identifier of two retired verify-learning checks
+#:   (gate-d-5e-outside-skip-digest/-skill; retired 2026-10-28 with the
+#:   lightweight-mode skip region they guarded). Kept so diary lines written
+#:   while they existed stay exempt. Framework maintenance work; no
+#:   arm-assignment or injection data revealed.
 #:   Canonical case: bravo/, 2026-06-13T14:10:05.
 _ALLOWED_MARKERS = [
     "step-5e context preparation complete",

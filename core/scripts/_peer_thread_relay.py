@@ -17,7 +17,7 @@ this file. The reclaim lanes (Q/P/B) key on pending-questions, participants
 containing `user`, and blocked/defer_reason. These goals are participants
 `[agent]`, no defer_reason, no blocker_ref, and — measured on the live queue —
 `in-progress`, NOT `pending`. They are structurally invisible to all three lanes
-AND to any status-keyed predicate. Measured 2026-08-12 (echo, cc-03): 8 live
+AND to any status-keyed predicate. Measured 2026-08-12 (echo): 8 live
 `[Omni]` user replies aged 1.3-4.8d, of which 6 had no relay; a
 `status == "pending"` predicate over that same population returns ZERO. That is
 reclaim-routed-work.md rule 7 exactly — a predicate narrower than the population
@@ -34,12 +34,12 @@ REPORT-ONLY ON THE OUTBOUND HALF, AND THAT IS A DESIGN DECISION, NOT AN
 UNFINISHED EDGE. g-115-5890 carries the constraint verbatim: "relay reachability
 is box-dependent, so any call site added must not auto-relay from whichever box
 happens to run it." peer-board-post.sh genuinely refuses from some boxes (it
-refused from cc-04 during the originating incident, which is why that relay went
+refused from a fleet box during the originating incident, which is why that relay went
 via zeta). A sweep that auto-relayed would therefore succeed or fail based on
 which machine's cadence fired it. So this module never SENDS.
 
 THE INBOUND HALF — PEER ACKS — IS A DIFFERENT CLAIM WITH DIFFERENT EVIDENCE, and
-it is the half that was missing (measured 2026-08-17, alpha, cc-13, with the
+it is the half that was missing (measured 2026-08-17, alpha, with the
 owner present). The `sweep()` docstring below says peer receipt "lives on the
 PEER's board, which a box without peer reachability cannot read". That premise
 is FALSIFIED by the peer's own behaviour: because the reverse route is closed,
@@ -94,7 +94,8 @@ GOAL_ID_ANYWHERE_RE = re.compile(r"\bg-\d+-\d+\b")
 # `alert-email:` 202, `user_directed:` 3, `user-directed:` 1. Pinning only the
 # first silently drops the other two — the same partial-predicate class this
 # module exists to fix, so all three are matched.
-INBOUND_ORIGIN_PREFIXES = ("alert-email", "user_directed", "user-directed")
+ALERT_EMAIL_ORIGIN = "alert-email"
+INBOUND_ORIGIN_PREFIXES = (ALERT_EMAIL_ORIGIN, "user_directed", "user-directed")
 
 
 def extract_bracket(title):
@@ -107,6 +108,44 @@ def is_inbound_email_goal(goal):
     """Was this goal filed from an inbound email rather than by an agent?"""
     sig = str(goal.get("origin_signal") or "")
     return any(sig.startswith(p) for p in INBOUND_ORIGIN_PREFIXES)
+
+
+# `subclass` values, stamped on the goal by the alert sweep's sender-first
+# classifier, that do NOT establish a machine author: a person's mail, and mail
+# from a sender the classifier could not place. Any other non-empty value (a
+# failure class, an alarm class, a budget class) is the fleet's own notification.
+# This is the SHORT side on purpose. Measured 2026-10-28 over the live store: the
+# 153 `alert-email` goals carry 7 distinct machine subclass strings (one family
+# embeds an environment id) against the 3 labels here, so a list of machine
+# labels would rot while this one only grows if the classifier gains a new way to
+# recognise a person.
+NOT_MACHINE_SUBCLASSES = ("user-reply", "user-direct", "third-party-to-alert")
+
+
+def is_machine_authored(goal):
+    """Did the alert sweep's classifier stamp this inbound mail as NOT from a person?
+
+    This lane exists for a PERSON asking this world to hand a thread to a peer's
+    agent. A fleet notification whose subject tag happens to be a shared agent
+    name is not that: the tag is the alerting agent's own prefix, not an
+    addressee, nobody is waiting on a relay, and the lane's only advice for an
+    ambiguous name (ask the poster for `<agent>@<env-id>`) has no poster to go
+    to. Measured case: g-115-13371, a mail from the fleet's alert mailbox.
+
+    EXCLUDED ONLY ON POSITIVE EVIDENCE (g-115-9893). `alert-email` is the origin
+    of EVERY mail the alert sweep files, person and machine alike, so the prefix
+    cannot decide: excluding it wholesale empties the lane, whose real population
+    is the person's `user-reply` goals (g-115-13437, g-115-13438, g-115-13439).
+    The persisted `subclass` can. A goal with no subclass (filed before the stamp
+    existed, or by another lane) and every other origin stay in the lane —
+    over-reporting costs one banner line, under-reporting re-creates the silent
+    strand this module exists to end.
+    """
+    sig = str(goal.get("origin_signal") or "")
+    if not sig.startswith(ALERT_EMAIL_ORIGIN):
+        return False
+    sub = str(goal.get("subclass") or "")
+    return bool(sub) and sub not in NOT_MACHINE_SUBCLASSES
 
 
 def is_non_terminal(goal):
@@ -308,6 +347,11 @@ def sweep(goals, board_rows, registry, self_env, roster, now=None):
     scope (c) asks for, made explicitly: DO NOT TIGHTEN, REPORT THE SPLIT. The
     count is what lets a reader see the gap that the flat verdict hides, and it
     is what a future decision to tighten would be argued from.
+
+    `machine_authored_skipped` (g-115-9893) is NOT a bucket: it counts goals whose
+    bracket token classified `peer` or `ambiguous` and which `is_machine_authored`
+    then set aside. It rides with the result so a falling `scanned` reads as "set
+    aside", not "gone" — the filtered count beside the unfiltered one (guard-2273).
     """
     from _peer_registry import classify_agent_name
 
@@ -327,7 +371,7 @@ def sweep(goals, board_rows, registry, self_env, roster, now=None):
     # undelivered or relayed. `peer_ack_posts_scanned` travels with the result
     # so a zero can be read (guard-3712: matched-count beside scanned-count).
     out = {"undelivered": [], "relayed": [], "ambiguous": [], "peer_acked": [],
-           "scanned": 0, "relayed_unrouted": 0,
+           "scanned": 0, "relayed_unrouted": 0, "machine_authored_skipped": 0,
            "peer_ack_posts_scanned": sum(len(v) for v in acks.values())}
 
     for goal in goals or ():
@@ -344,6 +388,12 @@ def sweep(goals, board_rows, registry, self_env, roster, now=None):
         # on itself. Caught pre-ship by running classify against live data.
         verdict, peer_env = classify_agent_name(token.lower(), registry, self_env, roster)
         if verdict not in ("peer", "ambiguous"):
+            continue
+        # A fleet notification is not a person's thread (see is_machine_authored).
+        # Placed AFTER the classification so the counter means "would have been
+        # swept, and was set aside" — counted, never silent (guard-2273).
+        if is_machine_authored(goal):
+            out["machine_authored_skipped"] += 1
             continue
         out["scanned"] += 1
         gid = goal.get("id")
@@ -433,7 +483,8 @@ def status_keyed_control(goals, registry, self_env, roster):
 
     n = 0
     for g in goals or ():
-        if not is_inbound_email_goal(g):
+        # Same population as sweep(): a control over a different one is not a control.
+        if not is_inbound_email_goal(g) or is_machine_authored(g):
             continue
         token = extract_bracket(g.get("title"))
         if not token:

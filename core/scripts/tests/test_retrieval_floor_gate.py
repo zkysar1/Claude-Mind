@@ -48,6 +48,9 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent
 
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import hook_registry  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
 
 THROWAWAY_AGENT = "_retrieval_floor_gate_test_throwaway_agent_"
@@ -246,7 +249,8 @@ def test_gate_is_registered_in_the_gate_registry():
 def test_gate_is_wired_into_settings_for_every_write_shaped_tool():
     """guard-3448: a gate is only as broad as its entry points. Edit alone would
     leave Write and MultiEdit uncovered."""
-    d = json.loads((PROJECT_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    d = hook_registry.effective_settings(
+        json.loads((PROJECT_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")))
     wired = {e.get("matcher")
              for e in d["hooks"]["PreToolUse"]
              for h in e.get("hooks", [])

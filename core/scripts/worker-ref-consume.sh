@@ -6,8 +6,8 @@
 # script is what makes that ref more than a write into the void.
 #
 # WHY A CONSUMER IS THE LOAD-BEARING HALF, not an afterthought: the parent goal
-# () measured a finished framework fix sitting on cc-07 and 0% present
-# on cc-04 while its goal record read COMPLETE the whole time. Nothing was
+# () measured a finished framework fix sitting on one box and 0% present
+# on another box while its goal record read COMPLETE the whole time. Nothing was
 # broken; there was simply no carrier. A pushed ref that nobody fetches
 # reproduces that defect exactly one layer out — the artifact is now durable and
 # remote and still reaches no one, and the goal record still reads COMPLETE.
@@ -41,6 +41,9 @@
 #                                                           #   drop a hold early
 #   bash core/scripts/worker-ref-consume.sh --drain [--json]  # PLAN the carrier drain, READ-ONLY
 #                                                           #   (: order, verdicts, stops)
+#       [--tested-tree <oid>] [--save <file>]               #   is the planned tree the verified one; keep the plan
+#   bash core/scripts/worker-ref-consume.sh --drain --landed --plan <file> [--tested-tree <oid>] [--json]
+#                                                           #   after the merges: did HEAD land that saved plan
 #
 # --retire refuses unless the ref is fully reachable from refs/remotes/origin/main
 # — reachable from local HEAD is NOT enough: a merged-but-unpushed main would make
@@ -109,6 +112,10 @@
 # candidates, base freshness, and a pin of the worker-ref store for the terminating
 # re-read. worker_ref_drain.py owns the semantics. Merge, verify, push and retire stay
 # the reader's own steps until the apply half lands.
+# --drain --landed --plan <file> is the LANDING CHECK, also READ-ONLY: <file> is a plan saved
+# with --drain --save, and after the merges it says whether HEAD holds what that plan cleared
+# (LANDED AS PLANNED / NOT AS PLANNED / UNMEASURED; exit 0 / 1 / 2). It reads only that file
+# and this repo, so it never fetches.
 # Rationale (WHY a chained read-only plan): core/config/rationale/worker-ref-drain-plan.md
 #
 # Exit: 0 = ran (whether or not refs were found; --check is advisory and exits 0
@@ -132,6 +139,8 @@ MERGE_REF=""
 RETIRE_REF=""
 DO_CHECK=0
 DO_DRAIN=0
+DO_LANDED=0
+PLAN_FILE=""; TESTED_TREE=""; SAVE_FILE=""
 MAX_DEPTH="${WORKER_REF_MAX_DEPTH:-30}"
 MAX_AGE_H="${WORKER_REF_MAX_AGE_H:-24}"
 SELF_SID="${MIND_SID:-}"
@@ -158,6 +167,10 @@ while [ $# -gt 0 ]; do
     --json)       AS_JSON=1; shift;;
     --check)      DO_CHECK=1; shift;;
     --drain)      DO_DRAIN=1; shift;;
+    --landed)     DO_LANDED=1; DO_FETCH=0; shift;;
+    --plan)       PLAN_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --tested-tree) TESTED_TREE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --save)       SAVE_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --max-depth)  MAX_DEPTH="${2:-30}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --max-age-h)  MAX_AGE_H="${2:-24}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --merge)      MERGE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
@@ -257,7 +270,7 @@ if [ -n "$RETIRE_REF" ]; then
     # commonest cause. A LIVE carrier keeps pushing after you merge it, so its
     # tip is legitimately ahead of origin/main — "merge it and push main first"
     # then reads as an unsatisfiable instruction and sends the operator hunting
-    # a bookkeeping bug. MEASURED 2026-08-26 (alpha, cc-04): both alpha carrier
+    # a bookkeeping bug. MEASURED 2026-08-26 (alpha): both alpha carrier
     # refs refused here while their in_flight_bodies rows were minutes old and
     # mid-goal; the correct disposition was CARRY, and a filed remedy proposing
     # auto-delete-on-merge would have deleted two live bodies' push targets.
@@ -465,6 +478,19 @@ print("")' 2>/dev/null)"
   exit 1
 fi
 
+# --landed: the LANDING CHECK of the one-invocation  drain (header; ).
+# READ-ONLY by construction, and it reads only the saved plan and this repo, so it never
+# fetches. worker_ref_drain.py owns the semantics and the exit code (0 landed as planned,
+# 1 not as planned, 2 unmeasured). It sits before the plan branch so that
+# `--drain --landed` and `--landed` alone both land here.
+if [ "$DO_LANDED" = 1 ]; then
+  [ -n "$PLAN_FILE" ] || { log "REFUSED: --landed needs --plan <file>, a plan saved with: --drain --save <file>" >&2; exit 1; }
+  landed_args=(); [ "$AS_JSON" = 1 ] && landed_args+=(--json)
+  [ -n "$TESTED_TREE" ] && landed_args+=(--tested-tree "$TESTED_TREE")
+  $PYLAUNCH "$DRAIN_PY" landed --repo "$REPO" --plan "$PLAN_FILE" ${landed_args[@]+"${landed_args[@]}"}
+  exit $?
+fi
+
 # --drain: the PLAN half of the one-invocation  drain (header; ).
 # READ-ONLY by construction. It consumes this script's own --json report, so TIP
 # selection, carry state and the per-ref counts stay with that instrument and are
@@ -472,6 +498,8 @@ fi
 # shared world-store field, and the helper merges, pushes and retires nothing.
 if [ "$DO_DRAIN" = 1 ]; then
   drain_args=(); [ "$AS_JSON" = 1 ] && drain_args+=(--json)
+  [ -n "$TESTED_TREE" ] && drain_args+=(--tested-tree "$TESTED_TREE")
+  [ -n "$SAVE_FILE" ] && drain_args+=(--save "$SAVE_FILE")
   drain_report="$("${BASH:-bash}" "${BASH_SOURCE[0]}" --no-fetch --json --repo "$REPO")" || {
     log "drain plan REFUSED: the --json report it is built from failed; nothing was planned" >&2
     exit 1
@@ -487,7 +515,7 @@ fi
 # matches patterns with PATHNAME semantics, so `*` does not cross a `/` — and
 # every carrier ref is refs/workers/<agent>/<sid>, three levels deep. The glob
 # form matched ZERO refs while the push and the fetch had both succeeded and the
-# ref was sitting in the local ref store. Measured 2026-08-08 on cc-07 while
+# ref was sitting in the local ref store. Measured 2026-08-08 on a fleet box while
 # building this script: 'refs/workers/*' -> 0, 'refs/workers/**' -> 1,
 # 'refs/workers/' -> 1. The failure is silent and success-shaped — a consumer
 # that lists nothing is indistinguishable from a fleet with no workers, which is
@@ -579,9 +607,9 @@ CHECK_BREACHES=()
 # : memoize the content-bearing-merge verdict by merge sha. `git show
 # --remerge-diff` re-does the whole merge to print what the merge added, and the loop
 # below runs it once per merge commit on every ref on every run: 139 calls, ~78 of the
-# 87 s one --check took on a 12-ref box (cc-02, load 28-33), against the 45 s bound
+# 87 s one --check took on a 12-ref box (load 28-33), against the 45 s bound
 # iteration-close.sh puts on its hourly call. So the check was killed before its
-# report finished on every box measured (cc-04 66 s, cc-02 49-88 s, a developer
+# report finished on every box measured (one box 66 s, another 49-88 s, a developer
 # workstation 76-119 s) while the cadence marker, touched first, had already consumed
 # the slot. A recorded merge never changes, so its verdict is cached by sha in an
 # append-only file under the common git dir (derived data: deleting the file re-derives
@@ -693,7 +721,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
   fw_count="$(printf '%s' "$fw_all" | grep -c . || true)"
   fw="$(printf '%s' "$fw_all" | head -50)"
   fw_more=$(( fw_count > 50 ? fw_count - 50 : 0 ))
-  # DEMAND-SIGNAL CONTENT TEST ( occ188, 2026-09-12, alpha cc-04).
+  # DEMAND-SIGNAL CONTENT TEST ( occ188, 2026-09-12, alpha).
   # `fw_count` above answers "what framework paths did this ref's commits
   # TOUCH" — a three-dot question, and three-dot is the RIGHT instrument for
   # it (guard-3094 / guard-4573: a two-dot range attributes main's own advance
@@ -708,7 +736,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
   # _split_repo.py, completed-not-committed-sweep.py, gates/uncommitted_work.py
   # and test_split_repo_shared.py. All four blobs were byte-identical at HEAD,
   # origin/main AND the ref — occ187 carried those hunks and landed them as
-  # 34173042b7. three-dot=4, two-dot=0, merge-tree=0. echo/cc-03 read the 4,
+  # 34173042b7. three-dot=4, two-dot=0, merge-tree=0. echo read the 4,
   # raised a pull_signal naming "4 framework file(s)", and re-promoted this
   # goal out of cadence (+4.00) on a payload that did not exist.
   # WHY THE EXISTING DISCRIMINATOR MISSES IT: the occ165 correction tests
@@ -719,7 +747,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
   # `mt_total` is the SAME merge-tree read, UNFILTERED: how many paths of ANY
   # kind merging would change. It exists because fw_real=0 and "merging is a
   # no-op" are DIFFERENT CLAIMS, and occ188's own fix stated the second while
-  # measuring only the first (occ189, 2026-09-12, alpha cc-04). A ref whose
+  # measuring only the first (occ189, 2026-09-12, alpha). A ref whose
   # framework half is 100% phantom can still carry a live agent-store delta —
   # that is not hypothetical, it is the state ddcd6db0 was in at 02:29 on the
   # very firing that shipped the fw_real gate: four phantom framework blobs
@@ -739,7 +767,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
   # a PATH shim returning a blob oid from `git merge-tree` — the exact
   # "unresolvable tree" cause named above — printed `merge with:`.
   # THE ENTRY CONDITION WAS `fw_count > 0` AND THAT LEFT THE ONE CLASS mt_total
-  # EXISTS FOR PERMANENTLY UNMEASURED (occ191, 2026-09-12, alpha cc-04). A ref
+  # EXISTS FOR PERMANENTLY UNMEASURED (occ191, 2026-09-12, alpha). A ref
   # with framework_files=0 and commits_ahead>0 is PURE agent-store — no
   # framework half at all — so it skipped the block entirely and reported
   # merge_paths_real=-1 forever, while the report block below (gated on the
@@ -780,7 +808,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
     # well (guard-1473 / guard-696 / guard-1150; guard-5244 is this same defect
     # one context over, on `git merge` output). That is guard-6648 clause 2 —
     # "read the conflict report as signal" — which was never implemented.
-    # MEASURED occ192 (2026-09-13, alpha cc-04, uname 6.8.0-139-generic) on ref
+    # MEASURED occ192 (2026-09-13, alpha, uname 6.8.0-139-generic) on ref
     # faec5e55: merge-tree rc=1, 11 lines, "CONFLICT (add/add)" on an agent
     # experience file — and --check printed "append-only (+171 / -0): safe
     # shape. Merge only if the content is wanted". Both halves were wrong, not
@@ -988,7 +1016,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
     [ "$unreadable" = 1 ] && echo "      ⚠ UNREADABLE — rev-list failed for this ref (bad object / corrupt ref / unfetched sid); ahead-count unknown, NOT counted outstanding"
     # RE-TRACK disclosure (), printed ahead of the branches below so
     # the framework "merge with:" line and the agent-store shape ladder both
-    # carry it. Measured on git 2.43.0 (cc-10, 2026-09-28): the merge also
+    # carry it. Measured on git 2.43.0 (2026-09-28): the merge also
     # writes the ref's copy over the box's live ignored file, silently and
     # rc=0, on a fast-forward and on a true merge (ignored files are expendable
     # to git). mt_total >= 0 separates a failed check from an unreadable

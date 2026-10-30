@@ -21,7 +21,7 @@ Usage:
 CORRECTED 2026-08-16 (g-115-6387). This docstring used to claim "today every
 reasoning-bank record's poignancy is null (the field was just introduced), so a
 real-data A/B is a trivial no-op". That was true when written and is now FALSE:
-measured on cc-07, 5,634 of 7,603 active records carry a real rating (74.1%,
+measured on a fleet box, 5,634 of 7,603 active records carry a real rating (74.1%,
 mean 6.82), and the tree lane is at 98.1% (1,379 of 1,406, mean 5.60). A real
 mode run is therefore a genuine A/B over a mostly-rated corpus, NOT a no-op —
 do not skip real mode on the strength of the old claim, and do not read a

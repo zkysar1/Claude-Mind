@@ -747,7 +747,7 @@ def reviewer_concentration(reviews):
 def catch_rate_by_challenge_kind(reviews):
     """Split the headline catch_rate by WHAT the challenge found, not just how many.
 
-    THE DEFECT (g-306-466; measured by bravo on cc-05 2026-09-07, n=5 stratified
+    THE DEFECT (g-306-466; measured by bravo on a fleet box 2026-09-07, n=5 stratified
     across all four non-self authors): every sampled entry drew the SAME challenge
     and no other -- its MECHANISM-axis neighbours were uncited while its
     SUBJECT-axis citations were correct. A reviewer finding five DIFFERENT problems

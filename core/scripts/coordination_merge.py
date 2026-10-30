@@ -1787,7 +1787,7 @@ def merge_aspirations(local: bytes, remote: bytes) -> bytes:
     id is also in the archive, and classify() exempts exactly that case as
     ``post_archive_work``. A rank making retired/completed dominate active would
     force every reopened aspiration back to terminal on the next sync, silently
-    and on every box. Measured 2026-08-17 (cc-08): asp-328 is live=active /
+    and on every box. Measured 2026-08-17 (a fleet box): asp-328 is live=active /
     archive=completed with non-terminal goals inside — it is the ONLY remaining
     live/archive overlap and a rank would revert it.
 
@@ -1819,7 +1819,7 @@ def merge_aspirations(local: bytes, remote: bytes) -> bytes:
 
 
 # --- pipeline.jsonl / pipeline-archive.jsonl : union by content-derived id ---
-# ( / rb-2849 — BRD P0, the cc-04 fleet wedge.) Hypothesis records
+# ( / rb-2849 — BRD P0, the fleet wedge.) Hypothesis records
 # are EDITED IN PLACE (stage moves via pipeline-move, outcome/reflected/
 # surprise set by review-hypotheses), so the append-only LINE-UNION would
 # resurrect superseded versions as duplicate ids; the correct reconcile is
@@ -2020,7 +2020,7 @@ def merge_pipeline(local: bytes, remote: bytes) -> bytes:
     by id (YYYY-MM-DD_slug sorts chronologically) for the byte-identical result
     the fenced PUT / commutativity relies on.
 
-    Cures the 2026-07-04..06 cc-04 fleet wedge (g-115-1787 / rb-2849): the
+    Cures the 2026-07-04..06 fleet wedge (g-115-1787 / rb-2849): the
     ~530KB NON-multipart pipeline.jsonl hit _overwrite_decision's "no_clobber"
     with no registered handler, so the stale IfMatch fence 412'd every
     hypothesis add/resolve/reflected write DETERMINISTICALLY until daemon
@@ -2055,7 +2055,7 @@ def merge_pipeline(local: bytes, remote: bytes) -> bytes:
 
 
 # --- spark-questions.jsonl : union by stable text identity -------------------
-# (rb-2849 — frozen alongside pipeline.jsonl on cc-04.) Records are EDITED IN
+# (rb-2849 — frozen alongside pipeline.jsonl on a fleet box.) Records are EDITED IN
 # PLACE (times_asked/sparks_generated counter bumps, status retire, candidate
 # -> question promotion), so line-union would duplicate. The union is keyed on
 # the question TEXT — the stable human-authored identity that survives promote
@@ -2267,7 +2267,7 @@ def _parse_jsonl_lossy(data: bytes) -> Tuple[List[dict], List[str]]:
     never fully landed anywhere (nothing complete exists to preserve). The
     strict ``_parse_jsonl`` raises on such a line, which wedges the union lane
     forever (``_merge_reconcile_put`` wraps the handler raise in ConflictError
-    and every sweep retries into the same torn bytes — the cc-04 franken-local
+    and every sweep retries into the same torn bytes — the franken-local
     wedge, healed manually under g-115-2297 by pre-filtering parseable lines).
     This variant skips unparseable lines and RETURNS them so the caller can
     surface the drop loudly.
@@ -2570,7 +2570,7 @@ def _merge_forged_skill(a: dict, b: dict) -> dict:
     correct for a FORGE event and wrong for an AMENDMENT. Adding a trigger or
     fixing a companion_scripts path on an EXISTING row bumps no ``forged_date``
     and adds no FIELD, so pre-fix it fell to the ``_canon`` tiebreak — an
-    arbitrary lexicographic comparison unrelated to intent. Measured on cc-05
+    arbitrary lexicographic comparison unrelated to intent. Measured on a fleet box
     2026-07-28: a 4-trigger addition lost 10-triggers-to-6, byte-identically
     with the arguments swapped, so the loss was deterministic and retrying
     could never win. Three write paths (Edit tool, plain python, backend
@@ -2800,7 +2800,7 @@ _META_MAX_FIELDS = ("session_count", "annecs_solved", "annecs_created")
 # annecs_solved (ANNECS = Accumulated Novel Aspirations Created AND Solved) and
 # was riding the opaque-LWW default below, so every merge whose base-pick came
 # from a box sitting at 0 clobbered it back to 0 while its MAX-merged sibling
-# ratcheted up. Live symptom on cc-02: annecs_created=0 with annecs_solved=39,
+# ratcheted up. Live symptom on a fleet box: annecs_created=0 with annecs_solved=39,
 # an impossible pair (solved is by definition a subset of created), which left
 # aspirations-evolve Step 6 dividing by zero for the counter's whole lifetime.
 # Both counters have IDENTICAL writers (adjacent lines in aspirations-evolve
@@ -2860,7 +2860,7 @@ def merge_aspirations_meta(local: bytes, remote: bytes) -> bytes:
 
 def merge_pipeline_meta(local: bytes, remote: bytes) -> bytes:
     """Field-level reconcile of two pipeline-meta.json documents ( —
-    frozen in the same cc-04 flow: every pipeline add/move/update recomputes
+    frozen in the same flow: every pipeline add/move/update recomputes
     and rewrites this file, so an unmergeable meta would re-freeze the flow the
     pipeline.jsonl handler just unfroze). Everything except
     micro_hypothesis_stats is DERIVED (stage_counts + accuracy are recomputed
@@ -3811,6 +3811,8 @@ def merge_cost_snapshot(local: bytes, remote: bytes) -> bytes:
 # Staleness is read from computed_at INSIDE the file, never from mtime, so writing
 # the winner cannot extend the window (guard-1871). An equal computed_at falls to
 # a raw-byte tiebreak that is a function of CONTENT, never of role (guard-907).
+# world/readings/intake-pressure.json (§3a) is registered to this handler too: one
+# reading of one subject (the world queue), rebuilt whole by intake_pressure.publish.
 def _scan_world_snapshot_computed_at(data: bytes):
     try:
         doc = json.loads(data.decode("utf-8-sig"))
@@ -4488,7 +4490,7 @@ def merge_backpressure(local: bytes, remote: bytes) -> bytes:
     self-heals on the next cmd_check. Losing a rollback RECORD would not be
     recoverable; carrying a stale monitor for one iteration is.
 
-    Two live boxes hand-resolved this file on 2026-07-31 (cc-06 and the Windows
+    Two live boxes hand-resolved this file on 2026-07-31 (one fleet box and the Windows
     clone, hours apart) because it was routed to merge=ayoai-ledger by the
     wildcard with no handler behind it -- arriving with an unmerged index and
     ZERO conflict markers. The generic fallback in git-merge-ayoai-ledger.py
@@ -4974,7 +4976,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # aspiration/goal-id union (records edited in place)
     "aspirations.jsonl": merge_aspirations,
     # hypothesis pipeline: union by content-derived id + stage-monotonic
-    # field-merge (records edited in place;  / rb-2849 — the cc-04
+    # field-merge (records edited in place;  / rb-2849 — the
     # NON-multipart no_clobber freeze, sibling of bdab36ab's multipart fix).
     # pipeline-archive.jsonl shares the record shape AND the flow (resolve
     # moves live->archive), so it takes the same handler.
@@ -4984,7 +4986,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # (complete/complete_intent/retire APPEND whole-aspiration records;
     # archive_sweep REWRITES normalizing via _normalize_terminal_goals_in) —
     # same handler. Writer inventory read per rb-245 (). Ported from
-    # cc-02  registry expansion at the  unwedge merge.
+    # the  registry expansion at the  unwedge merge.
     "aspirations-archive.jsonl": merge_aspirations,
     # outcome metrics: whole-file derived snapshot -> LWW by updated_at
     # (; box-relative counter wart tracked in ).
@@ -4996,6 +4998,9 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # strategic-scan world snapshot (): whole-file snapshot -> newest
     # computed_at wins; rationale at merge_strategic_scan_world_snapshot.
     "strategic-scan-world-snapshot.json": merge_strategic_scan_world_snapshot,
+    # intake-pressure reading (goal-intake-management.md §3a): the same whole-file
+    # snapshot shape, so the same newest-computed_at handler.
+    "intake-pressure.json": merge_strategic_scan_world_snapshot,
     # forged-skills registry (): keyed dict union under skills: —
     # append-mostly rows (retirement = status field, never deletion), so a
     # row on either side survives; same-name divergence -> whole-record
@@ -5059,7 +5064,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # notification_outreach.py / notify_dispatch.py (both "append one row"). It is
     # governed-store write-class (b) -- no reconciler below the write -- so unregistered
     # the stale If-Match fence is a PERMANENT wedge, not a retry (measured wedged 528
-    # consecutive sweeps on cc-08; merge_handler_for returned None). Append-only VERIFIED
+    # consecutive sweeps on a fleet box; merge_handler_for returned None). Append-only VERIFIED
     # per guard-1816: a grep of both writers for prune|trim|rotate|truncate|rewrite|
     # filter|evict|unlink|del returns nothing and the schema carries no mutation flag.
     # The 20 byte-identical duplicate lines present today are the SAME send double-logged
@@ -5126,7 +5131,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # than inherit the number (guard-2364).
     "skill-invocations.jsonl": merge_append_only_jsonl,
     # agents/<a>/session/desync-warnings.jsonl (, 2026-08-09, alpha
-    # worker Body, hostname cc-07, uname -r 6.8.0-136-generic). Certified
+    # worker Body, uname -r 6.8.0-136-generic). Certified
     # append-only by reading ALL THREE writers, not by the name (rb-245):
     #   session_desync_check.py:239  log_path.open("a")      -- append
     #   recovery-gate.sh:242         printf '%s\n' >> ...    -- raw shell append
@@ -5187,7 +5192,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # precedent below, rather than after a wedge. It does NOT fall under the
     # "single-writer flows, registration deferred" triage note above:  is
     # a WORLD recurring goal, so whichever Body picks it up runs the sweep — echo
-    # on cc-03 and alpha on cc-08 both produced rows in the measurements that
+    # on one box and alpha on another box both produced rows in the measurements that
     # motivated this ledger. Two boxes appending in one window is the ordinary
     # case here, not the hazard case.
     "npc-composition-sweep-metrics.jsonl": merge_append_only_jsonl,
@@ -5231,7 +5236,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # (_fileops.locked_append_jsonl) read and verified: no rewrite/prune path.
     "worker-ref-carries.jsonl": merge_append_only_jsonl,
     # changelog.jsonl + its rotation target changelog-archive.jsonl (,
-    # ports cc-02 7b6801e1; SUPERSEDES the  "pruned -> exclude" call).
+    # ports commit 7b6801e1; SUPERSEDES the  "pruned -> exclude" call).
     # changelog.jsonl IS rotated by store-hygiene.yaml, but the rotation MOVES
     # lines into changelog-archive.jsonl -- it is NOT a rewrite/rebuild that drops
     # records -- so the pair carries the SAME bounded rotate+line-union tradeoff
@@ -5266,7 +5271,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # script-evolution-archive.jsonl (): the rotation sink store-hygiene
     # creates the first time world/script-evolution.jsonl is swept. Registered in
     # the SAME commit as that registry entry, per guard-1055 — the store is 2.7x
-    # over its new bound (13,337 lines vs max_lines 5000, measured cc-09
+    # over its new bound (13,337 lines vs max_lines 5000, measured
     # 2026-09-05), so the sink is created on the FIRST sweep rather than someday,
     # and an unregistered new shared own-cloud store wedges permanently at the
     # both-diverged 412 (merge_handler_for returned None for this basename before
@@ -5363,7 +5368,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     "strategy-generations.yaml": merge_strategy_generations,
     # : same class again, and the one that actually stranded a box.
     # Routed by the .mind-data wildcard with nothing behind it, so it arrived
-    # with an unmerged index and ZERO conflict markers -- wedging cc-06 for 6.2h
+    # with an unmerged index and ZERO conflict markers -- wedging a fleet box for 6.2h
     # (58 commits) and then the Windows clone hours later. Its two halves need
     # OPPOSITE treatment (append-union vs writer-style rebuild); see docstring.
     "backpressure.yaml": merge_backpressure,
@@ -5443,7 +5448,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #     used to say the safe-freeze "is repaired by regeneration on the next
     #     stale check". It is not: a rebuild changes only the local bytes, so
     #     the both-diverged freeze never cleared (93 sweeps on desktop-host,
-    #     407 on zc-09). The file is now machine-local in
+    #     407 on another box). The file is now machine-local in
     #     owncloud_sync._EXCLUDE_NAMES, so it never syncs and never freezes.
     #   patterns/_index.yaml, strategies/_index.yaml, meta-knowledge/_index.yaml,
     #   transfer/_index.yaml -> BASENAME COLLISION, structurally unregisterable.
@@ -5470,7 +5475,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #                             store via locked_write_jsonl. A rebuild is a
     #                             rewrite; line-union would resurrect stale edges.
     #   agents/<name>/journal.jsonl -> REFUSED with evidence (-d, zeta,
-    #     2026-08-02, cc-02 / Linux 6.8.0-136-generic). BOTH handler shapes fail,
+    #     2026-08-02, Linux 6.8.0-136-generic). BOTH handler shapes fail,
     #     for DIFFERENT reasons -- so "use a keyed union instead" does not rescue
     #     it. Do not re-litigate without re-measuring these four legs.
     #     (1) A REMOVAL PATH EXISTS (the guard-1816 grep, positive). jsonl_hygiene.py
@@ -5505,7 +5510,7 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #     entry per close forever. A LINE-bounding sweep cannot see an array growing
     #     INSIDE a record.
     #   --- the four per-agent stores REFUSED by  (2026-08-09, alpha
-    #   worker Body, hostname cc-07, uname -r 6.8.0-136-generic). The goal proposed
+    #   worker Body, uname -r 6.8.0-136-generic). The goal proposed
     #   registering FIVE of them as "a small, low-risk change"; reading every
     #   writer disqualified four. Recorded per guard-1816 step 4 so the next reader
     #   inherits the refusals instead of re-deriving them -- and does not "fix" one
@@ -5726,7 +5731,7 @@ def _is_productivity_snapshot_segment(basename: str) -> bool:
 # merge_tree_node_md returns None -> the node freezes. Every writer bumps
 # last_updated / last_update_trigger, so this made the handler unable to converge
 # a diverged tree node AT ALL. Measured <preamble>-conflict share of diverged
-# nodes: 16/16 on cc-05 (), 3/3 on cc-07 () = 19/19.
+# nodes: 16/16 on one box (), 3/3 on another box () = 19/19.
 #
 # THIS IS NOT REJECTED ALTERNATIVE (a). governed-store-write-classes.md rejects
 # "whole-file LWW on front-matter last_updated" because it picks one WHOLE FILE

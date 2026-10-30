@@ -2,7 +2,7 @@
 
 WHY THIS EXISTS
 ---------------
-Relayed from ZDS-Mind (omni, cc-06, 2026-09-17; full evidence on ZDS g-022-78):
+Relayed from ZDS-Mind (omni, 2026-09-17; full evidence on ZDS g-022-78):
 a single-field `update-goal` write shrank the world queue by 192,787 bytes and
 removed 29 goal records at once. Pinned by bisecting the copy-on-write snapshot
 series on `size_bytes`. NOT a retention prune — the retirement store had been
@@ -11,7 +11,7 @@ records vanished while 102 comparable ones did not. That is a lost-update or
 partial-rewrite signature, and it is higher severity than a prune, because a
 prune is restricted to terminal rows by construction and a bad rewrite is not.
 
-THE VECTOR, diagnosed at the dev origin (zeta, cc-02, 2026-09-20). `update_goal`
+THE VECTOR, diagnosed at the dev origin (zeta, 2026-09-20). `update_goal`
 rewrites the WHOLE store from whatever `_read_jsonl` returned, under the lock,
 with no count check between the read and the write. Torn lines are ruled out:
 `_read_jsonl` does a bare `json.loads(line)` with no try/except, so a malformed
@@ -38,7 +38,7 @@ read against it.
 WHY THE EXISTING TELEMETRY IS BLIND, measured
 ---------------------------------------------
 `changelog.append(..., lines_changed=len(items))` counts ASPIRATION records,
-not goals — goals live inside each record's `goals[]` array. Measured on cc-02
+not goals — goals live inside each record's `goals[]` array. Measured on a fleet box
 over 866 `edit aspirations.jsonl` rows from `changelog-read.sh --limit 4000`:
 `lines_changed` takes exactly THREE distinct values — 27 (467 rows), 26 (253),
 28 (146) — against ~2,300 live goals. Positive control in the same read: 279

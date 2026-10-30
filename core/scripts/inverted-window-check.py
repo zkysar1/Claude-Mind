@@ -19,7 +19,7 @@ defer_reason -- only a deferred_until"). Bolting this predicate onto that sweep
 would break its stated complement relationship with precondition-defer-recheck.py
 rather than extend it.
 
-MEASURED BEFORE THIS SWEEP EXISTED (alpha worker Body, hostname cc-08,
+MEASURED BEFORE THIS SWEEP EXISTED (alpha worker Body,
 uname -r 6.8.0-139-generic, 2026-09-10, g-335-1550). Over 2,577 non-terminal
 goals: 26 carried `deferred_until`, 12 carried both window fields, and 9 of
 those 12 were inverted — including one frozen 89 days (g-350-216: window opened

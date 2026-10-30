@@ -81,7 +81,7 @@ def focus_aspirations(team_state):
     load_strategic_focus (goal-selector.py:4386-4389) joins ONLY
     `primary` + `secondary`. A directive's rationale necessarily NAMES the
     lanes it moved work out of, so the surface counted them as in-lane.
-    MEASURED 2026-09-20 (bravo, cc-05, Linux 6.8.0-139-generic) through
+    MEASURED 2026-09-20 (bravo, Linux 6.8.0-139-generic) through
     build() over 3287 live goals, changing only the scanned field:
     whole-dict scan -> 10 lanes, 251/335 closes on-directive (74.9%),
     focus_eligible 2514; primary+secondary -> 6 lanes, 114/335 (34.0%),
@@ -173,7 +173,7 @@ def focus_eligibility(goals, focus):
     focus-lane goal could have been closed at all. So a lane whose entire
     population is externally gated and a lane the fleet is ignoring emit the
     IDENTICAL low percentage -- the finding is unfalsifiable from its own
-    output. Measured 2026-08-31 (zeta, cc-02): pct=14.7 against floor 25.0 with
+    output. Measured 2026-08-31 (zeta): pct=14.7 against floor 25.0 with
     finding=true, while goal-selector emitted STRATEGIC-FOCUS INERT the same
     minute -- ZERO of 1514 ranked goals came from the four focus lanes, and all
     21 deferred focus goals carried structured prefixes on genuinely external

@@ -44,7 +44,7 @@ fi
 # die the way 's loop did (the model keeps following the copy already
 # in context), which is exactly what made this invisible: the loop looks
 # healthy while the SKILL.md on disk is never re-read. Consequence measured
-# 2026-08-06 on cc-07 — a Phase -0.3 pull step committed at 03:09 had not
+# 2026-08-06 on a fleet box — a Phase -0.3 pull step committed at 03:09 had not
 # fired once by 04:14 across FOUR observed re-entries, leaving that worker 22
 # commits behind with no path to self-heal short of a restart. Any edit to
 # worker-loop/SKILL.md was unreachable by every running worker.

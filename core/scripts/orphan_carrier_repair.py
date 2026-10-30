@@ -41,7 +41,7 @@ THREE GATES, EACH NARROWING THE BLAST RADIUS:
      thing not to do.
 
 KEYED ON (agent, sid), NEVER ON sid ALONE. Measured 2026-09-13: 78 carriers,
-77 distinct sids -- one sid is held by BOTH alpha and foxtrot on cc-08 with
+77 distinct sids -- one sid is held by BOTH alpha and foxtrot on a fleet box with
 different carrier ages. A sid-keyed writer writes one row and silently misses
 the other, or writes the wrong agent's.
 

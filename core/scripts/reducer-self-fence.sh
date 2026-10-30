@@ -5,7 +5,7 @@
 # holder must stop acting as leader BEFORE a peer may legally seize the claim, or
 # both act as reducer at once. Until , T_stepdown was effectively
 # INFINITY — the holder never checked whether it still held. Measured 2026-08-05:
-# cc-04 lost its claim at 14:38 and kept executing goals as reducer for 2.5+ hours
+# One box lost its claim at 14:38 and kept executing goals as reducer for 2.5+ hours
 # while two other bodies acquired it. Split-brain was avoided by luck.
 #
 # AUTHORIZATION: `.claude/rules/stop-hook-compliance.md` rule 2 names this script
@@ -44,7 +44,7 @@ source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || true
 # F-001 () — the `|| true` above is load-bearing for fail-open and also
 # permits _paths.sh to fail SILENTLY, leaving agent_dir UNDEFINED. `$(agent_dir
 # ...)` then expands to EMPTY and SESSION_DIR becomes the filesystem-root path
-# "/session". Measured on cc-02 and independently on cc-08 (both Linux): under
+# "/session". Measured on one box and independently on another (both Linux): under
 # root with a writable /, the `mkdir -p "$SESSION_DIR"` further down SUCCEEDS.
 # The stand-down would then write stop-target-mode into /session while
 # session-signal-set.sh correctly sets stop-requested in the REAL session dir —

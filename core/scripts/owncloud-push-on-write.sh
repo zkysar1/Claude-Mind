@@ -91,7 +91,7 @@ source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || exit 0
 # (core/config/environments/<id>.yaml `backend:` key) — the SAME resolution
 # chain the daemon runs (_apply_environment_registry, setdefault precedence).
 # Env-config deployments set ONLY ENVIRONMENT_ID, so the old env.local-only
-# grep silently killed this hook on them (, proven cc-02
+# grep silently killed this hook on them (, proven
 # 2026-07-16: every governed write waited for the ~120s sweep — the
 # both-moved conflict-freeze breeder).
 ENV_LOCAL="${OWNCLOUD_PUSH_HOOK_ENV_LOCAL:-$PROJECT_ROOT/.env.local}"

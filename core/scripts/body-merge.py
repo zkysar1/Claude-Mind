@@ -437,8 +437,8 @@ def _capture_eviction_journal(state_dir: Path) -> Path:
     * merge_wm runs INSIDE `wm.wm_lock_for(reducer_wm_path)`, which breaks at
       stale_seconds=10, and both call sites already state that store I/O stays
       outside that lock (guard-1965). ONE append to the durable sink measured
-      0.968s against an 18,185,861-byte archive on own-cloud (alpha, hostname
-      cc-04, uname -r 6.8.0-139-generic, 2026-09-15) -- ten victims would break
+      0.968s against an 18,185,861-byte archive on own-cloud (alpha,
+      uname -r 6.8.0-139-generic, 2026-09-15) -- ten victims would break
       the lock and a real drain evicts thousands. A local fsync'd append costs
       no round trip at all.
     * `sessions/` is machine-local and gitignored (`.gitignore` `**/sessions/`);
@@ -700,7 +700,7 @@ def _mark_consumed(backend, world_staged: Path, unit_key: str) -> None:
     gate (`body-manifest.unit_already_consumed`) is unconditional, so an early
     tombstone ACKs a delivery that has not happened yet. The reducer-WM persist
     is a SEPARATE durable write that can fail while the drain keeps going.
-    Measured 2026-09-12T11:19: one cc-07 reducer drain tombstoned 10 cross-box
+    Measured 2026-09-12T11:19: one reducer drain tombstoned 10 cross-box
     units whose persist did not land — triples still in the store, WOULD-MERGE
     10 of 10 on a read-only replay of this module's guards, and 10 producers
     permanently gated from re-pushing them. Callers on the MERGED path
@@ -1030,7 +1030,7 @@ def _completed_goal_ids(wm: dict) -> list:
     Tolerates BOTH live row shapes, which is not defensive padding — the two
     coexist in the fleet today. The top-level WM slot holds dict rows
     (`{goal_id, aspiration_id, recurring, work_class, _item_ts}`, measured 372
-    rows on cc-02 2026-08-07), while the identically-named key INSIDE
+    rows on a fleet box 2026-08-07), while the identically-named key INSIDE
     `loop_state` is an int counter and never reaches here. A bare-string row is
     accepted too because `counted_goals_this_session` — the sibling slot an
     author reaching for "the list of completed goals" is equally likely to hand

@@ -10,7 +10,7 @@ exists so there is ONE definition and the copies cannot silently desync
 WHY THE COPIES PASSED. Production replaces separators BEFORE resolve();
 the copies resolved first. On forward-slash input the two agree, and every
 test that used the copies fed forward-slash paths. They diverge only where
-`resolve()` must SEE separators to do its job — measured on POSIX, cc-03:
+`resolve()` must SEE separators to do its job — measured on POSIX:
 
     r"core\\..\\core\\scripts\\context-reads.py"
         hand -> /opt/ayoai-mind/core/../core/scripts/context-reads.py

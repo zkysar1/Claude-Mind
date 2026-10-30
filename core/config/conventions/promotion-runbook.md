@@ -559,7 +559,10 @@ Run every item; each is a one-liner and each has caught a real defect:
      and the run is void in 12 minutes (the first v2.12.94 attempt). A known error that
      stands is run past with `PYTEST_ADDOPTS=--continue-on-collection-errors` (the runner
      copies `os.environ` into each chunk) and named in the PR. Gitignored runtime state is
-     the whole class: enumerate what the run reads (guard-5253).
+     the whole class: enumerate what the run reads (guard-5253). A clone with no
+     `agents/<agent>/local-paths.conf` aborts the whole collection at the first import of
+     `goal-note-tail.py` (INTERNALERROR, SystemExit 3), identically in both trees, which
+     reads as an equal pair: copy the conf in, and read the log TAIL (v2.12.104).
    - **Read the collect-only error count and the init verdict before you trust the subset.**
      v2.12.101 (2026-10-15): the isolated clone's collect-only ended `Interrupted: 63 errors
      during collection` (the v2.12.94 example above had 2) and `init-world.log` ended in a
@@ -634,7 +637,10 @@ Run every item; each is a one-liner and each has caught a real defect:
     marker in prose stopped self-exempting from the transforms. The same change
     grew seed-verify's self-reference warning by one entry — so when check 7's
     list differs from the previous hop's, diff the two lists before calling the
-    warning "pre-existing".
+    warning "pre-existing". State a cause only after reproducing it: apply the
+    PREVIOUS release's rule to the source file and compare with the dest byte for
+    byte (v2.12.104: `LICENSE`, one global first-name rule that the manifest's own
+    "leave as-is" note contradicted).
 
 ## Phase 6 — Handoff
 
@@ -654,9 +660,20 @@ Run every item; each is a one-liner and each has caught a real defect:
    throughout). The stop/start bracket is a FALLBACK, warranted only when
    the promotion changes `settings.json` hook DEFINITIONS (Claude Code
    loads hook defs at session start only; measured ~2 of 30 promotions)
-   or a box-level runtime/CLI upgrade rides the same window. When the
+   or a box-level runtime/CLI upgrade rides the same window (check:
+   `git diff -U0 vPREV vNEW -- .claude/settings.json`; an added `"command"` entry under
+   `hooks` is the trigger, 4 at v2.12.104). When the
    fallback is used: the USER restarts the resident agents — not the
    promoting agent's call.
+   ONE READING ON "session start only" (2026-10-27, a resident reducer
+   session): a `settings.json` hook entry landed by a worker-tip merge at
+   about 09:25Z was live when first probed at about 10:00Z, in a session
+   started the day before. That session compacted at 09:33Z in between, so
+   the reading neither confirms nor refutes the claim (a compaction may
+   re-read hook definitions; rb-5450 measured same-session silence in July
+   on an older build). To separate them, probe a landing BEFORE the next
+   compaction: run a harmless command of the shape the new hook flags and
+   look for its advisory text, which proves the entry is live.
 3. First post-plant brief from the resident agent is part of the promotion:
    read it, verify anything it attributes to the plant (last-writer +
    introduction-commit checks distinguish "plant caused it" from "plant
@@ -711,6 +728,14 @@ inverts each one:
   sweeping — but then fetch and ff explicitly afterwards: gh switches and
   fast-forwards the LOCAL checkout, and a diverged local leaves STALE
   working-tree content behind (rb-240).
+- **Read the cargo, not only the run** (guard-1642). `gh run view <id> --log` prints
+  `published: sha256=<hash> source=<sha>`; rebuild at the merge commit with the workflow's
+  own `git archive --prefix=mind-seed/ HEAD -- <excludes> | gzip -n | sha256sum`. Equal
+  at v2.12.104. That log hash is taken on the runner BEFORE the upload, so where the box
+  can read the bucket (the staging repo variable `SEED_BUCKET`; never copy its value into
+  a seed-bound doc), also stream the stored versioned object through `sha256sum` and
+  compare the byte count and the hash with the log line, which closes the chain
+  (rb-11664; equal at v2.12.104, 20,221,794 bytes).
 
 **(b) What the script only DETECTS — you still have to do these.** They are
 printed under their own `LLM OBLIGATIONS` heading precisely so they cannot be

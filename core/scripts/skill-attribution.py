@@ -159,11 +159,11 @@ def read_execution_diary(agent_name):
     The sibling ledger read above escapes this only because
     skill-invocations.jsonl sits OUTSIDE session/ and is synced by a different
     path; the two functions had identical code shape, so the asymmetry was in
-    cache state, never in the read (measured cc-02 2026-07-31: invocations local
+    cache state, never in the read (measured 2026-07-31: invocations local
     for 5/5 agents, diaries local for 1/5 while all 5 were live in S3).
 
-    The failure is per-box and therefore differently wrong on every box — cc-05
-    read 2 of 5 agents, cc-02 read 1 of 5 — so its symptom (a near-zero
+    The failure is per-box and therefore differently wrong on every box — one box
+    read 2 of 5 agents, another read 1 of 5 — so its symptom (a near-zero
     classification rate) is not reproducible from another machine's numbers.
 
     A backend error other than absence is deliberately allowed to propagate: a

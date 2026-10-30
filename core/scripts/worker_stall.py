@@ -26,7 +26,7 @@ reasons:
      delivers 6 of 10 probes and none of the stall detectors.
 
   2. AN IN-LOOP TICK DIES WITH THE LOOP. The incident that motivated the goal
-     (cc-08, 2026-08-06, ~2h stalled on a lost login) was process/auth death:
+     (2026-08-06, ~2h stalled on a lost login) was process/auth death:
      there was no loop left to run a tick. No in-loop mechanism can ever catch
      that class. Detection has to be OUT-OF-PROCESS.
 
@@ -95,6 +95,7 @@ V_STALE_PARKED = "stale_parked"      # dormant INSIDE the park cap -> benign
 V_STALLED_PARKED = "stalled_parked"  # THE THIRD ALERT (): parked past the cap
 V_STALE_STATE_UNKNOWN = "stale_state_unknown"  # no state in carrier -> benign, COUNTED
 V_UNREADABLE = "unreadable"          # present but no usable ts
+V_IDLE_NO_PROGRESS = "idle_no_progress"  # THE FOURTH ALERT (): ticking, not working
 
 # The `body_state` values that mean the Body FINISHED.
 #
@@ -143,7 +144,22 @@ STAGED_WM_DIRNAME = "body-staged-wm"
 WM_REACHED_SUFFIXES = ("-wm.yaml", "-wm.consumed")
 
 ALERTING_VERDICTS = frozenset({V_STALLED_WITH_CLAIM, V_STALLED_NO_CLOSE,
-                               V_STALLED_PARKED})
+                               V_STALLED_PARKED, V_IDLE_NO_PROGRESS})
+
+# The idle-worker axis (): a FRESH carrier says the Body is ticking,
+# and interruptible-sleep.sh ticks every minute through an idle day, so it cannot
+# say the Body is working. The carrier's `last_progress_at` can (the later of the
+# Body's last claim, release, close or resume, and its start). A fresh, active,
+# claimless WORKER whose progress is older than this is ALIVE BUT NOT WORKING.
+#
+# MUST EXCEED DEFAULT_STALE_MINUTES (rb-2777): a threshold under the freshness
+# window would condemn Bodies the freshness test has not yet had time to clear.
+# test_worker_stall.py pins the relation. 120 also clears a long legitimate gap
+# between units; a Body inside a unit holds a claim and is never judged here
+# (BodyHoldCapProbe owns a LIVE Body that holds one goal too long).
+DEFAULT_PROGRESS_STALE_MINUTES = 120.0
+WORKER_ROLE = "worker"
+ACTIVE_BODY_STATE = "active"
 
 # Distinguishes "present and wrong" from "not in the report at all";
 # None is a legal value for several of these fields, so it cannot serve.
@@ -156,6 +172,9 @@ def classify_body(
     stale_minutes: float = DEFAULT_STALE_MINUTES,
     body_state: Optional[str] = None,
     wm_reached_reducer: Optional[bool] = None,
+    role: Optional[str] = None,
+    progress_age_minutes: Optional[float] = None,
+    progress_stale_minutes: float = DEFAULT_PROGRESS_STALE_MINUTES,
 ) -> str:
     """Pure classifier -- the whole decision, with no I/O.
 
@@ -168,7 +187,15 @@ def classify_body(
     Note the asymmetry, which is the design: freshness alone can CLEAR a body
     (fresh carrier => alive, no claim lookup needed) but can never CONDEMN one.
     Condemning requires a SECOND signal, because a stale carrier is the normal
-    resting state of every body that has ever finished.
+    resting state of every body that has ever finished. For a STALE carrier the
+    second signal is the claim or `body_state`. For a FRESH one (g-115-11084) it
+    is the progress axis: a fresh carrier proves the Body is ticking, and an idle
+    Body ticks all day, so a fresh, active, claimless WORKER whose
+    `progress_age_minutes` exceeds `progress_stale_minutes` is V_IDLE_NO_PROGRESS.
+    Every term must hold, and each absent term clears: no `role`, no progress
+    age (a carrier from a writer that predates the field) or a state other than
+    `active` (parked is asleep by design, closed is finished) returns V_ALIVE.
+    Why, and what it will not catch: core/config/rationale/worker-progress-stamp.md.
 
     `body_state` is that second signal for a CLAIMLESS body (g-306-319). Until
     it existed, the only second signal was the claim join, so a worker that
@@ -177,7 +204,7 @@ def classify_body(
     `stale_no_claim`. That was not an oversight: with no way to tell finished
     from vanished, benign was the only choice that did not flood. The premise
     expired when a Body was witnessed dying in exactly that window (alpha
-    worker, cc-07, 6h49m dark before its own 600s net resurrected it).
+    worker, 6h49m dark before its own 600s net resurrected it).
 
     What changed is not the classifier's cleverness but the EVIDENCE reaching
     it. `body_state` already existed, already populated, already written by the
@@ -228,6 +255,12 @@ def classify_body(
     if carrier_age_minutes is None:
         return V_UNREADABLE
     if carrier_age_minutes <= stale_minutes:
+        if (not holds_live_claim
+                and (role or "").strip() == WORKER_ROLE
+                and (body_state or "").strip() == ACTIVE_BODY_STATE
+                and progress_age_minutes is not None
+                and progress_age_minutes > progress_stale_minutes):
+            return V_IDLE_NO_PROGRESS
         return V_ALIVE
     if holds_live_claim:
         return V_STALLED_WITH_CLAIM
@@ -514,7 +547,7 @@ def read_known_goal_ids(*stores: Path) -> "tuple[set, str]":
     never be added to the terminal one.
 
     That inversion is also what makes the archive load-bearing rather than
-    thorough. MEASURED 2026-09-04 (alpha, hostname cc-09, uname -r
+    thorough. MEASURED 2026-09-04 (alpha, uname -r
     6.8.0-138-generic, authoritative reads): world queue 2,921 ids + alpha queue
     32 + archive 2,480 = 5,432 union. Censusing only the two LIVE queues would
     therefore have reported ~2,480 archived-but-present goals as "resolving
@@ -624,7 +657,7 @@ def read_claims(world_store: Path) -> "tuple[Dict[str, str], str]":
     it to only one. Carriers were read from the store of record with an explicit
     comment about read-through caches; claims were then read from the local
     file -- and claims are the CONDEMNING half, since freshness alone can only
-    clear a body. Measured cc-02 2026-08-06T16:40: local aspirations.jsonl was
+    clear a body. Measured 2026-08-06T16:40: local aspirations.jsonl was
     21,769,799 bytes / 16:35:26 while S3 held 21,778,540 bytes / 16:36:13 --
     diverged by 8,741 bytes and 47 seconds at the instant of measurement. A goal
     completed on another box still reads as claimed in that stale copy, which
@@ -661,7 +694,7 @@ def read_claims_union(*stores: Path) -> "tuple[Dict[str, str], str]":
     A Body claims into the world queue OR its own agent queue, so a claim map
     built from the world queue ALONE reads an agent-queue-only claim as NO CLAIM
     -- and `holds_live_claim == False` is the sole condition under which
-    `body_row_reaper` reaps. Measured 2026-08-08 (alpha, hostname cc-04,
+    `body_row_reaper` reaps. Measured 2026-08-08 (alpha,
     `uname -r` 6.8.0-136-generic): world 7 live-claim sids, agent queues 2 (alpha
     1, zeta 1), of which 0 were world-invisible and 0 coincided with a body row.
     So the gap was real in the code and DORMANT in the data -- which is a
@@ -702,6 +735,69 @@ def read_claims_union(*stores: Path) -> "tuple[Dict[str, str], str]":
         for sid, goal_id in claims.items():
             merged.setdefault(sid, goal_id)
     return merged, weakest
+
+
+def _claim_pairs_from_lines(lines) -> "Dict[tuple, str]":
+    """Live claims keyed (claiming agent, sid) -> goal id. Sibling of `_claims_from_lines`.
+
+    scan() joins carriers to claims, and a carrier is identified by (agent, sid),
+    not by sid: one sid was measured shared by two agents (g-115-9882: 193 carrier
+    rows over 192 sids, 2026-10-29), so a sid-only join hands one Body's claim to
+    its namesake. The claimant is the record's `claimed_by`. A claim with none is
+    keyed (None, sid) and matches EVERY agent, as the sid-only join did, so this
+    can narrow a join and never lose a claim the old join saw. Same live-claim
+    test as `_claims_from_lines` (non-terminal, has a claimed_by_sid);
+    test_claim_parsers_agree_on_which_sids_hold_a_claim keeps them from drifting.
+    """
+    out: Dict[tuple, str] = {}
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            asp = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        for g in asp.get("goals") or []:
+            if g.get("status") in TERMINAL_STATUSES:
+                continue
+            sid = g.get("claimed_by_sid")
+            if sid:
+                agent = str(g.get("claimed_by") or "").strip() or None
+                out.setdefault((agent, str(sid)), str(g.get("id") or ""))
+    return out
+
+
+def read_claim_pairs_union(*stores: Path) -> "tuple[Dict[tuple, str], str]":
+    """`read_claims_union`, keyed (agent, sid): what scan() joins carriers on.
+
+    Same stores, same reads, same WEAKEST-provenance rule (an unreadable half
+    degrades a good one; an unrecognised provenance normalises to "none"). Kept
+    apart because the sid-keyed map is the contract of other callers (the row
+    reaper, the stranded-claim sweep, orphan repair) and of tests that pin its
+    shape.
+    """
+    if not stores:
+        return {}, "none"
+    rank = {"none": 0, "local-mirror": 1, "authoritative": 2}
+    merged: Dict[tuple, str] = {}
+    weakest = "authoritative"
+    for store in stores:
+        lines, prov = _read_queue_lines(store)
+        if lines is not None:
+            for key, goal_id in _claim_pairs_from_lines(lines).items():
+                merged.setdefault(key, goal_id)
+        if prov not in rank:
+            prov = "none"
+        if rank[prov] < rank[weakest]:
+            weakest = prov
+    return merged, weakest
+
+
+def _claim_for(claims: "Dict[tuple, str]", agent: Optional[str], sid: str) -> Optional[str]:
+    """The goal Body (agent, sid) holds, else None. A (None, sid) claim matches any agent."""
+    goal = claims.get((agent, sid))
+    return goal if goal is not None else claims.get((None, sid))
 
 
 def _parse_iso(s: str) -> Optional[dt.datetime]:
@@ -971,6 +1067,7 @@ def scan(
     world_store: Path,
     stale_minutes: float = DEFAULT_STALE_MINUTES,
     now: Optional[dt.datetime] = None,
+    progress_stale_minutes: float = DEFAULT_PROGRESS_STALE_MINUTES,
 ) -> Dict[str, Any]:
     """Full peer-side sweep. Returns a report; performs no mutation and files
     no goals -- reporting is the entire job, because the measured defect is that
@@ -990,18 +1087,18 @@ def scan(
     # in the population measured 2026-08-08. The owner is already on every row
     # from enumerate_carriers, so no extra lookup is needed to derive it.
     #
-    # The union is deliberately GLOBAL rather than per-owner, and the cost of
-    # that choice is confined to one field: `held_goal` is now union-scoped, so
-    # for a sid present in a non-owning agent's queue it can name that queue's
-    # goal. The ALERT itself keys on claim PRESENCE, which is unaffected. Note
-    # `held_goal` was already only-one-of-many for a Body holding several claims
-    # (read_claims maps a sid to a single goal), so this widens an existing
-    # imprecision in a reported field rather than introducing one into a verdict.
+    # The union is deliberately GLOBAL rather than per-owner. The join is keyed
+    # (agent, sid) since , so a queue that holds a namesake's claim does
+    # not name its goal on this Body's row. `held_goal` stays only-one-of-many for
+    # a Body holding several claims (a pair maps to a single goal).
     claim_stores = [world_store] + [
         agents_root / a / "aspirations.jsonl"
         for a in sorted({r["agent"] for r in rows if r.get("agent")})
     ]
-    claims, claims_via = read_claims_union(*claim_stores)
+    # Keyed (agent, sid), not sid alone (): a carrier is identified by
+    # both, and a shared sid made the sid-only join answer one Body's claim for
+    # its namesake. `held_goal` is therefore the goal THIS Body's agent claimed.
+    claims, claims_via = read_claim_pairs_union(*claim_stores)
     # : the second signal for a parked carrier past the cap, read
     # LAZILY -- once per agent, and only when such a carrier exists, so the
     # common scan pays no extra store read.
@@ -1013,11 +1110,21 @@ def scan(
     # systematically-failing row set cannot present as a clean empty scan.
     dropped = 0
     first_drop_error: Optional[str] = None
+    #  coverage (guard-3489): of the Bodies the idle-worker verdict is
+    # ABOUT (fresh, active, claimless), how many were workers carrying a progress
+    # stamp it could judge, how many were workers it could not judge for want of
+    # one, how many stated no role at all (an old writer: it would be judged if it
+    # were a worker, and the carrier cannot say), and how many it had to leave
+    # unjudged because the claim map was not an authoritative read.
+    progress_known = 0
+    progress_unknown = 0
+    role_unknown = 0
+    idle_unjudged_claims_untrusted = 0
     for row in rows:
         try:
             ts = _parse_iso(str((row.get("doc") or {}).get("ts") or ""))
             age = None if ts is None else (now - ts).total_seconds() / 60.0
-            goal = claims.get(row["sid"])
+            goal = _claim_for(claims, row.get("agent"), row["sid"])
             # : the second signal for a claimless body. Absent on a
             # carrier written before the field existed, or by a box that has
             # not pulled the writer yet -- classify_body renders that as
@@ -1034,8 +1141,40 @@ def scan(
                     parked_past_cap_unjudged += 1
                 else:
                     reached = row["sid"] in units
+            # : the progress axis. Absent on a carrier from a writer that
+            # predates the fields, which leaves the Body unjudged (counted below).
+            role = str((row.get("doc") or {}).get("role") or "").strip()
+            progress_at = _parse_iso(
+                str((row.get("doc") or {}).get("last_progress_at") or ""))
+            progress_age = (None if progress_at is None
+                            else (now - progress_at).total_seconds() / 60.0)
             verdict = classify_body(age, goal is not None, stale_minutes, state,
-                                    wm_reached_reducer=reached)
+                                    wm_reached_reducer=reached, role=role,
+                                    progress_age_minutes=progress_age,
+                                    progress_stale_minutes=progress_stale_minutes)
+            if (age is not None and age <= stale_minutes and goal is None
+                    and str(state or "").strip() == ACTIVE_BODY_STATE):
+                # A carrier with NO role (an old writer, or a manifest the tick could
+                # not read) is not known to be a worker, so classify_body leaves it
+                # alone. Counted here rather than dropped: gated on role == worker
+                # alone, this count read 0/0 beside 4 such Bodies on the live fleet
+                # (2026-10-29), the silent all-clear guard-3489 exists to prevent.
+                # A stated non-worker role is not what the verdict is about.
+                if not role:
+                    role_unknown += 1
+                elif role == WORKER_ROLE:
+                    if progress_age is None:
+                        progress_unknown += 1
+                    else:
+                        progress_known += 1
+            if verdict == V_IDLE_NO_PROGRESS and claims_via != "authoritative":
+                # "Holds no claim" is what condemns this Body, and a claim map
+                # that is unreadable or only a read-through mirror reads a live
+                # claim as absent. That is the opposite of every other verdict's
+                # claim join, where a missing claim can only SUPPRESS an alert
+                # (guard-980). Withhold it and count it.
+                verdict = V_ALIVE
+                idle_unjudged_claims_untrusted += 1
             bodies.append(
                 {
                     "agent": row["agent"],
@@ -1044,6 +1183,10 @@ def scan(
                     "carrier_age_minutes": None if age is None else round(age, 1),
                     "held_goal": goal,
                     "body_state": state,
+                    "role": role or None,
+                    "progress_age_minutes": (None if progress_age is None
+                                             else round(progress_age, 1)),
+                    "last_progress_kind": (row.get("doc") or {}).get("last_progress_kind") or None,
                     "wm_reached_reducer": reached,
                     "verdict": verdict,
                     "read_via": row.get("read_via"),
@@ -1130,6 +1273,19 @@ def scan(
         # row: an unknown-state row that is FRESH is case (b).
         "state_known": state_known,
         "state_unknown": state_unknown,
+        #  coverage for the idle-worker verdict, over the fresh, active,
+        # claimless carriers. An old writer publishes neither `role` nor the
+        # progress fields, so a LIVE Body on a box that has not pulled the new tick
+        # shows up as `role_unknown`, and a persistent non-zero there is that box
+        # (heartbeat-tick.sh restamps every cycle, so a live Body lacks the fields
+        # only if its writer is old). `progress_unknown` is narrower: a stated
+        # worker whose progress could not be read. `idle_unjudged_claims_untrusted`
+        # counts Bodies it would have condemned on a claim map it could not trust.
+        "progress_stale_minutes": progress_stale_minutes,
+        "progress_known": progress_known,
+        "progress_unknown": progress_unknown,
+        "role_unknown": role_unknown,
+        "idle_unjudged_claims_untrusted": idle_unjudged_claims_untrusted,
         #  coverage (guard-3489): parked carriers past the cap that
         # could NOT be judged because the staged-WM listing was unreadable.
         # They render benign, so a stranded park hidden behind a blind read

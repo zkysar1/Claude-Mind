@@ -7,7 +7,7 @@ re-selecting goals it cannot execute. Doing so burns tokens with zero output and
 never reaches quiescence: goal-selector.cmd_select returns scored candidates, so
 aspirations-select never routes to all_blocked, blocked_sleep_until is never set,
 and the RUNNING stop-hook forces immediate Skill(aspirations) re-entry every turn
-(the ~15k-token/iter idle burn zeta observed on cc-02 across the ~100-agent
+(the ~15k-token/iter idle burn zeta observed on a fleet box across the ~100-agent
 fresh-box launch -- Class C fresh-box gap, g-115-1740).
 
 ROOT: "I cannot execute this" (a per-RUNNER capability gap) is distinct from

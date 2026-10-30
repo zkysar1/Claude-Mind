@@ -2,7 +2,7 @@
 precheck lane under the budget meter and printing FINDINGS ONLY (g-115-6466).
 
 WHY THIS EXISTS. aspirations-precheck/SKILL.md is 172,391 B / 2,695 lines / 50
-`## Phase` headers (re-measured on cc-07 2026-08-17; byte-identical to the cc-04
+`## Phase` headers (re-measured 2026-08-17; byte-identical to the earlier
 measurement in the goal's progress_note). The per-iteration loop spec is larger
 than the context window, so the reducer runs it from compaction memory and skips
 phases -- and an always-run lane that lives only as an LLM-orchestrated phase is
@@ -311,6 +311,22 @@ LANES = (
         # `indeterminate` is not a finding either -- it means the lane was BLIND,
         # which the payload reports through `completeness`, never through status.
         "finds": {"counts": (), "lists": ("skipped",), "false": ()},
+    },
+    {
+        "name": "tree-write-conflict-check",
+        "phase": "0.5g.10",
+        # Explicit, per the meter-name trap above: sweep_tier()'s always-run arm
+        # knows this exact string, and a stem-derived name would WARN-default to
+        # `medium` and make an always-run lane droppable.
+        "meter_name": "tree-write-conflict-check",
+        "script": "tree-write-conflict-check.sh",
+        # --apply IS the lane: it remembers the rows it reported. Without it every
+        # iteration would report the same conflict again ( outcome 2).
+        "apply_flag": True,
+        # `new_diverged` is NEWS: a tree node changed under a session about to write
+        # it. `legacy_unverified` and the fence liveness counts are informational
+        # and deliberately NOT findings (a fresh box has no baselines).
+        "finds": {"counts": ("new_diverged",), "lists": (), "false": ()},
     },
 )
 

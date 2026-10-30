@@ -9,7 +9,7 @@ source "$CORE_ROOT/scripts/_platform.sh"
 python3 "$CORE_ROOT/scripts/compact-restore-slots.py" "$@"
 _rc=$?
 # Post-autocompact resume is where the "run the always-run calls from memory,
-# skip Skill(aspirations-precheck)" shape is born (measured cc-04 2026-08-17:
+# skip Skill(aspirations-precheck)" shape is born (measured 2026-08-17:
 # 4 compactions in 100 min, precheck dark for 4 iterations). Print the
 # precheck-gap verdict as the LAST lines so a `| tail -N` reader still sees it.
 # Fail-open; the restore's own rc is preserved.

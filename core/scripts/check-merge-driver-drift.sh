@@ -7,7 +7,7 @@
 # while every other box looks correct, and git cannot propagate the fix — no
 # commit, sync, or pull will ever repair it.
 #
-# Found live on cc-04: `.git/info/attributes` held
+# Found live on a fleet box: `.git/info/attributes` held
 #     agents/alpha/*.jsonl merge=union
 # dated 3 days BEFORE the ayoai-ledger driver landed — a stopgap nobody removed.
 # It routed alpha's journal / experience / experience-archive / changelog /
@@ -53,9 +53,9 @@ checked=0
 # The conf glob is the enumerator this file's own intent forbids: on any given
 # box only the RESIDENT agent has a local-paths.conf, so it silently degraded
 # this probe to exactly the bound-agent-only scan the comment above rules out.
-# Measured on cc-07 — 5 agent dirs, 1 conf, and every one of the other four
+# Measured on a fleet box — 5 agent dirs, 1 conf, and every one of the other four
 # carried 5 TRACKED ledger files resolving to ayoai-ledger: 5 of 25 paths
-# checked, 20 invisible, reported as `OK`. The originating cc-04 override was
+# checked, 20 invisible, reported as `OK`. The originating override was
 # scoped to `agents/alpha/*.jsonl` where alpha IS resident, which is the only
 # reason it was ever caught; the identical override aimed at a non-resident
 # agent would have been undetectable. CLAUDE.md already documents this exact

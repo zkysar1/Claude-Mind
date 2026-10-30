@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.105",
+    "previous_version": "2.12.104",
+    "date": "2026-10-30",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "v2.12.105: 131 framework commits past v2.12.104 at the gate, plus 2 fix commits in this cut. Deployment-shaped gate at b4f305ca66: CONTROL 4/4; full run 122 red of 34355 tests (220 skipped, 42 order-dependent ids, 24 in one file) vs 92 red of 32523 at the previous cut; A/B on the red files: 53 red of 856 at the v2.12.104 tag (35 files) against 80 red of 1138 at the candidate (39 files), the 42 order-dependent ids matching the count and shape recorded at v2.12.104. The 27 ids red at the candidate and green or absent at the tag (4 new test files and 3 older ones, all also red in the plain dev shape on Linux) are fixed in this cut: 3eb45a8965 (three tests that assumed a Windows shell: non-executable stand-ins, a CR-bearing key, hooks read without the accessor) and f334cb0d0a (intake_pressure joins the daemon pathspec and reports its swallowed refresh failures; two tests own their environment). Re-run at the fix commit e8ff863d63, CONTROL 4/4: 53 red of 1209 in the 40 files touched, the same 53 ids as at the tag, 0 new. Invisible 5 red of 83, the same 5 files at the v2.12.104 tag. Preflight exit 2 reconciled: 2478 flagged paths, all SEED_MOTION (staging frozen at the PR 116 merge, 0 authored), nothing to back-port; a negative control on a scratch clone read AUTHORED rc 2. Removed at the source since the tag: core/scripts/ruling12-owner-post-count.sh, core/scripts/trivial-goal-classify.py and its test; the plant archives them. Origin/main gap merged after the gate: 11 commits, 206 files, one non-data file (core/scripts/tests/test_tree_lock.py, 71 tests green). Seed feed read through gh because the anonymous fetch 404s: RELEASE_SEED_URL file copy, not --force-release.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.104",
     "previous_version": "2.12.103",
     "date": "2026-10-27",

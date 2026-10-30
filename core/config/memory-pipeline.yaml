@@ -168,7 +168,7 @@ working_memory_pruning:
                                     # long worker run between consolidations".
                                     # That was an estimate of worker run length
                                     # made before any real one existed. The first
-                                    # measured one (alpha, cc-07, SID c4d40b86)
+                                    # measured one (alpha, SID c4d40b86)
                                     # did 135 appends against this cap of 20:
                                     #   exp_capture   135 appends,  20 kept -> 115 destroyed
                                     #   spark_capture 136 appends,  50 kept ->  86 destroyed
@@ -213,7 +213,7 @@ working_memory_pruning:
     # delivers from THERE. An UNFLAGGED entry has no
     # such copy — the WM slot is its only existence, so
     # its eviction is unrecoverable.
-    # Measured on one 12-day worker Body (alpha, cc-08,
+    # Measured on one 12-day worker Body (alpha,
     # 2026-08-22): encoding_capture held 469 entries,
     # 281 of them UNFLAGGED. Capping at the sibling
     # scale would destroy ~419 in a single config edit,
@@ -230,10 +230,10 @@ working_memory_pruning:
     #
     # THE SATURATION IS STRUCTURAL, NOT ONE BODY'S
     # AUTHORING HABIT — it reproduced EXACTLY on a
-    # second box. alpha/cc-07, same day, different SID,
+    # second box. alpha, same day, different SID,
     # different Body: spark 40/50 flagged, exp 16/20,
     # hyp 8/10 — unflagged 10/50, 4/20, 2/10, matching
-    # cc-08 in all three lanes. Three lanes at EXACTLY
+    # the first Body in all three lanes. Three lanes at EXACTLY
     # 80.0% is the tell, because UNFLAGGED_FLOOR_RATIO
     # is 0.2 (wm_write.py:228, `_unflagged_floor(limit)
     # = min(limit-1, max(1, int(limit*0.2)))`), so 80%
@@ -261,8 +261,8 @@ working_memory_pruning:
     # plateaus, no cap is needed. If it still grows monotonically, cap it WITH
     # its consumer per the paragraph above — and size it from the post-drain
     # number, never from the 132 measured while this lane was write-only.
-    # Two post-drain magnitudes exist so far, and BOTH land near ~500: cc-08 469
-    # (above) and cc-07 525 entries / 1,020,696 bytes (2026-08-22). Use ~500 as
+    # Two post-drain magnitudes exist so far, and BOTH land near ~500: the first Body's 469
+    # (above) and the second's 525 entries / 1,020,696 bytes (2026-08-22). Use ~500 as
     # the sizing input in place of the 132. These are NOT a time series — two
     # Bodies, two SIDs, one day — so 469 -> 525 is NOT growth and must not be
     # read as a trend (guard-3146: re-derive, never inherit). What two

@@ -670,6 +670,50 @@ def test_the_archive_reads_back_the_very_bytes_it_wrote():
     assert wd.fetch_archived(cold, {"id": "d", "md5": _md5(data), "archive": arch}) == data
 
 
+def test_the_archive_verifies_and_fetches_when_the_target_denies_version_reads():
+    """The pinned read is tried first; a target that denies it (guard-2464: PUT and a plain GET
+    work, a read naming a VersionId is AccessDenied) is read at the key's current version, and
+    the md5 check still decides."""
+    from botocore.exceptions import ClientError
+    data, objs, calls = b"A\n", {}, []
+
+    class S3:
+        def put_object(self, Bucket, Key, Body, ContentMD5):
+            objs[Key] = Body
+            return {"VersionId": "v1"}
+
+        def get_object(self, Bucket, Key, **kw):
+            calls.append(kw)
+            if "VersionId" in kw:
+                raise ClientError({"Error": {"Code": "AccessDenied", "Message": "GetObjectVersion"}},
+                                  "GetObject")
+            return {"Body": types.SimpleNamespace(read=lambda: objs[Key])}
+
+    cold = types.SimpleNamespace(s3=S3(), bucket="cold", s3_endpoint_url=None, env_id="env",
+                                 _customer_prefix=lambda: "c/")
+    arch = wd.ColdArchive(cold, "20261023").put_verified(A, data)
+    assert (arch["md5"], arch["bytes"]) == (_md5(data), len(data))
+    assert calls == [{"VersionId": "v1"}, {}]  # control: the pin was tried and denied, then the plain read ran
+    assert wd.fetch_archived(cold, {"id": "d", "md5": _md5(data), "archive": arch}) == data
+    objs[next(iter(objs))] = b"other\n"  # a different object at the key: the fallback must not accept it
+    with pytest.raises(wd.ArchiveError):
+        wd.fetch_archived(cold, {"id": "d", "md5": _md5(data), "archive": arch})
+
+
+def test_a_read_error_other_than_a_denied_version_is_not_retried_unpinned():
+    from botocore.exceptions import ClientError
+    calls = []
+
+    class S3:
+        def get_object(self, **kw):
+            calls.append(kw)
+            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "gone"}}, "GetObject")
+
+    with pytest.raises(ClientError):
+        wd.read_archived(S3(), "b", "k", "v1")
+    assert calls == [{"Bucket": "b", "Key": "k", "VersionId": "v1"}]
+
+
 @pytest.mark.parametrize("encoded", [False, True], ids=["plain", "encoded"])
 def test_the_live_store_reads_the_plaintext_the_backend_reads(encoded):
     """An object the codec wrote () is gzip in the store. LiveStore hands back its

@@ -367,7 +367,7 @@ def _refspec_covers_all_heads(repo: Path) -> bool:
     it does not, and NO fetch can repair it -- fetch obeys the same refspec --
     so every commit on every non-default branch reads local-only forever.
 
-    Measured 2026-08-29 (bravo, cc-05, g-115-3258): Vinheim-Web-App held 3
+    Measured 2026-08-29 (bravo, g-115-3258): Vinheim-Web-App held 3
     local remote-tracking refs against 53 real branches on origin; a commit
     that had been on origin for days blocked EVERY goal close fleet-wide for
     ~3 days. guard-5538.
@@ -608,7 +608,7 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
         Pushed-but-unmerged commits belonging to OTHER goals are reported in
         `unattributed_unmerged` (visibility without a veto). That split is the
         g-115-6851 fix and it exists because the un-attributed predicate had
-        NO discriminating power left: measured 2026-08-20 (alpha worker, cc-08),
+        NO discriminating power left: measured 2026-08-20 (alpha worker),
         10 of 10 delivery repos blocked, on 26 commits every one of which was a
         teammate's open PR from 4-34h earlier (g-363-09, g-326-422, g-350-194,
         g-335-1305 ...) on a fleet whose normal workflow IS branch+PR. A gate

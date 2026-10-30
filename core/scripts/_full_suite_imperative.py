@@ -126,7 +126,7 @@ Six things decide whether its output means anything
    DOES work, because it carries a value, which is why the whole line reads as
    correct. CONFIRM BY THE LOG DIR, NOT BY THE WARNING GOING QUIET:
    <tmp>/ayoai-suite-run-<agent> means the vars arrived,
-   <tmp>/ayoai-suite-run-shared means they did not. Measured cc-09 2026-09-06:
+   <tmp>/ayoai-suite-run-shared means they did not. Measured 2026-09-06:
    the export form yields -shared, byte-identical to passing nothing at all.
    FIRST, THOUGH: IF THIS BOX HAS A LIVE
    mind_api DAEMON, DO NOT PIN A WORKTREE AT ALL (guard-6394, which
@@ -134,9 +134,9 @@ Six things decide whether its output means anything
    than the contention it avoids: a worktree run KILLS the fleet's live daemon,
    and every daemon-backed test then fails `REFUSED: recycle/spawn requested
    from inside pytest` -- a large authoritative-looking count that is PURE
-   ENVIRONMENT. One-variable pre-registered control (bravo cc-05 2026-09-03):
+   ENVIRONMENT. One-variable pre-registered control (bravo 2026-09-03):
    3 daemon kills + 12 stale-port errors in the worktree vs 0 and 0 for the
-   SAME suite/commit/box in the main repo; reproduced alpha cc-04 2026-09-04,
+   SAME suite/commit/box in the main repo; reproduced alpha 2026-09-04,
    22 failures across 8 files, every one of them environment.
    WHICH PROCESS KILLS IS UNKNOWN (g-115-9602, 2026-09-10). This block named
    mind-api-start.sh _sweep_orphan_daemons; that function has had ZERO
@@ -158,7 +158,7 @@ Six things decide whether its output means anything
    and costs a chunk. Without it every daemon-only test fails
    `daemon not reachable: no mind_api/state/daemon.port`, and the run reports a
    large authoritative-looking failure count that is PURE ENVIRONMENT. Measured
-   (bravo cc-05, g-115-5979): chunk 00 read 20 failed / 4486 passed, all 20 in
+   (bravo, g-115-5979): chunk 00 read 20 failed / 4486 passed, all 20 in
    ONE file; the SAME file gave 28 passed rc=0 in the main repo and 28 passed
    rc=0 in the worktree once the port was copied in. The file holds only a port
    number and the daemon listens on localhost, so copying it suffices -- do NOT
@@ -167,7 +167,7 @@ Six things decide whether its output means anything
    other.) The conf copy is load-bearing: it is
    GITIGNORED, so a worktree cannot inherit it and WORLD_DIR/META_DIR resolve
    EMPTY -- 0 passed / 106 errors, an INVALID run that reads as a
-   catastrophic regression (alpha cc-04; zeta cc-02 2026-08-27). DO NOT reach
+   catastrophic regression (alpha; zeta 2026-08-27). DO NOT reach
    for MIND_WORLD/MIND_META: this line prescribed exporting them until
    2026-08-27 and THEY CANNOT WORK -- core/scripts/tests/conftest.py pops
    BOTH at module import, deliberately; its own comment says the unset case

@@ -76,7 +76,10 @@ def infer(origin_signal):
                        # prefix for automated detectors, `monitor:`-shaped:
                        # detector:<name>[:<discriminator>] (rb_undiagnosed_cluster.py
                        # and a domain reconcile script); locked with ALLOWED_PREFIXES
-                       "detector:")):
+                       "detector:",
+                       # the residual-work gate's auto-filed successor
+                       # (residual:<parent-goal-id>); locked with ALLOWED_PREFIXES
+                       "residual:")):
         return "cycle-detector"
     if sig == "idle_fallback" or sig.startswith((
             "decomposition:", "parent_aspiration:", "unblock:",

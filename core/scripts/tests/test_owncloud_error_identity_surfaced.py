@@ -154,6 +154,30 @@ def test_flush_payload_omits_the_key_when_clean(monkeypatch):
     assert body["errors"] == 0 and "error_paths" not in body
 
 
+def test_flush_payload_carries_manifest_saves_lost(monkeypatch):
+    """: sweep() takes the per-process manifest-save-loss count into
+    stats["manifest_saves_lost"] and RESETS it, so a loss counted before a flush
+    is erased by that flush and appears in no later sweep log. The payload is the
+    only place the flush's own count can still be read, and it is a
+    hand-enumerated whitelist: a counter missing from it is dropped silently
+    (the same shape as the error_paths defect above)."""
+    admin = _admin()
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    import storage_backend
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: object())
+    base = {"scanned": 9, "pushed": 1, "in_sync": 0, "skipped_unchanged": 0,
+            "conflicts": 0, "errors": 0, "pruned_agents": 0,
+            "pruned_agent_names": []}
+
+    monkeypatch.setattr(owncloud_sync, "sweep",
+                        lambda *a, **k: {**base, "manifest_saves_lost": 3})
+    assert _call_flush(admin)["manifest_saves_lost"] == 3
+
+    # A sweep that predates the counter returns no such key: the payload reads 0.
+    monkeypatch.setattr(owncloud_sync, "sweep", lambda *a, **k: dict(base))
+    assert _call_flush(admin)["manifest_saves_lost"] == 0
+
+
 # ------------------------------------------------------------------ harness
 
 class _Ctx:

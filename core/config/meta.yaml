@@ -111,7 +111,7 @@ strategy_schemas:
         # source is already exempt. Until  fixed the applier, meta-set
         # refusing the dict (type_destruction) was the ONLY thing stopping these reverts.
         # rollback_history holds 4 dict rollbacks of this field (mc-817/1068/1220/1359).
-        # Read on cc-09 2026-09-24, the live value still equals mc-1359's failed_value
+        # Read on a fleet box 2026-09-24, the live value still equals mc-1359's failed_value
         # (execution.total 107). zeta's meta-log join found no write row for the others.
         - reflection_effectiveness_by_type
       "step-attribution.yaml":

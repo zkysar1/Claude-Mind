@@ -20,10 +20,16 @@ Contracts pinned:
     dependents close and reaches zero at the last one. No signal to clear means
     no lost-clear failure mode (contrast pull_boost's max_age_hours valve).
   * NO-REGRESSION BY CONSTRUCTION: a goal nothing waits on is byte-identical.
-  * BLOCKED_BY ONLY, NEVER depends_on (guard-4554): depends_on is the
-    {goal_id, expects} output-passing annotation, not the sequencing field. A
-    goal sequenced with depends_on alone must get NO lift here, exactly as it
-    gets no suppression elsewhere.
+  * SEQUENCING EDGES ONLY, NEVER depends_on (guard-4554): the edges are
+    blocked_by and, since g-115-11884, a goal_completed_after precondition (the
+    other way the same wait is written; collect_candidates already suppresses
+    on it). depends_on is the {goal_id, expects} output-passing annotation, not
+    a sequencing field. A goal sequenced with depends_on alone must get NO lift
+    here, exactly as it gets no suppression elsewhere.
+  * THE PRECONDITION READER (g-115-11884): only the STRING goal_id of a dict row
+    typed goal_completed_after is an edge. Prose rows, other types, non-string
+    ids and malformed containers are skipped without raising, and one dependent
+    naming one blocker through both fields is ONE edge.
   * SIZING (guard-1895 (2)): the 3-HIGH lift exceeds the measured noise width,
     because an intervention smaller than the noise looks like a fix and is not.
   * THE CAP holds the lift BELOW directive_boost's 4.5 raw ceiling, so a fresh
@@ -275,6 +281,200 @@ def test_a_bare_string_blocked_by_counts_as_ONE_id_not_its_characters():
     assert by["g-x-root"]["breakdown"]["fan_in_boost"] == 1.2
     assert "fan_in_boost" not in by["g"]["breakdown"]
     assert "fan_in_boost" not in by["-"]["breakdown"]
+
+
+# --- : the same wait, written as a goal_completed_after precondition
+
+
+def _pc(target, **extra):
+    """A structured completion-precondition row, shaped like the live corpus."""
+    return {"type": "goal_completed_after", "goal_id": target,
+            "after_ref": "iso:2026-10-01T00:00:00", **extra}
+
+
+def _pc_dep(gid, rows, priority="HIGH", status="pending", **extra):
+    """A dependent whose only edge is verification.preconditions (rows kept verbatim)."""
+    return {"id": gid, "priority": priority, "status": status,
+            "verification": {"preconditions": rows}, **extra}
+
+
+def _root_after(goals, cfg=CFG):
+    scored = [_entry(goal_id="g-x-root")]
+    gs.apply_fan_in_boost(scored, _asps(goals), cfg)
+    return scored[0]
+
+
+def test_a_goal_completed_after_precondition_lifts_its_blocker():
+    """outcome 1: the edge collect_candidates already SUPPRESSES on must also LIFT."""
+    root = _root_after([_pc_dep("g-x-d0", [_pc("g-x-root")])])
+    assert root["breakdown"]["fan_in_boost"] == 1.2
+    assert root["raw"]["fan_in_dependents"] == 1
+    assert root["raw"]["fan_in_weight"] == 1.0
+    # POSITIVE CONTROL: the same dependent naming a different goal gives the root
+    # nothing, so the lift above is the precondition read and not the fixture.
+    other = _root_after([_pc_dep("g-x-d0", [_pc("g-x-other")])])
+    assert "fan_in_boost" not in other["breakdown"]
+
+
+def test_the_live_corpus_shape_lifts_a_medium_blocker():
+    """The  ->  pair as stored on 2026-10-27: a MEDIUM dependent
+    that also carries the structured defer, a null blocked_by, and extra keys on the row."""
+    dep = {"id": "g-x-d0", "priority": "MEDIUM", "status": "pending", "blocked_by": None,
+           "defer_reason": "precondition_unmet: outcome 1(ii) is sequenced behind g-x-root",
+           "verification": {"outcomes": ["o"], "preconditions": [
+               _pc("g-x-root", id="pc-x-recovery-layer", description="why this edge exists")]}}
+    root = _root_after([dep])
+    assert root["breakdown"]["fan_in_boost"] == 0.6
+    assert root["raw"]["fan_in_dependents"] == 1
+    assert root["raw"]["fan_in_weight"] == 0.5
+
+
+def test_three_high_precondition_dependents_outrank_a_same_priority_peer():
+    """The acceptance bar of the blocked_by pass, held by the precondition edge too."""
+    root = _entry(goal_id="g-x-root", score=7.05)
+    peer = _entry(goal_id="g-x-peer", score=7.05 + MEASURED_NOISE_WIDTH)
+    asps = _asps([_pc_dep(f"g-x-d{i}", [_pc("g-x-root")]) for i in range(3)])
+
+    scored = [copy.deepcopy(root), copy.deepcopy(peer)]
+    gs.apply_fan_in_boost(scored, asps, CFG)
+    by = {s["goal_id"]: s for s in scored}
+    assert by["g-x-root"]["score"] > by["g-x-peer"]["score"]
+
+    ctrl = [copy.deepcopy(root), copy.deepcopy(peer)]
+    gs.apply_fan_in_boost(ctrl, asps, {**CFG, "enabled": False})
+    cby = {s["goal_id"]: s for s in ctrl}
+    assert cby["g-x-root"]["score"] < cby["g-x-peer"]["score"]
+
+
+def test_one_blocker_named_through_both_fields_is_ONE_edge():
+    both = _pc_dep("g-x-d0", [_pc("g-x-root")], blocked_by=["g-x-root"])
+    root = _root_after([both])
+    assert root["raw"]["fan_in_dependents"] == 1
+    assert root["breakdown"]["fan_in_boost"] == 1.2
+
+
+def test_two_precondition_rows_naming_one_blocker_are_ONE_edge():
+    root = _root_after([_pc_dep("g-x-d0", [_pc("g-x-root"), _pc("g-x-root")])])
+    assert root["raw"]["fan_in_dependents"] == 1
+    assert root["breakdown"]["fan_in_boost"] == 1.2
+
+
+def test_dependents_waiting_through_either_field_add_up():
+    root = _root_after([_dep("g-x-d0", ["g-x-root"]),
+                        _pc_dep("g-x-d1", [_pc("g-x-root")])])
+    assert root["raw"]["fan_in_dependents"] == 2
+    assert root["raw"]["fan_in_weight"] == 2.0
+    assert root["breakdown"]["fan_in_boost"] == 2.4
+
+
+def test_precondition_edge_decays_when_the_dependent_closes():
+    lifts = []
+    for status in ("pending", "in-progress", "completed"):
+        root = _root_after([_pc_dep("g-x-d0", [_pc("g-x-root")], status=status)])
+        lifts.append(root["breakdown"].get("fan_in_boost", 0.0))
+    assert lifts == [1.2, 1.2, 0.0], lifts
+
+
+def test_priority_weighting_holds_for_precondition_dependents():
+    def lift(pri):
+        root = _root_after([_pc_dep("g-x-d0", [_pc("g-x-root")], priority=pri)])
+        return root["breakdown"].get("fan_in_boost", 0.0)
+    assert lift("HIGH") > lift("MEDIUM") > lift("LOW") > 0
+
+
+def test_a_precondition_self_reference_is_excluded():
+    assert "fan_in_boost" not in _root_after(
+        [_pc_dep("g-x-root", [_pc("g-x-root")])])["breakdown"]
+
+
+def test_inactive_aspirations_do_not_contribute_through_preconditions():
+    scored = [_entry(goal_id="g-x-root")]
+    gs.apply_fan_in_boost(
+        scored, _asps([_pc_dep("g-x-d0", [_pc("g-x-root")])], status="paused"), CFG)
+    assert "fan_in_boost" not in scored[0]["breakdown"]
+
+
+def test_only_goal_completed_after_rows_are_edges():
+    """Every other predicate type is a different kind of wait; none names a goal edge."""
+    rows = [{"type": "pr_merged", "goal_id": "g-x-root", "pr": "org/repo#1"},
+            {"type": "file_check", "goal_id": "g-x-root", "path": "p"},
+            {"type": "after_time", "goal_id": "g-x-root", "delay_seconds": 5},
+            {"type": "command_succeeds", "goal_id": "g-x-root",
+             "command": "bash core/scripts/x.sh"}]
+    assert "fan_in_boost" not in _root_after([_pc_dep("g-x-d0", rows)])["breakdown"]
+
+
+MALFORMED_VERIFICATIONS = (
+    None, [], "prose", 17,
+    {"preconditions": None}, {"preconditions": {"a": 1}},
+    {"preconditions": "a prose precondition naming g-x-root"}, {"preconditions": 17},
+)
+
+MALFORMED_ROWS = (
+    "a prose precondition naming g-x-root", None, 17, ["g-x-root"], {},
+    {"goal_id": "g-x-root"},
+    {"type": "goal_completed_after"},
+    {"type": "goal_completed_after", "goal_id": None},
+    {"type": "goal_completed_after", "goal_id": ""},
+    {"type": "goal_completed_after", "goal_id": 17},
+    {"type": "goal_completed_after", "goal_id": {"id": "g-x-root"}},
+    {"type": "goal_completed_after", "goal_id": ["g-x-root"]},
+    {"type": ["goal_completed_after"], "goal_id": "g-x-root"},
+)
+
+
+def test_malformed_verification_containers_do_not_raise_or_count():
+    for bad in MALFORMED_VERIFICATIONS:
+        dep = {"id": "g-x-d0", "priority": "HIGH", "status": "pending", "verification": bad}
+        root = _root_after([dep])  # must not raise
+        assert "fan_in_boost" not in root["breakdown"], bad
+
+
+def test_malformed_rows_are_skipped_and_a_valid_sibling_row_still_counts():
+    """outcome 2, both halves in one record: the bad rows neither raise nor count, and
+    they do not void the dependent's one valid edge either."""
+    root = _root_after([_pc_dep("g-x-d0", list(MALFORMED_ROWS) + [_pc("g-x-root")])])
+    assert root["raw"]["fan_in_dependents"] == 1
+    assert root["breakdown"]["fan_in_boost"] == 1.2
+
+
+def test_a_dict_valued_goal_id_never_reaches_a_dict_key():
+    """guard-4554's hazard in its new location: an unhashable id used as a key raises
+    TypeError in the fleet's mandatory selection entry point."""
+    for bad in ({"id": "g-x-root"}, ["g-x-root"]):
+        row = {"type": "goal_completed_after", "goal_id": bad, "after_ref": "iso:2026-10-01T00:00:00"}
+        assert "fan_in_boost" not in _root_after([_pc_dep("g-x-d0", [row])])["breakdown"]
+
+
+def test_depends_on_stays_ignored_beside_a_precondition_edge():
+    dep = {"id": "g-x-d0", "priority": "HIGH", "status": "pending",
+           "depends_on": [{"goal_id": "g-x-annotated", "expects": "a value"}],
+           "verification": {"preconditions": [_pc("g-x-root")]}}
+    scored = [_entry(goal_id="g-x-root"), _entry(goal_id="g-x-annotated")]
+    gs.apply_fan_in_boost(scored, _asps([dep]), CFG)
+    by = {s["goal_id"]: s for s in scored}
+    assert by["g-x-root"]["breakdown"]["fan_in_boost"] == 1.2
+    assert "fan_in_boost" not in by["g-x-annotated"]["breakdown"]
+
+
+def test_a_goal_only_unrelated_preconditions_name_is_byte_identical():
+    before = _entry(goal_id="g-x-lonely", score=9.9)
+    scored = [copy.deepcopy(before)]
+    gs.apply_fan_in_boost(scored, _asps([_pc_dep("g-x-d0", [_pc("g-x-other")])]), CFG)
+    assert scored[0] == before
+
+
+def test_the_census_never_evaluates_a_predicate(monkeypatch):
+    """command_succeeds rows RUN scripts. The selector evaluates them once, in the
+    candidate filter; a census taken on every selection must only read the edge."""
+    import predicate
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("apply_fan_in_boost must not evaluate predicates")
+
+    monkeypatch.setattr(predicate, "evaluate_all", _boom)
+    rows = [_pc("g-x-root"), {"type": "command_succeeds", "command": "bash core/scripts/x.sh"}]
+    assert _root_after([_pc_dep("g-x-d0", rows)])["breakdown"]["fan_in_boost"] == 1.2
 
 
 # --- shipped config ---------------------------------------------------------

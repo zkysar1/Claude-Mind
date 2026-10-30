@@ -32,7 +32,7 @@ NOT WRITTEN HERE, and listed precisely so the omission does not read as a gap:
 
 Renaming or adding a signal is a SEVEN-site change, not the four this list used
 to name (and not the three guard-374 names). Both undercounts were measured
-2026-09-13 (zeta, cc-02) against three existing signals as positive controls.
+2026-09-13 (zeta) against three existing signals as positive controls.
 The authoritative enumeration lives in ONE place — the `SIGNAL SYNC SITES` block
 in `core/scripts/interruptible-sleep.sh`, beside the *_FILE declarations. It is
 deliberately NOT copied here: this docstring having its own stale list is how a

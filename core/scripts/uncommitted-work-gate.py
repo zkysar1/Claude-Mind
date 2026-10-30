@@ -23,6 +23,11 @@ Rationale and scope (unchanged from the pre-extraction file):
 
 Scope (v1): framework repo only. Cross-repo orphans are NOT detected;
     that requires a separate cross-repo scan or per-repo manifest.
+
+--pre-pass (g-115-13103): iteration-close do_verify asks before the domain
+    suite whether the status write's gate would refuse this close. It prints
+    the refusal on stderr and exits 3 if so, else exits 0 printing nothing.
+    It never exits 1, which a crash also returns (guard-5430).
 """
 
 import argparse
@@ -31,7 +36,7 @@ import os
 import sys
 from pathlib import Path
 
-from gates.uncommitted_work import evaluate
+from gates.uncommitted_work import evaluate, refusal_body
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -89,6 +94,9 @@ def main() -> int:
                         "reducer is blocked for committed-but-unpushed "
                         "framework files: a worker Body does not push by "
                         "contract (g-306-233).")
+    p.add_argument("--pre-pass", action="store_true",
+                   help="iteration-close's check before the domain suite "
+                        "(g-115-13103): exit 3 with the refusal on stderr, else 0.")
     args = p.parse_args()
 
     payload = evaluate(
@@ -103,6 +111,23 @@ def main() -> int:
         # it for tests and for callers that know their own role.
         body_role=args.body_role or os.environ.get("BODY_ROLE", "").strip() or None,
     )
+
+    if args.pre_pass:
+        if not payload["would_block"]:
+            return 0
+        try:
+            body = refusal_body(args.goal_id, payload)
+            lines = [f"uncommitted-work-gate: {body['verdict']}"]
+            for kind, items in body["blocking"].items():
+                shown = list(items)[:10] if isinstance(items, (list, dict)) else [items]
+                lines.append(f"  {kind}: " + ", ".join(str(i) for i in shown))
+            lines += [f"  {r}" for r in body["remedy"]]
+        except Exception as e:  # noqa: BLE001 — the message failed, never the refusal (guard-3803)
+            lines = [f"uncommitted-work-gate: REFUSED: {args.goal_id} "
+                     f"({len(payload['dirty_framework_files'])} dirty framework file(s); "
+                     f"message failed: {e})"]
+        print("\n".join(lines), file=sys.stderr)
+        return 3
 
     if args.output == "json":
         print(json.dumps(payload, ensure_ascii=False, indent=2))

@@ -69,8 +69,8 @@ def _env_local_token():
 
     NOT a fleet default (g-358-71). This docstring read "today's default on every
     box" -- the same false premise its shell twin carried (_runtime.sh
-    ::_rt_api_token, corrected in the same change). Measured 2026-09-05: cc-03
-    had MIND_API_TOKEN SET while cc-09 had it in neither the ambient env nor
+    ::_rt_api_token, corrected in the same change). Measured 2026-09-05: one box
+    had MIND_API_TOKEN SET while another box had it in neither the ambient env nor
     .env.local, so both states are live simultaneously and the token-set box is
     the one where a missing Authorization header 401s. The caching rationale is
     unchanged; only the claim about the fleet was wrong, and it mattered because

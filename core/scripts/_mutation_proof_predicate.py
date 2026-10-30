@@ -12,7 +12,7 @@ WHY A GATE RATHER THAN A FIFTH PROSE ARTIFACT. Four artifacts already target
 this exact decision point -- rb-5219, guard-1516, guard-1595, guard-1621, the
 last naming "mutation-proof" verbatim -- and g-115-3494 recorded FOUR
 hand-rolls across THREE agents anyway. Its verification criteria forbid closing
-by writing a fifth. Measured 2026-09-06 (bravo, cc-05), the reason prose cannot
+by writing a fifth. Measured 2026-09-06 (bravo), the reason prose cannot
 work here is structural, not attentional:
 
   - rb-5219 retrieval_count = 0, last_retrieved = None, ~6 weeks after creation.

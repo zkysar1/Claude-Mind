@@ -64,6 +64,11 @@ from typing import Optional
 import yaml  # type: ignore
 
 from _fileops import locked_append_jsonl  # type: ignore
+# This gate runs on every goal filing and parses team-state.yaml up to three
+# times, plus the whole tree index for a measurement-verb goal: 8.95 s
+# pure-Python against 1.31 s through libyaml on a 2.36 MB _tree.yaml, identical
+# objects (measured 2026-10-28, ). _yaml_load says why it falls back.
+from _yaml_load import safe_load as _yaml_safe_load  # type: ignore
 
 # Bound for the git_log_48h walk, which no longer uses `--since` ( /
 # guard-4539 — see the argv comment at that call site for why, twice over).
@@ -749,7 +754,7 @@ def _check_recent_completions(goal, file_paths, keywords, self_agent,
     ts_path = world_dir / "team-state.yaml"
     try:
         with open(ts_path, "r", encoding="utf-8") as f:
-            state = yaml.safe_load(f) or {}
+            state = _yaml_safe_load(f) or {}
         entries = state.get("recent_completions") or []
     except Exception as e:
         return {
@@ -1016,7 +1021,7 @@ def _check_partner_in_flight(goal, file_paths, keywords, self_agent,
         state = {}
         if ts_path.exists():
             with open(ts_path, "r", encoding="utf-8") as f:
-                state = yaml.safe_load(f) or {}
+                state = _yaml_safe_load(f) or {}
         #  sharding: overlay per-agent row files (rows win
         # newest-wins) so partner in_flight reads the sharded truth.
         #  / guard-980: on the own-cloud backend read each peer shard
@@ -1322,7 +1327,7 @@ def _self_completed_ids(world_dir, self_agent):
         return set()
     try:
         with open(world_dir / "team-state.yaml", "r", encoding="utf-8") as f:
-            state = yaml.safe_load(f) or {}
+            state = _yaml_safe_load(f) or {}
         entries = state.get("recent_completions") or []
     except Exception:
         return set()
@@ -2960,7 +2965,7 @@ def _load_saturated_nodes(world_dir):
     tree_path = Path(world_dir) / "knowledge" / "tree" / "_tree.yaml"
     try:
         with open(tree_path, "r", encoding="utf-8") as f:
-            tree = yaml.safe_load(f)
+            tree = _yaml_safe_load(f)
     except (OSError, yaml.YAMLError, UnicodeDecodeError):
         return []
     if not isinstance(tree, dict):

@@ -143,7 +143,7 @@ retrieval:
   # middle — so an unrated record was not treated as neutral, it was ranked as if
   # it were the least significant thing in the corpus. It is the  defect
   # (see utility_weight_center above) mirrored into the sibling factor: unmeasured
-  # must read "assume average", and here it read "assume worst". Measured on cc-07
+  # must read "assume average", and here it read "assume worst". Measured on a fleet box
   # before the fix: an unrated record could never be promoted into the top-k at any
   # k (ent_null 0 at k=20/50/100/200), while 100%/82%/78%/71% of all demotions were
   # unrated records against a 25.9% corpus rate.
@@ -154,7 +154,7 @@ retrieval:
   # depends on.
   # RE-DERIVE when the corpus shifts materially: mean of `poignancy` over ALL
   # rated records in BOTH ranked stores (reasoning-bank actives + tree nodes).
-  # Measured 2026-08-16 (, cc-07): n=7013 rated, mean 6.5822.
+  # Measured 2026-08-16 (): n=7013 rated, mean 6.5822.
   # Per-lane it is rb 6.8222 (5634 of 7603, 74.1%) and tree 5.6019 (1379 of 1406,
   # 98.1%) — 5.1% apart in factor terms, so ONE shared constant is used. Pooled
   # rather than rb-only because it is re-derivable from a single instruction; it
@@ -180,10 +180,10 @@ retrieval:
   # graceful degradation is structural (_embedding_retrieval.cosine_scores
   # never raises). The daemon caches this config per process — flipping the
   # flag needs a daemon restart, same as the poignancy blend above.
-  # ENABLED 2026-07-25 (, zeta on cc-02) — supersedes the 
+  # ENABLED 2026-07-25 (, zeta) — supersedes the 
   # DORMANCY DECISION, which correctly held this false until >=1 box could measure
   # a real after-state rather than STAGE a fix (rb-5100). That precondition is met.
-  # PROVISIONING (cc-02): `pip install --target ~/.ayoai-vendor/py fastembed`.
+  # PROVISIONING (the enabling box): `pip install --target ~/.ayoai-vendor/py fastembed`.
   # PEP 668 does NOT block --target (it writes to a named directory, not the system
   # environment) — verified two-way: the vendored stack imports, while a bare
   # `python3 -c "import numpy"` STILL fails, so the system Python the daemon and all
@@ -206,7 +206,7 @@ retrieval:
   # GOTCHA: the initial build needs HF_HUB_OFFLINE=0 — the builder hard-defaults to
   # offline, so `embedding-index-build.py --build` alone FAILS on an empty cache
   # (fastembed misses, then falls through to an absent sentence_transformers).
-  # MEASURED before/after, 4-query set, cc-02, read_only (so utilization is not
+  # MEASURED before/after, 4-query set, one box, read_only (so utilization is not
   # perturbed): meta_lessons went from 1 unique result set across 4 queries
   # (query-INVARIANT, the defect) to 4 distinct sets; entries carrying the exact
   # queried category went 0/5 -> 1/5 on 'framework-maintenance'. Slots 1-3 stay
@@ -245,7 +245,7 @@ retrieval:
   # uncached model cannot download at build time).
   # CORRECTION (, alpha 2026-07-25): this comment previously read
   # "that is the model every fleet box has HF-cached today". MEASURED FALSE on
-  # cc-04 — no HF cache in any of 6 probed locations, and no encoder at all
+  # a fleet box — no HF cache in any of 6 probed locations, and no encoder at all
   # (fastembed / sentence_transformers / numpy / onnxruntime ALL absent).
   # Do not treat fleet-wide model availability as given; probe per box.
   #
@@ -301,7 +301,7 @@ retrieval:
   # overlap misses. SEPARATE flag, per the  precedent — each lane
   # enables on its OWN A/B evidence, never on a sibling's.
   #
-  # ENABLED 2026-08-27 (bravo, cc-05) on its own A/B, per the rule above.
+  # ENABLED 2026-08-27 (bravo) on its own A/B, per the rule above.
   # 6-query paraphrase probe set, index carrying 196 framework docs:
   #   target-hit A(token-only) 2/6  ->  B(token+cosine) 3/6
   #   miss->hit fixes 1 · REGRESSIONS 0 · newly-admitted 2 docs across 6 queries

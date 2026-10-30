@@ -1,7 +1,7 @@
 """Filing-time validator for structured verification checks ().
 
 THE MEASUREMENT THAT MOTIVATED THIS. Running `predicate.evaluate()` against every
-structured check on every OPEN world goal, 2026-08-07 (alpha, cc-07): **19 of 29
+structured check on every OPEN world goal, 2026-08-07 (alpha): **19 of 29
 checks (66%) are SCHEMA-INVALID** -- 18 of them `unknown predicate type`. One more
 is vacuous. Only 9 of 29 gate anything. The filing rate was 59% when g-115-5170 was
 filed a day earlier, so it is getting worse, not better.
@@ -78,6 +78,7 @@ SCHEMA_REASONS = (
     "unresolvable",
     "unsupported",
     "invalid anchor",
+    "invalid cache_ttl_minutes",  # : negative, boolean, non-numeric or non-finite TTL
 )
 
 # Reasons that are NOT schema problems even though they read like failures. Listed
@@ -123,6 +124,9 @@ WORK_STATE_REASONS = (
     "since_goal_last_achieved goal",        # ...{id} not found -- a MISSING ANCHOR
                                             # GOAL, not a missing field
     "timeout after",
+    "(cached from",                         # : an opted-in command_succeeds
+                                            # verdict replayed within its TTL -- the
+                                            # same measurement, so the same judgment
     "command failed",
     "could not extract integer",            # command ran, output not parseable yet
     "json_length expects",

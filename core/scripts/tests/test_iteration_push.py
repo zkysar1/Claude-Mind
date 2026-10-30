@@ -1100,6 +1100,87 @@ def test_blocking_shared_file_with_union_driver_is_committed_not_deferred(tmp_pa
     assert "git-commutative shared ledger(s)" in subj, subj
 
 
+def test_partner_union_ledger_that_only_appends_is_committed_not_discarded(tmp_path):
+    """A partner's dirty merge=union ledger that only APPENDS is committed, so the
+    rows its live owner has not committed yet survive the merge (g-115-13621).
+
+    agents/<partner>/skill-invocations.jsonl is not durable, so before this fix it
+    fell through to the clear and `git checkout --` destroyed those rows, which
+    exist in no commit: 8 DISCARDING lines for that file in one box's push log
+    (2026-08-14..10-02). Negative control: test_selfheal_dirty_tracked_
+    crossagent_clears_and_merges, whose partner file has NO merge attribute and
+    is still cleared.
+    """
+    origin, a, b = _clone_pair(tmp_path)
+    ledger = "agents/bravo/skill-invocations.jsonl"
+    _seed_and_sync(a, b, {
+        ".gitattributes": "agents/*/skill-invocations.jsonl merge=union\n",
+        ledger: '{"row": 1}\n',
+    })
+    # Another box appends to bravo's ledger at origin, so A's dirty copy blocks.
+    _commit_file(b, ledger, '{"row": 1}\n{"row": "from-b"}\n', "B: bravo row")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "agents/alpha/note.md", "note\n", "A: own work")
+    # bravo, live on THIS box, appended a row it has not committed.
+    (a / ledger).write_text('{"row": 1}\n{"row": "bravo-uncommitted"}\n',
+                            encoding="utf-8", newline="\n")
+
+    r = _run_push_env(a, "alpha", *_default_flags())
+    assert r.returncode == 0, r.stderr
+    err = r.stderr
+    assert (f"cross-agent append-only ledger {ledger} (merge=union) only "
+            "appends to HEAD") in err, err
+    assert ("partner append-only ledger(s) (merge=union) committed rather than "
+            "discarded (g-115-13621)") in err, err
+    assert "DISCARDING" not in err, err
+    assert "merge DEFERRED" not in err, err
+
+    # NOTHING LOST: the partner's uncommitted row and origin's row both survive.
+    merged = (a / ledger).read_text(encoding="utf-8")
+    assert "bravo-uncommitted" in merged, merged
+    assert "from-b" in merged, merged
+    assert _git(a, "status", "--porcelain", ledger).stdout.strip() == "", \
+        "ledger still dirty — the next iteration would block on it again"
+    subj = _must(a, "log", "--format=%s", "-n", "20")
+    assert "partner union ledger(s) committed, not discarded" in subj, subj
+
+
+def test_partner_union_ledger_that_drops_a_head_row_is_never_committed(tmp_path):
+    """The boundary of : a partner's union ledger whose copy DELETES a
+    row HEAD holds is NOT committed. Committing it would record the deletion
+    (guard-1848), and a ledger whose writer only appends does not delete; a stub
+    left by a failed integrate is the measured way a copy loses rows
+    (g-115-11674). It keeps the clear, which restores HEAD's rows.
+    """
+    origin, a, b = _clone_pair(tmp_path)
+    ledger = "agents/bravo/skill-invocations.jsonl"
+    _seed_and_sync(a, b, {
+        ".gitattributes": "agents/*/skill-invocations.jsonl merge=union\n",
+        ledger: '{"row": 1}\n{"row": 2}\n',
+    })
+    _commit_file(b, ledger, '{"row": 1}\n{"row": 2}\n{"row": "from-b"}\n',
+                 "B: bravo row")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "agents/alpha/note.md", "note\n", "A: own work")
+    # The copy lost row 2, which HEAD holds, and gained a row.
+    (a / ledger).write_text('{"row": 1}\n{"row": "bravo-new"}\n',
+                            encoding="utf-8", newline="\n")
+
+    r = _run_push_env(a, "alpha", *_default_flags())
+    assert r.returncode == 0, r.stderr
+    err = r.stderr
+    assert "only appends to HEAD" not in err, err
+    assert ("self-heal: DISCARDING uncommitted tracked cross-agent work: "
+            f"{ledger}") in err, err
+    subj = _must(a, "log", "--format=%s", "-n", "20")
+    assert "partner union ledger(s)" not in subj, subj
+    assert "bravo-new" not in _must(a, "log", "-p", "-n", "20", "--", ledger)
+
+    # HEAD's row 2 is back, and origin's row arrived with the merge.
+    assert (a / ledger).read_text(encoding="utf-8") == \
+        '{"row": 1}\n{"row": 2}\n{"row": "from-b"}\n'
+
+
 def test_defer_streak_survives_dry_run(tmp_path):
     """--dry-run proves nothing about the merge, so it must not reset a real
     streak (the reset is guarded by DRY_RUN)."""
@@ -2617,7 +2698,32 @@ def test_ff_only_dirty_tree_with_nothing_to_integrate_never_asks_the_probe(tmp_p
 _NOLOOP = ("noloop - no loop runs here: 5 agent(s) configured, none RUNNING; "
            "1 session(s), none a worker Body")
 _STORE = "agents/alpha/aspirations.jsonl"
-_CACHE_BYTES = b"base\nfrom-the-cache\n"
+
+
+def _rows(*ids: str) -> str:
+    """Aspiration rows, one JSON object per line: the shape the registered merge driver keys on.
+    A real row always carries its goals list; the driver's aspirations handler adds an empty one
+    to a row that lacks it, which would read as a change to every row both sides hold."""
+    return "".join(json.dumps({"id": i, "summary": f"row {i}", "goals": []}) + "\n" for i in ids)
+
+
+# The store as git holds it, then as a peer extends it, twice. The cache's copy is as new
+# as the newest of those plus one row of its own, which is the healthy case: the merge
+# adds and drops nothing, so the tick puts the copy back byte for byte ().
+_BASE, _FROM_B, _FROM_B_AGAIN = _rows("r1"), _rows("r1", "r2"), _rows("r1", "r2", "r3")
+_CACHE_BYTES = _rows("r1", "r2", "r3", "r9").encode()
+_LEDGER_DRIVER = f"bash {CORE_SCRIPTS.as_posix()}/git-merge-ayoai-ledger.sh %O %A %B %P"
+
+
+def _register_ledger_driver(repo: Path, command: str = _LEDGER_DRIVER) -> None:
+    """Route the store to the ayoai-ledger merge driver in this clone only, the way
+    .gitattributes and install-git-hooks.sh do on a real box. The command is absolute
+    here because the fixture is not the framework repo."""
+    info = repo / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    with open(info / "attributes", "a", encoding="utf-8", newline="\n") as f:
+        f.write("agents/*/aspirations.jsonl merge=ayoai-ledger\n")
+    _must(repo, "config", "merge.ayoai-ledger.driver", command)
 
 
 def _noloop(tmp_path: Path) -> dict:
@@ -2627,9 +2733,10 @@ def _noloop(tmp_path: Path) -> dict:
 def _churn_tree(tmp_path: Path, *, upstream_touches_store: bool):
     """A one commit behind origin, with a tracked store file the cache has modified."""
     origin, a, b = _clone_pair(tmp_path)
-    _seed_and_sync(a, b, {_STORE: "base\n"})
+    _register_ledger_driver(a)
+    _seed_and_sync(a, b, {_STORE: _BASE})
     if upstream_touches_store:
-        _commit_file(b, _STORE, "base\nfrom-b\n", "B: commits its copy of the store")
+        _commit_file(b, _STORE, _FROM_B, "B: commits its copy of the store")
     else:
         _commit_file(b, "up.txt", "up\n", "B: up")
     _must(b, "push", "-q", "origin", "main")
@@ -2926,7 +3033,7 @@ def test_ff_only_noloop_checks_every_copy_it_puts_back(tmp_path):
     (a / _STORE).write_bytes(_CACHE_BYTES)
     _commit_file(b, "up2.txt", "2\n", "B: up2")
     _must(b, "push", "-q", "origin", "main")
-    _commit_file(b, _STORE, "base\nfrom-b-again\n", "B: commits its store again")
+    _commit_file(b, _STORE, _FROM_B_AGAIN, "B: commits its store again")
     _must(b, "push", "-q", "origin", "main")
     r2 = _ff(a, "--strict", env_extra=_noloop(tmp_path))
     assert "set aside and put back byte for byte (g-375-108)" in (r2.stdout + r2.stderr), r2.stderr
@@ -2943,6 +3050,204 @@ def test_ff_only_noloop_dry_run_changes_nothing(tmp_path):
     assert ("ff-only tick (dry-run): no loop runs here; would fast-forward 1 commit(s) "
             "around 1 modified agents/* file(s), 1 of them in the incoming range") in out, out
     assert _tip(a) == before and (a / _STORE).read_bytes() == _CACHE_BYTES and _kept(a) == []
+
+
+# --------------------------------------------------------------------------- #
+# --ff-only on a box with no loop: a cache copy OLDER than HEAD is merged ()
+# --------------------------------------------------------------------------- #
+# The measured defect (): the tick copied the OLD local bytes back over the
+# fast-forward, so a copy that lacked the peers' newer rows stayed a modified file and the
+# next commit of the tree published it as a commit that REMOVES those rows. Each case below
+# builds that shape and checks what the next commit would publish, not only what the tick
+# logged. The set-aside/put-back machinery itself is pinned by the tests above, whose cache
+# copy is as new as git (the healthy case, where the merge adds and drops nothing).
+def _ids(data: bytes) -> list:
+    return [json.loads(x)["id"] for x in data.decode("utf-8").splitlines() if x.strip()]
+
+
+def _stale_tree(tmp_path: Path, command: str = _LEDGER_DRIVER):
+    """A cache copy OLDER than HEAD with a row of its own, and a peer's newer rows incoming:
+    (origin, a, b, the cache's bytes, the incoming bytes)."""
+    origin, a, b = _clone_pair(tmp_path)
+    _register_ledger_driver(a, command)
+    _seed_and_sync(a, b, {_STORE: _rows("r1", "r2", "r3", "r4", "r5")})
+    incoming = _rows("r1", "r2", "r3", "r4", "r5", "r6", "r7")
+    _commit_file(b, _STORE, incoming, "B: two newer rows")
+    _must(b, "push", "-q", "origin", "main")
+    stale = _rows("r1", "r2", "r3", "r9").encode()   # lacks r4 r5 (HEAD's) and r6 r7 (incoming)
+    (a / _STORE).write_bytes(stale)
+    return origin, a, b, stale, incoming.encode()
+
+
+def test_ff_only_noloop_merges_a_cache_copy_older_than_head(tmp_path):
+    origin, a, b, stale, incoming = _stale_tree(tmp_path)
+    head_ids = set(_ids(_must(a, "show", f"HEAD:{_STORE}").encode()))
+    # CONTROL: this fixture can show the defect. Committing the stale bytes as they are
+    # would remove the two rows HEAD holds that the copy lacks.
+    assert head_ids - set(_ids(stale)) == {"r4", "r5"}
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert ("1 of them merged with the incoming version (g-115-12850) and the other 0 put back "
+            "byte for byte (g-375-108)") in out, out
+    assert _tip(a) == _origin_tip(origin), out
+    got = _ids((a / _STORE).read_bytes())
+    assert sorted(got) == ["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r9"], out
+    # What the next commit of the tree would publish: every row HEAD holds stays, and the
+    # only difference from HEAD is the copy's own row.
+    head_after = set(_ids(_must(a, "show", f"HEAD:{_STORE}").encode()))
+    assert head_after <= set(got) and set(got) - head_after == {"r9"}, out
+    assert _porcelain(a) == f" M {_STORE}\n" and _kept(a) == [], out
+
+
+def test_ff_only_noloop_stale_copy_with_no_row_of_its_own_takes_the_incoming_bytes(tmp_path):
+    """Nothing local to keep, so the file is the incoming bytes themselves and the tree is
+    clean: the driver's own spelling of the same rows would leave it modified for nothing."""
+    origin, a, b, stale, incoming = _stale_tree(tmp_path)
+    (a / _STORE).write_bytes(_rows("r1", "r2", "r3").encode())
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "1 of them merged with the incoming version (g-115-12850)" in out, out
+    assert "(effective base, incoming bytes)" in out, out
+    assert _tip(a) == _origin_tip(origin), out
+    assert (a / _STORE).read_bytes() == incoming and _porcelain(a) == "", out
+    assert _kept(a) == [], out
+
+
+def test_ff_only_noloop_refused_merge_keeps_the_incoming_bytes_and_the_copy(tmp_path):
+    # A driver that always refuses stands in for a true content conflict.
+    (tmp_path / "refused").mkdir()
+    origin, a, b, stale, incoming = _stale_tree(tmp_path / "refused", "false %O %A %B %P")
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out = r.stdout + r.stderr
+    assert r.returncode == 1, out
+    assert (f"would not merge with the cache's copy of 1 of the 1 modified agents/* file(s) "
+            f"the range touches: {_STORE}. The incoming bytes stand in the worktree") in out, out
+    assert "and the next tick that meets churn logs only until a person looks (g-115-12850)" in out, out
+    assert _tip(a) == _origin_tip(origin), out
+    # The incoming bytes stand, so the next commit of the tree publishes nothing for this file.
+    assert (a / _STORE).read_bytes() == incoming and _porcelain(a) == "", out
+    kept = _kept(a)
+    assert len(kept) == 1, out
+    assert (kept[0] / "0").read_bytes() == stale
+    assert (kept[0] / "INDEX").read_text(encoding="utf-8").rstrip("\n").split("\t")[2] == _STORE
+    index, path, why = (kept[0] / "CONFLICTS").read_text(encoding="utf-8").rstrip("\n").split("\t")
+    assert (index, path) == ("0", _STORE) and "ayoai-ledger rc=1" in why, why
+    # The tree is clean, so a later tick still follows origin: it is churn that waits for a person.
+    _commit_file(b, "up.txt", "up\n", "B: up")
+    _must(b, "push", "-q", "origin", "main")
+    r2 = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    assert r2.returncode == 0 and _tip(a) == _origin_tip(origin), r2.stdout + r2.stderr
+    # The cache writes a stale copy again while a peer moves the store: the tick now holds,
+    # and names the refusal.
+    (a / _STORE).write_bytes(stale)
+    _commit_file(b, _STORE, incoming.decode() + _rows("r8"), "B: one more row")
+    _must(b, "push", "-q", "origin", "main")
+    tip = _tip(a)
+    r3 = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out3 = (r3.stdout + r3.stderr).replace("\\", "/")
+    assert r3.returncode == 1 and _tip(a) == tip, out3
+    assert ("could not put back, so a person looks (CONFLICTS names the files whose merge "
+            "with the incoming version was refused)") in out3, out3
+    assert (a / _STORE).read_bytes() == stale, out3
+    # CONTROL: the same arrangement with the working driver lands and keeps nothing.
+    (tmp_path / "ok").mkdir()
+    origin2, a2, b2, stale2, incoming2 = _stale_tree(tmp_path / "ok")
+    r3 = _ff(a2, "--strict", env_extra=_noloop(tmp_path))
+    assert r3.returncode == 0, r3.stdout + r3.stderr
+    assert _kept(a2) == [] and _tip(a2) == _origin_tip(origin2)
+
+
+def test_ff_only_noloop_unregistered_merge_driver_puts_the_copy_back_and_says_so(tmp_path):
+    """The attribute alone is not the driver (guard-1290): a clone that never registered it
+    cannot merge, so the copy goes back byte for byte, as it did before the merge existed."""
+    origin, a, b, stale, incoming = _stale_tree(tmp_path)
+    _must(a, "config", "--unset", "merge.ayoai-ledger.driver")
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "set aside and put back byte for byte (g-375-108)" in out, out
+    assert (f"{_STORE}: kept as it was, merge driver ayoai-ledger is not registered on this "
+            "clone (guard-1290)") in out, out
+    assert (a / _STORE).read_bytes() == stale and _kept(a) == [], out
+    # CONTROL: the same tree once the driver is registered and a peer adds a row merges.
+    _must(a, "config", "merge.ayoai-ledger.driver", _LEDGER_DRIVER)
+    _commit_file(b, _STORE, incoming.decode() + _rows("r8"), "B: one more row")
+    _must(b, "push", "-q", "origin", "main")
+    r2 = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out2 = r2.stdout + r2.stderr
+    assert r2.returncode == 0 and "1 of them merged with the incoming version" in out2, out2
+    assert sorted(_ids((a / _STORE).read_bytes())) == [f"r{i}" for i in (1, 2, 3, 4, 5, 6, 7, 8, 9)], out2
+
+
+def test_ff_only_noloop_decides_each_touched_file_on_its_own(tmp_path):
+    """Three files in one tick, three outcomes, and each file gets its own copy back: a stale
+    store is merged, a file whose merge attribute is unset goes back as it was with a note,
+    and a file the range deletes comes back untracked with no note."""
+    attrs, plain, gone = _STORE, "agents/alpha/notes.dat", "agents/alpha/sub/gone.jsonl"
+    origin, a, b = _clone_pair(tmp_path)
+    _register_ledger_driver(a)
+    with open(a / ".git" / "info" / "attributes", "a", encoding="utf-8", newline="\n") as f:
+        f.write(f"{plain} -merge\n")
+    _seed_and_sync(a, b, {attrs: _rows("r1", "r2"), plain: "one\n", gone: "x\n"})
+    _commit_file(b, attrs, _rows("r1", "r2", "r3"), "B: a newer row")
+    _commit_file(b, plain, "one\ntwo\n", "B: a second line")
+    _must(b, "rm", "-q", "--", gone)
+    _must(b, "commit", "-q", "-m", "B: drops the third file")
+    _must(b, "push", "-q", "origin", "main")
+    (a / attrs).write_bytes(_rows("r1", "r9").encode())
+    (a / plain).write_bytes(b"one\nlocal\n")
+    (a / gone).write_bytes(b"cache\n")
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert ("the 3 modified agents/* file(s) the range touches were set aside, 1 of them merged "
+            "with the incoming version (g-115-12850) and the other 2 put back byte for byte") in out, out
+    assert f"{plain}: kept as it was, merge attribute is unset, so the file is not mergeable" in out, out
+    assert "gone.jsonl:" not in out, out
+    assert sorted(_ids((a / attrs).read_bytes())) == ["r1", "r2", "r3", "r9"], out
+    assert (a / plain).read_bytes() == b"one\nlocal\n" and (a / gone).read_bytes() == b"cache\n", out
+    assert _must(a, "ls-files", "--", gone) == "" and _kept(a) == [], out
+
+
+_DAY = "agents/alpha/journal/2026/10/2026-10-27.md"
+
+
+def _journal_tree(tmp_path: Path, cache: bytes):
+    """A journal day a peer rewrote one section of, and a cache copy of it: (origin, a)."""
+    origin, a, b = _clone_pair(tmp_path)
+    with open(a / ".git" / "info" / "attributes", "a", encoding="utf-8", newline="\n") as f:
+        f.write("agents/*/journal/**/*.md merge=ayoai-journal-md\n")
+    _must(a, "config", "merge.ayoai-journal-md.driver",
+          f"bash {CORE_SCRIPTS.as_posix()}/git-merge-journal-md.sh %O %A %B %P")
+    _seed_and_sync(a, b, {_DAY: "# d\n\n## 09:00 - G\n\nbase\n"})
+    _commit_file(b, _DAY, "# d\n\n## 09:00 - G\n\ntheirs\n", "B: its version of the section")
+    _must(b, "push", "-q", "origin", "main")
+    (a / _DAY).write_bytes(cache)
+    return origin, a
+
+
+def test_ff_only_noloop_a_journal_section_both_sides_wrote_waits_for_a_person(tmp_path):
+    """A conflict the real journal driver reports, not a stub's: the cache and a peer wrote
+    the same section differently. The incoming bytes stand and the cache's copy is kept."""
+    origin, a = _journal_tree(tmp_path, b"# d\n\n## 09:00 - G\n\nours\n")
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out = r.stdout + r.stderr
+    assert r.returncode == 1, out
+    assert f"would not merge with the cache's copy of 1 of the 1 modified agents/* file(s) the range touches: {_DAY}." in out, out
+    assert (a / _DAY).read_bytes() == b"# d\n\n## 09:00 - G\n\ntheirs\n" and _porcelain(a) == "", out
+    kept = _kept(a)
+    assert len(kept) == 1 and (kept[0] / "0").read_bytes() == b"# d\n\n## 09:00 - G\n\nours\n", out
+    assert "ayoai-journal-md rc=1" in (kept[0] / "CONFLICTS").read_text(encoding="utf-8"), out
+    # CONTROL: a copy that wrote a different section of the same day merges, and both stay.
+    (tmp_path / "ok").mkdir()
+    origin2, a2 = _journal_tree(tmp_path / "ok", b"# d\n\n## 08:00 - H\n\nmine\n")
+    r2 = _ff(a2, "--strict", env_extra=_noloop(tmp_path))
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    merged = (a2 / _DAY).read_text(encoding="utf-8")
+    assert "mine" in merged and "theirs" in merged and "<<<<<<<" not in merged, merged
+    assert _kept(a2) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -3575,8 +3880,9 @@ def test_setaside_failing_to_copy_is_loud_and_fails_open(tmp_path, monkeypatch, 
 def test_setaside_covers_the_cron_ticks_fast_forwards_too(tmp_path, site):
     """The tick merges at three sites that never reach _ip_merge_upstream (a gate is only as
     broad as its entry points). Each takes the same copy before it merges."""
-    seed_extra = {} if site == "clean" else {_STORE: "base\n"}
+    seed_extra = {} if site == "clean" else {_STORE: _BASE}
     origin, a, b = _ignored_then_tracked(tmp_path, "s3", "ff", seed_extra=seed_extra)
+    _register_ledger_driver(a)
     oid = _must(a, "hash-object", "--no-filters", "--", _SET)
     _git_alone_replaces(a, tmp_path, "ff", _SET, _THEIRS)
     env = None
@@ -3584,7 +3890,7 @@ def test_setaside_covers_the_cron_ticks_fast_forwards_too(tmp_path, site):
         (a / _STORE).write_bytes(_CACHE_BYTES)  # the cache has modified a tracked store file
         env = _noloop(tmp_path)
         if site == "churn-touched":
-            _commit_file(b, _STORE, "base\nfrom-b\n", "B: commits its copy of the store")
+            _commit_file(b, _STORE, _FROM_B, "B: commits its copy of the store")
             _must(b, "push", "-q", "origin", "main")
 
     r = _ff(a, "--strict", env_extra=env)

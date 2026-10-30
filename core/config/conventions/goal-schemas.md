@@ -884,6 +884,32 @@ abstention rate in the top model improves overall system quality.
 
 ---
 
+# Closure-Stands Field (`closure_stands`)
+
+The adjudication memory of the closed-against-own-note report lane
+(`core/scripts/closed-against-own-note-check.sh`, g-115-11252). That lane flags a TERMINAL
+goal whose own `outcome_note`/`progress_note` carries a not-done marker. When a reader settles
+a flag as a false positive, this field records it, so the next run shows the flag as settled
+instead of re-deriving it from scratch.
+
+- `closure_stands`: dict `{marker-label: reason}` or `null` — "this closure stands despite that
+  label". Labels are the detector's own vocabulary (`KNOWN_LABELS` in
+  `core/scripts/closed_against_own_note.py`: `reopened`, `do-not-close`, `criteria-unmet`,
+  `not-yet-applied`, `still-open`, `not-done`, `remains-open`); a reason is a non-empty string.
+- Set via: `aspirations-update-goal.sh --source world <goal-id> closure_stands '{"reopened": "<why the closure stands>"}'`.
+  Clear it with `closure_stands null` when the goal is reopened and closed again: an entry
+  adjudicates the closure that existed when it was written.
+- Effect is REPORT-ONLY. A covered flag stays listed and counted in `flagged`, tagged
+  `[adjudicated: <labels>]`, and leaves only the `novel` count; a label the entry does not name
+  stays novel. `--known <goal-id>,...` is the one-off form. An entry the reader cannot use (not a
+  dict, unknown label, blank reason) is named on stderr and ignored, never dropped silently.
+- The close-time gate (`close-review-gate.py`) never reads it: a closer must not be able to
+  quiet its own gate.
+- Why a field and not a line in a note: the notes are the surface the detector scans, so a
+  verdict written there quotes the marker it dismisses and adds hits (guard-4649).
+
+---
+
 # Intended-Agent Routing Hint (`intended_agent`)
 
 Optional routing **hint** suggesting which agent should ideally claim a goal.

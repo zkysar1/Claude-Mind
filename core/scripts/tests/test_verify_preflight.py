@@ -219,6 +219,19 @@ def test_a_q4_refusal_gives_each_finding_kind_its_own_remedy(tmp_path):
     assert "cat or curl is invisible" not in remedy, remedy
 
 
+def test_a_q4_refusal_says_a_read_from_before_a_compaction_does_not_count(tmp_path):
+    """. A compaction empties the manifest Q4 reads, so a citation of a file
+    read BEFORE it fails as decorative until the file is Read whole again. Nine reports
+    from five agents met this and the closer reads the refusal at the moment of action,
+    so the remedy is in that line and not only in a store entry (sig-55). The decorative sentence must
+    still end where the over-cap route begins (guard-7786): tag, reword or drop."""
+    r = run(Harness(tmp_path), [art(tmp_path, "uncited.md", UNCITED)])
+    remedy = r["results"]["q4"]["remedy"]
+    assert "nor does a read from before a compaction" in remedy, remedy
+    assert "Read it again." in remedy, remedy
+    assert remedy.index("Read it again.") < remedy.index("For a file too big to Read whole"), remedy
+
+
 # ─── the session-scratch advisory reaches the closer () ────────────
 
 def test_each_session_scratch_citation_is_a_warning_and_a_cited_note_adds_none(tmp_path):

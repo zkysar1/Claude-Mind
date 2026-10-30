@@ -738,7 +738,7 @@ def test_scan_marks_degraded_when_claims_are_not_authoritative(tmp_path, monkeyp
         {"agent": "zeta", "sid": "s", "read_via": "authoritative",
          "doc": {"sid": "s", "ts": "2026-08-06T15:59:00"}},
     ]))
-    monkeypatch.setattr(ws, "read_claims", lambda p: ({}, "local-mirror"))
+    monkeypatch.setattr(ws, "read_claim_pairs_union", lambda *s: ({}, "local-mirror"))
     rep = ws.scan(tmp_path, tmp_path / "a.jsonl", now=dt.datetime(2026, 8, 6, 16, 0))
     assert rep["claims_read_via"] == "local-mirror"
     assert rep["degraded_read"] is True
@@ -827,7 +827,7 @@ def test_scan_reports_unanswerable_enumeration_as_degraded(tmp_path, monkeypatch
     monkeypatch.setattr(ws, "enumerate_carriers",
                         lambda root: ([], {"read_via": "none", "complete": False,
                                            "agents_enumerated": 0, "reason": "prefix wrong"}))
-    monkeypatch.setattr(ws, "read_claims", lambda p: ({}, "authoritative"))
+    monkeypatch.setattr(ws, "read_claim_pairs_union", lambda *s: ({}, "authoritative"))
     rep = ws.scan(tmp_path, tmp_path / "a.jsonl", now=dt.datetime(2026, 8, 6, 16, 0))
     assert rep["scanned"] == 0 and rep["alerts"] == []
     assert rep["degraded_read"] is True, (
@@ -898,7 +898,7 @@ def test_scan_flags_the_asymmetry_when_every_row_is_lost(tmp_path, monkeypatch):
     monkeypatch.setattr(ws, "enumerate_carriers", lambda root: _enum([
         {"agent": "zeta", "sid": "x", "read_via": "authoritative", "doc": _Boom()},
     ]))
-    monkeypatch.setattr(ws, "read_claims", lambda p: ({}, "authoritative"))
+    monkeypatch.setattr(ws, "read_claim_pairs_union", lambda *s: ({}, "authoritative"))
     rep = ws.scan(tmp_path, tmp_path / "a.jsonl", now=dt.datetime(2026, 8, 6, 16, 0))
     assert rep["carriers_found"] == 1 and rep["scanned"] == 0
     assert rep["enumeration_lost_everything"] is True
@@ -957,11 +957,14 @@ def test_probe_emits_a_blind_event_rather_than_going_silent(tmp_path, monkeypatc
 def _pin_claims(monkeypatch, claims=None):
     """Hold the CLAIMS leg at authoritative so `degraded_read` reflects only the
     carrier terms. Without this the assertions below pass for the wrong reason:
-    a tmp store is not in the object store, so `read_claims` falls back to the
+    a tmp store is not in the object store, so the claim read falls back to the
     mirror and `claims_via != 'authoritative'` flips `degraded_read` on its own
     (measured while building these tests -- it made a one-bad-carrier scan read
-    True and would have masked the outcome-3 case entirely)."""
-    monkeypatch.setattr(ws, "read_claims", lambda p: (claims or {}, "authoritative"))
+    True and would have masked the outcome-3 case entirely). Pins the reader
+    scan() joins on, `read_claim_pairs_union`; `claims` is a sid -> goal map and
+    becomes wildcard (None, sid) pairs, which match any agent."""
+    pairs = {(None, sid): goal for sid, goal in (claims or {}).items()}
+    monkeypatch.setattr(ws, "read_claim_pairs_union", lambda *s: (pairs, "authoritative"))
 
 
 def _blank(sid, agent="a"):
@@ -1257,8 +1260,8 @@ def test_scan_claim_stores_are_scoped_to_the_agents_that_OWN_carriers(tmp_path, 
     _write_store(world, [{"id": "g-1", "status": "pending"}])
 
     seen = []
-    real = ws.read_claims
-    monkeypatch.setattr(ws, "read_claims",
+    real = ws._read_queue_lines
+    monkeypatch.setattr(ws, "_read_queue_lines",
                         lambda p: (seen.append(str(p).replace("\\", "/")), real(p))[1])
 
     ws.scan(tmp_path, world, now=dt.datetime(2026, 8, 6, 16, 0))
@@ -1609,3 +1612,445 @@ def test_reading_is_valid_accepts_a_real_scan_report_shape():
         assert '"%s"' % term in src, "scan() no longer emits top-level %r" % term
     for term in ws._GATE_NESTED:
         assert term in str(meta), "enumerate_carriers meta lacks %r" % term
+
+
+# ═══ idle worker: a fresh carrier that is ticking but not working () ═══
+#
+# 2026-09-25: a Body idled ~24 h with no claim while its heartbeat stayed FRESH,
+# because interruptible-sleep.sh ticks the carrier every minute. classify_body
+# cleared it on freshness, as designed, so nothing alerted. The carrier now carries
+# `role` and `last_progress_at` (heartbeat-tick.sh publishes them from the stamp
+# body_progress.py writes; tests/test_body_progress.py pins that half), and a
+# fresh, ACTIVE, CLAIMLESS WORKER whose progress is older than the threshold is
+# `idle_no_progress`.
+#
+# Every negative below changes ONE term of that conjunction and holds the rest at
+# the 2026-09-25 shape, beside the positive control, so the term that clears is the
+# term under test (guard-4166: a negative without its positive control passes on a
+# dead detector).
+#
+# MUTATION PROOF (guard-4166), measured 2026-10-29 with mutation-partition-proof.sh, the
+# unmutated files green first and every target restored byte-identical. 18 mutants, 18 killed:
+# idle branch returns alive | live-claim, role, state, unknown-progress terms each dropped (5) |
+# threshold made inclusive | idle judged on stale carriers | claims-trust gate dropped | sid-only
+# join | wildcard claim dropped | wildcard outranks the exact pair | coverage counts every role |
+# pair parser skips pending | pair union passes an unknown provenance | pair union keeps the
+# best provenance | idle verdict left out of ALERTING_VERDICTS | no idle sentence in the probe |
+# probe alerts every tick. Attribution was measured for the term mutants: each reddens exactly
+# its own rows of test_each_term_of_the_idle_conjunction_clears_on_its_own (1, 4, 6, 1 and 1 rows
+# for claim, role, state, unknown-progress and threshold).
+#
+# FOLLOW-UP, same day (`role_unknown`): a scan of the live fleet read progress_known 0 /
+# progress_unknown 0 beside 4 fresh, active, claimless carriers from writers that predate `role`,
+# because the count was gated on a stated worker. 6 more mutants, 6 killed, 6 cases proven, 0
+# unproven, the target byte-identical after: increment removed | counted for every role (this
+# replaces the earlier 'coverage counts every role' mutant, whose gate moved into the counting
+# block) | claim-holders counted | parked counted | stale carriers counted | worker count dropped.
+# Attribution measured with --junit-xml: increment removed -> the population test and the
+# old-writer test; every-role and worker-count-dropped -> those two plus the unjudged-count test
+# and the 2026-09-25 test (4 red each); claim-holders, parked and stale carriers -> the
+# population test alone (1 red each).
+
+_IDLE_NOW = dt.datetime(2026, 9, 26, 9, 0)
+_IDLE_SHAPE = dict(role="worker", progress_age_minutes=24 * 60.0)
+
+
+def _idle(carrier_age=1.0, claim=False, state="active", **over):
+    """classify_body on the 2026-09-25 shape, with `over` replacing one term."""
+    return ws.classify_body(carrier_age, claim, 60.0, state, **{**_IDLE_SHAPE, **over})
+
+
+def test_a_fresh_active_claimless_worker_with_a_day_of_no_progress_is_idle():
+    """THE POSITIVE CONTROL: the 2026-09-25 shape. Every negative below departs from
+    this by one term. MUTATION (delete the idle branch): this returns V_ALIVE."""
+    assert _idle() == ws.V_IDLE_NO_PROGRESS
+    assert ws.is_alerting(ws.V_IDLE_NO_PROGRESS)
+
+
+@pytest.mark.parametrize("over", [
+    dict(claim=True), dict(state="parked"), dict(state="closed-pending-merge"),
+    dict(state="merged"), dict(state="closed-stale"), dict(state=""), dict(state=None),
+    dict(role="reducer"), dict(role="observer"), dict(role=""), dict(role=None),
+    dict(progress_age_minutes=None), dict(progress_age_minutes=119.9),
+    dict(progress_age_minutes=120.0), dict(progress_age_minutes=0.0),
+], ids=["live-claim", "parked", "closed-pending-merge", "merged", "closed-stale",
+        "empty-state", "absent-state", "reducer", "observer", "empty-role", "absent-role",
+        "progress-unknown", "inside-threshold", "at-threshold", "just-progressed"])
+def test_each_term_of_the_idle_conjunction_clears_on_its_own(over):
+    """OUTCOME 3. A live claim is inside a unit (BodyHoldCapProbe owns a LIVE Body that
+    holds one goal too long); a parked Body is asleep by design; a closed one finished;
+    a non-worker's progress is not judged; and a Body whose progress is unknown, from a
+    writer that predates the field, is not condemned on a number it never published.
+    MUTATION (remove that term from the classifier): exactly its row(s) flip to idle."""
+    assert _idle(**over) == ws.V_ALIVE
+
+
+def test_the_progress_threshold_is_exclusive_and_configurable():
+    assert _idle(progress_age_minutes=120.0) == ws.V_ALIVE
+    assert _idle(progress_age_minutes=120.1) == ws.V_IDLE_NO_PROGRESS
+    kw = dict(role="worker")
+    assert ws.classify_body(1.0, False, 60.0, "active", progress_age_minutes=31.0,
+                            progress_stale_minutes=30.0, **kw) == ws.V_IDLE_NO_PROGRESS
+    assert ws.classify_body(1.0, False, 60.0, "active", progress_age_minutes=29.0,
+                            progress_stale_minutes=30.0, **kw) == ws.V_ALIVE
+
+
+@pytest.mark.parametrize("claim,state,expected", [
+    (True, "active", ws.V_STALLED_WITH_CLAIM),
+    (False, "active", ws.V_STALLED_NO_CLOSE),
+    (False, "merged", ws.V_STALE_NO_CLAIM),
+], ids=["with-claim", "no-close", "finished"])
+def test_a_stale_carrier_keeps_its_old_verdict_whatever_its_progress(claim, state, expected):
+    """The progress axis applies to a FRESH carrier only; a stale one is judged as before.
+    MUTATION (hoist the idle test above the staleness test): the first two rows turn idle."""
+    assert _idle(carrier_age=125.0, claim=claim, state=state) == expected
+
+
+def test_the_progress_threshold_exceeds_the_freshness_window():
+    """rb-2777: a threshold at or under the freshness window would condemn a Body before
+    freshness has had the time to clear it."""
+    assert ws.DEFAULT_PROGRESS_STALE_MINUTES > ws.DEFAULT_STALE_MINUTES
+
+
+def _idle_row(agent="alpha", sid="0123abcd", *, now=_IDLE_NOW, age=1.0, progress_age=24 * 60.0,
+              role="worker", state="active", kind="close", host="cc-09"):
+    """A carrier row as the NEW tick writes it. `progress_age=None` leaves the progress
+    fields out (an old writer); `role=None` leaves the role out."""
+    def stamp(minutes):
+        return (now - dt.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S")
+    doc = {"sid": sid, "host": host, "body_state": state, "ts": stamp(age)}
+    if role is not None:
+        doc["role"] = role
+    if progress_age is not None:
+        doc["last_progress_at"] = stamp(progress_age)
+        doc["last_progress_kind"] = kind
+    return {"agent": agent, "sid": sid, "read_via": "authoritative", "doc": doc}
+
+
+def _scan_idle(tmp_path, monkeypatch, rows, claims=None):
+    """scan() over `rows`, with the claims leg pinned authoritative so the rows alone
+    decide the verdict (a tmp store is not in the object store, so it would otherwise
+    read as a mirror and the idle verdict would rightly withhold itself)."""
+    monkeypatch.setattr(ws, "enumerate_carriers", lambda root: _enum(
+        rows, agents=len({r["agent"] for r in rows})))
+    _pin_claims(monkeypatch, claims)
+    store = tmp_path / "a.jsonl"
+    _write_store(store, [])
+    return ws.scan(tmp_path, store, now=_IDLE_NOW)
+
+
+def test_scan_reproduces_the_2026_09_25_idle_body(tmp_path, monkeypatch):
+    """OUTCOME 2's positive control, end to end: a fresh carrier (1 minute old), an active
+    worker, no claim, a day without progress. The incident's shape, which alerted nothing."""
+    rep = _scan_idle(tmp_path, monkeypatch, [_idle_row()])
+    assert len(rep["alerts"]) == 1, rep["bodies"]
+    a = rep["alerts"][0]
+    assert a["verdict"] == ws.V_IDLE_NO_PROGRESS
+    assert a["held_goal"] is None
+    assert (a["carrier_age_minutes"], a["progress_age_minutes"]) == (1.0, 1440.0)
+    assert (a["role"], a["body_state"], a["last_progress_kind"]) == ("worker", "active", "close")
+    assert (rep["progress_known"], rep["progress_unknown"],
+            rep["idle_unjudged_claims_untrusted"]) == (1, 0, 0)
+    assert rep["progress_stale_minutes"] == ws.DEFAULT_PROGRESS_STALE_MINUTES
+    assert rep["degraded_read"] is False
+
+
+def test_scan_does_not_alert_a_worker_that_holds_a_live_claim(tmp_path, monkeypatch):
+    """OUTCOME 3. Paired: the same Body alerts the moment the claim is gone, so the claim
+    is what cleared it. MUTATION (ignore holds_live_claim on the fresh branch): the first
+    half alerts."""
+    row = _idle_row(sid="c1c1c1c1")
+    held = _scan_idle(tmp_path, monkeypatch, [row], claims={"c1c1c1c1": "g-7-7"})
+    assert held["alerts"] == []
+    assert (held["bodies"][0]["verdict"], held["bodies"][0]["held_goal"]) == (ws.V_ALIVE, "g-7-7")
+    free = _scan_idle(tmp_path, monkeypatch, [row])
+    assert [a["verdict"] for a in free["alerts"]] == [ws.V_IDLE_NO_PROGRESS]
+
+
+def test_scan_does_not_alert_a_parked_worker(tmp_path, monkeypatch):
+    """OUTCOME 3. A park is asleep by design; the park orbit (and WorkerStallProbe's parked
+    verdict past the cap) owns it. Paired with the same Body active."""
+    parked = _scan_idle(tmp_path, monkeypatch, [_idle_row(state="parked")])
+    assert parked["alerts"] == [] and parked["bodies"][0]["verdict"] == ws.V_ALIVE
+    awake = _scan_idle(tmp_path, monkeypatch, [_idle_row(state="active")])
+    assert [a["verdict"] for a in awake["alerts"]] == [ws.V_IDLE_NO_PROGRESS]
+
+
+def test_scan_does_not_alert_a_worker_whose_progress_is_within_the_threshold(tmp_path, monkeypatch):
+    """OUTCOME 3. The same Body is alive at 90 minutes without progress and idle at 130."""
+    inside = _scan_idle(tmp_path, monkeypatch, [_idle_row(progress_age=90.0)])
+    assert inside["alerts"] == [] and inside["bodies"][0]["verdict"] == ws.V_ALIVE
+    outside = _scan_idle(tmp_path, monkeypatch, [_idle_row(progress_age=130.0)])
+    assert [a["progress_age_minutes"] for a in outside["alerts"]] == [130.0]
+
+
+@pytest.mark.parametrize("role", ["reducer", "observer", None], ids=["reducer", "observer", "no-role"])
+def test_scan_judges_workers_only(tmp_path, monkeypatch, role):
+    """The reducer's own idleness is not this probe's to judge, and a carrier with no role
+    (an old writer) is not known to be a worker. Paired with the worker."""
+    other = _scan_idle(tmp_path, monkeypatch, [_idle_row(role=role)])
+    assert other["alerts"] == [], other["bodies"]
+    worker = _scan_idle(tmp_path, monkeypatch, [_idle_row(role="worker")])
+    assert len(worker["alerts"]) == 1
+
+
+def test_scan_leaves_a_carrier_without_readable_progress_unjudged_and_counts_it(tmp_path, monkeypatch):
+    """Coverage beside the alert count (guard-3489): an absent field and an unparseable one
+    both leave the Body unjudged, and both are COUNTED, so a fleet of old writers cannot
+    pass for a fleet with nothing wrong."""
+    bad = _idle_row(sid="bad0bad0")
+    bad["doc"]["last_progress_at"] = "2026-13-45T99:99:99"
+    rep = _scan_idle(tmp_path, monkeypatch, [_idle_row(sid="old0old0", progress_age=None), bad])
+    assert rep["alerts"] == [], rep["bodies"]
+    assert (rep["progress_known"], rep["progress_unknown"]) == (0, 2)
+    assert all(b["progress_age_minutes"] is None for b in rep["bodies"])
+
+
+def test_progress_coverage_counts_only_the_bodies_the_verdict_is_about(tmp_path, monkeypatch):
+    """The idle verdict is about FRESH, ACTIVE, CLAIMLESS Bodies. Counting any other Body
+    would let an unrelated population move the number that says how much was judged. A
+    Body that states no role is counted apart, as `role_unknown`, under the same limits.
+    MUTATION (count every body): the totals jump."""
+    rows = [
+        _idle_row("a1", "11111111", progress_age=30.0),     # about: judged
+        _idle_row("a2", "22222222", progress_age=None),     # about: unjudged (no progress)
+        _idle_row("a3", "33333333"),                        # holds a claim: not about
+        _idle_row("a4", "44444444", state="parked"),        # asleep: not about
+        _idle_row("a5", "55555555", age=300.0),             # stale carrier: other verdicts
+        _idle_row("a6", "66666666", role="observer"),       # not a worker: not about
+        _idle_row("a7", "77777777", role=None, progress_age=None),    # about: no role stated
+        _idle_row("a8", "88888888", role=None, progress_age=None),    # no role, holds a claim
+        _idle_row("a9", "99999999", role=None, progress_age=None,
+                  state="parked"),                          # no role, asleep: not about
+        _idle_row("b1", "aaaaaaaa", role=None, progress_age=None,
+                  age=300.0),                               # no role, stale: not about
+    ]
+    rep = _scan_idle(tmp_path, monkeypatch, rows,
+                     claims={"33333333": "g-3-3", "88888888": "g-8-8"})
+    assert (rep["progress_known"], rep["progress_unknown"], rep["role_unknown"]) == (1, 1, 1)
+
+
+def test_scan_counts_an_old_writer_carrier_instead_of_leaving_it_invisible(tmp_path, monkeypatch):
+    """The live-fleet shape of 2026-10-29: four fresh, active, claimless carriers from
+    writers that predate `role` and the progress fields. None can be judged, and the
+    coverage read progress_known 0 / progress_unknown 0 beside them: the silent all-clear
+    guard-3489 exists to prevent. Paired with the same Body from the new writer, which is
+    judged and is NOT counted as role_unknown. MUTATION (gate the count on a stated worker
+    again): the first half reads 0."""
+    old = [_idle_row("w%d" % i, "%08d" % i, role=None, progress_age=None) for i in range(4)]
+    rep = _scan_idle(tmp_path, monkeypatch, old)
+    assert rep["alerts"] == [], rep["bodies"]
+    assert all(b["verdict"] == ws.V_ALIVE and b["role"] is None for b in rep["bodies"])
+    assert (rep["role_unknown"], rep["progress_known"], rep["progress_unknown"]) == (4, 0, 0)
+    new = _scan_idle(tmp_path, monkeypatch, [_idle_row(progress_age=30.0)])
+    assert (new["role_unknown"], new["progress_known"], new["progress_unknown"]) == (0, 1, 0)
+
+
+@pytest.mark.parametrize("provenance", ["local-mirror", "none"])
+def test_scan_withholds_the_idle_verdict_when_the_claim_map_cannot_be_trusted(
+        tmp_path, monkeypatch, provenance):
+    """'Holds no claim' is what condemns this Body, and a claim map that is unreadable or
+    only a read-through mirror reads a live claim as absent: the opposite of every other
+    verdict's join, where a missing claim can only SUPPRESS an alert (guard-980). So the
+    verdict is withheld and counted. MUTATION (drop the claims_via gate): the Body alerts."""
+    monkeypatch.setattr(ws, "enumerate_carriers", lambda root: _enum([_idle_row()]))
+    monkeypatch.setattr(ws, "read_claim_pairs_union", lambda *s: ({}, provenance))
+    store = tmp_path / "a.jsonl"
+    _write_store(store, [])
+    rep = ws.scan(tmp_path, store, now=_IDLE_NOW)
+    assert rep["alerts"] == [] and rep["bodies"][0]["verdict"] == ws.V_ALIVE
+    assert rep["idle_unjudged_claims_untrusted"] == 1
+    assert rep["degraded_read"] is True
+
+
+# --- the claim join ( outcome 1: carriers are keyed (agent, sid), not sid) --------
+
+def _authoritative_reads(monkeypatch):
+    """Read tmp queues as the object store would answer. A missing queue stays 'none'."""
+    real = ws._read_queue_lines
+
+    def read(p):
+        lines, prov = real(p)
+        return lines, ("authoritative" if prov == "local-mirror" else prov)
+
+    monkeypatch.setattr(ws, "_read_queue_lines", read)
+
+
+def _namesakes(tmp_path, monkeypatch, goals):
+    """alpha and foxtrot carry carriers with the SAME sid, both idle; `goals` is the world queue."""
+    now = _IDLE_NOW
+    rows = [_idle_row("alpha", "5a5a5a5a", now=now), _idle_row("foxtrot", "5a5a5a5a", now=now)]
+    monkeypatch.setattr(ws, "enumerate_carriers", lambda root: _enum(rows, agents=2))
+    _authoritative_reads(monkeypatch)
+    world = tmp_path / "world.jsonl"
+    _write_store(world, goals)
+    for agent in ("alpha", "foxtrot"):
+        (tmp_path / agent).mkdir()
+        _write_store(tmp_path / agent / "aspirations.jsonl", [])
+    rep = ws.scan(tmp_path, world, now=now)
+    assert rep["claims_read_via"] == "authoritative", "premise: the claim map is trusted here"
+    return {b["agent"]: b for b in rep["bodies"]}, rep
+
+
+def test_two_bodies_sharing_a_sid_resolve_their_claims_independently(tmp_path, monkeypatch):
+    """193 live carrier rows over 192 distinct sids (2026-10-29): the sid-only join answered
+    one Body's claim for its namesake, so the namesake was never judged on its own.
+    MUTATION (join on sid alone): foxtrot inherits g-1, reads alive, and nothing alerts."""
+    by_agent, rep = _namesakes(tmp_path, monkeypatch, [
+        {"id": "g-1", "status": "in-progress", "claimed_by": "alpha", "claimed_by_sid": "5a5a5a5a"}])
+    assert (by_agent["alpha"]["held_goal"], by_agent["alpha"]["verdict"]) == ("g-1", ws.V_ALIVE)
+    assert (by_agent["foxtrot"]["held_goal"], by_agent["foxtrot"]["verdict"]) == (
+        None, ws.V_IDLE_NO_PROGRESS)
+    assert [a["agent"] for a in rep["alerts"]] == ["foxtrot"]
+
+
+def test_a_claim_with_no_claimant_still_protects_every_namesake(tmp_path, monkeypatch):
+    """The join may only NARROW. A claim record with no `claimed_by` was matched by the sid-only
+    join for every agent and still is, so no Body that was protected becomes judgeable.
+    MUTATION (drop the wildcard fallback in _claim_for): both namesakes alert."""
+    by_agent, rep = _namesakes(tmp_path, monkeypatch, [
+        {"id": "g-2", "status": "pending", "claimed_by_sid": "5a5a5a5a"}])
+    assert {a: b["held_goal"] for a, b in by_agent.items()} == {"alpha": "g-2", "foxtrot": "g-2"}
+    assert rep["alerts"] == []
+
+
+def test_claim_pair_reader_keeps_each_agents_claim_on_a_shared_sid(tmp_path, monkeypatch):
+    _force_local_leg(monkeypatch)
+    world = tmp_path / "world.jsonl"
+    _write_store(world, [
+        {"id": "g-1", "status": "in-progress", "claimed_by": "alpha", "claimed_by_sid": "5a5a5a5a"},
+        {"id": "g-2", "status": "in-progress", "claimed_by": "foxtrot", "claimed_by_sid": "5a5a5a5a"},
+        {"id": "g-3", "status": "pending", "claimed_by_sid": "0000ffff"},
+        {"id": "g-4", "status": "completed", "claimed_by": "alpha", "claimed_by_sid": "dead0000"},
+    ])
+    pairs, via = ws.read_claim_pairs_union(world)
+    assert pairs == {("alpha", "5a5a5a5a"): "g-1", ("foxtrot", "5a5a5a5a"): "g-2",
+                     (None, "0000ffff"): "g-3"}, pairs
+    assert via == "local-mirror"
+    assert ws._claim_for(pairs, "alpha", "5a5a5a5a") == "g-1"
+    assert ws._claim_for(pairs, "foxtrot", "5a5a5a5a") == "g-2"
+    assert ws._claim_for(pairs, "bravo", "5a5a5a5a") is None, "a third namesake holds nothing"
+    assert ws._claim_for(pairs, "bravo", "0000ffff") == "g-3", "no claimant matches any agent"
+    assert ws._claim_for(pairs, "alpha", "dead0000") is None, "a terminal goal holds nothing"
+    exact_and_wild = {("alpha", "s"): "g-exact", (None, "s"): "g-wild"}
+    assert ws._claim_for(exact_and_wild, "alpha", "s") == "g-exact", "the exact pair outranks the wildcard"
+
+
+def test_claim_pair_reader_reports_the_weakest_provenance(tmp_path, monkeypatch):
+    """One readable half must never launder an unreadable one (the sibling union's rule)."""
+    _force_local_leg(monkeypatch)
+    world = tmp_path / "world.jsonl"
+    _write_store(world, [{"id": "g-1", "status": "in-progress", "claimed_by": "a", "claimed_by_sid": "w"}])
+    merged, via = ws.read_claim_pairs_union(world, tmp_path / "does-not-exist.jsonl")
+    assert merged == {("a", "w"): "g-1"}
+    assert via == "none", f"an unread half must degrade the verdict, got {via!r}"
+    assert ws.read_claim_pairs_union(world, world)[1] == "local-mirror"
+    assert ws.read_claim_pairs_union()[1] == "none", "no stores answered is not a good read"
+
+
+def test_claim_pair_reader_normalises_an_unrecognised_provenance(monkeypatch):
+    """An unknown provenance normalises to 'none' rather than passing through: the caller
+    declines on the VALUE, so a raw string would rank weakest and still clear the test."""
+    goals = json.dumps({"id": "asp-1", "goals": [
+        {"id": "g-1", "status": "pending", "claimed_by": "a", "claimed_by_sid": "w"}]})
+    monkeypatch.setattr(ws, "_read_queue_lines", lambda p: ([goals], "some-future-layer"))
+    merged, via = ws.read_claim_pairs_union(Path("x.jsonl"))
+    assert merged == {("a", "w"): "g-1"}, "claims still merge; only the label is normalised"
+    assert via == "none"
+
+
+def test_claim_parsers_agree_on_which_sids_hold_a_claim():
+    """`_claims_from_lines` (sid-keyed: the reaper, the stranded-claim sweep and orphan repair
+    read it) and `_claim_pairs_from_lines` (what scan() joins on) must call the same goals live
+    claims, or scan() and the reaper disagree about who holds work.
+    MUTATION (make the pair parser skip pending goals): the sid sets differ."""
+    goals, n = [], 0
+    for status in ("pending", "in-progress", "blocked", *sorted(ws.TERMINAL_STATUSES)):
+        for claimed_by in ("alpha", "", None):
+            for sid in (f"s-{status}", "", None):
+                n += 1
+                g = {"id": f"g-{n}", "status": status}
+                if sid is not None:
+                    g["claimed_by_sid"] = sid
+                if claimed_by is not None:
+                    g["claimed_by"] = claimed_by
+                goals.append(g)
+    lines = [json.dumps({"id": "asp-1", "goals": goals}), "", "{not json"]
+    live = set(ws._claims_from_lines(lines))
+    assert live, "premise: some of these goals hold a live claim"
+    assert {sid for (_, sid) in ws._claim_pairs_from_lines(lines)} == live
+
+
+# --- the alert the probe raises ---------------------------------------------------------------
+
+_IDLE_BODY = {"agent": "alpha", "sid": "0123abcd", "host": "cc-09",
+              "carrier_age_minutes": 1.0, "progress_age_minutes": 1440.0,
+              "last_progress_kind": "close", "role": "worker", "held_goal": None,
+              "body_state": "active", "verdict": ws.V_IDLE_NO_PROGRESS,
+              "read_via": "authoritative"}
+
+
+def _probe_sequence(monkeypatch, tmp_path, bodies):
+    """A WorkerStallProbe whose successive ticks each see one body (the next in `bodies`)."""
+    probe = _probe_with(monkeypatch, tmp_path, bodies[0])
+    base = ws.scan()
+    ticks = iter({**base, "bodies": [b], "alerts": [b] if ws.is_alerting(b["verdict"]) else []}
+                 for b in bodies)
+    monkeypatch.setattr(ws, "scan", lambda *a, **k: next(ticks))
+    return probe
+
+
+def test_idle_alert_says_idle_and_names_the_progress_it_lacks(tmp_path, monkeypatch):
+    """A FRESH carrier makes 'last ticked N minutes ago' false, and the Body holds no claim by
+    definition so 'while holding None' reads as a probe bug. The sentence says what the carrier
+    cannot: it ticks, and has made no progress.
+    MUTATION (drop the idle branch from the summary chain): the between-units sentence appears."""
+    probe = _probe_with(monkeypatch, tmp_path, dict(_IDLE_BODY))
+    events = [e for e in probe.check() if e.event == "worker_stall"]
+    assert len(events) == 1
+    s = events[0].summary
+    assert s.startswith("WORKER IDLE (ticking, not working)"), s
+    assert "alpha body 0123abcd on cc-09" in s and "no progress for 1440.0m" in s, s
+    assert "(last: close)" in s and "carrier is 1.0m old" in s, s
+    assert "holding None" not in s and "died between units" not in s and "last ticked" not in s, s
+    assert events[0].severity == "critical"
+
+
+def test_an_idle_episode_alerts_once_and_clears_when_the_body_makes_progress(tmp_path, monkeypatch):
+    working = {**_IDLE_BODY, "verdict": ws.V_ALIVE, "held_goal": "g-9-9", "progress_age_minutes": 0.0}
+    probe = _probe_sequence(monkeypatch, tmp_path, [_IDLE_BODY, _IDLE_BODY, working])
+    first = [e.event for e in probe.check()]
+    again = [e.event for e in probe.check()]
+    cleared = [e for e in probe.check() if e.event != "worker_stall_probe_blind_cleared"]
+    assert first == ["worker_stall"]
+    assert again == [], "a persistent idle Body logs once per episode, not once per tick"
+    assert [e.event for e in cleared] == ["worker_stall_cleared"]
+    assert "alpha body 0123abcd -> alive" in cleared[0].summary
+
+
+_ALERT_SENTENCE = {
+    ws.V_STALLED_WITH_CLAIM: "while holding g-1",
+    ws.V_STALLED_NO_CLOSE: "died between units",
+    ws.V_STALLED_PARKED: "parked past the",
+    ws.V_IDLE_NO_PROGRESS: "WORKER IDLE",
+}
+
+
+def test_every_alerting_verdict_has_its_own_alert_sentence(tmp_path, monkeypatch):
+    """guard-4180: a verdict wired into ALERTING_VERDICTS with no sentence of its own would
+    render another verdict's text. The key-set equality is the tripwire: a fifth alerting
+    verdict fails here until it is given a sentence and a row in the table above."""
+    assert set(_ALERT_SENTENCE) == set(ws.ALERTING_VERDICTS), (
+        "ALERTING_VERDICTS changed: give the new verdict its own summary sentence in "
+        "WorkerStallProbe.check() and a row in _ALERT_SENTENCE")
+    for verdict, needle in _ALERT_SENTENCE.items():
+        body = {**_IDLE_BODY, "verdict": verdict,
+                "held_goal": "g-1" if verdict == ws.V_STALLED_WITH_CLAIM else None,
+                "body_state": "parked" if verdict == ws.V_STALLED_PARKED else "active"}
+        events = [e for e in _probe_with(monkeypatch, tmp_path, body).check()
+                  if e.event == "worker_stall"]
+        assert len(events) == 1, verdict
+        s = events[0].summary
+        assert needle in s, (verdict, s)
+        others = [n for v, n in _ALERT_SENTENCE.items() if v != verdict]
+        assert not any(o in s for o in others), f"{verdict} rendered another verdict's sentence: {s}"

@@ -6,7 +6,7 @@ WHY THIS EXISTS (g-115-9936)
 guard-2043 states that a truncated read of an append-ordered field is NOT a read
 of it, because the CORRECTIVE BLOCK LANDS AT THE END. That rule is correct and it
 leaves a claimer of a large-note goal with only two moves: read the whole field,
-or release the goal unstarted. Measured 2026-09-17 (alpha, cc-04, non-terminal
+or release the goal unstarted. Measured 2026-09-17 (alpha, non-terminal
 corpus n=2889): 41 goals carry a read surface at or over the 62,500 B claim cap
 (`aspirations-claim.sh`), holding 4,306,811 B between them. For those 41 there was
 no third move, and no tooling offered one -- the only way to see a goal's current

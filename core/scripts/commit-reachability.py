@@ -7,14 +7,14 @@ Given a sha a goal/report cites as "landed", answer two questions in one pass:
   2. If NOT, which ref namespace DOES contain it — and therefore what is the
      landing path?
 
-WHY THIS EXISTS (gap-128, 3 encounters, all zeta/cc-02 2026-08-11):
+WHY THIS EXISTS (gap-128, 3 encounters, all zeta 2026-08-11):
   g-115-3361  worker-ref hunk carry  — f21ded105 lived on
               refs/workers/alpha/7f7f3513, rescued into main as 824cf68aa
   g-326-133   unmerged PR            — 93fc5b1 sat on an OPEN mergeable PR
   g-115-5765  unmerged PR again      — plus a sign-off gate on the PR body
 
 THE GAP THIS FILLS, AND WHAT IT DELIBERATELY DOES NOT DUPLICATE
-(measured 2026-08-12, zeta, hostname cc-02, uname -r 6.8.0-137-generic):
+(measured 2026-08-12, zeta, uname -r 6.8.0-137-generic):
 
   * `completed-not-committed-sweep.py` already implements remote-branch
     containment (tier 1) and unmerged-PR stranding (tier 2). It probes with

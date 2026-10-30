@@ -18,7 +18,7 @@ its literal is hosted in a STATEMENT (a Bash line, an assignment, a heading,
 a numbered step — which a prose diet preserves) or in NARRATIVE prose (which
 a diet deletes). Only the NARRATIVE rows constrain a shrink.
 
-MEASURED ON FIRST RUN (cc-08, 2026-08-17, Linux 6.8.0-137-generic): of 797
+MEASURED ON FIRST RUN (2026-08-17, Linux 6.8.0-137-generic): of 797
 literal-bearing `Check:` pins in verify-learning/SKILL.md, 456 are hosted in
 statements, 199 name a literal absent from the target (38 of those are
 negative-polarity checks where absence IS the pass), 119 carry no literal at

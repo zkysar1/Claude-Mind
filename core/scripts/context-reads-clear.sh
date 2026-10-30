@@ -7,7 +7,7 @@
 # session actually uses. Without it (and without $MIND_SID, ) the clear
 # targets the AGENT-WIDE tracker, which no session with a per-session dir uses
 # (). On a worker Body that file may not exist at all: measured 2026-08-22 on
-# cc-08, every live tracker on the box was sessions/<SID>/body-context-reads.txt
+# a fleet box, every live tracker on the box was sessions/<SID>/body-context-reads.txt
 # and agents/*/session/context-reads.txt matched nothing at all. A bare clear
 # there succeeds, reports nothing, and leaves the manifest intact ().
 set -euo pipefail

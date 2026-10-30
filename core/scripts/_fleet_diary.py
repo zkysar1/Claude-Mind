@@ -2,7 +2,7 @@
 
 Replaces `agents_root().glob("*/session/execution-diary.jsonl")` at the call
 sites that scan EVERY agent's diary. That glob has TWO independent defects on
-an own-cloud box (g-115-4154, cc-02, 2026-07-31), and fixing either one alone
+an own-cloud box (g-115-4154, 2026-07-31), and fixing either one alone
 leaves the other live.
 
 ENUMERATION. `execution-diary.jsonl` is `sync_tier: continuity`
@@ -12,12 +12,12 @@ a read-through cache. That cache is populated PER-AGENT: `owncloud-pull.sh` is
 --agent-scoped and `/start` pulls only the bound agent, so a peer's diary is
 simply ABSENT locally until something reads it. A filesystem glob enumerates by
 what is on disk, so a cold box silently scans a subset of the fleet and reports
-the subset as if it were everyone. Measured on cc-02 (Linux 6.8.0-136-generic)
+the subset as if it were everyone. Measured on a fleet box (Linux 6.8.0-136-generic)
 2026-07-31 at filing time: 1 of 5 agents present locally while all 5 were live
 in S3, every one written within the preceding 15 minutes (g-115-4154 filing).
 
 STALENESS. Enumeration succeeding does NOT mean the content is right, and this
-half is the one a warm cache hides. Measured on cc-02 2026-07-31T06:33
+half is the one a warm cache hides. Measured on a fleet box 2026-07-31T06:33
 (g-115-4154 filing) — same box, cache since warmed — the glob found 5 of 5
 and 4 of those 5 DIVERGED from S3 (local/S3 bytes): alpha 36801/39669,
 bravo 59536/53382, echo 60782/55593, foxtrot 37796/36313. Three were LARGER

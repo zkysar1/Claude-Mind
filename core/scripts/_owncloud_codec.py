@@ -4,7 +4,7 @@ WHY THIS EXISTS. Every byte of every governed store crosses the wire raw:
 `OwnCloudBackend` stores plain JSONL/YAML and `_refresh` GETs the WHOLE
 object on any ETag change, so a 19 MB `aspirations.jsonl` that changes every
 ~2 minutes fans out as ~19 MB to every reading box per change. Measured on
-2026-08-17 (cc-10, gzip level 6): aspirations.jsonl 2.7x, reasoning-bank
+2026-08-17 (a fleet box, gzip level 6): aspirations.jsonl 2.7x, reasoning-bank
 3.3x, guardrails 3.1x, board 2.7-3.0x, gate-firings 17x, its date segments
 26x. Compressing at THIS seam cuts both GET egress and PUT/version bytes for
 every store at once with no data-model change (the local read-through cache

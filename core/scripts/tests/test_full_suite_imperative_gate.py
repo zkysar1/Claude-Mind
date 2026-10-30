@@ -23,6 +23,7 @@ import pytest
 SCRIPT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import hook_registry  # noqa: E402
 from _full_suite_imperative import (  # noqa: E402
     OVERRIDE_TOKEN,
     build_message,
@@ -258,7 +259,8 @@ def test_override_token_suppresses():
 # --------------------------------------------------------------------------
 
 def test_hook_is_wired_into_settings():
-    settings = json.loads((SCRIPT_DIR.parent.parent / ".claude" / "settings.json").read_text())
+    settings = hook_registry.effective_settings(
+        json.loads((SCRIPT_DIR.parent.parent / ".claude" / "settings.json").read_text()))
     commands = [
         h.get("command", "")
         for entry in settings.get("hooks", {}).get("PreToolUse", [])

@@ -169,7 +169,7 @@ def identity_ids(subject: str, body: str = "") -> set:
 
     g-115-8026. `entity_ids` unions subject and body, so an id named in the body
     purely as provenance becomes the message's dedup identity. Measured
-    2026-08-27 (g-115-8005, zeta, cc-02): agent-watchdog's memory-pressure alert
+    2026-08-27 (g-115-8005, zeta): agent-watchdog's memory-pressure alert
     cites (g-115-4699) in its BODY as an explanatory cross-reference, so all 675
     ledger records carried the identical entity_ids tuple and collapsed into ONE
     topic fleet-wide -- rc {0:1, 4:674}: one delivery in a week, for one box,

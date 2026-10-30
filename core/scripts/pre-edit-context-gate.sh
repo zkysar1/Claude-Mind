@@ -60,7 +60,7 @@ trap '_fail_open' ERR
 # there instead of silently dropping the advisory.)
 #
 # WHY IT EXISTS (alpha-fec-fence-unconditional-hotpath-cost-202607282010,
-# measured cc-04): the sibling fence's identical agent-resolution fix converted
+# measured on one box): the sibling fence's identical agent-resolution fix converted
 # a 0-spawn bail into a ~147ms unconditional cost on EVERY Edit, because the
 # scope decision lived inside the python it had to spawn first. This file's
 # header line 2 declares a per-Bash-call latency budget; that regression is

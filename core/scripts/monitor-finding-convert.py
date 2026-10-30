@@ -98,14 +98,16 @@ def is_duplicate(origin_signal, probe_id, open_goals, completed_goals=None):
 
 def build_record(probe, evidence):
     """Construct the goal record for a tripped probe. Defaults keep the record
-    valid when the registry entry is minimal (guard-645)."""
+    valid when the registry entry is minimal (guard-645). A derived record that
+    is not a trip (monitor-tick's detector-dark finding) carries its own
+    `record_description`, which replaces the trip text; no registry entry sets it."""
     pid = (probe.get("id") or "unknown").strip()
     osig = origin_signal_for(probe)
     title = (probe.get("title") or "Investigate: monitor-tick probe %s tripped" % pid).strip()
     ev = (evidence or "").strip()
     if len(ev) > 1800:
         ev = ev[:1800] + " ...[truncated]"
-    desc = (
+    desc = probe.get("record_description") or (
         "Demoted monitoring probe '%s' TRIPPED (FW-1b monitor-tick, g-317-13).\n\n"
         "Probe script: %s\n"
         "on_trip: %s\n"

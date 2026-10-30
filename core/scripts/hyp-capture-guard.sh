@@ -10,7 +10,7 @@
 # hyp_capture_guard.py's json.loads fail-open reported has_evidence:false on
 # EVERY invocation, including against a fully populated slot.
 #
-# Measured 2026-08-11 (alpha, hostname cc-04, uname -r 6.8.0-137-generic), one
+# Measured 2026-08-11 (alpha, uname -r 6.8.0-137-generic), one
 # seeded entry in the live slot, same hypothesis id, the two shapes back to
 # back: two-call shape -> has_evidence:false, count 0. One-call shape ->
 # has_evidence:true, count 1. The guard was inert at its only call site, and

@@ -28,6 +28,79 @@ has them; occ303's recipe). `test_chained_preview_finds_a_conflict_that_exists_o
 carries the control: the same second tip measured against HEAD is clean. STOP and
 CARRY tips are left out of the chain, so the plan assumes they stay unmerged.
 
+## Why one verified preview covers the real merges
+
+The chained preview is also the thing to verify. Run the targeted tiers (or a
+snapshot pair: the base against the preview) on the preview's tree ONCE, do the
+real merges in plan order, then assert that `core`, `.claude`, `mind_api`,
+`CLAUDE.md` and `pytest.ini` in HEAD have the SAME tree id as the preview and
+that the non-agents diff between them is empty. Equal ids mean the code that
+deployed is the code that was verified, so one run certifies every tip inside
+it. Measured at g-306-284 occurrence 364: six tips, 38 non-agents paths (7
+added, 31 modified, 0 deleted), one snapshot pair whose 127 red test ids were
+identical before and after, tip-caused reds 0. Two limits. The pair covers only
+the commits between its two ends (rb-8954): name the range and check each tip is
+inside it. And `agents/` paths are left out of the comparison on purpose,
+because the reducer's own ledger churn commits legitimately differ from the
+preview. A subtree that is NOT equal has no verified counterpart, so verify it
+again before the push (not observed at occurrence 364). The comparison is no longer a hand
+step: the plan names the tree to verify (`planned.tree`, the last cleared tip's chained
+preview) and `--drain --landed` makes the comparison, below.
+
+## Why the landing check reads a saved plan and compares everything outside agents/
+
+The hand protocol ended with three reads (occurrence 365's `merge-all.sh`): every audited tip is
+an ancestor of HEAD, the code subtrees are OID-equal to the audited preview, and the non-agents
+diff against the preview is empty. Done by hand each is a place to compare the wrong pair and
+read an empty result as a pass. `--drain --landed --plan FILE` makes them one call whose three
+verdicts come from git alone: LANDED AS PLANNED, NOT AS PLANNED (exit 1) and UNMEASURED (exit 2).
+A read that did not complete is UNMEASURED, and an unusable plan file is UNMEASURED, never a pass
+(guard-2298; rb-10878: a tool that fails but still leaves a valid-looking artifact makes the
+exit code the only failure signal, so the check validates the artifact's shape as well).
+
+It reads a SAVED plan (`--drain --save FILE`) rather than planning again, because the question is
+whether HEAD holds what the plan the reader READ cleared. A fresh plan made after the merges
+would describe the post-merge state, where every cleared tip has vanished from the outstanding
+list and the check would pass vacuously. The plan carries its own `pre` (HEAD when planned), the
+cleared and refused tips, and the tree. The file is the reducer's own scratch: nothing reads it
+but this check.
+
+**Everything outside agents/ is the gate.** agents/ is left out because the reducer's own churn
+commits, and any ledger it holds at HEAD instead of taking the carrier's copy, differ from the
+preview legitimately; at occurrence 365 the three held aspirations ledgers were the only agents
+paths that differed. The six subtree OIDs (`CODE_PATHS`) are printed beside the verdict as the
+evidence line the protocol cites, but the gate is the wider non-agents diff, so a late tip that
+adds only a docs file reads as differing (verify again) and is never missed. A fix-forward
+committed after the merge on a code path also reads as differing, which is the point: that code
+was not in the tested tree.
+
+**A refused tip that was merged is its own finding.** The plan's refusals (STOP, CARRY, HELD)
+protect against content the reader decided not to land, and the worst of them, a ledger audit that
+is not CLEARS, changes only agents/ paths, which the code comparison cannot see. So a refused tip
+that is an ancestor of HEAD fails the check, unless origin/main also holds it: that tip arrived by
+a pull, which is not the reader's act. If origin/main does not resolve, the tip is flagged: a false
+alarm costs a read, a missed merge costs a ledger.
+
+**Order is not asserted.** The tree that deploys is the tree that was tested; the order of the
+merges only mattered for conflicts, which the chained preview and the merges themselves surface.
+
+**What it does not do.** It does not run tests, so a green landing check says the verified tree is
+the deployed tree and nothing about whether the verification was sufficient. It reads nothing
+under agents/, so the ledger hole stays open: `carrier_merge_audit` printed CLEARS over a merge
+that swapped two goal ids inside an aspirations line (occurrence 365, rb-100376), found only by a
+per-goal compare. Holding or taking a carrier's ledger copy is still the reader's decision.
+It never touches the network: `--landed` turns the fetch off, and the one remote-tracking ref it
+reads (`origin/main`) is local.
+
+## Why `--tested-tree` is on the plan as well
+
+A tip that arrives between a verification and the merges is admitted by the same comparison, made
+before the merges instead of after: `--drain --tested-tree T` says whether the planned tree has
+the same content outside agents/ as the tree T that was verified (occurrence 508 admitted a fourth
+tip that added only agents/ files without a second run). Unequal, unresolvable, or nothing
+planned each print their own line, and an unresolvable tree is never read as equal. An
+option-shaped name (leading `-`) is refused before it reaches git.
+
 ## Why every read has an UNMEASURED face
 
 A read that failed must never read as a clean one (guard-2298). Measured on git
@@ -90,5 +163,8 @@ cannot run reads CARRY. The detail is in `worker-ref-retire-gate.md`.
 - guard-3660 (an absent row is no licence to retire; the commit clock and the heartbeat
   carrier are asked by `worker_ref_retire_gate.py`, see `worker-ref-retire-gate.md`),
   guard-5718 (loop until a fresh re-read is empty; the plan's pin is for it)
+- rb-100376 (carrier_merge_audit CLEARS over a goal-id swap in an aspirations line),
+  rb-10878 (a failing plan tool can still leave a valid artifact), guard-5011 (assert the
+  commit a merge made, not the file content a copy would have produced)
 - `core/scripts/tests/test_worker_ref_drain.py` — verdicts pinned on real git fixtures
 - `core/config/rationale/worker-carrier-and-closure-evidence.md` — the carrier itself

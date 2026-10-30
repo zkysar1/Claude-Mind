@@ -126,11 +126,11 @@ def _tick_shared_heartbeat_if_due():
 
     The worker half matters on the same measurement the reducer half does:
     per-Body liveness ticked only once per worker-loop CYCLE, so a single long
-    unit left it frozen. Measured 2026-08-06 on cc-07, 11 minutes into an active
+    unit left it frozen. Measured 2026-08-06 on a fleet box, 11 minutes into an active
     unit: body-heartbeat 7.6 minutes stale and not advancing, against
     stranded-claim-sweep's 120-minute foreign-SID grace. A unit longer than that
     grace gets its claim popped mid-execution while the Body is healthy and
-    working — and the previous cc-07 unit ran ~140 minutes.
+    working — and the previous unit ran ~140 minutes.
 
     `_advance_heartbeat` above exists because the two LOCAL staleness signals
     drifted apart. The same drift then reopened one level up, between the local
@@ -146,7 +146,7 @@ def _tick_shared_heartbeat_if_due():
     fresh. A peer then sees a free claim and comes up as a SECOND REDUCER, and
     the self-fence that would catch it is behind the same slow cadence.
 
-    Measured 2026-08-06 on cc-04 (live reducer, healthily executing goals):
+    Measured 2026-08-06 on a fleet box (live reducer, healthily executing goals):
     runner-heartbeat 6s old while the DDB claim heartbeat was 2794s old and
     aging 1:1 with wall clock. An invoked-by-hand renewal reset it to 0s, so the
     renewal path was never broken — only unreached. Note the failure marker from

@@ -25,6 +25,7 @@ GATE = PROJECT_ROOT / "core" / "scripts" / "silent-zero-gate.py"
 SETTINGS = PROJECT_ROOT / ".claude" / "settings.json"
 
 sys.path.insert(0, str(PROJECT_ROOT / "core" / "scripts"))
+import hook_registry  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
 from _silent_zero_predicate import (  # noqa: E402
     OVERRIDE_TOKEN,
@@ -433,7 +434,7 @@ def test_shape_predicate_type_boundary_fails_open():
 def test_gate_is_wired_on_the_bash_matcher():
     """A gate that is not registered never runs, and every other test here
     would still pass. Assert the registration itself."""
-    settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    settings = hook_registry.effective_settings(json.loads(SETTINGS.read_text(encoding="utf-8")))
     commands = []
     for entry in settings.get("hooks", {}).get("PreToolUse", []):
         if "Bash" not in str(entry.get("matcher", "")):

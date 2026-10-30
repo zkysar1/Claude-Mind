@@ -47,7 +47,7 @@ PERCEPTION_RECEIVED_FILE="$AGENT_DIR/session/perception-received"
 # ─── SIGNAL SYNC SITES — MEASURED, NOT THREE () ───────────────────
 # guard-374 says a new wake signal is a THREE-site change (session.py
 # VALID_SIGNALS, session-manifest.yaml recovery_action, the consuming script).
-# That undercounts. Measured 2026-09-13 (zeta, cc-02, uname -r 6.8.0-139-generic)
+# That undercounts. Measured 2026-09-13 (zeta, uname -r 6.8.0-139-generic)
 # by grepping three EXISTING signals as positive controls — email-received,
 # goal-claim-released, blocker-cleared — the live non-test surface is SEVEN:
 #   1. core/scripts/session.py                 VALID_SIGNALS (the writer gate)

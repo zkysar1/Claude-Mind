@@ -63,7 +63,7 @@ bearing rather than an oversight:
                             staged work exactly as the old one would have.
 
 Adopting was not the original behaviour, and the difference was catastrophic
-rather than cosmetic. Measured 2026-08-30 on zc-03 (coach, 8 Bodies): a reducer
+rather than cosmetic. Measured 2026-08-30 on a fleet box (coach, 8 Bodies): a reducer
 relaunch re-minted the token, and because the fp branch re-asserted the STALE
 baseline, all 7 workers wound down and could never rejoin — 41 session state
 files, not one of which had learned the live fp, each rewritten on every poll
@@ -164,7 +164,7 @@ def decide(rc, observed_machine, expected_machine, consecutive_errors,
     purpose (stage the unit for the runner now holding the claim) has nothing to
     discharge — and the rc=1 it returns is what re-parked a live fleet's Bodies
     into an advanced orbit beside a reducer that had already been adopted
-    (measured 2026-09-11, cc-07). For a parked Body the re-mint
+    (measured 2026-09-11). For a parked Body the re-mint
     therefore rejoins the way the adoption always promised ("the next poll
     rejoins under it"), immediately, instead of on the next orbit poll. Every
     other branch ignores `body_state` — a stalled reducer (rc in {4,1,2,3},
@@ -393,7 +393,7 @@ def _read_state(path):
 def _parse_machine(stdout):
     """Pull the machine id out of runner-claim.sh's LIVE summary line.
 
-    Format: ... — 'zeta' is RUNNING on 'cc-02', heartbeat 272s old ...
+    Format: ... — 'zeta' is RUNNING on '<machine>', heartbeat 272s old ...
     Returns None when absent; decide() treats an unknown machine as
     non-discriminating rather than as a takeover.
 
@@ -402,8 +402,8 @@ def _parse_machine(stdout):
     runs to the end of the WHOLE capture, so a LIVE line truncated between the
     opening and closing quote — an ssh/pipe cut, a bounded read, an OOM kill
     mid-write — lets ``find("'", 1)`` match a quote on a LATER line. Measured on
-    ``"...— 'zeta' is RUNNING on 'cc-0\\n[warn] peer 'cc-99' busy"``: returned
-    ``'cc-0\\n[warn] peer '``, which differs from expected_machine and produced
+    ``"...— 'zeta' is RUNNING on 'box-0\\n[warn] peer 'box-99' busy"``: returned
+    ``'box-0\\n[warn] peer '``, which differs from expected_machine and produced
     verdict ``wind-down`` on a HEALTHY reducer. That is this module's
     fail-UNSAFE direction, and truncated output is likeliest exactly when a
     worker is being polled during trouble. ``_parse_token_fp`` returned None on

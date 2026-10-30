@@ -407,7 +407,7 @@ def quarantine(wm_path: Path, project_root: Path) -> tuple[bool, str]:
     LOCKS THE PATH IT WAS HANDED, NOT wm.wm_lock(). wm_lock() resolves through
     wm_path(), which honors BODY_WM_PATH, so it locks whatever the ENVIRONMENT
     points at rather than the file this function mutates. Measured 2026-09-02
-    (alpha, cc-10): with BODY_WM_PATH set, wm_lock_path() returns the Body's
+    (alpha): with BODY_WM_PATH set, wm_lock_path() returns the Body's
     sessions/<sid>/working-memory.lock while this function may be quarantining
     the agent-wide WM. Taking the wrong lock is indistinguishable from taking
     the right one, so the fix would look complete while the race persisted.

@@ -59,7 +59,7 @@ export MIND_SID="$SID"
 # needed skill invocation. Clear more, not less.
 #
 # --session-id is load-bearing: without it this targets the AGENT-WIDE tracker,
-# which on a worker Body is a path that does not exist (measured cc-08).
+# which on a worker Body is a path that does not exist (measured on one box).
 # Fail-open with `|| true`: PreCompact must never block compaction.
 bash "$CORE_ROOT/scripts/context-reads-clear.sh" --session-id "$SID" >/dev/null 2>&1 || true
 

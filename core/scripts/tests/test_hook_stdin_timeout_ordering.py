@@ -35,6 +35,8 @@ import textwrap
 
 import pytest
 
+import hook_registry
+
 # This file lives at core/scripts/tests/, so the repo root is FOUR levels up.
 # (hook_helpers.py sits one level shallower, at core/scripts/, and correctly
 # uses three -- do not copy either count to the other file.)
@@ -85,7 +87,7 @@ def _hook_helper_grants():
     accident.
     """
     with open(SETTINGS, encoding="utf-8") as fh:
-        settings = json.load(fh)
+        settings = hook_registry.effective_settings(json.load(fh))
 
     grants = {}
     for _event, matchers in (settings.get("hooks") or {}).items():
@@ -120,6 +122,18 @@ def _hook_helper_grants():
                         grants[name] = timeout if prev is None else min(prev, timeout)
                         break
     return grants
+
+
+def test_grants_are_the_same_when_the_hooks_live_in_the_dispatcher_registry(tmp_path, monkeypatch):
+    """With the dispatcher pair installed () settings.json names two slots and the real hooks, with their
+    timeouts, are in the registry. The grants must come out as before, or the floor below fails the day it is installed."""
+    per_slot = _hook_helper_grants()
+    candidate, registry = hook_registry.split_for_dispatcher(hook_registry.load_json(SETTINGS))
+    (tmp_path / "settings.json").write_text(json.dumps(candidate), encoding="utf-8")
+    (tmp_path / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
+    monkeypatch.setenv("HOOK_DISPATCHER_REGISTRY", str(tmp_path / "registry.json"))
+    monkeypatch.setitem(globals(), "SETTINGS", str(tmp_path / "settings.json"))
+    assert len(per_slot) >= 20 and _hook_helper_grants() == per_slot
 
 
 def test_bound_strictly_under_min_grant():

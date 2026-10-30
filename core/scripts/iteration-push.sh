@@ -220,7 +220,7 @@ done
 if [ "$FF_ONLY" = 1 ]; then NO_PUSH=1; PUSH_WORKER_REF=0; fi
 
 # log(): stderr for the live transcript AND a fail-open persisted copy at
-# $GITDIR/iteration-push.log (). The 2026-08-01 cc-06 wedge was
+# $GITDIR/iteration-push.log (). The 2026-08-01 wedge was
 # diagnosable only by external reflog forensics because every defer line
 # lived solely in the loop transcript (the iteration-close call site
 # deliberately does NOT redirect stderr — the loop LLM must see these live).
@@ -289,7 +289,7 @@ fi
 #
 # Before this helper existed the push lived ONLY in the block at the integrate/push seam
 # below, and every deferral path soft_exit'd past it. Measured 2026-08-16 (alpha worker
-# Body, cc-07): a 1-line diff in agents/zeta/aspirations.jsonl — a partner store file this
+# Body): a 1-line diff in agents/zeta/aspirations.jsonl — a partner store file this
 # Body never touched, left dirty as ordinary own-cloud read-through-cache background state
 # — deferred the merge, so the commit never reached the reducer while the script exited 0.
 # On an own-cloud fleet box that condition is routine, not rare, and the worker neither
@@ -397,7 +397,7 @@ if [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
     #
     # WHAT IS EXEMPT IS COMPUTED, NOT PATTERN-MATCHED (guard-2860). The exemption is NOT
     # "--push-worker-ref is safe" — measured, it is NOT: in its production arg shape the
-    # flag runs fetch+integrate BEFORE the push and MOVES HEAD (cc-13 2026-09-04, hermetic
+    # flag runs fetch+integrate BEFORE the push and MOVES HEAD (2026-09-04, hermetic
     # repo, HEAD e2fb295 -> 0bd7dd4 on a --push-worker-ref with no --dry-run; and on the
     # real tree the same call logged "integrated 64 origin commit(s) into main"). Exempting
     # the flag as filed would let a worker merge into a tree whose co-resident Body is
@@ -541,7 +541,7 @@ fi
 # git merges with --overwrite-ignore: when UPSTREAM newly TRACKS a path this box holds
 # as an untracked file its ignore rules cover, the merge replaces the file with
 # upstream's bytes, rc 0 and no message. A path NO rule covers is refused instead,
-# which is already loud. Measured on git 2.43.0 (cc-08, 6.8.0-142-generic, 2026-10-05)
+# which is already loud. Measured on git 2.43.0 (6.8.0-142-generic, 2026-10-05)
 # through both merge shapes of _ip_merge_upstream and the tick's plain fast-forward:
 #   path in info/exclude ...................................... replaced silently
 #   path a committed rule covers, then `git add -f` upstream ... replaced silently
@@ -599,7 +599,7 @@ _ip_setaside_ignored_overwrites() {
 # --- FF-ONLY SYNC TICK (, ) ------------------------------
 # The out-of-loop floor. Syncing was a side effect of the loop, so a box running
 # none (an idle container, an assistant seat) never pulled: measured 2026-09-27
-# (alpha, cc-10, census over ssh rack + lxc exec) 11 of 25 Mind clones sat 137-303
+# (alpha, census over ssh rack + lxc exec) 11 of 25 Mind clones sat 137-303
 # commits behind. Everything above -- the index.lock skip, the tree-lock gate, the
 # throttled fetch -- is shared with the loop's own call.
 #
@@ -611,7 +611,7 @@ _ip_setaside_ignored_overwrites() {
 # A dirty tree or a non-fast-forward is the loop integrate's job, which can
 # self-heal what the Body owns, while a cron cannot know whose work a dirty path is
 # (rb-3399: never naive-union agent-dir stores from a cron). Log-only left a Body
-# stale between units: measured 2026-09-30 (), zc-02 sat 2.29 h behind
+# stale between units: measured 2026-09-30 (), one box sat 2.29 h behind
 # while every tick refused on its own store file. So the tick now hands exactly
 # those two shapes to the loop's own --no-push integrate, and ONLY when
 # tick_claim_probe.py answers that this box's worker Body holds no claim. Between
@@ -650,7 +650,7 @@ _ip_tick_no_claim() {
 }
 
 # --- A box where no loop runs fast-forwards around its agents/* churn () ----
-# Measured 2026-10-01 on cc-14 (five agents configured, interactive seats only): 250
+# Measured 2026-10-01 on a fleet box (five agents configured, interactive seats only): 250
 # log-only ticks after its last integrate on 2026-09-24, and 232 commits (9.5 h)
 # behind. Own-cloud keeps tracked agents/* store files modified there, no loop runs to
 # commit them, so every tick met a dirty tree and nothing ever merged.
@@ -674,15 +674,26 @@ _ip_tick_no_claim() {
 #     CRLF), and refs/stash is the stack the people on the box use. A cache write
 #     between the copy aside and the copy-back is overwritten, the same race
 #     every git merge on an own-cloud box runs (rb-3399);
-#   - if a copy does not come back intact, the dir stays with an INDEX of what it
-#     holds, and while such a dir exists every later tick only logs, so a person looks.
+#   - what goes back is decided file by file by tick_churn_merge.py (). The
+#     OLD bytes over a merged file left a cache copy older than HEAD as a modified file,
+#     and whatever committed the tree next published it as a commit that removes the
+#     peers' newer rows (8 such commits in 30 days on experience.jsonl, ). So
+#     the copy is first merged with the incoming version by the file's own merge driver.
+#     It goes back untouched when that merge adds and drops nothing (the healthy case,
+#     and the one that keeps the cache's baseline md5 true); the merge goes over git's
+#     file when upstream carried rows the copy lacked; a refused merge leaves the
+#     incoming bytes in place and the copy in the dir below;
+#   - if a copy does not come back intact, or a merge is refused, the dir stays with an
+#     INDEX of what it holds (a refused merge is also named in CONFLICTS), and while
+#     such a dir exists every later tick only logs, so a person looks.
 #     On a box with no loop nothing alarms on that yet ().
 # Always exits (soft_exit). Callers reach it only on a probe answer of `noloop`.
 _ip_tick_churn_ff() {
   local _rec _p _bad="" _rc _out _from _ffrc _corc _i _h _ok=1 _keep _o _err=""
   local _restamped=0 _untracked=0 _unstaged=0 _failed=0
+  local _oldhead _put _want _v _mv _mrc _vd _dt _w _what _nmerged=0 _nconf=0 _confl="" _notes=""
   local _stf="$GITDIR/iteration-push-tick-status.z"
-  local -a _dirty=() _touched=() _before=()
+  local -a _dirty=() _touched=() _before=() _cpf=()
   if [ "$_FF_AHEAD" -gt 0 ]; then
     log "ff-only tick: $_FF_WHY — log only: no loop runs here, and ${_FF_AHEAD} local commit(s) are a session's own to merge (claim probe: $_IP_TICK_WHY)"
     soft_exit 0
@@ -716,7 +727,7 @@ _ip_tick_churn_ff() {
   # Copies an earlier tick could not put back stay until a person looks at them.
   for _keep in "$GITDIR"/iteration-push-tick-churn-*; do
     [ -e "$_keep" ] || continue
-    log "ff-only tick: $_FF_WHY — log only: ${_keep} holds copies an earlier tick could not put back, so a person looks"
+    log "ff-only tick: $_FF_WHY — log only: ${_keep} holds copies an earlier tick could not put back, so a person looks$([ -s "$_keep/CONFLICTS" ] && printf ' (CONFLICTS names the files whose merge with the incoming version was refused)')"
     soft_exit 1
   done
   for _p in "${_dirty[@]}"; do
@@ -733,6 +744,7 @@ _ip_tick_churn_ff() {
   fi
   _ip_setaside_ignored_overwrites  # : the churn tick, before it copies or checks out anything
   _from="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')"
+  _oldhead="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo '')"
   if [ "${#_touched[@]}" -eq 0 ]; then
     _out="$(git -C "$REPO" merge --ff-only -q "$UPSTREAM" 2>&1)"; _ffrc=$?
     if [ "$_ffrc" -eq 0 ]; then
@@ -765,12 +777,50 @@ _ip_tick_churn_ff() {
   # Every copy goes back whatever happened above, and each is checked by its raw hash.
   # A path the range turned into a directory takes no copy: cp would drop it inside. A
   # directory the range emptied is made again, so a file it deleted comes back untracked.
+  #
+  # Once the fast-forward landed, each copy is first run through tick_churn_merge.py
+  # (, the header comment above): `unchanged` and `skip` put the copy back byte
+  # for byte, `merged` puts the merge in its place, and `conflict` puts nothing back — the
+  # incoming bytes stay, and the copy waits in ${_keep} for a person.
   _i=0
   for _p in "${_touched[@]}"; do
-    if [ -d "$REPO/$_p" ] || ! mkdir -p -- "$(dirname -- "$REPO/$_p")" \
-       || ! cp -p -- "$_keep/$_i" "$REPO/$_p" \
-       || [ "$(git -C "$REPO" hash-object --no-filters -- "$_p")" != "${_before[$_i]}" ]; then
-      _ok=0
+    _put="$_keep/$_i"; _want="${_before[$_i]}"; _v=back
+    # A copy that no longer hashes to what was taken is not merged: the merge would carry the
+    # damage into a file whose raw-hash check then passes. It goes back as it is and fails that check.
+    if [ "$_corc" -eq 0 ] && [ "${_ffrc:-1}" -eq 0 ] && [ ! -d "$REPO/$_p" ] \
+       && [ "$(git -C "$REPO" hash-object --no-filters -- "$_put" 2>/dev/null)" = "$_want" ]; then
+      _mv="$(python3 "$SCRIPT_DIR/tick_churn_merge.py" --repo "$REPO" --path "$_p" --base-rev "$_oldhead" \
+               --theirs-rev "$UPSTREAM" --ours "$_put" --out "$_put.merged" 2>"$_put.merge-err")"; _mrc=$?
+      _vd="${_mv%%$'\t'*}"; _dt="${_mv#*$'\t'}"
+      case "$_mrc:$_vd" in
+        0:merged)
+          if [ -f "$_put.merged" ] && _w="$(git -C "$REPO" hash-object --no-filters -- "$_put.merged")" && [ -n "$_w" ]; then
+            _put="$_put.merged"; _want="$_w"; _v=merged; _nmerged=$((_nmerged + 1))
+            _notes="${_notes}; ${_p}: ${_dt}"
+          else
+            _notes="${_notes}; ${_p}: no merge result to read, kept as it was"
+          fi;;
+        0:unchanged) ;;
+        1:conflict)
+          _v=conflict; _nconf=$((_nconf + 1)); _confl="${_confl:+${_confl}, }${_p}"
+          printf '%s\t%s\t%s\n' "$_i" "$_p" "$_dt" >>"$_keep/CONFLICTS";;
+        2:skip)
+          case "$_dt" in
+            "not a regular file"*) ;;
+            *) _notes="${_notes}; ${_p}: kept as it was, ${_dt}";;
+          esac;;
+        *)
+          _notes="${_notes}; ${_p}: merge helper rc=${_mrc} ${_mv:-$(tail -n 1 "$_put.merge-err" 2>/dev/null)}, kept as it was";;
+      esac
+    fi
+    if [ "$_v" != conflict ]; then
+      # A merge goes in with plain cp, which keeps the mode git gave the file; a copy goes back with -p.
+      if [ "$_v" = merged ]; then _cpf=(--); else _cpf=(-p --); fi
+      if [ -d "$REPO/$_p" ] || ! mkdir -p -- "$(dirname -- "$REPO/$_p")" \
+         || ! cp "${_cpf[@]}" "$_put" "$REPO/$_p" \
+         || [ "$(git -C "$REPO" hash-object --no-filters -- "$_p")" != "$_want" ]; then
+        _ok=0
+      fi
     fi
     _i=$((_i + 1))
   done
@@ -778,7 +828,7 @@ _ip_tick_churn_ff() {
     log "ff-only tick: the ${#_touched[@]} copied agents/* file(s) did NOT all come back intact (checkout rc=${_corc}, merge rc=${_ffrc:-not run}); ${_keep} keeps them with an INDEX, and every tick logs only until a person looks"
     soft_exit 1
   fi
-  rm -rf -- "$_keep"
+  [ "$_nconf" -gt 0 ] || rm -rf -- "$_keep"
   if [ "$_corc" -ne 0 ]; then
     log "ff-only tick: checking out ${#_touched[@]} agents/* file(s) was refused rc=${_corc}, and they were put back intact — log only: $(printf '%s' "$_out" | tail -n 1)"
     soft_exit 1
@@ -812,7 +862,15 @@ _ip_tick_churn_ff() {
         _failed=$((_failed + 1)); _err="$_o"
       fi
     done
-    log "ff-only tick: fast-forwarded ${_FF_BEHIND} commit(s) ${_from}..$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'); no loop runs here, so the ${#_touched[@]} modified agents/* file(s) the range touches were set aside and put back byte for byte (g-375-108); index re-stamped ${_restamped}, untracked ${_untracked}, unstaged ${_unstaged}, failed ${_failed}${_err:+ (last: $(printf '%s' "$_err" | tail -n 1))} (g-115-13062)"
+    if [ "$_nconf" -gt 0 ]; then
+      log "ff-only tick: fast-forwarded ${_FF_BEHIND} commit(s) ${_from}..$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'); no loop runs here, but the incoming version would not merge with the cache's copy of ${_nconf} of the ${#_touched[@]} modified agents/* file(s) the range touches: ${_confl}. The incoming bytes stand in the worktree, ${_keep} keeps the copies with an INDEX and a CONFLICTS list, and the next tick that meets churn logs only until a person looks (g-115-12850); index re-stamped ${_restamped}, untracked ${_untracked}, unstaged ${_unstaged}, failed ${_failed}${_notes:+ — merge: ${_notes#; }}"
+      soft_exit 1
+    fi
+    _what="set aside and put back byte for byte (g-375-108)"
+    if [ "$_nmerged" -gt 0 ]; then
+      _what="set aside, ${_nmerged} of them merged with the incoming version (g-115-12850) and the other $((${#_touched[@]} - _nmerged)) put back byte for byte (g-375-108)"
+    fi
+    log "ff-only tick: fast-forwarded ${_FF_BEHIND} commit(s) ${_from}..$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'); no loop runs here, so the ${#_touched[@]} modified agents/* file(s) the range touches were ${_what}; index re-stamped ${_restamped}, untracked ${_untracked}, unstaged ${_unstaged}, failed ${_failed}${_err:+ (last: $(printf '%s' "$_err" | tail -n 1))} (g-115-13062)${_notes:+ — merge: ${_notes#; }}"
     soft_exit 0
   fi
   log "ff-only tick: merge --ff-only refused rc=${_ffrc}, and the ${#_touched[@]} agents/* file(s) set aside were put back byte for byte — log only: $(printf '%s' "$_out" | tail -n 1)"
@@ -872,7 +930,7 @@ fi
 # --- Integrate-defer streak escalation () ---------------------------
 # The stranded-depth alarm below fires on the SYMPTOM (>= BULK_ALARM unpushed
 # commits). Between push-worthy and that cap, a merge that fails every
-# iteration is silent for 90+ minutes (measured: cc-06 2026-08-01, wedged
+# iteration is silent for 90+ minutes (measured: 2026-08-01, wedged
 # 14:17->16:44; a prior episode sat 6.2h — see the alarm's own comment). This
 # counts CONSECUTIVE integrate failures (dirty-defer AND conflict-abort — both
 # strand the box identically) in $GITDIR/iteration-push-defer-streak and
@@ -956,7 +1014,7 @@ _ip_defer_streak_reset() {
 # Capture WHICH paths conflicted, BEFORE `git merge --abort` destroys the
 # evidence (). Every conflict-abort site below logged "investigate
 # which store conflicted" and then immediately aborted, discarding the only
-# state that could answer it. Measured over 2026-08-01..08-18 on cc-02: 388
+# state that could answer it. Measured over 2026-08-01..08-18 on a fleet box: 388
 # integrate attempts, 5 conflict events in 4 incidents — and ZERO of them
 # attributable to a store, so "agent-ledger conflict count over the window"
 # was not measurable AT ALL from this log. The instrument named the question
@@ -998,7 +1056,7 @@ _ip_log_conflict_paths() {
 # WHY NOT `git merge`. git checks the working tree for local changes only when
 # the merge STARTS. A write that lands while a merge driver runs (the daemon's
 # heartbeat append, another session, a test) is then overwritten by the
-# checkout, with rc 0 and no message. Measured on git 2.43.0 (cc-07,
+# checkout, with rc 0 and no message. Measured on git 2.43.0 (one box,
 # 2026-10-01) and Git for Windows 2.45.1: a slow driver on one file, an append
 # to another 2 s in, and the append was gone after "Merge made by the 'ort'
 # strategy".
@@ -1022,7 +1080,7 @@ _ip_merge_upstream() {
   # resolved it a second time, so the merge commit recorded as its second
   # parent a commit the merge never included — and every later correct merge
   # treated that parent's changes as already integrated (omni-3015 finding 2,
-  # ZDS-Mind cc-11, 2026-10-15: 58 files stranded at an older state on
+  # ZDS-Mind, 2026-10-15: 58 files stranded at an older state on
   # origin/main until a hand repair). The id is what the merge merged; the id
   # is what the commit must record.
   _up_id="$(git -C "$REPO" rev-parse --verify -q "$UPSTREAM")"
@@ -1123,7 +1181,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blo
   # --- Repeating-conflict escalation directive () -------------------
   # A conflict-abort is the ONE shape retrying can never clear (the hint below
   # says so), yet every caller of this script is fail-soft — a worker Body ran
-  # 85 commits behind on cc-08 retrying an identical conflict every cycle,
+  # 85 commits behind on a fleet box retrying an identical conflict every cycle,
   # which CONCEALED the peer fix sitting behind the blocked merge. At the Kth
   # consecutive conflict (default 2), print an explicit caller-facing directive
   # ONCE per streak (marker file keyed on `since`; reset clears it). Fail-open:
@@ -1145,7 +1203,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blo
   # THE ASYMMETRY THIS CLOSES. A repeating dirty-file DEFER strands the box
   # exactly as a repeating conflict does — retry can never clear it, because the
   # blocking condition is not transient — yet only the conflict lane emitted a
-  # caller-facing directive. Measured cc-08 2026-08-20: two consecutive defers
+  # caller-facing directive. Measured 2026-08-20: two consecutive defers
   # on a dirty repo-root blocker-gate-overrides.jsonl, 39 commits behind and
   # climbing, ZERO escalation, while origin/main ALREADY CARRIED the fix the box
   # was refusing to integrate. Self-blocking, and silent.
@@ -1232,7 +1290,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blo
 #     (changelog.jsonl re-appends on EVERY write) re-dirty between
 #     iteration-commit and this merge — and iteration-commit only runs on
 #     deep closes at all — so the pre-2249 defer wedged a behind box
-#     INDEFINITELY (cc-05: 15-ahead/53-behind, stable, never resolving).
+#     INDEFINITELY (one box: 15-ahead/53-behind, stable, never resolving).
 #     Never cleared (that would discard own work); committed work is
 #     preserved in history and pushed.
 # Then RETRY the merge once. Returns 0 iff healed+re-merged clean. Returns 1
@@ -1312,12 +1370,12 @@ _ip_mind_data_tracked() {
 # ENTIRE dirty tree therefore lets a file that has nothing to do with the merge
 # veto a heal that would otherwise succeed — and because nothing clears that
 # file, the veto repeats EVERY iteration until something unrelated removes it.
-# MEASURED 2026-08-01 (ZDS cc-06): merge-refused every cycle 14:17->16:44 UTC
+# MEASURED 2026-08-01 (a ZDS box): merge-refused every cycle 14:17->16:44 UTC
 # (~2.5h / 20+ iterations) with 14 dirty files, only some of which the merge
 # actually touched.
 #
 # git NAMES the blocking set in its refusal message, on TAB-indented lines under
-# one of two headers (both shapes measured on cc-04 / bash 5.2.21):
+# one of two headers (both shapes measured on a fleet box / bash 5.2.21):
 #   error: Your local changes to the following files would be overwritten by merge:
 #   error: The following untracked working tree files would be overwritten by merge:
 # and nothing else recovers it on this shape — the merge never STARTED, so
@@ -1361,7 +1419,7 @@ _ip_blocking_paths_from_merge_out() {
 # key-order churn by a re-serializing JSON writer or CRLF churn from a Windows
 # box. On an own-cloud fleet the churn case is the common one and it NEVER
 # self-clears — the sync layer re-churns the file, so every later iteration
-# defers again. Measured on cc-03 2026-08-10: 3 consecutive defers, 49 commits
+# defers again. Measured on a fleet box 2026-08-10: 3 consecutive defers, 49 commits
 # behind, unable to push, on two files whose parsed content was byte-for-byte
 # equal to HEAD (672 vs 672 record ids, zero records differing on any field).
 #
@@ -1467,7 +1525,7 @@ _ip_durable_crossagent() {
 #
 # DO NOT substitute coordination_merge.merge_handler_for() for this, which is
 # what the filing goal proposed. That is the OWN-CLOUD arbiter and this is a GIT
-# decision, and the two disagree: measured 2026-08-17 on cc-08, merge_handler_for
+# decision, and the two disagree: measured 2026-08-17 on a fleet box, merge_handler_for
 # registers 1 of the 7 durable cross-agent shapes (aspirations.jsonl) while the
 # git driver handles 5 — git-merge-ayoai-ledger.py carries experience.jsonl /
 # experience-archive.jsonl / journal.jsonl in its own _JSONL_ID_UNION set BEFORE
@@ -1512,7 +1570,7 @@ _selfheal_cross_agent_churn_remerge() {
     # : this gate is the MEASURED source of the stranding, not the
     # dirty-path arms below. A cross-agent DIRTY file never reaches a defer —
     # it is routed to cross_dirty and restored with `git checkout --`. Measured
-    # on cc-07 (.git/iteration-push.log, 1719 lines): 1 of 1 deferred merges
+    # on a fleet box (.git/iteration-push.log, 1719 lines): 1 of 1 deferred merges
     # came from this gate and 0 from any dirty-path arm, while the cross-agent
     # clearing path fired 12 times and healed.
     #
@@ -1589,7 +1647,7 @@ _selfheal_cross_agent_churn_remerge() {
   # loops. So the routine case (a partner's durable store dirty from own-cloud
   # sync) stranded this Body's own ledger churn uncommitted, where it cannot
   # travel on refs/workers/<agent>/<sid> and the reducer never sees it at
-  # generalize-down. Measured cc-07 2026-08-16: 3 consecutive dirty-defer cycles,
+  # generalize-down. Measured 2026-08-16: 3 consecutive dirty-defer cycles,
   # behind=17 ahead=6, agents/alpha/{aspirations,changelog,experience}.jsonl
   # uncommitted the whole time while the classifier had correctly collected them.
   #
@@ -1609,6 +1667,7 @@ _selfheal_cross_agent_churn_remerge() {
   local self_paths=() cross_dirty=() cross_untracked=() storage_paths=()
   local mergeable_cross=()   # : durable cross-agent paths git can union
   local mergeable_shared=()  # : blocking SHARED paths git can union
+  local mergeable_ledger=()  # : partner merge=union ledgers that only append
   local _heal_defer=0
   local _backend; _backend="$(_ip_storage_backend)"
   # blocks(): does git say THIS path blocks the merge? An empty blocking set
@@ -1634,7 +1693,7 @@ _selfheal_cross_agent_churn_remerge() {
           # to origin and different from the (stale) HEAD: the HEAD-only test
           # then defers forever and the wedge CANNOT self-clear. Measured three
           # times by two operators, and all three were freed by hand-proving the
-          # blob equal to origin (cc-07 2026-08-17: zeta/aspirations.jsonl LOCAL
+          # blob equal to origin (2026-08-17: zeta/aspirations.jsonl LOCAL
           # 23 = ORIGIN 23, HEAD 22, byte-identical, wedged 3 cycles at
           # behind=11/ahead=15).
           # Either proof licenses the clear, so this only ever WIDENS the
@@ -1651,7 +1710,7 @@ _selfheal_cross_agent_churn_remerge() {
              && { _vh="$(_ip_semantic_verdict "" "HEAD:" "$rel")"; [ "$_vh" != identical ]; } \
              && { _vu="$(_ip_semantic_verdict "" "$UPSTREAM:" "$rel")"; [ "$_vu" != identical ]; }; then
             # MERGE RESOLUTION 2026-08-18 ( + , resolved on
-            # cc-08). The two fixes landed concurrently on the same block and
+            # a fleet box). The two fixes landed concurrently on the same block and
             # are COMPLEMENTARY, not competing — they act at different levels of
             # the same conditional, so taking either alone silently drops the
             # other's guarantee:
@@ -1684,6 +1743,29 @@ _selfheal_cross_agent_churn_remerge() {
             _IP_DEFER_DURABLE="${_IP_DEFER_DURABLE:+$_IP_DEFER_DURABLE }$rel"
             _heal_defer=1; continue
           fi
+          # : a partner's APPEND-ONLY ledger (merge=union:
+          # skill-invocations.jsonl, health/*.jsonl) is not durable, so it fell
+          # through to the clear below, and `checkout --` destroyed rows its live
+          # owner had appended but not yet committed: rows in no commit, so the loss
+          # cannot be measured afterwards. One box's push log holds 8 such DISCARDING
+          # lines for skill-invocations.jsonl alone (2026-08-14..10-02). git unions
+          # these files at the merge, so COMMIT them instead, by exact file like the
+          #  arm. `union` is a git BUILT-IN with no merge.<drv>.driver
+          # entry, so _ip_git_mergeable cannot see it (the  trap).
+          # Only a copy that deletes NOTHING HEAD holds qualifies: a commit must not
+          # record a partner's deletion (guard-1848). Any other copy is not plain
+          # append churn (a stub left by a failed integrate is the measured case,
+          # ) and keeps the clear, which restores HEAD's rows.
+          local _drv_c _ns_c _del_c
+          _drv_c="$(git -C "$REPO" check-attr merge -- "$rel" 2>/dev/null)"
+          if [ "${_drv_c##*: }" = union ] \
+             && _ns_c="$(git -C "$REPO" diff --numstat HEAD -- "$rel" 2>/dev/null)"; then
+            _del_c="${_ns_c#*$'\t'}"; _del_c="${_del_c%%$'\t'*}"
+            if [ "$_del_c" = 0 ]; then
+              log "self-heal: cross-agent append-only ledger $rel (merge=union) only appends to HEAD — COMMIT it rather than discard the partner's uncommitted rows (g-115-13621)"
+              mergeable_ledger+=("$rel"); continue
+            fi
+          fi
           cross_dirty+=("$rel")                      # clear ONLY what blocks
         fi
         ;;
@@ -1699,7 +1781,7 @@ _selfheal_cross_agent_churn_remerge() {
         # THE OLD LINE HERE READ "Under own-cloud this arm never fires: world/
         # and meta/ are external and gitignored." That was true when written and
         # is now FALSE — and it is the whole of . Measured on ZDS-Mind
-        # (cc-06, own-cloud, 2026-08-10): .mind-data/ is git-tracked there since
+        # (one box, own-cloud, 2026-08-10): .mind-data/ is git-tracked there since
         # 2026-07-28, so world+meta changelog.jsonl / gate-firings.jsonl /
         # aspirations.jsonl / board/coordination.jsonl / tree/_tree.yaml /
         # reasoning-bank.jsonl / retrieval-trace.jsonl DO go dirty — every close
@@ -1750,7 +1832,7 @@ _selfheal_cross_agent_churn_remerge() {
             # NOT BE COLLAPSED INTO IT. That helper additionally requires a
             # driver registered in .git/config — correct for CUSTOM drivers,
             # wrong for `union`, which is a git BUILT-IN that is never
-            # registered. Measured cc-08 2026-09-12 on the exact file from this
+            # registered. Measured 2026-09-12 on the exact file from this
             # goal's incident: `git check-attr merge -- core/config/
             # strategic-scan-readings.md` reports `merge: union` while
             # `git config --get merge.union.driver` is EMPTY, so _ip_git_mergeable
@@ -1836,6 +1918,8 @@ _selfheal_cross_agent_churn_remerge() {
   # : same EXACT-file-list rule, same reason — this arm does not own
   # the shared namespace either, so the commit may never widen to a directory.
   [ "${#mergeable_shared[@]}" -gt 0 ] && { _heal_stage+=("${mergeable_shared[@]}"); _heal_spec+=("${mergeable_shared[@]}"); }
+  # : exact file list again — a partner's ledger is not this arm's namespace.
+  [ "${#mergeable_ledger[@]}" -gt 0 ] && { _heal_stage+=("${mergeable_ledger[@]}"); _heal_spec+=("${mergeable_ledger[@]}"); }
   if [ "${#_heal_stage[@]}" -gt 0 ]; then
     # Keep the ORIGINAL wording when there is no storage churn: the 
     # regression tests assert on it, and with storage_paths empty the extended
@@ -1857,6 +1941,10 @@ _selfheal_cross_agent_churn_remerge() {
     # would lie on the other path (guard-4719).
     if [ "${#mergeable_shared[@]}" -gt 0 ]; then
       log "self-heal: + ${#mergeable_shared[@]} git-commutative SHARED file(s) outside agents/* committed rather than deferred (g-115-9744)"
+    fi
+    # Its own line again (guard-4719): these used to be DISCARDED, not deferred.
+    if [ "${#mergeable_ledger[@]}" -gt 0 ]; then
+      log "self-heal: + ${#mergeable_ledger[@]} partner append-only ledger(s) (merge=union) committed rather than discarded (g-115-13621)"
     fi
     # : an append-only store whose working copy LOST rows HEAD holds
     # (the stub a failed integrate leaves) is repaired before staging, or left
@@ -1901,11 +1989,18 @@ _selfheal_cross_agent_churn_remerge() {
         _heal_msg="chore($self): pre-merge churn + ${#mergeable_shared[@]} git-commutative shared ledger(s) (iteration-push self-heal, g-115-9744)"
       fi
     fi
+    # APPENDED, so every subject above keeps its asserted text (guard-695). No goal
+    # id here: goal-claim-commit-gate checks every id in a subject whose scope names
+    # none, so an id that a live session claims would refuse this commit on every
+    # OTHER box's heal.
+    if [ "${#mergeable_ledger[@]}" -gt 0 ]; then
+      _heal_msg="${_heal_msg} + ${#mergeable_ledger[@]} partner union ledger(s) committed, not discarded"
+    fi
     # : CAPTURE this commit's output instead of discarding it. `-q`
     # plus `2>/dev/null` threw away the only text that says WHY the commit
     # failed, and the caller's very next line names the dirty CROSS-AGENT paths
     # git listed — so two adjacent log lines read as one causal statement.
-    # Measured end to end 2026-09-18 on cc-03: the real refusal came from a
+    # Measured end to end 2026-09-18 on a fleet box: the real refusal came from a
     # pre-commit hook rejecting ONE line of THIS agent's own untracked
     # experience record, while all three named partner files were provably
     # mergeable (the self-heal says so one line earlier). Integrate deferred
@@ -1958,7 +2053,7 @@ _selfheal_cross_agent_churn_remerge() {
     # record this branch left, which made the single destructive arm of this
     # helper the one arm with no auditable trace. Three independent reasons the
     # loss is otherwise invisible AFTER the fact, all measured 2026-08-13 (zeta,
-    # hostname cc-02, uname -r 6.8.0-137-generic):
+    # uname -r 6.8.0-137-generic):
     #   1. the discarded content was never committed, so git history cannot show it;
     #   2. this line reported a COUNT and no paths, so the push log cannot either;
     #   3. the goal-record fingerprint of a reverted close (outcome_class survives,
@@ -2018,9 +2113,9 @@ _selfheal_cross_agent_churn_remerge() {
 # CONFLICT on the committed blobs first, and the step that would replace the
 # snapshot (commit the working copy, which own-cloud sync has already set to
 # origin's bytes) was never reached. Measured 2026-10-18/19 on
-# agents/<self>/experiential-index.yaml (merge=unspecified): zc-06 aborted 13 of
-# 13 real integrates this way (483 behind), cc-16 2 of 2, and cc-08, zc-08 and
-# cc-09 before them. Nothing retried differently, so the wedge could not clear.
+# agents/<self>/experiential-index.yaml (merge=unspecified): one box aborted 13 of
+# 13 real integrates this way (483 behind), a second box 2 of 2, and three more boxes
+# before them. Nothing retried differently, so the wedge could not clear.
 #
 # _ip_conflict_healable_paths: of the paths merge-tree named as conflicted, print
 # the ones the self-heal may take: tracked files inside THIS agent's own
@@ -2087,10 +2182,10 @@ _ip_defer_exit() {
 # path has been declared machine-local. A box whose HEAD still tracks it has two
 # outcomes at its next integrate, both measured 2026-09-28 (rb-12266):
 #   (a) the box wrote the file since the merge base: a modify/delete conflict
-#       that no retry clears, because the box keeps writing the file (zc-11
-#       wedged 15h; cc-10 on agents/alpha/experience-stats.spool.last-flush);
+#       that no retry clears, because the box keeps writing the file (one box
+#       wedged 15h; another on agents/alpha/experience-stats.spool.last-flush);
 #   (b) the file was clean: the merge deletes it from disk before it drained
-#       (zc-07 lost a 25-line spool).
+#       (a third box lost a 25-line spool).
 # Untracking it HERE, before the first merge, makes both sides deletions.
 # `git rm --cached` touches the index only, so the file stays on disk, (a)
 # cannot conflict and (b) cannot remove anything. This automates rb-12266's
@@ -2233,7 +2328,7 @@ _ip_untrack_upstream_ignored_deletions() {
   # UNTRACKED files UPSTREAM ignores are excluded first (no index write). The churn
   # self-heal commits untracked self-namespace files by the LOCAL rules, which lack
   # UPSTREAM's until this merge lands them, so a box lagging behind an untrack
-  # re-tracks the very file upstream untracked (measured on cc-10, 2026-09-28:
+  # re-tracks the very file upstream untracked (measured on a fleet box, 2026-09-28:
   # 782624ecb1 and 790c1000df each re-added an ignored spool).
   while IFS= read -r -d '' _p; do _untracked+=("$_p"); done \
     < <(git -C "$REPO" ls-files --others --exclude-standard -z 2>/dev/null)
@@ -2477,7 +2572,7 @@ fi
 # writer by construction — the sid IS the body — so the rationale does not reach
 # it. The shared branch remains the reducer's alone; this mode never touches it.
 #
-# MEASURED ON A REAL WORKER BOX before this was written (cc-07, uname -r
+# MEASURED ON A REAL WORKER BOX before this was written (uname -r
 # 6.8.0-136-generic, 2026-08-08), because the design's own blocking unknowns said
 # not to infer either from elsewhere: (1) push credentials — the Mind remote is
 # SSH (git@github.com:...), `git ls-remote` rc=0, so the box authenticates; note
@@ -2509,7 +2604,7 @@ fi
 # below and the stranded-depth alarm's duration. Hoisted above the alarm
 # (): it used to be derived AFTER it and consumed only by the
 # throttle, so the alarm could report "54 commits" but never "6.2 hours" — and
-# duration is what separates a busy iteration from a wedge. cc-06 sat at
+# duration is what separates a busy iteration from a wedge. One box sat at
 # AHEAD=54 (more than double the cap) for 6.2h with this alarm firing every
 # single iteration and nobody acting on it. The accumulation was NOT silent;
 # the count simply did not convey urgency the way an elapsed time does.

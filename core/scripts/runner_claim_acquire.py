@@ -31,11 +31,19 @@ workflow enforcement) with guard-399's remedy (write the bash path before an
 path: the caller runs it instead of interpreting an integer against prose.
 
 POLICY IS INHERITED, NOT INVENTED. rc=4 is the only refusal, exactly as
-start-phase-c.md already states; every other non-zero rc fails open. Notably
-rc=2 (bad usage) also fails open, because that is what the existing contract
-says — it is surfaced loudly in the reason string rather than silently promoted
-to a halt, since changing that policy is a separate decision from closing this
-hole.
+start-phase-c.md already states; every other non-zero rc fails open EXCEPT
+rc=2, which halts (below).
+
+RC=2 HALTS (2026-10-27, the decision this docstring once deferred). rc=2 is bad
+usage — no runner token, no agent, a bad argument — so the acquire never asked
+the backend and nothing is known about the claim. A worker Body on a fleet box ran the
+acquire BEFORE /start's runner-token triple-write, got rc=2, read `proceed`, and
+set RUNNING as a second reducer beside the live claim holder; within 20 minutes
+it had run the reducer-only stranded-claim sweep with --apply. Failing open is
+right for rc=1, a transient daemon fault (the incident above). It is wrong for
+rc=2: the fault is a step this caller skipped, re-running it fixes it, and the
+open direction runs a reducer with no claim. The HALT reason tells the caller
+exactly what to re-run, so a halt is never a dead end (the 2026-09-10 lesson).
 
 `decide()` is pure: no filesystem, environment, clock or subprocess, so every
 branch is reachable from a test without a daemon or a second machine
@@ -48,20 +56,24 @@ import sys
 PROCEED = "proceed"
 JOIN_AS_WORKER = "join-as-worker"
 REFUSE = "refuse"
+HALT = "halt"
 
 #: The ONLY exit code that refuses the autonomous start. Everything else
-#: fails open. See the module docstring — this mirrors start-phase-c.md
-#: rather than establishing new policy.
+#: fails open, except USAGE_RC. See the module docstring — this mirrors
+#: start-phase-c.md rather than establishing new policy.
 REFUSE_RC = 4
+
+#: Bad usage: the acquire never reached the backend. Halts (module docstring).
+USAGE_RC = 2
 
 
 def decide(rc, reducer_only=False):
     """Map a `runner-claim.sh acquire` exit code to a /start verdict.
 
     Returns ``(verdict, reason)``. ``verdict`` is always one of
-    :data:`PROCEED`, :data:`JOIN_AS_WORKER` or :data:`REFUSE`, so the caller
-    never has to handle an unmapped integer — which is precisely the gap that
-    stranded a paying member's agent.
+    :data:`PROCEED`, :data:`JOIN_AS_WORKER`, :data:`REFUSE` or :data:`HALT`, so
+    the caller never has to handle an unmapped integer — which is precisely the
+    gap that stranded a paying member's agent.
 
     ``reducer_only`` is the `/start --reducer-only` flag: it converts the
     peer-holds case from an automatic worker-join into a refusal.
@@ -81,6 +93,15 @@ def decide(rc, reducer_only=False):
         if reducer_only:
             return REFUSE, "a peer holds a live claim and --reducer-only was passed"
         return JOIN_AS_WORKER, "a peer holds a live claim — joining as a second body"
+
+    if rc == USAGE_RC:
+        return HALT, (
+            "acquire rc=2 never reached the backend, so this box holds NO claim; "
+            "do NOT set RUNNING or run any reducer step. If runner-claim.sh said "
+            "'no runner token', the runner-token triple-write was skipped or ran "
+            "after the acquire: run it now, then re-run the acquire and this "
+            "verdict ONCE. Any other cause, or a second halt: stop /start and "
+            "report this line")
 
     # Every other non-zero rc. rc=1 is the measured case: the daemon returned
     # an error / was unreachable. Failing open here is what keeps a transient

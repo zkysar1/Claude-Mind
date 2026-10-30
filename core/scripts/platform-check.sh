@@ -49,11 +49,11 @@
 #
 # ── WHY --machine EXISTS, AND WHY IT MATCHES ON *EITHER* SIGNAL () ──
 # --os is a COARSE gate: it filters correctly only when the target box is the
-# only one of its OS. Measured 2026-09-04 (alpha, cc-07):  must run on
-# cc-04, and cc-04 and cc-07 are BOTH Linux — so `--os linux` filters nothing and
+# only one of its OS. Measured 2026-09-04 (alpha):  must run on
+# one named box, and that box and another are BOTH Linux — so `--os linux` filters nothing and
 # the constraint stayed prose-only, which is invisible to the selector. That goal
-# was ranked #1-2 on cc-07 and burned a top-of-queue selection slot on three
-# separate Bodies (desktop-host 03:5x, cc-07 11:2x, cc-07 18:2x) before this
+# was ranked #1-2 on a fleet box and burned a top-of-queue selection slot on three
+# separate Bodies (desktop-host 03:5x, that box 11:2x, that box 18:2x) before this
 # flag existed.  hit the same wall from the other side and recorded it
 # verbatim: "platform-check.sh supports --os ONLY, no hostname predicate, and
 # building one would be speculative." That was correct at n=1. It is n=3 now
@@ -119,7 +119,7 @@ fi
 # classification, and a box that fails the machine test is already the answer.
 if [ -n "$WANT_MACHINE" ]; then
     # Hostnames are conventionally case-insensitive, and the live fleet mixes
-    # cases (cc-04 vs desktop-host), so fold both sides.
+    # cases (a Linux hostname vs a Windows one), so fold both sides.
     WANT_MACHINE="$(printf '%s' "$WANT_MACHINE" | tr '[:upper:]' '[:lower:]')"
 
     # Same separate-capture discipline as uname -s below: a detection FAILURE

@@ -8,7 +8,7 @@ the environment currently selects is reachable and round-trips a write:
 
 No head_bucket: HeadBucket needs s3:ListBucket on the bucket ROOT, which the
 scoped fleet identity is deliberately denied on the incumbent store (403
-measured 2026-09-11 from cc-13; guard-2203 -- a 403 there is zero signal
+measured 2026-09-11 from a fleet box; guard-2203 -- a 403 there is zero signal
 about the bucket). It would fail the very positive control this probe
 exists to provide, while put/head/get/delete under the env prefix succeed.
 

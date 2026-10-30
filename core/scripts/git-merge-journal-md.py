@@ -71,7 +71,7 @@ REFUSE above stands, on three grounds:
      heading + different body means two DIFFERENT events collapsed onto one
      key. "Three live agent-days" understated the sample and the shape:
      re-measured 2026-08-31 (g-115-4259) over every reachable agent-day on
-     cc-08, 1,533 of 20,941 headings (7.3%) are NOT minute-keyed, and 159 carry
+     a fleet box, 1,533 of 20,941 headings (7.3%) are NOT minute-keyed, and 159 carry
      NO minute component at all — ``## Consolidation — <date>`` (31),
      ``## Hippocampal Replay — <date> (g-N-N)``, ``## What landed``,
      ``## Changes Made``. Those come from aspirations-consolidate, replay and
@@ -84,7 +84,7 @@ REFUSE above stands, on three grounds:
   2. The cost of refusing is already bounded. Per the exit-1 contract above,
      markers wrap ONLY the diverging section and every other section still
      auto-unions, so a reader resolves one section, not a file.
-  3. It is NOT the class that wedged cc-06, though g-115-4253 bundled the two.
+  3. It is NOT the class that wedged a fleet box, though g-115-4253 bundled the two.
      There, an unknown basename left the path UNMERGED and aborted the entire
      integrate (54 commits, 6.2h). Here the driver always writes a resolvable
      annotated result. Same symptom word ("keeps conflicting"), different
@@ -98,7 +98,7 @@ The cited evidence was agents/omni/journal/2026/07/2026-07-31.md diverging with
 entries timed 03:12 and 03:20. journal-append.sh:143 emits
 ``## $(date +%H:%M) — Goal: <summary> (<goal-id>)`` unconditionally, so entries
 eight minutes apart carry DIFFERENT headings by construction and this driver
-unions them cleanly. omni's own file is unreadable from cc-08 too (no agents/omni
+unions them cleanly. omni's own file is unreadable from a fleet box too (no agents/omni
 on the filesystem; that peer declares no peer_world_path, and peer_retrieve's
 store list covers board/tree/conventions/JSONL — never agents/*/journal/), so
 the verdict rests on the writer's shape plus the reproduction below, NOT on

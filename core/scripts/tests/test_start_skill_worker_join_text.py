@@ -27,6 +27,10 @@ Checks, all on the file as shipped:
      day: this heuristic hit exactly the nine trimmed fragments plus two legitimate
      lines in OTHER skills, so it is scoped to this file, where the ceiling pressure
      that produced the cuts is highest.
+  3. INIT -- the cross-box join runs init-mind.sh after the session binding and before
+     the worker loop, and halts when it fails (g-115-13654, 2026-10-29: a worker never
+     runs /boot, so on a fresh box nothing pulled meta/ or world/'s marker and the first
+     SELECT died on goal-selector's `meta tier NOT READY`).
 """
 
 from __future__ import annotations
@@ -69,13 +73,42 @@ def test_cross_box_acquire_joins_as_a_worker_and_refuses_only_under_reducer_only
     step = _acquire_step(SKILL.read_text(encoding="utf-8"))
     assert "runner-claim-acquire-verdict.sh" in step, "the rc is read by hand again"
     # The words the skill branches on are the ones the script prints.
-    for verdict in (rca.PROCEED, rca.JOIN_AS_WORKER, rca.REFUSE):
+    for verdict in (rca.PROCEED, rca.HALT, rca.JOIN_AS_WORKER, rca.REFUSE):
         assert f"`{verdict}`" in step, f"no branch for the verdict {verdict!r}"
     join = step.index(f"`{rca.JOIN_AS_WORKER}`")
     refuse = step.index(f"`{rca.REFUSE}`")
     assert "run CW-pre..CW3" in step[join:refuse]
     assert "NOT a refusal" in step[join:refuse]
     assert refuse < step.index("Cannot start"), "the refusal must sit under `refuse`"
+
+
+_INIT = "bash core/scripts/init-mind.sh <agent-name>"
+
+
+def _init_problems(text: str) -> list[str]:
+    """What is wrong with the join's init step, or [] when it is right."""
+    start = text.index("**CW-pre")
+    join = text[start : text.index("**CW3**", start)]
+    if _INIT not in join:
+        return ["no step before the worker loop runs init-mind.sh"]
+    at = join.index(_INIT)
+    problems = []
+    if join.index("session-binding-write.sh") > at:
+        problems.append("init-mind.sh runs before the session is bound")
+    if "HALT on non-zero `CW06_RC`" not in join[at:]:
+        problems.append("a failed init does not halt the join")
+    return problems
+
+
+def test_cross_box_join_initializes_the_box_before_the_worker_loop() -> None:
+    assert _init_problems(SKILL.read_text(encoding="utf-8")) == []
+
+
+def test_init_check_fails_on_the_join_without_the_step() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    without = text.replace(_INIT, "")
+    assert without != text, "nothing was removed, so this control proves nothing"
+    assert _init_problems(without), "the check passes a join that never initializes the box"
 
 
 def test_no_sentence_is_cut_mid_clause() -> None:

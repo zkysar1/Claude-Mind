@@ -4,8 +4,8 @@ A RETIRED key is one the framework no longer reads, so any copy left in a
 node's front matter can only go stale. The set today is {"parent"}: a node's
 parent lives in the _tree.yaml index (``nodes.<key>.parent``), which is what
 every reader consults. The front-matter copy was hand-written, never updated
-when a node moved, and so drifted from the index. Measured 2026-09-29 (alpha,
-cc-08): 117 of 1,891 node files carried it, and no code path read it.
+when a node moved, and so drifted from the index. Measured 2026-09-29 (alpha):
+117 of 1,891 node files carried it, and no code path read it.
 
 ONE implementation serves every caller, so they cannot disagree about what
 "retired" means:

@@ -333,7 +333,7 @@ def cmd_copy(args) -> int:
     def _one(obj) -> tuple[str, int, dict | None]:
         """Process one object. Returns (outcome, bytes, error-or-None).
 
-        WHY THIS IS THREADED. Measured 2026-09-09 on cc-07 against the incumbent
+        WHY THIS IS THREADED. Measured 2026-09-09 on a fleet box against the incumbent
         store: the serial path runs at 19.1 objects/s -- one network round trip
         per object, latency-bound, not bandwidth-bound. The working set is 79,087
         objects, so a serial HEAD-only pass is ~69 min and a full GET+PUT copy is

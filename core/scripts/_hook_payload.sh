@@ -35,7 +35,7 @@
 #
 # WHY NOT THE WHOLE DOCUMENT. bash cannot parse JSON without a per-character loop, which costs more than the interpreter it replaces on
 # the payloads that matter (a Write carries the whole file). The prefix is a few hundred bytes whatever the body weighs.
-# COST (cc-09, bash 5, C locale, N=60 interleaved, load 9): over a bash that starts and exits (1.4 ms) the reader adds 1.9 ms for a 1 KB
+# COST (bash 5, C locale, N=60 interleaved, load 9): over a bash that starts and exits (1.4 ms) the reader adds 1.9 ms for a 1 KB
 # payload, 2.3 ms for 31 KB, 6.9 ms for 311 KB and 17.9 ms for 1 MB; the python line adds 15.0, 15.2, 16.2 and 17.3 ms over the same floor.
 # The pipe read is a fork of cat (bash's own read takes a pipe a byte at a time, 430 ms for 300 KB, _hook_eval.sh) and grows by about 10 ms
 # per MB, so the two meet near 1 MB. The largest payload among 105,703 tool calls in this box's transcripts is about 89 KB (a Read result

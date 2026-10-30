@@ -31,6 +31,7 @@ PROJECT_ROOT = CORE_SCRIPTS.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import hook_registry  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
 
 SHIM = CORE_SCRIPTS / "owncloud-push-on-write.sh"
@@ -368,7 +369,7 @@ GOVERNED_WRITE_MATCHERS = ("Write", "Edit", "MultiEdit")
 
 def _post_tool_use_groups():
     """matcher -> hooks[] map from .claude/settings.json PostToolUse."""
-    settings = json.loads(SETTINGS_JSON.read_text(encoding="utf-8"))
+    settings = hook_registry.effective_settings(json.loads(SETTINGS_JSON.read_text(encoding="utf-8")))
     groups = settings.get("hooks", {}).get("PostToolUse", [])
     return {g.get("matcher"): g.get("hooks", []) for g in groups}
 

@@ -866,7 +866,7 @@ _check_wedged_loop() {
     #        fail-closed-as-suppressed, which agrees with this function's
     #        fail-open-to-no-recovery contract rather than conflicting with it)
     # rc=1 deliberately covers "no running-session-id" and "no transcript":
-    # ABSENCE IS NOT EVIDENCE OF LIVENESS. Measured cc-02 2026-08-15 — only the
+    # ABSENCE IS NOT EVIDENCE OF LIVENESS. Measured 2026-08-15 — only the
     # box-RESIDENT agent has either, so treating absent as a suppression would
     # disable Path D everywhere except the one box, which is a deletion of
     # Path D rather than a narrowing. Same reasoning as the runner-token gate
@@ -874,7 +874,7 @@ _check_wedged_loop() {
     # genuine-wedge path, the costlier failure.
     #
     # Cost is a 400KB TAIL read, never a full parse — 1.6ms against a live
-    # 281MB transcript on cc-02 (21ms/60MB on cc-08), inside the hook budget.
+    # 281MB transcript on one box (21ms/60MB on another), inside the hook budget.
     # Stdout is CAPTURED, not discarded, so the age that caused a suppression
     # rides into the log line below (guard-3802: a suppressed alarm must carry
     # the severity it suppressed, or a suppression and a healthy run emit the
@@ -893,7 +893,7 @@ _check_wedged_loop() {
     # () treated EMPTY stdout as the error: _paths/_dt import at module
     # level, outside every try where main()'s belt-and-braces cannot reach them,
     # and Python exits 1 on a module-level exception — landing a broken import on
-    # the proceed-to-recovery branch. Measured cc-02 2026-08-15: one broken import
+    # the proceed-to-recovery branch. Measured 2026-08-15: one broken import
     # -> rc=1, 0 bytes, a LIVE agent recovered, traceback eaten by 2>/dev/null.
     # Round 2 — the fresh-eyes pass over round 1's OWN fix — measured that the
     # same class survived whenever the failure produced OUTPUT: a non-JSON message

@@ -40,6 +40,11 @@ scratch_citations so its firing rate can be counted from that log. A check
 that faulted is recorded as scratch_advisory_error, so a skip never counts as
 quiet. It never changes the rc.
 
+--pre-pass (g-115-13103). do_verify runs this gate once more, before the
+domain suite, when the suite is about to run. A refusal there is the refusal
+below, printed and logged the same way. Anything else returns 0 and prints and
+logs nothing, because the run after the suite logs the close's verdict.
+
 rc: 0 = pass / noop / override / gate error (fail-open, guard-142).  3 = REFUSED.
 Never 1: Python exits 1 on any uncaught exception, so a refusal on 1 would be
 indistinguishable from a crash or an unimportable module, and the caller would
@@ -272,6 +277,9 @@ def main(argv=None) -> int:
     ap.add_argument("--goal-json", default=None, help="goal record JSON path (tests)")
     ap.add_argument("--carriers-json", default=None,
                     help="carrier statuses {goal_id: status|null} (tests); see carrier_lookup")
+    ap.add_argument("--pre-pass", action="store_true",
+                    help="do_verify's check before the domain suite (g-115-13103): only a "
+                         "refusal prints or logs")
     args = ap.parse_args(argv)
     # Drain stdin FIRST: do_verify pipes the summary in, and an early return
     # below must not leave the writer on a closed pipe. Bytes decoded as UTF-8:
@@ -288,7 +296,8 @@ def main(argv=None) -> int:
     else:
         goal = load_goal(args.goal, args.source)
     if not goal:
-        _emit("error", args.goal, reason="goal record unavailable, fail-open")
+        if not args.pre_pass:
+            _emit("error", args.goal, reason="goal record unavailable, fail-open")
         return 0
 
     try:
@@ -299,8 +308,11 @@ def main(argv=None) -> int:
         result = evaluate(goal, note, roots=_roots(), probe=store_probe(),
                           carrier_status=carrier_lookup(args.carriers_json, args.goal_json))
     except Exception as e:  # our own fault: never a refusal (guard-142)
-        _emit("error", args.goal, reason=f"gate fault: {e}")
+        if not args.pre_pass:
+            _emit("error", args.goal, reason=f"gate fault: {e}")
         return 0
+    if args.pre_pass and (result["decision"] != "block" or args.override):
+        return 0  # the run after the suite logs this verdict
 
     fields = {"note_source": note_source, "problems": result.get("problems"),
               "warnings": result.get("warnings"), "reason": result.get("reason")}

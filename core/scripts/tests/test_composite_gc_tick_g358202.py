@@ -922,6 +922,8 @@ def test_a_runner_that_outlives_the_bound_is_stopped_and_announced(tmp_path):
     assert box.stamp.exists() and not box.lock.exists(), "a stopped runner must not leave the tick held"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="SKIPPED, not passed: a native Windows runner cannot ignore the TERM "
+                    "(measured: the SIG_IGN stub still exits at the bound, rc=124), so the KILL-after-grace path is unreachable")
 def test_a_runner_that_ignores_the_stop_signal_is_killed_after_the_grace(tmp_path):
     box = Box(tmp_path)
     _stopped_run(box, tmp_path, STUB_IGNORE_TERM=1, COMPOSITE_GC_TICK_KILL_GRACE_S=1)
@@ -931,6 +933,8 @@ def test_a_runner_that_ignores_the_stop_signal_is_killed_after_the_grace(tmp_pat
     assert "wall-clock bound (1 s" in posts[0][1] and "(rc=137)" in posts[0][1]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="SKIPPED, not passed: os.kill(pid, 9) is TerminateProcess on Windows "
+                    "(measured: the runner exits 9, never 137), so the 137 rule this test controls is unreachable")
 def test_a_kill_that_came_sooner_than_the_bound_is_not_blamed_on_it(tmp_path):
     """The control for the 137 rule: the OOM killer answers 137 too, and a post must not name the bound for it."""
     box = Box(tmp_path)

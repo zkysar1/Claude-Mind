@@ -30,7 +30,7 @@ WHY THE SPLIT (g-358-02 feasibility read — cited, not re-derived):
   world/guardrails.jsonl      1968 PUTs/day x  9.1MB = 17.97 GB/day, ~94%
 Every increment goes POST /v1/store/increment -> endpoints/store.py increment()
 -> file_locks.locked_rmw, a whole-file read-modify-write, which under own-cloud
-is a whole-object S3 GET+PUT. Re-verified 2026-08-15 (alpha, cc-07): the objects
+is a whole-object S3 GET+PUT. Re-verified 2026-08-15 (alpha): the objects
 measure 20.46MB / 9.37MB, within a few percent of the figures above, so the
 premise still holds (guard-3868 — a user-authorized goal's premise ages
 independently of its authorization).
@@ -205,7 +205,7 @@ def store_paths(kind, world_dir=None):
     rather than defensive. Under own-cloud the local tree is a read-through
     CACHE: a file materialises locally only once something has read it, so a
     `base.glob(...)` enumerates what THIS BOX HAPPENS TO HOLD, not what the
-    store contains. Measured 2026-08-16 (alpha, hostname cc-08, own-cloud) at
+    store contains. Measured 2026-08-16 (alpha, own-cloud) at
     this very directory: `list_dir(WORLD_DIR)` returned 62 `.jsonl` names and
     the local glob returned 60 — 4 present only in the store and 2 only on
     disk. That gap is why this is a UNION and not a replacement: a segment
@@ -547,7 +547,7 @@ def load_all_counters(world_dir=None):
     re-derivation this seam removes.
 
     MERGING IS COLLISION-FREE, AND THAT IS MEASURED RATHER THAN ASSUMED
-    (2026-08-17, alpha/cc-07, against the live stores): all 7712 reasoning-bank
+    (2026-08-17, alpha, against the live stores): all 7712 reasoning-bank
     ids carry the `rb-` prefix, all 3819 guardrail ids carry `guard-`, and the
     intersection of the two id sets is EMPTY. If a future store joins KINDS with
     an id space that is not disjoint from these, this function silently resolves

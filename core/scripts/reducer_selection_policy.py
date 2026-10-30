@@ -202,7 +202,7 @@ def is_reducer_only_row(row: dict, skill_is_reducer_only: bool = False) -> bool:
          of the bridge here; the caller owns the import and the caching.
 
     `executable_by_role` IS ON main AS OF 2026-09-03, superseding this
-    paragraph's earlier claim that it was not. Verified in-turn (echo, cc-03):
+    paragraph's earlier claim that it was not. Verified in-turn (echo):
     `git merge-base --is-ancestor e62c24033 origin/main` rc=0, `origin/main` is in
     `git branch -a --contains e62c24033`, `origin/main:core/scripts/_goal_fields.py`
     line 116 registers the field, a tree grep finds it in 6 files, and 60 goals

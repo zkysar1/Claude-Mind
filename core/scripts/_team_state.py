@@ -190,7 +190,7 @@ def load_rows_authoritative(world_dir) -> dict:
     g-115-2149): own-cloud's local shard mirror is conflict-skipped/frozen for
     PEER shards — a reader never writes a peer's shard, and the local-mirror sync
     CONFLICT-SKIPS divergent files (g-115-2163) — so plain ``load_rows`` returns
-    stale OR ABSENT peer rows (observed 2026-07-14 on cc-04: bravo/foxtrot local
+    stale OR ABSENT peer rows (observed 2026-07-14 on a fleet box: bravo/foxtrot local
     shards 7 days stale; echo/zeta shards absent locally but present + fresh on
     S3). Any consumer that decides coordination from that (the partner_in_flight
     double-claim guard) goes permanently blind. This is the SANCTIONED surgical
@@ -233,7 +233,7 @@ def load_rows_authoritative_with_provenance(world_dir):
     per-agent label to inspect, yet it is precisely the measured failure: on the
     S3-list error path the roster degrades to local names only, and the local
     mirror is documented above as dropping peer shards ENTIRELY (echo/zeta
-    absent locally but present and fresh on S3, cc-04 2026-07-14). Row-level
+    absent locally but present and fresh on S3, 2026-07-14). Row-level
     provenance is silent about an agent it never enumerated. Hence the separate
     ``roster`` field: it answers "is this peer set complete?", which is the
     question a negative conclusion actually rests on.
@@ -664,7 +664,7 @@ def make_clear_in_flight_modifier(agent_author: str, now_fn=None,
 
     So `--if-goal '  '` via the CLI PRESERVED a live row (the CAS declined) while
     `?if_goal=%20%20` via the daemon DESTROYED it — same intent, opposite
-    outcomes. Measured 2026-08-05 (alpha, cc-04, Linux 6.8.0-136-generic) against
+    outcomes. Measured 2026-08-05 (alpha, Linux 6.8.0-136-generic) against
     the two caller normalizations over a row holding a sibling goal:
 
         raw input      daemon       CLI

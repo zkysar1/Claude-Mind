@@ -575,7 +575,7 @@ doubt between framework and domain, pick domain.
     # AUTOMATIC TRIGGER for the non-hypothesis path. Record VALUE, not presence
     # (rb-1554): a retrieved pattern you did NOT apply records NOTHING.
     #
-    # SKIP entirely IF trivial_mode OR outcome_class == routine (no deliberation
+    # SKIP entirely IF outcome_class == routine (no deliberation
     # worth judging). Otherwise:
     Bash: cat agents/<agent>/session/retrieval-session.json   # may be absent
     IF file absent: SKIP this block
@@ -1218,9 +1218,8 @@ When sq-013 fires after goal completion:
    c. If no existing aspiration fits: invoke `/create-aspiration` with the discovery
       context (title, description, category) — skip to step 9 (log + increment)
 3. Read target aspiration: `bash core/scripts/aspirations-read.sh --id <target-asp-id>`
-4. Compute next goal ID: find max `g-NNN-NN` sequence in target's goals, increment by 1
+4. Leave `id` unset: step 6 allocates it.
 5. Build goal object:
-   - `id`: computed next goal ID
    - `title`: concise description of the discovered work
    - `description`: what was discovered and why it matters
    - `status`: `pending`
@@ -1229,15 +1228,13 @@ When sq-013 fires after goal completion:
    - `verification`: `outcomes` + `checks` + `preconditions`
    - `discovered_by`: the completed goal ID that triggered this spark
    - `discovery_type`: the classification from step 1
-   # `origin_signal` is gate-required — origin-signal-gate.py rejects
-   # agent-sourced goals without one. The mapping below codifies the
-   # discovery_type → origin_signal correspondence so future passes pick
-   # the right value without re-deriving it; the table is the single
-   # source of truth for sq-013-filed goals.
+   # `origin_signal` is gate-required (origin-signal-gate.py rejects agent-sourced
+   # goals without one); this table is the single source of truth for sq-013.
    - `origin_signal`: derive from `discovery_type` (use the prefix form with
      a short slug — typically `g-NNN-NN-<short-tag>` or the discovered work's
      identifier):
-       `requirement` | `dependency` | `fix`  → `"maintain:<tag>"` or `"unblock:<tag>"`
+       `dependency`                          → `"unblock:<tag>"` (others wait on it: never park)
+       `requirement` | `fix`                 → `"maintain:<tag>"` or `"unblock:<tag>"`
        `follow-up`   | `capability_gap`      → `"investigate:<tag>"` or `"idea:<tag>"`
        `opportunity`                         → `"idea:<tag>"`
 5.5. **Quality gate for project+ aspirations** (scope-aware goal addition):
@@ -1248,8 +1245,9 @@ When sq-013 fires after goal completion:
      - `verification.outcomes` MUST include meaningful success criteria (not just "task completed")
      - For `capability_gap` or `opportunity` discoveries: consider whether a companion
        test/verification goal should also be created (same pattern as Step 4c in create-aspiration)
-6. Add new goal to the target aspiration's `goals` array
-7. Pipe the updated aspiration JSON to: `bash core/scripts/aspirations-update.sh --source {source} <target-asp-id>`
+6. File it: `echo '<goal-json>' | bash core/scripts/aspirations-add-goal.sh --source {source} <target-asp-id>`
+   — the GATED writer; never `aspirations-update.sh` (bypasses the origin-signal and duplication gates).
+7. Take the new id and status from the response. `candidate` means intake parked it: never re-file.
 8. If discovery type is `dependency`: add new goal ID to `blocked_by` on dependent goals
 9. Log spark event: `echo '{"event":"spark","details":"sq-013: Goal <completed-id> discovered <type>: <title> → <target-asp-id>","date":"<today>"}' | bash core/scripts/evolution-log-append.sh`
 10. Increment `sparks_generated` on the spark question

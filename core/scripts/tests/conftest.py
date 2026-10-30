@@ -363,7 +363,7 @@ def _scrub_daemon_client_env():
     launching shell exported, while the test clients (urllib POSTs, wrapper
     subprocesses) send no header at all. On a box whose shell carries the
     variable, every fixture-backed test therefore fails 401 upstream of the code
-    under test. Measured on cc-03 2026-09-15: a scoped-suite run reported 432
+    under test. Measured on a fleet box 2026-09-15: a scoped-suite run reported 432
     failures with 1130 `missing or invalid bearer token` lines; the identical
     selection under `env -u MIND_API_TOKEN -u MIND_API_BIND -u MIND_API_PORT`
     failed 8 times with ZERO bearer lines, and 7 of those 8 were pre-existing

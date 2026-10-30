@@ -338,7 +338,7 @@ def own_shas(goal_id, shas, sha_goalid_owners):
     against a goal closing `completed` while its code never reaches the default
     branch; silently missing one of those is the failure a user actually sees.
 
-    MEASURED against the live estate 2026-08-16 (cc-07, 60 candidate repos,
+    MEASURED against the live estate 2026-08-16 (60 candidate repos,
     2,535 goals scanned): 17 unique (goal, sha) attributions across all report
     classes. 17 of 17 commits carried a parenthesized goal-id (so the
     no-goal-id population the caveat warns about is currently EMPTY, which is
@@ -1663,10 +1663,10 @@ def probe_sha_pull_request(sha, candidate_repos):
     and on a split repo every branch cut from `dev` contains everything already
     merged into `dev` — so the newest unrelated OPEN pull request off `dev`
     carries every recently-merged commit and, under the old rule, was named for
-    all of them. Per guard-6045 (measured by zeta on cc-02), open PR #439
+    all of them. Per guard-6045 (measured by zeta on a fleet box), open PR #439
     base=dev was named for four unrelated commits whose real merges were
     #426/#427/#429/#430. Two of those four were re-derived independently on
-    cc-08 before this fix and are the citations this change rests on: the
+    another box before this fix and are the citations this change rests on: the
     commit behind g-115-9029 is 912184bd, subject `fix(g-363-121): ... (#430)`,
     merged_at 2026-09-03T00:21:13Z, contained by origin/dev and absent from
     origin/main; the g-115-9025 flag resolved the same way. The other two are
@@ -1820,7 +1820,7 @@ def build_reachability_status(shas, candidate_repos, default_refs):
     question is how they drift apart.
 
     Runs only over the already-FLAGGED SHAs — a handful per run (1 on the
-    2026-08-12 fleet run, 3 on 2026-08-12 cc-08) — so its per-SHA fetch is
+    2026-08-12 fleet run, 3 on one box that day) — so its per-SHA fetch is
     affordable where it would not be across the ~7k scanned goals. That fetch is
     also load-bearing rather than incidental: the worker-ref namespace is NOT
     fetched by this sweep's own pre-probe, and without it a refs/workers/**
@@ -2230,7 +2230,7 @@ def main():
                          "sweep: the refs a fetch adds are OTHER boxes' pushes, "
                          "and skipping it reintroduces the g-115-2660 cross-box "
                          "false positive (a commit landed elsewhere reads as "
-                         "local-only). Measured cost of the fetch on cc-05: "
+                         "local-only). Measured cost of the fetch: "
                          "~24s across 57 repos, unaffected by --goal.")
     args = ap.parse_args()
 

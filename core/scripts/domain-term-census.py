@@ -62,7 +62,7 @@ So this census does NOT classify. It DERIVES, COUNTS, and REPORTS, and the
 deciding is outcome 4's job by design. What it gives a reviewer instead of a
 verdict is the per-source precision table, computed LIVE at every run (never
 hardcoded -- it is a property of the registries on the day you run it). Measured
-2026-09-20 (zeta, cc-02, Linux 6.8.0-139-generic, 3,304 in-scope files):
+2026-09-20 (zeta, Linux 6.8.0-139-generic, 3,304 in-scope files):
 
     source                  terms  median share   share<5%
     conventions/heading      1345          5.1%        49%

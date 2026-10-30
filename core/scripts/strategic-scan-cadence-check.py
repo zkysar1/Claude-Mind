@@ -12,7 +12,7 @@ conditional ("IF scan_due (goal_cadence, recurring_settling, OR time_cadence)
 THEN Skill(aspirations-strategic-scan)", core/config/aspirations-loop-digest.md
 L110-115). Nothing in bash read `last_strategic_scan` for a cadence decision, so
 the ritual starved exactly like the six cadences g-115-2984 rescued into the
-Phase 0.5e battery — measured 19.5h against a 4h cadence (alpha, cc-04,
+Phase 0.5e battery — measured 19.5h against a 4h cadence (alpha,
 2026-08-02). This script is the bash half; _cadence_registry registers it so the
 battery runs it in the ONE call that survives a compaction summary.
 
@@ -21,7 +21,7 @@ The alternative considered was "a bash gate at Phase 1.5 the orchestrator cannot
 abbreviate past". A bash call placed INSIDE an LLM-skippable block inherits the
 skippability, and the digest already contains the proof: L111/L113 wrap the phase
 in `execution-diary.sh phase-start/phase-end phase-1-strategic-scan`, a bash call
-whose whole purpose is to witness the phase. On cc-02 (zeta, 2026-08-02) the
+whose whole purpose is to witness the phase. On a fleet box (zeta, 2026-08-02) the
 stamp was 3.9h fresh — the scan demonstrably ran — and `phase-1-strategic-scan`
 appeared 0 times in 178 diary lines. The witness is as skippable as the witnessed.
 Only a gate reached from a call the LLM already makes unconditionally can help.

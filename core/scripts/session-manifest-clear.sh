@@ -86,6 +86,16 @@ for f in json.loads(snap.stdout).get("files", []):
 # last line of defense and must complete even if cross-agent cleanup errors.
 # Bash already exited 1 above if MIND_AGENT was unset, so the env read is safe.
 agent_name = os.environ["MIND_AGENT"]
+# in_flight is AGENT-keyed and the live claim holder owns it: recovering a worker
+# Body must not blank the live reducer's row (guard-2474 clause 1, 2026-10-27).
+try:
+    from reducer_self_fence import live_holder_elsewhere
+    holder = live_holder_elsewhere(agent_name, "core/scripts", Path(".env.local"))
+except Exception:
+    holder = None
+if holder:
+    print(f"kept: team-state in_flight ({agent_name}) belongs to the live reducer on {holder}")
+    sys.exit(0)
 # Direct call to team-state.py (not the team-state-clear-in-flight.sh wrapper):
 # the wrapper sources _platform.sh, but team-state.py self-reconfigures stdout
 # to UTF-8 and uses _paths.py for path resolution, so the wrapper adds a bash

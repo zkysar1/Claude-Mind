@@ -191,7 +191,7 @@ else:
         # and leave headroom. The prior hardcoded timeout=5 was BELOW this box's
         # actual wm-set latency, so the sentinel write raised TimeoutExpired on
         # EVERY invocation while the write itself was healthy. Measured 2026-09-21
-        # (alpha, cc-04): the same `wm-set.sh force_evolution_finalize` completes
+        # (alpha): the same `wm-set.sh force_evolution_finalize` completes
         # rc=0 in ~8.3s, and a scratch-slot positive control takes ~8.4s — so this
         # was never slot-specific and never a broken write, only a cap set under
         # the floor. Consequence while it stood: force_evolution_finalize could

@@ -127,7 +127,7 @@ else
     fi
     # TRANSPORT () — same dead shape as provision-from-vault.sh, fixed
     # the same way. The bare `ssh` here reached operator port 22, closed
-    # 2026-08-06 by ; measured on cc-07 2026-08-11 it times out. See
+    # 2026-08-06 by ; measured on a fleet box 2026-08-11 it times out. See
     # that script's TRANSPORT RESOLUTION block for the full reasoning, including
     # why inlining a wrapper's FLAGS cannot survive a transport change.
     #

@@ -317,3 +317,29 @@ def test_empty_and_missing_types_are_not_refusals():
     mod = _load_sms_module()
     for t in ("", None):
         assert not mod.is_refusal_type(t)
+
+
+# --------------------------------------------------------------------------
+# The alert-family log (2026-10-28): a world alert sweep sets the superseded
+# members of an alert family to skipped, a terminal status, so guard-1231 needs
+# its log registered here. Its refusal and run_summary rows must stay out.
+# --------------------------------------------------------------------------
+
+def test_alert_family_log_surfaces_supersessions_and_skips_the_rest(tmp_path):
+    md = tmp_path / "metrics"
+    md.mkdir()
+    wm = tmp_path / "wm"
+    wm.write_text("2026-10-28T00:00:00")
+    _write_log(md, "alert-family-supersession-metrics.jsonl", [
+        {"type": "alert_family_superseded", "goal_id": "g-9-1", "winner_id": "g-9-2",
+         "why": "a more urgent stage", "timestamp": "2026-10-28T05:00:00",
+         "source": "world", "aspiration_id": "asp-9", "agent": "alpha"},     # NEW apply
+        {"type": "alert_family_refused_stale_candidate", "goal_id": "g-9-3",
+         "reason": "status changed", "timestamp": "2026-10-28T05:00:00"},    # refusal -> out
+        {"type": "run_summary", "timestamp": "2026-10-28T05:00:00",
+         "planned": 2, "superseded": 1, "refused": 1, "deferred": 0},        # summary -> out
+    ])
+    out = _run(md, wm, "2026-10-28T10:00:00", extra=["--no-advance"])
+    assert out["new_mutations"] == 1, out
+    m = out["mutations"][0]
+    assert (m["goal_id"], m["sweep"]) == ("g-9-1", "alert-family"), m

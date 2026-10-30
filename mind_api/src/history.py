@@ -18,7 +18,7 @@ to "mirror _fileops.save_history exactly" — a claim that went three
 generations stale as _fileops gained gzip (2026-05-22), then caps+blacklist,
 then the CAS-delta store. Since the 2026-05-14 daemon-only cutover, that
 meant EVERY daemon store write full-copied multi-MB JSONLs uncompressed:
-measured 13.9GB of `.history/` growth in 4 days on one box (cc-04 disk
+measured 13.9GB of `.history/` growth in 4 days on one box (disk
 emergency, 2026-07-16). Delegation makes divergence structurally impossible.
 """
 from __future__ import annotations

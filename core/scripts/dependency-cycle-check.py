@@ -24,7 +24,7 @@ needed: that sweep scans `status=blocked`, and guard-1690 names precisely that
 filter as a DEAD ZONE — a goal set to `skipped` (or left `pending`) while
 holding a live `blocked_by` is invisible to precheck 0.5b.11 and 0.5b.12. This
 sweep therefore scans EVERY non-terminal goal regardless of status. Measured
-2026-08-09 (bravo, cc-05): 26 non-terminal goals carry edges, of which only a
+2026-08-09 (bravo): 26 non-terminal goals carry edges, of which only a
 minority are `status=blocked`, so folding the walk into the blocked-only sweep
 would have inherited a filter that hides most of the population.
 

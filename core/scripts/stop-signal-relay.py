@@ -8,7 +8,7 @@ RUNNING agent — injects one short imperative into the model's context via
 hookSpecificOutput.additionalContext.
 
 WHY THIS EXISTS (g-373-94, measured 2026-09-16T00:15-00:21Z on a live capped
-vessel; root cause located by bravo/cc-05 2026-09-22).
+vessel; root cause located by bravo 2026-09-22).
 
 The loop has exactly ONE consumption point for `stop-requested`:
 `.claude/skills/aspirations/SKILL.md` Phase -1.4, at the TOP of an iteration.

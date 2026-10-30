@@ -694,3 +694,390 @@ def test_drain_branch_runs_only_the_no_fetch_json_report():
 def test_framework_predicate_matches_the_shell_instrument():
     shell = set(re.findall(r"grep -c?E '(\^\(core/[^']+)'", CONSUME.read_text()))
     assert shell == {wrd.FRAMEWORK_RE.pattern}, (shell, wrd.FRAMEWORK_RE.pattern)
+
+
+# ======================= the tree to verify and the landing check (, unit g)
+#
+# The plan names the tree the real merges will produce, so it can be verified before the
+# merge commit deploys it; `--drain --landed` is the tail of the hand protocol, run after the
+# merges: HEAD holds every tip the plan cleared, no tip it refused, and every path outside
+# agents/ equals the tested tree. Each verdict below is asserted against the COMMITS the
+# merges made, not against file content a copy would have produced anyway (guard-5011).
+
+def _four_tips(fx):
+    """Cleared: sid-a then sid-b (clean). Refused: sid-conf (STOP, conflicts with main) and
+    sid-ph (CARRY, its content already reached main by another route)."""
+    ta = fx.tip("sid-a", {"docs/a.md": "a\n"}, when=DAY1)
+    tb = fx.tip("sid-b", {"docs/b.md": "b\n"}, when=DAY2)
+    fx.tip("sid-conf", {"f.txt": "a\nTIP\nc\n"}, when="2026-01-03T00:00:00Z")
+    fx.tip("sid-ph", {"p.txt": "same\n"}, when="2026-01-04T00:00:00Z")
+    fx.commit_main({"f.txt": "a\nMAIN\nc\n", "p.txt": "same\n"}, "main moves f.txt and lands p.txt")
+    return ta, tb
+
+
+def _save(fx, tmp_path, *extra, name="plan.json"):
+    """The plan through the shell with --save -> (path, the saved document)."""
+    path = tmp_path / name
+    r = fx.consume("--drain", "--save", str(path), *extra)
+    assert r.returncode == 0, r.stderr
+    return path, json.loads(path.read_text())
+
+
+def _landing(fx, path, *extra):
+    return fx.consume("--drain", "--landed", "--plan", str(path), "--json", *extra)
+
+
+def _merge(fx, *sids):
+    for sid in sids:
+        r = fx.consume("--merge", "refs/workers/alpha/" + sid)
+        assert r.returncode == 0, r.stderr + r.stdout
+
+
+def _sid(ref):
+    return ref.rsplit("/", 1)[1]
+
+
+def test_plan_names_the_cleared_and_refused_tips_and_the_tree_to_verify(fx):
+    ta, tb = _four_tips(fx)
+    plan = fx.plan()
+    pl = plan["planned"]
+    assert pl["pre"] == _git(fx.work, "rev-parse", "HEAD")
+    assert [(_sid(m["ref"]), m["tip"], m["verdict"]) for m in pl["merge"]] == [
+        ("sid-a", ta, "MERGE"), ("sid-b", tb, "MERGE")]
+    assert sorted((_sid(r["ref"]), r["verdict"]) for r in pl["refused"]) == [("sid-conf", "STOP"), ("sid-ph", "CARRY")]
+    by = _by_sid(plan)
+    # The tree to verify is the LAST cleared tip's chained preview: sid-b's already contains sid-a.
+    assert pl["tree"] == by["sid-b"]["preview"]["tree"] and pl["tree"] != by["sid-a"]["preview"]["tree"]
+    assert pl["verify_first"] is False
+
+
+def test_the_planned_tree_is_the_tree_the_real_merges_produce(fx):
+    fx.tip("sid-a", {"docs/a.md": "a\n"}, when=DAY1)
+    fx.tip("sid-b", {"docs/b.md": "b\n"}, when=DAY2)
+    planned = fx.plan()["planned"]["tree"]
+    _merge(fx, "sid-a", "sid-b")
+    assert _git(fx.work, "rev-parse", "HEAD^{tree}") == planned
+    # control: the first merge alone is NOT the planned tree, so the equality above pins the chain
+    assert _git(fx.work, "rev-parse", "HEAD~1^{tree}") != planned
+
+
+def test_nothing_cleared_means_no_planned_tree_and_no_planned_line(fx):
+    fx.tip("sid-conf", {"f.txt": "a\nTIP\nc\n"})
+    fx.commit_main({"f.txt": "a\nMAIN\nc\n"})
+    pl = fx.plan()["planned"]
+    assert pl["merge"] == [] and pl["tree"] is None and pl["verify_first"] is False
+    assert [r["verdict"] for r in pl["refused"]] == ["STOP"]
+    assert "planned merge:" not in fx.consume("--drain").stdout
+
+
+def test_a_daemon_surface_tip_marks_the_plan_verify_first_and_the_text_names_the_tree(fx):
+    fx.tip("sid-daemon", {"mind_api/src/new_mod.py": "x = 1\n"})
+    r = fx.consume("--drain")
+    assert r.returncode == 0, r.stderr
+    pl = fx.plan()["planned"]
+    assert pl["verify_first"] is True
+    line = next(l for l in r.stdout.split("\n") if l.startswith("planned merge:"))
+    assert pl["tree"] in line and "verify THIS tree" in line
+    assert r.stdout.rstrip("\n").split("\n")[-1].startswith("drain plan: 1 tip(s)")  # the summary stays last
+
+
+# ---- the tested-tree check: does a re-plan after a late arrival ride on the verification?
+
+def test_tested_tree_check_admits_a_late_tip_that_changes_nothing_outside_agents_and_refuses_one_that_does(fx):
+    fx.tip("sid-a", {"docs/a.md": "a\n"}, when=DAY1)
+    first = fx.plan()
+    assert "admission" not in first                      # the flag omitted: the check does not run
+    tested = first["planned"]["tree"]
+    fx.tip("sid-late", {"agents/alpha/changelog.jsonl": json.dumps({"id": "c1"}) + "\n"}, when=DAY2)
+    plan = fx.plan("--tested-tree", tested)
+    adm = plan["admission"]
+    assert adm["status"] == "equal" and adm["paths"] == [] and adm["tested"] == tested
+    assert plan["planned"]["tree"] != tested             # the late tip really changed the planned tree
+    assert "SAME content outside agents/" in fx.consume("--drain", "--tested-tree", tested).stdout
+    # the other branch, same tested tree: a late tip that changes code must read as differing
+    fx.tip("sid-code", {"core/x.py": "x = 1\n"}, when="2026-01-03T00:00:00Z")
+    adm2 = fx.plan("--tested-tree", tested)["admission"]
+    assert adm2["status"] == "differs" and adm2["paths"] == ["core/x.py"]
+    assert "DIFFERS from the tested tree" in fx.consume("--drain", "--tested-tree", tested).stdout
+
+
+def test_tested_tree_check_unresolvable_is_unmeasured_and_nothing_planned_is_na(fx):
+    tree = _git(fx.work, "rev-parse", "HEAD^{tree}")
+    adm = fx.plan("--tested-tree", tree)["admission"]
+    assert adm["status"] == "n/a" and adm["tested"] == tree
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    adm = fx.plan("--tested-tree", "no-such-tree")["admission"]
+    assert adm["status"] == "error" and adm["tested"] is None and "does not resolve" in adm["error"]
+    out = fx.consume("--drain", "--tested-tree", "no-such-tree").stdout
+    assert "tested-tree check: UNMEASURED" in out and "SAME content" not in out
+
+
+def test_an_option_shaped_name_is_never_handed_to_rev_parse(fx, monkeypatch):
+    calls, real = [], wrd.git
+    monkeypatch.setattr(wrd, "git", lambda *a, **k: (calls.append(a), real(*a, **k))[1])
+    assert wrd.resolve_tree(str(fx.work), "--output=/tmp/should-not-exist") is None
+    assert calls == []                                    # refused before any git call, not merely failed by git
+    assert wrd.resolve_tree(str(fx.work), "HEAD") == _git(fx.work, "rev-parse", "HEAD^{tree}")
+    assert len(calls) == 1
+
+
+# ---- the landing check
+
+def test_landed_as_planned_after_the_real_merges(fx, tmp_path):
+    ta, tb = _four_tips(fx)
+    path, saved = _save(fx, tmp_path)
+    _merge(fx, "sid-a", "sid-b")
+    r = _landing(fx, path)
+    res = json.loads(r.stdout)
+    assert r.returncode == 0 and res["verdict"] == "LANDED AS PLANNED" and res["reasons"] == []
+    assert (res["merge_landed"], res["merge_total"], res["refused_total"], res["refused_merged"]) == (2, 2, 2, [])
+    assert res["code"]["status"] == "equal" and res["code"]["non_agents"] == []
+    assert res["tested"] == saved["planned"]["tree"] and res["head"] == _git(fx.work, "rev-parse", "HEAD")
+    # the product is a pair of merge commits whose second parents are the cleared tips (guard-5011)
+    assert _git(fx.work, "rev-parse", "HEAD^2") == tb and _git(fx.work, "rev-parse", "HEAD~1^2") == ta
+    text = fx.consume("--drain", "--landed", "--plan", str(path))
+    last = text.stdout.rstrip("\n").split("\n")[-1]
+    assert text.returncode == 0 and last.startswith(
+        "drain landed: LANDED AS PLANNED | planned tips merged 2/2 | refused tips merged 0/2 | "
+        "paths outside agents/ differing from the tested tree: 0 | subtrees core=EQUAL .claude=EQUAL mind_api=EQUAL "
+        "CLAUDE.md=EQUAL conftest.py=EQUAL pytest.ini=EQUAL | agents paths differing: 0 | HEAD ")
+
+
+def test_a_cleared_tip_that_was_not_merged_is_not_as_planned_and_its_path_differs(fx, tmp_path):
+    ta, tb = _four_tips(fx)
+    path, _ = _save(fx, tmp_path)
+    _merge(fx, "sid-a")                                   # sid-b is skipped
+    r = _landing(fx, path)
+    res = json.loads(r.stdout)
+    assert r.returncode == 1 and res["verdict"] == "NOT AS PLANNED"
+    assert [x["code"] for x in res["reasons"]] == ["tip-not-landed", "code-differs"]
+    assert (res["merge_landed"], res["merge_total"]) == (1, 2)
+    assert res["code"]["non_agents"] == ["docs/b.md"]
+    assert tb[:12] in res["reasons"][0]["text"]
+    # the subtree evidence line shows which subtree differs: docs/ is no code subtree, so none does
+    assert "DIFFER" not in fx.consume("--drain", "--landed", "--plan", str(path)).stdout.split("\n")[-2]
+
+
+def test_a_refused_tip_that_was_merged_is_flagged_but_one_origin_main_holds_is_not(fx, tmp_path):
+    _four_tips(fx)
+    path, _ = _save(fx, tmp_path)
+    _merge(fx, "sid-a", "sid-b", "sid-ph")                # sid-ph is a CARRY phantom: no content changes
+    res = json.loads(_landing(fx, path).stdout)
+    assert res["verdict"] == "NOT AS PLANNED" and res["refused_merged"] == ["refs/workers/alpha/sid-ph"]
+    assert [x["code"] for x in res["reasons"]] == ["refused-tip-merged"]
+    assert res["code"]["status"] == "equal"               # the code comparison alone calls this clean
+    # control: the same tip once origin/main also holds it (it arrived by a pull) is not the reducer's act
+    _git(fx.work, "push", "-q", "origin", "main")
+    res2 = json.loads(_landing(fx, path).stdout)
+    assert res2["verdict"] == "LANDED AS PLANNED" and res2["refused_merged"] == []
+
+
+def test_agents_churn_and_a_held_ledger_differ_legitimately_but_a_code_fix_forward_does_not(fx, tmp_path):
+    fx.tip("sid-a", {"docs/a.md": "a\n"}, when=DAY1)
+    path, _ = _save(fx, tmp_path)
+    _merge(fx, "sid-a")
+    fx.commit_main({"agents/alpha/changelog.jsonl": json.dumps({"id": "c1"}) + "\n"}, "own churn")
+    fx.commit_main({"agents/alpha/aspirations.jsonl": json.dumps({"id": "asp-1"}) + "\n"}, "a ledger held at HEAD")
+    res = json.loads(_landing(fx, path).stdout)
+    assert res["verdict"] == "LANDED AS PLANNED"
+    assert res["code"]["agents"] == ["agents/alpha/aspirations.jsonl", "agents/alpha/changelog.jsonl"]
+    assert "agents paths differing: 2" in fx.consume("--drain", "--landed", "--plan", str(path)).stdout
+    # the one variable: a fix-forward on a code path after the merge
+    fx.commit_main({"core/fix.py": "y = 2\n"}, "fix-forward, never part of the tested tree")
+    r = _landing(fx, path)
+    res = json.loads(r.stdout)
+    assert r.returncode == 1 and [x["code"] for x in res["reasons"]] == ["code-differs"]
+    assert res["code"]["non_agents"] == ["core/fix.py"]
+    assert "core=DIFFER" in fx.consume("--drain", "--landed", "--plan", str(path)).stdout
+
+
+def test_a_head_that_left_the_planned_line_is_not_as_planned(fx, tmp_path):
+    fx.commit_main({"x.txt": "x\n"}, "a commit the plan's HEAD is")
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    path, _ = _save(fx, tmp_path)
+    _git(fx.work, "reset", "-q", "--hard", "HEAD~1")      # HEAD no longer contains the plan's HEAD
+    res = json.loads(_landing(fx, path).stdout)
+    assert res["verdict"] == "NOT AS PLANNED" and "pre-not-ancestor" in [x["code"] for x in res["reasons"]]
+
+
+def test_an_unusable_plan_is_unmeasured_never_landed(fx, tmp_path):
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    path, saved = _save(fx, tmp_path)
+    _merge(fx, "sid-a")
+    assert json.loads(_landing(fx, path).stdout)["verdict"] == "LANDED AS PLANNED"   # the control: the plan itself is fine
+    pl = saved["planned"]
+    cases = {
+        "no-block": {k: v for k, v in saved.items() if k != "planned"},
+        "bad-pre": dict(saved, planned=dict(pl, pre="nothex")),
+        "bad-row": dict(saved, planned=dict(pl, merge=[{"ref": "refs/heads/main", "tip": "a" * 40}])),
+        "not-a-list": dict(saved, planned=dict(pl, refused="none")),
+        "no-tree": dict(saved, planned=dict(pl, tree=None)),   # tips cleared, nothing to compare them with
+        "head-moved": dict(saved, head_moved=True),
+        "an-array": [1, 2],
+    }
+    for name, doc in cases.items():
+        p = tmp_path / ("bad-%s.json" % name)
+        p.write_text(json.dumps(doc))
+        r = _landing(fx, p)
+        assert r.returncode == 2 and json.loads(r.stdout)["verdict"] == "UNMEASURED", name
+    garbage = tmp_path / "garbage.json"
+    garbage.write_text("not json")
+    for p in (garbage, tmp_path / "missing.json"):
+        r = _landing(fx, p)
+        assert r.returncode == 2 and "REFUSED" in r.stderr and r.stdout.strip() == "", p.name
+
+
+def test_a_tip_the_repo_cannot_read_is_unmeasured_not_landed_and_not_unlanded(fx, tmp_path):
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    path, saved = _save(fx, tmp_path)
+    _merge(fx, "sid-a")
+    ghost = dict(ref="refs/workers/alpha/ghost", tip="a" * 40, verdict="MERGE")
+    doc = dict(saved, planned=dict(saved["planned"], merge=saved["planned"]["merge"] + [ghost]))
+    (tmp_path / "ghost.json").write_text(json.dumps(doc))
+    r = _landing(fx, tmp_path / "ghost.json")
+    res = json.loads(r.stdout)
+    assert r.returncode == 2 and res["verdict"] == "UNMEASURED"
+    assert [x["code"] for x in res["reasons"]] == ["tip-unreadable"] and (res["merge_landed"], res["merge_total"]) == (1, 2)
+
+
+def test_tested_tree_override_beats_the_plans_tree_and_an_unresolvable_one_is_unmeasured(fx, tmp_path):
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    path, saved = _save(fx, tmp_path)
+    _merge(fx, "sid-a")
+    assert json.loads(_landing(fx, path).stdout)["verdict"] == "LANDED AS PLANNED"
+    pre_tree = _git(fx.work, "rev-parse", saved["planned"]["pre"] + "^{tree}")
+    r = _landing(fx, path, "--tested-tree", pre_tree)        # an input on which the default and the override MUST disagree
+    res = json.loads(r.stdout)
+    assert r.returncode == 1 and res["tested"] == pre_tree and res["code"]["non_agents"] == ["docs/a.md"]
+    assert _landing(fx, path, "--tested-tree", saved["planned"]["tree"]).returncode == 0
+    r = _landing(fx, path, "--tested-tree", "no-such-tree")
+    assert r.returncode == 2 and [x["code"] for x in json.loads(r.stdout)["reasons"]] == ["tested-unresolved"]
+
+
+def test_nothing_cleared_lands_vacuously_and_says_it_compared_nothing(fx, tmp_path):
+    fx.tip("sid-conf", {"f.txt": "a\nTIP\nc\n"})
+    fx.commit_main({"f.txt": "a\nMAIN\nc\n"})
+    path, saved = _save(fx, tmp_path)
+    assert saved["planned"]["merge"] == [] and saved["planned"]["tree"] is None
+    r = fx.consume("--drain", "--landed", "--plan", str(path))
+    last = r.stdout.rstrip("\n").split("\n")[-1]
+    assert r.returncode == 0 and "planned tips merged 0/0" in last and "differing from the tested tree: not compared" in last
+
+
+def test_a_failed_diff_is_an_error_never_equal(fx):
+    cc = wrd.code_check(str(fx.work), "0" * 40, "HEAD")
+    assert cc["status"] == "error" and cc["error"] and cc["non_agents"] == []
+    doc = {"planned": {"pre": _git(fx.work, "rev-parse", "HEAD"), "merge": [], "refused": [], "tree": "0" * 40,
+                       "verify_first": False}}
+    res = wrd.landed(str(fx.work), doc)
+    assert res["verdict"] == "UNMEASURED" and [x["code"] for x in res["reasons"]] == ["tested-unresolved"]
+
+
+def test_landed_outside_a_repository_is_unmeasured(tmp_path):
+    doc = {"planned": {"pre": "a" * 40, "merge": [], "refused": [], "tree": None, "verify_first": False}}
+    res = wrd.landed(str(tmp_path), doc)
+    assert res["verdict"] == "UNMEASURED" and [x["code"] for x in res["reasons"]] == ["head-unresolved"]
+
+
+def test_landing_check_is_read_only_and_never_reaches_the_network(fx, tmp_path):
+    _four_tips(fx)
+    path, _ = _save(fx, tmp_path)
+    _merge(fx, "sid-a", "sid-b")
+
+    def snap():
+        return {
+            "head": _git(fx.work, "rev-parse", "HEAD"),
+            "refs": _git(fx.work, "for-each-ref", "--format=%(refname) %(objectname)"),
+            "status": _run(["git", "-C", str(fx.work), "status", "--porcelain=v1", "-z", "-uall"]).stdout,
+            "index": _git(fx.work, "ls-files", "-s"),
+            "merge_head": (Path(fx.work) / ".git" / "MERGE_HEAD").exists(),
+        }
+    before = snap()
+    fx.origin.rename(fx.origin.with_name("origin-moved.git"))   # a fetch or a push would now fail
+    for extra in ([], ["--json"]):
+        r = fx.consume("--drain", "--landed", "--plan", str(path), *extra)
+        assert r.returncode == 0, r.stderr
+    assert snap() == before and before["merge_head"] is False
+
+
+# ---- --save and the shell flags
+
+def test_save_writes_the_plan_that_was_printed_and_the_text_names_the_file(fx, tmp_path):
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    path = tmp_path / "sub" / "plan.json"
+    path.parent.mkdir()
+    r = fx.consume("--drain", "--json", "--save", str(path))
+    assert r.returncode == 0, r.stderr
+    printed, saved = json.loads(r.stdout), json.loads(path.read_text())
+    assert printed.pop("saved_to") == str(path) and "saved_to" not in saved and printed == saved
+    assert [p.name for p in path.parent.iterdir()] == ["plan.json"]               # no temp file left behind
+    text = fx.consume("--drain", "--save", str(path))
+    lines = text.stdout.rstrip("\n").split("\n")
+    assert "plan saved: %s" % path in text.stdout and lines[-1].startswith("drain plan: 1 tip(s)")
+
+
+def test_a_plan_that_cannot_be_saved_still_prints_and_exits_2(fx, tmp_path):
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    r = fx.consume("--drain", "--save", str(tmp_path / "no-such-dir" / "p.json"))
+    assert r.returncode == 2 and "NOT SAVED" in r.stderr
+    assert "drain plan: 1 tip(s)" in r.stdout and "plan saved:" not in r.stdout
+
+
+def test_landed_without_a_plan_file_is_refused(fx):
+    r = fx.consume("--landed")
+    assert r.returncode == 1 and "needs --plan" in r.stdout + r.stderr
+
+
+def test_help_mentions_the_landing_check_and_the_save_flag():
+    r = _run([BASH, CONSUME.as_posix(), "--help"])
+    assert r.returncode == 0 and "--landed" in r.stdout and "--save" in r.stdout and "--tested-tree" in r.stdout
+
+
+def test_landed_branch_reads_only_the_plan_and_the_repository():
+    src = CONSUME.read_text()
+    m = re.search(r'^if \[ "\$DO_LANDED" = 1 \]; then\n(.*?)^fi$', src, re.S | re.M)
+    assert m, "landed branch not found"
+    body = m.group(1)
+    assert "DRAIN_PY" in body and "landed" in body
+    for forbidden in ("fetch", "--check", "--merge", "--retire", "--carry", "git -C", "push", "--no-fetch --json"):
+        assert forbidden not in body, forbidden
+    # the parser turns the fetch off for it, so the top-of-script fetch cannot run first
+    assert re.search(r"--landed\)\s+DO_LANDED=1; DO_FETCH=0;", src)
+
+
+def test_a_held_tip_is_refused_in_the_plan_and_a_hand_merge_of_it_is_flagged(fx, tmp_path):
+    clean = fx.tip("sid-a", {"docs/a.md": "a\n"}, when=DAY1)
+    fx.tip("sid-held", {"docs/h.md": "h\n"}, when=DAY2)
+    doc = fx.report()
+    for row in doc["refs"]:
+        if row["sid"] == "sid-held":
+            row.update(carry="held", carry_owner_goal="g-9-9")
+    plan = wrd.build_plan(str(fx.work), doc, str(AUDIT_PY))
+    assert [(_sid(r["ref"]), r["verdict"]) for r in plan["planned"]["refused"]] == [("sid-held", "HELD")]
+    assert [m["tip"] for m in plan["planned"]["merge"]] == [clean]
+    path = tmp_path / "held-plan.json"
+    path.write_text(json.dumps(plan))
+    _merge(fx, "sid-a", "sid-held")
+    res = json.loads(_landing(fx, path).stdout)
+    assert res["verdict"] == "NOT AS PLANNED" and res["refused_merged"] == ["refs/workers/alpha/sid-held"]
+
+
+def test_a_stronger_finding_outranks_an_unmeasured_one(fx, tmp_path):
+    fx.tip("sid-a", {"docs/a.md": "a\n"})
+    path, saved = _save(fx, tmp_path)                     # sid-a is never merged
+    moved = tmp_path / "moved.json"
+    moved.write_text(json.dumps(dict(saved, head_moved=True)))
+    res = json.loads(_landing(fx, moved).stdout)
+    codes = [x["code"] for x in res["reasons"]]
+    assert codes[0] == "plan-head-moved" and "tip-not-landed" in codes   # the unmeasured reason comes FIRST
+    assert res["verdict"] == "NOT AS PLANNED"
+
+
+def test_a_comparison_that_could_not_run_is_unmeasured_and_rendered_as_not_compared(fx, monkeypatch):
+    doc = {"planned": {"pre": _git(fx.work, "rev-parse", "HEAD"), "merge": [], "refused": [],
+                       "tree": _git(fx.work, "rev-parse", "HEAD^{tree}"), "verify_first": False}}
+    monkeypatch.setattr(wrd, "code_check", lambda *a: {"status": "error", "error": "boom", "non_agents": [],
+                                                       "agents": [], "subtrees": []})
+    res = wrd.landed(str(fx.work), doc)
+    assert res["verdict"] == "UNMEASURED" and [x["code"] for x in res["reasons"]] == ["code-unmeasured"]
+    assert "differing from the tested tree: not compared" in wrd.render_landed(res)[-1]

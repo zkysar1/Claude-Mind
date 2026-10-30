@@ -12,7 +12,7 @@ and writes nothing except the input files. It never writes a verdict.
 It also writes the outcome_note alone, for check 1's q4 sample (q4-provenance-sample.sh).
 The artifact file is the wrong input for q4, which grades each claim by its citations: a
 commit message is prose that cites nothing, and a diff header names a/ and b/ paths that no
-session can fetch. Run on g-375-44's own artifact file (hostname cc-14, 2026-10-04), q4
+session can fetch. Run on g-375-44's own artifact file (2026-10-04), q4
 reported missing-citation on commit-message prose and decorative-citation on the diff
 headers, and on the note alone neither.
 

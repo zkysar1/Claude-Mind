@@ -42,7 +42,9 @@ and outside the change (nothing the test reaches names a changed file). The
 verdict and the exit code stay FAIL, because the tests did fail; the triage
 block says whether run-full-suite-after-deep-code.md criterion (a) accepts the
 FAIL anyway. Every label fails closed: what the triage cannot establish reads
-as not met.
+as not met. A FAIL that qualifies has first run the selection's main()-style
+files through run-invisible-suites.sh, as a PASS does; one that is red or did
+not run denies the fast tier.
 
 ── SELECTION IS A PATH-REFERENCE MAP, NOT AN IMPORT GRAPH ─────────────────────
 This repo's tests mostly do NOT import the code under test — they invoke wrappers
@@ -522,14 +524,47 @@ def main() -> int:
         return 1
     result["verdict"] = "FAIL"
     result["reason"] = f"pytest exited {rc}"
+    announced = False
     if args.triage:
+        if not args.json:
+            # The triage is minutes (two pytest arms, a worktree add, the queue reads): say
+            # FAIL now, so a caller that stops waiting still has the verdict ().
+            print(_verdict_line(result), flush=True)
+            announced = True
         result["triage"] = _triage_fail(log_text, log_path, changed + dropped,
                                         args.since, agent, args.timeout)
+        zero = result["zero_test_files"]
+        if zero and result["triage"].get("qualifies"):
+            # A FAIL that qualifies owes what a PASS runs: pytest collects 0 tests
+            # from a main()-style file, so the pytest half never touched it
+            # (). Only a qualifying FAIL pays; any other is already
+            # sent to the full tier.
+            tri = result["triage"]
+            result["zero_test_delegated"] = True
+            try:
+                zrc, zout = run_invisible_delegation(zero, args.timeout)
+            except subprocess.TimeoutExpired:
+                zrc, zout = None, ""
+            result["zero_test_result"] = zout
+            files = f"{len(zero)} main()-style file(s) in the selection ({', '.join(zero)})"
+            if zrc == 0:
+                tri["reason"] += f"; {files} passed run-invisible-suites.sh"
+            else:
+                tri["qualifies"] = False
+                if zrc is None:
+                    how = f"timed out in run-invisible-suites.sh after {args.timeout}s and were not run"
+                elif zrc == 1:
+                    how = "FAILED run-invisible-suites.sh"
+                else:
+                    how = f"were NOT RUN: run-invisible-suites.sh exited {zrc}"
+                tri["reason"] = f"{files} {how}"
+            if zout:
+                tail += "\n" + zout
     else:
         result["reason"] += (" — re-run with --triage to label each red: pre-existing, "
                              "owned, outside the change (run-full-suite-after-deep-code.md, "
                              "criterion (a))")
-    _emit(result, args.json, tail)
+    _emit(result, args.json, tail, verdict_printed=announced)
     return 1
 
 
@@ -613,11 +648,16 @@ def _module_skip_files(selected, log_text: str) -> list:
     return sorted(hits)
 
 
-def _emit(result: dict, as_json: bool, tail: str = "") -> None:
+def _verdict_line(result: dict) -> str:
+    return f"VERDICT: {result['verdict']} — {result['reason']}"
+
+
+def _emit(result: dict, as_json: bool, tail: str = "", verdict_printed: bool = False) -> None:
     if as_json:
         print(json.dumps(result, indent=2))
         return
-    print(f"VERDICT: {result['verdict']} — {result['reason']}")
+    if not verdict_printed:
+        print(_verdict_line(result))
     print(f"  changed: {result['changed_count']} file(s)  "
           f"selected: {result['selected_count']} of {result['corpus_count']} "
           f"({result['selected_share_pct']}% of corpus)")

@@ -8,8 +8,8 @@
 # <agent>/session/loop-stall-warnings.jsonl. Aspirations-precheck Phase 0.5a
 # (or a downstream consumer) reads that file to feed reflection.
 #
-# Intended usage: recurring goal (interval_hours: 0.25) OR direct invocation
-# during debugging. Idempotent — repeated runs may append duplicate entries
+# Intended usage: recurring goal (, interval_hours: 2.67) OR direct
+# invocation during debugging. Idempotent — repeated runs may append duplicate entries
 # for the same stall streak; consumers dedupe by (sid, first_block_ts).
 #
 # Parameters (env overrides):
@@ -73,7 +73,7 @@ log_path, thr_s, win_s, proj_root, world_dir = sys.argv[1], int(sys.argv[2]), in
 # 2026-08-04 by ) emits `BLOCK gate=worker-net sid=... agent=...`
 # (:484 and :388 as of 2026-08-10 — cites drift; grep `BLOCK ` in stop-hook.sh).
 # A pattern requiring `sid=` immediately after `BLOCK` matched zero of the latter
-# — measured on cc-07 2026-08-06: 3 BLOCK rows in the log, 0 matched, while a
+# — measured on a fleet box 2026-08-06: 3 BLOCK rows in the log, 0 matched, while a
 # synthetic old-format row matched fine. That blindness is one-directional and
 # therefore worse than a plain parse miss: pat_allow below tolerates intervening
 # fields, so a worker-net ALLOW could CLEAR a streak that worker-net BLOCKs could
@@ -100,7 +100,14 @@ pat_block = re.compile(
 # Clearing the runner's streak on an observer ALLOW would hide real stalls.
 pat_allow = re.compile(r"^(?P<ts>\S+) ALLOW .*?sid=(?P<sid>\S+).*? agent=(?P<agent>\S+)")
 
-streaks = {}  # agent -> {sid, count, first_ts, last_ts}. Keyed by agent, scoped by sid.
+# A whole-field `gate=` tag marks a BLOCK written by one of stop-hook.sh's gate
+# branches (worker-net, stop-unfinished). Every one of them `exit 0`s BEFORE the
+# trailing-text detector runs, so the detections ledger read below can never hold
+# a row for it. The one untagged writer (the main path) is the only BLOCK the
+# ledger can vouch for. Pinned by test_stop_hook_analyze_gated_streaks.py ().
+pat_gate = re.compile(r"\sgate=(?P<gate>\S+)")
+
+streaks = {}  # agent -> {sid, count, first_ts, last_ts, gates}. Keyed by agent, scoped by sid.
 warnings = {}
 
 with open(log_path, "r", errors="replace") as f:
@@ -112,12 +119,16 @@ with open(log_path, "r", errors="replace") as f:
                 ts = datetime.fromisoformat(ts_s)
             except ValueError:
                 continue
+            gate = pat_gate.search(line)
             s = streaks.get(agent)
             if s and s["sid"] == sid and (ts - s["first_ts"]) <= timedelta(seconds=win_s):
                 s["count"] += 1
                 s["last_ts"] = ts
+                if gate:
+                    s["gates"].add(gate.group("gate"))
             else:
-                s = {"sid": sid, "count": 1, "first_ts": ts, "last_ts": ts}
+                s = {"sid": sid, "count": 1, "first_ts": ts, "last_ts": ts,
+                     "gates": {gate.group("gate")} if gate else set()}
             streaks[agent] = s
             if s["count"] >= thr_s:
                 warnings[agent] = dict(s)
@@ -135,8 +146,14 @@ with open(log_path, "r", errors="replace") as f:
 # FRESHNESS_SEC of now). Prevents rediscovery of days-old streaks from a
 # long-lived .stop-hook-log. Observed 2026-04-20: a warning with
 # detected_at=2026-04-20T08:31 referenced first_block_ts=2026-04-17T12:30,
-# three days stale. Default 3600s (1h); set FRESHNESS_SEC=0 to disable.
-freshness_sec = int(os.environ.get("FRESHNESS_SEC", "3600"))
+# three days stale. Default 43200s (12h); set FRESHNESS_SEC=0 to disable.
+#
+# The window has to COVER the caller's cadence, or the gap between two runs is
+# blind (): the only caller, , runs every 2.67h, so the former
+# 1h default observed 37.5% of the timeline. 12h is 4.5 intervals, so a run or two
+# lost to scheduling still overlaps. Re-reading a streak is harmless: the write
+# below dedupes on (sid, first_block_ts).
+freshness_sec = int(os.environ.get("FRESHNESS_SEC", "43200"))
 if freshness_sec > 0:
     now_dt = datetime.now()
     for agent in list(warnings.keys()):
@@ -146,12 +163,17 @@ if freshness_sec > 0:
 
 # False-positive suppression (): cross-reference each BLOCK streak
 # against world/loop-death-detections.jsonl. The trailing-text-detector
-# (invoked by stop-hook.sh) writes a record there ONLY when severity=high
-# (real text-end stall pattern detected in transcript). Sleep-cycle BLOCKs
-# during B7 backoff produce identical streak signatures BUT no detector
+# (invoked by stop-hook.sh) appends a row there for a text-end turn: severity=high,
+# or marker=trailing_prose with ends_with_tool=false (). Sleep-cycle
+# BLOCKs during B7 backoff produce identical streak signatures BUT no detector
 # entry (the transcript ends with a Bash tool call to interruptible-sleep.sh,
-# not text). Loading the detections file once is cheap (<1KB typical) and
-# avoids the false-positive class entirely.
+# not text), so the ledger's silence is evidence of a sleep-cycle -- but ONLY for
+# a BLOCK whose writer runs the detector. A gate-tagged BLOCK (worker-net,
+# stop-unfinished) never does: its row is absent whatever the agent did, so the
+# silence says nothing and its streak is reported (). Measured on one
+# worker box: 374 of 374 BLOCKs gate=worker-net, 7 of 7 streaks suppressed, 0 of
+# their sids in the ledger, one of them 118 BLOCKs over 26 minutes. The suppressor
+# must fail toward visibility: it discards only what the ledger could have refuted.
 #
 # Bravo session 67 canonical incident: 17 BLOCKs in 35min during sleep-cycle
 # (execution-diary had 0 phase entries 18:17:29-18:52:47), filed  as
@@ -194,15 +216,16 @@ for agent, latest in warnings.items():
         print(f"stop-hook-analyze: no session dir for {agent}, skipping", file=sys.stderr)
         continue
 
-    # Suppression check: if the BLOCK window has zero trailing-text detections,
-    # the streak was almost certainly a sleep-cycle (interruptible-sleep.sh
-    # tool calls, NOT text-end). Skip with a noop log line so the human-readable
-    # output makes the suppression explicit.
+    # Suppression check: an UNGATED streak (main-path BLOCKs only) with zero
+    # trailing-text detections in its window was almost certainly a sleep-cycle
+    # (interruptible-sleep.sh tool calls, NOT text-end). Skip with a noop log line
+    # so the human-readable output makes the suppression explicit. A streak that
+    # holds any gate-tagged BLOCK is never suppressed here (see above).
     agent_detections = detections_by_agent.get(agent, [])
     window_start = latest["first_ts"] - timedelta(seconds=5)  # small slack for clock skew
     window_end = latest["last_ts"] + timedelta(seconds=5)
     matching = [t for t in agent_detections if window_start <= t <= window_end]
-    if not matching:
+    if not matching and not latest["gates"]:
         print(
             f"stop-hook-analyze: SUPPRESSED false-positive for {agent} "
             f"(count={latest['count']}, window {latest['first_ts'].isoformat()}..{latest['last_ts'].isoformat()}): "
@@ -222,6 +245,9 @@ for agent, latest in warnings.items():
         "window_sec": win_s,
         "note": "Agent turn ended with text output repeatedly. Check most recent sub-skill for missing Return Protocol terminal call.",
     }
+    if latest["gates"]:
+        # Which stop-hook gate wrote the streak's BLOCKs; absent on a main-path warning.
+        warning["gates"] = sorted(latest["gates"])
     # Dedupe: skip if the last entry has the same sid+first_block_ts.
     if os.path.exists(out_path):
         try:

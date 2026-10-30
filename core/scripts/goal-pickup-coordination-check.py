@@ -479,7 +479,7 @@ def classify_overlap(affected_paths, keywords, commits, own_goal_id,
 
     That asymmetry is measured, not stylistic, and the filing goal prescribed
     plain re-admission. Over alpha's full agent queue against a 168h window
-    (2026-08-15, cc-07): re-admitting everything surfaces **60 keyword-only and 1
+    (2026-08-15): re-admitting everything surfaces **60 keyword-only and 1
     path-overlap** hit. The 60 are all one shape — five agents run the identically
     TITLED per-agent recurring goal, so `extract_keywords` matches its own title
     against itself every cycle, forever, on every agent. `race_risk` on g-001-01
@@ -754,7 +754,7 @@ def classify_board_mentions(goal_id, me, messages, goal_recurring=False,
     THE PROBER holds. For a world goal there is one record and that is sound; for
     an agent-queue id there are N records with N different lastAchievedAt values,
     so the comparison is against the wrong record by construction. Measured
-    2026-08-09 (bravo, cc-05): echo's claim at 20:24:26 was older than echo's own
+    2026-08-09 (bravo): echo's claim at 20:24:26 was older than echo's own
     lastAchievedAt (20:35:29) and would have been dropped, but was NEWER than the
     prober's (2026-08-02) and so was kept — a false hard-yield with every other
     evidence lane empty.
@@ -2188,7 +2188,7 @@ def _own_goal_commits(goal_id, since_hours, cwd=None,
 
     LATENT, NOT LIVE, ON THIS BOX — stated because the numbers look alarming and
     two pre-existing filters are incidentally masking most of them. Live run
-    2026-08-15 (alpha, cc-07) on `g-001-01 --source agent`: 15 own_goal_commits,
+    2026-08-15 (alpha) on `g-001-01 --source agent`: 15 own_goal_commits,
     only 1 of them mine, verdict nonetheless GENUINELY-PENDING. `_is_store_churn`
     drops 13 (pure `agents/**` bookkeeping) and the recurring `lastAchievedAt`
     filter absorbs the rest. Flip the one incidental mask and the defect is
@@ -2197,7 +2197,7 @@ def _own_goal_commits(goal_id, since_hours, cwd=None,
     of alpha's 23 agent-queue goals are non-recurring, and 12 foreign commits
     already survive the churn filter by touching one shared `.claude/` or
     `core/scripts/` file. Neither mask was designed for this; the filing agent hit
-    it live on cc-03.
+    it live on a fleet box.
     """
     if not goal_id:
         return []

@@ -34,7 +34,7 @@ while [[ $# -gt 0 ]]; do
                 # A second positional is the VALUE handed as an argument — the shape a model
                 # reaches for (`wm-set.sh <slot> '<json>'`). It used to silently REPLACE the
                 # slot name and send an empty body, and the daemon's `empty_body` reply named
-                # neither mistake: measured 2026-08-29 (coach, zc-03), 9 identical retries in
+                # neither mistake: measured 2026-08-29 (coach), 9 identical retries in
                 # one session. Refuse with the exact corrected command instead.
                 echo "Error: wm-set.sh takes ONE positional (the slot); the value is read from stdin, not an argument." >&2
                 echo "  Run: printf '%s' '$1' | bash core/scripts/wm-set.sh $SLOT" >&2

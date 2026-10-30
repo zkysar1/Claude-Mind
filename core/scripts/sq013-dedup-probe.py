@@ -79,7 +79,7 @@ subject text or (batch) as its own source goal_id. An uncited
 evicted owner stays invisible: an aged relay is disposed by re-running its
 reproduction against HEAD, not by this probe (guard-7398). This script reads
 one CONFIG value (aspirations_eviction) for the horizon; it still does no store
-I/O. Coverage is exactly what the caller passes: on 2026-09-28 (cc-09)
+I/O. Coverage is exactly what the caller passes: on 2026-09-28 (a fleet box)
 `aspirations-read.sh --source world --active-compact` held 11,879 evicted ids,
 `--source world --archive` 957 more and `--source agent --active-compact` 115.
 

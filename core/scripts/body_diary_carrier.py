@@ -8,7 +8,7 @@ append path. That file is under the agent tree, which the own-cloud claim fence
 the live runner claim — and a worker Body by definition never holds it (the
 reducer holds it). So a worker's diary rows are stranded on its box and never
 enter the store of record, and `read_fleet_diaries` (authoritative read,
-g-115-4154) is blind to them. Measured 2026-09-28 (alpha worker Body, cc-07,
+g-115-4154) is blind to them. Measured 2026-09-28 (alpha worker Body,
 SID 9c5cc235): the local diary held 28 scorer_override rows in the audit window
 while the authoritative alpha diary held 0, and the Layer-C audit printed clean
 while the Body was over the >3 threshold and held the window's only

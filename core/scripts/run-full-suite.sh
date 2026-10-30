@@ -33,7 +33,7 @@ fi
 # which can change that probe's ANSWER — the shim dir is gitignored and per-box, so
 # its contents cannot be assumed. This ordering is CONSERVATIVE, not load-bearing on
 # any box measured to date, and the first revision of this comment overstated it:
-# measured on cc-02 (2026-07-30) the dir holds exactly ONE file, a `cygpath` identity
+# measured on a fleet box (2026-07-30) the dir holds exactly ONE file, a `cygpath` identity
 # passthrough that echoes its last argument, so hoisting above the probe there would
 # flip it to found with NIL effect (the passthrough returns SCRIPT_DIR unchanged —
 # the same value the not-found branch assigns). On Windows that file is absent by
@@ -63,11 +63,13 @@ fi
 # contract; the CHECK half lives in iteration-push.sh, which skips its merge
 # while a foreign sid holds the tree.
 #
-# --holder-pid $$ is load-bearing and is the whole reason the flag exists.
+# --holder-pid is load-bearing and is the whole reason the flag exists.
 # tree_lock.py must never stamp its OWN pid: it runs as a short-lived CLI, so
 # a self-stamped holder is dead microseconds later, every check reads
 # `dead-holder`, and the gate is silently inert while looking correct. The pid
-# that matters is THIS shell -- the long-lived process the lock protects.
+# that matters is THIS shell -- the long-lived process the lock protects -- as
+# the OS numbers it. Under Git Bash `$$` is the MSYS pid, not a Windows pid,
+# so the call below translates it ().
 #
 # BEST-EFFORT BY DESIGN, in both directions:
 #   * A refusal (rc=1, a peer already holds the tree) WARNS and PROCEEDS. That
@@ -91,7 +93,7 @@ fi
 #
 # ⚠ A TRAP IS DEFERRED WHILE BASH WAITS ON A FOREGROUND CHILD, and this script
 # spends its entire runtime waiting on run-full-suite.py. Measured 2026-08-22
-# (cc-08, kernel 6.8.0-137-generic): `kill -TERM <this-shell>` alone left the
+# (a fleet box, kernel 6.8.0-137-generic): `kill -TERM <this-shell>` alone left the
 # wrapper alive and the lock held -- the handler ran, and released, only once
 # the python child was also killed. So the traps cover the case that actually
 # happens (Ctrl-C signals the whole foreground process group, so the child dies
@@ -132,7 +134,7 @@ if [ "$_TL_SKIP" -eq 0 ] && [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
     # in, so that form fails in precisely the case it was written for. (The
     # sibling `export STORAGE_BACKEND=local` in the same hint DOES work, because
     # it carries a VALUE -- which is why the whole line reads as correct.)
-    # Measured on cc-09 2026-09-06 with a positive control: `unset X; export X`
+    # Measured on a fleet box 2026-09-06 with a positive control: `unset X; export X`
     # -> child sees X: False; `X=bar; export X` -> True; `env X=bar` -> True.
     # USE LITERAL VALUES:
     #     nohup env MIND_AGENT=<agent> MIND_SID=<sid> STORAGE_BACKEND=local \
@@ -153,10 +155,42 @@ if [ "$_TL_SKIP" -eq 0 ] && [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
     # 2>&1 with NO `>/dev/null`: tree_lock.py `print`s its verdict to STDOUT, so
     # capturing stderr alone would yield an empty string and reprint nothing --
     # re-creating the same silent refusal in a new shape.
+    #
+    # The pid tree_lock probes is an OS pid, and under Git Bash $$ is not one: it
+    # is the MSYS pid. OpenProcess found no such process, so a live run read as
+    # dead-holder: the lock blocked nobody, and this session's own held-by-me read
+    # it as stale (; measured 2026-10-28, MSYS pid 51639 while Windows
+    # pid 55604 was alive). /proc/<pid>/winpid exists only under MSYS and Cygwin;
+    # everywhere else $$ already is the OS pid.
+    _TL_PID=$$
+    [ -r "/proc/$$/winpid" ] && _TL_PID="$(cat "/proc/$$/winpid")"
     _TL_ERR="$(bash "$SCRIPT_DIR/tree-lock.sh" acquire \
-                    --reason "full-suite run" --holder-pid $$ 2>&1)"
+                    --reason "full-suite run" --holder-pid "$_TL_PID" 2>&1)"
     if [ $? -eq 0 ]; then
-        _tl_release() { bash "$SCRIPT_DIR/tree-lock.sh" release >/dev/null 2>&1 || true; }
+        # : a run can outlast the TTL (measured 2026-10-28: one chunk of
+        # four took 1 h 47 min on a contended box), so a renewer restarts the TTL
+        # every TREE_LOCK_REFRESH_SECONDS (default 300) while this shell lives. It
+        # stops by itself when this shell is gone, so a killed run cannot keep the
+        # tree, and when a refresh is REFUSED (the lock is no longer this session's
+        # live lock); a plumbing rc 2 is retried at the next tick. _tl_release
+        # stops it and WAITS before releasing: the renewer's TERM trap lets an
+        # in-flight refresh finish first, so no refresh can land after the release
+        # and re-create the lock. `sleep & wait` rather than a bare sleep, because
+        # a trapped signal interrupts `wait` at once but waits out a foreground
+        # sleep. Its stdio is /dev/null so that a caller reading this script
+        # through a pipe gets EOF when the script exits, not when the renewer's
+        # last sleep ends.
+        ( trap 'exit 0' TERM
+          while sleep "${TREE_LOCK_REFRESH_SECONDS:-300}" & wait $!; do
+              kill -0 $$ 2>/dev/null || exit 0
+              bash "$SCRIPT_DIR/tree-lock.sh" refresh
+              [ $? -eq 1 ] && exit 0
+          done ) </dev/null >/dev/null 2>&1 &
+        _TL_RENEWER=$!
+        _tl_release() {
+            kill "$_TL_RENEWER" 2>/dev/null && wait "$_TL_RENEWER" 2>/dev/null
+            bash "$SCRIPT_DIR/tree-lock.sh" release >/dev/null 2>&1 || true
+        }
         trap '_tl_release' EXIT
         trap '_tl_release; trap - INT;  kill -INT  $$' INT
         trap '_tl_release; trap - TERM; kill -TERM $$' TERM
@@ -429,7 +463,7 @@ fi
 #
 # DEFAULT IS ANNOUNCE, NOT RUN -- and that default is a measurement, not caution.
 # The first version of this block RAN the deferred path here on the theory that
-# "own process" was the missing ingredient. Measured on cc-02 the same day: it
+# "own process" was the missing ingredient. Measured on a fleet box the same day: it
 # fails en masse in its own process too, at the end of a run-full-suite
 # invocation. So a fresh process fixes nothing -- whatever the resource is, it is
 # not process-local.

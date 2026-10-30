@@ -33,7 +33,7 @@
 # command at its 120s default) this wrapper is killed too, so every check below is
 # downstream of the kill and none of them execute. That case is caller-side and
 # already diagnosed — see iteration-open.sh's header and . On THIS class
-# of box the run costs ~206s against ~25s on cc-04 (measured 2026-09-06), i.e. it
+# of box the run costs ~206s against ~25s on a fleet box (measured 2026-09-06), i.e. it
 # does not fit inside a default bound at all.
 #
 # Fail-open is preserved: the wrapper still exits 0 on every path, because the

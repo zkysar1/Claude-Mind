@@ -62,7 +62,7 @@ SESSION-START MODE (g-306-574). Until this mode, step 2 above was a rule that
 the initial build is never spawned from a hook, and it left a box that never
 runs the loop and never serves a retrieve on the token baseline for good: both
 other triggers return at "no index". Measured by omni on a ZDS box that hosts
-only chat sessions (cc-12; relayed in g-306-574's description, not re-measured
+only chat sessions (relayed in g-306-574's description, not re-measured
 here): no index and every query token-only since the daemon started on
 2026-09-02, with 16 of 119 known guardrails and reasoning-bank entries found in
 the top 20 by their own words, against 110 of 119 once provisioned.
@@ -180,7 +180,7 @@ def _source_mtime():
     g-115-3763: the tree was in the corpus but not here, so a tree-only
     encoding never marked the index stale and the new node stayed invisible to
     retrieve.sh until an unrelated rb/guardrail write happened to fire the
-    tick. Measured (bravo, cc-05, 2026-07-28): 85 unindexed entries had
+    tick. Measured (bravo, 2026-07-28): 85 unindexed entries had
     accumulated, and three queries that should have matched a freshly-added
     node returned it in 0/15 results each — then at ranks 7/4/4 after a manual
     --update. The node content was fine; only the index was stale.
@@ -192,7 +192,7 @@ def _source_mtime():
     class of edit silently unindexed.
 
     The .md sweep is a stat-only rglob — 11.8ms over 1291 nodes measured on
-    cc-04, against a tick that already runs once per iteration close. An
+    a fleet box, against a tick that already runs once per iteration close. An
     over-trigger costs one incremental --update (seconds); an under-trigger
     costs invisibility, so the sweep deliberately does not filter out
     non-node .md files that may sit under the tree root."""

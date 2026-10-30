@@ -314,8 +314,8 @@ OUTCOME="$FINAL_OUTCOME"
 # PARTIALLY committed) with the sentinel never written — so the stdout
 # imperative AND its backstop were lost to ONE event, and Phase 6 was silently
 # skipped on a DEEP close. Four detected instances in 11 days, three agents,
-# three boxes (07-30 bravo/cc-05, 08-04 bravo/cc-05, 08-09 echo/cc-03, 08-10
-# zeta/cc-02); every one was caught BY HAND, so four is a FLOOR, not a rate.
+# three boxes (07-30 bravo, 08-04 bravo, 08-09 echo, 08-10
+# zeta); every one was caught BY HAND, so four is a FLOOR, not a rate.
 # Writing here also covers the guard-2357 manual repair route, which re-enters
 # iteration-close.sh but never this script — so no second write site is needed.
 #
@@ -401,8 +401,8 @@ write_phase6_sentinel
 # and the recurring shortcut never walks that far: its terminal imperative sends
 # the LLM straight from here to Skill(aspirations-spark) and LOOP_CONTINUE. So on
 # the recurring path phase-4-execute got a start and never an end, and phase-4 is
-# the one duration worth costing. Measured before this line existed — alpha/cc-07
-# start=6 end=2, bravo/cc-05 start=9 end=4 — while EVERY phase this script wraps
+# the one duration worth costing. Measured before this line existed — alpha
+# start=6 end=2, bravo start=9 end=4 — while EVERY phase this script wraps
 # paired exactly (verify 7/7, state-update 9/9, learning-gate 6/6). That contrast
 # is the fingerprint: the gap is precisely the phase nobody emits an end for.
 #
@@ -885,56 +885,16 @@ print(f"[recurring-close] {gid}: outcome={outcome} consecutive_routine={new_val}
 
 if outcome == "routine" and new_val >= threshold:
     # Change 3: batch-mode routing. When cargo_cult.batch_audit_dedupe_hours
-    # is set AND no batch Idea landed in the last N hours, run --audit-all
-    # instead of the per-goal path. One sweep over ALL recurring goals
-    # replaces N individual filings — collapses symptom-chasing.
+    # is set, run --audit-all instead of the per-goal path. One sweep over ALL
+    # recurring goals replaces N individual filings — collapses symptom-chasing.
     #
-    # Dedupe check: scan both aspiration sources for a pending/in-progress
-    # Idea with title exactly "Batch: Calibrate recurring intervals" whose
-    # created_at is within the window. If found, suppress BOTH paths —
-    # the outstanding batch Idea covers this goal's signal.
+    # No dedupe check here (). The detector's _recent_audit_all_batch
+    # is the only one: it skips the filing while a batch is open at any age, or
+    # was created or closed within cargo_cult.audit_all_batch_dedup_hours, and
+    # exits 0 either way. A creation-age copy lived here until 2026-10-28; with
+    # both checks testing creation age, a batch left open past the window
+    # stopped suppressing on both sides at once.
     batch_hours = float((cfg.get("cargo_cult") or {}).get("batch_audit_dedupe_hours", 0))
-
-    def _recent_batch_idea() -> bool:
-        if batch_hours <= 0:
-            return False
-        import datetime as _dt
-        now = _dt.datetime.now()
-        cutoff = now - _dt.timedelta(hours=batch_hours)
-        # MIND_AGENT is guaranteed non-empty by the outer bash check at the
-        # top of this script — no need to re-probe it here.
-        agent = os.environ["MIND_AGENT"]
-        for world_or_agent in ("world", "agent"):
-            try:
-                if world_or_agent == "world":
-                    p = _paths.WORLD_DIR / "aspirations.jsonl"
-                else:
-                    p = _paths.agent_dir(agent) / "aspirations.jsonl"
-                if not p.exists():
-                    continue
-                for line in p.read_text(encoding="utf-8").splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        a = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    for g in a.get("goals", []):
-                        if g.get("title") != "Batch: Calibrate recurring intervals":
-                            continue
-                        if g.get("status") in ("completed", "skipped", "expired"):
-                            continue
-                        ca = g.get("created_at")
-                        if ca:
-                            try:
-                                if _dt.datetime.fromisoformat(str(ca)) >= cutoff:
-                                    return True
-                            except (ValueError, TypeError):
-                                pass
-            except Exception:
-                continue
-        return False
 
     def _reset_counter():
         # A SECOND write by design: the batch audit below reads the streak this
@@ -946,15 +906,8 @@ if outcome == "routine" and new_val >= threshold:
             print(f"[recurring-close] consecutive_routine reset failed: "
                   f"{reset_detail}", file=sys.stderr)
 
-    if batch_hours > 0 and _recent_batch_idea():
-        # Recent batch Idea is still outstanding — do not re-file. Reset the
-        # consecutive_routine counter so this goal doesn't re-trigger the
-        # check next cycle before the batch is reviewed.
-        print(f"[recurring-close] cargo-cult dedupe HIT — batch Idea already "
-              f"outstanding within {batch_hours:g}h; skipping filing for {gid}")
-        _reset_counter()
-    elif batch_hours > 0:
-        # No recent batch Idea → run the batch audit instead of per-goal.
+    if batch_hours > 0:
+        # Run the batch audit instead of per-goal; it decides whether to file.
         det = subprocess.run(
             [sys.executable, str(sd / "cargo-cult-detector.py"),
              "--audit-all"],
@@ -963,7 +916,8 @@ if outcome == "routine" and new_val >= threshold:
         if det.returncode == 0:
             if det.stdout.strip():
                 print(det.stdout.strip())
-            # Still reset THIS goal's counter — the batch covers all.
+            # Still reset THIS goal's counter — the batch, new or outstanding,
+            # covers all, and the counter must not re-trigger before review.
             _reset_counter()
         else:
             print(f"[recurring-close] cargo-cult-detector --audit-all failed: "

@@ -55,7 +55,7 @@ this box may never materialize locally though it is alive in the store of record
 `unmeasurable`. Added by g-306-115; before it, local absence alone sent them
 straight to `dangling`.
 
-Measured on the fix (2026-08-01, bravo/cc-05, own-cloud): all 20 locally-absent
+Measured on the fix (2026-08-01, bravo, own-cloud): all 20 locally-absent
 external-root refs are absent from the store too — genuinely dangling, zero
 cache misses — and the store/local diff for both roots is 0 files, so this box
 had no cache-miss population to find. The class is real but was empty HERE; the

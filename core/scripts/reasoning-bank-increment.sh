@@ -40,7 +40,7 @@ fi
 # damage actually landed on: 7 of the 8 measured misrouted rows are guard-* ids
 # spooled through THIS wrapper into reasoning-bank-utilization.jsonl, where
 # utilization_of() for those guardrails never reads them (measured 2026-09-17,
-# echo, cc-03). Every one of 10,634 rb ids starts with `rb-`, so no ordinary
+# echo). Every one of 10,634 rb ids starts with `rb-`, so no ordinary
 # increment is refused — but ONE legitimate call is, and it lands on THIS side:
 # utilization-correct.sh zeroing an already-misrouted guard-* row routes here by
 # STORE and is refused. Read the scoped note in the sibling wrapper before

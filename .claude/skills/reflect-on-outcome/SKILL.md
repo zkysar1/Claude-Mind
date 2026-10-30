@@ -1228,13 +1228,9 @@ If YES:
     (compact data has IDs, titles, args — no descriptions/verification)
     Search all goals for args containing this gap's ID → if found, skip
 
-    # Route to target aspiration (same as sq-013 step 2):
-    #   1. Current aspiration (if it accepts new goals)
-    #   2. Another active aspiration with matching category
-    #   3. /create-aspiration from-self (last resort)
-    Determine target_aspiration_id
+    Determine target_aspiration_id as sq-013 step 2: current aspiration if it accepts
+      new goals → an active one with matching category → /create-aspiration from-self
 
-    # Build and add the forge goal
     Build goal JSON:
       title: "Forge skill: {gap.procedure_name}"
       skill: "/forge-skill"
@@ -1243,11 +1239,12 @@ If YES:
       status: "pending"
       discovered_by: current hypothesis ID (if available)
       discovery_type: "capability_gap"
+      origin_signal: "idea:forge-ready-{gap.id}"   # canonical: spark/evolve dedup on it
       verification:
         outcomes: ["New skill registered in _tree.yaml with forged: true"]
         checks: [{type: file_check, target: ".claude/skills/{name}/SKILL.md", condition: "File exists"}]
 
-    Add goal to target aspiration via aspirations-update.sh
+    File via aspirations-add-goal.sh --source <target's source> {target_aspiration_id}
     Log: echo '{"date":"...","event":"forge-ready","details":"Gap {gap.id} met forge criteria (encountered {N}x), goal created in {asp-id}","trigger_reason":"reflect-q6-gap-detection"}' | bash core/scripts/evolution-log-append.sh
     Log in journal: "Forge-ready: gap {gap.id} → goal added to {asp-id}"
 ```

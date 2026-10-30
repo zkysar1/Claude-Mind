@@ -22,7 +22,7 @@ CORE_ROOT="$PROJECT_ROOT/core"
 # returned rc=0. in_flight is the CROSS-AGENT claim surface, so an operation
 # intended to RELEASE a claim instead REFRESHED it -- the exact opposite of
 # intent, on the one store where a wrong answer causes duplicate or withheld
-# work. Measured live 2026-08-19T18:27 (echo, cc-03) during the 
+# work. Measured live 2026-08-19T18:27 (echo) during the 
 # close; only a read-back caught it. Same shape as the  class that
 # _argv_strict.sh exists for.
 #
@@ -155,7 +155,7 @@ print(json.dumps({
             # body_row_reaper.decide_row returns K_NO_CARRIER unconditionally
             # for a carrier-absent row (line ~212, upstream of the reap
             # branch) — unreapable AT ANY AGE, so more sweeps cannot help.
-            # Measured 2026-08-22 (alpha, cc-07): two such rows live at 5.3h
+            # Measured 2026-08-22 (alpha): two such rows live at 5.3h
             # and 3.2h, both already past DEFAULT_REAP_STALE_MINUTES (180).
             # The population REGENERATES; it is not a backlog of old rows.
             #

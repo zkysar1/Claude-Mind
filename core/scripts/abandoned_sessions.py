@@ -7,7 +7,7 @@ session exits. A power-down, an lxc stop or a killed pane never runs that hook,
 so the manifest reads `active` with no writer left alive to change it, and the
 peer-side stall probe (worker_stall.classify_body) grades every such Body as a
 live stall, forever. Measured 2026-09-10: eight such manifests across seven
-containers, two of them 8.2 days old. Measured 2026-09-11 from cc-10: 37 of 77
+containers, two of them 8.2 days old. Measured 2026-09-11 from a fleet box: 37 of 77
 carriers in the store graded `stalled_no_close`.
 
 WHAT IT DOES. For each manifest on this box reading `active` or `parked` whose
@@ -137,7 +137,7 @@ class Proc:
 
     def start_ticks(self, pid: int) -> Optional[str]:
         """Linux /proc/<pid>/stat starttime — the value the registry records as
-        procStart (verified equal on cc-10, 2026-09-11). None when unreadable."""
+        procStart (verified equal on a fleet box, 2026-09-11). None when unreadable."""
         try:
             raw = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
             return raw[raw.rfind(")") + 2:].split()[19]
@@ -156,7 +156,7 @@ def box_boot_epoch() -> Optional[float]:
     The MINIMUM is deliberate: an estimate that is too EARLY only classifies
     fewer registry entries dead (the fail-closed direction), one that is too
     LATE could condemn a process that started after the true boot. Under lxcfs
-    both sources report the container start (measured cc-10: 16s apart).
+    both sources report the container start (measured on a fleet box: 16s apart).
     """
     estimates: List[float] = []
     try:

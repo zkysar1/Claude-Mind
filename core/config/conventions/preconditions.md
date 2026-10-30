@@ -80,6 +80,35 @@ it by that fixed path.
 (still re-evaluated at the pre-claim re-check). Use when the command is slow
 enough that evaluating it every selector pass would thrash.
 
+`cache_ttl_minutes: N` (optional, default off) reuses this predicate's last
+result for N minutes instead of re-running the command. Use it when the command
+calls a per-call-billed or rate-limited external service, or is slow: the
+selector evaluates preconditions on every pass, so an uncached paid probe bills
+at the fleet's pass rate (measured once at ~700 paid calls a day for a single
+gate whose defer had lapsed, g-374-842). Unlike `selector_skip`, the gate keeps
+holding the goal at selection time; it is answered from the memo.
+
+- **Cache:** per agent and per checkout, at
+  `agents/<agent>/session/command-result-cache.json`, keyed by command +
+  timeout, so goals sharing one command share one entry. No bound agent → no
+  cache (evaluates live). The selector evaluates preconditions before its
+  eligibility filter, so every agent whose selector runs pays one run per TTL
+  per opted-in command, on each box: size the TTL for that rate.
+- **What is reused:** pass, non-zero exit and timeout verdicts. A spawn error
+  (`OSError`) is not cached, because nothing ran. A cached result says so in
+  its `reason` (`... (cached from <time>, ttl <N>m)`) and carries the original
+  measurement time as `evaluated_at`.
+- **Selection only.** The memo answers the selector and the defer sweeps. The
+  pre-claim re-check (`predicate-eval.sh --goal`) and verification
+  (`verify-check-eval.py`) pass `command_cache=False` and always run the
+  command, so a verdict from before selection cannot carry a goal past a gate
+  that has since flipped, and a pre-work verdict cannot judge finished work.
+  They still store what they measured: when the re-check's live failure defers
+  the goal, the defer sweep reads that failure, not the selector's older pass,
+  so the defer holds. On a verification check the field only stores the result.
+- A negative, boolean, non-numeric or non-finite (`inf`) value makes the
+  predicate unevaluable (fail closed, fix the field); `0` means no cache.
+
 ### `goal_completed_after`
 
 Another goal must have completed (or — for recurring goals — most recently

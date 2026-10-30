@@ -305,6 +305,40 @@ own-cloud; the conftest pin covers those. See guard-955, rb-2983, and
 daemon's `mind_api/state`. It does not make the orphan test safe, because that
 test counts processes by command line, not by runtime dir.
 
+## Why the pin stops at the runner's own process (g-353-127 firing 37, 2026-10-28)
+
+The pin is a property of the process that RUNS tests, and an environment variable
+travels to every child that process starts, including children it did not mean to
+start. On 2026-10-28 a loop close was launched as `env STORAGE_BACKEND=local
+recurring-close.sh ...` (bravo, a fleet box, `uname -r` 6.8.0-142-generic). The close's
+verify phase runs the world's full domain suite, but `domain-suite-gate.py` pins
+`STORAGE_BACKEND=local` on its own pytest child, so the close needed no pin. Its
+iteration-push merged 23 origin commits (`125b8ccca410..5327ab0ef695`) that changed
+`mind_api/src/endpoints/aspirations_write.py` (`mind-api-code-changed.sh` rc 0).
+`core/githooks/post-merge` answers a daemon-code merge with a detached
+`mind-api-start.sh --restart` in the merge's own environment, and the launcher
+scrubs the caller's environment only when `PYTEST_CURRENT_TEST` is set (line 871;
+its header treats any other launch as a deliberate operator). `spawn.log` at
+14:05:29 shows the result: `inherited='local' .env.local='own-cloud'`, then
+`resolved STORAGE_BACKEND=local`, pid 1807726. The shared daemon served a
+LocalBackend for 12 min 14 s (14:05:28 to 14:17:43). The calling process was not
+traced; the hook text, the code-changed result and the same-second merge establish
+it. `post-commit` carries a byte-identical restart spawn, and `rt_try_autospawn`
+(`_runtime.sh`) shells the same unscrubbed launcher on rc=3, so a pinned parent
+reaches the shared daemon by three automated routes. `rt_spawn` is the one
+chokepoint that scrubs unconditionally.
+
+Recovery followed guard-5783 and lost nothing, which was timing, not design: the
+close state had landed at 14:03:23 to 14:03:53, before the respawn, and no other
+agent runs on that box. Containment was PROVEN, not assumed: the four goals the
+window touched were byte-identical in the archive and the live store; all 36
+changed goals were newer in the live store; the 99 goals present only in the
+pre-restart copy were all in the live aspiration's `archived_census.evicted_ids`
+(a `{status: [ids]}` dict, so compare against the flattened lists, not its keys);
+five append-only logs held every archived row. Fix g-115-13498; the detection that
+would have flagged it within one cadence pass is g-115-8616, pending since
+2026-09-02.
+
 ## Evidence behind the method items (g-115-1496 block)
 
 The dated per-run baseline rows that used to sit above the method moved to

@@ -175,7 +175,7 @@ confirming_fraction = max(0.0, min(1.0, num("confirming_signal_fraction")))
 # : THE >= 2 BAR IS AN INTEGER BAR, SO STOP DECIDING IT IN FLOAT.
 # `effective_evo_count = evo_count * (1.0 - confirming_fraction)` made the verdict
 # depend on how many digits of a repeating fraction the caller happened to TYPE.
-# Measured at fresh-eyes N=146 (alpha, cc-07, 2026-09-09) with evo_count=6 and a
+# Measured at fresh-eyes N=146 (alpha, 2026-09-09) with evo_count=6 and a
 # true confirming ratio of 4/6:
 #     confirming=0.6666666           -> 2.000000400000 -> act_later
 #     confirming=0.66666667          -> 1.999999980000 -> no_change

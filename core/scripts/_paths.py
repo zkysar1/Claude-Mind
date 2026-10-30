@@ -167,7 +167,7 @@ def retrieval_session_path(agent_dir_path, sid: "str | None" = None) -> Path:
     `AGENT_DIR/"session"/"retrieval-session.json"` by hand, so on a worker
     Body they read a file the writer never wrote.
 
-    That is not merely a lost counter. Measured on cc-07 2026-08-19 with a
+    That is not merely a lost counter. Measured on a fleet box 2026-08-19 with a
     live manifest of 48 pending items sitting one directory away:
     utilization-feedback returned `{"status":"goal_mismatch",
     "session_goal":null}` and phase-4-26-gate returned
@@ -286,7 +286,7 @@ def _read_local_paths():
         # Falling through (rather than raising) preserves the loop when a
         # test polluter sets MIND_AGENT without restoring; the warning
         # surfaces the polluter for the next sweep / audit.
-        # SILENCE GATE (). Re-measured 2026-08-30 (zeta, cc-02,
+        # SILENCE GATE (). Re-measured 2026-08-30 (zeta,
         # Linux 6.8.0-137-generic): 6 of the 7 real fleet agents have NO
         # local-paths.conf, so on a .mind-data box this warning names a
         # nonexistent "test polluter" on ~6/7 invocations.
@@ -474,7 +474,7 @@ WORLD_DIR = _resolve_external("MIND_WORLD", "WORLD_PATH")
 # NAME-based family still reads and writes LIVE agent state -- and passes.
 # That is not a bug in the function: a named-agent lookup MUST NOT collapse
 # every name onto one dir, or cross-agent enumeration breaks. Measured
-# 2026-08-25 (, zeta/cc-02) over core/scripts + mind_api: 103
+# 2026-08-25 (, zeta) over core/scripts + mind_api: 103
 # name-route call sites in 69 files, splitting 47 production sites that pass
 # the BOUND agent (the ones a test override silently misses) / 9 in tests /
 # 47 that pass a PEER or explicit name (the ones that REQUIRE the override be

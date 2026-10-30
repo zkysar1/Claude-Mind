@@ -10,7 +10,8 @@ The loss chain, measured 2026-10-15 (196 experience rows and two journal days): 
 whose copy of an append-only store is older than git's commits it whole (the launcher's
 pre-launch commit, the self-heal commit in `iteration-push.sh`, or a session's own
 commit), and the retention
-step in `_ip_tick_churn_ff` puts the older bytes back. `experience.jsonl` is fence-only
+step in `_ip_tick_churn_ff` put the older bytes back (until g-115-12850, below).
+`experience.jsonl` is fence-only
 and permanently disqualified from a merge handler (`governed-store-write-classes.md`),
 and `append-only-stub-guard.py` covers handler-owned stores only, and only when the
 working copy is smaller than HEAD. No write-time check exists for this class. One
@@ -19,8 +20,16 @@ what a stale box cannot know. The committed history is where both copies meet, s
 scan compares every non-merge commit with its parent there.
 
 It reports and never refuses. A commit-msg refusal leaves the index staged and strands
-the box (guard-6555), and prevention is the copy-back fix in `_ip_tick_churn_ff`,
-which is separate work and already relayed.
+the box (guard-6555), and prevention is the fix in `_ip_tick_churn_ff` (g-115-12850):
+it merges the copy with the incoming version through the file's own merge driver
+(`tick_churn_merge.py`) instead of putting the old bytes back. The merge cannot use the
+old HEAD as its base, because a copy older than HEAD would then read as a copy that
+DELETED the rows it lacks and the ledger driver would drop them (measured), so the base
+is the old HEAD without the rows upstream holds and the copy lacks. A copy the merge
+changes nothing about still goes back byte for byte: the own-cloud cache decides from
+raw bytes whether it may refresh a file (rb-3399). This scan stays as the detector for
+every other way a stale copy reaches a commit, and it is the instrument that shows
+whether the fix held.
 
 ## Why four rules, and not a share of rows
 

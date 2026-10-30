@@ -246,6 +246,15 @@ REJOIN_PROBE_TIMEOUT_SECONDS = 60
 # age is negative when the reducer's clock runs ahead of this box's.
 _HEARTBEAT_AGE_RE = re.compile(r"heartbeat (-?\d+)s old")
 
+# PARK CAUSE (). A park taken while this box's meta tier cannot serve
+# selection (goal-selector rc 10) is due once the tier is ready, not when the
+# orbit says. Measured 2026-10-29: a fresh worker box parked on rc 10, the owner
+# ran the init minutes later, and park_due, which saw only the clock, held the
+# Body ~50 more minutes until it was resumed by hand. The readiness test is the
+# selector's own (goal-selector.py load_weights): its weights file exists.
+META_NOT_READY_CAUSE = "meta-not-ready"
+_META_WEIGHTS_FILENAME = "goal-selection-strategy.yaml"
+
 # THE PARTITION, NAMED ONCE (). Before `parked` existed every non-active
 # state was terminal, so `!= "active"` and "is closed" were the same predicate and
 # the codebase used them interchangeably — in body-manifest, in worker-loop's
@@ -608,11 +617,11 @@ def _push_carrier(carrier: Path) -> bool:
     false-alert flood `_mirror_state_to_carrier` exists to prevent: the mirror
     was correct and simply never arrived.
 
-    MEASURED 2026-09-11 on cc-07, by direct GetObject (not a read-through, which
+    MEASURED 2026-09-11 on one box, by direct GetObject (not a read-through, which
     returns the local copy and cannot see this): Body 1dc6fc35 has read
     `closed-pending-merge` locally since 2026-09-01T20:05:02 while the store
     still returns `active` stamped 2026-08-27T16:47:56, object LastModified
-    16:48:07. cc-08's 9a35daca reproduces it exactly, against a positive control
+    16:48:07. Another box's 9a35daca reproduces it exactly, against a positive control
     (cd5fd3b9) that matches on both sides.
 
     The asymmetry this closes: the SAME close already pushes its staged WM
@@ -645,8 +654,14 @@ def _push_carrier(carrier: Path) -> bool:
 
 
 def _mirror_state_to_carrier(sid: str, agent: str, new_state: str,
-                             project_root: Path | None = None) -> bool:
+                             project_root: Path | None = None,
+                             progress: tuple | None = None) -> bool:
     """Mirror body_state into the SYNCABLE per-Body heartbeat carrier ().
+
+    `progress` is an optional (timestamp, kind) written into the same atomic
+    carrier write (g-115-11084). A resume needs it: the carrier would otherwise
+    read active beside the progress it had BEFORE the park until the next tick,
+    and that pair is exactly what the idle-worker verdict condemns.
 
     RETURNS True ONLY WHEN THE NEW STATE REACHED PEERS -- written locally AND
     delivered by `_push_carrier` (g-115-9607 unit 28). False covers both "there
@@ -688,6 +703,8 @@ def _mirror_state_to_carrier(sid: str, agent: str, new_state: str,
         if not isinstance(doc, dict):
             return False
         doc["body_state"] = new_state
+        if progress is not None:
+            doc["last_progress_at"], doc["last_progress_kind"] = progress
         _write_atomic(carrier, json.dumps(doc) + "\n")
         return _push_carrier(carrier)
     except (OSError, ValueError, TypeError):
@@ -715,6 +732,27 @@ def set_state(sid: str, agent: str, new_state: str,
     # manifest never recorded.
     _mirror_state_to_carrier(sid, agent, new_state, project_root)
     return manifest_path
+
+
+def _meta_tier_ready() -> bool:
+    """True iff this box's meta tier can serve selection. Any error, or a meta
+    dir that does not resolve, reads as ready: park_body then records no cause,
+    and park_due keeps its clock (or fails toward polling, as it does for every
+    unreadable field)."""
+    try:
+        from _paths import META_DIR
+        return not META_DIR or (Path(META_DIR) / _META_WEIGHTS_FILENAME).exists()
+    except Exception:
+        return True
+
+
+def _stamp_park_cause(data: dict) -> None:
+    """Record the cause a park waits on: today only an unready meta tier. Re-read
+    on every park, so a re-park after the tier is ready drops it."""
+    if _meta_tier_ready():
+        data.pop("park_cause", None)
+    else:
+        data["park_cause"] = META_NOT_READY_CAUSE
 
 
 def park_body(sid: str, agent: str, project_root: Path | None = None,
@@ -767,6 +805,7 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
         data["last_parked_at"] = _now_iso_local()
         if supply_seen:
             data["supply_seen_at"] = data["last_parked_at"]
+        _stamp_park_cause(data)
         _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
         return "already-parked"
     if state != "active":
@@ -778,6 +817,7 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
         data["supply_seen_at"] = data["parked_at"]
     data["park_count"] = 0
     _advance_park_orbit(data)
+    _stamp_park_cause(data)
     _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
     # : this function writes the manifest directly rather than through
     # set_state (it must set `parked_at` in the SAME atomic write), so it needs
@@ -857,12 +897,30 @@ def resume_body(sid: str, agent: str, project_root: Path | None = None) -> str:
     # And the park gate's stamps with them: a later park starts closed ().
     data.pop("last_parked_at", None)
     data.pop("repoll_opened_at", None)
+    data.pop("park_cause", None)   # : it belongs to the park that ends here
     _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
     # : same reason as park_body -- direct manifest write, so its own
     # mirror. Leaving a resumed Body's carrier reading `parked` would suppress a
     # genuine stall (the benign side of the split), which is the failure
     # direction this whole change exists to close.
-    _mirror_state_to_carrier(sid, agent, "active", project_root)
+    #
+    # : a resume is progress. `parked_at` was just cleared, so nothing
+    # else survives to say this Body is awake, and its last claim is hours old.
+    # Stamped here and mirrored in the same carrier write as the state, so there
+    # is no moment at which a peer reads active beside the pre-park progress.
+    # Fail-open: a stamp that cannot be written must not fail the resume.
+    stamped_at = _now_iso_local()
+    progress = (stamped_at, "resume")
+    try:
+        import body_progress
+        body_progress.stamp(agent, sid, "resume", now=stamped_at,
+                            project_root=project_root)
+    except (ImportError, OSError, ValueError) as exc:
+        print(f"body-manifest: resume progress stamp FAILED ({type(exc).__name__}: "
+              f"{exc}) -- the idle-worker verdict may read this Body's pre-park "
+              "progress until its next claim", file=sys.stderr)
+        progress = None
+    _mirror_state_to_carrier(sid, agent, "active", project_root, progress=progress)
     return "resumed"
 
 
@@ -926,12 +984,16 @@ def park_due(sid: str, agent: str, project_root: Path | None = None) -> tuple[bo
 
     DUE EARLY on the rejoin waiter's signal (g-375-103): once the reducer's claim
     is live again, waiting out the orbit only idles a worker the reducer can use.
+    And DUE EARLY when the park's recorded cause has cleared (g-115-13654): a park
+    on an unready meta tier is due the moment the tier is ready.
     """
     data = read_manifest(sid, agent, project_root)
     if data.get("body_state") != "parked":
         return True, 0
     _, session_dir, _ = _agent_paths(agent, sid, project_root)
     if _rejoin_signalled(session_dir, data):
+        return True, 0
+    if data.get("park_cause") == META_NOT_READY_CAUSE and _meta_tier_ready():
         return True, 0
     stamp = (data.get("park_next_poll_at") or "").strip()
     if not stamp:
@@ -1121,7 +1183,7 @@ def _stage_and_push(session_dir: Path, state_dir: Path, data: dict) -> bool:
     surfaces it via the 'marked-push-failed' return string instead.
 
     WHY AN EXPLICIT PUSH AND NOT owncloud-flush (measured 2026-08-02, alpha,
-    cc-04). The design doc says "owncloud-flush/backend-put"; the flush half
+    on a fleet box). The design doc says "owncloud-flush/backend-put"; the flush half
     CANNOT work here. owncloud-flush.sh POSTs /v1/admin/owncloud-flush, which
     forces the SAME owncloud_sync.sweep(); sweep() calls _owned_agents() (~L1174),
     which under own-cloud returns only the agents this box holds a FRESH DDB
@@ -1513,7 +1575,7 @@ def _reconcile_orphan_carrier(sid: str, agent: str, truth_state: str | None,
     the two states an orphan carrier is in. The manifest lives INSIDE the session
     dir and is deleted with it; the carrier lives in session/ (singular) and
     SURVIVES, so the file that keeps alerting is precisely the one those returns
-    skipped. Measured cc-03 2026-09-12 (g-115-9607 unit 23): 3 carriers reading
+    skipped. Measured 2026-09-12 (g-115-9607 unit 23): 3 carriers reading
     `active` with their session dir gone, one minted AFTER the g-306-430 publish
     fix — so this residue is made HERE, not by the ownership fence that unit 22
     root-caused.

@@ -9,9 +9,10 @@ script is the precheck-side aging-escalation sweep - equivalent to Phase
 0.5b.1 (blocker_age_hours) but for the goal-queue surface rather than the
 working-memory `known_blockers` surface.
 
-Called by aspirations-precheck Phase 0.5b.1b. Reads asp-115 via the daemon
-(_rt.aspirations_read). Dry-run by default; pass --apply to actually fire
-notifications.
+Called by aspirations-precheck Phase 0.5b.1b. Reads the alert-sweep target
+queue via the daemon (_rt.aspirations_read): --asp-id, or by default the
+aspiration _escalation_target.resolve() returns for this deployment (asp-115
+upstream). Dry-run by default; pass --apply to actually fire notifications.
 
 Severity is determined by which configured interval the goal's age has passed.
 `config.proactive_escalation.inbox_alert_age_hours.{high,medium}` are the
@@ -61,7 +62,10 @@ Fail-open at every layer (the action is ADDITIVE escalation, never a
 destructive mutation):
   - Missing config block          -> fall back to high=4, medium=12 (YAML defaults)
   - daemon unreachable            -> exit 0, empty `candidates`, stderr note
-  - asp-115 not present in world  -> exit 0, empty `candidates`
+  - scan target absent or retired -> exit 0, empty `candidates`, BUT `asp_present`
+                                    is false and stderr carries a WARNING: an empty
+                                    list from a scan that read nothing is not a clean
+                                    result (g-115-4216 site 6)
   - board scan fails              -> empty cooldown set (everything eligible fires)
   - email-send failure (per goal) -> log to stderr; STILL post the board
                                     breadcrumb to avoid retry-storm; --apply
@@ -71,7 +75,7 @@ Exit codes: always 0. Use the JSON output's `applied` count to determine
 what changed.
 
 Usage:
-    python3 inbox-alert-age-check.py [--apply] [--asp-id asp-115]
+    python3 inbox-alert-age-check.py [--apply] [--asp-id <aspiration>]
                                      [--high-hours N] [--medium-hours N]
                                      [--board-escalation-log <path>]  # tests only
                                      [--no-email] [--no-board]        # tests only
@@ -153,6 +157,37 @@ def _read_aspiration(asp_id: str) -> dict:
             "inbox-alert-age-check: aspirations_read(%s) failed (%s) - fail-open\n"
             % (asp_id, exc))
         return {}
+
+
+def _resolve_scan_target():
+    """(aspiration_id, resolved_via) for a run with no --asp-id ( site 6).
+
+    The default was the literal "asp-115", the upstream deployment's alert-sweep
+    queue. A deployment without it read an absent aspiration and reported a clean
+    zero. The shared resolver returns one that EXISTS here. Its failure arm
+    reproduces the old literal, so a broken resolver is never worse than the
+    literal it replaced; run() asserts existence either way.
+    """
+    try:
+        import _paths
+        from _escalation_target import resolve
+        return resolve(_paths.CORE_ROOT, _paths.WORLD_DIR, _paths.AGENT_DIR)
+    except Exception as exc:
+        sys.stderr.write(
+            "inbox-alert-age-check: escalation-target resolver failed (%s) - "
+            "using the upstream default\n" % exc)
+        return "asp-115", "fallback:import-failed"
+
+
+def _asp_is_live(asp, asp_id) -> bool:
+    """True when `asp` is the aspiration asked for and is not retired/archived/completed."""
+    if not isinstance(asp, dict) or asp.get("id") != asp_id:
+        return False
+    try:
+        from _escalation_target import _DEAD_STATUSES
+    except Exception:
+        return True
+    return str(asp.get("status") or "").lower() not in _DEAD_STATUSES
 
 
 def _classify_severity(age_hours: float, thresholds: dict) -> str:
@@ -461,7 +496,19 @@ def run(args) -> dict:
     """Main sweep. Returns the JSON-shape result dict (also printed to stdout)."""
     thresholds = _load_config(args)
     now = dt.datetime.now()
+    asp_via = getattr(args, "asp_via", "flag:--asp-id")
+    if not args.asp_id:
+        args.asp_id, asp_via = _resolve_scan_target()
     asp = _read_aspiration(args.asp_id)
+    # An empty scan is only a clean result if the thing scanned EXISTS: an absent
+    # or retired aspiration yields zero goals, which reads as "no aged alerts"
+    # (the rb-245 shape). Assert it beside the list, never inside it ().
+    asp_present = _asp_is_live(asp, args.asp_id)
+    if not asp_present:
+        sys.stderr.write(
+            "inbox-alert-age-check: WARNING scan target %s (%s) is absent or not "
+            "live - the empty candidate list is NOT a clean result\n"
+            % (args.asp_id, asp_via))
     goals = (asp.get("goals") or []) if isinstance(asp, dict) else []
     board_log_path = Path(args.board_escalation_log) if args.board_escalation_log else None
     recent_escalations = _read_recent_escalations(thresholds, now, board_log_path)
@@ -548,6 +595,8 @@ def run(args) -> dict:
     return {
         "mode": "apply" if args.apply else "dry_run",
         "asp_id": args.asp_id,
+        "asp_resolved_via": asp_via,
+        "asp_present": asp_present,
         "thresholds_hours": thresholds,
         "scanned": len(goals),
         "candidates": candidates,
@@ -563,8 +612,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--apply", action="store_true",
                    help="Actually send notifications and post board breadcrumbs (default: dry-run).")
-    p.add_argument("--asp-id", default="asp-115",
-                   help="Aspiration to scan (default: asp-115 - the alert-sweep target queue).")
+    p.add_argument("--asp-id", default=None,
+                   help="Aspiration to scan (default: this deployment's escalation aspiration, "
+                        "resolved by _escalation_target.resolve() - the alert-sweep target queue).")
     p.add_argument("--high-hours", type=float, default=None,
                    help="Override high-severity threshold (default: config or 4).")
     p.add_argument("--medium-hours", type=float, default=None,

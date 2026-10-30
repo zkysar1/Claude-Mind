@@ -35,7 +35,7 @@ WHAT IS EVICTED
       2026-08-14; core/config/aspirations.yaml § aspirations_eviction), which is
       INSIDE the ~7d completion-report lookback this sentence relies on — and the
       margin was never re-derived when the threshold moved 15x tighter. Measured
-      2026-08-18 (alpha, cc-04): terminal non-recurring goals in the live store
+      2026-08-18 (alpha): terminal non-recurring goals in the live store
       bucket 194/447/113/54 at ages 0/1/2/3d and then EXACTLY ZERO from day 4,
       while non-terminal goals (which eviction never touches) tail smoothly to
       99d. agent-completion-report step 2 filters goal RECORDS on `completed_at

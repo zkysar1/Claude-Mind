@@ -125,8 +125,8 @@ BELIEFS_PATH = WORLD_DIR / "knowledge" / "beliefs.yaml" if WORLD_DIR else None
 # Per-agent stores (agent directory)
 #
 # EXP_PATH is LIVE-ONLY, and that is an UNINTENDED reachability gap — NOT
-# deliberate active forgetting (, measured 2026-08-04, echo, hostname
-# cc-03, uname -r 6.8.0-136-generic). 1,722 records sit in experience-archive.jsonl
+# deliberate active forgetting (, measured 2026-08-04, echo,
+# uname -r 6.8.0-136-generic). 1,722 records sit in experience-archive.jsonl
 # that retrieve cannot surface. Recorded here so the next reader does not
 # re-derive it; the evidence, in the order it settles the question:
 #   - The sweep that fills the archive (experience.py cmd_archive_sweep) applies
@@ -151,7 +151,7 @@ BELIEFS_PATH = WORLD_DIR / "knowledge" / "beliefs.yaml" if WORLD_DIR else None
 # per request, so a one-sided change fixes nothing (guard-130).
 #
 # COST NOW MEASURED, and BOTH halves of the prior "not free" claim were wrong
-# (, 2026-08-12, zeta, hostname cc-02, uname -r 6.8.0-137-generic;
+# (, 2026-08-12, zeta, uname -r 6.8.0-137-generic;
 # counts are a mutable-data snapshot — re-measure before relying on them,
 # guard-1876):
 #   - SCAN: EXP_PATH is per-AGENT, so the fleet-wide "+70%" is the wrong
@@ -225,7 +225,7 @@ def _goal_id_is_terminal(goal_id):
     g-115-5887. Deliberately reads world/aspirations.jsonl directly, WITHOUT
     get_backend().ensure_local(): this runs on every --goal-less retrieve, and a
     per-call S3 materialize of a ~35MB store would put a network round-trip on
-    the retrieval hot path. Measured 2026-08-13 (alpha, hostname cc-04, uname -r
+    the retrieval hot path. Measured 2026-08-13 (alpha, a fleet box, uname -r
     6.8.0-137-generic, own-cloud): 34,966,142 bytes / 33 aspirations / 7,105
     goals; 51ms substring-prefiltered scan against a 0.53s warm retrieve (4.21s
     cold) — ~10% warm, ~1% cold, so no staleness/time heuristic is needed to
@@ -373,9 +373,9 @@ def _infer_in_flight_goal_id():
     # : the in_flight row is AGENT-keyed with NO sid — worker-loop
     # Phase 4a states the sharing outright ("a worker and its reducer share one
     # row") — so on a WORKER Body this row names the REDUCER's goal, running on
-    # another box. Measured 2026-08-19 (alpha worker, cc-07, SID d1aec55b): a
+    # another box. Measured 2026-08-19 (alpha worker, SID d1aec55b): a
     # worker executing  stamped its manifest with , the
-    # reducer's goal on cc-04. That is MISATTRIBUTION, strictly worse than the
+    # reducer's goal on another box. That is MISATTRIBUTION, strictly worse than the
     # missing attribution the  note above prefers, and it was harmless
     # only while the consumers were blind — fixing their path is what arms it.
     #
@@ -673,7 +673,7 @@ def _locked_bump_jsonl(path, should_bump_fn, counter_path=("utilization", "retri
         # hot shared stores (world/reasoning-bank.jsonl etc., written by every
         # agent's spark/increment paths) advance the fence between refresh and
         # PUT often enough that whole retrievals 409'd on a telemetry write
-        # (observed cc-05 2026-07-16: 4 conflicts across 2 windows; sibling
+        # (observed 2026-07-16: 4 conflicts across 2 windows; sibling
         # writers via locked_rmw/locked_modify_yaml already retry). Wrap the
         # cycle in the same bounded retry, and on exhaustion DEGRADE instead of
         # raising: counter telemetry is subordinate to retrieval availability —
@@ -1560,7 +1560,7 @@ def _universal_token_pulls(universal_sorted, categories, slots, stats=None):
     token path reports separately as `n_universal_token_picked`, and an absent
     key means this path did not run.
 
-    MEASURED ON THIS FUNCTION (cc-05, index present, 120 recent goal titles,
+    MEASURED ON THIS FUNCTION (a fleet box, index present, 120 recent goal titles,
     9,418 universal entries): fired on 119, 236 picks, pick overlap median 6
     against 1 for the entries they displaced. By the cosine channel's own bar
     (>= embedding_min_cosine), 89 of 236 picks (37.7%) qualified against 13 of
@@ -1571,7 +1571,7 @@ def _universal_token_pulls(universal_sorted, categories, slots, stats=None):
 
     COST, paid only on an index-less or drift-frozen box: the first call after
     a store reload tokenizes every universal entry into the shared per-record
-    memo — 0.77 s and +74 MB RSS on cc-05 — and a warm call is ~41 ms.
+    memo — 0.77 s and +74 MB RSS on the same box — and a warm call is ~41 ms.
     """
     floor_n = UNIVERSAL_RB_CAP - slots
     rest = universal_sorted[floor_n:]
@@ -2343,7 +2343,7 @@ def load_framework_rules(categories):
     `_entry_matches_text`, which requires at least one query token.
 
     g-306-340 adds a flag-gated SEMANTIC eligibility channel alongside the
-    token one. Measured on cc-13 with the embedding channel alive: the
+    token one. Measured on a fleet box with the embedding channel alive: the
     paraphrase "is my teammate agent actually down or just quiet" still
     missed partner-liveness.md, because the tree and rb/guardrail lanes had
     gone semantic and this one had not. Docs whose query-cosine clears the
@@ -2548,7 +2548,7 @@ def load_experiences(categories, depth, read_only=False, goal_match=None):
     # _increment_experience_stat — but it fed those on a list this filter
     # left EMPTY for every free-text query, which is the query shape
     # guard-519 explicitly instructs agents to use. Measured 2026-08-21
-    # (zeta, hostname cc-02, uname -r 6.8.0-137-generic) across 4,198 live
+    # (zeta, uname -r 6.8.0-137-generic) across 4,198 live
     # records from 7 agents: 1,186 records created since the wire-in, ZERO
     # with times_useful > 0; the archive sweep's never-archive-high-value
     # guard (rc>=5 AND utility_ratio>=0.5) protected a population of exactly
@@ -2632,7 +2632,7 @@ def load_experiences(categories, depth, read_only=False, goal_match=None):
         # : this bump is the ONE utilization write that lands inside
         # an AGENT DIR, and on a box that does not hold that agent's runner
         # claim it is structurally un-landable — so before this guard it took
-        # the whole retrieval down with it (measured cc-07 2026-09-03:
+        # the whole retrieval down with it (measured 2026-09-03:
         # `retrieve.sh --goal` rc=1 after ~18s, while the identical query
         # without --goal returned a byte-identical payload rc=0). Experience is
         # the unique case: `kind=None` here means the legacy full-store RMW
@@ -2930,7 +2930,7 @@ def embedding_channel_status():
 
     The two embedding flags are fleet-shared but the index is PER-BOX, so a
     box can serve token-only retrieval for weeks with nothing saying so
-    (cc-13 measured 2026-08-21: 5/7 known-target paraphrase queries missed
+    (a fleet box measured 2026-08-21: 5/7 known-target paraphrase queries missed
     with both flags ON and no index — the g-115-3581 silent-DEAD class).
     Cheap probes only — flag read + index-file stat; the model is never
     loaded here (a degraded sentence-transformers box pays ~28s per load,
@@ -3063,7 +3063,7 @@ def _poignancy_weight(record, cfg=None):
     corpus, and could never be promoted at any k. It is the g-306-95 defect (see
     _utility_weight, whose docstring explains the same centering) mirrored into
     the sibling factor: unmeasured must read "assume average", and this read
-    "assume worst". Measured on cc-07 before the fix, over 7604 active rb records
+    "assume worst". Measured on a fleet box before the fix, over 7604 active rb records
     (74.1% rated): an unrated record entered the top-k zero times at k=20/50/100/
     200, while 100%/82%/78%/71% of ALL demotions were unrated records against a
     25.9% corpus rate.

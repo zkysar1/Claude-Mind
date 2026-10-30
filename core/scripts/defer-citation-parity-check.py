@@ -21,7 +21,7 @@ module comment already records two live instances ("they are frozen because
 their prose matches NO dependency pattern at all") without surfacing the
 population.
 
-MEASURED MOTIVATION (echo, cc-03, 2026-09-21): three goals found BY HAND in one
+MEASURED MOTIVATION (echo, 2026-09-21): three goals found BY HAND in one
 window, two of them HIGH in boosted closing lanes. g-369-222 had been
 re-derived SIX times in 48 hours by four agents. g-373-94's defer named two
 EVENTS ("an ack channel exists", "a capped vessel run is launched") and

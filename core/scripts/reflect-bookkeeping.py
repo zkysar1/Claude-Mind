@@ -604,7 +604,7 @@ def _micro_outcome(m):
     PRUNED as settled by one predicate and counted as ZERO by the other --
     destroying the accuracy signal with no error and no weird number
     (guard-4695; rb-301 filter-predicate divergence). Measured 2026-09-11
-    (zeta, cc-02): 2 settled micros scored 0 confirmed / 0 corrected.
+    (zeta): 2 settled micros scored 0 confirmed / 0 corrected.
     """
     return str(m.get("outcome") or "").lower()
 

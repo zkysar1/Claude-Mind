@@ -416,7 +416,7 @@ def _maybe_tick_heartbeat(agent: str, sid: str, project_root: Path) -> None:
     writing a breadcrumb therefore reads as DEAD to every consumer of the
     signal: the worker's reducer-liveness poll parks the Body, an observer
     /stop or /start --recover treats the runner as crashed, and a peer box may
-    stale-break its lease. Measured 2026-08-28 (coach on zc-03, a served 27B):
+    stale-break its lease. Measured 2026-08-28 (coach on a fleet box, a served 27B):
     precheck alone ran 1h53m, the claim heartbeat aged to 6544s, the worker
     parked on "Reducer STALE". This hook fires before EVERY Bash call, so a
     tick from here tracks the model's pace. It does not cover a stretch with

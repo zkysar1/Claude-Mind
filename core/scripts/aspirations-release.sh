@@ -82,7 +82,7 @@ REASON_VAL=""
 # — the keyword-regex approach this goal has already falsified twice (echo's
 # 60.8% bare-hostname match; zeta's 79-vs-85 bracketing correction).
 #
-# MEASURED 2026-09-02 (alpha, cc-10) over the 52 live reason strings: the
+# MEASURED 2026-09-02 (alpha) over the 52 live reason strings: the
 # over-matching locus regex returns 8, of which 3 are true locus — a 62.5%
 # false-positive rate — and the under-matching one MISSES both Studio-gated
 # rows, which name no host at all. The sharpest false positive is self-refuting:
@@ -310,14 +310,14 @@ declare -a HEADER_ARGS=()
 # released agent kept reading busy to every partner — and because
 # aspirations-select DROPS a partner's in_flight goal_id from its candidates, a
 # stale row can suppress the released goal from the very partner the release was
-# meant to hand it to. Measured twice on cc-03 (echo, 2026-08-06) on two
+# meant to hand it to. Measured twice on a fleet box (echo, 2026-08-06) on two
 # different goals hours apart.
 #
 # THERE ARE TWO SURFACES AND THE FILING NAMED ONE. `in_flight` is AGENT-keyed and
 # reducer-owned (-d: a worker Body must never stamp it, or it clobbers
 # the reducer's live row). A worker Body's busy signal is the SID-keyed
 # `in_flight_bodies.<sid>` row (). Clearing only the first leaves every
-# worker release stranded — measured 2026-08-07 on cc-08, where alpha carried an
+# worker release stranded — measured 2026-08-07 on a fleet box, where alpha carried an
 # in_flight_bodies entry for  claimed 2026-08-05T22:31, ~30h stale.
 #
 # BOTH BRANCHES ARE GOAL-CONDITIONAL, which is the whole safety argument. The
@@ -381,8 +381,8 @@ sys.exit(0 if json.load(sys.stdin).get('released') is False else 1)
 # SessionStart:compact hook reads it and emits "CRITICAL: Your in-flight goal is
 # <id> ... Resume execution on THIS goal. Do NOT re-run goal-selector.sh" — an
 # instruction that is wrong in every clause for a released goal and that forbids
-# the corrective action by name. alpha hit it via DEFER (cc-04, );
-# zeta hit it via explicit release-then-skip (cc-02, ).
+# the corrective action by name. alpha hit it via DEFER ();
+# zeta hit it via explicit release-then-skip ().
 #
 # WHY HERE and not on each exit path: measured on this goal, the DEFER path
 # (aspirations-execute L234-244) does call release, and the SKIP path (L296,
@@ -411,6 +411,25 @@ _clear_iteration_checkpoint() {
     return 0
 }
 
+# --- progress stamp () ------------------------------------------
+# SYMMETRY with claim, which stamps the same file. A release is progress for the
+# stall probe's idle-worker verdict: a unit held for hours and then handed back
+# leaves the claim's stamp old, and the Body, claimless from this moment, would
+# read idle until its next claim. Any typed reason counts. A release the daemon
+# KEPT (another session holds the claim) changed nothing, so it stamps nothing.
+# FAIL-OPEN and loud: the release already committed.
+_stamp_progress() {
+    [ -n "${MIND_AGENT:-}" ] || return 0
+    if _release_kept_claim; then
+        return 0
+    fi
+    # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+    MIND_AGENT="$MIND_AGENT" $(rt_python_launcher) "$CORE_ROOT/scripts/body_progress.py" stamp release \
+        >/dev/null \
+        || echo "[aspirations-release] WARN: progress stamp failed for ${GOAL_ID} (release still succeeded)" >&2
+    return 0
+}
+
 # --- Context sensor BEFORE the release fires () -----------------
 # A release is the most expensive scope-narrowing action an agent takes: the
 # goal goes back to the queue unfinished. The measured 2026-09-09 incident
@@ -419,7 +438,7 @@ _clear_iteration_checkpoint() {
 # zone=normal with 200,000 tokens of headroom — two instruments 200k apart.
 #
 # WHY A RUNNER AND NOT ANOTHER PROSE LINE. Every existing instruction to consult
-# that sensor lives in a .md and is executed by a READER. Measured on cc-10
+# that sensor lives in a .md and is executed by a READER. Measured on a fleet box
 # 2026-09-10: `context-budget-banner.sh` had ZERO script callers anywhere in the
 # tree, and exactly 1 of alpha's 163 journal entries carried its line, against 6
 # abbreviation claims citing context/tight. Adding a seventh prose instruction
@@ -466,6 +485,7 @@ goal = resp.get('goal')
 if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
+        _stamp_progress
         _clear_in_flight
         _clear_iteration_checkpoint
         exit 0;;
@@ -492,6 +512,7 @@ goal = resp.get('goal')
 if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
+                _stamp_progress
                 _clear_in_flight
                 _clear_iteration_checkpoint
                 exit 0

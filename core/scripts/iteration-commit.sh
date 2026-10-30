@@ -660,7 +660,7 @@ fi
 # and never as its members, while uncommitted-edits.jsonl records FILES
 # (`a/b/SKILL.md`). So an exact associative-array lookup can NEVER match a
 # newly-created directory, however well attributed the edit was. Measured
-# 2026-09-15 (echo, cc-03): commit 045635be3e dropped a first-person-authored
+# 2026-09-15 (echo): commit 045635be3e dropped a first-person-authored
 # new skill dir, and the SAME mismatch then flagged it on the recovery commit as
 # 'WITHOUT committer own-log attribution' — one path-shape mismatch misfiring two
 # independent attribution layers in OPPOSITE directions (drop-when-it-should-
@@ -860,7 +860,7 @@ while IFS= read -r line; do
         # differs. The sibling gate uses the same output-capturing form.
         #
         # The rc form (`| grep -qv ...`) is a real trap, though NOT for this script.
-        # Measured on cc-05: `grep -qv` on EMPTY stdin returns 0 under ugrep 7.5.0
+        # Measured on a fleet box: `grep -qv` on EMPTY stdin returns 0 under ugrep 7.5.0
         # and 1 under GNU grep 3.11 — and 0 means "skip" here, so the rc form marks
         # every CLEAN file as a hit. Scripts are safe (a script's `grep` resolves to
         # /usr/bin/grep = GNU). It bites when an agent HAND-TESTS the predicate in
@@ -1124,7 +1124,7 @@ PYEOF
           done
           if [[ -n "$matched_partner" ]]; then
             # PATH-SHAPE MISMATCH, and the two sides genuinely disagree
-            # (, measured 2026-09-15 echo/cc-03 on 's own
+            # (, measured 2026-09-15 echo on 's own
             # deliverable). `$path` comes from git porcelain, which reports a
             # NEW UNTRACKED DIRECTORY as the DIRECTORY (`?? a/b/c/`) and never
             # as its members; uncommitted-edits.jsonl records FILES

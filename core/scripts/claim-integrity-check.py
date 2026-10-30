@@ -43,7 +43,7 @@ zeros are byte-identical in every output that does not separate them. That is no
 hypothetical: ``aspirations-compact-summary.json`` carries 16 keys over 194 goals
 and ``claimed_by`` appears on ZERO of them, so a version of this check built on
 the compact would have returned ``clean`` permanently, on every box, forever
-(measured 2026-08-22, cc-02).
+(measured 2026-08-22).
 
 So ``present_value == 0`` is NEVER clean. It resolves to one of two verdicts,
 and which one depends on a signal from the same scan (g-115-7876):

@@ -381,7 +381,7 @@ def stability_check(criterion, top=25):
                                 with the wall clock, so a goal legitimately
                                 re-scores seconds later.
 
-    Measured 2026-08-19 (zeta, cc-02, 1301 candidates): back-to-back runs shared
+    Measured 2026-08-19 (zeta, 1301 candidates): back-to-back runs shared
     17 of 25 top rows; only 2 drifted in noise-free score (by 0.18 and 0.01) and
     the rest of the difference was pool membership. Reporting a bare
     "IDENTICAL: False" there invites the conclusion that the noise subtraction is

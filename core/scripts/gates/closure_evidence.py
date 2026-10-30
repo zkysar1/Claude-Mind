@@ -50,7 +50,7 @@ carrier_status. The goal itself never counts as its own carrier. A carrier
 that cannot be looked up is a warning, never a refusal.
 
 A STORED NOTE IS FIXED BY APPENDING A ROW. The closure-note writer never
-overwrites a note, so a bad row stays on the record (zc-04, 2026-10-08: one
+overwrites a note, so a bad row stays on the record (2026-10-08: one
 refusal, then 3.5 h without the hand-rebuilt note it asked for). A row headed
 "OUTCOME <n> (corrected): ..." that comes LAST for its outcome replaces every
 earlier row for it, so goal-field-append.sh can fix one row and leave the rest
@@ -501,7 +501,7 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
                  stored: bool = False, source: str = "world") -> List[str]:
     """The commands that fix a refused close, filled in for this goal ().
 
-    Measured 2026-10-08 on zc-04: after one refusal a worker Body read framework
+    Measured 2026-10-08 on a fleet box: after one refusal a worker Body read framework
     source 14 times and took four tries over 85 minutes to file a carrier, and
     3.5 h later still had a 3,021-character note to rebuild by hand. So the
     refusal hands over both commands:

@@ -109,7 +109,7 @@ if sid and os.path.exists(
 #     was written, and it is what actually stopped the overwrite.
 #   - routing the hook write through the backend — this buys only IMMEDIACY,
 #     and under own-cloud it is a force-fresh GET + full-file PUT per fire.
-# Measured on cc-04 (Linux 6.8.0-136-generic) against a size-matched 486KB
+# Measured on a fleet box (Linux 6.8.0-136-generic) against a size-matched 486KB
 # ledger: locked_append_jsonl median 700ms vs bare append median 0.09ms —
 # ~7,435x, paid on a hook that fires on every user prompt. The IRREDUCIBLY
 # LOCAL banner at line 2 is exactly the contract that forbids that round trip.

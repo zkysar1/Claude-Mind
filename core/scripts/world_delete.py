@@ -600,9 +600,25 @@ def restore_rows(rel, record_rows):
             _deletion_record.newest(deletes).get(rel) if deletes else None)
 
 
+def read_archived(s3, bucket, key, version) -> bytes:
+    """The bytes at an archive key, pinned to `version` where the target lets this principal
+    read versions. An agent principal cannot on the cold target (s3:GetObjectVersion is
+    AccessDenied bucket-wide, guard-2464), so a denied pinned read falls back to the key's
+    current version. The key is write-once and unique per run, and each caller compares the
+    md5 it expects, so a different object at the key still fails loudly."""
+    from botocore.exceptions import ClientError
+    pin = {"VersionId": version} if version and version != "null" else {}
+    try:
+        return s3.get_object(Bucket=bucket, Key=key, **pin)["Body"].read()
+    except ClientError as e:
+        if not pin or e.response.get("Error", {}).get("Code") != "AccessDenied":
+            raise
+    return s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+
+
 def fetch_archived(cold_be, delete_row) -> bytes:
-    """The bytes `delete_row` archived, read raw (as ColdArchive wrote them) at the pinned
-    version from the cold target and checked against the row's md5 (ArchiveError)."""
+    """The bytes `delete_row` archived, read raw (as ColdArchive wrote them) from the cold
+    target (read_archived) and checked against the row's md5 (ArchiveError)."""
     arch = delete_row.get("archive") or {}
     loc = str(arch.get("locator") or "")
     bucket, _, key = loc[len("s3://"):].partition("/") if loc.startswith("s3://") else ("", "", "")
@@ -612,9 +628,7 @@ def fetch_archived(cold_be, delete_row) -> bytes:
     if bucket != cold_be.bucket or arch.get("endpoint") not in (None, endpoint):
         raise ArchiveError(f"the archive is s3://{bucket} at {arch.get('endpoint')}; this box's "
                            f"cold target is s3://{cold_be.bucket} at {endpoint}")
-    version = arch.get("version")
-    pin = {"VersionId": version} if version and version != "null" else {}
-    data = cold_be.s3.get_object(Bucket=bucket, Key=key, **pin)["Body"].read()
+    data = read_archived(cold_be.s3, bucket, key, arch.get("version"))
     want = arch.get("md5") or delete_row.get("md5")
     if _md5(data) != want:
         raise ArchiveError(f"{loc} reads back md5 {_md5(data)}; the row says {want}")
@@ -781,8 +795,7 @@ class ColdArchive:
     def put_verified(self, rel, data):
         key = self.base + "files/" + rel
         want, version = self._put(key, data)
-        pin = {"VersionId": version} if version and version != "null" else {}
-        got = self.be.s3.get_object(Bucket=self.be.bucket, Key=key, **pin)["Body"].read()
+        got = read_archived(self.be.s3, self.be.bucket, key, version)
         if _md5(got) != want or len(got) != len(data):
             raise ArchiveError(f"{rel}: the archived copy reads back {len(got)} B md5 {_md5(got)}, "
                                f"expected {len(data)} B md5 {want}")

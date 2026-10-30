@@ -121,7 +121,7 @@ BEHIND="$(git -C "$PROJECT_ROOT" rev-list --count "HEAD..$UPSTREAM" 2>/dev/null 
 case "$BEHIND" in ''|*[!0-9]*) BEHIND=0 ;; esac
 
 # Second-box signal. The fleet stamps the box into the commit EMAIL
-# (agent@cc-09, agent@cc-10, ...), so the author email IS the machine id — no
+# (agent@<machine id>, ...), so the author email IS the machine id — no
 # extra plumbing, and it works on any clone. Compare unlanded upstream commits
 # in the recent window against THIS box's identity.
 MY_ID="$(git -C "$PROJECT_ROOT" config user.email 2>/dev/null)"

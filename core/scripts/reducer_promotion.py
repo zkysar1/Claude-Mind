@@ -465,7 +465,7 @@ def measure_only_fresh_carrier_is_mine(
     read `authoritative` AND `complete`, and the caller's D2 must not be False.
 
     LIVENESS-FILTER THE POPULATION, AND REPORT IT. Measured 2026-08-16 (zeta,
-    cc-02): 24 carriers across 5 agents, 7 fresh across 7 distinct hosts, 17
+    a fleet box): 24 carriers across 5 agents, 7 fresh across 7 distinct hosts, 17
     stale -- every one of the 17 belonging to a DEAD session, some 10+ days old.
     So ~71% of the carrier population is dead-session residue, and a reader that
     does not filter by freshness concludes "nothing is fresh" from a healthy

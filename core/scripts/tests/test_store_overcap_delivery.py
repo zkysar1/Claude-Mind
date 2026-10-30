@@ -501,7 +501,9 @@ def test_the_filed_goal_is_routed_to_pending_not_parked_as_a_candidate(monkeypat
     never offers, and this probe's first filing landed that way (g-115-11838,
     retired). Asked of the REAL gate against the REAL config, for the body the
     probe actually files, with an `investigate:` control that proves the tier is
-    on and the question can come back the other way."""
+    on and the question can come back the other way. The probe files HIGH and a
+    HIGH goal is never parked (g-115-13509), so the control is MEDIUM: a HIGH
+    control would route to pending whether or not the tier is on."""
     from gates import intake_route
     cfg = intake_route.load_config(CORE_SCRIPTS.parent.parent)
     if not cfg["enabled"]:
@@ -510,8 +512,10 @@ def test_the_filed_goal_is_routed_to_pending_not_parked_as_a_candidate(monkeypat
     c.surface({SHARED: 1.32})
     body = _body(c.world.adds()[0])
     assert intake_route.route_intake(body, config=cfg, user_context=False) == "pending"
-    control = dict(body, origin_signal="investigate:" + KEY.split(":", 1)[1])
+    control = dict(body, origin_signal="investigate:" + KEY.split(":", 1)[1], priority="MEDIUM")
     assert intake_route.route_intake(control, config=cfg, user_context=False) == "candidate"
+    high = dict(control, priority="HIGH")
+    assert intake_route.route_intake(high, config=cfg, user_context=False) == "pending"
 
 
 # -- 18. the refusal to write under pytest -------------------------------------

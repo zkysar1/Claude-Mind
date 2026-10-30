@@ -1,7 +1,7 @@
 """Pipeline-store known-field allowlist + the WARN arm for unknown keys ().
 
 WHY WARN AND NOT REFUSE — the choice is measured, not a fallback.
-Census 2026-09-01 (echo, cc-03) over the full live corpus, read through
+Census 2026-09-01 (echo) over the full live corpus, read through
 `pipeline-read.sh --stage <each>`, 1,844 deduped records:
 
     distinct keys                                            363

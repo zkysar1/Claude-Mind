@@ -21,12 +21,14 @@ the offending predicate but NEVER crash the caller. The selector/caller
 decides what to do with a failed result.
 """
 
+import functools
 import glob
 import json
 import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -468,7 +470,28 @@ def _eval_file_exists_after(p: dict) -> PredicateResult:
     )
 
 
-def _eval_command_succeeds(p: dict) -> PredicateResult:
+# Opt-in result cache for command_succeeds (). The selector evaluates
+# preconditions on EVERY pass, so a command that calls a per-call-billed external
+# service bills at the pass rate: measured 2026-10-21, one such gate made ~700
+# paid calls a day once its defer lapsed (). `cache_ttl_minutes` bounds
+# that to one run per command per TTL per agent on each checkout (the memo is a
+# local file, and the selector evaluates preconditions before its eligibility
+# filter, so every agent's selector pays it). OPT-IN, never a default: a memo
+# delays the selector's view of a flipped gate by up to the TTL, which only a
+# paid or slow command is worth. The callers that must measure NOW pass
+# command_cache=False: the pre-claim re-check (_cli_goal) and verification
+# (verify-check-eval.py), where a reused verdict would carry a goal past a gate
+# that flipped since selection, or fail one whose work succeeded. They skip the
+# read but still store what they measured, so the next cached read sees the
+# newest verdict. A re-check failure that stored nothing left the selector's
+# older pass in the memo, and precondition-defer-recheck cleared the defer that
+# failure had just set, on every sweep until the TTL lapsed
+# (msg-20261028-220441-alpha-2858).
+# The load/store helpers are shared with pr_merged (below).
+COMMAND_CACHE_FILE = "command-result-cache.json"
+
+
+def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResult:
     pid = p.get("id")
     command = p.get("command", "")
     timeout_s = min(int(p.get("timeout_seconds", DEFAULT_COMMAND_TIMEOUT)), MAX_COMMAND_TIMEOUT)
@@ -479,6 +502,46 @@ def _eval_command_succeeds(p: dict) -> PredicateResult:
     if not _command_allowed(command):
         return _unevaluable("command_succeeds", pid,
                                reason=f"command not in allowlist (must start with one of: {ALLOWED_COMMAND_PREFIXES})")
+
+    raw_ttl = p.get("cache_ttl_minutes")
+    ttl_s = 0.0
+    if raw_ttl is not None:
+        try:
+            ttl_s = -1.0 if isinstance(raw_ttl, bool) else float(raw_ttl) * 60
+        except (TypeError, ValueError):
+            ttl_s = -1.0
+        if not 0 <= ttl_s < float("inf"):  # negative, boolean, non-numeric, NaN or infinite
+            return _unevaluable("command_succeeds", pid,
+                                   reason=f"invalid cache_ttl_minutes: {raw_ttl!r} (need a finite number >= 0)")
+
+    # Keyed on command AND timeout: a timeout verdict depends on both. Goals that
+    # share one command share one entry, which is the point.
+    cache_key = f"{timeout_s}s|{command}"
+    cache_path = _session_cache_path(COMMAND_CACHE_FILE) if ttl_s > 0 else None
+    cache = _pr_cache_load(cache_path) if read_cache else {}
+    entry = cache.get(cache_key)
+    if isinstance(entry, dict):
+        rc = entry.get("rc")
+        try:
+            age = (datetime.now() - datetime.fromisoformat(str(entry.get("checked_at")))).total_seconds()
+        except (ValueError, TypeError):
+            age = None
+        # A future-dated entry (clock skew) is stale, never fresh: trusting it
+        # would pin the verdict until the clock caught up.
+        if (age is not None and 0 <= age <= ttl_s
+                and isinstance(entry.get("reason"), str)
+                and (rc is None or (isinstance(rc, int) and not isinstance(rc, bool)))):
+            return PredicateResult(
+                passed=(rc == 0), type="command_succeeds", predicate_id=pid,
+                observed_value=rc,
+                reason=f"{entry['reason']} (cached from {entry['checked_at']}, ttl {raw_ttl}m)",
+                evaluated_at=str(entry["checked_at"]),
+            )
+
+    def _remember(rc: Optional[int], reason: str) -> None:
+        _pr_cache_store(cache_path, cache_key,
+                        {"rc": rc, "reason": reason,
+                         "checked_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")})
 
     # shell=True is required on Windows Git Bash: the python3 shim under
     # core/scripts/.python-shim cannot resolve its `py` target via direct
@@ -525,17 +588,22 @@ def _eval_command_succeeds(p: dict) -> PredicateResult:
             **run_kwargs,
         )
         passed = out.returncode == 0
-        return PredicateResult(
+        res = PredicateResult(
             passed=passed,
             type="command_succeeds",
             predicate_id=pid,
             observed_value=out.returncode,
             reason=("ok" if passed else f"exit {out.returncode}"),
         )
+        _remember(out.returncode, res.reason)
+        return res
     except subprocess.TimeoutExpired:
-        return PredicateResult(False, "command_succeeds", pid,
-                               reason=f"timeout after {timeout_s}s")
+        res = PredicateResult(False, "command_succeeds", pid,
+                              reason=f"timeout after {timeout_s}s")
+        _remember(None, res.reason)
+        return res
     except OSError as e:
+        # Not remembered: nothing ran, so there is no verdict to reuse.
         return PredicateResult(False, "command_succeeds", pid, reason=str(e))
 
 
@@ -884,14 +952,19 @@ def _eval_vcs_commits_since(p: dict) -> PredicateResult:
     )
 
 
-def _pr_cache_path() -> Optional[Path]:
-    """Per-agent session cache for pr_merged probes. None when no agent bound
-    (predicate still evaluates live — just uncached)."""
+def _session_cache_path(filename: str) -> Optional[Path]:
+    """Per-agent session cache file. None when no agent bound (the predicate
+    still evaluates live — just uncached)."""
     agent = os.environ.get("MIND_AGENT", "").strip()
     if not agent:
         return None
     d = _agent_dir(agent) / "session"
-    return d / "pr-merge-state-cache.json" if d.is_dir() else None
+    return d / filename if d.is_dir() else None
+
+
+def _pr_cache_path() -> Optional[Path]:
+    """Per-agent session cache for pr_merged probes."""
+    return _session_cache_path("pr-merge-state-cache.json")
 
 
 def _pr_cache_load(path: Optional[Path]) -> dict:
@@ -904,13 +977,53 @@ def _pr_cache_load(path: Optional[Path]) -> dict:
         return {}
 
 
-def _pr_cache_store(path: Optional[Path], cache: dict) -> None:
+def _pr_cache_store(path: Optional[Path], key: str, entry: dict) -> None:
+    """Merge ONE entry into a session cache file and swap the file in whole.
+
+    The file is re-read here, just before the write, and only `key` changes, so
+    an entry a concurrent evaluator saved while this one's command ran survives;
+    saving the snapshot loaded before the command dropped it (measured
+    2026-10-28: two overlapping evaluations kept 1 of 2 entries). The temp file
+    is fsynced before the rename (guard-1179) and swapped in with os.replace, so
+    a reader never parses a partial file (the in-place write this replaced did,
+    on 100 of 930 concurrent loads); one that cannot open it mid-swap gets a miss.
+
+    Only a MISSING file starts empty, and a corrupt one is rebuilt. A re-read
+    that fails skips the write: on Windows the open can raise PermissionError
+    during a concurrent swap, and storing over that as if empty replaced every
+    other entry with this one (rb-9213). The cache is an optimization, so a
+    skipped write, an os.replace refused because a reader holds the file, or an
+    entry lost to a store interleaving with this one costs one re-run and never
+    fails the predicate.
+    """
     if path is None:
         return
     try:
-        path.write_text(json.dumps(cache, indent=1), encoding="utf-8")
+        cache = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        cache = {}
     except OSError:
-        pass  # cache is an optimization — never fail the predicate over it
+        return  # could not read, not absent: never overwrite it
+    except ValueError:
+        cache = {}  # corrupt: rebuild
+    if not isinstance(cache, dict):
+        cache = {}
+    cache[key] = entry
+    tmp = None
+    try:
+        text = json.dumps(cache, indent=1)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _eval_pr_merged(p: dict) -> PredicateResult:
@@ -997,8 +1110,8 @@ def _eval_pr_merged(p: dict) -> PredicateResult:
         return PredicateResult(False, "pr_merged", pid,
                                reason=f"gh probe failed, no cache: {type(e).__name__}: {e}")
 
-    cache[key] = {"state": state, "checked_at": now.strftime("%Y-%m-%dT%H:%M:%S")}
-    _pr_cache_store(cache_path, cache)
+    _pr_cache_store(cache_path, key,
+                    {"state": state, "checked_at": now.strftime("%Y-%m-%dT%H:%M:%S")})
     return _verdict(state, "probe")
 
 
@@ -1042,8 +1155,14 @@ PREDICATE_TYPES: Dict[str, Callable[[dict], PredicateResult]] = {
 # Public API
 # ---------------------------------------------------------------------------
 
-def evaluate(predicate: dict) -> PredicateResult:
-    """Evaluate one structured precondition. Never raises."""
+def evaluate(predicate: dict, *, command_cache: bool = True) -> PredicateResult:
+    """Evaluate one structured precondition. Never raises.
+
+    command_cache=False runs a command_succeeds predicate live even when it sets
+    cache_ttl_minutes: the cached verdict is not read, but the fresh result is
+    still stored, so the next cached read sees it. For callers that must measure
+    NOW rather than reuse a verdict from before selection or before the work
+    (g-374-920): the pre-claim re-check and verification."""
     if not isinstance(predicate, dict):
         return _unevaluable("invalid", None,
                                reason=f"not a dict: {type(predicate).__name__}")
@@ -1057,6 +1176,9 @@ def evaluate(predicate: dict) -> PredicateResult:
     if handler is None:
         return _unevaluable(ptype or "missing", predicate.get("id"),
                                reason="unknown predicate type")
+    # After normalization, so an aliased command type is covered too.
+    if not command_cache and ptype == "command_succeeds":
+        handler = functools.partial(handler, read_cache=False)
     try:
         return handler(predicate)
     except Exception as e:
@@ -1065,18 +1187,20 @@ def evaluate(predicate: dict) -> PredicateResult:
 
 
 def evaluate_all(predicates: List[dict], *, mode: str = "fail_fast",
-                 include_skippable: bool = True) -> List[PredicateResult]:
+                 include_skippable: bool = True,
+                 command_cache: bool = True) -> List[PredicateResult]:
     """Evaluate a list of predicates.
 
     mode='fail_fast' stops at first failure. mode='all' evaluates every one.
     include_skippable=False drops predicates with selector_skip=True before
     evaluating — used by the goal-selector filter to skip expensive checks.
+    command_cache=False is passed to evaluate() (see there).
     """
     results: List[PredicateResult] = []
     for p in predicates:
         if not include_skippable and isinstance(p, dict) and p.get("selector_skip"):
             continue
-        r = evaluate(p)
+        r = evaluate(p, command_cache=command_cache)
         results.append(r)
         if mode == "fail_fast" and not r.passed:
             break
@@ -1139,7 +1263,11 @@ def _cli_goal(goal_id: str, types_filter: str = "structured") -> int:
         pcs = goal.get("verification", {}).get("preconditions") or []
         if types_filter == "structured":
             pcs = [p for p in pcs if isinstance(p, dict) and "type" in p]
-        results = [r.to_dict() for r in evaluate_all(pcs, mode="all")]
+        # Live, never answered from the command memo: this CLI is the pre-claim
+        # re-check (predicate-eval.sh --goal), which exists to catch a gate that
+        # flipped AFTER selection, so a selection-time verdict cannot answer it.
+        # What it measures is still stored (see COMMAND_CACHE_FILE).
+        results = [r.to_dict() for r in evaluate_all(pcs, mode="all", command_cache=False)]
         print(json.dumps({"goal_id": goal_id, "results": results}, indent=2, default=str))
         # Vacuous-truth: all([]) == True, so an empty results list returns 0
         # (no structured preconditions to evaluate). Cross-references:

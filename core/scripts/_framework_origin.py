@@ -12,7 +12,7 @@ Two consumers refuse local framework writes on such a deployment:
   check-framework-origin-writes.py   pre-commit Gate 15 — the Bash backstop
                                      (`cat >`, `sed -i`, heredocs walk past L1)
 
-WHY (measured 2026-08-30, coach@zc-03, the third Mind deployment, run by
+WHY (measured 2026-08-30, coach, the third Mind deployment, run by
 small-model Bodies): a Body executing /curriculum-gates used edit_file THREE
 times on `.claude/skills/curriculum-gates/SKILL.md` to write its step RESULTS
 under the step headings — "Gates evaluated: configured=false, all_passed=false,
@@ -98,7 +98,7 @@ def is_forged_skill_body(rel_path: str, project_root) -> bool:
 
     Anything else is NOT exempt — most importantly an EXISTING base skill's dir,
     which is exactly what the measured worksheet edit targeted
-    (.claude/skills/curriculum-gates/SKILL.md, 2026-08-30, coach@zc-03).
+    (.claude/skills/curriculum-gates/SKILL.md, 2026-08-30, coach).
 
     FAIL DIRECTION IS THE OPPOSITE OF THIS MODULE'S OTHER HELPERS, DELIBERATELY.
     framework_origin() fails OPEN because its dangerous error is blocking the dev

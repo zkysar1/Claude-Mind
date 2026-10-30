@@ -110,6 +110,11 @@ def owncloud_flush(ctx) -> "Response":  # type: ignore[name-defined]
         "skipped_unchanged": stats_d.get("skipped_unchanged", 0),
         "conflicts": stats_d.get("conflicts", 0),
         "errors": stats_d.get("errors", 0),
+        # The loss counter the flush itself consumes (): sweep() takes
+        # the per-process count into stats['manifest_saves_lost'] and resets it
+        # under a lock, so a loss counted before a flush is erased by the flush
+        # and printed nowhere unless this payload carries it.
+        "manifest_saves_lost": stats_d.get("manifest_saves_lost", 0),
         "pruned_agents": stats_d.get("pruned_agents", 0),
         # WHICH dirs are unpushable from this box, not just how many
         # (guard-1579). Sorted so the wrapper's summary line is stable across
@@ -221,7 +226,7 @@ def owncloud_sync_file(ctx) -> "Response":  # type: ignore[name-defined]
     g-115-8029 (2026-09-15) sync_file READS the manifest baseline and passes
     it to _sync_one, so an in-place edit under an unchanged remote takes the
     fenced mirror_put instead of the base-less union merge that refused it
-    (7 of 8 tree-node Edits on cc-13 that day). It still does NOT stamp a
+    (7 of 8 tree-node Edits on a fleet box that day). It still does NOT stamp a
     baseline itself — the backend's _stamp_manifest_baseline does that after
     every successful put (g-115-5356 measured the pre-fix state: no baseline
     read, returned md5 discarded). Callers must not treat a 200 here as proof

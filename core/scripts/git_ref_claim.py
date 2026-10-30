@@ -221,7 +221,7 @@ class GitRefClaimStore:
         for a self-contained single-box deployment whose origin is a repo it can
         only read: one downstream deployment's origin is the staging repo over anonymous HTTPS,
         so every push — and therefore every acquire — fails (measured
-        2026-08-27, zc-03). A bare repo on the box, added as ``git remote add
+        2026-08-27). A bare repo on the box, added as ``git remote add
         claims /path/to/claims.git``, gives the store a writable CAS arbiter
         that touches no cloud resource. Every box that runs the agent must
         share the same ``claims`` remote; on a single box that is trivially true.

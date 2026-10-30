@@ -11,7 +11,7 @@ narrated B6.5/B7/B7.2 as done without running them -- is indistinguishable at
 loop entry from a productive cycle, and the loop reloads the full ~75-minute
 all-blocked handler back to back.
 
-MEASURED on coach (the staging deployment, zc-03) 2026-09-03 02:10Z, recorded in g-357-88's
+MEASURED on coach (the staging deployment) 2026-09-03 02:10Z, recorded in g-357-88's
 own description (sibling g-357-89 covers the no-notify half): the pane reported
 "Step B7.2 yield complete -- ScheduleWakeup armed for 600s" while
 signals.consecutive_blocked_sleeps=0, blocked_sleep_until unset,
@@ -88,7 +88,7 @@ def read_loop_state():
     header the SHELL
     client sends (_runtime.sh rt_curl). The daemon needs that header to resolve
     a Body's per-session WM, so on a worker Body the python path reads the
-    AGENT-WIDE WM and returns null for loop_state. Measured 2026-09-04 (cc-07),
+    AGENT-WIDE WM and returns null for loop_state. Measured 2026-09-04 (a fleet box),
     same endpoint and same query from both clients:
 
         bash   rt_call GET /v1/wm/read?slot=loop_state&json=1 -> {"goals_completed": 82, ...}
@@ -111,7 +111,7 @@ def read_loop_state():
 
     COST, measured so nobody has to re-derive it before "optimizing" this back:
     ~150 ms per loop entry through the wrapper vs ~30 ms for the sibling's
-    in-process read (cc-07, 3 runs). That 120 ms is paid once per ITERATION,
+    in-process read (3 runs). That 120 ms is paid once per ITERATION,
     against a loop entry that already runs a real `git fetch` + merge — so it is
     not a cost worth trading correctness for. Do not switch this to the
     in-process reader to reclaim it; on a worker that reader returns {} and the

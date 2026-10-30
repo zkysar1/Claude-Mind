@@ -35,6 +35,7 @@ goals are actively growing, and would make a failure here ambiguous between "the
 gate broke" and "someone edited the blocklist".
 """
 import importlib.util
+import io
 import json
 import os
 import re
@@ -54,6 +55,12 @@ sys.path.insert(0, str(_SCRIPTS))
 
 BLOCKLIST = "# synthetic test blocklist\nWidgetron\nAcme Gateway\n"
 TERM = "Widgetron"
+# The box-hostname class (). Built from parts so no literal machine name sits in this
+# file; HOST_SERIES is the pattern the gate reports it under.
+HOST = "cc" + "-07"
+HOST2 = "zc" + "-12"
+HOST_SERIES = "cc-[0-9][0-9]"
+GATE_WARN = "[domain-leak-commit-gate] WARN"   # other gates in the hook chain print their own WARN lines
 
 
 def _load():
@@ -132,6 +139,49 @@ def test_scope_matches_scanner(gate):
     assert len(dirs) >= 3 and len(exts) >= 3, f"parser returned too little: {dirs} {exts}"
     assert set(gate.SCAN_DIRS) == dirs, f"scope drift: gate={set(gate.SCAN_DIRS)} scanner={dirs}"
     assert set(gate.EXTS) == exts, f"extension drift: gate={set(gate.EXTS)} scanner={exts}"
+
+
+def test_hostname_patterns_match_scanner(gate):
+    """DRIFT DETECTOR for the box-hostname class (). The gate mirrors
+    HOSTNAME_PATTERNS from domain-leak-check.sh, so the two could silently
+    disagree: a series the scanner counts but the gate lets in is a hole, and the
+    reverse is a surprise refusal. Parse the bash rather than trusting the copy."""
+    text = SCANNER.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^HOSTNAME_PATTERNS=\((.*?)\)[ \t]*$", text, re.M)
+    assert m, "could not locate HOSTNAME_PATTERNS=( ... ) in domain-leak-check.sh"
+    pats = tuple(re.findall(r"'([^']+)'", m.group(1)))
+    # anti-vacuity: a broken regex returning an empty tuple would make the equality
+    # below pass against an empty mirror (guard-5501 — prove it can fire).
+    assert len(pats) >= 2, f"parser returned too little: {pats}"
+    assert tuple(gate.HOSTNAME_PATTERNS) == pats, (
+        f"hostname series drift: gate={gate.HOSTNAME_PATTERNS} scanner={pats}")
+
+
+def test_every_hostname_series_fires_on_its_own_sample_and_on_no_other(gate):
+    """A planted positive control per series (guard-6233): a series nothing can
+    match would be an unfalsifiable term. Each sample is built from the series
+    itself, so adding a series to HOSTNAME_PATTERNS extends this test for free."""
+    for p in gate.HOSTNAME_PATTERNS:
+        sample = p.replace("[0-9][0-9]", "07")
+        assert sample != p, f"series {p!r} has no two-digit tail to sample"
+        assert gate.hostname_series(f"ran on {sample} today") == [p], p
+
+
+@pytest.mark.parametrize("text,hit", [
+    (f"a run on {HOST} today", True),
+    (f"({HOST})", True),
+    (f"{HOST}'s checkout", True),
+    (f"{HOST}, then {HOST2}", True),
+    (f"x{HOST}", False),              # preceded by a word character
+    (f"{HOST}1", False),              # a third digit: not this series
+    (f"{HOST}_x", False),             # an underscore is a word character
+    (HOST.upper(), False),            # case-sensitive, like the scanner
+    (HOST[:-1], False),               # one digit
+    ("the cc-NN series", False),      # the placeholder spelling is not a name
+    ("the cc-[0-9][0-9] pattern", False),
+])
+def test_hostname_match_is_whole_word_and_case_sensitive(gate, text, hit):
+    assert bool(gate.hostname_series(text)) is hit, text
 
 
 # ─── PRODUCTION SHAPE ────────────────────────────────────────────────────────
@@ -313,3 +363,157 @@ def test_merge_commit_is_not_gated(repo):
     assert _commit(repo, "main work").returncode == 0
     r = _git(repo["root"], "merge", "--no-ff", "-m", "merge side", "side", env=env, check=False)
     assert r.returncode == 0, ("the merge was gated:\n" + r.stdout + r.stderr)
+
+
+# ─── BOX-HOSTNAME CLASS () ────────────────────────────────────────
+# Two shapes. The SHIPPED mode is "warn", so the real hook is exercised end to end for the warn
+# contract; the "block" contract runs in-process through run_gate() with HOSTNAME_MODE patched,
+# because the mode is a module constant and not an environment switch.
+
+def _stage(repo):
+    _git(repo["root"], "add", "-A", env=repo["env"])
+
+
+def _run_gate(gate, repo, message="a commit"):
+    msg = repo["root"].parent / "COMMIT_MSG_probe"
+    msg.write_text(message + "\n", encoding="utf-8")
+    out = io.StringIO()
+    rc = gate.run_gate(repo["root"], str(msg), out=out)
+    return rc, out.getvalue()
+
+
+def test_shipped_mode_is_warn(gate):
+    """The shipped default. Flipping it is a deliberate one-line change that must
+    also update this pin, after reading the replay the gate's docstring names."""
+    assert gate.HOSTNAME_MODE == "warn"
+
+
+def test_added_hostname_warns_and_allows_in_the_shipped_mode(repo):
+    _write(repo, ".claude/rules/host.md", f"line one\nran on {HOST} yesterday\n")
+    r = _commit(repo, "add a rule that names a box")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert GATE_WARN in out and "REFUSED" not in out, out
+    # file:line:series — the line number must be the SECOND line, not the first
+    assert ".claude/rules/host.md:2:" + HOST_SERIES in out, out
+    assert "a fleet box" in out, "the advisory does not say what to write instead"
+    landed = _git(repo["root"], "show", "--name-only", "--format=", "HEAD", env=repo["env"]).stdout
+    assert ".claude/rules/host.md" in landed
+
+
+def test_pre_existing_hostname_never_warns(repo):
+    """The guard-1426 PROPERTY for the hostname class: only the diff decides."""
+    _write(repo, ".claude/rules/legacy-host.md", f"ran on {HOST}\nsecond line\n")
+    first = _commit(repo, "seed legacy")
+    assert first.returncode == 0 and GATE_WARN in (first.stdout + first.stderr)
+    _write(repo, ".claude/rules/legacy-host.md", f"ran on {HOST}\nsecond line edited\n")
+    r = _commit(repo, "edit an unrelated line")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert GATE_WARN not in (r.stdout + r.stderr), ("a pre-existing hostname was reported on a "
+                                                  "commit that did not add it:\n" + r.stdout + r.stderr)
+
+
+def test_hostname_advisory_does_not_hide_a_blocklisted_term_in_the_same_commit(repo):
+    _write(repo, ".claude/rules/both.md", f"ran on {HOST}\nand {TERM} too\n")
+    r = _commit(repo, "a term and a hostname together")
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert f".claude/rules/both.md:2:{TERM}" in out, out
+    assert GATE_WARN in out and ".claude/rules/both.md:1:" + HOST_SERIES in out, out
+
+
+def test_hostname_in_test_files_and_out_of_scope_paths_is_not_reported(repo):
+    _write(repo, "mind_api/tests/test_probe.py", f'HOST = "{HOST}"\n')
+    _write(repo, "notes.md", f"{HOST} in a repo-root file\n")
+    r = _commit(repo, "add exempt and out-of-scope files that name a box")
+    assert r.returncode == 0 and GATE_WARN not in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+def test_anchored_marker_exempts_the_hostname_class_too(repo):
+    _write(repo, ".claude/rules/functional-host.md",
+           f"<!-- domain-leak-exempt: the hostname is matched literally here -->\n{HOST} pattern\n")
+    r = _commit(repo, "add a genuinely exempt file\n"
+                    "\n"
+                    "domain-leak-marker-override: the anchored marker is the subject of this hostname anchor test")
+    assert r.returncode == 0 and GATE_WARN not in (r.stdout + r.stderr), r.stdout + r.stderr
+
+
+def test_block_mode_refuses_an_added_hostname_naming_file_line_series(repo, gate, monkeypatch):
+    monkeypatch.setattr(gate, "HOSTNAME_MODE", "block")
+    _write(repo, ".claude/rules/host.md", f"line one\nran on {HOST} yesterday\n")
+    _stage(repo)
+    rc, out = _run_gate(gate, repo)
+    assert rc == 1, out
+    assert "REFUSED" in out and ".claude/rules/host.md:2:" + HOST_SERIES in out, out
+    assert "a fleet box" in out and "domain-leak-override:" in out
+
+
+def test_block_mode_override_trailer_allows_and_records_the_series(repo, gate, monkeypatch):
+    monkeypatch.setattr(gate, "HOSTNAME_MODE", "block")
+    seen = []
+    monkeypatch.setattr(gate, "write_ledger", lambda r, v, j, m: seen.append((v, j)) or "")
+    _write(repo, ".claude/rules/host-fixture.md", f"the {HOST} token is a literal fixture value\n")
+    _stage(repo)
+    rc, out = _run_gate(gate, repo, "add fixture\n\ndomain-leak-override: the hostname is a literal test fixture value")
+    assert rc == 0, out
+    assert "OVERRIDE accepted" in out
+    assert len(seen) == 1
+    violations, just = seen[0]
+    assert [(v["path"], v["line"], v["term"], v["class"]) for v in violations] == [
+        (".claude/rules/host-fixture.md", 1, HOST_SERIES, "hostname")]
+    assert just.startswith("the hostname is a literal test fixture")
+
+
+def test_block_mode_still_checks_when_the_blocklist_has_no_terms(repo, gate, monkeypatch):
+    """The class does not read the blocklist, so an empty one must not switch it
+    off (the removed early return in evaluate())."""
+    monkeypatch.setattr(gate, "HOSTNAME_MODE", "block")
+    (repo["root"] / "core" / "config" / "domain-term-blocklist.txt").write_text(
+        "# no terms at all\n", encoding="utf-8")
+    _write(repo, ".claude/rules/host-empty-list.md", f"ran on {HOST}\n")
+    _stage(repo)
+    rc, out = _run_gate(gate, repo)
+    assert rc == 1 and ".claude/rules/host-empty-list.md:1:" + HOST_SERIES in out, out
+
+
+def test_block_mode_pre_existing_hostname_never_blocks(repo, gate, monkeypatch):
+    _write(repo, ".claude/rules/legacy-host.md", f"ran on {HOST}\nsecond line\n")
+    assert _commit(repo, "seed legacy").returncode == 0     # warn mode lands it
+    monkeypatch.setattr(gate, "HOSTNAME_MODE", "block")
+    _write(repo, ".claude/rules/legacy-host.md", f"ran on {HOST}\nsecond line edited\n")
+    _stage(repo)
+    rc, out = _run_gate(gate, repo)
+    assert rc == 0 and GATE_WARN not in out and "REFUSED" not in out, out
+
+
+def test_check_mode_reports_a_hostname_as_an_advisory_and_exits_zero(repo, gate, capsys):
+    """--check / --staged-report share the commit-time evaluation: in the shipped mode an added
+    hostname is shown (file:line:series) but never turns the exit status non-zero."""
+    _write(repo, ".claude/rules/host.md", f"line one\nran on {HOST} yesterday\n")
+    _stage(repo)
+    for flag in ("--check", "--staged-report"):
+        rc = gate.main(["--repo", str(repo["root"]), flag])
+        out = capsys.readouterr().out
+        assert rc == 0, (flag, out)
+        assert GATE_WARN in out and ".claude/rules/host.md:2:" + HOST_SERIES in out, (flag, out)
+        assert "CLEAN" not in out, (flag, out)
+
+
+def test_check_mode_prints_clean_only_when_nothing_at_all_was_added(repo, gate, capsys):
+    _write(repo, ".claude/rules/plain.md", "nothing to see\n")
+    _stage(repo)
+    rc = gate.main(["--repo", str(repo["root"]), "--check"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "CLEAN" in out and GATE_WARN not in out, out
+
+
+def test_block_mode_check_exits_one_and_staged_report_exits_zero(repo, gate, monkeypatch, capsys):
+    monkeypatch.setattr(gate, "HOSTNAME_MODE", "block")
+    _write(repo, ".claude/rules/host.md", f"line one\nran on {HOST} yesterday\n")
+    _stage(repo)
+    rc = gate.main(["--repo", str(repo["root"]), "--check"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "REFUSED" in out and ".claude/rules/host.md:2:" + HOST_SERIES in out, out
+    rc = gate.main(["--repo", str(repo["root"]), "--staged-report"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "REFUSED" in out, out

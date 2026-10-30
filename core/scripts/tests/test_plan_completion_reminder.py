@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import hook_registry
 from _bash_helpers import BASH  # portable bash argv[0] (guard-580: bare "bash" -> WSL hang on win32)
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -69,7 +70,7 @@ def test_empty_stdin_fails_open():
 
 
 def test_settings_json_wires_hook_exactly_once_on_exit_plan_mode():
-    s = json.loads(SETTINGS.read_text())
+    s = hook_registry.effective_settings(json.loads(SETTINGS.read_text()))
     hits = [e for e in s["hooks"]["PostToolUse"] if e.get("matcher") == "ExitPlanMode"]
     assert len(hits) == 1, f"expected exactly one ExitPlanMode PostToolUse entry, got {len(hits)}"
     cmds = [h["command"] for h in hits[0]["hooks"]]
@@ -134,7 +135,7 @@ def test_todowrite_without_rendered_output_is_silent():
 
 def test_settings_json_routes_no_other_tool_to_this_script():
     # Reads the SHIPPED settings: re-adding a plan-tool matcher for this script turns this red.
-    s = json.loads(SETTINGS.read_text())
+    s = hook_registry.effective_settings(json.loads(SETTINGS.read_text()))
     matchers = [
         e.get("matcher")
         for entries in s["hooks"].values()

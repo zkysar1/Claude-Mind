@@ -17,9 +17,12 @@ not by any unit test, which is why the pid-provenance tests below are here.
 
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -248,6 +251,13 @@ class TestCliContract:
     def test_check_on_a_free_tree_returns_0(self, tmp_path, capsys):
         assert self._run(capsys, ["check", "--project-root", str(tmp_path)], MINE) == tl.RC_OK
 
+    def test_refresh_answers_0_on_my_live_lock_and_1_on_a_foreign_one(self, tmp_path, capsys):
+        # rc 1 is the suite runner's renewer's signal to stop; rc 2 it retries.
+        tl.acquire(tmp_path, THEIRS, "alpha", "suite", holder_pid=os.getpid())
+        root = ["--project-root", str(tmp_path)]
+        assert self._run(capsys, ["refresh", *root], MINE) == tl.RC_REFUSED
+        assert self._run(capsys, ["refresh", *root], THEIRS) == tl.RC_OK
+
     def test_acquire_writes_valid_json_a_second_process_can_read(self, tmp_path, capsys):
         self._run(capsys, ["acquire", "--reason", "x", "--project-root", str(tmp_path)], MINE)
         raw = (tmp_path / "mind_api" / "state" / tl.LOCK_FILENAME).read_text(encoding="utf-8")
@@ -449,3 +459,333 @@ class TestHeldByMeCli:
         (tmp_path / "mind_api" / "state").mkdir(parents=True)
         (tmp_path / "mind_api" / "state" / tl.LOCK_FILENAME).write_text("~~", encoding="utf-8")
         assert self._rc(monkeypatch, capsys, tmp_path, MINE) == 1
+
+
+# ── refresh: a live holder renews its own lock, and nothing else () ─
+
+
+class TestRefresh:
+    """`refresh` restarts the TTL on a LIVE lock this sid holds. Every refusal must
+    leave the file byte for byte as it was."""
+
+    @staticmethod
+    def _write(root, rec):
+        d = root / "mind_api" / "state"
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / tl.LOCK_FILENAME
+        p.write_text(json.dumps(rec), encoding="utf-8")
+        return p
+
+    def test_my_live_lock_near_expiry_is_renewed_and_otherwise_unchanged(self, tmp_path):
+        rec = _rec(holder_sid=MINE, acquired_at=time.time() - 8, ttl_seconds=10)
+        self._write(tmp_path, rec)
+        rc, info = tl.refresh(tmp_path, MINE)
+        assert rc == tl.RC_OK and info["state"] == "refreshed"
+        after = tl.read_lock(tmp_path)
+        assert after["acquired_at"] > rec["acquired_at"] + 7
+        assert {**after, "acquired_at": None} == {**rec, "acquired_at": None}
+        assert tl.evaluate(after, MINE)["live"] is True
+
+    @pytest.mark.parametrize("over", [
+        {"acquired_at": time.time() - 5, "ttl_seconds": 1},  # expired
+        {"holder_pid": 999999},                              # holder gone
+        {"acquired_at": "x"},                                # malformed
+    ])
+    def test_my_stale_lock_is_refused_not_revived(self, tmp_path, over):
+        # Once it lapsed, another sid may have taken the tree between refresh's read
+        # and its write, and a revival would overwrite that sid's lock.
+        p = self._write(tmp_path, _rec(holder_sid=MINE, **over))
+        raw = p.read_bytes()
+        rc, info = tl.refresh(tmp_path, MINE)
+        assert rc == tl.RC_REFUSED and info["state"] == "stale"
+        assert p.read_bytes() == raw
+
+    def test_a_foreign_lock_is_refused_and_untouched(self, tmp_path):
+        p = self._write(tmp_path, _rec())
+        raw = p.read_bytes()
+        rc, info = tl.refresh(tmp_path, MINE)
+        assert rc == tl.RC_REFUSED and info["state"] == "not-mine"
+        assert p.read_bytes() == raw
+
+    def test_an_absent_lock_is_refused_and_nothing_is_created(self, tmp_path):
+        rc, info = tl.refresh(tmp_path, MINE)
+        assert rc == tl.RC_REFUSED and info["state"] == "absent"
+        assert not (tmp_path / "mind_api").exists()
+
+    def test_an_unbound_session_is_plumbing(self, tmp_path):
+        self._write(tmp_path, _rec(holder_sid=MINE))
+        rc, info = tl.refresh(tmp_path, "")
+        assert rc == tl.RC_PLUMBING and info["state"] == "no-sid"
+
+
+# ── the suite runner's lock, end to end (, ) ───────────
+
+
+class TestSuiteRunnerLockWiring:
+    """run-full-suite.sh run for real, with its framework half stubbed out.
+
+    The runner is copied into a tmp dir, so its SCRIPT_DIR is that dir, beside
+    three stubs: _paths.sh defines python3 and sets no WORLD_PATH (no offload, no
+    domain half), run-full-suite.py sleeps TL_SLEEP seconds, and tree-lock.sh logs
+    each call and forwards it to the REAL tree_lock.py under a tmp project root.
+    Every lock verdict asserted below is the real module's.
+    """
+
+    SCRIPTS = Path(__file__).resolve().parent.parent
+    STUB_SUITE = (
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "PROJECT_ROOT = Path(__file__).resolve().parent\n"
+        "DEFERRED_TESTPATHS = ()\n"
+        "if __name__ == '__main__':\n"
+        "    if '--print-out-dir' in sys.argv:\n"
+        "        (PROJECT_ROOT / 'out').mkdir(exist_ok=True)\n"
+        "        print(PROJECT_ROOT / 'out')\n"
+        "    else:\n"
+        "        (PROJECT_ROOT / 'framework.pid').write_text(str(os.getpid()))\n"
+        "        time.sleep(float(os.environ['TL_SLEEP']))\n"
+        "        (Path(os.environ['TL_ROOT']) / 'framework-done').touch()\n"
+        "        with open(os.environ['TL_LOG'], 'a') as f:\n"
+        "            f.write('framework done\\n')\n"
+    )
+    STUB_LOCK = r'''#!/usr/bin/env bash
+# Test stub: log the call, then forward it to the REAL tree_lock.py.
+printf 'call %s\n' "$*" >> "$TL_LOG"
+if [ "$1" = refresh ] && [ -e "$TL_ROOT/stop-renewer" ]; then
+    # Dropped by _stop: refuse, so a renewer that outlived its runner stops.
+    echo "stub: refresh refused by the test's cleanup" >> "$TL_LOG"
+    exit 1
+fi
+if [ "$1" = release ] && [ -e "$TL_ROOT/refreshing" ]; then
+    echo "stub: release while a refresh was in flight" >> "$TL_LOG"
+fi
+if [ "$1" = refresh ]; then
+    : > "$TL_ROOT/refreshing"
+    if [ -n "${TL_FAIL_FIRST_REFRESH:-}" ] && [ ! -e "$TL_ROOT/failed-once" ]; then
+        : > "$TL_ROOT/failed-once"
+        rm -f "$TL_ROOT/refreshing"
+        echo "stub: refresh plumbing failure, rc 2" >> "$TL_LOG"
+        exit 2
+    fi
+    if [ -n "${TL_HOLD_REFRESH:-}" ]; then
+        # Keep it in flight across the runner's exit: until 50 ticks after the
+        # framework half ends, or until a release is called under it.
+        n=0
+        while [ ! -e "$TL_ROOT/release-called" ] && [ "$n" -lt 50 ]; do
+            [ -e "$TL_ROOT/framework-done" ] && n=$((n + 1))
+            sleep 0.1
+        done
+    fi
+fi
+if [ "$1" = release ] && [ -n "${TL_TTL:-}" ]; then
+    # Asked as the runner releases: does a lock taken with a short TTL still hold?
+    "$TL_PY" "$TL_SCRIPTS/tree_lock.py" held-by-me --project-root "$TL_ROOT" >/dev/null 2>&1
+    echo "at-release held-by-me rc=$?" >> "$TL_LOG"
+fi
+[ "$1" = acquire ] && [ -n "${TL_TTL:-}" ] && set -- "$@" --ttl "$TL_TTL"
+[ "$1" = release ] && : > "$TL_ROOT/release-called"
+"$TL_PY" "$TL_SCRIPTS/tree_lock.py" "$@" --project-root "$TL_ROOT" >> "$TL_LOG" 2>&1
+rc=$?
+[ "$1" = refresh ] && rm -f "$TL_ROOT/refreshing"
+if [ "$1" = acquire ] && [ -n "${TL_DROP_PID:-}" ]; then
+    # Liveness unknown: the TTL alone governs, so refresh cannot see a dead holder.
+    "$TL_PY" -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); r = json.loads(p.read_text()); r.pop("holder_pid"); p.write_text(json.dumps(r))' \
+        "$TL_ROOT/mind_api/state/tree-lock.json"
+fi
+if [ "$1" = acquire ]; then
+    # Asked while the runner is still alive: does the stamped pid hold the tree?
+    "$TL_PY" "$TL_SCRIPTS/tree_lock.py" held-by-me --project-root "$TL_ROOT" >/dev/null 2>&1
+    echo "held-by-me rc=$?" >> "$TL_LOG"
+    MIND_SID=sid-foreign-0003 "$TL_PY" "$TL_SCRIPTS/tree_lock.py" check \
+        --project-root "$TL_ROOT" >/dev/null 2>&1
+    echo "foreign check rc=$?" >> "$TL_LOG"
+fi
+exit $rc
+'''
+
+    def _harness(self, tmp_path, *, sleep=0.0, every=1, **extra):
+        shutil.copy(self.SCRIPTS / "run-full-suite.sh", tmp_path / "run-full-suite.sh")
+        (tmp_path / "run-full-suite.py").write_text(self.STUB_SUITE, encoding="utf-8")
+        (tmp_path / "tree-lock.sh").write_text(self.STUB_LOCK, encoding="utf-8", newline="\n")
+        # A function, not a PATH entry: a Windows path in PATH splits at its drive
+        # colon. Every python3 call in the runner is made in its own shell or in a
+        # $(...) of it, and both see the function.
+        (tmp_path / "_paths.sh").write_text('python3() { "$TL_PY" "$@"; }\n',
+                                            encoding="utf-8", newline="\n")
+        (tmp_path / "root").mkdir()
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("WORLD_PATH", "WORLD_DIR", "MIND_WORLD", "MSYS_NO_PATHCONV")}
+        env.update(MIND_SID=MINE, MIND_AGENT="alpha", STORAGE_BACKEND="local",
+                   TL_PY=Path(sys.executable).as_posix(), TL_SCRIPTS=self.SCRIPTS.as_posix(),
+                   TL_LOG=(tmp_path / "tl.log").as_posix(),
+                   TL_ROOT=(tmp_path / "root").as_posix(), TL_SLEEP=str(sleep),
+                   TREE_LOCK_REFRESH_SECONDS=str(every), **extra)
+        return env
+
+    @staticmethod
+    def _run(tmp_path, env):
+        return subprocess.run([BASH, str(tmp_path / "run-full-suite.sh")], capture_output=True,
+                              text=True, env=env, cwd=str(tmp_path), timeout=180)
+
+    @staticmethod
+    def _start(tmp_path, env):
+        with open(tmp_path / "runner.out", "w") as out:
+            return subprocess.Popen([BASH, str(tmp_path / "run-full-suite.sh")], stdout=out,
+                                    stderr=subprocess.STDOUT, env=env, cwd=str(tmp_path))
+
+    @staticmethod
+    def _log(tmp_path):
+        p = tmp_path / "tl.log"
+        return p.read_text(encoding="utf-8") if p.exists() else ""
+
+    def _wait_for(self, tmp_path, p, needle, timeout=60):
+        deadline = time.monotonic() + timeout
+        while needle not in self._log(tmp_path):
+            assert p.poll() is None and time.monotonic() < deadline, (
+                f"never saw {needle!r}:\n{self._log(tmp_path)}")
+            time.sleep(0.1)
+
+    @staticmethod
+    def _kill(pid):
+        # On Windows, taskkill without /T: this process alone, never its children.
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=60)
+        else:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def _stop(self, tmp_path, p):
+        # First make the stub refuse every refresh: a renewer stops on a refused
+        # refresh, and that is the only way to reach one whose runner was killed.
+        # Without it, a failing runner-killed test leaves its renewer refreshing
+        # for ever after pytest exits ().
+        (tmp_path / "root" / "stop-renewer").touch()
+        # End the framework stub, so a live runner exits by itself and its EXIT
+        # trap releases; kill it only if it does not.
+        f = tmp_path / "framework.pid"
+        if f.exists():
+            self._kill(int(f.read_text()))
+        try:
+            p.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait(timeout=60)
+
+    @staticmethod
+    def _stamped_pid(text):
+        acquires = [l for l in text.splitlines() if l.startswith("call acquire")]
+        assert len(acquires) == 1, text
+        pid = acquires[0].split("--holder-pid", 1)[1].split()[0]
+        # guard-5779: a value captured through $(...) on Windows can carry a CR.
+        assert pid.isdigit(), f"the stamped pid is not a bare integer: {pid!r}"
+        return int(pid)
+
+    @pytest.mark.parametrize("pathconv", [None, "1"])  # rb-12359: both MSYS shapes
+    def test_the_runner_stamps_a_pid_that_names_itself(self, tmp_path, pathconv):
+        # . Under Git Bash `$$` is the MSYS pid, which no Windows probe
+        # can find, so a live run read as dead-holder (measured 2026-10-28: MSYS pid
+        # 51639 while Windows pid 55604 was alive). A foreign Body's check went
+        # through the held tree, and the runner's own held-by-me read its lock as
+        # stale. Off Windows `$$` already is the OS pid, so there this passes on the
+        # old code too: the defect, and this test's teeth, are Windows-only.
+        env = self._harness(tmp_path, every=60)
+        if pathconv:
+            env["MSYS_NO_PATHCONV"] = pathconv
+        t0 = time.monotonic()
+        r = self._run(tmp_path, env)
+        elapsed = time.monotonic() - t0
+        text = self._log(tmp_path)
+        assert r.returncode == 0, r.stdout + r.stderr + text
+        pid = self._stamped_pid(text)
+        assert "held-by-me rc=0" in text, f"the runner's own lock read as stale:\n{text}"
+        assert "foreign check rc=1" in text, f"a foreign Body went through the held tree:\n{text}"
+        # ...and the pid was this runner's, not a bystander's that shares the number.
+        assert tl._pid_alive(pid) is False, f"stamped pid {pid} outlived the runner"
+        assert "call release" in text and tl.read_lock(tmp_path / "root") is None
+        # The renewer was mid-sleep (60 s) when the run ended. Its stdio is
+        # /dev/null, so it cannot hold the pipe this run's output came through.
+        assert elapsed < 45, f"the run took {elapsed:.0f} s: something held its output pipe"
+
+    def test_a_live_run_keeps_renewing_and_stops_before_its_release(self, tmp_path):
+        r = self._run(tmp_path, self._harness(tmp_path, sleep=5, every=1))
+        lines = self._log(tmp_path).splitlines()
+        assert r.returncode == 0, r.stdout + r.stderr
+        release = lines.index("call release")
+        assert sum("[tree-lock] refreshed" in l for l in lines) >= 2, "\n".join(lines)
+        assert not any(l.startswith("call refresh") for l in lines[release:]), "\n".join(lines)
+        assert tl.read_lock(tmp_path / "root") is None
+
+    def test_a_run_longer_than_its_ttl_still_holds_the_lock_when_it_ends(self, tmp_path):
+        #  outcome 2, scaled down: the lock is taken with an 8 s TTL and the
+        # run lasts 20 s, so without the renewer it lapses long before the release.
+        r = self._run(tmp_path, self._harness(tmp_path, sleep=20, every=1, TL_TTL="8"))
+        text = self._log(tmp_path)
+        assert r.returncode == 0, r.stdout + r.stderr + text
+        assert "refreshed (ttl 8s from now)" in text, f"the lock did not carry the 8 s TTL:\n{text}"
+        assert "at-release held-by-me rc=0" in text, f"the lock lapsed before the run ended:\n{text}"
+        assert tl.read_lock(tmp_path / "root") is None
+
+    def test_a_refresh_in_flight_at_the_release_finishes_before_it(self, tmp_path):
+        # The stub holds the renewer's refresh open across the runner's exit. The
+        # release must stop the renewer and WAIT: a refresh that lands after the
+        # release re-creates the lock (here, with the lock gone, it reports absent).
+        r = self._run(tmp_path, self._harness(tmp_path, sleep=3, every=1, TL_HOLD_REFRESH="1"))
+        lines = self._log(tmp_path).splitlines()
+        assert r.returncode == 0, r.stdout + r.stderr
+        done = lines.index("framework done")
+        release = lines.index("call release")
+        # Precondition, or this proves nothing: a refresh began before the framework
+        # half ended and was still running after it.
+        assert any(l.startswith("call refresh") for l in lines[:done]), "\n".join(lines)
+        assert any("[tree-lock] refreshed" in l for l in lines[done:release]), "\n".join(lines)
+        assert "stub: release while a refresh was in flight" not in lines, "\n".join(lines)
+        assert [l for l in lines[release:] if l.startswith("[tree-lock]")] == [
+            "[tree-lock] released: released"], "\n".join(lines)
+        assert tl.read_lock(tmp_path / "root") is None
+
+    def test_a_refused_refresh_stops_the_renewer_and_a_plumbing_one_does_not(self, tmp_path):
+        # rc 2 (a write that failed, say) is retried at the next tick. rc 1 means the
+        # lock is no longer this session's live lock, and renewing stops.
+        p = self._start(tmp_path, self._harness(tmp_path, sleep=10, every=1,
+                                                TL_FAIL_FIRST_REFRESH="1"))
+        try:
+            self._wait_for(tmp_path, p, "[tree-lock] refreshed")
+            lock = tmp_path / "root" / "mind_api" / "state" / tl.LOCK_FILENAME
+            for _ in range(50):  # Windows: a reader may hold it open for a moment
+                try:
+                    lock.unlink()
+                    break
+                except PermissionError:
+                    time.sleep(0.1)
+            self._wait_for(tmp_path, p, "[tree-lock] absent")
+            n = self._log(tmp_path).count("call refresh")
+            time.sleep(3)
+            assert p.poll() is None, "the run ended early, so the renewer was not watched live"
+            assert self._log(tmp_path).count("call refresh") == n, self._log(tmp_path)
+            assert "stub: refresh plumbing failure, rc 2" in self._log(tmp_path)
+        finally:
+            self._stop(tmp_path, p)
+
+    def test_the_renewer_stops_when_the_runner_is_killed(self, tmp_path):
+        # The runner alone is killed (on Windows by taskkill without /T, the
+        # wrapper-only stop of guard-7801), so the renewer outlives it. The lock
+        # carries no holder pid here, so liveness is unknown and the TTL alone
+        # governs: refresh cannot tell that the holder died, and only the renewer's
+        # own parent check stops it. Without that check it would keep a dead run's
+        # tree held for ever.
+        p = self._start(tmp_path, self._harness(tmp_path, sleep=30, every=1, TL_DROP_PID="1"))
+        try:
+            self._wait_for(tmp_path, p, "[tree-lock] refreshed")
+            self._kill(self._stamped_pid(self._log(tmp_path)))
+            p.wait(timeout=60)
+            time.sleep(2)  # let a refresh already in flight land
+            stamp = tl.read_lock(tmp_path / "root")["acquired_at"]
+            n = self._log(tmp_path).count("call refresh")
+            time.sleep(4)
+            assert self._log(tmp_path).count("call refresh") == n, (
+                "the renewer outlived its runner:\n" + self._log(tmp_path))
+            assert tl.read_lock(tmp_path / "root")["acquired_at"] == stamp
+        finally:
+            self._stop(tmp_path, p)

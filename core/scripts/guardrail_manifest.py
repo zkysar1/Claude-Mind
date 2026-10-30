@@ -4,7 +4,7 @@
 WHY THIS EXISTS (g-115-6703). `guardrails-read.sh --summary` emits one line per
 guardrail as `guard-NNN: [category] <rule truncated to 80 chars>`. Prime and
 worker-loop load it whole on every entry / re-entry. Measured 2026-08-19 (zeta,
-cc-02): 467,777 B over 4,099 records in 324 categories, of which the id+category
+a fleet box): 467,777 B over 4,099 records in 324 categories, of which the id+category
 PREFIX is 136,901 B (29.3%) and the truncated rule TEXT is 326,589 B (69.8%).
 
 The safety floor those callers actually claim is stated verbatim in

@@ -32,6 +32,17 @@
 #                                            core/scripts/outbound_data_class.py
 #                                            core/scripts/env.py
 #                                            core/scripts/goal_id_patterns.py
+#                                            core/scripts/intake_pressure.py
+#
+#      intake_pressure.py added 2026-10-30 (, fixed inside the  release
+#      cut). mind_api/src/endpoints/aspirations_write.py:110 imports gates.intake_route at module
+#      top and core/scripts/gates/intake_route.py:55 imports intake_pressure at module top, so the
+#      daemon holds the module in-process through the gate evaluators while its own path was not
+#      in the pathspec. A commit touching ONLY intake_pressure.py diffed clean, post-commit
+#      skipped the restart, and the daemon kept serving the OLD parking thresholds and burn
+#      meter. test_daemon_import_surface.py was red on it at HEAD from the day the module landed
+#      (1e97754429, 2026-10-28) and the deployment-shaped A/B of the next cut read it as a new
+#      red against the previous tag. The eighth instance of guard-7548's shape.
 #
 #      goal_id_patterns.py added 2026-10-13 (, worker Body alpha). The
 #      shared goal-id pattern module: mind_api/src/endpoints/aspirations_write.py
@@ -53,7 +64,7 @@
 #      would serve the old matcher.
 #
 #      liveness_check.py added 2026-09-05 (, reducer carrier drain on
-#      hostname cc-04). Same shape as peer_surface above and found the same way:
+#      a fleet box). Same shape as peer_surface above and found the same way:
 #      core/scripts/gates/reallocation_exempt.py:223 does `import liveness_check
 #      as _lc`, and core/scripts/gates IS in the pathspec — so the GATE triggers a
 #      restart while the module it imports does not. A commit touching ONLY
@@ -63,7 +74,7 @@
 #      test_daemon_import_surface.py as an UNOWNED red during an unrelated merge.
 #
 #      body_diary_carrier.py added 2026-09-30 (, reducer carrier drain on
-#      hostname cc-04). It arrived with worker carrier 7659f585 ():
+#      a fleet box). It arrived with worker carrier 7659f585 ():
 #      _fleet_diary.py (matched by 'core/scripts/_*.py') lazily imports it, and
 #      mind_api/src/endpoints/skill_discovery.py lazily imports _fleet_diary, so
 #      the module is in the daemon's surface while its own path was not. Caught by
@@ -91,13 +102,13 @@
 #      's own run named test_peer_board_post.py and test_peer_surface.py, not this pin.
 #
 #      predicate.py + aspirations.py added 2026-08-08 (, reducer pass on
-#      hostname cc-04, uname -r 6.8.0-136-generic). Both entered the daemon surface
+#      a fleet box, uname -r 6.8.0-136-generic). Both entered the daemon surface
 #      via 's own commit 0a0b81427, which created
 #      core/scripts/gates/check_schema.py — the only `import predicate` that REACHES
 #      THE DAEMON, via mind_api/src/endpoints/aspirations_write.py:100
 #      (`from gates.check_schema import evaluate`). This line read "the ONLY non-test
 #      `import predicate` in core/scripts + mind_api" until 2026-08-09; measured
-#      (alpha, hostname cc-04, uname -r 6.8.0-136-generic) that is FALSE —
+#      (alpha, uname -r 6.8.0-136-generic) that is FALSE —
 #      recurring-precondition-sweep.py, verify-check-eval.py,
 #      precondition-defer-recheck.py and recurring-starvation-check.py all import it.
 #      None of the four is reachable from mind_api/src, so the DAEMON-scoped claim
@@ -246,6 +257,7 @@ DAEMON_PATHSPEC=(
     core/scripts/outbound_data_class.py
     core/scripts/env.py
     core/scripts/goal_id_patterns.py
+    core/scripts/intake_pressure.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

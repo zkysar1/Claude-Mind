@@ -59,7 +59,7 @@ Response: application/json — `json.dumps(results, indent=2, ensure_ascii=True)
 byte-for-byte matching `cmd_query`'s stdout. Always reads BOTH world and agent
 queues: `--source` is ACCEPTED BUT DOES NOT FILTER, so `--source agent` returns
 world goals too. That is by design, not a bug — every row carries its own
-`source` key, so a caller filters client-side on that. Measured cc-07: the two
+`source` key, so a caller filters client-side on that. Measured on a fleet box: the two
 invocations are byte-identical, 3982 rows, {'world': 3933, 'agent': 49}.
 (The previous citation here pointed at `aspirations.py:879`, which is now
 unrelated `streak-breaks.jsonl` code — the line number drifted, so a reader
@@ -352,7 +352,7 @@ def query(ctx) -> "Response":  # type: ignore[name-defined]
         # so `field_key_seen` went True, the refusal below was skipped, and the
         # query answered HTTP 200 with the handful of stray rows.
         #
-        # Measured 2026-08-27 (zeta, cc-02): `--goal-field asp_id asp-368` returned
+        # Measured 2026-08-27 (zeta): `--goal-field asp_id asp-368` returned
         # 1 row — a COMPLETED goal — while 4 pending candidates carried that value;
         # 2026-08-15 the same call for asp-115 returned 4 against a truth of 1477
         # (0.27%), with `--goal-field status pending` correct at 1772 as the

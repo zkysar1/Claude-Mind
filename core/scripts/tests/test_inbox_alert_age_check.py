@@ -35,8 +35,10 @@ board-scan dedup + window-boundary + goal-specificity cases.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import importlib.util
+import io
 import json
 import sys
 from pathlib import Path
@@ -389,6 +391,118 @@ def test_gate_unavailable_falls_back_to_send(tmp_path):
         % result["fired"][0]["detail"])
 
 
+def _run_capturing_stderr(mod, args):
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        result = mod.run(args)
+    return result, buf.getvalue()
+
+
+def _empty_board_log(tmp_path) -> str:
+    """A board-scan stand-in holding no posts, so run() never shells out to the live board."""
+    path = tmp_path / "board.json"
+    path.write_text("[]", encoding="utf-8")
+    return str(path)
+
+
+def test_absent_scan_target_is_not_a_clean_zero(tmp_path):
+    """Case 12 ( site 6): zero candidates from an aspiration that does
+    not exist is indistinguishable from 'no aged alerts' unless the result says
+    the target was absent."""
+    mod = _import_module()
+    mod._read_aspiration = lambda asp_id: {}
+    result, err = _run_capturing_stderr(
+        mod, _make_args(board_escalation_log=_empty_board_log(tmp_path)))
+
+    assert result["candidate_count"] == 0
+    assert result["asp_present"] is False, "an absent target must be flagged, not read as a bare zero"
+    assert "WARNING scan target asp-115" in err, "the absence must be loud on stderr; got %r" % err
+
+
+def test_retired_scan_target_is_not_live(tmp_path):
+    """Case 13: a retired aspiration still READS (the read merges the archive)
+    but is no scan target: asp_present is false."""
+    mod = _import_module()
+    mod._read_aspiration = lambda asp_id: {"id": asp_id, "status": "retired", "goals": []}
+    result, err = _run_capturing_stderr(
+        mod, _make_args(board_escalation_log=_empty_board_log(tmp_path)))
+
+    assert result["asp_present"] is False
+    assert "WARNING" in err
+
+
+def test_live_scan_target_reads_present_and_quiet(tmp_path):
+    """Case 14: the control for cases 12 and 13 - a live aspiration reads present
+    with no warning, so the flag is not simply always false."""
+    mod = _import_module()
+    _install_mock_aspirations(mod, [])
+    result, err = _run_capturing_stderr(
+        mod, _make_args(board_escalation_log=_empty_board_log(tmp_path)))
+
+    assert result["asp_present"] is True
+    assert result["asp_resolved_via"] == "flag:--asp-id"
+    assert "WARNING" not in err
+
+
+def test_default_scan_target_comes_from_the_resolver_not_a_literal(tmp_path):
+    """Case 15: with no --asp-id the resolver's answer is what gets scanned and
+    what the result reports."""
+    mod = _import_module()
+    asked = []
+    mod._resolve_scan_target = lambda: ("asp-777", "resolved:test-routing")
+    mod._read_aspiration = lambda asp_id: (asked.append(asp_id) or {"id": asp_id, "goals": []})
+    result, _err = _run_capturing_stderr(
+        mod, _make_args(asp_id=None, board_escalation_log=_empty_board_log(tmp_path)))
+
+    assert asked == ["asp-777"], "scanned %r, wanted the resolver's asp-777" % asked
+    assert result["asp_id"] == "asp-777"
+    assert result["asp_resolved_via"] == "resolved:test-routing"
+    assert result["asp_present"] is True
+
+
+def test_cli_default_asp_id_is_unset_so_the_resolver_decides(tmp_path):
+    """Case 16: the literal `default=` on --asp-id is the line  named.
+    run() tests build the Namespace by hand and cannot see it, so drive main()
+    through argv: with no --asp-id flag the resolver's answer must be scanned."""
+    mod = _import_module()
+    mod._resolve_scan_target = lambda: ("asp-777", "resolved:cli-test")
+    mod._read_aspiration = lambda asp_id: {"id": asp_id, "goals": []}
+    out = io.StringIO()
+    saved_argv = sys.argv
+    sys.argv = ["inbox-alert-age-check.py", "--no-email", "--no-board",
+                "--board-escalation-log", _empty_board_log(tmp_path)]
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = mod.main()
+    finally:
+        sys.argv = saved_argv
+    result = json.loads(out.getvalue())
+
+    assert rc == 0
+    assert result["asp_id"] == "asp-777", "CLI default scanned %r, wanted the resolver's asp-777" % result["asp_id"]
+    assert result["asp_resolved_via"] == "resolved:cli-test"
+
+
+def test_resolver_failure_keeps_the_upstream_default_and_says_so():
+    """Case 17: when the resolver cannot import, the old literal comes back (a
+    broken resolver is never worse than what it replaced) and stderr names why."""
+    mod = _import_module()
+    saved = sys.modules.get("_escalation_target", False)
+    sys.modules["_escalation_target"] = None  # makes `from _escalation_target import ...` raise ImportError
+    try:
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            got = mod._resolve_scan_target()
+    finally:
+        if saved is False:
+            sys.modules.pop("_escalation_target", None)
+        else:
+            sys.modules["_escalation_target"] = saved
+
+    assert got == ("asp-115", "fallback:import-failed")
+    assert "resolver failed" in buf.getvalue()
+
+
 if __name__ == "__main__":
     import tempfile
     test_no_aged_alert_noop()
@@ -420,4 +534,21 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as td:
         test_gate_unavailable_falls_back_to_send(Path(td))
     print("PASS test_gate_unavailable_falls_back_to_send")
-    print("OK: 11/11 passed")
+    with tempfile.TemporaryDirectory() as td:
+        test_absent_scan_target_is_not_a_clean_zero(Path(td))
+    print("PASS test_absent_scan_target_is_not_a_clean_zero")
+    with tempfile.TemporaryDirectory() as td:
+        test_retired_scan_target_is_not_live(Path(td))
+    print("PASS test_retired_scan_target_is_not_live")
+    with tempfile.TemporaryDirectory() as td:
+        test_live_scan_target_reads_present_and_quiet(Path(td))
+    print("PASS test_live_scan_target_reads_present_and_quiet")
+    with tempfile.TemporaryDirectory() as td:
+        test_default_scan_target_comes_from_the_resolver_not_a_literal(Path(td))
+    print("PASS test_default_scan_target_comes_from_the_resolver_not_a_literal")
+    with tempfile.TemporaryDirectory() as td:
+        test_cli_default_asp_id_is_unset_so_the_resolver_decides(Path(td))
+    print("PASS test_cli_default_asp_id_is_unset_so_the_resolver_decides")
+    test_resolver_failure_keeps_the_upstream_default_and_says_so()
+    print("PASS test_resolver_failure_keeps_the_upstream_default_and_says_so")
+    print("OK: 17/17 passed")

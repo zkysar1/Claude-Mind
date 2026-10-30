@@ -93,7 +93,7 @@ _health_probe() {
     # LIVENESS, not authorization: any HTTP status proves the daemon answered.
     # `curl -f` fails on 4xx, so with MIND_API_TOKEN set (FR-4, server.py) this
     # probe read a perfectly healthy daemon as DEAD -- 401 IS a response.
-    # Measured 2026-09-04 (, cc-07): daemon bound and serving on
+    # Measured 2026-09-04 (): daemon bound and serving on
     # 0.0.0.0, `-f` rc=22, and --restart reported "did not become ready within
     # 10s". %{http_code} is "000" ONLY when no HTTP response arrived at all
     # (connection refused / timeout: rc=7), which is the real dead signal.
@@ -213,8 +213,13 @@ _acquire_spawn_lock() {
         fi
         if [ -f "$lock" ]; then
             local lock_mtime now age
-            lock_mtime=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || echo 0)
-            now=$(date +%s); age=$(( now - lock_mtime ))
+            now=$(date +%s)
+            # Same fix as rt_acquire_spawn_lock in _runtime.sh, which guards the
+            # same lock file: a lock that vanished mid-check is not stale, and
+            # GNU `stat -f %m` prints a report, not an mtime. Non-numeric = fresh.
+            lock_mtime=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null)
+            case "$lock_mtime" in ''|*[!0-9]*) lock_mtime=$now ;; esac
+            age=$(( now - lock_mtime ))
             if [ "$age" -gt "$stale_seconds" ]; then
                 rm -f "$lock" 2>/dev/null || true
                 continue
@@ -650,7 +655,7 @@ if [ -n "$existing_pid" ] && [ -n "$existing_port" ]; then
             # any decomposition child, permanently and silently. Worse than a
             # fail-open bug: the probe SUCCEEDS against the wrong goal, so it
             # returns an authoritative-looking STALE that no fail-open path
-            # catches. Measured 2026-08-02 (-b, cc-04): 35 child-shaped
+            # catches. Measured 2026-08-02 (-b): 35 child-shaped
             # ids in the world queue, 6 non-terminal. Same defect class already
             # fixed in quiescence-gate.py (see its _GOAL_ID_TAG_RE comment) and
             # already correct in goal-pickup-coordination-check.py — this was the
@@ -665,11 +670,11 @@ if [ -n "$existing_pid" ] && [ -n "$existing_port" ]; then
             # ANOTHER box — and this gate, whose own rationale is "do not recycle a
             # HEALTHY daemon mid-goal", a statement about THIS box's work, was
             # deciding a MACHINE-LOCAL recycle from a FLEET-WIDE claim.
-            # MEASURED cc-09 2026-09-03: a restart after committing 64825ce62 was
-            # refused citing , claimed by alpha on cc-04, while cc-09 had
+            # MEASURED 2026-09-03: a restart after committing 64825ce62 was
+            # refused citing , claimed by alpha on another box, while the restarting box had
             # agent-state IDLE, no running-session-id and exactly one Body.
-            # RE-MEASURED cc-08 2026-09-10 (this fix, uname -r 6.8.0-139-generic):
-            # the pre-fix read returned , held by sid d647fb30 on cc-04 at
+            # RE-MEASURED 2026-09-10 (this fix, uname -r 6.8.0-139-generic):
+            # the pre-fix read returned , held by sid d647fb30 on a fleet box at
             # status=pending, so claim-liveness returned STALE and --restart exited
             # 3 with the daemon untouched — while this Body's OWN claim read LIVE.
             # Same defect class as guard-1460 one layer over: exclusion keyed on the
@@ -845,12 +850,12 @@ _log "spawning daemon with: $py_cmd -m mind_api.src"
 
 # guard-586: cap immediately BEFORE the redirect below. This is the load-bearing
 # call site, not _log's. The daemon's inherited stdout/stderr is ~87% of this
-# file's volume (measured cc-08: 1579 of 1817 lines) and has no shell append site
+# file's volume (measured on one box: 1579 of 1817 lines) and has no shell append site
 # at all — the fd is opened once, here, and appended to for the process's whole
 # life. Capping at the moment that fd is created is the only point shell code
 # can bound it. Residual, stated rather than papered over: a daemon that spews
 # in a hot loop grows unbounded BETWEEN restarts (the shape of the 1.31 GB
-# cc-01 observation — 30000x this box's 43.9 KB/day steady state, so a burst,
+# fleet-box observation — 30000x this box's 43.9 KB/day steady state, so a burst,
 # not accumulation). Bounding that needs a check inside the daemon itself.
 cap_log_file "$SPAWN_LOG"
 
@@ -894,7 +899,7 @@ done
 # removes a fail-OPEN bug where a client on a stale OS-assigned port silently
 # missed). But a pinned port turns ONE unpublished orphan into a PERMANENT
 # wedge: every later restart binds the same port, hits EADDRINUSE and dies.
-# Measured 2026-09-06 (echo, cc-03, Linux 6.8.0-138-generic): seven consecutive
+# Measured 2026-09-06 (echo, Linux 6.8.0-138-generic): seven consecutive
 # bind_failed on 19003 behind a 27-minute-old orphan, while the message below
 # said only "did not become ready within 10s" — so the caller retried blind.
 # The framework is daemon-only, so this is a total work stoppage AND the agent

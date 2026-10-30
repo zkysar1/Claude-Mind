@@ -567,7 +567,7 @@ if [[ $DO_PR -eq 1 ]]; then
     # Pushed FROM the worktree: it shares $TARGET's git dir, so 'origin' and the
     # branch ref are the same objects the live checkout sees. (1/7, .)
     #
-    # MERGE RESOLUTION 2026-08-10, resolved on cc-07 ( prescribes
+    # MERGE RESOLUTION 2026-08-10, resolved on a fleet box ( prescribes
     # "resolve toward the PLANT_DIR form"). Steps 1/7 and 2/7 of the live
     # promotion sequence were built by different Bodies on different boxes and
     # collided exactly here, because they changed ORTHOGONAL things on the same
@@ -625,7 +625,7 @@ if [[ $DO_PR -eq 1 ]]; then
              --jq '[.mergeable, (.statusCheckRollup|length), ([.statusCheckRollup[]|select((.conclusion // .state // "") != "SUCCESS")]|length)] | join("\u001f")' | tr -d '\r' )"; then
           # DELIMITER IS US (0x1f), NOT TAB, and the CR strip above is not
           # cosmetic — each closed an INDEPENDENT fail-OPEN on this one line,
-          # both measured 2026-09-01 (alpha, cc-07, 6.8.0-137-generic):
+          # both measured 2026-09-01 (alpha, 6.8.0-137-generic):
           #   CR: a CRLF-emitting gh (Windows/MSYS2 gh.exe) puts the CR on the
           #     LAST field only, so PR_BAD becomes '2\r'; `[[ "2\r" -gt 0 ]]`
           #     raises 'invalid arithmetic operator' and evaluates FALSE — a PR

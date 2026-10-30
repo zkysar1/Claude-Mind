@@ -554,6 +554,14 @@ _UNRELATED = [{"goal_id": "g-999-99", "status": "in-progress",
     (RFS.subprocess.TimeoutExpired("aspirations-query.sh", 300), "TimeoutExpired"),
     (_FakeRun(1, ""), "rc=1"),
     (_FakeRun(0, "not json"), "unparseable output"),
+    #  (probe B5): the query answers an EMPTY status with "[]" (measured
+    # 2026-10-28, `--goal-status expired`: rc=0, 2 bytes), so rc=0 with nothing on
+    # stdout is a read that returned nothing, not a queue that holds nothing. The
+    # other three are the same value reaching the caller by routes that never raise
+    # (guard-2521): JSON that is not a goal list parsed fine and became [].
+    (_FakeRun(0, ""), "empty output"),
+    (_FakeRun(0, "null"), "unexpected output shape"),
+    (_FakeRun(0, '{"error": "daemon down"}'), "unexpected output shape"),
 ])
 def test_one_unread_open_queue_is_unknown_not_none(monkeypatch, capsys, failure, label):
     monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
@@ -860,6 +868,33 @@ def test_a_test_name_without_its_file_is_partial_not_exact(monkeypatch):
     ])
     owners, _ = RFS._owning_goals(_NOISE, ".", tests=[_NOISE_TEST])
     assert [(o[0], o[3]) for o in owners] == [("g-1-1", "partial")]
+
+
+_FAR_APART = ("Fix the fixture ordering in core/scripts/tests/test_thing.py so setup is "
+              "deterministic. The reducer path also needs its lock handling, retry budget and "
+              "journal flush cadence reviewed before the next promotion goes out to the fleet, "
+              "and the release notes need a paragraph on the new defaults for operators. "
+              "Separately, test_alpha in another module is flaky on Windows.")
+
+
+@pytest.mark.parametrize("fields, want", [
+    #  (probe B3): the file in one sentence and a same-named test in an
+    # unrelated one is two citations, not the failing node id.
+    ({"description": _FAR_APART}, "partial"),
+    ({"title": "Fix: test_thing.py ordering", "progress_note": "test_alpha reproduces"}, "partial"),
+    ({"description": "see core/scripts/tests/test_thing.py\n\ntest_alpha is flaky"}, "partial"),
+    # Positive controls (guard-4166): the same goals citing the pair together still own it.
+    ({"description": "core/scripts/tests/test_thing.py::test_alpha fails on Windows"}, "exact"),
+    ({"description": "Fix the order in test_thing.py, where test_alpha asserts the wrong thing"}, "exact"),
+    ({"progress_note": "4. test_alpha updated DONE (66/66 green in test_thing.py)"}, "exact"),
+])
+def test_exact_needs_the_test_cited_beside_its_file(monkeypatch, fields, want):
+    gap = _FAR_APART.index("test_alpha") - (_FAR_APART.index("test_thing") + len("test_thing"))
+    assert gap > 240, "the fixture must stay far apart whatever the window is tuned to"
+    _stub_query(monkeypatch, [{"goal_id": "g-1-1", "status": "pending", "title": "Fix: x",
+                               "description": "", **fields}])
+    owners, _ = RFS._owning_goals("core/scripts/tests/test_thing.py", ".", tests=["test_alpha"])
+    assert [(o[0], o[3]) for o in owners] == [("g-1-1", want)]
 
 
 def test_separator_normalization_finds_a_title_that_spells_the_stem_with_spaces(monkeypatch):

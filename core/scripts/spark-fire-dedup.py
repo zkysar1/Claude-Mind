@@ -421,7 +421,7 @@ def _read_diary_lines(path):
 
     Reading the file whole is deliberate rather than a tail scan: the largest
     live diary measured across the fleet (g-115-4201) is 644 KB / 2,766 rows
-    (alpha, cc-07, 2026-08-28), which is single-digit milliseconds, and a tail
+    (alpha, 2026-08-28), which is single-digit milliseconds, and a tail
     bound would be a
     PROXY for "recent" that a chatty iteration can push a relevant marker past.
 

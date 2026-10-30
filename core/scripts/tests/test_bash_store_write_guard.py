@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GUARD = ROOT / "core" / "scripts" / "bash-store-write-guard.py"
 
 sys.path.insert(0, str(ROOT / "core" / "scripts"))
+import hook_registry  # noqa: E402
 import importlib.util  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("bash_store_write_guard", GUARD)
@@ -526,7 +527,8 @@ def test_board_channel_key_is_the_parent_directory():
 
 
 def test_hook_is_registered_on_the_bash_matcher():
-    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    settings = hook_registry.effective_settings(
+        json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")))
     bash_hooks = [
         h["command"]
         for entry in settings["hooks"]["PreToolUse"]

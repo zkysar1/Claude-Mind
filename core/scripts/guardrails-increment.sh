@@ -41,7 +41,7 @@ fi
 # id handed to this wrapper, or a guard-* id handed to its sibling. The delta
 # spools, flushes, and lands as a permanent row in the WRONG sidecar, where
 # utilization_of() for that record never reads it. MEASURED 2026-09-17 (echo,
-# cc-03): 8 such rows already exist — 7 guard-* in reasoning-bank-utilization
+# a fleet box): 8 such rows already exist — 7 guard-* in reasoning-bank-utilization
 # .jsonl and 1 rb-* here. guard-514 is the cost: one genuine times_helpful
 # credit stranded in the other store, so it reads times_helpful=0 — the exact
 # signal the retirement sweeps use to propose deleting an entry.
@@ -52,7 +52,7 @@ fi
 # this lane exists to avoid, and a bogus SAME-store id is inert because nothing
 # ever looks it up (guard-5619).
 # ONE LEGITIMATE CALL *IS* REFUSED, and this comment claimed none was until a
-# fresh-eyes pass measured it (2026-09-17, echo, cc-03): utilization-correct.sh
+# fresh-eyes pass measured it (2026-09-17, echo): utilization-correct.sh
 # picks its wrapper by STORE and passes the record id through unchecked
 # (_utilization_correct.py INCREMENT_WRAPPER + run_correction), so ZEROING an
 # already-misrouted row is `--store reasoning-bank --id guard-514`, which lands

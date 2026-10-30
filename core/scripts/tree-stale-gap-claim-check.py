@@ -18,7 +18,7 @@ that goal completed, and nothing ever went back to the node.
       "Implements-into: g-115-2792-b"; that landed as history-vacuum-tick.sh,
       invoked from iteration-close.sh on a 24h gate.
 
-A third was found by hand later (g-363-106, zeta cc-02, 2026-08-27):
+A third was found by hand later (g-363-106, zeta, 2026-08-27):
 usage-first-billing-policy claimed "Money-out is not mirrored yet ... -> g-363-09"
 while g-363-09 had shipped 7 days earlier.
 

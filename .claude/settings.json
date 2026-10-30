@@ -170,6 +170,16 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/mutation-proof-hand-roll-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/backgrounded-assignment-gate.sh",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/merge-hold-advisory-gate.sh",
+            "timeout": 30
           }
         ]
       },

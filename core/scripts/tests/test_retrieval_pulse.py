@@ -51,6 +51,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent
 
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
+import hook_registry  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
 
 THROWAWAY_AGENT = "_retrieval_pulse_test_throwaway_agent_"
@@ -319,8 +320,8 @@ def test_hook_is_registered_in_the_gate_registry():
 
 
 def test_hook_is_wired_into_settings_posttooluse():
-    d = json.loads(
-        (PROJECT_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    d = hook_registry.effective_settings(json.loads(
+        (PROJECT_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")))
     cmds = [h.get("command", "")
             for blk in d["hooks"]["PostToolUse"]
             for h in blk.get("hooks", [])]

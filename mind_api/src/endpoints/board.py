@@ -59,8 +59,8 @@ def _channel_path(ctx, channel: str):
 #
 # Rotation MOVES posts to <channel>-archive.jsonl and deletes nothing, but this
 # endpoint read only the live file — so any `since` window older than the live
-# file's earliest retained post was cut SILENTLY. Measured 2026-09-16 (bravo,
-# cc-05): fresh-eyes-program asks coordination for 60 days and was getting ~8.2;
+# file's earliest retained post was cut SILENTLY. Measured 2026-09-16 (bravo):
+# fresh-eyes-program asks coordination for 60 days and was getting ~8.2;
 # findings' live window is 21.4 days against 30d/60d readers. guard-6252 (a
 # msg-id search returning zero is a window artifact) is the same defect from the
 # search side.
@@ -162,6 +162,25 @@ def _refresh_recent_segments(board_dir, channel: str, today=None):
         else:
             _SEGMENT_ABSENT_PROBED_AT[key] = time.monotonic()
     return errors
+
+
+# --- Per-segment timestamp bounds () -------------------------------
+#
+# A `since` read used to open and parse EVERY date segment on disk on every
+# request: 32 files on the Windows box on 2026-10-28, re-read several times a
+# minute, when a 30-minute window needs one of them. This caches each
+# segment's oldest and newest timestamp against its (st_mtime_ns, st_size),
+# the key jsonl_cache already trusts for the base file. A read skips a segment
+# whose NEWEST record predates the cutoff, and takes that segment's OLDEST
+# record from here, so the archive-reach decision sees the same earliest stamp
+# it always did.
+#
+# THE BOUNDS ARE MEASURED FROM THE RECORDS, NEVER READ OFF THE FILE NAME.
+# write_name() promises that no reader infers a record's date from its segment
+# name: a post whose lock wait crosses midnight lands in the previous day's
+# file. A segment with no parseable timestamp is never skipped, so a skipped
+# segment always holds a stamp before the cutoff.
+_SEGMENT_TS_BOUNDS: dict = {}
 
 
 def _read_archive_tail(path, budget: int, cutoff=None):
@@ -334,7 +353,7 @@ def _parse_since(s: str, now=None):
     ``if delta:`` gate, which skipped the whole filter block on an unparseable
     value and returned the entire channel at HTTP 200 — a zero-signal read
     presented as a scoped one (verify-before-assuming.md rule 4). Measured on
-    the live daemon 2026-07-29 (alpha, cc-04), same channel seconds apart:
+    the live daemon 2026-07-29 (alpha, a fleet box), same channel seconds apart:
     ``--since 2026-01-01T00:00:00`` returned 5069 lines, ``--since 1h``
     returned 13.
 
@@ -398,30 +417,67 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
             content_type="text/plain",
         )
 
+    # The cutoff is resolved BEFORE the live half is read, so a segment wholly
+    # before it can be skipped (). An unparseable `since` still gets
+    # its 400 below, after the empty-channel reply, exactly where it always did.
+    since = q.get("since")
+    cutoff = _parse_since(since) if since else None
+
     live = []
+    # Each record's timestamp, parsed ONCE per read and kept parallel to `live`
+    # when there is a cutoff. The old code parsed it up to four times.
+    live_ts = []
     seam_missing = []
-    _seg_stamps = []
+    _earliest_live = None
+    _earliest_seg = None
     for _lp in live_paths:
-        if _lp == ch_path:
+        _is_seg = _lp != ch_path
+        _key = None
+        if not _is_seg:
             # Hot path unchanged: the base file keeps its mtime-keyed cache.
-            live.extend(cache().get(_lp))
+            _recs = cache().get(_lp)
         else:
+            if cutoff is not None:
+                # Stat BEFORE reading: bounds stored under a key older than the
+                # bytes they were measured from can only cause a spurious miss.
+                try:
+                    _st = _lp.stat()
+                    _key = (_st.st_mtime_ns, _st.st_size)
+                except OSError:
+                    _key = None   # read_paths below reports it
+                _hit = _SEGMENT_TS_BOUNDS.get(str(_lp))
+                if (_key is not None and _hit is not None and _hit[0] == _key
+                        and _hit[2] is not None and _hit[2] < cutoff):
+                    _earliest_live = _min_ts(_earliest_live, _hit[1])
+                    _earliest_seg = _min_ts(_earliest_seg, _hit[1])
+                    continue
             # Segments go through read_paths, NOT the cache, because
             # jsonl_cache.get() returns [] for a missing file. Under a rolling
             # window that silence is the false all-clear this seam exists to
             # prevent: an evicted segment would read as an empty one, and the
             # footer would assert a window it did not cover.
             _recs, _miss = _board_paths.read_paths([_lp])
-            live.extend(_recs)
             seam_missing.extend(_miss)
-            _seg_stamps.extend(t for t in (_parse_ts(m.get("timestamp")) for m in _recs) if t)
+            if _miss:
+                _key = None   # never cache the bounds of a failed read
+        live.extend(_recs)
+        if cutoff is None:
+            continue
+        _ts = [_parse_ts(m.get("timestamp")) for m in _recs]
+        live_ts.extend(_ts)
+        _stamps = [t for t in _ts if t is not None]
+        _lo = min(_stamps) if _stamps else None
+        _earliest_live = _min_ts(_earliest_live, _lo)
+        if _is_seg:
+            _earliest_seg = _min_ts(_earliest_seg, _lo)
+            if _key is not None:
+                _SEGMENT_TS_BOUNDS[str(_lp)] = (_key, _lo, max(_stamps) if _stamps else None)
     messages = live
+    messages_ts = live_ts
     archive_note = None
     archive_unverified = False
 
-    since = q.get("since")
     if since:
-        cutoff = _parse_since(since)
         if cutoff is None:
             return Response.error(
                 400, "invalid_param",
@@ -433,15 +489,19 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
         # cutoff predates the live file's earliest retained post. A window that
         # lies inside the live file must not stat, open or read the archive at
         # all — that is what keeps the common read exactly as cheap as before.
-        _live_stamps = [t for t in (_parse_ts(m.get("timestamp")) for m in live) if t]
-        _earliest_live = min(_live_stamps) if _live_stamps else None
+        # `_earliest_live` is the earliest stamp across the whole live half,
+        # skipped segments included (their oldest stamp comes from the bounds).
         # ...OR when it predates the earliest SEGMENT record (). Segment
         # retention moves the oldest segments into the archive, so the moved days
         # sit AFTER the base file's own posts, which stop growing at the flip and
         # keep the older earliest stamp. Keyed on the base file alone, a window
         # reaching a moved day never opens the archive and loses that day. With no
         # segment on disk this adds nothing, so today's cost guarantee is intact.
-        _earliest_seg = min(_seg_stamps) if _seg_stamps else None
+        #
+        # A SKIPPED SEGMENT NEVER REACHES THE BRANCH BELOW. It holds a stamp
+        # before the cutoff, which makes all three conditions false, so whenever
+        # the archive IS read, `live` is the whole live half and the live-wins
+        # dedup sees every live id, as before.
         if (_earliest_live is None or cutoff < _earliest_live
                 or (_earliest_seg is not None and cutoff < _earliest_seg)):
             arch_path = _archive_path(ctx, channel)
@@ -449,7 +509,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
             # from the own-cloud eager pull (), which relies on reads going
             # through ensure_local; this read opened the local file directly, so a
             # box that did not run the channel's last rotation served a FROZEN
-            # archive (cc-02 findings: 8,075 local ids against 10,218 in the store).
+            # archive (one box's findings: 8,075 local ids against 10,218 in the store).
             # Cheap by construction: board/* is plaintext and range-tail eligible,
             # so a stale mirror pulls only the appended bytes, and a current one
             # costs at most a HEAD per cache TTL. It stays inside this branch, so an
@@ -491,6 +551,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
                 # display ORDER only — the `>= cutoff` filter below still admits
                 # exactly the requested window.
                 messages = extra + live
+                messages_ts = [_parse_ts(m.get("timestamp")) for m in extra] + live_ts
                 _arch_stamps = sorted(m.get("timestamp", "") for m in extra if m.get("timestamp"))
                 _oldest_arch = _arch_stamps[0] if _arch_stamps else None
                 # A truncated tail whose OLDEST record is still newer than the
@@ -514,10 +575,8 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
                           f"{archive_note}. Raise BOARD_ARCHIVE_TAIL_BYTES or "
                           f"narrow --since.", file=sys.stderr)
 
-        messages = [
-            m for m in messages
-            if _parse_ts(m.get("timestamp")) and _parse_ts(m.get("timestamp")) >= cutoff
-        ]
+        messages = [m for m, t in zip(messages, messages_ts)
+                    if t is not None and t >= cutoff]
 
     author = q.get("author")
     if author:
@@ -649,12 +708,43 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
 
 
 def _parse_ts(s):
+    """`datetime.strptime(s, "%Y-%m-%dT%H:%M:%S")`, or None where that raises.
+
+    FAST PATH, SAME ACCEPTANCE SET (g-115-13497). strptime cost ~8 us a call and
+    a coordination read made ~80k of them. For the canonical shape every board
+    writer mints (strftime of the format above: 19 ASCII characters, digits in
+    every field), the datetime() constructor accepts and rejects exactly the
+    values strptime does: month 00/13, day 00/32, day 31 in a 30-day month,
+    Feb 29 off a leap year, hour 24, minute 60 and second 60/61 all fail both
+    ways. Anything else - lowercase t, single-digit fields, non-ASCII digits,
+    padding, non-str input - still goes to strptime, so nothing that was
+    accepted is lost and nothing new is admitted (guard-1398: never widen a
+    timestamp parser). test_board_read_speed.py checks this field by field
+    against strptime.
+    """
+    if (type(s) is str and len(s) == 19 and s[4] == "-" and s[7] == "-"
+            and s[10] == "T" and s[13] == ":" and s[16] == ":" and s.isascii()
+            and (s[0:4] + s[5:7] + s[8:10] + s[11:13] + s[14:16] + s[17:19]).isdigit()):
+        try:
+            return datetime(int(s[0:4]), int(s[5:7]), int(s[8:10]),
+                            int(s[11:13]), int(s[14:16]), int(s[17:19]))
+        except ValueError:
+            return None
     if not s:
         return None
     try:
         return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S")
     except (ValueError, TypeError):
         return None
+
+
+def _min_ts(a, b):
+    """The earlier of two optional datetimes; None only when both are None."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a if a <= b else b
 
 
 def register(routes) -> None:

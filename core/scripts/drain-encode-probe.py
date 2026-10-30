@@ -52,7 +52,7 @@ drain lane; a probe bug that emits `unknown` merely restores today's behaviour.
 This is the ARMING asymmetry in the checker-input-assumption-defects tree node:
 arming an inert checker inverts the harm rather than fixing it.
 
-SHAPE POPULATIONS ARE MEASURED, NOT ASSUMED (echo, cc-03, 2026-08-01, n=366 json
+SHAPE POPULATIONS ARE MEASURED, NOT ASSUMED (echo, 2026-08-01, n=366 json
 + 27 md in one live temp root). Recorded so a later reader can tell a lane that
 finds nothing from a lane that scans nothing:
     goal        82     reasoning_bank  40     guardrail  21
@@ -66,7 +66,7 @@ token is coincidental. Keying on `key` alone would misclassify 75% of that lane.
 LIST SUB-SHAPES (g-115-10961)
 -----------------------------
 `query_capture` used to be a CATCH-ALL: every top-level list that was not a
-tree batch. Measured over 2890 alpha temp docs (2026-09-25, cc-07) the probe
+tree batch. Measured over 2890 alpha temp docs (2026-09-25) the probe
 returned 524 of them, and a first-element split of those 524 showed the label
 hides populations with OPPOSITE discard semantics:
 
@@ -450,7 +450,7 @@ def probe_message_scratch(basename):
 def probe_trace_md_weak(goal_id):
     """A body-only goal id is a citation until shown otherwise.
 
-    Measured 4 of 4 (echo/cc-03, 2026-08-21): the first goal-id-shaped token in
+    Measured 4 of 4 (echo, 2026-08-21): the first goal-id-shaped token in
     the body named a goal the file merely CITED, never the owner, and all four
     files had already landed. Asking the store about a cited goal answers a
     question nobody asked, so refuse to assert rather than return `absent`.

@@ -8,7 +8,7 @@ whether it still holds. T_stepdown was effectively INFINITY while T_takeover was
 finite, which is the inversion of the safe ordering: any renewal gap longer than
 T_takeover produces a ZOMBIE LEADER instead of a clean handover.
 
-Measured 2026-08-05 (g-306-225, alpha, cc-04/DESKTOP/cc-07): cc-04 lost its claim
+Measured 2026-08-05 (g-306-225, alpha, three boxes): one of them lost its claim
 at 14:38 and kept executing goals as reducer for 2.5+ hours, unaware, while two
 other bodies acquired the claim. No split-brain occurred only because one session
 died on its own and one operator paused theirs — luck and judgment, not mechanism.
@@ -253,7 +253,7 @@ def decide(rc, observed_machine, self_machine, failure_elapsed_s,
 def parse_machine(stdout):
     """Pull the holder machine id out of runner-claim.sh's LIVE summary line.
 
-    Format: ... — 'zeta' is RUNNING on 'cc-02', heartbeat 272s old ...
+    Format: ... — 'zeta' is RUNNING on '<machine>', heartbeat 272s old ...
     Returns None when absent; decide() treats an unknown machine as
     non-discriminating rather than as a takeover.
     """
@@ -386,8 +386,8 @@ def resolve_self_machine(env_path, environ=None):
     default the local-backend claim WRITER uses: git_ref_claim._default_machine_id
     (MIND_MACHINE_ID, else the hostname). The third rung is the one that makes
     the comparison discriminating on the local backend at all. Measured
-    2026-08-28 on a local-backend box (coach, zc-03): .env.local carried no
-    MACHINE_ID, the claim read `RUNNING on 'zc-03'` (the writer's hostname
+    2026-08-28 on a local-backend box (coach): .env.local carried no
+    MACHINE_ID, the claim read `RUNNING on '<hostname>'` (the writer's hostname
     default), and every tick reported `holder-unreadable` — inert by design, but
     inert on exactly the backend class that never sets the variable, so a lost
     claim would have gone undetected there. Importing the writer's default rather
@@ -406,6 +406,35 @@ def resolve_self_machine(env_path, environ=None):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from git_ref_claim import _default_machine_id
     return (_default_machine_id() or "").strip() or None
+
+
+def live_holder_elsewhere(agent, scripts_dir, env_path, run=subprocess.run, environ=None):
+    """The machine id of a LIVE runner-claim holder that is NOT this box, else None.
+
+    Asked by recovery before it clears the AGENT-keyed team-state in_flight row,
+    which every instance of the agent shares and the live holder owns
+    (guard-2474 clause 1; session-manifest-clear.sh). Measured 2026-10-27:
+    recovering worker Body on one box cleared it while another box held the claim and blanked
+    the live reducer's row. Only positive evidence returns a holder: a status
+    other than LIVE (rc 0), or an unreadable holder or self id, returns None.
+    Cross-box claims exist only on own-cloud, so an explicit other backend (the
+    guard-955 test pin among them) never runs the status call at all.
+    """
+    env = os.environ if environ is None else environ
+    if (env.get("STORAGE_BACKEND") or "own-cloud").strip().lower() != "own-cloud":
+        return None
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from _runtime_bash import bash_cmd  # guard-580/581: never a bare "bash" argv[0]
+        proc = run(bash_cmd(str(Path(scripts_dir) / "runner-claim.sh"), "status", "--agent", agent),
+                   capture_output=True, text=True, check=False, timeout=15)
+        if proc.returncode != 0:  # 4 = no live fresh RUNNING claim, or cannot tell
+            return None
+        holder = parse_machine((proc.stdout or "") + (proc.stderr or ""))
+        me = resolve_self_machine(env_path, environ=env)
+    except Exception:
+        return None
+    return holder if holder and me and holder != me else None
 
 
 def load_stepdown_seconds(config_path):

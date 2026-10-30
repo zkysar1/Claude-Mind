@@ -42,7 +42,7 @@ must survive any future edit to this file:
      directly from that agent's own working memory — and makes no claim
      whatever about who or what reverted it.
 
-MEASURED ON THE FIRST LIVE RUN (2026-08-30, cc-07), two facts that change how
+MEASURED ON THE FIRST LIVE RUN (2026-08-30), two facts that change how
 the output must be read:
 
   * `not_in_store` is STRUCTURALLY LARGE, not anomalous. The active store holds

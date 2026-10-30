@@ -180,7 +180,7 @@ assert_safe_temp_dir() {
 # a sentinel name no real artifact carries, and dropped LOUDLY on stderr.
 #
 # CLASS vs FAMILY — the sentinel above is NECESSARY BUT NOT SUFFICIENT, measured
-# 2026-08-16 (echo, cc-03). Every wildcard named above carries a literal STEM
+# 2026-08-16 (echo). Every wildcard named above carries a literal STEM
 # ("mergeback-", "-"), which is what makes it a family: it names a
 # bounded set of artifacts an author actually produced. A pattern with NO literal
 # stem ("*.raw") names an entire file CLASS instead, and the sentinel cannot see
@@ -466,7 +466,7 @@ gc_drained_archive() {
 # archive-before-delete.md step 6 mandates a receipt and deliberately names no
 # filename, so the writer and the reader were free to disagree — and every
 # producer in this tree landed on the far side of that disagreement. Measured
-# 2026-08-08 (bravo, hostname cc-05, uname -r 6.8.0-136-generic):
+# 2026-08-08 (bravo, uname -r 6.8.0-136-generic):
 #   _seed_engine.py:1207          writes  RECEIPT.json   (graveyard archives)
 #   history_vacuum_archive.py:167 writes  receipt.json   (local, LOWERCASE)
 #   history_vacuum_archive.py:228 writes  receipt.json   (S3, LOWERCASE)

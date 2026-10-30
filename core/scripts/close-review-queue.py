@@ -20,7 +20,7 @@ g-357-41):
 WHY POST-HOC AND NOT THE BLOCKING GATE (an execution decision, alpha 2026-09-24). Both
 Qwen-Body closures of 2026-09-23 carried a defect a reviewer catches in one step, and a
 third was caught in flight (the goal's evidence). Enabling the gate for those closers
-would REFUSE their close, and a lesser model handles a refusal the way zc-02 handled the
+would REFUSE their close, and a lesser model handles a refusal the way a fleet box handled the
 uncommitted-work gate the same day: it passes the override "exactly as the reducer
 would". A refusal it can wave through teaches overriding, and one it cannot wave through
 stalls the Body on a branch the worker loop does not have. Reviewing AFTER the close
@@ -93,7 +93,7 @@ eviction kept no role, and no count here includes those.
 DELIVERY (g-306-558). A worker closes a goal and pushes its carrier ref, and the reducer
 consumes the ref later. Until then the closer's HEAD at close (the `commit_sha`
 iteration-close stamps, g-306-442) is on refs/workers/** and not on the target branch, so
-a reviewer who looks now judges a fix that is absent from it. Measured on cc-08,
+a reviewer who looks now judges a fix that is absent from it. Measured on a fleet box,
 2026-10-05, over the live worker closures (120 with a sha, 106 resolvable here): this lane
 runs every 0.89 h while a worker close waited a median 5.18 h for origin/main to contain
 its sha (96 waited, p90 23.2 h, max 37.2 h; the 37 code closes among them a median 2.19 h,

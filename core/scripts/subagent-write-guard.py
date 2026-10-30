@@ -15,7 +15,7 @@ harness-level session marker (ZAKCODE_SESSION on zakcode boxes; CLAUDECODE
 on Claude Code boxes), whose value is the PARENT's session id -- it cannot
 distinguish parent from child by itself.
 
-TWO LAYERS, in order (measured 2026-10-17, zc-06, Zak Code 0.0.1
+TWO LAYERS, in order (measured 2026-10-17, Zak Code 0.0.1
 git a6f0d0da3d15):
 
   LAYER 1 -- the spawner's role marker (primary, harness-independent).
@@ -49,7 +49,7 @@ git a6f0d0da3d15):
   maintenance keep working with zero changes.
 
 CROSS-HARNESS LIMIT (zakcode measured by the g-115-12589 spike, evidence
-below; Claude Code measured 2026-10-19 by g-115-12750 on cc-02, Claude Code
+below; Claude Code measured 2026-10-19 by g-115-12750 on a fleet box, Claude Code
 2.1.287: an Explore subagent's Bash call carried MIND_SID and CLAUDECODE
 and no MIND_SUBAGENT_ROLE, identical to the parent's own call): the stamp
 is injected by the harness's PreToolUse hook. On zakcode that hook does NOT

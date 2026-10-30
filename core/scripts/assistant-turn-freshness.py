@@ -40,7 +40,7 @@ suppression is never a bare silence -- the severity it suppressed is
 re-derivable downstream from the JSON.
 
 ABSENT IS NOT EVIDENCE OF LIVENESS -- the load-bearing distinction, and the one
-that keeps Path D alive rather than deleting it. Measured on cc-02 2026-08-15:
+that keeps Path D alive rather than deleting it. Measured on a fleet box 2026-08-15:
 of five fleet agents only the box-RESIDENT one has a ``running-session-id`` and
 a transcript here; the other four have neither. So "no transcript" must mean
 "this probe has nothing to say", never "a turn happened". Only a transcript that
@@ -49,8 +49,8 @@ guard-487's fail-closed-as-suppressed. This mirrors the runner-token gate's own
 reasoning in recovery-gate.sh: an undeterminable signal must not silently
 disable the genuine-wedge path, which is the costlier failure.
 
-TAIL ONLY, never a full parse. Measured on cc-02: a 400 KB tail of a 281 MB
-live transcript resolves the newest assistant timestamp in 1.6 ms (cc-08
+TAIL ONLY, never a full parse. Measured on one box: a 400 KB tail of a 281 MB
+live transcript resolves the newest assistant timestamp in 1.6 ms (another box
 measured 21 ms on a 60 MB file), which is well inside a SessionStart hook
 budget. Parsing the whole file is not.
 
@@ -146,7 +146,7 @@ def zakcode_session_doc(sid, project_root, zakcode_home=None):
     zakcode keeps ONE JSON document per session (not JSONL) under
     ``$ZAKCODE_HOME/sessions`` (``~/.zakcode/sessions`` when unset) or, for a served
     workspace, ``<workspace>/.zakcode/sessions`` (ADR-0032); its id IS the Mind's
-    ``running-session-id``. Measured 2026-08-30 on a zakcode box (coach@zc-03): the
+    ``running-session-id``. Measured 2026-08-30 on a zakcode box (coach): the
     Claude Code transcript is absent there BY CONSTRUCTION, so this probe said
     ``no_transcript`` for a reducer that was mid-select with a fresh heartbeat, and
     Path D recovered it to IDLE — the "absent is not liveness" rule, correct for a

@@ -27,7 +27,7 @@ layer reads its env at import time.
 
 FAILS LOUD, NEVER SILENTLY. Peer reachability is BOX-DEPENDENT: the peer's
 world is a filesystem path that exists on some machines and not others (on
-foxtrot/cc-04 no peer world is present at all). A peer write that cannot
+foxtrot no peer world is present at all). A peer write that cannot
 resolve its target must refuse with an actionable message -- never no-op, never
 guess a path, and never fall back to the local board (which would silently post
 to the wrong world).

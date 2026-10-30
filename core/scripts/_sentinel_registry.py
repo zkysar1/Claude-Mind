@@ -66,7 +66,7 @@ SENTINELS: list[dict] = [
             " NOT --goal: --id reads LIVE THEN ARCHIVE while --goal is live-only, and"
             " experience-add.sh validates uniqueness across BOTH — so on an ARCHIVED record a"
             " --goal check returns [] and the write is then refused duplicate_id (measured"
-            " 2026-09-19, zeta/cc-02, g-115-1655: archive 1 / live 0). If --id returns a record,"
+            " 2026-09-19, zeta, g-115-1655: archive 1 / live 0). If --id returns a record,"
             " the bare `exp-<goal-id>` id AND `agents/<agent>/experience/exp-<goal-id>.md` path"
             " are BOTH taken and ANY overwrite-mode write (Write OR `cat >`) silently destroys"
             " it. Use a CONTENT slug, not a date — a recurring goal can close twice in one day."

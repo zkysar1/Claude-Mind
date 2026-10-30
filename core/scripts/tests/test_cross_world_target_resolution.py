@@ -234,9 +234,9 @@ def test_diagnostic_only_recommends_flags_board_post_actually_accepts(script):
 @pytest.mark.parametrize("script", SCRIPTS)
 def test_env_var_resolves_target(script, tmp_path):
     """$PEER_WORLD_<ENV_ID> is honoured, and the resolved dir is actually used."""
-    peer = tmp_path / "peerworld"
-    (peer / "board").mkdir(parents=True)
-    (peer / "aspirations.jsonl").touch()
+    # The injection validates its Layer 1 target even under --dry-run, so the peer
+    # must host a live aspiration ( site 5).
+    peer, _ = _peer_with_target_aspiration(tmp_path)
     r = _run(script, *ARGS_FOR[script](),
              env_extra={PEER_WORLD_VAR: str(peer)})
     assert r.returncode == 0, (
@@ -258,9 +258,7 @@ def test_registry_peer_world_path_resolves_target(script, tmp_path, monkeypatch)
     a leaked peer_world_path would make every later run on this box resolve to a
     deleted tmp dir.
     """
-    peer = tmp_path / "peerworld"
-    (peer / "board").mkdir(parents=True)
-    (peer / "aspirations.jsonl").touch()
+    peer, _ = _peer_with_target_aspiration(tmp_path)  # a live aspiration: see the env-var test
     reg = PROJECT_ROOT / "core" / "config" / "environments" / "ayoai-mind.yaml"
     original = reg.read_text(encoding="utf-8")
     try:
@@ -284,9 +282,7 @@ def test_inject_goal_origin_is_derived_not_a_peer_identity(tmp_path):
     the transport: a dead script stamps nothing, so reviving it without fixing
     ORIGIN would have converted a silent no-op into silent misattribution.
     """
-    peer = tmp_path / "peerworld"
-    (peer / "board").mkdir(parents=True)
-    (peer / "aspirations.jsonl").touch()
+    peer, _ = _peer_with_target_aspiration(tmp_path)  # a live aspiration: see the env-var test
     r = _run(INJECT, *_inject_args(),
              env_extra={PEER_WORLD_VAR: str(peer),
                         "MIND_AGENT": "bravo", "ENVIRONMENT_ID": "ayoai-mind"})
@@ -468,6 +464,45 @@ def _live_env(peer):
             "MIND_AGENT": "bravo", "ENVIRONMENT_ID": "ayoai-mind"}
 
 
+def _peer_with_records(tmp_path, records, name="peerworld"):
+    """A peer world whose aspirations.jsonl holds exactly `records`."""
+    peer = tmp_path / name
+    (peer / "board").mkdir(parents=True)
+    asp_file = peer / "aspirations.jsonl"
+    with open(asp_file, "w", encoding="utf-8", newline="\n") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec) + "\n")
+    return peer, asp_file
+
+
+def _asp(asp_id, title="t", status="active"):
+    return {"id": asp_id, "title": title, "status": status, "goals": []}
+
+
+def _goal_homes(asp_file, title):
+    """Ids of the aspirations whose goals[] hold a goal with this title, leaving out
+    the asp-xw-* audit record: it embeds the same goal as provenance, and the
+    question is which real queue the selector-visible copy landed in."""
+    homes = []
+    for ln in Path(asp_file).read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            continue
+        rec = json.loads(ln)
+        if str(rec.get("id", "")).startswith("asp-xw-"):
+            continue
+        if any(g.get("title") == title for g in rec.get("goals") or []):
+            homes.append(rec["id"])
+    return homes
+
+
+def _inject(peer, title, *extra, dry_run=False):
+    args = ["--target", "ayoai", "--title", title, "--description", "d",
+            "--reason", "r", "--shared"] + list(extra)
+    if dry_run:
+        args.append("--dry-run")
+    return _run(INJECT, *args, env_extra=_live_env(peer))
+
+
 def test_live_write_embeds_goal_and_derives_filed_by_agent(tmp_path):
     """The LIVE-write path -- which every pre-existing test in this file skipped.
 
@@ -520,12 +555,21 @@ def test_write2_failure_prints_a_diagnostic_instead_of_dying_silently(tmp_path):
     it. Compounding it, the old ``2>&1`` captured python's explanation into the
     variable that was never echoed, so a failed peer write produced a bare exit 1
     with no message anywhere.
+
+    The ABSENT-target scenario that used to drive this branch is now refused before
+    any write (test_explicit_absent_target_aspiration_refuses_before_any_write).
+    What still reaches Write [2] is a target the pre-check accepts (id matches and a
+    goals key is present) whose goals is not a list, so the append raises. The
+    pre-check applies the same predicate Write [2] does on purpose, which leaves
+    this branch reachable and covered.
     """
-    peer, _ = _peer_with_target_aspiration(tmp_path)
-    r = _run(INJECT, "--target", "ayoai", "--title", "Investigate: missing target",
-             "--description", "d", "--reason", "r", "--shared",
-             "--target-aspiration", "asp-nonexistent",
-             env_extra=_live_env(peer))
+    # goals is an EMPTY OBJECT, not null: the Layer 1 sequence scan iterates goals
+    # before Write [2] runs, and null would crash THAT step instead, which has no
+    # diagnostic branch. An empty object iterates cleanly and then fails the append.
+    peer, _ = _peer_with_records(tmp_path, [
+        {"id": "asp-115", "title": "target", "status": "active", "goals": {}}])
+    r = _inject(peer, "Investigate: unappendable target",
+                "--target-aspiration", "asp-115")
 
     assert r.returncode == 1, (
         f"expected exit 1 from a failed Write [2], got {r.returncode}\n"
@@ -536,9 +580,86 @@ def test_write2_failure_prints_a_diagnostic_instead_of_dying_silently(tmp_path):
         "the failure branch is STILL unreachable -- no diagnostic was printed.\n"
         f"stdout:\n{r.stdout[:400]}\nstderr:\n{r.stderr[:400]}"
     )
-    assert "asp-nonexistent" in combined, (
-        "the diagnostic does not name the target aspiration that was not found"
+    assert "asp-115" in combined, (
+        "the diagnostic does not name the target aspiration that Write [2] failed on"
     )
+
+
+def test_default_target_aspiration_follows_the_target_worlds_own_queue(tmp_path):
+    """The default is resolved from the TARGET world's data: flip the data and the
+    landing aspiration moves (rb-1737). g-115-4216 site 5: it used to be a literal
+    naming the upstream deployment's queue, correct in at most one world."""
+    a_peer, a_file = _peer_with_records(
+        tmp_path, [_asp("asp-777", "Domain work"), _asp("asp-050", "Operating Rhythm")],
+        name="world-a")
+    b_peer, b_file = _peer_with_records(
+        tmp_path, [_asp("asp-777", "Domain work"), _asp("asp-115", "Recurring infra")],
+        name="world-b")
+
+    ra = _inject(a_peer, "Investigate: flip a")
+    rb = _inject(b_peer, "Investigate: flip b")
+    assert ra.returncode == 0, ra.stderr[:600]
+    assert rb.returncode == 0, rb.stderr[:600]
+    assert _goal_homes(a_file, "Investigate: flip a") == ["asp-050"]
+    assert _goal_homes(b_file, "Investigate: flip b") == ["asp-115"]
+
+
+def test_default_target_skips_a_retired_aspiration_the_old_default_accepted(tmp_path):
+    """The old default only asked 'id matches and has a goals key', so a RETIRED
+    aspiration of that id took the goal: it landed in a queue nothing selects from
+    and the injection reported success. The resolver treats retired as absent."""
+    peer, asp_file = _peer_with_records(tmp_path, [
+        _asp("asp-115", "retired infra", status="retired"),
+        _asp("asp-002", "Operating Rhythm")])
+    r = _inject(peer, "Investigate: retired skip")
+    assert r.returncode == 0, r.stderr[:600]
+    assert _goal_homes(asp_file, "Investigate: retired skip") == ["asp-002"]
+
+
+def test_unresolvable_default_refuses_before_any_write(tmp_path):
+    """A world naming no live aspiration cannot take the goal. Refuse with exit 4
+    and leave the peer's store byte-identical: the old order appended the audit
+    record FIRST and failed afterwards, leaving a dangling record in a world this
+    box does not own."""
+    peer, asp_file = _peer_with_records(tmp_path, [
+        _asp("asp-115", "retired infra", status="retired")])
+    before = asp_file.read_bytes()
+    r = _inject(peer, "Investigate: nothing to file under")
+
+    assert r.returncode == 4, (r.returncode, r.stdout[:300], r.stderr[:600])
+    assert "names no live aspiration" in r.stderr and str(peer) in r.stderr, r.stderr[:600]
+    assert asp_file.read_bytes() == before, "the refusal still wrote to the peer's store"
+    assert not list(peer.glob("*.lock")), "a lock file was left behind"
+
+
+def test_explicit_absent_target_aspiration_refuses_before_any_write(tmp_path):
+    """--target-aspiration naming an id the store does not hold gets the same
+    pre-write refusal: the scenario the Write [2] diagnostic test used to drive."""
+    peer, asp_file = _peer_with_target_aspiration(tmp_path)
+    before = asp_file.read_bytes()
+    r = _inject(peer, "Investigate: absent explicit",
+                "--target-aspiration", "asp-nonexistent")
+
+    assert r.returncode == 4, (r.returncode, r.stdout[:300], r.stderr[:600])
+    assert "asp-nonexistent" in r.stderr and "not in the target store" in r.stderr, r.stderr[:600]
+    assert asp_file.read_bytes() == before, "the refusal still wrote to the peer's store"
+
+
+def test_dry_run_refuses_like_the_live_run_and_previews_the_resolved_target(tmp_path):
+    """A dry run's exit code must predict the live run's (G1 and G4 already die
+    under --dry-run), and its preview must name the aspiration that WOULD be used."""
+    ok_peer, ok_file = _peer_with_records(
+        tmp_path, [_asp("asp-050", "Operating Rhythm")], name="ok")
+    before = ok_file.read_bytes()
+    r = _inject(ok_peer, "Investigate: preview", dry_run=True)
+    assert r.returncode == 0, r.stderr[:600]
+    assert "Target asp    : asp-050 (resolved in the target world" in r.stdout, r.stdout[:800]
+    assert ok_file.read_bytes() == before, "--dry-run wrote to the peer's store"
+
+    bare_peer, _ = _peer_with_records(tmp_path, [], name="bare")
+    r = _inject(bare_peer, "Investigate: preview", dry_run=True)
+    assert r.returncode == 4, (r.returncode, r.stdout[:300], r.stderr[:600])
+    assert "DRY-RUN" not in r.stdout, "a refused dry run still printed a preview"
 
 
 def test_live_write_is_atomic_not_a_truncate_rewrite(tmp_path):

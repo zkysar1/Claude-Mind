@@ -14,6 +14,11 @@
 # check-attr is answered from the attributes files alone and has no knowledge of
 # git config, so a check-attr-only probe cannot see this failure class.
 #
+# ORPHANS (): a driver that is registered but referenced by nothing is
+# harmless to git. It is pinned as INFO (exit 0, one `info:` line, none of the NOT
+# USABLE block), beside the missing-registration case that must keep failing. The
+# mixed fixture holds both, so neither verdict can quietly absorb the other.
+#
 # Hermetic: every case builds a throwaway git repo in a temp dir and copies the
 # script under test into it so `_paths.sh` resolves PROJECT_ROOT there. NOTHING
 # touches the live repo or its .git/config.
@@ -74,6 +79,8 @@ ERR=$(probe_err "$T/bad")
 # names install-git-hooks.sh too, so a bare -c returns 2 and an =1 assertion
 # fails on correct output.
 chk "  stderr carries the FIX line"          "$(printf '%s' "$ERR" | grep -c '^FIX: *bash core/scripts/install-git-hooks.sh$')" "1"
+chk "  stderr carries the RISK paragraph"    "$(printf '%s' "$ERR" | grep -c '^RISK: ')" "1"
+chk "  stderr carries the headline once"     "$(printf '%s' "$ERR" | grep -c 'MERGE DRIVER NOT USABLE')" "1"
 
 echo "== CASE 7 (the reason this check exists): the SIBLING probe reads OK on the SAME repo =="
 # check-attr is answered from .gitattributes alone, so the pre-existing drift
@@ -99,11 +106,61 @@ OUT=$( cd "$T/bad" && bash core/scripts/check-merge-driver-registered.sh --json 
 chk "--repo from a dirty cwd -> exit 0"      "$RC" "0"
 chk "  status follows the TARGET repo"       "$(printf '%s' "$OUT" | jfield status)" "clean"
 
-echo "== the inverse: registered but referenced by nothing =="
-mkrepo "$T/orphan" yes "agents/*/journal.jsonl merge=union"
+echo "== the inverse: registered but referenced by nothing is INFO, never a failure =="
+# The shape that printed NOT USABLE on every iteration-push: one driver that is
+# routed AND registered, beside a registered driver nothing routes to (the
+# ayoai-append-ledger left behind when  retired its routing). The
+# distinguishing output is asserted FIRST, so a fixture that reached another
+# branch fails on the fixture rather than on the exit code.
+mkrepo "$T/orphan" yes
+( cd "$T/orphan" && git config merge.ayoai-append-ledger.driver \
+    'bash core/scripts/git-merge-append-ledger.sh %O %A %B %P' )
+ERR=$(probe_err "$T/orphan"); RC=$?
+chk "orphan is stated as one info line"      "$(printf '%s\n' "$ERR" | grep -c '^check-merge-driver-registered: info: ayoai-append-ledger: merge.ayoai-append-ledger.driver is configured but no tracked path resolves to it')" "1"
+chk "  and is the ONLY thing on stderr"      "$(printf '%s\n' "$ERR" | grep -c .)" "1"
+chk "  no NOT USABLE headline"               "$(printf '%s' "$ERR" | grep -c 'MERGE DRIVER NOT USABLE')" "0"
+chk "  no install-git-hooks FIX line"        "$(printf '%s' "$ERR" | grep -c '^FIX:')" "0"
+chk "  no CAUSE or RISK paragraph"           "$(printf '%s' "$ERR" | grep -c '^CAUSE:\|^RISK:')" "0"
+chk "  orphan beside a routed driver -> exit 0" "$RC" "0"
+chk "  stdout stays empty without --json"    "$( ( cd "$T/orphan" && bash core/scripts/check-merge-driver-registered.sh 2>/dev/null ) | wc -c | tr -d ' ')" "0"
 OUT=$(probe "$T/orphan"); RC=$?
-chk "orphan registration -> exit 1"          "$RC" "1"
-chk "  detail says nothing resolves to it"   "$(printf '%s' "$OUT" | jfield detail | grep -c 'NO tracked path resolves to it')" "1"
+chk "  --json detail carries the orphan"     "$(printf '%s' "$OUT" | jfield detail | grep -c 'no tracked path resolves to it')" "1"
+chk "  --json status is clean"               "$(printf '%s' "$OUT" | jfield status)" "clean"
+chk "  --json exit 0"                        "$RC" "0"
+chk "  the routed driver is still counted"   "$(printf '%s' "$OUT" | jfield custom_drivers)" "1"
+# iteration-push.sh calls the probe as `--repo "$REPO" >&2 2>&1 || true`; run that
+# exact shape, because the headline is what a reader of the push sees.
+PUSHOUT=$( { bash "$SUT" --repo "$T/orphan" >&2 2>&1 || true; } 2>&1 )
+chk "iteration-push call shape: info line shown" "$(printf '%s\n' "$PUSHOUT" | grep -c '^check-merge-driver-registered: info: ayoai-append-ledger: ')" "1"
+chk "  and no headline"                      "$(printf '%s' "$PUSHOUT" | grep -c 'MERGE DRIVER NOT USABLE')" "0"
+
+echo "== nothing custom is routed at all, only an orphan is registered =="
+mkrepo "$T/allorphan" yes "agents/*/journal.jsonl merge=union"
+ERR=$(probe_err "$T/allorphan"); RC=$?
+chk "all-orphan clone: one info line"        "$(printf '%s\n' "$ERR" | grep -c '^check-merge-driver-registered: info: ayoai-ledger: ')" "1"
+chk "  no NOT USABLE headline"               "$(printf '%s' "$ERR" | grep -c 'MERGE DRIVER NOT USABLE')" "0"
+chk "  exit 0"                               "$RC" "0"
+OUT=$(probe "$T/allorphan")
+chk "  --json status is clean"               "$(printf '%s' "$OUT" | jfield status)" "clean"
+chk "  --json custom_drivers is 0"           "$(printf '%s' "$OUT" | jfield custom_drivers)" "0"
+
+echo "== a missing registration still fails with an orphan beside it =="
+mkrepo "$T/mixed" no
+( cd "$T/mixed" && git config merge.ayoai-append-ledger.driver \
+    'bash core/scripts/git-merge-append-ledger.sh %O %A %B %P' )
+ERR=$(probe_err "$T/mixed"); RC=$?
+chk "mixed: the failure block names the missing driver" "$(printf '%s' "$ERR" | grep -c '^ayoai-ledger: .*merge.ayoai-ledger.driver is NOT configured')" "1"
+chk "  headline once"                        "$(printf '%s' "$ERR" | grep -c 'MERGE DRIVER NOT USABLE')" "1"
+chk "  FIX once"                             "$(printf '%s' "$ERR" | grep -c '^FIX: *bash core/scripts/install-git-hooks.sh$')" "1"
+chk "  RISK once"                            "$(printf '%s' "$ERR" | grep -c '^RISK: ')" "1"
+chk "  orphan is one info line"              "$(printf '%s' "$ERR" | grep -c '^check-merge-driver-registered: info: ayoai-append-ledger: ')" "1"
+chk "  and not a raw line of the failure block" "$(printf '%s' "$ERR" | grep -c '^ayoai-append-ledger: ')" "0"
+chk "  exit 1"                               "$RC" "1"
+OUT=$(probe "$T/mixed"); RC=$?
+chk "  --json status is unregistered"        "$(printf '%s' "$OUT" | jfield status)" "unregistered"
+chk "  --json detail carries the missing driver" "$(printf '%s' "$OUT" | jfield detail | grep -c 'merge.ayoai-ledger.driver is NOT configured')" "1"
+chk "  --json detail carries the orphan"     "$(printf '%s' "$OUT" | jfield detail | grep -c 'no tracked path resolves to it')" "1"
+chk "  --json exit 1"                        "$RC" "1"
 
 echo "== built-in merge values need no driver =="
 mkrepo "$T/builtin" no "agents/*/journal.jsonl merge=union"

@@ -66,7 +66,7 @@ to look for).
      failure the engine's own delegate_targets docstring records fixing. But an
      ORCHESTRATOR defeats it at scale: `iteration-close.sh` reaches **84 .sh
      delegates and this prints 212 flags / 71 subcommands** (measured 2026-08-02,
-     bravo, hostname cc-05, uname -r 6.8.0-136-generic), which is a wall of text
+     bravo, uname -r 6.8.0-136-generic), which is a wall of text
      rather than an answer. Those three numbers were first written here as
      "~80 / ~400 / ~90" from memory rather than from a run -- in a KNOWN LIMITS
      block added specifically to be accurate -- and two of the three were wrong
@@ -107,7 +107,7 @@ to look for).
      `case "$SUB" in cat|list|head) ;; *) usage ;; esac` puts every arm after
      `case "$X" in` on the same line, and none was found. Alternation itself was
      handled fine; the LINE ANCHOR was the miss. Measured 2026-08-02 (bravo,
-     hostname cc-05, uname -r 6.8.0-136-generic) on `backend-cat.sh` (line 34):
+     uname -r 6.8.0-136-generic) on `backend-cat.sh` (line 34):
      it printed `SUBCOMMANDS: (none)`; the script has three.
      Found the expensive way, which is why it was limit 3 and not a test case:
      mid-goal I invoked `backend-cat.sh <path>` without its `cat` subcommand,
@@ -118,8 +118,8 @@ to look for).
      not have saved me. Both halves matter: the reflex to consult it, and its
      answer being right when consulted.
      FIX: `sh_subcommands` now splits the `case ... in` header line on `;;` and
-     tests each chunk as its own arm. Verified 2026-08-10 (bravo, hostname
-     cc-05, uname -r 6.8.0-136-generic): `backend-cat.sh` reports
+     tests each chunk as its own arm. Verified 2026-08-10 (bravo,
+     uname -r 6.8.0-136-generic): `backend-cat.sh` reports
      `SUBCOMMANDS: cat head list`; multi-line `case` wrappers are byte-unchanged;
      across all of `core/scripts/*.sh` EXACTLY ONE wrapper gained subcommands --
      the reproducer -- so the change has no collateral.
@@ -133,7 +133,7 @@ to look for).
      and this is a bound on static reading. `py_subcommands` keys on the
      `add_parser` CALL SITE, so it sees `sub.add_parser("select")` and misses
      `sub.add_parser(name)` inside a loop, even when the names are plain
-     literals a few lines above. Measured 2026-08-02 (bravo, hostname cc-05,
+     literals a few lines above. Measured 2026-08-02 (bravo,
      uname -r 6.8.0-136-generic): `execution-diary.sh` reports 4 subcommands
      (append read summary trim); argparse actually offers 6 -- `phase-start` and
      `phase-end` are registered by a `for name, helptxt in (...)` loop at

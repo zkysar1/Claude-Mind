@@ -33,7 +33,7 @@ discriminator is imported, not duplicated; if the import fails, every trigger
 keeps the bounded window (fails toward SETTING the sentinel — the fail-closed
 asymmetry; see the module-level note for the full rationale).
 
-Measured coverage that motivated the extraction (echo, cc-03, 2026-08-02, joined
+Measured coverage that motivated the extraction (echo, 2026-08-02, joined
 against experience.jsonl + experience-archive.jsonl + experience/*.md across 5
 agents): non-recurring completed goals with ANY experience record ran 16-32%,
 while recurring goals — the one lane where this check was wired — ran 95%.

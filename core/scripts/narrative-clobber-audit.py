@@ -4,7 +4,7 @@
 `aspirations-update-goal.sh <id> progress_note|outcome_note` REPLACES the field.
 It does not append and it warns about nothing, so a write meant as an addendum
 silently destroys the prior note. Four such losses were measured in a single
-session on 2026-08-26 (zeta, cc-02); three of the four destroyed PEER findings,
+session on 2026-08-26 (zeta); three of the four destroyed PEER findings,
 including a safety correction against a command that would have emptied a live
 production place.
 
@@ -20,7 +20,7 @@ a bare containment verdict over-reports, and that over-reporting is not merely
 noisy: `if clob:` is the ONLY branch that prints the recovery footer, so every
 false positive walks an agent up to a recipe whose destructive sibling has
 already caught three of them (guard-5651, guard-4165). Measured 2026-09-01 on
-two boxes independently — cc-07 6 of 6, cc-02 4 of 5 — the majority of flagged
+two boxes independently — one 6 of 6, the other 4 of 5 — the majority of flagged
 rows were sanctioned. Hence these reclassifications, each narrow, each still
 printed (the rotation one is explained beside ROTATE_NOTICE_HEAD):
 
@@ -59,7 +59,7 @@ SCOPE — THIS AUDIT IS BOX-LOCAL AND CANNOT SEE PEER AGENTS. `.history/` is in
 `owncloud_sync._EXCLUDE_NAMES` and is pruned from the sync walk, so it is never
 pushed: it records only writes made ON THIS MACHINE. A fleet whose other agents
 run on other boxes therefore reports as a single-agent population here. Measured
-2026-08-26 (zeta, cc-02): 4000 manifests spanning 2026-08-12..08-26 yielded 691
+2026-08-26 (zeta): 4000 manifests spanning 2026-08-12..08-26 yielded 691
 narrative writes and `by_agent: {zeta: 691}` — that is the instrument's blind
 spot, NOT evidence that peers do not clobber. A clean run means "no clobber by
 the resident agent on this box"; it can never mean "the fleet is clean"
@@ -200,7 +200,7 @@ def _rotation_check(pre, post, gid, field):
     forever. "Does post carry the marker?" therefore answers "has this field
     EVER rotated?", never "was THIS write the rotation" — and it would clear a
     GENUINE clobber of a previously-rotated field, which is the one direction an
-    exempter must never fail in. Measured by alpha on cc-04 2026-09-22T06:30
+    exempter must never fail in. Measured by alpha on a fleet box 2026-09-22T06:30
     (a `preserved` row that GREW, 7567 -> 16117, carried the marker too) and
     reproduced adversarially here before this branch was rewritten.
 
@@ -211,7 +211,7 @@ def _rotation_check(pre, post, gid, field):
 
     That is exact, needs no wall-clock tolerance and no KEEP_BYTES arithmetic —
     the latter would be wrong anyway, because the trim lands on a BLOCK boundary
-    rather than on the constant (measured by zeta on cc-02, same day). Both
+    rather than on the constant (measured by zeta on a fleet box, same day). Both
     values are already in hand, so it costs nothing.
 
     Then two conjuncts for RECOVERABILITY, because a rotation's promise is that
@@ -339,7 +339,7 @@ def _board_posts(needles, stats=None):
 
     Streamed and prefiltered on a substring so memory stays flat: the coordination
     archive alone is 55 MB, and this script has already been OOM-killed once by
-    holding whole stores (SNAPSHOT_CACHE). Measured 2026-10-18 (alpha, cc-07): all
+    holding whole stores (SNAPSHOT_CACHE). Measured 2026-10-18 (alpha): all
     four channels' live halves, 27 MB, scan in 0.01 s. The archive is read on
     purpose — rotation moves old posts there and deletes nothing, so a verdict must
     not flip when its evidence rotates. A store that cannot be read is COUNTED in

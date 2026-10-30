@@ -324,7 +324,7 @@ def retrieved_predicate(session_id: Optional[str]) -> Optional[Callable]:
     """(kind, value) -> retrieved this session? None when unanswerable.
 
     THE session_id IS LOAD-BEARING AND MUST BE PASSED (measured 2026-09-03,
-    alpha worker Body on cc-07). `context-reads.tracker_path` routes to the
+    alpha worker Body on a fleet box). `context-reads.tracker_path` routes to the
     session's own tracker `sessions/<sid>/body-context-reads.txt` whenever that
     session has a per-session dir (every bound session since g-115-11179), and
     to the agent-wide `session/context-reads.txt` otherwise. For such a session
@@ -791,7 +791,10 @@ def run(goal_id: str, artifacts, n: int = DEFAULT_SAMPLE_N,
             "provenance manifest unreadable or empty — the decorative-citation "
             "test could not run, so this is NOT a pass (guard-1760). Note that "
             "reads performed with `cat` in a Bash call are invisible to the "
-            "manifest by construction (guard-4407).")
+            "manifest by construction (guard-4407). A compaction empties it "
+            "too (g-115-10759): run the verification retrieve.sh, re-run, "
+            "then re-fetch each source the findings name (Read a file whole, "
+            "with no offset or limit).")
     elif unadjudicable:
         # NEITHER pass NOR fail, and the asymmetry is the whole point of the
         # third verdict. Not FAIL: nothing was adjudicated, so "the source went

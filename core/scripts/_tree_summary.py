@@ -9,7 +9,7 @@ tests/test_tree_summary_budget.py -- so this is not a single-use abstraction.
 
 THE DEFECT. `world/knowledge/tree/_summary.json` is a per-node projection over
 a monotonically growing tree, which has no upper bound at all. Measured
-2026-08-11 on cc-08 over 1,372 nodes: 950,359 bytes against a 262,144-byte
+2026-08-11 on a fleet box over 1,372 nodes: 950,359 bytes against a 262,144-byte
 Read-tool cap -- 3.63x over. Its callers use the `IF path returned: Read it`
 contract, which at 3.63x cannot complete, so every caller either skips the read
 or hand-rolls a parser. An easy workaround is how a defect survives.

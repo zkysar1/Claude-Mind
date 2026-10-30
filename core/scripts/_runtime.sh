@@ -106,7 +106,7 @@ rt_warn() {
 # mode-aware wrapper (retrieve.sh's --read-only auto-inject) read the LIVE
 # agent-mode of whatever agent this box happens to bind — green on an
 # autonomous box, red on an assistant/reader one, for the same tree
-# (test_retrieve_commons_hook 4x red on cc-09 in assistant mode, 2026-08-16).
+# (test_retrieve_commons_hook 4x red on a fleet box in assistant mode, 2026-08-16).
 rt_session_mode() {
     if [ -z "${MIND_AGENT:-}" ]; then
         return 0
@@ -168,14 +168,26 @@ rt_judge_provenance() {
 
 # rt_port — print the daemon's port, or empty string if not running.
 rt_port() {
+    local __rt_port
+    _rt_port_into __rt_port || return 1
+    printf '%s' "$__rt_port"
+}
+
+# _rt_port_into <var> — set <var> to what rt_port prints, in this shell. Every
+# daemon call reads the port, so this spawns no process (it was a tr) and
+# makes no $( ) fork of its own.
+_rt_port_into() {
+    printf -v "$1" '%s' ""
     [ -f "$RT_PORT_FILE" ] || return 0
-    tr -d '[:space:]' < "$RT_PORT_FILE"
+    local __rt_p
+    __rt_p="$(<"$RT_PORT_FILE")" || return 1
+    printf -v "$1" '%s' "${__rt_p//[[:space:]]/}"
 }
 
 # rt_base_url — return the daemon's base URL, or empty.
 rt_base_url() {
     local port
-    port="$(rt_port)"
+    _rt_port_into port
     [ -n "$port" ] || return 0
     echo "http://127.0.0.1:${port}"
 }
@@ -319,9 +331,12 @@ rt_daemon_is_fresh() {
 rt_on_disk_sha() {
     local git_path="$PROJECT_ROOT/.git"
     local gitdir
+    # $(<file) reads without a spawn; the -f/-r tests stand in for the
+    # failures `cat 2>/dev/null` used to swallow. A ref that is not a loose
+    # file (packed) still yields "", which both callers treat as unknown.
     if [ -f "$git_path" ]; then
-        local content
-        content="$(cat "$git_path" 2>/dev/null)"
+        local content=""
+        [ -r "$git_path" ] && content="$(<"$git_path")"
         case "$content" in
             "gitdir:"*) gitdir="${content#gitdir:}"; gitdir="${gitdir# }";;
             *) return 1;;
@@ -332,19 +347,23 @@ rt_on_disk_sha() {
         return 1
     fi
     local head
-    head="$(cat "$gitdir/HEAD" 2>/dev/null)" || return 1
+    [ -f "$gitdir/HEAD" ] && [ -r "$gitdir/HEAD" ] || return 1
+    head="$(<"$gitdir/HEAD")" || return 1
     case "$head" in
         "ref: "*)
             local ref_path="$gitdir/${head#ref: }"
             if [ ! -f "$ref_path" ] && [ -f "$gitdir/commondir" ]; then
-                local common
-                common="$(cat "$gitdir/commondir" 2>/dev/null)"
+                local common=""
+                [ -r "$gitdir/commondir" ] && common="$(<"$gitdir/commondir")"
                 ref_path="$gitdir/$common/${head#ref: }"
             fi
-            cat "$ref_path" 2>/dev/null | tr -d '[:space:]'
+            [ -f "$ref_path" ] && [ -r "$ref_path" ] || return 1
+            local sha
+            sha="$(<"$ref_path")" || return 1
+            printf '%s' "${sha//[[:space:]]/}"
             ;;
         *)
-            echo "$head" | tr -d '[:space:]'
+            printf '%s' "${head//[[:space:]]/}"
             ;;
     esac
 }
@@ -550,8 +569,15 @@ rt_acquire_spawn_lock() {
         fi
         if [ -f "$lock" ]; then
             local lock_mtime now age
-            lock_mtime=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null || echo 0)
-            now=$(date +%s); age=$(( now - lock_mtime ))
+            now=$(date +%s)
+            # A lock that vanished between `-f` and stat (a peer released it, or
+            # released and re-took it) is not stale. GNU `stat -f %m` then prints
+            # a filesystem report, which died here under set -u ("File: unbound
+            # variable"), and the old `|| echo 0` read as stale and removed a
+            # lock another session had just taken. Non-numeric = fresh, retry.
+            lock_mtime=$(stat -c %Y "$lock" 2>/dev/null || stat -f %m "$lock" 2>/dev/null)
+            case "$lock_mtime" in ''|*[!0-9]*) lock_mtime=$now ;; esac
+            age=$(( now - lock_mtime ))
             if [ "$age" -gt "$stale_seconds" ]; then
                 rm -f "$lock" 2>/dev/null || true
                 continue
@@ -904,17 +930,18 @@ _rt_record_elapsed() {
 # gitignored store, so the CLIENT reads it instead of the token being pushed
 # into every process environment.
 #
-# The file read is cached in this shell for the life of the sourcing script,
-# INCLUDING the negative result -- on a box with no token configured that is one
-# failed open per script, not one per daemon call.
+# _rt_api_token caches the read in the shell that calls it, INCLUDING the
+# negative result. The daemon-call path (_rt_token_into, below) reads the file
+# on every call, as it always effectively did: its cache was set inside $( )
+# and died there. A file that never names the key costs one read, no spawn.
 # Fail-open: unreadable or token-less .env.local yields "" -> no header ->
 # byte-identical to the loopback behavior of a token-less box. Never echoes the
 # value.
 #
 # THE TOKEN IS NOT UNSET EVERYWHERE, AND THIS COMMENT USED TO SAY IT WAS
 # (). It read "today's default on every box", which is a claim about the
-# FLEET, not about this function -- and it is false: measured 2026-09-05, cc-03
-# had MIND_API_TOKEN SET (every raw-urllib caller there 401'd) while cc-09 had it
+# FLEET, not about this function -- and it is false: measured 2026-09-05, one box
+# had MIND_API_TOKEN SET (every raw-urllib caller there 401'd) while another box had it
 # in neither the ambient env nor .env.local. Both states are live at once.
 # The fail-open design above is correct and unchanged; what the stale premise did
 # was hide the consequence, because a reader checking "does my caller need a
@@ -930,15 +957,64 @@ _rt_api_token() {
     fi
     if [ "${_RT_ENV_TOKEN_RESOLVED:-}" != "1" ]; then
         _RT_ENV_TOKEN_RESOLVED=1
-        _RT_ENV_TOKEN=""
-        if [ -r "${PROJECT_ROOT:-}/.env.local" ]; then
-            _RT_ENV_TOKEN="$(sed -n 's/^[[:space:]]*MIND_API_TOKEN[[:space:]]*=[[:space:]]*//p' \
-                "${PROJECT_ROOT}/.env.local" 2>/dev/null | head -1 \
-                | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'\$//" \
-                | tr -d '\r' )"
-        fi
+        _rt_env_local_token_into _RT_ENV_TOKEN
     fi
     printf '%s' "${_RT_ENV_TOKEN:-}"
+}
+
+# _rt_token_into <var> — set <var> to what $(_rt_api_token) prints, without
+# the fork; the two daemon-call sites below use it. Same order: the ambient
+# MIND_API_TOKEN, else a token this shell already cached, else .env.local read
+# now and NOT cached, so a token written to .env.local reaches the next call.
+_rt_token_into() {
+    if [ -n "${MIND_API_TOKEN:-}" ]; then
+        printf -v "$1" '%s' "$MIND_API_TOKEN"
+    elif [ "${_RT_ENV_TOKEN_RESOLVED:-}" = "1" ]; then
+        printf -v "$1" '%s' "${_RT_ENV_TOKEN:-}"
+    else
+        _rt_env_local_token_into "$1"
+    fi
+}
+
+# _rt_env_local_token_into <var> — set <var> to MIND_API_TOKEN as .env.local
+# gives it, or "". It was sed|head|sed|tr, four spawns on every daemon call;
+# now builtins only, same result: the FIRST line that sets MIND_API_TOKEN, its
+# CRLF ending dropped (as Git-Bash's text-mode sed did; a Linux sed kept the
+# CR, which left the closing quote on a quoted CRLF value), the spaces around
+# the = dropped, then one leading and one trailing double quote, then single
+# quote, removed in that order, then every CR. A file that never names the key
+# is answered from one read; only a file that does is walked line by line.
+# xtrace is off inside: each line passes through a variable, and a traced
+# wrapper would print them all, the file's other secrets included. No =~, so
+# the caller's BASH_REMATCH is left alone.
+_rt_env_local_token_into() {
+    local __rt_xt=""
+    case $- in *x*) __rt_xt=1; set +x;; esac
+    local __rt_f="${PROJECT_ROOT:-}/.env.local" __rt_c="" __rt_l __rt_r __rt_tok=""
+    if [ -r "$__rt_f" ]; then
+        { __rt_c=$(<"$__rt_f"); } 2>/dev/null
+        if [[ $__rt_c == *MIND_API_TOKEN* ]]; then
+            {
+                while IFS= read -r __rt_l || [ -n "$__rt_l" ]; do
+                    [[ $__rt_l == *MIND_API_TOKEN* ]] || continue
+                    __rt_l=${__rt_l%$'\r'}
+                    __rt_r=${__rt_l#"${__rt_l%%[![:space:]]*}"}
+                    [[ $__rt_r == MIND_API_TOKEN* ]] || continue
+                    __rt_r=${__rt_r#MIND_API_TOKEN}
+                    __rt_r=${__rt_r#"${__rt_r%%[![:space:]]*}"}
+                    [[ $__rt_r == =* ]] || continue
+                    __rt_r=${__rt_r#=}
+                    __rt_r=${__rt_r#"${__rt_r%%[![:space:]]*}"}
+                    __rt_r=${__rt_r#\"}; __rt_r=${__rt_r%\"}
+                    __rt_r=${__rt_r#\'}; __rt_r=${__rt_r%\'}
+                    __rt_tok=${__rt_r//$'\r'/}
+                    break
+                done < "$__rt_f"
+            } 2>/dev/null
+        fi
+    fi
+    printf -v "$1" '%s' "$__rt_tok"
+    [ -z "$__rt_xt" ] || set -x
 }
 
 # _rt_curl_bearer <token> <curl args...> — run curl with the FR-4 daemon bearer
@@ -985,10 +1061,12 @@ _rt_curl_bearer() {
 # this file (). Once MIND_API_TOKEN is set the daemon answers every
 # request without a matching bearer with 401, health included, so a bare probe
 # read a live daemon as down: agent-watchdog --tick respawned it on every
-# iteration close (cc-03: 2,196 in a row). The token is resolved here, so a
+# iteration close (one box: 2,196 in a row). The token is resolved here, so a
 # token-less box sends exactly what those probes sent before.
 _rt_health_curl() {
-    _rt_curl_bearer "$(_rt_api_token)" "$@"
+    local __rt_htok
+    _rt_token_into __rt_htok
+    _rt_curl_bearer "$__rt_htok" "$@"
 }
 
 # _rt_curl_capture — rt_curl's engine (). Same request, same return
@@ -1038,7 +1116,7 @@ _rt_curl_capture() {
     # token is NOT added to headers[] (that array is curl's argv): both curl
     # calls below hand it to _rt_curl_bearer instead ().
     local _rt_tok
-    _rt_tok="$(_rt_api_token)"
+    _rt_token_into _rt_tok
     # Forward the calling session's SID (always-injected by bash-agent-inject,
     # guard-341/rb-386) so endpoints that record session attribution
     # (board_write reads x-mind-sid) are byte-compat with the CLI, which reads
@@ -1097,10 +1175,21 @@ _rt_curl_capture() {
     fi
     _RT_CURL_RC="$curl_rc"
 
+    # curl prints the -w text last, so a whole reply ends in the marker plus
+    # the 3-digit status. Split at that fixed position when it is there: the
+    # glob forms below scan the whole reply, about 3 s for a 4.5 MB body on a
+    # Windows box against about 0.5 s for these slices, and give the same two
+    # strings (the marker cannot recur inside the last 3 characters). Any
+    # other shape takes the glob path, unchanged.
+    local status_code body _rt_n=${#result} _rt_ml=${#RT_MARKER}
+    if [ "$curl_rc" -eq 0 ] && [ "$_rt_n" -ge $(( _rt_ml + 3 )) ] \
+            && [[ "${result:_rt_n-_rt_ml-3:_rt_ml}" == "$RT_MARKER" ]]; then
+        status_code="${result:_rt_n-3}"
+        body="${result:0:_rt_n-_rt_ml-3}"
     # No marker means curl failed before writing anything (connection refused,
     # DNS failure, timeout). $() strips trailing newlines, so the marker is
     # the reliable splitter — but only if it's present.
-    if [ $curl_rc -ne 0 ] || [[ "$result" != *"${RT_MARKER}"* ]]; then
+    elif [ $curl_rc -ne 0 ] || [[ "$result" != *"${RT_MARKER}"* ]]; then
         if [ "$curl_rc" -eq 3 ]; then
             # curl rc=3 = URL MALFORMED — deterministic and LOCAL: the request
             # was never sent, so this is not "daemon unreachable" and neither
@@ -1119,11 +1208,10 @@ _rt_curl_capture() {
         fi
         _rt_record_elapsed "$_rt_t0"
         return 3
+    else
+        status_code="${result##*${RT_MARKER}}"
+        body="${result%${RT_MARKER}*}"
     fi
-
-    local status_code body
-    status_code="${result##*${RT_MARKER}}"
-    body="${result%${RT_MARKER}*}"
     _RT_STATUS="$status_code"
     _RT_BODY="$body"
 
@@ -1321,7 +1409,7 @@ rt_call() {
 # Verify-before-report (2026-05-20): rt_curl returns rc=3 on EITHER a true
 # connection failure OR a request that exceeded RT_CURL_TIMEOUT.
 #
-# CORRECTED 2026-08-02 (, measured on cc-03). This comment used to
+# CORRECTED 2026-08-02 (, measured on a fleet box). This comment used to
 # claim "the wrapper's rt_try_autospawn then fails because the daemon's port is
 # still bound (so a new spawn cannot bind)". That is FALSE and was load-bearing
 # misinformation: mind-api-start.sh has an explicit idempotent fast-path (its

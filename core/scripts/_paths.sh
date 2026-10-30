@@ -322,7 +322,7 @@ else
     #       the process looks healthy on world reads and misroutes agent-private
     #       writes. _paths.py has warned on this case since ; this side
     #       was silent because the `-z "$AGENT_NAME"` guard excludes it. Measured
-    #       2026-08-17 (cc-07): identical input, python warned, bash said nothing.
+    #       2026-08-17: identical input, python warned, bash said nothing.
     for _CONF in "$(agents_root)"/*/local-paths.conf; do
         [ -f "$_CONF" ] || continue
         source "$_CONF"
@@ -340,7 +340,7 @@ else
             #     misrouted into new cruft.
             # Either predicate ALONE is insufficient: .mind-data covers WORLD/
             # META only, and it is the agent-dir half that still bites. Measured
-            # 2026-08-30 (zeta, cc-02): 6 of 7 real fleet agents have no conf,
+            # 2026-08-30 (zeta): 6 of 7 real fleet agents have no conf,
             # so this fired on ~6/7 invocations naming a polluter that does not
             # exist; with the gate, `test-alpha-zzz` (the literal 
             # pattern) stays LOUD.
@@ -493,7 +493,7 @@ git_available() {
 # COPYTRUNCATE, NOT `tail > tmp && mv tmp log` — this is the one place the
 # obvious precedent (iteration-close.sh:2266) is WRONG, and silently so.
 # spawn.log is held open on fd 1 AND fd 2 by a daemon that outlives every shell
-# here (verified on cc-08: flags=0102001, O_APPEND set on both). `mv` swaps the
+# here (verified on a fleet box: flags=0102001, O_APPEND set on both). `mv` swaps the
 # inode, so the daemon keeps appending to the orphaned one: its output vanishes
 # and the freed space is not reclaimed until the daemon restarts. Measured under
 # a live O_APPEND writer — mv landed 5/40 subsequent lines, copytruncate 39/40

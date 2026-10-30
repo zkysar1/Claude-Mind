@@ -9,7 +9,7 @@ box's Body holds no claim, the tick runs the loop's own --no-push integrate, whi
 the same integrate the loop runs at its next boundary.
 
 A box that no worker Body has run on had no answer, so the tick only logged there too.
-Measured 2026-10-01 on cc-14 (g-375-108), five agents configured and interactive seats
+Measured 2026-10-01 on a fleet box (g-375-108), five agents configured and interactive seats
 only: 250 log-only ticks after its last integrate on 2026-09-24, and 232 commits (9.5 h)
 behind, because own-cloud keeps a few tracked agents/* store files modified there and no
 loop ever merged them. The decided rule: when no loop runs on the box, the tick
@@ -64,7 +64,7 @@ is the file the loop's own stop hook reads: agents/<agent>/session/agent-state.
 A MULTI-AGENT BOX WHOSE WORKER BODIES HAVE ENDED (g-115-12280). Several agents with a
 local-paths.conf and no MIND_AGENT left the claim rule with no agent to ask, so such a box
 answered `unknown` for as long as ANY session dir on it recorded the worker role, however
-old. Measured 2026-10-10 10:47 from cc-02, read-only: cc-08, cc-09, cc-15 and cc-17 each hold
+old. Measured 2026-10-10 10:47 from a fleet box, read-only: four other boxes each hold
 five agent confs, no loop process and no RUNNING agent, and 1 to 3 worker-role session dirs
 whose newest heartbeat is 65 to 72 h old. Between each box's last merge (2026-10-06 14:00 to
 2026-10-07 01:31) and 2026-10-10, 241 of 244, 250 of 253, 257 of 276 and 257 of 279 logged
@@ -101,10 +101,10 @@ needs no store credentials.
 THE CLAIM OF RECORD TOO, NOT ONLY THE ROW (g-375-137). aspirations-claim.sh writes the row
 AFTER the claim commits, so a wrapper that dies in between leaves a claim with no row, and
 the row file alone then reads `none`. Measured 2026-10-05 on the worker Bodies: 2 of
-38 claims in 24 h committed with no row, and zc-05's tick then answered `none` and
+38 claims in 24 h committed with no row, and one box's tick then answered `none` and
 integrated 19 times under its held claim. So the probe also reads this box's copy of the
 world queue, and an open goal whose claimed_by_sid is this box's Body session answers
-`held`. A worker claims through this box's own daemon, which writes that copy (zc-05's copy
+`held`. A worker claims through this box's own daemon, which writes that copy (that box's copy
 carried its row-less claim when read that day), and a release or close written on another
 box that has not arrived yet errs toward `held`. Claims are erased at release and at close,
 so only the few lines that carry the key are parsed. A copy that cannot be read in full
@@ -112,7 +112,7 @@ answers `unknown`: a scan that cannot finish must never read as "no claim". The 
 read from disk, like the row file, with no store credentials.
 
 WHY THE GOAL'S STATUS AND NOT JUST THE ROW. A row can outlive its claim. When another
-session writes the close (zc-02's g-115-11303 was completed at 03:20:01 under a different
+session writes the close (another box's g-115-11303 was completed at 03:20:01 under a different
 session), the Body's own close path never clears its row, and body_row_reaper clears only
 rows left by an unclean Body death. So a row naming a CLOSED goal holds no claim. The
 status comes from goal-resolve.py, which also resolves archived and evicted goals.

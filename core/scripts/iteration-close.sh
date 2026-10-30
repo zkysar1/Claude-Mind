@@ -27,7 +27,13 @@
 # Args:
 #   --phase <name>           required (one of the four above)
 #   --goal <id>              required (except productivity-check)
-#   --status <status>        required for verify (completed|blocked|skipped|...)
+#   --status <status>        required for verify (completed|blocked|skipped|released|...)
+#                            released (): the unit did not finish and the goal
+#                            is still valid. Needs --summary, which is appended to
+#                            outcome_note (first line = the typed release reason). Returns
+#                            the goal to the pool: claim and in_flight cleared, NO terminal
+#                            status, NO completed_at. Run no state-update or learning-gate
+#                            after it (both refuse a released unit, by design).
 #   --source <world|agent>   required (except productivity-check which is agent-scoped)
 #   --outcome <deep|routine> required for verify, state-update and learning-gate
 #   --summary "<text>"       optional; journal entry + dependent unblock + the
@@ -98,7 +104,7 @@
 # test_post_status_stamps_are_non_fatal.py), so `-e` can no longer strand a close
 # midway through its bookkeeping — the case that motivated the complaint.
 #
-# Measured 2026-09-11 (alpha, cc-08) against the shape guard-4544 names: a
+# Measured 2026-09-11 (alpha) against the shape guard-4544 names: a
 # standalone `[[ test ]] && cmd` whose test is FALSE does NOT abort mid-function or
 # at top level under `set -e` — only in TAIL position of a bare-called function,
 # where the function's own rc becomes the caller's. This file has ZERO such tails,
@@ -129,7 +135,7 @@ cd "$PROJECT_ROOT"
 # Linux/macOS python3 needs the POSIX path. cygpath exists ONLY under MSYS/
 # Cygwin, so it must be guarded — an UNGUARDED `cygpath -w` crashed
 # do_state_update + do_productivity_check with rc=127 on a non-Windows box
-# (cc-03 Linux transplant), emptying the path so `python3 ""` failed and
+# (a Linux transplant), emptying the path so `python3 ""` failed and
 # loop_state counters + the maintenance sweeps silently stopped advancing.
 # Mirrors _platform.sh's `command -v cygpath` guard. Any future
 # `python3 <file-arg>` invocation in this file MUST route through this helper,
@@ -267,7 +273,7 @@ for g in asp.get("goals", []):
 # before . Kept as a wrapper so its two callers below (and any test
 # that stubs it) see no change in shape (guard-695).
 #
-# RECONCILE NOTE (2026-08-13, cc-07): the  tri-state
+# RECONCILE NOTE (2026-08-13): the  tri-state
 # _probe_goal_recurring that lived here was RETIRED in the fork reconcile —
 # _probe_goal_record carries `recurring` (and `claim_held`) in the SAME read,
 # so a second aspirations-read round-trip bought nothing. Its load-bearing
@@ -280,7 +286,7 @@ for g in asp.get("goals", []):
 # applies to the record probe's daemon-backed read, which is why neither helper
 # touches the local file.)
 # ── --source is DERIVED from the goal id, never merely demanded (2026-08-30,
-# coach@zc-03). A small-model Body that had correctly diagnosed a human-gated
+# coach). A small-model Body that had correctly diagnosed a human-gated
 # block tried verify --status blocked four times: `--source external` (not a
 # store), `--source agent` (wrong store), then world — and every RECOVERY hint
 # below parroted its own invalid value back as the retry command. Now: a valid
@@ -374,7 +380,7 @@ _quality_flag_suffix() {
 # FORWARD PRECONDITION () — on the SUCCESS path, check that verify
 # actually closed the goal record before a later phase reports success over it.
 #
-# THE DEFECT, measured twice in one day (echo, hostname cc-03, uname -r
+# THE DEFECT, measured twice in one day (echo, uname -r
 # 6.8.0-136-generic, 2026-08-05) from two OPPOSITE causes:
 #   - : verify NEVER RAN (the diary jumps from claim straight to
 #     state-update). state-update, learning-gate and productivity-check all
@@ -418,7 +424,7 @@ _quality_flag_suffix() {
 # returns 0 for an unset/unparseable goal id, an unreadable queue, and g-xw-*
 # ids whose aspiration is not derivable — all of which must stay silent here.
 #
-# COST, measured rather than left for a future reader to wonder about (cc-08,
+# COST, measured rather than left for a future reader to wonder about (one box,
 # uname -r 6.8.0-136-generic, own-cloud, live daemon): the probe is one
 # aspirations-read round-trip at ~1.6-2.0s, so ~4s added per full close. It is
 # ONE read, not two — _probe_goal_status only falls back to scanning both queues
@@ -428,7 +434,7 @@ _quality_flag_suffix() {
 # phases and now pay the read too.
 #  established the forward READ (unconditional, on the success path,
 # at both close phases). Two successors evolved it IN PARALLEL, neither aware
-# of the other (fork window; sig-29 class), merged at the 2026-08-13 cc-07
+# of the other (fork window; sig-29 class), merged at the 2026-08-13
 # reconcile:
 #   -  (local) escalated warn -> REFUSAL: warning and proceeding
 #     still let the loop count the goal closed, advance its counters and score
@@ -623,6 +629,13 @@ _print_recovery_instructions() {
             # "Revert (mark pending)" for a goal that is another session's completed one.
             if [[ "${_COMPLETED_ELSEWHERE:-0}" == "1" ]]; then
                 echo "  Refused before any write: another session already completed ${GOAL_ID:-?}. No retry and no revert apply — select the next goal." >&2
+                return 0
+            fi
+            # : a released close that failed or was refused. The note append and the
+            # release are both idempotent, so a retry is safe, and the generic text below would
+            # offer "Revert (mark pending)" for a goal the release already returned to the pool.
+            if [[ "$GOAL_STATUS" == "released" ]]; then
+                echo "  A released close failed or was refused (the cause is printed above). Fix it and re-run the same call: no revert applies, and the note append and the release are both idempotent." >&2
                 return 0
             fi
             # : PROBE, do not assert. This branch printed ONE
@@ -1320,13 +1333,13 @@ except Exception:
 # (world/conventions/goal-intake-management.md section 2) has a candidate pass
 # through pending first, and the daemon refuses candidate -> completed with
 # candidate_transition_forbidden. That refusal came only at the status write, after
-# every gate in do_verify had run: measured 2026-10-02 on cc-14, a self-filed
+# every gate in do_verify had run: measured 2026-10-02 on a fleet box, a self-filed
 # candidate's close spent 16 minutes in the domain-suite gate and was then refused.
 # do_verify calls this before its gates. It is a function so the tests can source
 # it. Returns 1 to refuse; the EXIT trap's verify branch then prints the promote step.
 #
 # THE READ IS THE SINGLE-GOAL QUERY, NOT _probe_goal_status. That helper reads the
-# WHOLE aspiration, and this check runs on every completed close. Measured on cc-14
+# WHOLE aspiration, and this check runs on every completed close. Measured on a fleet box
 # the same day: aspirations-read.sh took 0.52 s for  (732 KB) and 2.09 s for
 #  (22.7 MB); aspirations-query.sh --goal-field id took 0.04 to 0.31 s.
 # status is one of the query's six default keys (mind_api aspirations_query.py), so
@@ -1402,6 +1415,134 @@ _refuse_malformed_drain() {
     return 1
 }
 
+# A unit that did not finish, on a goal that is still valid (). Seven
+# occurrences across three agents had no honest verify status for it: completed is
+# false, skipped is TERMINAL (the first instance buried its evidence in an unselectable
+# record), blocked needs a blocker, and a bare release left the close bookkeeping unrun.
+# do_verify calls this BEFORE its gates, which all guard a COMPLETION, and before its
+# status write, which would end the goal. It is a function so the tests can source it.
+# Returns 2 for a refused call (nothing written) and 1 for a failure after acceptance.
+#
+# In order, and why: (1) --summary is required, because the measurement is all the next
+# executor inherits. (2) A goal reading anything but pending or in-progress is refused, on
+# a CLEAN read only; an unreadable record proceeds, as _assert_verify_landed does. (3) The
+# summary is APPENDED to outcome_note under a marker derived from its text: a retry is a
+# no-op, and a second released unit adds a block where closure-evidence-write would refuse
+# to overwrite. That note is what _assert_verify_landed's RELEASE-PATH branch ()
+# keys on. (4) The claim is released with the summary's first line as the typed reason
+# (kind other): the daemon returns in-progress to pending and appends release_negatives,
+# and the wrapper clears in_flight on both surfaces. No terminal status, no completed_at.
+# (5) The record is READ BACK, pending and unclaimed; the release echo is not evidence.
+# (6) _repair_utilization_pending runs here because only do_state_update ran it, and a
+# released unit never reaches state-update ( measured that loss). Nothing that
+# counts a completion is bumped: no goals_completed, no recurring counter, no outcome_class.
+# There is no _checkpoint_refresh: the release in (4) has just cleared the iteration
+# checkpoint (), so a refresh finds none, writes nothing, and prints the MISSING
+# checkpoint warning whose stated cause is wrong on this path (guard-6753).
+_verify_released() {
+    if [[ -z "$SUMMARY" ]]; then
+        echo "verify: --status released needs --summary (or --summary-file): the measurement is the only record the next executor inherits. Nothing was written." >&2
+        return 2
+    fi
+    local rec live claim_held marker reason
+    rec="$(_probe_goal_record)"
+    live="${rec%%$'\t'*}"
+    case "$live" in
+        pending|in-progress|"") ;;
+        *)
+            echo "verify: --status released refused: $GOAL_ID reads status=$live, and only an open goal (pending or in-progress) can be released. Nothing was written." >&2
+            return 2 ;;
+    esac
+    marker="released-$(printf '%s' "$SUMMARY" | python3 -c 'import hashlib, sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest()[:12])' 2>/dev/null)"
+    [[ "$marker" == "released-" ]] && marker="released-$(date +%Y%m%dT%H%M%S)"
+    printf '%s' "$SUMMARY" | bash "$SCRIPT_DIR/goal-field-append.sh" --source "$SOURCE" "$GOAL_ID" outcome_note "$marker" --value-stdin >/dev/null || {
+        echo "verify: the released unit's note could not be appended to outcome_note on $GOAL_ID, so its claim was NOT released. Fix the cause above and re-run: the note write is idempotent." >&2
+        return 1
+    }
+    reason="${SUMMARY%%$'\n'*}"
+    if (( ${#reason} > 400 )); then
+        reason="${reason:0:400} [cut; the full note is in outcome_note]"
+    fi
+    bash "$SCRIPT_DIR/aspirations-release.sh" "$GOAL_ID" --source "$SOURCE" --reason "$reason" --reason-kind other >/dev/null || {
+        echo "verify: releasing $GOAL_ID failed and its claim may still be held; the note is already on the record. Re-run this command, or: bash core/scripts/aspirations-release.sh $GOAL_ID --source $SOURCE --reason \"<why>\" --reason-kind other" >&2
+        return 1
+    }
+    rec="$(_probe_goal_record)"
+    live="${rec%%$'\t'*}"
+    claim_held="${rec##*$'\t'}"
+    if [[ -z "$rec" ]]; then
+        echo "[iteration-close] released: could not read $GOAL_ID back, asserting neither direction (the release call itself succeeded)." >&2
+    elif [[ "$live" != "pending" || "$claim_held" == "true" ]]; then
+        echo "verify: the release of $GOAL_ID did not land: it reads status=$live claim_held=$claim_held. A worker session does not release a claim it does not hold; otherwise re-run this command." >&2
+        return 1
+    fi
+    _repair_utilization_pending
+    REL_GID="$GOAL_ID" REL_REASON="$reason" python3 -c '
+import json, os
+print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
+                  "content": "released, not closed: " + os.environ.get("REL_REASON", "")}))
+' | bash "$SCRIPT_DIR/execution-diary.sh" append || true
+    echo "[iteration-close] released: $GOAL_ID is back in the pool (status pending, claim and in_flight cleared, release_negatives appended). Nothing completed: no goals_completed bump, no recurring counter, no terminal status."
+    if [[ "${BODY_ROLE:-}" == "worker" ]]; then
+        echo "[iteration-close] NEXT (worker Body): no hand-off row (worker-loop Phase 4b is for completed units only), no spark, state-update or learning-gate. Continue to worker-loop Phase 5."
+    else
+        echo "[iteration-close] NEXT (released): Phase 6 spark follows its usual rule for outcome=$OUTCOME. SKIP state-update and learning-gate: both refuse a released unit by design (g-115-9994). Answer the learning-gate residue by hand, then --phase productivity-check, then the terminal pair."
+    fi
+    return 0
+}
+
+# The close's cheap refusing gates, run before the domain suite (). do_verify
+# runs the domain-suite gate first, up to 25 min where the world sits outside the project
+# root and the gate cannot narrow to the unit's own writes; the gates after it refuse in
+# seconds, so a refusal there cost the whole suite and the retry paid it again (measured
+# 2026-10-22 on  and 2026-10-29 on ). do_verify calls this only when
+# domain-suite-gate.py --pre-suite-exit says the suite is about to run, so a close whose
+# suite will not run pays nothing for it.
+#
+# Each gate runs in its --pre-pass mode: a refusal prints and is logged exactly as after
+# the suite; anything else prints and logs nothing, because the gate runs again after the
+# suite and logs the close's verdict there (rb-12914 counts those firings in the 60 s
+# before completed_at). Only a gate's own refusal code refuses, as at its call site
+# below: rc 3 for closure evidence and uncommitted work, rc 1 for close review. Any other
+# rc is the gate's fault and fails open. Every gate runs, so one retry can fix every
+# refusal at once (guard-7003). A gate is skipped here when the close would skip it or
+# its input can still change after the suite: closure evidence and the note-marker check
+# under their overrides, and both when --narrative-file is given (its note is staged
+# after the suite, and for a recurring goal it replaces the last occurrence's note on the
+# record, which a pre-pass would refuse on every retry); uncommitted work when the status
+# write will not enforce it (a recurring goal, a caller override, or the auto-override
+# do_verify decided). It is a function so the tests can source it.
+# Returns 1 to refuse; the EXIT trap then prints the retry line.
+_prepass_cheap_gates() {
+    local refused=0 rc args
+    if [[ -z "$NARRATIVE_FILE" && -z "$OVERRIDE_CLOSURE_EVIDENCE" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
+        args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --pre-pass)
+        [[ -n "$OUTCOME_NOTE_FILE" ]] && args+=(--outcome-note-file "$(_winpath "$OUTCOME_NOTE_FILE")")
+        rc=0
+        printf '%s' "$SUMMARY" | python3 "$(_winpath "$SCRIPT_DIR/closure-evidence-gate.py")" "${args[@]}" \
+            >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
+        if [[ $rc -eq 3 ]]; then refused=1; fi
+    fi
+    if [[ -z "$NARRATIVE_FILE" && -z "$OVERRIDE_NOTE_MARKER" && -f "$SCRIPT_DIR/close-review-gate.py" ]]; then
+        rc=0
+        python3 "$(_winpath "$SCRIPT_DIR/close-review-gate.py")" --goal "$GOAL_ID" --source "$SOURCE" --pre-pass \
+            </dev/null >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
+        if [[ $rc -eq 1 ]]; then refused=1; fi
+    fi
+    if [[ -z "$OVERRIDE_UNCOMMITTED" && -z "${AUTO_OVERRIDE_UNCOMMITTED:-}" && -f "$SCRIPT_DIR/uncommitted-work-gate.py" \
+            && "$(_probe_is_recurring)" != "true" ]]; then
+        rc=0
+        python3 "$(_winpath "$SCRIPT_DIR/uncommitted-work-gate.py")" --goal-id "$GOAL_ID" --pre-pass \
+            >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
+        if [[ $rc -eq 3 ]]; then refused=1; fi
+    fi
+    if (( refused )); then
+        echo "[iteration-close] ✖ REFUSED before the domain suite (g-115-13103): goal $GOAL_ID stays open, and the suite did not run. Fix what is named above, then re-run this close." >&2
+        return 1
+    fi
+    return 0
+}
+
 do_verify() {
     _CURRENT_PHASE="verify"
     # CRITICAL — DO NOT add a "default --status from disk" fallback here.
@@ -1432,7 +1573,7 @@ do_verify() {
         [[ -z "$SOURCE" ]]      && missing+=" --source"
         [[ -z "$OUTCOME" ]]     && missing+=" --outcome"
         echo "verify: missing required flag(s):$missing" >&2
-        echo "  usage: iteration-close.sh --phase verify --goal <id> --status <completed|blocked|skipped> --source <world|agent> --outcome <deep|routine> [--summary \"...\"]" >&2
+        echo "  usage: iteration-close.sh --phase verify --goal <id> --status <completed|blocked|skipped|released> --source <world|agent> --outcome <deep|routine> [--summary \"...\"]" >&2
         echo "  hint: pass --status completed for goals already marked complete via aspirations-update-goal.sh" >&2
         exit 2
     fi
@@ -1440,7 +1581,7 @@ do_verify() {
     echo "[iteration-close] verify: goal=$GOAL_ID status=$GOAL_STATUS source=$SOURCE${DRAIN:+ (drained close)}"
 
     # ── blocked needs a blocker, and the refusal must name the shell remedy
-    # (2026-08-30, coach@zc-03). Without this, the daemon refuses the status
+    # (2026-08-30, coach). Without this, the daemon refuses the status
     # write with `blocker_ref_required_for_blocked_status` and a remedy that
     # names an HTTP header — nothing a Body can act on — and the block a Body
     # correctly diagnosed is never recorded. Refused HERE, before anything
@@ -1472,6 +1613,13 @@ do_verify() {
 
     # And so is the close of a goal another session already completed ().
     _refuse_completed_elsewhere || exit 2
+
+    # A unit that did not finish takes its own short path (): every gate below
+    # guards a COMPLETION, and the status write below would end the goal.
+    if [[ "$GOAL_STATUS" == "released" ]]; then
+        _verify_released || exit $?
+        return 0
+    fi
 
     # ── Pending-deploys ENFORCE gate (SG-b, -b) ───────────────────
     # Refuse CLEAN-SUCCESS closure while a deploy THIS goal pushed is unverified.
@@ -1505,7 +1653,7 @@ do_verify() {
     # the HIGH Unblock this gate exists to file for a genuinely FAILED deploy
     # was never filed. The gate read healthy because nothing measured it.
     #
-    # MEASURED on cc-08 2026-08-20, a worker box mid-session: a hand-run sweep
+    # MEASURED on a fleet box 2026-08-20, a worker box mid-session: a hand-run sweep
     # found SIX accumulated entries, every one displaying `goal=?` (the empty
     # goal_id), including a deploy registered by this same Body ~40 minutes
     # earlier. Five cleared on that first sweep; one deferred on budget.
@@ -1529,6 +1677,43 @@ do_verify() {
     if [[ "${BODY_ROLE:-}" == "worker" ]]; then
         bash "$SCRIPT_DIR/pending-deploys-gate.sh" --agent "$AGENT" \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
+    fi
+
+    #  auto-override: for deep-outcome iterations, iteration-commit.sh
+    # fires unconditionally in do_state_update (this same invocation, next
+    # phase). In-flight framework code is therefore already scheduled to be
+    # committed — the verify-time gate's "dirty=block" check is redundant
+    # for this iteration's own edits. Auto-set a uniform reason so the audit
+    # ledger captures the auto-pass path distinctly from caller-provided
+    # justifications. Caller-provided OVERRIDE_UNCOMMITTED still takes
+    # precedence (non-empty check below). Routine outcomes skip this branch
+    # because iteration-commit.sh no-ops on routine — the gate retains
+    # protective value for routine-with-dirty-code (orphan-code signal).
+    # Decided HERE, before the domain-suite gate, so _prepass_cheap_gates knows whether
+    # the status write will enforce the uncommitted-work gate (); the status
+    # write applies it. OVERRIDE_UNCOMMITTED stays the caller's until then, because the
+    # EXIT trap's Retry line repeats it.
+    local AUTO_OVERRIDE_UNCOMMITTED=""
+    if [[ "$GOAL_STATUS" == "completed" && -n "$DRAIN" && -z "$OVERRIDE_UNCOMMITTED" ]]; then
+        # : a DRAINED close, deep or routine. The gate reads this box's
+        # working tree, and the drainer ran none of the unit, so a dirty file
+        # here is the drainer's own work and would refuse a close it has nothing
+        # to do with. The audit row, written only when something is dirty, says
+        # so instead of naming a state-update phase that never runs for this goal.
+        AUTO_OVERRIDE_UNCOMMITTED="auto: drained close (completed-not-closed drain): the closer did not run this unit, so this box's working tree is not its work"
+    elif [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && -z "$OVERRIDE_UNCOMMITTED" ]]; then
+        if [[ "${BODY_ROLE:-}" == "worker" ]]; then
+            # A WORKER Body never reaches do_state_update, so the reason
+            # above would be FALSE in its audit ledger row. Its commits
+            # travel by worker-loop Phase 3.8 (iteration-push
+            # --push-worker-ref, ordered before this close) and the
+            # daemon's uncommitted-work gate is body-role aware for the
+            # delivery half (); the ledger row must say which
+            # path was actually taken (2026-08-16,  review).
+            AUTO_OVERRIDE_UNCOMMITTED="auto: worker Body — HEAD pushed to refs/workers/<agent>/<sid> in worker-loop Phase 3.8 (no state-update phase runs for a worker)"
+        else
+            AUTO_OVERRIDE_UNCOMMITTED="auto: iteration-commit.sh scheduled in state-update (g-280-03 wiring)"
+        fi
     fi
 
     # ── Domain-suite gate () ─────────────────────────────────────────
@@ -1560,8 +1745,20 @@ do_verify() {
         # counts only the claim's sessions as the unit's (domain-suite-gate.py).
         [[ -n "$DRAIN" ]] && _dsg_args+=(--drain)
         _dsg_rc=0
-        python3 "$(_winpath "$SCRIPT_DIR/domain-suite-gate.py")" "${_dsg_args[@]}" \
+        # : ask first. rc 4 means the suite is about to run, and no verdict was
+        # printed or logged; the cheap refusing gates then run before it is paid for. Any
+        # other non-zero rc is the early call's own fault, so the call below runs as it
+        # always did. rc 0 is the gate's whole verdict, already logged.
+        python3 "$(_winpath "$SCRIPT_DIR/domain-suite-gate.py")" "${_dsg_args[@]}" --pre-suite-exit \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _dsg_rc=$?
+        if [[ $_dsg_rc -ne 0 ]]; then
+            if [[ $_dsg_rc -eq 4 ]]; then
+                _prepass_cheap_gates || return 1
+            fi
+            _dsg_rc=0
+            python3 "$(_winpath "$SCRIPT_DIR/domain-suite-gate.py")" "${_dsg_args[@]}" \
+                >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _dsg_rc=$?
+        fi
         if [[ $_dsg_rc -eq 1 ]]; then
             echo "[iteration-close] ✖ REFUSED — DOMAIN SUITE RED (g-353-75): goal $GOAL_ID stays open. Fix the world test suite (see above), then re-run this close." >&2
             return 1
@@ -1759,7 +1956,7 @@ do_verify() {
         # workers looks MORE productive than it is, the exact inverse of what
         # the detector exists to catch.
         #
-        # MEASURED 2026-08-29 (alpha, cc-07): 36 of the 80 recurring goals that
+        # MEASURED 2026-08-29 (alpha): 36 of the 80 recurring goals that
         # track substantive_runs (45%) had their most recent close performed by
         # a worker Body. That is a FLOOR, not a partition -- the role stamp added
         # by  identifies worker closes positively and writes NOTHING for
@@ -1811,36 +2008,10 @@ do_verify() {
                          python3 "$(_winpath "$SCRIPT_DIR/recurring_tally.py")" || true)
         fi
     else
-        #  auto-override: for deep-outcome iterations, iteration-commit.sh
-        # fires unconditionally in do_state_update (this same invocation, next
-        # phase). In-flight framework code is therefore already scheduled to be
-        # committed — the verify-time gate's "dirty=block" check is redundant
-        # for this iteration's own edits. Auto-set a uniform reason so the audit
-        # ledger captures the auto-pass path distinctly from caller-provided
-        # justifications. Caller-provided OVERRIDE_UNCOMMITTED still takes
-        # precedence (non-empty check below). Routine outcomes skip this branch
-        # because iteration-commit.sh no-ops on routine — the gate retains
-        # protective value for routine-with-dirty-code (orphan-code signal).
-        if [[ "$GOAL_STATUS" == "completed" && -n "$DRAIN" && -z "$OVERRIDE_UNCOMMITTED" ]]; then
-            # : a DRAINED close, deep or routine. The gate reads this box's
-            # working tree, and the drainer ran none of the unit, so a dirty file
-            # here is the drainer's own work and would refuse a close it has nothing
-            # to do with. The audit row, written only when something is dirty, says
-            # so instead of naming a state-update phase that never runs for this goal.
-            OVERRIDE_UNCOMMITTED="auto: drained close (completed-not-closed drain): the closer did not run this unit, so this box's working tree is not its work"
-        elif [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && -z "$OVERRIDE_UNCOMMITTED" ]]; then
-            if [[ "${BODY_ROLE:-}" == "worker" ]]; then
-                # A WORKER Body never reaches do_state_update, so the reason
-                # above would be FALSE in its audit ledger row. Its commits
-                # travel by worker-loop Phase 3.8 (iteration-push
-                # --push-worker-ref, ordered before this close) and the
-                # daemon's uncommitted-work gate is body-role aware for the
-                # delivery half (); the ledger row must say which
-                # path was actually taken (2026-08-16,  review).
-                OVERRIDE_UNCOMMITTED="auto: worker Body — HEAD pushed to refs/workers/<agent>/<sid> in worker-loop Phase 3.8 (no state-update phase runs for a worker)"
-            else
-                OVERRIDE_UNCOMMITTED="auto: iteration-commit.sh scheduled in state-update (g-280-03 wiring)"
-            fi
+        # The  /  auto-override, decided before the domain-suite gate
+        # (the reasons are there). A caller-provided OVERRIDE_UNCOMMITTED takes precedence.
+        if [[ -z "$OVERRIDE_UNCOMMITTED" ]]; then
+            OVERRIDE_UNCOMMITTED="$AUTO_OVERRIDE_UNCOMMITTED"
         fi
         # Forward --override-uncommitted only when the caller passed it (or
         # the auto-override above set it) AND status is completed (the only
@@ -1927,7 +2098,7 @@ do_verify() {
     # partner agents learn a goal closed, so its loss is invisible from HERE and
     # surfaces as duplicate work or a stalled handoff on ANOTHER machine.
     #
-    # MEASURED on  (cc-08, 2026-08-24T14:43:41): status=completed and
+    # MEASURED on  (2026-08-24T14:43:41): status=completed and
     # completed_date=2026-08-24 both landed, outcome_class and completed_by_role
     # are ABSENT, and the board carried no post — i.e. do_verify died exactly
     # here, one write past completed_date. An absent outcome_class on an
@@ -2040,7 +2211,7 @@ do_verify() {
     # or disagreement" on worker self-grading -- and agreement needs TWO verdicts.
     # It computes its own; the worker's existed only in the transcript, in
     # outcome_note prose, and in the body-keyed iteration-checkpoint that the NEXT
-    # claim overwrites. MEASURED 2026-09-04 (alpha worker Body, cc-13): the full
+    # claim overwrites. MEASURED 2026-09-04 (alpha worker Body): the full
     # Q1/Q1.5/Q2/Q3/Q4 verdict for  was gone ~5 minutes after it was
     # produced, reset by the next claim's anchor -- so the audit's comparison side
     # was structurally empty, not merely unpopulated.
@@ -2335,7 +2506,7 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # sweep never scans it. The claim path alone carries the guarantee.
     #
     # THAT GUARANTEE IS WEAKER THAN "ONE ITERATION", AND THIS COMMENT SAID
-    # OTHERWISE UNTIL 2026-08-06 (, zeta, cc-02, uname -r
+    # OTHERWISE UNTIL 2026-08-06 (, zeta, uname -r
     # 6.8.0-136-generic). It read "a claim happens every iteration. Staleness is
     # therefore bounded by one iteration." Both sentences are false: the in_flight
     # stamp lives inside aspirations-claim.sh (~L239), and that script is invoked
@@ -2590,6 +2761,16 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
     fi
     # ── End Phase-6 spark imperative ──────────────────────────────────────────
 
+    # : a close is progress for the stall probe's idle-worker verdict.
+    # Stamped in this tail, which only a close that WROTE its status reaches
+    # (every failure above returns or exits; a released unit stamps through
+    # aspirations-release.sh), and not on a DRAINED close, which closed another
+    # session's unit. Fail-open and loud: the close already landed.
+    if [[ -z "$DRAIN" ]]; then
+        python3 "$CORE_ROOT/scripts/body_progress.py" stamp close >/dev/null \
+            || echo "[iteration-close] WARN: progress stamp failed for $GOAL_ID (close still landed)" >&2
+    fi
+
     # Not on a DRAINED close: the checkpoint is the drainer's ().
     if [[ -z "$DRAIN" ]]; then
         _checkpoint_refresh verify "$GOAL_ID"
@@ -2772,7 +2953,7 @@ print(json.dumps({
     # do_productivity_check below), which is STORE-level: it warns when the newest
     # entry of ANY kind exceeds 12h and has no goal_id join at all. So a
     # non-recurring deep close with no record is structurally invisible to it, by
-    # that check's own contract — measured live on cc-03 with an experience.jsonl
+    # that check's own contract — measured live on a fleet box with an experience.jsonl
     # ~1h fresh (canary correctly silent) while three deep goals had closed that
     # day with no record. Coverage: 16-32% here vs 95% on the recurring lane.
     #
@@ -2818,7 +2999,7 @@ print(json.dumps({
     # tombstone and body-merge.sh already say it lives. See body-merge.sh (~L25)
     # for the same correction and the reason not to revert .
     #
-    # ── RESOLVED 2026-08-15 (measured, alpha worker cc-07). THE REMEDY LANDED,
+    # ── RESOLVED 2026-08-15 (measured, alpha worker). THE REMEDY LANDED,
     # so the two paragraphs above are HISTORY and no longer describe live state.
     # worker_retrospective.py RUN_LANES is now ("team_state", "journal",
     # "findings", "experience", "impk") with `_lane_experience` (~L525) and
@@ -3461,7 +3642,7 @@ print(sha)
     # --min-age-minutes 0 is REQUIRED: the goal just closed, so it is far younger
     # than the 30-min push-throttle guard and would otherwise be filtered out
     # before any check ran — a silent no-op that would look like a clean pass.
-    # --no-fetch is what makes this affordable: measured cc-05, the fetch does
+    # --no-fetch is what makes this affordable: measured on one box, the fetch does
     # not scale with --goal (57 repos regardless) and costs ~24s vs ~1s without.
     # It is sound HERE specifically because this box just pushed, so local
     # origin/* refs already reflect it; the scheduled 24h sweep must keep
@@ -3663,7 +3844,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
             # (tree-front-matter-sync.py), while `source:` is rotated by the
             # authoring skill in its own content — so a sed / heredoc / daemon /
             # merge / pull write leaves a stale stamp on a node it genuinely
-            # encoded. Measured  (bravo, box cc-05, 2026-09-11): a node
+            # encoded. Measured  (bravo, a fleet box, 2026-09-11): a node
             # carrying zeta's session beside bravo's source was skipped here and
             # a real encoding iteration got no learning_value credit. Mechanism
             # in tree-edit-since.py's AUTHORSHIP docstring. Naming the reason is
@@ -3761,7 +3942,7 @@ for e in list(d.get('stranded') or []) + list(d.get('stranded_no_pr') or []):
     # as failure and swallowed stdout — every flagged close (rollbacks_applied,
     # dead_ends_registered, …) lost its advisory signal and misreported
     # "snapshot not recorded" (: 2+ consecutive false WARNs on
-    # zeta/cc-02 closes; standalone repro passed because state had 0 flags).
+    # zeta closes; standalone repro passed because state had 0 flags).
     local audit_out audit_rc audit_flags
     # set -e-safe rc capture ( follow-up): `var=$(cmd) ; rc=$?` dies
     # at the assignment under `set -euo pipefail` (L53) before rc=$? runs —
@@ -4105,8 +4286,8 @@ print('; '.join(
     # entire job is to append one audit entry PER INVOCATION — never executed.
     # The convention promises that telemetry explicitly ("replaces the original
     # silent-swallow with auditable telemetry"), and it was structurally never
-    # produced: core/logs/outcome-observation-runs.jsonl was ABSENT on cc-05
-    # (measured ) and independently on cc-07, on both boxes while
+    # produced: core/logs/outcome-observation-runs.jsonl was ABSENT on one box
+    # (measured ) and independently on another, on both boxes while
     # core/logs/ was live and writable.
     #
     # That is the dangerous shape: a healthy OUTPUT concealing a dead hook, with
@@ -4310,7 +4491,7 @@ except Exception:
         # a genuine no-consult. The close reported only performed=false, which
         # reads as an accusation against the agent, while the one value that
         # identifies the real cause was thrown away. Measured 2026-08-13
-        # (alpha/cc-04):  carried 2 goal-tied SUBJECT+MECHANISM consult
+        # (alpha):  carried 2 goal-tied SUBJECT+MECHANISM consult
         # rows in world/retrieval-trace.jsonl and still closed performed=false,
         # climbing the drift streak to 2 and forcing a redundant consult.
         # Emitted BEFORE the write so a crash mid-write still leaves the
@@ -4458,7 +4639,7 @@ except Exception: print("false")' 2>/dev/null || echo false)"
     # touching (a LIVE other agent's), so every close asked for work that was
     # illegal to do. The reverse half is the one that was actually costing
     # learning: an un-split total reads as "someone else's" and nothing ever
-    # contradicts it — measured (echo, cc-03, 2026-09-15) a "13, all bravo's"
+    # contradicts it — measured (echo, 2026-09-15) a "13, all bravo's"
     # reading held for two iterations while the reading agent owned THREE
     # unreflected CORRECTED records inside that same queue. So the line now
     # names the agent's OWN ids and reports the abstain count separately.
@@ -4641,7 +4822,7 @@ do_productivity_check() {
     # Why it is worth a call here at all: generalize_down enumerates ONLY
     # closed-pending-merge Bodies, so an ACTIVE worker's captures are invisible
     # to the reducer no matter how often consolidation runs. Measured 2026-08-15
-    # (alpha, cc-08): one Body 21 units deep held 237 capture entries no reducer
+    # (alpha): one Body 21 units deep held 237 capture entries no reducer
     # could see. This pass reads ACTIVE Bodies too and copies forward only the
     # entries the worker flagged `load_bearing`.
     #
@@ -5161,6 +5342,16 @@ do_productivity_check() {
     bash "$SCRIPT_DIR/composite-gc-tick.sh" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
 
+    # Intake-pressure tick (owner directive 2026-10-28; goal-intake-management.md
+    # §3a). Keeps world/readings/intake-pressure.json fresh: the queue's depth in
+    # days, read by the intake gate and groom.py. The wrapper asks at most every
+    # 30 min on this box and `ensure` measures only when the SHARED reading is
+    # older than candidate_tier.pressure.recompute_hours, so one caller is
+    # enough. Same LOCAL-tick + fail-open (`|| true`) + stderr-sink contract as
+    # the ticks above; backgrounded inside the wrapper.
+    bash "$SCRIPT_DIR/intake-pressure-tick.sh" \
+        >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
+
     # Orphan-root sweep (plan v1 D5, 2026-05-19) — periodic detector for
     # cruft directories at the wrong root (external-path-resolution drift).
     # Six scans: Mode A duplicates (world-parent), Mode B skeleton dirs
@@ -5213,14 +5404,14 @@ do_productivity_check() {
     # NOTE: only emits for the productivity-check phase (not verify/state-update/
     # learning-gate) because those are mid-iteration. This line is the iteration
     # boundary marker.
-    # Precheck-gap detector (2026-08-17, alpha assistant review, cc-09): prints
+    # Precheck-gap detector (2026-08-17, alpha assistant review): prints
     # whether Phase 0-1 (Skill(aspirations-precheck)) actually ran, measured from
     # the meter's own start/log stamps vs iterations closed. Placed HERE, in the
     # one tool output the return protocol guarantees the loop LLM reads every
     # iteration, because the measured failure shape was a post-autocompact loop
     # that re-entered Skill(aspirations) and ran "the always-run calls" it
     # remembered from the summary — skipping the whole precheck battery for
-    # 4+ iterations (cc-04: 19 closes, ~3 prechecks, 16:36→00:28). Fail-open,
+    # 4+ iterations (one box: 19 closes, ~3 prechecks, 16:36→00:28). Fail-open,
     # always exit 0, one line normally; loud banner only when >= 1 iteration
     # closed since the precheck last started.
     bash "$SCRIPT_DIR/precheck-gap-check.sh" 2>/dev/null || true

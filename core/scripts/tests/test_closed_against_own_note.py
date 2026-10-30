@@ -106,3 +106,25 @@ def test_status_explanation_suppressed_for_every_terminal_status_and_spacing():
 
 def test_genuine_not_done_still_fires():
     assert [h for h in scan_note("this is simply not done") if h["label"] == "not-done"]
+
+
+# FIX 3 (severity: invalidates). `aspirations-update-goal.sh` JSON-decodes its value, so a
+# curate pass that wrote a JSON verdict into progress_note STORED A DICT ( and
+# , 2026-10-27; the measured shape below). scan_note raised TypeError: the
+# precheck lane went BLIND and close-review-gate's note check failed open on that goal.
+DICT_NOTE = {"at": "2026-10-27T20:09:55", "author": "bravo",
+             "source": "curate-stale-sweep-it509", "verdict": "propose-skip",
+             "days_stale": "92",
+             "evidence": "Superseded by g-115-1379 finding: local inference is compute-bound."}
+
+
+def test_dict_note_is_scanned_not_a_crash():
+    assert scan_note(DICT_NOTE) == [], "the measured shape carries no not-done marker"
+    assert confidence(scan_note({**DICT_NOTE, "evidence": INCIDENT})) == "high"
+
+
+def test_classify_goal_survives_structured_note_fields():
+    assert classify_goal({"id": "g-115-1377", "status": "skipped",
+                          "progress_note": DICT_NOTE}) is None
+    out = classify_goal({"id": "g-x", "status": "completed", "progress_note": [INCIDENT]})
+    assert out is not None and "progress_note" in out["fields"]

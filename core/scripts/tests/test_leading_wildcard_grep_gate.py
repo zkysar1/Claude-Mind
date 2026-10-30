@@ -39,6 +39,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_helpers import BASH  # noqa: E402
 import _leading_wildcard_grep_predicate as P  # noqa: E402
+import hook_registry  # noqa: E402
 
 # Framework env the gate's resolution could depend on. Scrubbed by default so a
 # result never depends on which box ran the test (the env axis, guard-1515).
@@ -323,7 +324,7 @@ def test_wrapper_recognises_the_real_world_root_through_paths_sh():
 def test_gate_is_wired_on_the_bash_matcher():
     """A gate that is not registered never runs, and every other test here would
     still pass. Assert the registration itself."""
-    settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    settings = hook_registry.effective_settings(json.loads(SETTINGS.read_text(encoding="utf-8")))
     commands = []
     for entry in settings.get("hooks", {}).get("PreToolUse", []):
         if "Bash" not in str(entry.get("matcher", "")):

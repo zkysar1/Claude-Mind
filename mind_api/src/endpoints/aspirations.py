@@ -67,6 +67,12 @@ _COMPACT_GOAL_KEEP = {
     # stretch of product Fix-closes false-positives without this field. A
     # cycles-side check on a field absent from this projection would be a dead
     # branch ( class).
+    "completed_at",
+    # completed_at (): needed by precheck-eval cmd_cycles to order its
+    # lookback window by close time, not store position. About 39 B per goal that
+    # carries it (237 goals, +0.40% of the compact, measured 2026-10-26). A compact
+    # read from a daemon that predates this key lacks it, and cmd_cycles then keeps
+    # store order (the pre-change behaviour).
 }
 
 

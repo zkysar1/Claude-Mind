@@ -115,11 +115,13 @@ RESPONSE="$(rt_call POST /v1/aspirations/update \
 
 case $rc in
     0)
-        # 200: print `aspiration` to stdout (legacy CLI shape).
+        # 200: re-emit warnings[] to stderr, print `aspiration` to stdout (legacy CLI shape).
         # shellcheck disable=SC2086
         printf '%s' "$RESPONSE" | $(rt_python_launcher) -c "
 import json, sys
 resp = json.load(sys.stdin)
+for w in resp.get('warnings') or []:
+    print(w, file=sys.stderr)
 asp = resp.get('aspiration')
 if asp is None:
     print(json.dumps(resp, indent=2, ensure_ascii=False))
@@ -142,6 +144,8 @@ else:
                 printf '%s' "$RESPONSE" | $(rt_python_launcher) -c "
 import json, sys
 resp = json.load(sys.stdin)
+for w in resp.get('warnings') or []:
+    print(w, file=sys.stderr)
 asp = resp.get('aspiration')
 if asp is None:
     print(json.dumps(resp, indent=2, ensure_ascii=False))

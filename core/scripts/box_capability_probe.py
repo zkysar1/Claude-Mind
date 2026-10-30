@@ -10,13 +10,13 @@ reason both exist: in all three failures that motivated this, the agent was
 fully permitted and simply lacked the resource, so a permission sheet would have
 reported green on every one. Documentation cannot answer a filesystem question.
 
-The measured cases (alpha, cc-04, 2026-08-19 — three consecutive iterations, each
+The measured cases (alpha, 2026-08-19 — three consecutive iterations, each
 a top-ranked goal claimed and then unfinishable):
 
   g-363-23  needed a reachable peer world — $PEER_WORLD_* unset, peer_world_path
             set in zero of four registry files, no ZDS checkout on this disk
   g-363-13  needed MIND_STRIPE_SECRET_KEY — env-read.sh rc=2 here; the goal was
-            measured on cc-13, which has it
+            measured on a fleet box, which has it
   g-363-10  piece D needed an operator deploy this box does not perform
 
 None was a permission problem, a defer excuse, or a slow partner, and each

@@ -74,7 +74,7 @@ if [ -n "$goal_json" ]; then
     # 8/1117 in the live scorer the whole time, yet an Unblock re-filed every ~48h
     # ( 48.2h/3.01x,  48.4h/3.03x) and unblock-parent-status-sweep
     # auto-closed each one "without action needed", so nothing ever reached the cause.
-    # Measured 2026-08-24 (, echo, cc-03): dup-owner .
+    # Measured 2026-08-24 (, echo): dup-owner .
     # Matched with `case`, never `| grep -q` — grep -q exits early and pipefail would
     # turn the resulting SIGPIPE into a second, spurious failure (guard-3132).
     if add_out="$(printf '%s' "$goal_json" | bash "$SCRIPT_DIR/aspirations-add-goal.sh" \

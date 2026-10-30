@@ -108,6 +108,10 @@ import goal_id_patterns  # noqa: E402  # : single source for the goal-id grammar
 import _decomposed_dependents  # noqa: E402  #  — shared with the CLI's cmd_update_goal
 from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402  # 
+# The config readers below each parse the whole 214 KB core/config/aspirations.yaml per
+# call: 0.564 s pure-Python against 0.038 s through libyaml, identical objects (measured
+# 2026-10-28, ). _yaml_load says why it falls back.
+from _yaml_load import safe_load as _yaml_safe_load  # noqa: E402
 from gates.goal_duplication import evaluate as _goal_duplication_eval  # noqa: E402
 from gates.aspiration_supply import (  # noqa: E402
     evaluate as _aspiration_supply_eval,
@@ -476,7 +480,7 @@ def _verify_goal_persisted(live_path: Path, asp_id: str, goal_id: str) -> bool:
     the goal reaching S3 — the 2026-07-14 forensic specimen: add-goal returned
     HTTP 200 + a complete success-shaped goal JSON with id g-115-2083 (computed
     from a ~34h-stale local mirror, max=2082 vs true max=2203), ZERO conflict
-    logged, and NOTHING persisted (dual-store read-backs on cc-03 + cc-02 show
+    logged, and NOTHING persisted (dual-store read-backs on two fleet boxes show
     no trace). The bare-locked path does not carry ``locked_rmw``'s 412-retry,
     and a *silent* no-conflict loss (stale-mirror fenced PUT that resolves
     away) is invisible to a conflict-only guard anyway.
@@ -628,7 +632,7 @@ def _verify_claim_persisted(live_path: Path, asp_id: str, goal_id: str,
     """never-success-without-persistence invariant for claim() ().
 
     The add_goal guard checks goal EXISTENCE; a lost CLAIM leaves the goal
-    present with ``claimed_by`` unset/stale — the two cc-05 specimens
+    present with ``claimed_by`` unset/stale — the two fleet-box specimens
     (2026-07-16): claim returned complete success JSON with claimed_by set,
     raw-store read-back showed claimed_by=None moments later. Silent claim
     loss is a cross-agent DOUBLE-CLAIM hazard (two agents each holding a
@@ -792,7 +796,7 @@ def _validate_goal(goal: Dict[str, Any], *, require_id: bool = True) -> None:
     # produced a goal that could not change status AT ALL — completed AND
     # blocked both raised, while non-status writes kept working. A goal that
     # never had the key validated fine; a goal correctly retired could not
-    # transition. Measured on  (bravo, cc-05, 2026-09-02).
+    # transition. Measured on  (bravo, 2026-09-02).
     # `is not None` keeps every other case identical: absent -> skip (as
     # before), 0 / negative / non-numeric -> still rejected.
     # Mirrored in core/scripts/aspirations.py::validate_goal — fix BOTH or the
@@ -1319,11 +1323,29 @@ def _find_existing_unblock_for(items: List[Dict[str, Any]],
     return None
 
 
+def _route_new_goal(ctx, goal: Dict[str, Any], source: str) -> None:
+    """Route a goal minted OUTSIDE _run_add_goal_pipeline exactly as that
+    pipeline routes one: the intake decision (Phase C.2, gates.intake_route)
+    and the goal_source default (Phase C.5). Every site that appends a NEW
+    goal directly calls this before it validates and appends, so no write
+    path files a goal the routing check never saw (owner directive
+    2026-10-28). Sites that MOVE or RESTORE an existing record do not call
+    it: that record keeps the status it already had.
+    test_intake_route_gate.py classifies every goal-append site."""
+    _intake_route_apply(goal, config=_intake_route_config(ctx.paths.project_root,
+                                                          getattr(ctx.paths, "world", None)),
+                        source=source,
+                        agent_name=getattr(ctx.paths, "agent_name", None))
+    _apply_goal_source_default(goal)
+
+
 def _file_unblock_inline(items: List[Dict[str, Any]],
                          original_goal_id: str,
                          gate_result: Dict[str, Any],
                          original_asp: Optional[Dict[str, Any]],
-                         agent_dir: Optional[Path]
+                         agent_dir: Optional[Path],
+                         *,
+                         route
                          ) -> Tuple[Optional[str], str, Optional[str]]:
     """Atomically file an Unblock goal into the caller's `items` list.
     Mirror of aspirations.py::_file_unblock_under_existing_lock.
@@ -1424,6 +1446,7 @@ def _file_unblock_inline(items: List[Dict[str, Any]],
         "tags": ["unblock", "defer-gate-routed", "framework-maintenance"],
         "verification": {"outcomes": [], "checks": [], "preconditions": []},
     }
+    route(unblock_goal)
 
     try:
         _validate_goal(unblock_goal)
@@ -1957,7 +1980,8 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str
     # After the origin-signal gate, so a Layer-D auto-derived signal is the one
     # routed. Only a "candidate" verdict changes the goal, and with
     # candidate_tier.enabled false (the shipped default) nothing changes at all.
-    _intake_route_apply(goal, config=_intake_route_config(ctx.paths.project_root),
+    _intake_route_apply(goal, config=_intake_route_config(ctx.paths.project_root,
+                                                          ctx.paths.world),
                         source=source, agent_name=ctx.paths.agent_name)
 
     # === Phase C.5: goal-source default (, applied 2026-05-19) ===
@@ -2286,7 +2310,7 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
     # insufficient, update-field paths are backdoors"; guard-2218: the ADD path
     # runs content-based gates and the UPDATE path runs none).
     #
-    # MEASURED, alpha/cc-04 2026-09-21, one variable at a time. Census over 3035
+    # MEASURED, alpha 2026-09-21, one variable at a time. Census over 3035
     # non-terminal goals: 32 carried the field, 5 distinct VALID tokens were in
     # live use (the positive control that the reader was not returning empty for
     # everything), and exactly TWO carried an unknown token -- both HIGH, both
@@ -2724,6 +2748,8 @@ def _file_routing_audit_investigate(ctx, goal: Dict[str, Any]) -> Optional[str]:
                 "intended_agent": invest_route,
                 "work_class": "framework",
             }
+            _route_new_goal(ctx, invest_goal,
+                            "agent" if filed_into_agent_queue else "world")
             try:
                 _validate_goal(invest_goal)
             except ValueError:
@@ -2857,7 +2883,7 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # through to ``.get``), so a string here used to surface as ``internal_error:
     # AttributeError: 'str' object has no attribute 'get'`` — which a served small model
     # read as "the daemon is broken" and answered by hand-writing the JSONL store
-    # (coach, zc-03, 2026-08-28). A shape error must name the shape.
+    # (coach, 2026-08-28). A shape error must name the shape.
     if "verification" in goal and not isinstance(goal.get("verification"), dict):
         return Response.error(
             400, "validation_failed",
@@ -3266,6 +3292,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     companion_note = None
     companion_ledger_evidence = None
     companion_ledger_verdict = None
+    companion_progress = None
     if field == "status" and isinstance(value, dict) and "value" in value:
         _cn = value.get("outcome_note")
         if _cn is not None and not isinstance(_cn, str):
@@ -3279,6 +3306,17 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
         # lock, and only when a row is due. The CLI twin unwraps the same keys.
         companion_ledger_evidence = value.get("ledger_evidence")
         companion_ledger_verdict = value.get("ledger_verdict")
+        # : the APPEND companion for a transition that leaves the
+        # goal open (a promote's audit block). Applied last in the lock; a
+        # daemon without this key ignores it, so the writer reads the stored
+        # goal back (guard-5505).
+        from gates.candidate_transition import (
+            progress_companion as _ct_progress_companion)
+        companion_progress, _cp_err = _ct_progress_companion(
+            value.get("progress_note"))
+        if _cp_err:
+            return Response.error(
+                400, "invalid_companion", f"{_cp_err} (goal {goal_id})")
         value = value["value"]
 
     # FIELD PRECONDITION (). A caller that composes the new value
@@ -3343,6 +3381,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             gate_result=cap_block_for_layer_d,
                             original_asp=original_asp,
                             agent_dir=ctx.paths.agent,
+                            route=lambda g: _route_new_goal(ctx, g, source),
                         )
                     )
                     if filed_id is not None:
@@ -3819,7 +3858,10 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                         "new_status": value,
                         "agent": agent or "unknown",
                         "evidence": {"outcome_note": _eff_note,
-                                     **_cc_evidence},
+                                     **_cc_evidence,
+                                     **({"progress_note": companion_progress}
+                                        if companion_progress is not None
+                                        else {})},
                         "ledger": _ct_ledger,
                     }
 
@@ -4194,6 +4236,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             _rw_new_id = _allocate_goal_id(_rw_target)
                             _rw_goal = _rw_build_successor(
                                 goal_id, rw_result, _rw_new_id)
+                            _route_new_goal(ctx, _rw_goal, source)
                             try:
                                 _validate_goal(_rw_goal)
                                 _rw_target.setdefault("goals", []).append(
@@ -4390,7 +4433,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # a manual or batch cadence edit can land there. The anchor therefore
             # stays immutable for every automatic path and the cap cannot ratchet.
             #
-            # Measured 2026-08-13 (zeta, hostname cc-02): of 50 recurring goals
+            # Measured 2026-08-13 (zeta): of 50 recurring goals
             # carrying both fields, 25 had interval > original and 6 sat ABOVE the
             # cap bound (up to 7.0x). The 4 sitting EXACTLY at 3.0x are
             # auto-extensions at their cap and are left alone by the strict >.
@@ -4655,6 +4698,21 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                         goal["completed_by_sid"] = _cbs
                 goal.pop("claimed_by_sid", None)
 
+            # : apply the companion progress_note LAST, after every
+            # refusal point above, so a refused write leaves the field as it
+            # was (the outcome_note companion applies early only because the
+            # completed-only gates must see the incoming note). Twin: the CLI
+            # in core/scripts/aspirations.py cmd_update_goal (guard-742).
+            if companion_progress is not None:
+                from gates.candidate_transition import (
+                    append_progress as _ct_append_progress)
+                _pn_value, _pn_err = _ct_append_progress(
+                    goal.get("progress_note"), companion_progress)
+                if _pn_err:
+                    return Response.error(
+                        400, "invalid_companion", f"{_pn_err} (goal {goal_id})")
+                goal["progress_note"] = _pn_value
+
             # 10. recompute_progress (mirror of line 2201). Fires on EVERY
             # successful write, not just status. For non-status writes this
             # is a no-op recompute (same goals[] in, same progress out) but
@@ -4667,7 +4725,9 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # writes-per-completion measurements can see the consolidated shape.
             _write_summary = (f"update-goal {goal_id} {field}"
                               + ("+outcome_note" if companion_note is not None
-                                 else ""))
+                                 else "")
+                              + ("+progress_note"
+                                 if companion_progress is not None else ""))
             history.snapshot(live_path, base_dir, agent,
                              summary=_write_summary)
             _atomic_write_jsonl(live_path, items)
@@ -4827,10 +4887,9 @@ def _load_rehome_container(project_root: Path) -> Optional[str]:
     """`recurring.rehome_container` from core/config/aspirations.yaml — None
     when unset or unreadable (auto-detect then applies; the config is advisory)."""
     try:
-        import yaml
         cfg_path = project_root / "core" / "config" / "aspirations.yaml"
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _yaml_safe_load(f) or {}
         val = (cfg.get("recurring") or {}).get("rehome_container")
         return str(val).strip() if val else None
     except Exception:  # noqa: BLE001
@@ -4999,7 +5058,7 @@ def _load_idle_supply_config(project_root: Path) -> Dict[str, Any]:
     try:
         cfg_path = project_root / "core" / "config" / "aspirations.yaml"
         with open(cfg_path, "r", encoding="utf-8") as f:
-            block = (yaml.safe_load(f) or {}).get("idle_supply") or {}
+            block = (_yaml_safe_load(f) or {}).get("idle_supply") or {}
         if isinstance(block, dict):
             cfg.update({k: v for k, v in block.items() if v is not None})
     except (OSError, yaml.YAMLError):
@@ -5009,10 +5068,9 @@ def _load_idle_supply_config(project_root: Path) -> Dict[str, Any]:
 
 def _load_intent_satisfaction_config(project_root: Path) -> Dict[str, Any]:
     """Load intent_satisfaction config from core/config/aspirations.yaml."""
-    import yaml
     cfg_path = project_root / "core" / "config" / "aspirations.yaml"
     with open(cfg_path, "r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
+        cfg = _yaml_safe_load(f) or {}
     return cfg["intent_satisfaction"]
 
 
@@ -5036,7 +5094,7 @@ def _load_streak_mult_config(project_root: Path) -> float:
     cfg_path = project_root / "core" / "config" / "aspirations.yaml"
     try:
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _yaml_safe_load(f) or {}
         v = (cfg.get("recurring") or {}).get("streak_mult")
         if v is None:
             return 2.0
@@ -6508,7 +6566,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     negatives = []
                 # : the TYPED half of the negative. `reason` below is
                 # prose and cannot be classified back into a category at usable
-                # precision — measured 2026-09-02 (alpha, cc-10) over the 52 live
+                # precision — measured 2026-09-02 (alpha) over the 52 live
                 # reason strings: an over-matching locus regex returns 8 with 3
                 # true positives (62.5% FP), and an under-matching one misses the
                 # Studio-gated rows entirely because they name no host. One live
@@ -6533,7 +6591,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     "box": box,
                     "agent": agent,
                     "kind": entry_kind,
-                    #  (echo, cc-03, 2026-09-01): cap raised 500 -> 2000
+                    #  (echo, 2026-09-01): cap raised 500 -> 2000
                     # AND truncation made VISIBLE. The list is ALREADY bounded to
                     # 20 entries below, so this per-entry cap was redundant growth
                     # protection whose real effect was destroying executor handoff
@@ -6723,10 +6781,9 @@ def _realloc_config(project_root: Path):
     endpoint behaves exactly as it did before this gate existed.
     """
     try:
-        import yaml
         cfg_path = project_root / "core" / "config" / "aspirations.yaml"
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _yaml_safe_load(f) or {}
         return ((cfg.get("multi_agent") or {}).get("reallocation_hours"),
                 (cfg.get("recurring") or {}).get("realloc_overdue_ratio"))
     except Exception:  # noqa: BLE001
@@ -6742,10 +6799,9 @@ def _realloc_agent_status(ctx) -> Dict[str, Any]:
     Fail-open to {}: no rows means no idle agents means no exemption.
     """
     try:
-        import yaml
         from _team_state import compose_state
         with open(ctx.paths.world / "team-state.yaml", "r", encoding="utf-8") as f:
-            core_doc = yaml.safe_load(f) or {}
+            core_doc = _yaml_safe_load(f) or {}
         composed = compose_state(core_doc, ctx.paths.world) or {}
         return composed.get("agent_status") or {}
     except Exception:  # noqa: BLE001
@@ -6888,7 +6944,7 @@ def _load_claim_timeout_hours(project_root: Path) -> Optional[float]:
     cfg_path = project_root / "core" / "config" / "aspirations.yaml"
     try:
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _yaml_safe_load(f) or {}
         ma = cfg.get("multi_agent") or {}
         if "claim_timeout_hours" not in ma:
             return 4.0
@@ -7717,11 +7773,10 @@ def _holder_session_is_live_runner(ctx, agent_name: str,
         # session dir and could refuse on a foreign agent's runner.
         if agent_name != _agent_name(ctx):
             return False
-        import yaml
         cfg_path = (ctx.paths.project_root / "core" / "config"
                     / "aspirations.yaml")
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _yaml_safe_load(f) or {}
         stale_minutes = (cfg.get("runner_heartbeat") or {}).get("stale_minutes")
         if not stale_minutes:
             return False  # misconfig -> fail open, never refuse
@@ -7844,10 +7899,10 @@ def _cross_agent_holder_is_live(ctx, agent_name: str,
     normal case, not the exception. This function previously folded that
     absence into the same `return False` as a genuine mismatch, so the warning
     was inert for 100% of foreign holders on any box (measured 4-of-4 foreign
-    agents inert on cc-05 by the review that filed this, independently
-    reproduced 4-of-4 on cc-04 before the fix). That is guard-2418 exactly,
+    agents inert on one fleet box by the review that filed this, independently
+    reproduced 4-of-4 on a second box before the fix). That is guard-2418 exactly,
     and it left the warning silent for the very incident its docstring cites:
-    foxtrot (laptop-host) and bravo (cc-05) are DIFFERENT BOXES.
+    foxtrot (laptop-host) and bravo (a fleet box) are DIFFERENT BOXES.
 
     PRESENT-AND-STALE IS A THIRD STATE (g-306-148). g-306-141 split ABSENT
     (unanswerable) from PRESENT (answered), and case 2 below then read every
@@ -7903,11 +7958,10 @@ def _cross_agent_holder_is_live(ctx, agent_name: str,
     try:
         if not holder_sid or not agent_name:
             return False
-        import yaml
         cfg_path = (ctx.paths.project_root / "core" / "config"
                     / "aspirations.yaml")
         with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = yaml.safe_load(f) or {}
+            cfg = _yaml_safe_load(f) or {}
         stale_minutes = (cfg.get("runner_heartbeat") or {}).get("stale_minutes")
         if not stale_minutes:
             return False  # misconfig -> fail open, never warn
@@ -7983,7 +8037,7 @@ def _completed_by_sid(ctx, goal: dict) -> Optional[str]:
     an absent sid beats a wrong one.
 
     NEVER read os.environ["MIND_SID"] here. The daemon is long-lived and
-    carries the MIND_SID of whichever session SPAWNED it (measured cc-02:
+    carries the MIND_SID of whichever session SPAWNED it (measured on a fleet box:
     pid 3155606 holding zeta's SID), and every agent's writes route through
     that one process — so an env read would stamp EVERY daemon-routed close
     with one arbitrary session's id for the process lifetime. That is
@@ -8149,10 +8203,10 @@ def _worker_release_keeps_claim(ctx, goal: dict) -> Optional[str]:
 
     g-115-12306. A worker Body releases at the end of every unit it did not
     finish (worker-loop step 4a), and that release took the claim with it no
-    matter who held the claim by then. Measured on g-335-1718: zc-02 took the
+    matter who held the claim by then. Measured on g-335-1718: box A took the
     goal over at 2026-10-08T16:41:44 (the sanctioned 24 h hold-cap takeover of
-    a stuck zc-06), zc-06's unit kept running, and its end-of-unit release at
-    2026-10-09T05:01:34 cleared the claim zc-02 held. guard-7486 already tells
+    a stuck box B), box B's unit kept running, and its end-of-unit release at
+    2026-10-09T05:01:34 cleared the claim box A held. guard-7486 already tells
     a caller to confirm its own session holds the claim before releasing; a
     Body ending a long unit does not re-check, so the check lives here, under
     the same lock as the write.
@@ -8256,7 +8310,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
     # ~50 lines down instead. That exemption's stated premise is "SINGLE-AGENT
     # ACCESS"; asp-306 falsified it, because a reducer and N worker Bodies are all
     # executors of ONE agent selecting from one pool. Measured 2026-08-06: worker
-    # (cc-08) and reducer both executed  from one cadence fire, producing
+    # and reducer both executed  from one cadence fire, producing
     # five hypotheses; neither could see the other.
     #
     # So this is NOT "build claiming for agent goals" — the mechanism was already
@@ -8436,7 +8490,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
             # so an agent-queue claim without a sid would reinstate exactly the
             # double-execution this change exists to stop.
             #
-            # COVERAGE AUDIT — measured 2026-08-03 (alpha, cc-04, Linux
+            # COVERAGE AUDIT — measured 2026-08-03 (alpha, Linux
             # 6.8.0-136-generic) BEFORE this refusal was written, per guard-1562.
             # Full detail in the knowledge tree:
             # system/system-constraints-loop/eighth-witness-sid-collision-gate.
@@ -8916,7 +8970,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
         return Response.error(500, "write_failed", str(e))
 
     # never-success-without-persistence invariant extended to claim()
-    # (; add_goal-pattern ). Two live specimens on cc-05
+    # (; add_goal-pattern ). Two live specimens on a fleet box
     # 2026-07-16 ( ~03:29 +  04:34): claim returned a
     # complete success JSON with claimed_by set, raw-store read-back showed
     # claimed_by=None moments later — the bare-locked write's fenced PUT
@@ -9872,7 +9926,7 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
 
     # Intake routing per goal (; goal-intake-management.md §3) —
     # AFTER the origin-signal gate, exactly as in _run_add_goal_pipeline.
-    intake_cfg = _intake_route_config(ctx.paths.project_root)
+    intake_cfg = _intake_route_config(ctx.paths.project_root, ctx.paths.world)
     for g in asp.get("goals", []):
         _intake_route_apply(g, config=intake_cfg, source=source,
                             agent_name=ctx.paths.agent_name)
@@ -10274,6 +10328,7 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
 
             idx, asp = found
 
+            routed_new: List[str] = []
             if "goals" in body:
                 # A wholesale 'goals' write may add, reorder or edit goals; it may
                 # never LOSE one. Removal has its own doors (skip / archive / the
@@ -10290,6 +10345,18 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
                         f"goals but never remove one — to retire a goal close it "
                         f"(iteration-close.sh --phase verify --goal <id> --status skipped) "
                         f"or archive it; to change one goal use aspirations-update-goal.sh.")
+                # A goal whose id is on NO aspiration in this queue was filed
+                # through the rewrite instead of aspirations-add-goal.sh, so it
+                # skipped the add-goal gates: route it as add-goal would. A goal
+                # already on some aspiration is an edit or a move and keeps the
+                # status it has.
+                on_queue = {g.get("id") for a in items
+                            for g in (a.get("goals") or [])
+                            if isinstance(g, dict) and g.get("id")}
+                for g in body["goals"]:
+                    if g.get("id") not in on_queue:
+                        _route_new_goal(ctx, g, source)
+                        routed_new.append(g.get("id"))
 
             # Apply each field
             for field, value in body.items():
@@ -10308,7 +10375,14 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
 
-    return Response.json({"ok": True, "aspiration": asp})
+    resp: Dict[str, Any] = {"ok": True, "aspiration": asp}
+    if routed_new:
+        resp["warnings"] = [
+            f"update-aspiration: {len(routed_new)} new goal(s) ({', '.join(routed_new)}) "
+            f"arrived through a whole-aspiration rewrite; they were routed by the intake "
+            f"gate but skipped the origin-signal and duplication gates. File new goals "
+            f"with aspirations-add-goal.sh, the gated single-goal writer."]
+    return Response.json(resp)
 
 
 # ---------------------------------------------------------------------------

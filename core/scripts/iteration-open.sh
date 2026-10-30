@@ -54,8 +54,8 @@ done
 # in  (completed 2026-08-23, bravo, carrying this box's 2026-08-21
 # measurement), same command at three bounds: 120s -> backgrounded, rc=0/0 bytes;
 # 170s -> rc=124, 0 bytes; 480s -> rc=0, 2,669,416 bytes. The box is SLOW, not
-# broken — goal-selector select ran 176s here against 42.3s on cc-03 (4.2x), which
-# is exactly why cc-07/cc-03 never reproduce it: 42s fits inside every default
+# broken — goal-selector select ran 176s here against 42.3s on a fleet box (4.2x), which
+# is exactly why those boxes never reproduce it: 42s fits inside every default
 # bound and 176s fits inside none.
 #
 # THREE CONSEQUENCES, all counter-intuitive enough to be worth stating:
@@ -82,9 +82,9 @@ done
 # SKILL.md then disposes nothing and resumes. Measured on foxtrot
 # (laptop-host, WSL2 6.18.33.2) 2026-08-21: --apply gave rc=0 / 0 bytes /
 # ~370s while the standalone fallback returned two real findings minutes later.
-# NOT reproducible on cc-07 (Linux 6.8.0-137-generic, worker Body): rc=0, 1988
+# NOT reproducible on a fleet box (Linux 6.8.0-137-generic, worker Body): rc=0, 1988
 # bytes, 65s. [SUPERSEDED — root cause established 2026-08-23, ; see the
-# header above. The cc-07 non-reproduction is EXPLAINED by that box being ~4x
+# header above. The faster box's non-reproduction is EXPLAINED by that box being ~4x
 # faster, not by a box-specific defect.] The capture still makes a genuine
 # mid-run death LOUD instead of pretending to cure it (guard-4093 / guard-1715 — a quiet run is not
 # a clean one). Capture costs no interactivity: this is a ~2 KB batch report and
@@ -103,7 +103,7 @@ _OUT="$(mktemp 2>/dev/null)" || _OUT=""
 # or meta/ on an own-cloud box, the sync layer swaps the inode mid-run and the
 # TAIL is lost -- COVERAGE, FINDINGS, SELECTION and the terminal imperative are
 # all printed last (guard-3789 / guard-4045 / guard-4200). Measured with a
-# one-variable control on two boxes: cc-04 cut at 40-50s, cc-03 at 54s, and the
+# one-variable control on two boxes: one cut at 40-50s, the other at 54s, and the
 # /tmp twin of the same command completed both times. Keeping a copy at a stable
 # non-synced path makes the report readable whatever the caller redirected to.
 # MIND_AGENT is injected into every Bash call by the PreToolUse hook, so the

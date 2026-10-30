@@ -119,10 +119,11 @@ _HOLDS: Dict[str, float] = {}     # lock key → monotonic time the hold began
 _WAITING: Dict[str, int] = {}     # lock key → threads blocked on acquire
 
 # A hold older than this is pathological BY CONSTRUCTION, not by guesswork:
-# acquire_lock's own file-lock timeout is 10s (locked()'s `timeout` default)
-# and _write_queue steals a turn after 30s (`hold_stale`), so no legitimate
-# hold survives a minute. Env-overridable so a test can drive the threshold
-# instead of sleeping past it.
+# acquire_lock's own file-lock timeout is 30s (locked()'s `timeout` default,
+# LOCK_ACQUIRE_TIMEOUT_S below) and the longest measured whole-file rewrite
+# under it is 10.5s, and _write_queue steals a turn after 30s (`hold_stale`),
+# so no legitimate hold survives a minute. Env-overridable so a test can drive
+# the threshold instead of sleeping past it.
 WEDGE_SECONDS = float(os.environ.get("MIND_WRITE_PATH_WEDGE_S", "60") or 60)
 
 # ─── Bounded acquire () ───────────────────────────────────────────
@@ -317,8 +318,17 @@ def thread_locked(path: Path, *, key: Optional[str] = None,
         thread_lock.release()
 
 
+# How long a writer waits for the cross-process file lock before failing with
+# "Could not acquire lock" (). 30s, not the old 10s: under fleet
+# load the world aspirations lock was held 58.9% of a 90s sample in 6.5-10.5s
+# rewrites, so a 10s wait lost writes often (3 of 6 note appends on
+# 2026-10-28), and a worker that loses its claim parks for an hour. 30s plus a
+# 10.5s write stays under WEDGE_SECONDS (60) and the client's RT_CURL_TIMEOUT (90).
+LOCK_ACQUIRE_TIMEOUT_S = 30
+
+
 @contextlib.contextmanager
-def locked(path: Path, *, timeout: int = 10, stale_seconds: int = 30):
+def locked(path: Path, *, timeout: int = LOCK_ACQUIRE_TIMEOUT_S, stale_seconds: int = 30):
     """Acquire both the threading lock AND the file lock for `path`.
 
     The file lock is `<path>.lock` — the SAME location _fileops uses, so
@@ -361,7 +371,7 @@ def locked(path: Path, *, timeout: int = 10, stale_seconds: int = 30):
             release_lock(lock_path)
 
 
-def locked_rmw(path: Path, cycle_fn, *, timeout: int = 10,
+def locked_rmw(path: Path, cycle_fn, *, timeout: int = LOCK_ACQUIRE_TIMEOUT_S,
                stale_seconds: int = 30):
     """Hold the per-path lock and run a full refresh→read→modify→write cycle,
     retrying on the backend's optimistic-concurrency ConflictError (the

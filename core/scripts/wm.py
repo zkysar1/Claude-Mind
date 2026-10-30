@@ -35,6 +35,7 @@ except ImportError:
 
 from _paths import AGENT_DIR, CONFIG_DIR, WORLD_DIR, assert_agent_dir
 from _fileops import acquire_lock, release_lock
+from _yaml_load import safe_load as _yaml_safe_load
 
 # : fail loud at import time if MIND_AGENT unset; replaces the
 # opaque `None / "session"` TypeError class the next line would otherwise raise.
@@ -657,8 +658,8 @@ def enforce_slot_limit(arr, limit, item=None, may_evict=None) -> int:
 
     Note the two paths fail in OPPOSITE directions, which is why this helper
     fixes only half the problem by itself. Same day, same fleet: the reducer
-    (cc-04) sat OVER cap because merge never evicts, while a worker Body
-    (cc-08) sat exactly AT cap — spark 50/50, exp 20/20, both 100%
+    (one box) sat OVER cap because merge never evicts, while a worker Body
+    (another box) sat exactly AT cap — spark 50/50, exp 20/20, both 100%
     load_bearing — where an unflagged append is sorted to index 0 and popped
     by the write that created it (g-306-308 / g-115-6541). Restoring
     enforcement here makes that selection defect start to bite on this path
@@ -943,7 +944,11 @@ def read_yaml(path):
               f"post-crash corruption signature (g-001-44); treating as empty. "
               f"Rebuild via wm-init.sh if slots are expected.", file=sys.stderr)
         return {}
-    data = yaml.load(raw.decode("utf-8", errors="replace"), Loader=_SAFE_LOADER)
+    # Through _SAFE_LOADER first; on a refusal, the pure scanner, which accepts the
+    # lone-surrogate escape write_yaml's Dumper emits and libyaml rejects
+    # (, _yaml_load). Without it a C-only read could lock an agent out
+    # of its own working memory.
+    data = _yaml_safe_load(raw.decode("utf-8", errors="replace"), _SAFE_LOADER)
     return data if data is not None else {}
 
 def write_yaml(path, data):
@@ -1275,7 +1280,7 @@ def _validate_knowledge_debt_entry(item):
     tree_path = WORLD_DIR / "knowledge" / "tree" / "_tree.yaml"
     try:
         with open(tree_path, encoding="utf-8") as f:
-            tree = yaml.safe_load(f) or {}
+            tree = _yaml_safe_load(f, _SAFE_LOADER) or {}
     except OSError as e:
         print(f"ERROR: cannot read {tree_path} for knowledge_debt validation: {e}", file=sys.stderr)
         sys.exit(1)

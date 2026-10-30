@@ -441,7 +441,7 @@ def _body_recently_active(agent, cutoff_dt, project_root):
     write on a non-RUNNING agent. So for every worker the file is ABSENT, the
     absent branch returns False ("no autonomous runner -> reapable"), and
     `reap_stale_active` flips the EXECUTING Body's live record to
-    status=unknown mid-execution. Measured cc-08 2026-08-19: `reaped_ids`
+    status=unknown mid-execution. Measured 2026-08-19: `reaped_ids`
     contained the executing SID. Until this predicate existed, the 24h freshness
     window was the ONLY thing protecting a live worker — protection by accident,
     not by design.
@@ -549,7 +549,7 @@ def reap_stale_active(world_dir=None, project_root=None, freshness_hours=24,
     and expected output on a healthy box, and it reads as "the fleet is clean".
     It is not: a record can only ever be reaped by the machine that created it,
     so records belonging to a box that has stopped running this sweep are
-    unreapable by anyone who does run it. Measured on cc-07 2026-08-26 —
+    unreapable by anyone who does run it. Measured on a fleet box 2026-08-26 —
     ``{"scanned": 117, "reaped": 0, "skipped_other_machine": 54}`` while 57
     active records were past the freshness window, 39 of them on one box, the
     oldest 50 DAYS old. The population grew 77 → 83 → 106 → 117 across four

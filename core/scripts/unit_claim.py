@@ -275,7 +275,7 @@ def _refresh_board_cache(since):
     those records support (guard-1943: pinning the writer says nothing about
     the wiring).
 
-    Measured 2026-09-03 (cc-08, own-cloud): two alpha Bodies claimed the SAME
+    Measured 2026-09-03 (own-cloud): two alpha Bodies claimed the SAME
     unit of g-368-77 nineteen seconds apart, both rc=0, and both built the same
     production IAM role. The same day, the local copy of ``coordination.jsonl``
     was missing 3 records that existed in the store of record -- seconds old,

@@ -505,7 +505,7 @@ def _worker_banner(iter_ckpt):
     deadman-directive.sh --role worker); the Phase -0.5c/-0.5d steps and the
     /aspirations re-entry of the reducer's loop; and the agent-wide execution
     diary and reasoning snapshot, which belong to the reducer or to another
-    session on the box. Measured 2026-09-23 on zc-01: seven compactions of a
+    session on the box. Measured 2026-09-23 on a fleet box: seven compactions of a
     worker Body got that banner, its first call after six of them was the
     sentinel re-arm, and after a stale-anchor one it called Skill(aspirations).
 

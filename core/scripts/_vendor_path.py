@@ -11,7 +11,7 @@ EXTERNALLY-MANAGED), where pip refuses to install and
 the daemon and every agent share — not an acceptable blast radius for a
 retrieval optimization.
 
-The provisioning decision (g-115-3115, box cc-02) was therefore:
+The provisioning decision (g-115-3115, a fleet box) was therefore:
 `pip install --target ~/.ayoai-vendor/py`, which PEP 668 does NOT block (it
 writes to a named directory, not the system environment), plus this module to
 put that directory on sys.path.

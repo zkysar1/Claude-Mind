@@ -46,6 +46,18 @@ import yaml
 
 from .. import file_locks
 from ..agent_paths import assert_not_cruft
+# file_locks put core/scripts on sys.path above, so this bare import resolves.
+from _yaml_load import safe_load as _yaml_safe_load  # noqa: E402
+
+#: The loader wm.py read_yaml uses (): libyaml's C loader when this
+#: PyYAML ships it, else the pure-Python one. Same SafeConstructor, so the same
+#: data. This mirror kept yaml.safe_load after wm.py moved, so every production
+#: working-memory write re-parsed the whole file pure-Python: alpha's 8.6 MB
+#: working memory took 18.19 s against 1.53 s, identical objects ().
+#: Both twins read through _yaml_load, which retries the pure scanner when
+#: libyaml refuses a document. The WRITER stays on the default Dumper: CDumper's
+#: bytes differ.
+_SAFE_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 # --- Constants lifted verbatim from wm.py ---------------------------------
 
@@ -571,8 +583,8 @@ def _require_agent_header(ctx):
 # --- YAML I/O (verbatim from wm.py read_yaml / write_yaml) -----------------
 
 def _read_yaml(path: Path) -> dict:
-    """Mirror of wm.py read_yaml, incl. the  all-null detective:
-    a non-empty file of pure 0x00 bytes is the NTFS
+    """Mirror of wm.py read_yaml, same loader, incl. the  all-null
+    detective: a non-empty file of pure 0x00 bytes is the NTFS
     metadata-journaled-but-data-not-flushed crash signature — WARN and read
     as empty (the loop's Phase -1 all-slots-null wm-init path self-heals)."""
     if not path.exists():
@@ -583,7 +595,7 @@ def _read_yaml(path: Path) -> dict:
               f"post-crash corruption signature (g-001-44); treating as empty.",
               file=sys.stderr)
         return {}
-    data = yaml.safe_load(raw.decode("utf-8", errors="replace"))
+    data = _yaml_safe_load(raw.decode("utf-8", errors="replace"), _SAFE_LOADER)
     return data if data is not None else {}
 
 
@@ -854,7 +866,7 @@ def _validate_knowledge_debt_entry(ctx, item) -> None:
     get_backend().ensure_local(tree_path)  # own-cloud read-path fix: materialize S3-only file before local read; no-op on LocalBackend and out-of-root paths
     try:
         with open(tree_path, encoding="utf-8") as f:
-            tree = yaml.safe_load(f) or {}
+            tree = _yaml_safe_load(f, _SAFE_LOADER) or {}
     except OSError as e:
         raise ValueError(f"cannot read {tree_path} for knowledge_debt validation: {e}")
     nodes = tree.get("nodes", {})

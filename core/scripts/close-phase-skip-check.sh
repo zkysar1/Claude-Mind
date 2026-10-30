@@ -5,7 +5,7 @@
 # so its counter bump, journal append, iteration commit and tree-drift reset all
 # silently did not happen.
 #
-# The shape it catches (measured 2026-08-29, zeta/cc-02, during  --
+# The shape it catches (measured 2026-08-29, zeta, during  --
 # that id is the goal that was BEING CLOSED when it happened, i.e. the
 # incident VICTIM, NOT an analysis of close phases; its title is about a
 # units guard and will explain nothing on its own): an

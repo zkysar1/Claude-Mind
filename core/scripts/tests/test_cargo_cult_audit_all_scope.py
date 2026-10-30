@@ -41,7 +41,7 @@ def test_audit_all_emits_scope_column_and_legend(monkeypatch):
     monkeypatch.setattr(mod, "_recent_audit_all_batch", lambda hours: False)
     # Two scan passes: world + one agent.
     monkeypatch.setattr(mod, "discover_agents", lambda: ["alpha"])
-    monkeypatch.setattr(mod, "is_artifact_producing", lambda g: (False, None))
+    monkeypatch.setattr(mod, "is_artifact_producing", lambda g, **_: (False, None))
     monkeypatch.setattr(mod, "_gate_log", lambda *a, **k: None)
 
     def fake_iter(source, agent_override=None):
