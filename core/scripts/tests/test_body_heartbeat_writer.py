@@ -978,3 +978,122 @@ def test_a_failed_rename_removes_its_own_tmp(monkeypatch):
             f"positive control: the write never reached its rename. stderr={r.stderr[-400:]}")
         assert not _carrier(adir).exists(), "the rename failed, so no carrier may exist"
         assert _tmps(adir) == [], f"a failed rename left its tmp behind: {_tmps(adir)}"
+
+
+# --- 10. the box's capability line rides the carrier () ----------
+#
+# box_capabilities.py caches `<epoch> <iso> <caps>` in mind_api/state/; the tick
+# copies it into the carrier and, when it is stale, refreshes it in the
+# background. A PATH `python3` stub stands in for the check (MIND_SKIP_PY_SHIM
+# lets it win on Windows), so these pin the TICK's half: the publish, the
+# guards, and when a refresh starts.
+
+CAPS = "embedding=off:no-index-no-library;hooks=ok;daemon-env=unknown"
+
+
+def _caps_root(tmp: Path, cache_line):
+    root, adir = _stage_root(tmp, with_session_dir=True)
+    # The refresh fires only when the script is present; python3 is stubbed,
+    # so its content is never run.
+    (root / "core" / "scripts" / "box_capabilities.py").write_text("# stub\n", encoding="utf-8")
+    state = root / "mind_api" / "state"
+    state.mkdir(parents=True)
+    if cache_line is not None:
+        # Bytes, so the line ending is the test's choice on every platform.
+        (state / "box-capabilities").write_bytes(cache_line.encode("utf-8"))
+    return root, adir, state
+
+
+def _caps_tick(tmp: Path, root: Path, adir: Path, monkeypatch):
+    record = tmp / "py-calls.txt"
+    (tmp / "bin").mkdir(exist_ok=True)
+    _stub(tmp / "bin" / "python3",
+          'case "${1:-}" in */box_capabilities.py) '
+          f"printf '%s\\n' \"$*\" >> '{record.as_posix()}' ;; esac\nexit 0")
+    monkeypatch.setenv("PATH", f"{tmp / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+    r = _tick(root, adir, sid=SID, extra_env={"MIND_SKIP_PY_SHIM": "1"})
+    return r, record
+
+
+def _refresh_started(record: Path, seconds: float = 20.0) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if record.exists() and "box_capabilities.py write" in record.read_text(encoding="utf-8"):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_carrier_publishes_a_fresh_capability_line_and_does_not_refresh_it(monkeypatch):
+    import json
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp = Path(tmpd)
+        root, adir, _ = _caps_root(tmp, f"{int(time.time())} 2026-10-30T03:00:00 {CAPS}\n")
+        r, record = _caps_tick(tmp, root, adir, monkeypatch)
+        doc = json.loads(_carrier(adir).read_text(encoding="utf-8"))
+        assert (doc["caps"], doc["caps_at"]) == (CAPS, "2026-10-30T03:00:00"), (
+            f"doc={doc} stderr={r.stderr[-400:]}")
+        assert doc["sid"] == SID and doc["ts"], "the liveness contract survives the new fields"
+        # Give a wrongly started background refresh time to land before saying none did.
+        time.sleep(2)
+        assert not record.exists(), f"a fresh line was refreshed: {record.read_text()}"
+
+
+def test_a_crlf_line_from_a_windows_writer_is_published_intact(monkeypatch):
+    import json
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp = Path(tmpd)
+        root, adir, _ = _caps_root(tmp, f"{int(time.time())} 2026-10-30T03:00:00 {CAPS}\r\n")
+        r, _ = _caps_tick(tmp, root, adir, monkeypatch)
+        doc = json.loads(_carrier(adir).read_text(encoding="utf-8"))
+        assert doc["caps"] == CAPS, f"the \\r stayed on the value. doc={doc} stderr={r.stderr[-400:]}"
+
+
+def test_a_stale_line_is_published_as_is_and_refreshed(monkeypatch):
+    """The reader judges staleness from caps_at, so the tick publishes what it has
+    and refreshes for next time; it never blanks a reading for being old."""
+    import json
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp = Path(tmpd)
+        root, adir, _ = _caps_root(tmp, f"{int(time.time()) - 7200} 2026-10-30T01:00:00 {CAPS}\n")
+        r, record = _caps_tick(tmp, root, adir, monkeypatch)
+        doc = json.loads(_carrier(adir).read_text(encoding="utf-8"))
+        assert (doc["caps"], doc["caps_at"]) == (CAPS, "2026-10-30T01:00:00"), doc
+        assert _refresh_started(record), f"a 2-hour-old line started no refresh. stderr={r.stderr[-400:]}"
+
+
+def test_a_rebuilt_index_refreshes_a_fresh_line(monkeypatch):
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp = Path(tmpd)
+        root, adir, state = _caps_root(tmp, f"{int(time.time())} 2026-10-30T03:00:00 {CAPS}\n")
+        meta = state / "retrieval-embedding-index" / "meta.json"
+        meta.parent.mkdir()
+        meta.write_text("{}", encoding="utf-8")
+        later = (state / "box-capabilities").stat().st_mtime + 60
+        os.utime(meta, (later, later))
+        r, record = _caps_tick(tmp, root, adir, monkeypatch)
+        assert _refresh_started(record), (
+            f"an index built after the line must refresh it. stderr={r.stderr[-400:]}")
+
+
+def test_a_missing_or_malformed_line_publishes_empty_and_the_carrier_still_parses(monkeypatch):
+    import json
+    now = int(time.time())
+    cases = {
+        "no cache file": None,
+        "empty file": "",
+        "garbage": "garbage\n",
+        "a quote would break the JSON": f'{now} 2026-10-30T03:00:00 embedding=ok";"x\n',
+        "an octal-looking epoch": f"0123 2026-10-30T03:00:00 {CAPS}\n",
+        "no time": f"{now} not-a-time {CAPS}\n",
+        "uppercase": f"{now} 2026-10-30T03:00:00 EMBEDDING=ok\n",
+    }
+    for label, line in cases.items():
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp = Path(tmpd)
+            root, adir, _ = _caps_root(tmp, line)
+            r, record = _caps_tick(tmp, root, adir, monkeypatch)
+            assert r.returncode == 0, f"{label}: rc={r.returncode} stderr={r.stderr[-400:]}"
+            doc = json.loads(_carrier(adir).read_text(encoding="utf-8"))  # must still parse
+            assert (doc["caps"], doc["caps_at"]) == ("", ""), f"{label}: {doc}"
+            assert _refresh_started(record), f"{label}: no refresh started"

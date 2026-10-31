@@ -15,8 +15,9 @@ the same file a reverted call would still read as routed (guard-6244). Here the 
 module holds only the calls.
 
 CLEARS_COPIES gates the one destructive half (rb-4904): while it is off, clear_copies
-only COUNTS the copies it would drop. Flip it after a positive control shows that count
-naming exactly the copies a delete left.
+only COUNTS the copies it would drop. It was flipped on after a positive control showed
+that count naming exactly the copies a delete left (g-115-13445, 2026-10-31); set it
+False to return to counting only.
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _long_path import long_path  # noqa: E402
 
-CLEARS_COPIES = False
+CLEARS_COPIES = True
 RECORD = "deletions.jsonl"
 _PATHS_CAP = 40
 _CACHE = {"key": None, "rows": {}}

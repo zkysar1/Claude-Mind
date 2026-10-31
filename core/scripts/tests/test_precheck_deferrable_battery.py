@@ -437,6 +437,25 @@ def test_unexpected_rc_is_blind_a_spec_rc_is_a_finding_an_ok_rc_is_clean(capsys)
     assert any("REGRESSED" in d for d in names["stalled-goal-ratchet"])
 
 
+def test_guardrail_pair_audit_fires_on_novel_not_findings(capsys):
+    """: the lane predicate must key on the audit's NOVEL field, not on
+    findings_total. A fully-adjudicated slate (findings=14 novel=0 adjudicated=14) is
+    NOT a finding; a genuinely novel pair (novel=1) IS one."""
+    slate_clean = ("[guardrail-pair-audit] active=7268 buckets=251682 compared=1057492 "
+                   "skipped_pairs=0 findings=14 by_class={near-duplicate: 4, unclassified: 9, "
+                   "contradiction: 1} novel=0 adjudicated=14")
+    rep = _run(capsys, runner=Rec(responses={
+        "guardrail-pair-audit.sh": (0, slate_clean, None, "")}))
+    assert rep["findings"] == [] and rep["blind"] == []
+    assert rep["status"] == "clean"
+
+    slate_novel = slate_clean.replace("novel=0 adjudicated=14", "novel=1 adjudicated=0")
+    rep = _run(capsys, runner=Rec(responses={
+        "guardrail-pair-audit.sh": (0, slate_novel, None, "")}))
+    assert [f["name"] for f in rep["findings"]] == ["guardrail-pair-audit"]
+    assert "novel=[1-9]" in rep["findings"][0]["detail"][0]
+
+
 def _marker_ratchet_stdout(monkeypatch, capsys, tmp_path, outcome):
     """What domain-leak-marker-ratchet.sh ACTUALLY prints for `outcome`, in the plain form
     the battery invokes. Read by running the script's own main() with the census stubbed,

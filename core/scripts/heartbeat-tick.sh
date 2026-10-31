@@ -319,12 +319,49 @@ if [ -n "${MIND_SID:-}" ]; then
         if [ -n "$_HB_STARTED" ] && { [ -z "$_HB_PROG_AT" ] || [[ "$_HB_STARTED" > "$_HB_PROG_AT" ]]; }; then
             _HB_PROG_AT="$_HB_STARTED"; _HB_PROG_KIND="start"
         fi
+        # : publish this BOX's capability line (embedding search, git
+        # hooks, service settings) beside liveness, so each box reports its own
+        # features and none can hide behind another. box_capabilities.py computes
+        # it and caches `<epoch> <iso> <caps>`; this tick only READS the cache
+        # (pure bash) and, after the carrier is written, refreshes it in the
+        # background when it is 30 minutes old or the embedding index was rebuilt
+        # after it, so a slow check can never delay the liveness write. EMPTY IS
+        # THE SAFE DIRECTION, as for the fields above: a missing or malformed line
+        # publishes "", which the reader counts as not reporting, never as off.
+        _HB_CAPS_FILE="$PROJECT_ROOT/mind_api/state/box-capabilities"
+        _HB_CAPS_EPOCH=""; _HB_CAPS_AT=""; _HB_CAPS=""
+        if [ -f "$_HB_CAPS_FILE" ]; then
+            read -r _HB_CAPS_EPOCH _HB_CAPS_AT _HB_CAPS _ < "$_HB_CAPS_FILE" || true
+            _HB_CAPS="${_HB_CAPS%$'\r'}"   # a CRLF line ending, from any Windows writer
+        fi
+        _hb_re_caps='^[a-z0-9=:;-]{1,200}$'
+        if ! [[ "$_HB_CAPS_EPOCH" =~ ^[1-9][0-9]{0,11}$ ]] \
+            || ! [[ "$_HB_CAPS_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] \
+            || ! [[ "$_HB_CAPS" =~ $_hb_re_caps ]]; then
+            _HB_CAPS_EPOCH=""; _HB_CAPS_AT=""; _HB_CAPS=""
+        fi
+        _HB_CAPS_REFRESH=1
+        if [ -n "$_HB_CAPS_EPOCH" ]; then
+            printf -v _hb_now '%(%s)T' -1 || _hb_now=""
+            if [[ "$_hb_now" =~ ^[1-9][0-9]*$ ]] \
+                && (( _hb_now >= _HB_CAPS_EPOCH && _hb_now - _HB_CAPS_EPOCH < 1800 )) \
+                && ! [[ "$PROJECT_ROOT/mind_api/state/retrieval-embedding-index/meta.json" -nt "$_HB_CAPS_FILE" ]]; then
+                _HB_CAPS_REFRESH=0
+            fi
+        fi
         _HB_TMP="$_HB_CARRIER.tmp.${BASHPID:-$$}"
-        printf '{"sid":"%s","agent":"%s","host":"%s","ts":"%s","body_state":"%s","machine_id":"%s","main_base":"%s","harness":"%s","role":"%s","last_progress_at":"%s","last_progress_kind":"%s"}\n' \
+        printf '{"sid":"%s","agent":"%s","host":"%s","ts":"%s","body_state":"%s","machine_id":"%s","main_base":"%s","harness":"%s","role":"%s","last_progress_at":"%s","last_progress_kind":"%s","caps":"%s","caps_at":"%s"}\n' \
             "$MIND_SID" "${MIND_AGENT:-}" "$(hostname || echo unknown)" \
             "$(date +%Y-%m-%dT%H:%M:%S)" "$_HB_STATE" "${MACHINE_ID:-}" "$_HB_BASE" "$_HB_HARNESS" \
-            "$_HB_ROLE" "$_HB_PROG_AT" "$_HB_PROG_KIND" > "$_HB_TMP" \
+            "$_HB_ROLE" "$_HB_PROG_AT" "$_HB_PROG_KIND" "$_HB_CAPS" "$_HB_CAPS_AT" > "$_HB_TMP" \
             && mv -f "$_HB_TMP" "$_HB_CARRIER" || { rm -f "$_HB_TMP" || true; }
+        if [ "$_HB_CAPS_REFRESH" = "1" ] && [ -f "$(dirname "$0")/box_capabilities.py" ]; then
+            # Every stream redirected, so nothing that waits on this tick's
+            # output (a hook log, a test's capture) waits on the check. The last
+            # refresh's stderr, if any, lands beside the cache.
+            ( python3 "$(dirname "$0")/box_capabilities.py" write \
+                < /dev/null > /dev/null 2> "$_HB_CAPS_FILE.err" & ) || true
+        fi
     else
         # Say so. A silent skip here reads as "the tick ran and wrote nothing",
         # and the caller's next move is to hand-write the carrier (measured

@@ -24,7 +24,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _runtime_bash import BASH  # noqa: E402
+# Harnesses here run 14-16 KB, over the 8,186 characters a Windows `bash -c` argument
+# can carry, so they run from a file ().
+from _bash_script import run_bash_text  # noqa: E402
 from test_iteration_close_forward_precondition import _extract  # noqa: E402
 from test_post_status_stamps_are_non_fatal import STATUS_WRITE, _do_verify_body  # noqa: E402
 
@@ -81,7 +83,7 @@ echo "REFUSE_RC=$rc"
 [[ $rc -ne 0 ]] && {RECOVERY} 2
 exit 0
 """
-    return subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60)
+    return run_bash_text(harness, capture_output=True, text=True, timeout=60)
 
 
 def _argv(tmp_path: Path):
@@ -101,7 +103,7 @@ _probe_goal_status() {{ printf '%s' "{live}"; }}
 {_extract(RECOVERY)}
 {RECOVERY} 1
 """
-    p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60)
+    p = run_bash_text(harness, capture_output=True, text=True, timeout=60)
     return p.stderr
 
 

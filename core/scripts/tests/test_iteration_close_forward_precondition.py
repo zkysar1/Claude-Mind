@@ -81,7 +81,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from _runtime_bash import BASH  # noqa: E402
+from _bash_script import run_bash_text  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[1] / "iteration-close.sh"
 FUNC = "_assert_verify_landed"
@@ -132,9 +132,9 @@ _probe_goal_outcome_note() {{ printf '%s' "{outcome_note}"; }}
 {FUNC} "{phase}"
 echo "RC=$?"
 """
-    return subprocess.run(
-        [BASH, "-c", harness], capture_output=True, text=True, timeout=60
-    )
+    # From a file: about 6.3 KB today, of an extracted span that grows, and a Windows
+    # `bash -c` argument is cut at 8,186 characters ().
+    return run_bash_text(harness, capture_output=True, text=True, timeout=60)
 
 
 WARN_MARKER = "FORWARD-PRECONDITION WARNING"

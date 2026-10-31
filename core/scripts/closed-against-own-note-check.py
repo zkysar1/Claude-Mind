@@ -32,6 +32,19 @@ close, because the outcome_note is then the newer field. Such a row that falls b
 requested tier is NAMED on a `precedence:` line (and in `precedence_reconciled` under --json),
 never dropped silently, and `--min-confidence low` lists it. When something was written after
 the close the flag keeps its tier: the progress_note may hold the newer word.
+
+DISCRIMINATORS (g-115-13416). Precedence cannot place a progress_note once anything was written
+after the close, so four narrower rules read the note instead (closed_against_own_note.py, the
+DISCRIMINATORS block): a hit that repeats the goal's own verification wording (`echo`), a hit in
+a dated REOPENED entry that a later-dated CLOSED entry answers (`answered`), a `reopened` that is
+about another goal or an artifact (`other-object`), and a sentence-initial "To reopen:" that
+tells a later reader how to undo the close (`instruction`, g-115-13657). A row they move below
+the requested tier is NAMED on a `discriminators:` line (and in `discriminator_reconciled` under
+--json) with the rule that did it, never dropped silently. The line names the first
+DISCRIMINATOR_NAMES_SHOWN rows and points at --json for the rest, because one rule can move
+well over a hundred rows at once (the `instruction` rule moved 152 on 2026-10-30). The demoted
+hit stays in the row and `--min-confidence low` lists it. The close-time gate never sees any of
+this.
 """
 from __future__ import annotations
 import argparse, json, os, subprocess, sys
@@ -39,7 +52,10 @@ from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from closed_against_own_note import (  # noqa: E402
-    FIELD_PRECEDENCE_RULE, TERMINAL_STATUSES, adjudicate, classify_goal, dispositions)
+    DEMOTION_REASONS, FIELD_PRECEDENCE_RULE, TERMINAL_STATUSES, adjudicate, classify_goal,
+    dispositions)
+
+DISCRIMINATOR_NAMES_SHOWN = 12
 
 
 def load_status(status: str, timeout: int) -> List[Dict[str, Any]]:
@@ -87,6 +103,7 @@ def main() -> int:
     per_status: Dict[str, Dict[str, int]] = {}
     flagged: List[Dict[str, Any]] = []
     reconciled: List[Dict[str, Any]] = []   # rows field precedence moved below the floor
+    discriminated: List[Dict[str, Any]] = []  # rows the discriminators moved below the floor
 
     for status in [s.strip() for s in args.statuses.split(",") if s.strip()]:
         rows = load_status(status, args.timeout)
@@ -113,6 +130,13 @@ def main() -> int:
             if was in order and order.index(was) >= floor > order.index(c["confidence"]):
                 reconciled.append({"goal_id": c["goal_id"], "status": c["status"],
                                    "was": was, "now": c["confidence"], "why": prec["why"]})
+            disc = c.get("discriminators") or {}
+            was = disc.get("confidence_without_discriminators")
+            if was in order and order.index(was) >= floor > order.index(c["confidence"]):
+                discriminated.append({
+                    "goal_id": c["goal_id"], "status": c["status"], "was": was,
+                    "now": c["confidence"], "reasons": disc["reasons"],
+                    "why": "; ".join(f"{r}: {DEMOTION_REASONS[r]}" for r in disc["reasons"])})
         per_status[status] = {"scanned": len(rows), "with_note": noted,
                               "any_marker": len(hits), "flagged": len(kept)}
         flagged.extend(kept)
@@ -125,6 +149,7 @@ def main() -> int:
               "adjudicated": len(flagged) - novel, "known_goals": sorted(known),
               "field_precedence_rule": FIELD_PRECEDENCE_RULE,
               "precedence_reconciled": reconciled,
+              "discriminator_reconciled": discriminated,
               "flagged": flagged[: args.limit],
               "truncated": max(0, len(flagged) - args.limit), "apply_path": None}
 
@@ -147,15 +172,30 @@ def main() -> int:
               f">={args.min_confidence} because their only qualifying hit is in a progress_note "
               f"older than the close ({named}); --min-confidence low lists them. "
               f"{FIELD_PRECEDENCE_RULE}")
+    if discriminated:
+        named = ", ".join(f"{r['goal_id']} ({r['was']} -> {r['now']}: {', '.join(r['reasons'])})"
+                          for r in discriminated[:DISCRIMINATOR_NAMES_SHOWN])
+        if len(discriminated) > DISCRIMINATOR_NAMES_SHOWN:
+            named += (f", … {len(discriminated) - DISCRIMINATOR_NAMES_SHOWN} more "
+                      f"(all in --json discriminator_reconciled)")
+        print(f"[closed-against-own-note] discriminators: {len(discriminated)} row(s) fell below "
+              f">={args.min_confidence} because every qualifying hit is explained by a rule that "
+              f"reads the note ({named}); --min-confidence low lists them. The rules: "
+              + "; ".join(f"{code} = {why}" for code, why in DEMOTION_REASONS.items()) + ".")
     for c in flagged[: args.limit]:
         top = max(sum(c["fields"].values(), []),
-                  key=lambda h: (not h.get("superseded"), h["strength"] == "strong",
-                                 h["position"] == "head", not h["in_quotes"]))
+                  key=lambda h: (not (h.get("superseded") or h.get("demoted")),
+                                 h["strength"] == "strong", h["position"] == "head",
+                                 not h["in_quotes"]))
         tags = []
         prec = c.get("precedence") or {}
         if prec.get("confidence_without_precedence", c["confidence"]) != c["confidence"]:
             tags.append(f"progress_note older than the close: "
                         f"{prec['confidence_without_precedence']} -> {c['confidence']}")
+        disc = c.get("discriminators") or {}
+        if disc.get("confidence_without_discriminators", c["confidence"]) != c["confidence"]:
+            tags.append(f"demoted ({', '.join(disc['reasons'])}): "
+                        f"{disc['confidence_without_discriminators']} -> {c['confidence']}")
         if c["adjudicated"]:
             tags.append(f"{'partly adjudicated' if c['novel'] else 'adjudicated'}: "
                         f"{' '.join(c['adjudicated'])}")

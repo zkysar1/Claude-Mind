@@ -95,8 +95,10 @@
 # the ref points at when the command happens to run. --uncarry records an
 # explicit release (the ledger is append-only; nothing is deleted).
 #
-# --check ALSO audits, BY RECORD, the *.jsonl paths that make an agent-store-only ref
-# MIXED (paired +N / -M lines), and prints the verdict beside the MIXED flag.
+# --check ALSO audits, BY RECORD, the *.jsonl paths that make a ref MIXED (paired +N / -M
+# lines), and prints the verdict beside the MIXED flag. That holds for an agent-store-only
+# ref and, since , for the non-framework half of a framework-bearing one, which
+# prints that half (paths, +add/-del, verdict, a CARRY line) BEFORE its `merge with:` line.
 # carrier_merge_audit.py reads the HEAD, tip and merge-tree blob of each such path
 # (plus the merge base) and counts the records that died, were invented, were
 # duplicated or were altered; CLEARS means all four are zero. A line count cannot tell
@@ -596,6 +598,12 @@ merge_audit_paths() {
   fi
 }
 
+# THE framework-path predicate, defined ONCE (). Three readers: the three-dot touch
+# list (fw_all), the merge-result count (fw_real), and the non-framework disclosure the report
+# prints on a framework-bearing ref, which is the COMPLEMENT of fw_real and must not be able to
+# disagree with it (a path one reader counts and another does not is double-listed or never listed).
+FW_PATH_RE='^(core/|\.claude/|CLAUDE\.md|mind_api/src/|mind_api/tests/)'
+
 n_refs=0; n_outstanding=0; n_unreadable=0; n_carried=0
 # Dependency-pull accumulators (): the reducer-lane producer needs to
 # know whether ANY outstanding tip carries framework content, which this loop
@@ -716,7 +724,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
   fw_all=""
   if [ "$ahead" -gt 0 ]; then
     fw_all="$(git -C "$REPO" diff --name-only "HEAD...$ref" 2>/dev/null \
-              | grep -E '^(core/|\.claude/|CLAUDE\.md|mind_api/src/|mind_api/tests/)')"
+              | grep -E "$FW_PATH_RE")"
   fi
   fw_count="$(printf '%s' "$fw_all" | grep -c . || true)"
   fw="$(printf '%s' "$fw_all" | head -50)"
@@ -836,7 +844,7 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
       # downgrade the disclosure to "clean".
       [ "$_mtrc" -ne 0 ] && [ "$mt_conf" = 0 ] && mt_conf=1
       fw_real="$(git -C "$REPO" diff --name-only HEAD "$_mt" 2>/dev/null \
-                 | grep -cE '^(core/|\.claude/|CLAUDE\.md|mind_api/src/|mind_api/tests/)' || true)"
+                 | grep -cE "$FW_PATH_RE" || true)"
       case "$fw_real" in ''|*[!0-9]*) fw_real="$fw_count";; esac
       mt_total="$(git -C "$REPO" diff --name-only HEAD "$_mt" 2>/dev/null | grep -c . || true)"
       case "$mt_total" in ''|*[!0-9]*) mt_total=-1;; esac
@@ -1067,6 +1075,71 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
           echo "      no FRAMEWORK payload: all $fw_count framework path(s) above are already at HEAD, so no pull signal is raised (that gate is framework-only). Whether merging is a no-op overall is UNMEASURED here (merge-tree unreadable) — do not read this line as either."
         fi
       else
+        # THE NON-FRAMEWORK HALF OF A FRAMEWORK-BEARING MERGE (). This branch printed the
+        # framework paths and a ready-to-paste --merge line and nothing about what else that merge
+        # rewrites: the shape ladder below is gated on fw_count=0, so it spoke exactly when the
+        # framework payload gave no reason to merge and was silent exactly when it did. Measured on
+        # a worker ref: framework_files=5 and a bare merge line, while the whole-ref merge-tree
+        # changed 7 paths — the 5, an experience archive (+-382 lines) and one record of another
+        # agent's goal store (guard-6539's full-record overwrite, none of it named).
+        # mt_total is the whole merge-tree read and fw_real its framework slice, so mt_total >
+        # fw_real is the exact condition for a non-framework half. The rows are a --no-renames
+        # numstat of the SAME merge-tree result (a rename would fold two paths into one row),
+        # filtered by FW_PATH_RE complemented. The arms are the agent-store-only ladder's, in this
+        # branch's words (occ189: a message that is true on one branch is not true on the other),
+        # and the by-record audit is the same merge_audit_paths call. Printed BEFORE the merge line:
+        # the warning belongs ahead of the command it warns about.
+        if [ "$mt_total" -gt "$fw_real" ] 2>/dev/null; then
+          _nf_rows="$(git -C "$REPO" diff --numstat --no-renames HEAD "$_mt" 2>/dev/null \
+                      | FW_RE="$FW_PATH_RE" awk -F'\t' 'NF >= 3 && $3 !~ ENVIRON["FW_RE"]')"
+          _nf_n="$(printf '%s' "$_nf_rows" | grep -c . || true)"
+          case "$_nf_n" in ''|*[!0-9]*) _nf_n=0;; esac
+          if [ "$_nf_n" -gt 0 ]; then
+            echo "      the same merge ALSO changes $_nf_n path(s) outside the framework prefixes — content that framework_files does not count (guard-6539):"
+            printf '%s\n' "$_nf_rows" | awk -F'\t' 'NR <= 50 { s = ($1 == "-") ? "binary" : "+" $1 " / -" $2; print "          " $3 "   (" s ")" }'
+            [ "$_nf_n" -gt 50 ] && echo "          ... and $((_nf_n - 50)) more (display capped at 50)"
+            _nf_ns="$(printf '%s\n' "$_nf_rows" | awk -F'\t' '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {a+=$1; d+=$2} END {printf "%d %d", a+0, d+0}')"
+            case "$_nf_ns" in
+              [0-9]*' '[0-9]*) _nf_add="${_nf_ns% *}"; _nf_del="${_nf_ns#* }" ;;
+              *) _nf_add=-1; _nf_del=-1 ;;
+            esac
+            # One-record-per-line stores that LOSE lines: the class the CARRY line below is about.
+            _nf_ledger="$(printf '%s\n' "$_nf_rows" | awk -F'\t' '$2 ~ /^[0-9]+$/ && $2 > 0 && $3 ~ /\.jsonl$/' | grep -c . || true)"
+            case "$_nf_ledger" in ''|*[!0-9]*) _nf_ledger=0;; esac
+            _nf_audited=0
+            if [ "$mt_conf" -gt 0 ] 2>/dev/null; then
+              # Withheld, not supplemented (occ192): a conflicted tree has markers in it, so a
+              # count taken over it is not the post-merge line count.
+              echo "      shape verdict WITHHELD for those paths: this merge also conflicts (the CONFLICT note below), so a +/- count over them is taken over a tree with conflict markers in it."
+            elif [ "$_nf_del" -gt 0 ] 2>/dev/null && [ "$_nf_add" = 0 ]; then
+              echo "      ⚠ DELETION-ONLY on those paths: the merge REMOVES $_nf_del line(s) from them and adds none there. A carrier is a SNAPSHOT of a moving append-only store, so this is the carrier being STALE, not content to recover."
+            elif [ "$_nf_del" -gt 0 ] 2>/dev/null; then
+              echo "      ⚠ MIXED on those paths: +$_nf_add / -$_nf_del. On a one-record-per-line store a paired count is a full-record OVERWRITE, not an append (guard-6539). Diff the paths above before merging."
+              merge_audit_paths "$tip_full" "$_mt"
+              _nf_audited=1
+            elif [ "$_nf_add" -gt 0 ] 2>/dev/null && [ "$_nf_del" = 0 ]; then
+              # -gt 0, not -ge 0 (): +0 / -0 over real paths is the all-binary state.
+              if [ "$mt_retrack" = 0 ]; then
+                echo "      those paths are append-only (+$_nf_add / -$_nf_del): safe shape. Merge only if the content is wanted; the ref's Body may still be pushing."
+              else
+                echo "      those paths are append-only by line count (+$_nf_add / -$_nf_del), but the shape verdict is WITHHELD because of the RE-TRACK line above."
+              fi
+            else
+              echo "      line-direction UNMEASURED on those paths (numstat unparsed, or every one is binary) — do NOT read this as append-only. Diff the paths above before merging."
+            fi
+            if [ "$mt_conf" = 0 ] && [ "$_nf_ledger" -gt 0 ]; then
+              # The audit tail is printed only where an audit ran: a DELETION-ONLY ref is not audited
+              # (as on the agent-store-only branch), so "every audit line above" would name nothing.
+              _nf_tail=""
+              [ "$_nf_audited" = 1 ] && _nf_tail=" --merge only when every audit line above reads CLEARS."
+              echo "      Default disposition = CARRY the framework hunks above, NOT a whole-ref --merge: the merge would rewrite $_nf_ledger one-record-per-line store(s) (*.jsonl) from this ref's snapshot of them.${_nf_tail} A carry is not a checkout of the ref's file over HEAD's (guard-6624)."
+            fi
+          else
+            # mt_total said there is more than the framework slice and the rows found none of it:
+            # silence here would read as "nothing else changes", the wrong direction to fail.
+            echo "      the merge-tree read counts $((mt_total - fw_real)) changed path(s) beyond the framework prefixes, but the numstat read returned none of them (git diff failed, or a path is quoted): UNMEASURED — diff the merge by hand before running --merge (guard-6539)."
+          fi
+        fi
         echo "      merge with: bash core/scripts/worker-ref-consume.sh --merge $ref"
         # Same disclosure on the FRAMEWORK branch (occ192). An operator handed
         # a ready-to-paste --merge command is owed the fact that it will stop

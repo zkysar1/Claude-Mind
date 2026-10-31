@@ -128,3 +128,32 @@ def test_classify_goal_survives_structured_note_fields():
                           "progress_note": DICT_NOTE}) is None
     out = classify_goal({"id": "g-x", "status": "completed", "progress_note": [INCIDENT]})
     assert out is not None and "progress_note" in out["fields"]
+
+
+# --- : the backlog-triage skip note's instruction to a later reader ---
+# This sentence ends the skip note of 152 goals (measured 2026-10-30, byte-identical in every
+# one). It tells a later reader how to undo the skip and is not a claim that the goal is not
+# done. The scanner still FINDS it (scan_note is the close-time gate's view and is unchanged);
+# classify_goal, the report layer, is what stops flagging it. The rule's anchors, controls and
+# mutation proof are in test_closed_against_own_note_discriminators.py.
+TRIAGE_SENTENCE = ("To reopen: set status back to pending with the update-goal script, or "
+                   "file a fresh goal if the need returns.")
+
+
+def test_the_triage_sentence_alone_is_not_flagged():
+    assert confidence(scan_note(TRIAGE_SENTENCE)) == "high"
+    out = classify_goal({"id": "g-115-10014", "status": "skipped", "outcome_note": TRIAGE_SENTENCE})
+    assert out["confidence"] == "low"
+    assert out["discriminators"]["reasons"] == ["instruction"]
+
+
+def test_a_note_that_says_reopened_because_the_fix_regressed_is_still_flagged():
+    # The positive control: the same verb, finite, reporting that THIS goal was reopened.
+    note = "Reopened because the fix regressed."
+    out = classify_goal({"id": "g-1", "status": "skipped", "outcome_note": note})
+    assert out["confidence"] == "high" and "discriminators" not in out
+    # Beside the triage sentence the retraction, not the sentence, holds the row.
+    both = classify_goal({"id": "g-1", "status": "skipped",
+                          "outcome_note": TRIAGE_SENTENCE + " " + note})
+    assert both["confidence"] == "high"
+    assert both["discriminators"]["demoted_hits"] == 1

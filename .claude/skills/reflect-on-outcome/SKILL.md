@@ -1241,8 +1241,8 @@ If YES:
       discovery_type: "capability_gap"
       origin_signal: "idea:forge-ready-{gap.id}"   # canonical: spark/evolve dedup on it
       verification:
-        outcomes: ["New skill registered in _tree.yaml with forged: true"]
-        checks: [{type: file_check, target: ".claude/skills/{name}/SKILL.md", condition: "File exists"}]
+        outcomes: ["Gap {gap.id} disposition recorded on the gap: forged, satisfied-by-extension or dismissed"]
+        checks: []   # rationale/forge-ready-filer-outcome.md
 
     File via aspirations-add-goal.sh --source <target's source> {target_aspiration_id}
     Log: echo '{"date":"...","event":"forge-ready","details":"Gap {gap.id} met forge criteria (encountered {N}x), goal created in {asp-id}","trigger_reason":"reflect-q6-gap-detection"}' | bash core/scripts/evolution-log-append.sh

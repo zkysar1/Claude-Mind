@@ -14,7 +14,9 @@
 # from here and ONLY from here; without it the detector releases nothing.
 #
 # Report-only by default. `--apply` releases ONLY rows the detector marked
-# RELEASABLE, which requires all four keep-safe conditions to hold.
+# RELEASABLE, which requires all five keep-safe conditions to hold. The fifth
+# reads the holder's body-heartbeat carrier: a live holder's claim is reported
+# as a hold, never released ().
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,7 +95,7 @@ if [[ $APPLY -eq 1 ]]; then
             # worse than the bug.
             if err="$(bash "$SCRIPT_DIR/aspirations-release.sh" "$gid" \
                         --source world --reason-kind progress \
-                        --reason "abandoned-claim lane (precheck 0.5b.23): no in-flight row of either shape accounts for this claim, it is past the ${THRESHOLD}m threshold, and the team-state read was authoritative. Returned to the pool; notes preserved." \
+                        --reason "abandoned-claim lane (precheck 0.5b.23): no in-flight row of either shape accounts for this claim, it is past the ${THRESHOLD}m threshold, the team-state read was authoritative, and the holder session's body-heartbeat carrier does not read live. Returned to the pool; notes preserved." \
                         2>&1 >/dev/null)"; then
                 say "[abandoned-claim] released $gid (notes preserved)"
             else
@@ -103,7 +105,7 @@ if [[ $APPLY -eq 1 ]]; then
             fi
         done
     else
-        say "[abandoned-claim] --apply: nothing met all four keep-safe conditions"
+        say "[abandoned-claim] --apply: nothing met all five keep-safe conditions"
     fi
 fi
 

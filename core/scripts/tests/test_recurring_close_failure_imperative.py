@@ -55,6 +55,7 @@ RECURRING_CLOSE_SH = CORE_SCRIPTS / "recurring-close.sh"
 
 sys.path.insert(0, str(CORE_SCRIPTS))
 from _runtime_bash import BASH  # noqa: E402  (guard-580: never a bare "bash")
+from _bash_script import run_bash_text  # noqa: E402
 
 START = "# The proceed text is COMPUTED ONCE"
 END = "A Bash echo or text summary as the terminal action kills the loop"
@@ -127,7 +128,9 @@ def _run_terminal(max_rc, outcome, deadman_disabled,
             + _assign("FAILED_RETRY_CMDS", failed_retry_cmds)
             + TERMINAL_BLOCK
         )
-        r = subprocess.run([BASH, "-c", script], capture_output=True, text=True)
+        # From a file: about 6.1 KB today, of an extracted span that grows, and a
+        # Windows `bash -c` argument is cut at 8,186 characters ().
+        r = run_bash_text(script, capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         return r.stdout
 

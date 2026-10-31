@@ -122,6 +122,7 @@ ALL_REDUCER_PROBES = {
     "mirror-wedge", "memory-headroom", "claim-heartbeat", "git-drift",
     "infra-component", "dependency-funnel", "retrieval-index",
     "peer-liveness", "store-overcap", "release-train", "body-hold-cap",
+    "capability-alert",
 }
 
 # Excluded from workers because they read REDUCER-SHAPED STATE a worker
@@ -188,7 +189,16 @@ EXCLUDED_DUPLICATE_SUPPRESSED = {"infra-component", "retrieval-index"}
 # reducer-shaped state (not bucket 1), watches the tag train rather than peer
 # Bodies (not bucket 2), and a second runner costs a raced lease, not a
 # duplicated alert (not bucket 3).
-EXCLUDED_QUEUE_OWNER = {"dependency-funnel", "release-train"}
+#
+# capability-alert () joins for the same TRUE reason: it keeps one
+# lease per (box, feature) in the goal queue, filing a drift_detected goal when a
+# box reports a feature off and retiring it when the box reports it on, so two
+# Bodies ticking it would race those leases. It also mails, so a second runner
+# would duplicate the alert too, but the raced lease is the correctness problem
+# and the reason recorded here. Its DATA leg runs everywhere: every Body's
+# heartbeat publishes its own box's capability line (the retrieval-index note in
+# bucket 3 applies word for word).
+EXCLUDED_QUEUE_OWNER = {"dependency-funnel", "release-train", "capability-alert"}
 
 # The FIFTH bucket (), named rather than forced into bucket 4 above.
 # store-overcap shares bucket 4's CLASS — a correctness problem, not a trust one

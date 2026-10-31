@@ -635,7 +635,7 @@ ELSE: surface the count; pull rows with `--tier active-scope --json`, route by l
 
 ## Phase 0.5b.23
 
-Rationale (WHY a separate lane, the three-tool coverage table, the four
+Rationale (WHY a separate lane, the three-tool coverage table, the five
 keep-safe release conditions, holder-liveness independence):
 `core/config/rationale/abandoned-claim-lane.md`
 
@@ -665,11 +665,11 @@ ELSE: surface each row with claimed_by, age_minutes and hold_reasons.
    live claim is the exact failure this detector exists to avoid causing.
    Route by lane (guard-1007) — the HOLDER releases its own claim, or file ONE
    consolidated Investigate naming the ids.
-# Holder liveness is INPUT TO DISPOSITION, NEVER TO DETECTION. The first live
-# run found a 62h-old abandoned claim whose holder was alive 4 minutes earlier
-# (own writer — not the guard-3604 cross-agent-clear false positive). An agent
-# that moved on and left a claim behind is alive AND abandoned; gating the
-# predicate on liveness would miss precisely that case.
+# Holder liveness is INPUT TO DISPOSITION, NEVER TO DETECTION: the first live
+# run found a 62h-old abandoned claim, its holder alive 4 minutes earlier
+# (own writer, not guard-3604's case): alive AND abandoned, which a liveness
+# gate misses. `--apply` honours it (g-115-12932): a fresh holder
+# carrier makes the row `hold`, never RELEASABLE (`carrier_held`).
 ```
 
 ## Phase 0.5c

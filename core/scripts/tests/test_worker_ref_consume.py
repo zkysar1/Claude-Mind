@@ -2344,3 +2344,203 @@ def test_a_failed_ignore_check_reads_unmeasured_not_safe(retrack_repo, tmp_path)
     assert "RE-TRACK check UNMEASURED" in block, block
     assert "(ignored by" not in block, block
     assert "safe shape" not in block, block
+
+
+# ── : the non-framework half of a FRAMEWORK-BEARING merge ─────────
+# The shape ladder and the by-record audit lived only on the fw_count=0 branch, so a ref that
+# carried framework files printed those files and a bare `merge with:` while the same merge
+# rewrote a one-record-per-line store (measured: 5 framework files listed, 7 paths changed, an
+# experience archive among them). guard-6539 names that class, and the report was silent on the
+# branch where it mattered. Fixture: SIBLING carrier refs that all change the SAME framework
+# script (so fw_real>0 for every one) and the store in a different way, with a framework-only
+# sibling as the negative control, so an always-prints bug cannot read as a find.
+
+STORE = "agents/alpha/log.jsonl"
+FW_SCRIPT = "core/scripts/tool.sh"
+
+
+def _store_text(*ids, v=0):
+    return "".join(json.dumps({"id": f"r{i}", "v": v}) + "\n" for i in ids)
+
+
+def _fwstore_base(tmp_path):
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    r = _run(["git", "init", "--bare", "--initial-branch=main", str(origin)])
+    assert r.returncode == 0, r.stderr
+    r = _run(["git", "clone", str(origin), str(work)])
+    assert r.returncode == 0, r.stderr
+    _git(work, "config", "user.email", "t@t")
+    _git(work, "config", "user.name", "t")
+    _git(work, "checkout", "-b", "main")
+    (work / "core" / "scripts").mkdir(parents=True)
+    (work / FW_SCRIPT).write_text("echo 1\n")
+    (work / "agents" / "alpha").mkdir(parents=True)
+    (work / STORE).write_text(_store_text(1, 2, 3, 4, 5))
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", "base: a framework script and a 5-record store")
+    _git(work, "push", "origin", "main")
+    return origin, work, _git(work, "rev-parse", "HEAD")
+
+
+def _fwstore_carrier(work, base, sid, store):
+    (work / FW_SCRIPT).write_text("echo 2\n")
+    if store is not None:
+        (work / STORE).write_text(store)
+    _git(work, "add", ".")
+    _git(work, "commit", "-m", f"carrier {sid}")
+    sha = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", f"{sha}:refs/workers/alpha/{sid}")
+    _git(work, "reset", "--hard", base)
+
+
+@pytest.fixture()
+def fwstore_repo(tmp_path):
+    origin, work, base = _fwstore_base(tmp_path)
+    _fwstore_carrier(work, base, "sid-overwrite", _store_text(1, 2, 3, 4, 6))     # drops r5, adds r6
+    _fwstore_carrier(work, base, "sid-stale", _store_text(1, 2))                  # drops 3, adds none
+    _fwstore_carrier(work, base, "sid-append", _store_text(1, 2, 3, 4, 5, 6, 7))  # adds 2, drops none
+    _fwstore_carrier(work, base, "sid-fwonly", None)                              # framework only
+    return {"origin": origin, "work": work}
+
+
+@pytest.fixture()
+def fwstore_conflict_repo(tmp_path):
+    """The framework-bearing ref edits r3 of the store; main then edits the SAME line differently."""
+    origin, work, base = _fwstore_base(tmp_path)
+    _fwstore_carrier(work, base, "sid-conflict", _store_text(1, 2, 3, 4, 5).replace('"v": 0}\n', '"v": 1}\n', 3))
+    (work / STORE).write_text(_store_text(1, 2, 3, 4, 5).replace('"v": 0}\n', '"v": 2}\n', 3))
+    _git(work, "commit", "-am", "main edits the same records")
+    _git(work, "push", "origin", "main")
+    return {"origin": origin, "work": work}
+
+
+def _fwstore_block(work, sid, tmp_path):
+    txt = _consume(work, "--check", env={"WORKER_REF_CARRY_LEDGER": str(tmp_path / "carries.jsonl")})
+    assert txt.returncode == 0, txt.stderr
+    block = _ref_block(txt.stdout, sid)
+    lines = block.splitlines()
+    merge_at = next((i for i, ln in enumerate(lines) if "merge with:" in ln), None)
+    assert merge_at is not None, ("a real framework payload keeps its merge recommendation", block)
+    return block, lines, merge_at
+
+
+def test_fwstore_fixture_refs_reach_the_framework_branch_with_a_second_path(fwstore_repo):
+    """Positive control on the FIXTURE (guard-2421): every store-bearing ref has fw_real=1 and
+    changes two paths, or the assertions below would pass against the agent-store-only branch."""
+    by_sid, _ = _refs_by_sid(_consume(fwstore_repo["work"], "--json").stdout)
+    for sid in ("sid-overwrite", "sid-stale", "sid-append"):
+        assert by_sid[sid]["framework_files_real"] == 1, by_sid[sid]
+        assert by_sid[sid]["merge_paths_real"] == 2, by_sid[sid]
+    assert by_sid["sid-fwonly"]["merge_paths_real"] == 1, by_sid["sid-fwonly"]
+
+
+def test_fwstore_overwrite_is_named_with_shape_audit_and_carry_before_the_merge_line(fwstore_repo, tmp_path):
+    """The measured case: framework payload plus a store edit that drops a record. The report
+    must name the store and its +add/-del shape, audit it by record, and recommend CARRY, all
+    AHEAD of the ready-to-paste --merge line."""
+    block, lines, merge_at = _fwstore_block(fwstore_repo["work"], "sid-overwrite", tmp_path)
+    before = lines[:merge_at]
+    assert any(STORE in ln and "(+1 / -1)" in ln for ln in before), block
+    assert any("MIXED on those paths: +1 / -1" in ln for ln in before), block
+    assert any(f"audit {STORE}: NOT CLEARED" in ln for ln in before), block
+    assert any("r5" in ln for ln in before), ("the audit must name the record that died", block)
+    assert any("Default disposition = CARRY the framework hunks above" in ln for ln in before), block
+    # The framework script is listed once, as framework, and is not repeated as agent-store content.
+    assert block.count(FW_SCRIPT) == 1, block
+
+
+def test_fwstore_stale_snapshot_is_deletion_only_and_recommends_carry(fwstore_repo, tmp_path):
+    block, lines, merge_at = _fwstore_block(fwstore_repo["work"], "sid-stale", tmp_path)
+    before = lines[:merge_at]
+    assert any(STORE in ln and "(+0 / -3)" in ln for ln in before), block
+    assert any("DELETION-ONLY on those paths" in ln and "REMOVES 3 line(s)" in ln for ln in before), block
+    assert any("Default disposition = CARRY the framework hunks above" in ln for ln in before), block
+    assert "audit " not in block, ("deletion-only is not audited, as on the agent-store branch", block)
+
+
+def test_fwstore_clean_append_is_the_positive_control(fwstore_repo, tmp_path):
+    """Same code path, same store, opposite delta: listed with its shape, called safe, and NOT
+    pushed toward CARRY. Without this an always-warns bug reads as a find."""
+    block, lines, merge_at = _fwstore_block(fwstore_repo["work"], "sid-append", tmp_path)
+    before = "\n".join(lines[:merge_at])
+    assert f"{STORE}   (+2 / -0)" in before, block
+    assert "append-only (+2 / -0): safe shape" in before, block
+    for banned in ("MIXED", "DELETION-ONLY", "Default disposition = CARRY", "audit ", "UNMEASURED"):
+        assert banned not in before, (banned, block)
+
+
+def test_fwstore_framework_only_ref_prints_no_second_half(fwstore_repo, tmp_path):
+    """The negative control: mt_total == fw_real, so there is no non-framework half to disclose,
+    and the block must print NOTHING (not even an UNMEASURED line) between the file list and
+    the merge line."""
+    block, lines, merge_at = _fwstore_block(fwstore_repo["work"], "sid-fwonly", tmp_path)
+    assert "outside the framework prefixes" not in block, block
+    assert "on those paths" not in block and "UNMEASURED" not in block, block
+    assert STORE not in block, block
+
+
+def test_fwstore_conflict_withholds_the_shape_verdict(fwstore_conflict_repo, tmp_path):
+    """A conflicted merge-tree carries conflict markers, so a +/- count over it is not the
+    post-merge count (occ192): the paths are still named, the verdict and the CARRY line are not."""
+    block, lines, merge_at = _fwstore_block(fwstore_conflict_repo["work"], "sid-conflict", tmp_path)
+    before = "\n".join(lines[:merge_at])
+    assert STORE in before, block
+    assert "shape verdict WITHHELD for those paths" in before, block
+    for banned in ("MIXED on those paths", "DELETION-ONLY on those paths", "append-only", "Default disposition = CARRY"):
+        assert banned not in before, (banned, block)
+    assert "CONFLICT: that merge does NOT apply cleanly" in block, block
+
+
+def _git_nf_numstat_fails_shim(tmp_path):
+    """PATH shim whose non-framework numstat read (`diff --numstat --no-renames`, no -z) exits 128.
+    The other numstat readers keep working: the mt_add/mt_del one has no --no-renames, and the
+    by-record audit's has -z. Every other git invocation execs the real git unchanged."""
+    real_git = shutil.which("git")
+    assert real_git, "no git on PATH to delegate to"
+    d = tmp_path / "gitshim-nf-numstat"
+    d.mkdir(exist_ok=True)
+    p = d / "git"
+    p.write_text(
+        "#!/bin/sh\n"
+        # Nested, not one pattern: two adjacent flags share a single space, so a pattern that
+        # wants a space on each side of each flag never matches `--numstat --no-renames`.
+        'case " $* " in\n'
+        '  *" --numstat "*)\n'
+        '    case " $* " in\n'
+        '      *" --no-renames "*)\n'
+        '        case " $* " in *" -z "*) ;; *) echo "fatal: shim" >&2; exit 128;; esac;;\n'
+        "    esac;;\n"
+        "esac\n"
+        f'exec "{real_git}" "$@"\n'
+    )
+    p.chmod(0o755)
+    return d
+
+
+def test_fwstore_unreadable_numstat_reads_unmeasured_never_silence(fwstore_repo, tmp_path):
+    """The merge-tree counted a second path and the numstat read that should NAME it failed. Silence
+    here reads as "nothing else changes", the wrong direction to fail (guard-5501: prove the
+    diagnostic can fire): the report must say UNMEASURED, name no path, claim no shape, and keep
+    the merge line."""
+    shim = _git_nf_numstat_fails_shim(tmp_path)
+    txt = _consume(fwstore_repo["work"], "--check",
+                   env={"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}",
+                        "WORKER_REF_CARRY_LEDGER": str(tmp_path / "carries.jsonl")})
+    assert txt.returncode == 0, txt.stderr
+    lines = _ref_block(txt.stdout, "sid-overwrite").splitlines()
+    merge_at = next(i for i, ln in enumerate(lines) if "merge with:" in ln)
+    before = "\n".join(lines[:merge_at])
+    assert "the numstat read returned none of them" in before and "UNMEASURED" in before, before
+    for banned in (STORE, "MIXED on those paths", "append-only", "Default disposition = CARRY"):
+        assert banned not in before, (banned, before)
+
+
+def test_fwstore_framework_predicate_has_one_definition_and_three_readers_in_source():
+    """Extract, never copy (rb-8183): the disclosure is the COMPLEMENT of fw_real, so a second
+    literal of the prefix list lets the two disagree. One definition; the three-dot list, the
+    merge-result count and the disclosure's awk all read the variable."""
+    src = CONSUME.read_text(encoding="utf-8")
+    assert src.count("FW_PATH_RE='") == 1, "the predicate must be defined exactly once"
+    assert src.count("mind_api/src/|mind_api/tests/") == 1, (
+        "a second literal copy of the framework prefix list is the drift this pin exists to stop")
+    assert src.count('"$FW_PATH_RE"') == 3, "fw_all, fw_real and the disclosure must each read it"

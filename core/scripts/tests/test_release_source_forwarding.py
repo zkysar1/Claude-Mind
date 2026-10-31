@@ -47,6 +47,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash" argv[0])
+from _bash_script import run_bash_text  # noqa: E402
 
 _WRAPPER = Path(__file__).resolve().parents[1] / "aspirations-release.sh"
 
@@ -124,7 +125,9 @@ def _build_query(goal_id: str, source_val: str, sid: str = "") -> str:
         f"{block}\n"
         'printf "%s" "$QUERY"\n'
     )
-    p = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60)
+    # From a file: this script runs about 12 KB, over the 8,186 characters a Windows
+    # `bash -c` argument can carry ().
+    p = run_bash_text(script, capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stderr
     return p.stdout
 

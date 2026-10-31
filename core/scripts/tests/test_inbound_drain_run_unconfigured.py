@@ -291,3 +291,30 @@ def test_a_completed_erase_is_counted_and_raises_no_finding(tmp_path):
 
     assert (res["erased"], res["erase_pending"], res["erase_failed"]) == (4, 0, 0)
     assert res["failed"] == []
+
+
+def test_a_record_that_could_not_leave_processing_is_surfaced_as_a_finding(tmp_path):
+    """: the drain went on after a final move failed, so without a finding here a pass
+    that applied a member's edit and left the record claimed reads as a healthy `drained=1`. The
+    advice differs from a stranded record's: this one was applied, so a requeue would apply it again."""
+    mod = _load_runner()
+    slot = _stub_slot(tmp_path, {"environments": [_env(processed=2, unmoved=2)]})
+
+    res = mod.run(apply=True, slot_override=slot)
+
+    assert res["unmoved"] == 2
+    assert len(res["failed"]) == 1, "an unmoved record must become a finding"
+    assert "2 record(s)" in _findings(res) and "final move failed" in _findings(res)
+    assert "--requeue-stale would apply them again" in _findings(res)
+    assert res["failed"][0]["file"] == "env-under-test"
+
+
+def test_a_pass_with_nothing_unmoved_raises_no_unmoved_finding(tmp_path):
+    """The contrast, and the missing key: an older drain prints no `unmoved`, which is zero."""
+    mod = _load_runner()
+    slot = _stub_slot(tmp_path, {"environments": [_env(processed=3), _env(processed=1, unmoved=0)]})
+
+    res = mod.run(apply=True, slot_override=slot)
+
+    assert (res["drained"], res["unmoved"]) == (4, 0)
+    assert res["failed"] == []

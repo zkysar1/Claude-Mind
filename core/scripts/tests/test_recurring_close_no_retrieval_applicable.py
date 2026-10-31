@@ -68,6 +68,7 @@ RECURRING_CLOSE_SH = CORE_SCRIPTS / "recurring-close.sh"
 ITERATION_CLOSE_SH = CORE_SCRIPTS / "iteration-close.sh"
 
 from _bash_helpers import BASH  # rb-1472 / guard-580: never bare "bash"
+from _bash_script import run_bash_text
 
 FLAG = "--no-retrieval-applicable"
 # Shell metacharacters on purpose: the reason is free text and must survive as ONE
@@ -260,9 +261,10 @@ def _drive_wrapper(tmp_path: Path, *extra: str) -> dict[str, list[str]]:
         'FAILED_PHASE=""',
         _wrapper_fragments(),
     ])
-    res = subprocess.run(
-        [BASH, "-c", script, "_", "g-chain-1", "deep", "--source", "world",
-         "--summary", "unit summary", *extra],
+    # From a file: this script runs about 12 KB, over the 8,186 characters a Windows
+    # `bash -c` argument can carry ().
+    res = run_bash_text(
+        script, "g-chain-1", "deep", "--source", "world", "--summary", "unit summary", *extra,
         capture_output=True, text=True, cwd=tmp_path.as_posix(),
         env={**os.environ, "STUB_LOG": log.as_posix()},
     )

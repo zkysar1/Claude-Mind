@@ -161,7 +161,9 @@ EXIT CODES (keep in sync with the argument parser below):
   2  drain ran but needs attention: a record failed transiently and stayed claimed,
      a directive was left queued because no target aspiration is configured, a
      handle-addressed record was left queued because this box cannot resolve handles,
-     and/or an erase is due and unmet (``erase_pending``) or failed (``erase_failed``)
+     a record the applier finished could not make its last move out of processing/
+     (``unmoved``), and/or an erase is due and unmet (``erase_pending``) or failed
+     (``erase_failed``)
      (a busy environment is not on this list: its records drain on the next pass)
 
 THE TARGET ASPIRATION HAS NO DEFAULT, ON PURPOSE
@@ -597,15 +599,50 @@ def _apply_directive(record: dict, source: str, asp_id: str, *,
 # --- spool mechanics --------------------------------------------------------
 
 
+def _ensure_dir(d: Path) -> None:
+    """``mkdir -p``; run as root, a directory that has to be created is made BY the owner of the one it goes in.
+
+    ``mkdir`` gives a directory to whoever runs it, and the lanes are made on first touch. A
+    pass an operator runs as root therefore leaves ``processed/`` as ``0:0`` inside a spool
+    the service account owns, and that account's next pass applies a record and then cannot
+    move it (g-363-204). So root takes the owner's identity for the length of the mkdir and
+    gives it back in a ``finally``. Nothing is chowned: there is no link to follow and no lane
+    left half handed over, because the owner makes the directory or the call fails with nothing
+    made. A directory that exists keeps its owner (a lane root made earlier stays for the
+    operator to correct), and one made in a directory root owns is made as it always was.
+    """
+    geteuid = getattr(os, "geteuid", None)  # absent on Windows, where there is no root to be
+    if geteuid is None or geteuid() != 0 or os.path.lexists(d):
+        d.mkdir(parents=True, exist_ok=True)
+        return
+    anchor = d.parent
+    while not os.path.lexists(anchor):
+        anchor = anchor.parent
+    owner = os.stat(anchor)
+    if owner.st_uid == 0:
+        d.mkdir(parents=True, exist_ok=True)
+        return
+    egid = os.getegid()
+    os.setegid(owner.st_gid)
+    try:
+        os.seteuid(owner.st_uid)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        finally:
+            os.seteuid(0)
+    finally:
+        os.setegid(egid)
+
+
 def _lane(env_dir: Path, name: str) -> Path:
     d = env_dir / name
-    d.mkdir(parents=True, exist_ok=True)
+    _ensure_dir(d)
     return d
 
 
 def _move(src: Path, dest_dir: Path) -> Path:
     """Atomic within one filesystem. Never deletes; collisions are suffixed."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    _ensure_dir(dest_dir)
     dest = dest_dir / src.name
     if dest.exists():
         dest = dest_dir / f"{src.stem}.{int(time.time()*1000)}{src.suffix}"
@@ -710,7 +747,7 @@ def _empty_result(env_dir: Path, apply: bool) -> dict:
         "environment": env_dir.name,
         "processed": 0, "rejected": 0, "failed": 0,
         "quarantined": 0, "skipped_tmp": 0, "claimed": 0, "unconfigured": 0, "busy": 0,
-        "unprovisioned": 0,
+        "unprovisioned": 0, "unmoved": 0,
         "erased": 0, "erase_pending": 0, "erase_failed": 0, "would_erase": 0,
         "records": [],
         "erasures": [],
@@ -961,7 +998,15 @@ def _drain_records(env_dir: Path, *, apply: bool, source: str, asp_id: str,
                 # The edit landed or was refused either way. Left claimed, the record
                 # would invite a requeue that applies it a second time.
                 entry["outcome_error"] = f"{type(exc).__name__}: {exc}"
-        _move(claimed, _lane(env_dir, disposition))
+        try:
+            _move(claimed, _lane(env_dir, disposition))
+        except OSError as exc:
+            # The applier has finished, so the edit landed or was refused whatever happens
+            # next. What failed is the record's last step, and it leaves the record claimed,
+            # where a requeue would apply it a second time. It is counted and named, and the
+            # pass goes on to the records still queued ().
+            entry["unmoved"] = f"{type(exc).__name__}: {exc}"
+            res["unmoved"] += 1
 
     _sweep_erasures(env_dir, res, apply=apply,
                     spool_root=spool_root if spool_root is not None else env_dir.parent,
@@ -1104,7 +1149,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{r['environment']}: processed={r['processed']} rejected={r['rejected']} "
                   f"failed={r['failed']} quarantined={r['quarantined']} "
                   f"unconfigured={r.get('unconfigured', 0)} busy={r.get('busy', 0)} "
-                  f"unprovisioned={r.get('unprovisioned', 0)} "
+                  f"unprovisioned={r.get('unprovisioned', 0)} unmoved={r.get('unmoved', 0)} "
                   f"stranded={len(r.get('stranded') or [])} "
                   f"erased={r.get('erased', 0)} erase_pending={r.get('erase_pending', 0)} "
                   f"erase_failed={r.get('erase_failed', 0)}"
@@ -1113,7 +1158,9 @@ def main(argv: list[str] | None = None) -> int:
             for e in r["records"]:
                 print(f"    {e['file']}: {e.get('disposition')} — {e.get('detail','')}"
                       + (f" [outcome not recorded: {e['outcome_error']}]"
-                         if e.get("outcome_error") else ""))
+                         if e.get("outcome_error") else "")
+                      + (f" [left in processing/: {e['unmoved']}]"
+                         if e.get("unmoved") else ""))
             for e in r.get("erasures") or []:
                 print(f"    erase {e.get('kind')} {e.get('record')}: {e.get('action')} — {e.get('detail', '')}")
 
@@ -1122,9 +1169,11 @@ def main(argv: list[str] | None = None) -> int:
     # are the quiet ones — the spool simply never drains — so they must not ride out as
     # rc=0. A busy environment is not one of them: the drain holding it is doing the work.
     # An erase that is due and unmet, or that failed, is an obligation to a member that was
-    # not kept, which is the same shape.
+    # not kept, which is the same shape. So is a record the applier finished that could not
+    # leave processing/: the pass went on, and its exit says the lane needs someone.
     if any(r.get("failed", 0) or r.get("unconfigured", 0) or r.get("unprovisioned", 0)
-           or r.get("erase_pending", 0) or r.get("erase_failed", 0) for r in results):
+           or r.get("unmoved", 0) or r.get("erase_pending", 0) or r.get("erase_failed", 0)
+           for r in results):
         return 2
     return 0
 

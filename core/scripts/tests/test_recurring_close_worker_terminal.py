@@ -52,7 +52,7 @@ PROJECT_ROOT = CORE_SCRIPTS.parent
 RECURRING_CLOSE_SH = CORE_SCRIPTS / "recurring-close.sh"
 
 sys.path.insert(0, str(CORE_SCRIPTS))
-from _runtime_bash import BASH  # noqa: E402  (guard-580: never a bare "bash")
+from _bash_script import run_bash_text  # noqa: E402
 
 # Same sentinels test_recurring_close_failure_imperative.py extracts on. The
 # block now opens with the worker branch and closes at the kill-the-loop line.
@@ -112,10 +112,9 @@ def _run_terminal(body_role, max_rc=0, outcome="routine",
             + "FAILED_RETRY_CMDS=''\n"
             + TERMINAL_BLOCK
         )
-        r = subprocess.run(
-            [BASH, "-c", script], capture_output=True, text=True,
-            cwd=str(PROJECT_ROOT),
-        )
+        # From a file: about 6 KB today, of an extracted span that grows, and a
+        # Windows `bash -c` argument is cut at 8,186 characters ().
+        r = run_bash_text(script, capture_output=True, text=True, cwd=str(PROJECT_ROOT))
         assert r.returncode == 0, f"rc={r.returncode}; stderr: {r.stderr}"
         return r.stdout
 

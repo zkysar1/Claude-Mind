@@ -894,9 +894,8 @@ Trigger evolution check — the system evaluates its own strategy and generates 
          - Route to target aspiration (current → matching category → `/create-aspiration from-self`)
          - Build goal: title `"Forge skill: {gap.procedure_name}"`,
            skill `"/forge-skill"`, args `"skill {gap.id}"`, priority `"MEDIUM"`,
-           origin_signal EXACTLY `"idea:forge-ready-{gap.id}"` — canonical form, NO datestamp
-           suffix (a datestamped variant defeats the duplication-gate's Strategy-1 exact match
-           against the canonical form; g-115-2284 incident g-115-2279-vs-g-307-54)
+           origin_signal EXACTLY `"idea:forge-ready-{gap.id}"` (canonical, NO datestamp suffix),
+           verification.outcomes `["Gap {gap.id} disposition recorded on the gap: forged, satisfied-by-extension or dismissed"]` (WHY: rationale/forge-ready-filer-outcome.md)
          - Add via `aspirations-add-goal.sh` (goal JSON on stdin; asp-id as arg)
          - **Post-filing read-back**: re-run the origin_signal probe above; only log
            "forge goal filed" when the goal reads back (own-cloud can silently swallow the write

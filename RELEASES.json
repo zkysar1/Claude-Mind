@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.106",
+    "previous_version": "2.12.105",
+    "date": "2026-10-31",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "20 framework commits past v2.12.105 (54 files: 22 code/doc, 32 test; the box-capability alert g-115-13675, abandoned-claim and closed-against-own-note fixes g-115-12932 g-115-13416 g-115-13657, inbound-drain lane ownership g-363-204, deletion-record CLEARS_COPIES on g-115-13445, worker-ref merge g-115-13715, bash harness from a file g-115-13717). Deployment-shaped gate at 9f50713dab, scoped to 124 test files (the 31 changed test files plus the 109 that run-scoped-suite --since v2.12.105 selects for 14 changed code files, 0 unmapped): CONTROL 4/4, 0 red of 4010 tests (1 skipped: hooks-not-installed shape artifact). Invisible leg 81/83: the 2 reds (test_guardrails_update_field_argv.sh 36 passed 21 failed; test_runner_dead_check.sh 4 passed 5 failed, a clone-shape session-dir artifact) are identical at the v2.12.105 tag solo, 0 new. Pre-cut rails: full-tree domain-leak CLEAN, MODE-STRIP net test 0 left-only. Preflight exit 2 against staging frozen at the v2.12.105 PR 117 merge: 2955 flagged paths, all SEED_MOTION, 0 AUTHORED (agent-watchdog.py is byte-equal to the seed transform of its v2.12.105 blob; the 3 flagged lines are the 102fba8c28 de-indent), nothing to back-port; a negative control on a scratch clone read AUTHORED rc 2 with dest_frozen False. No origin/main gap between the tested ref and the cut.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.105",
     "previous_version": "2.12.104",
     "date": "2026-10-30",

@@ -211,8 +211,9 @@ def _clear(be, manifest=None, dry_run=False):
     return stats, manifest
 
 
-def test_gated_off_the_pull_side_only_counts(box):
+def test_gated_off_the_pull_side_only_counts(box, monkeypatch):
     world, be = box
+    monkeypatch.setattr(dr, "CLEARS_COPIES", False)
     _record(world, _delete_row())
     p = _local(world)
     stats, manifest = _clear(be, {f"world/{A}": {"mtime": 1, "md5": _md5(STALE)}})
@@ -228,6 +229,26 @@ def test_gated_on_the_pull_side_drops_an_archived_copy(box, monkeypatch):
     stats, manifest = _clear(be, {f"world/{A}": {"mtime": 1, "md5": _md5(STALE)}})
     assert not p.exists() and stats["deletion_copy_cleared_paths"] == [str(p)]
     assert f"world/{A}" not in manifest
+
+
+def test_the_shipped_default_drops_an_archived_copy(box):
+    """No monkeypatch: the constant as committed (). Reverting the flip turns this red."""
+    world, be = box
+    _record(world, _delete_row())
+    p = _local(world)
+    stats, manifest = _clear(be, {f"world/{A}": {"mtime": 1, "md5": _md5(STALE)}})
+    assert not p.exists() and stats["deletion_copy_cleared_paths"] == [str(p)]
+    assert f"world/{A}" not in manifest
+
+
+def test_a_dry_run_only_counts_even_with_the_flag_on(box, monkeypatch):
+    world, be = box
+    monkeypatch.setattr(dr, "CLEARS_COPIES", True)
+    _record(world, _delete_row())
+    p = _local(world)
+    stats, manifest = _clear(be, {f"world/{A}": {"mtime": 1, "md5": _md5(STALE)}}, dry_run=True)
+    assert stats["deletion_copy_would_clear"] == 1 and "deletion_copy_cleared" not in stats
+    assert p.exists() and f"world/{A}" in manifest
 
 
 def test_the_pull_side_keeps_every_copy_it_cannot_prove(box, monkeypatch):

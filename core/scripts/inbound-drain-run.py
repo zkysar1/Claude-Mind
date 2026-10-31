@@ -156,6 +156,7 @@ def run(apply: bool = False, slot_override: Path | None = None) -> dict:
         "unconfigured": sum(int(e.get("unconfigured") or 0) for e in envs),
         "busy": sum(int(e.get("busy") or 0) for e in envs),
         "unprovisioned": sum(int(e.get("unprovisioned") or 0) for e in envs),
+        "unmoved": sum(int(e.get("unmoved") or 0) for e in envs),
         "erased": sum(int(e.get("erased") or 0) for e in envs),
         "erase_pending": sum(int(e.get("erase_pending") or 0) for e in envs),
         "erase_failed": sum(int(e.get("erase_failed") or 0) for e in envs),
@@ -206,6 +207,19 @@ def run(apply: bool = False, slot_override: Path | None = None) -> dict:
                                             "cannot resolve member handles "
                                             "(KNOWLEDGE_HANDLE_SECRET or ENVIRONMENT_ID "
                                             "unset in the drain's environment)"})
+    # UNMOVED (): the applier finished a record and its last move, out of processing/,
+    # failed (a lane the drain's account cannot write, for one). The drain went on, so without
+    # this entry a pass that applied a member's edit and left the record claimed would read as
+    # a healthy `drained=1`; and the advice differs from a stranded record's, which was never
+    # applied: this one must not be requeued.
+    for e in envs:
+        n = int(e.get("unmoved") or 0)
+        if n:
+            res["failed"].append({"file": e.get("environment") or "?",
+                                  "reason": f"{n} record(s) finished but could not leave "
+                                            "processing/ (the final move failed: see unmoved in "
+                                            "the drain output); fix the lane and move them by "
+                                            "hand, since --requeue-stale would apply them again"})
     # ERASES ( u4): a member forgot something and was told it is erased after 30 days.
     # An erase that failed did not finish after that window and is tried again (which copy of the
     # text is left is in the drain's own account, not in a count); one that is pending is due and

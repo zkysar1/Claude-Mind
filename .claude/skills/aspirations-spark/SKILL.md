@@ -547,12 +547,10 @@ doubt between framework and domain, pick domain.
                 Route to target aspiration (current → matching category → /create-aspiration)
                 Build goal: title "Forge skill: {gap.procedure_name}",
                   skill "/forge-skill", args "skill {gap.id}", priority "MEDIUM",
-                  origin_signal EXACTLY "idea:forge-ready-{gap.id}" — canonical form, NO
-                  datestamp suffix (a datestamped variant defeats the duplication-gate's
-                  Strategy-1 exact match; g-115-2284 incident g-115-2279-vs-g-307-54)
-                Add via aspirations-add-goal.sh --source {source} {asp.id} (goal JSON on stdin —
-                  the canonical gated single-goal writer; replaces aspirations-update.sh here so
-                  the goal-duplication-gate baseline fires at this site too, matching Step 9)
+                  origin_signal EXACTLY "idea:forge-ready-{gap.id}" (canonical, NO datestamp suffix),
+                  verification.outcomes ["Gap {gap.id} disposition recorded on the gap: forged, satisfied-by-extension or dismissed"] (WHY: core/config/rationale/forge-ready-filer-outcome.md)
+                Add via aspirations-add-goal.sh --source {source} {asp.id} (goal JSON on stdin; the
+                  canonical gated writer, as at Step 9)
                 Post-filing read-back: re-run the origin_signal probe; only log "forge goal
                   filed" when the goal reads back (own-cloud can silently swallow the write while
                   echoing success — insight msg-20260714-213836-echo-3288). IF read-back empty:

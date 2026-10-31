@@ -841,13 +841,22 @@ def test_audit_seam_default_is_the_real_sibling():
     assert CLI.is_file()
 
 
-def test_the_audit_call_sits_inside_the_mixed_branch_only_in_source():
-    """Source pin: the call belongs directly after the MIXED line. Moving it out of
-    that branch would audit append-only and deletion-only refs too (the scoped-wiring
-    test above catches the behaviour; this names the line that has to stay put)."""
+def test_the_audit_calls_sit_inside_the_mixed_arms_only_in_source():
+    """Source pin: each call belongs directly after its own MIXED line. Moving one out of its
+    arm would audit append-only and deletion-only refs too (the scoped-wiring tests above catch
+    the behaviour; this names the lines that have to stay put). Two sites since g-115-11718:
+    the agent-store-only ladder and the non-framework half of a framework-bearing ref."""
     src = CONSUME.read_text(encoding="utf-8")
+    call = 'merge_audit_paths "$tip_full" "$_mt"'
+    assert src.count(call) == 2
+    # The agent-store-only ladder.
     i = src.index('echo "      ⚠ MIXED:')
-    j = src.index('merge_audit_paths "$tip_full" "$_mt"')
+    j = src.index(call, i)
     k = src.index('elif [ "$mt_add" -gt 0 ] 2>/dev/null && [ "$mt_del" = 0 ]; then', i)
     assert i < j < k, (i, j, k)
-    assert src.count('merge_audit_paths "$tip_full" "$_mt"') == 1
+    # The non-framework half of a framework-bearing ref (a different MIXED line, a different ladder).
+    fi = src.index('echo "      ⚠ MIXED on those paths:')
+    fj = src.index(call, fi)
+    fk = src.index('elif [ "$_nf_add" -gt 0 ] 2>/dev/null && [ "$_nf_del" = 0 ]; then', fi)
+    assert fi < fj < fk, (fi, fj, fk)
+    assert fj != j, "the two arms must be two call sites, not one"

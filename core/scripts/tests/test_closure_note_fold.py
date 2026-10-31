@@ -80,6 +80,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_helpers import BASH  # noqa: E402
+from _bash_script import run_bash_text  # noqa: E402
 import test_worker_closure_evidence as cew  # noqa: E402  (its staged-producer harness)
 from test_close_stamps_one_write import (  # noqa: E402  (the stamp section's harness)
     _LSS_STUB, _RT_STUB, _RUNTIME_STUB, _region as _stamp_region, repo)  # noqa: F401
@@ -386,8 +387,9 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
     })
     if sid:
         env["MIND_SID"] = sid
-    p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=120,
-                       env=env)
+    # From a file: the harness is about 18 KB, over the 8,186 characters a Windows
+    # `bash -c` argument can carry ().
+    p = run_bash_text(harness, capture_output=True, text=True, timeout=120, env=env)
     records = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     staged = agents / agent / "sessions" / (sid or "-") / "scratch" / f"closure-note-staged-{GID}.txt"
     return p, records, {"riding": riding, "direct": direct, "staged": staged, "log": log,

@@ -46,6 +46,20 @@ changing either.
   85 ms MORE per call than 25 separate slots (a single-call run and two 120-call
   sessions) and no slot-count slowdown could be told from noise (Overhead). The
   harness's cost per slot over a day of real work is the pilot's to measure.
+- **Pilot day, 2026-10-29 19:25Z to 2026-10-30 19:25Z (g-115-13503 outcome 2):**
+  one Claude Code worker Body with the dispatcher against an alpha worker Body
+  without it. Overall PILOT-AGES-LESS by the prereg's rule, every validity gate
+  holding. The dispatcher Body's Bash call floor rose 1.4 ms per 100 calls
+  (interval 0.2 to 2.6) over its first 4,823 calls, against 14.8 (13.3 to 16.4)
+  for the comparator's own first 4,823 calls; over the same hours from 02:07:26 it
+  rose 2.5 (-0.0 to 5.0) against 79.7 (14.4 to 145.0). The fitted lines meet at
+  call 535. It is one pilot against one comparator on different boxes, dates and
+  ages, and the pilot's framework was frozen at 01:08 (its integrate has been
+  refused since 02:09:39); the late-life slope and zakcode were not read. The
+  rule's recommendation is GO to promotion; adoption and the timing of the
+  resident restart are the owner's. Tables, gates and caveats:
+  `world/audit-reports/hook-tax-plan/pilot-results-20261030.md`; the report to
+  the owner is board msg-20261030-201929-alpha-477.
 
 ## Files
 
@@ -428,11 +442,12 @@ deterministic one (differences 1 to 3 above).
 
 This document covers outcome 1, the machinery, including the readers of the hook
 list, which are repointed and must stay so before any install (Reading the hook
-list). Open on the goal: one Claude Code
-Body running the dispatcher for a day beside a per-slot Body, the result and a
-go/no-go in plain language to the owner through the fleet-manager seat, and on a
-go the dev → staging → production promotion (`promotion-cycle.md`) with a
-Zak-Code resident verified running it. A hook-definition change is the one
+list). Delivered 2026-10-30: one Claude Code
+Body ran the dispatcher for a day beside a per-slot Body (Status, "Pilot day"),
+and the result with its recommendation went to the owner through the
+fleet-manager seat. Open on the goal: the owner's go/no-go, and on a go the
+dev → staging → production promotion (`promotion-cycle.md`) with a Zak-Code
+resident verified running it. A hook-definition change is the one
 promotion that needs resident restarts (`promotion-cycle.md` rule 5).
 
 The pilot's measure is the slope of the Bash floor over the whole day on both

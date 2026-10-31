@@ -39,13 +39,16 @@ prevent (g-306-276; same defect g-306-160 repaired in
 
 ## Keep-safe direction (guard-4000)
 
-Report is the default. A release fires only when ALL FOUR hold:
+Report is the default. A release fires only when ALL FIVE hold (the fifth is g-115-12932's):
 
 1. no in-flight row of either shape names the goal,
 2. `claimed_at` is older than `threshold_minutes` (default 180, matching
    `DEFAULT_REAP_STALE_MINUTES`),
-3. the goal is non-terminal, and
-4. the team-state read was AUTHORITATIVE.
+3. the goal is non-terminal,
+4. the team-state read was AUTHORITATIVE, and
+5. the holder is not demonstrably alive: the body-heartbeat carrier of the
+   claim's `claimed_by_sid`, read from the store of record, does not say
+   `fresh-correct` (g-115-12932).
 
 Condition 4 is load-bearing, not ceremony. The local tree is a read-through
 cache under own-cloud (guard-980); a mirror read that came back thin shows zero
@@ -58,6 +61,21 @@ wrapper is required: only `_paths.sh` resolves `WORLD_PATH` from the per-agent
 Condition 2 bounds a specific race: a Body between its claim write and its first
 `in_flight` row write holds a REAL claim with no row yet. Measure that window
 before lowering the threshold.
+
+Condition 5 exists because 1-4 all read the in-flight rows, and a long worker run
+whose `in_flight_bodies` row is missing or reaped meets every one of them. Measured
+2026-10-20: `g-115-5399` was released at 08:54 and the SAME sid completed it at
+09:05. A Body that holds TWO claims has ONE row, so its second claim meets 1-4 as
+well (2026-10-25); on 2026-10-29 nine RELEASABLE rows all belonged to one live
+session whose carrier read 14 minutes old. The carrier is read through the sweep's
+own `_body_carrier_verdict` (`abandoned-claim-check.py` loads it by path), so the
+verdict words and the judgement (`gates/body_hold.py evaluate_carrier`) are the
+ones every other carrier door uses (`test_carrier_doors_agree.py`). Only
+`fresh-correct` keeps a claim. `stale`, `absent`, `closed` and `fresh-wrong` permit
+the release, but a not-live verdict read from the local mirror does not (guard-980:
+the mirror lags), and neither does an unreadable carrier or a reader that raised;
+those report and release nothing. A claim that records no `claimed_by_sid` has no
+carrier to read, and conditions 1-4 decide it.
 
 Release uses `--reason-kind progress` so notes survive — the motivating record
 carried 219,496 chars of prior work.
@@ -104,6 +122,13 @@ positive). An alive agent can hold an abandoned claim: it moved on and left the
 claim behind. So the predicate must NOT gate on holder liveness, or it would
 miss exactly this case. Liveness is still worth reading before RELEASING — it is
 input to the disposition, never to the detection.
+
+Condition 5 (g-115-12932) is that reading, and it keeps the split: a row whose
+holder's carrier is fresh stays in `abandoned` and prints as `hold` with the
+carrier named, so the alive-but-moved-on case still SURFACES; only `releasable`,
+and so `--apply`, honours the carrier. The cost is stated: an alive holder's
+genuinely abandoned claim is no longer released by `--apply`. The holder releases
+it, or the report goes to the claim's owner (digest 0.5b.23).
 
 ## Trace
 

@@ -404,7 +404,11 @@ _FINDS: dict = {
     "embedded-python-audit": {"rcs": (1,)},
     "fromisoformat-idiom-guard": {"rcs": (1,)},
     "goal-field-census-ratchet": {"text": (r"(?i)regress",), "rcs": (1,)},
-    "guardrail-pair-audit": {"text": (r"findings=[1-9]",)},
+    # : fire on the audit's NOVEL field, not on findings_total. The
+    # findings>0 key fired on every iteration for a fully-adjudicated slate
+    # (findings=14 novel=0 adjudicated=14) -- a vacuous finding per guard-5655.
+    # The matched line keeps findings visible in the lane note.
+    "guardrail-pair-audit": {"text": (r"novel=[1-9]",)},
     "hand-command-audit": {"text": (r"handed to the user: [1-9]",)},
     "hook-slot-contract-check": {"rcs": (1,)},
     # a silent rc=1 / zero-output exit is this lane's documented noop; any output is a fire

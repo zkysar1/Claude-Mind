@@ -24,7 +24,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _runtime_bash import BASH  # noqa: E402
+from _bash_script import run_bash_text  # noqa: E402
 from test_goal_close_risk_tier import _A_ON, _ASKED, _run_gate, _tier_lines, _verdict_file  # noqa: E402
 from test_iteration_close_forward_precondition import _extract  # noqa: E402
 from test_post_status_stamps_are_non_fatal import CLOSE_SH, STATUS_WRITE, _do_verify_body  # noqa: E402
@@ -37,9 +37,13 @@ DRAIN_REMEDY = "Drained close: do not retry it and do not revert it."
 
 
 def _bash(harness: str, **env) -> subprocess.CompletedProcess:
-    """Run a harness with its inputs passed through the environment, never interpolated."""
-    return subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60,
-                          env={**os.environ, **env})
+    """Run a harness with its inputs passed through the environment, never interpolated.
+
+    From a file (g-115-13717): a harness here runs about 15 KB, over the 8,186
+    characters a Windows `bash -c` argument can carry, and the 2 KB ones hold a sed
+    expression whose backslash pairs MSYS collapses inside a quoted argument."""
+    return run_bash_text(harness, capture_output=True, text=True, timeout=60,
+                         env={**os.environ, **env})
 
 
 def _line(stderr: str, label: str) -> str:

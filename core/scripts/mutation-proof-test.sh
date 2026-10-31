@@ -184,9 +184,9 @@ if command -v python3 >/dev/null 2>&1; then PY="python3"; else PY="py -3"; fi
 # takes for the --sabotage-sed lane.
 contains_literal() {  # $1 = needle, $2 = file
   local _hay _needle
-  # CRs are dropped on both sides. On Windows the sabotage is written in text
-  # mode, so a multi-line payload lands on disk as CRLF, and a raw match against
-  # the LF needle never finds that residue (measured 2026-09-28).
+  # CRs are dropped on both sides. A multi-line payload takes the target's own
+  # line endings (), so on a CRLF file it lands as CRLF, and a raw
+  # match against the LF needle never finds that residue (measured 2026-09-28).
   _needle=${1//$'\r'/}
   _hay="$(tr -d '\r' 2>/dev/null < "$2")" || return 2
   [[ "$_hay" == *"$_needle"* ]]
@@ -409,13 +409,21 @@ if [[ $have_old -eq 1 ]]; then
   # sabotage was (captured into SAB_SITES — it must never reach the script's
   # own stdout, which carries the single-line JSON verdict).
   if ! SAB_SITES="$(TARGET="$TARGET" SAB_OLD="$SAB_OLD" SAB_NEW="$SAB_NEW" $PY -c '
-import os, sys
+import os, re, sys
 t = os.environ["TARGET"]; old = os.environ["SAB_OLD"]; new = os.environ["SAB_NEW"]
-s = open(t, encoding="utf-8").read()
-n = s.count(old)
+# newline="" on BOTH legs (, guard-7127). A text-mode round trip
+# rewrote every line ending, LF to CRLF on Windows and CRLF to LF on Linux, so a
+# test that reads bytes could go red for the endings, not the mutation. Each \n
+# in --sabotage-old still matches either ending, as the text-mode read let it,
+# and each \n in --sabotage-new is written with the line ending of the target.
+s = open(t, encoding="utf-8", newline="").read()
+pat = re.compile(r"\r?\n".join(re.escape(p) for p in old.split("\n")))
+eol = "\r\n" if "\r\n" in s else "\n"
+rep = new.replace("\n", eol)
+s, n = pat.subn(lambda m: rep, s)
 if n == 0:
     sys.exit(7)
-open(t, "w", encoding="utf-8").write(s.replace(old, new))
+open(t, "w", encoding="utf-8", newline="").write(s)
 print(n)
 ')"; then
     emit "FAIL" "sabotage-old string not found in target — no mutation applied, nothing proven"

@@ -692,7 +692,9 @@ def test_drain_branch_runs_only_the_no_fetch_json_report():
 
 
 def test_framework_predicate_matches_the_shell_instrument():
-    shell = set(re.findall(r"grep -c?E '(\^\(core/[^']+)'", CONSUME.read_text()))
+    # The shell holds the predicate ONCE, as FW_PATH_RE (); its three readers are
+    # grep -E "$FW_PATH_RE" sites, so the definition is the literal to compare.
+    shell = set(re.findall(r"^FW_PATH_RE='(\^\(core/[^']+)'", CONSUME.read_text(), re.M))
     assert shell == {wrd.FRAMEWORK_RE.pattern}, (shell, wrd.FRAMEWORK_RE.pattern)
 
 

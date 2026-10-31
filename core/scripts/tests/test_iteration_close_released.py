@@ -38,6 +38,7 @@ CORE_SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE_SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _runtime_bash import BASH  # noqa: E402
+from _bash_script import run_bash_text  # noqa: E402
 from test_iteration_close_forward_precondition import _extract  # noqa: E402
 from test_post_status_stamps_are_non_fatal import STATUS_WRITE, _do_verify_body  # noqa: E402
 
@@ -269,7 +270,9 @@ _probe_goal_status() {{ touch "{probe.as_posix()}"; printf '%s' "pending"; }}
 {TRAP} 2
 exit 0
 """
-    p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=120)
+    # From a file: this harness runs about 15 KB, over the 8,186 characters a Windows
+    # `bash -c` argument can carry ().
+    p = run_bash_text(harness, capture_output=True, text=True, timeout=120)
     return p.stderr, probe.exists()
 
 

@@ -2496,8 +2496,9 @@ def _notify_decision_needed(subject: str, message: str, *,
                             allow_duplicate: Optional[str] = None) -> dict:
     """Best-effort human alert through the FRAMEWORK notification chokepoint.
 
-    THE ONE mail path in this file, shared by MemoryHeadroomProbe (via the
-    `_notify_critical_memory` name below) and PeerLivenessProbe. Routes via
+    The decision-needed mail path, shared by MemoryHeadroomProbe (via the
+    `_notify_critical_memory` name below) and PeerLivenessProbe; it and
+    `_notify_requested_alert` both send through `_run_notify_user`. Routes via
     notify-user.sh, which resolves the domain's transport slot -- core never
     names an address or a transport (domain-free-examples.md, guard-945).
 
@@ -2533,6 +2534,44 @@ def _notify_decision_needed(subject: str, message: str, *,
     (g-115-3329) and the _gate_log suppression (g-248-102). Emitter-side by
     guard-1041: a test-side stub alone fixes only the tests that exist today.
     """
+    # decision-needed, NOT blocker. Verified by dry-run: the routing gate
+    # SUPPRESSES 'blocker' as "a status report the fleet can handle itself"
+    # and re-routes it to the findings board -- the same silent fate this
+    # whole notification exists to escape. 'decision-needed' is an
+    # ALWAYS_SEND category, and it is the honest one: the fleet cannot add
+    # RAM, restart a dead peer's terminal, or reboot a host, so a human
+    # genuinely has to decide.
+    argv = ["--category", "decision-needed", "--subject", subject, "--message", message]
+    if allow_duplicate:
+        argv += ["--allow-duplicate", str(allow_duplicate)]
+    return _run_notify_user(argv)
+
+
+def _notify_requested_alert(subject: str, message: str, *, in_reply_to: str,
+                            what_is_new: str) -> dict:
+    """An alert the user ASKED for, sent as category `reply` ().
+
+    The routing gate holds back status mail (the owner asked on 2026-08-10 for
+    no mail the fleet can handle itself), and a request for an alert is the
+    exception: `reply` is the ALWAYS_SEND category for answering a person, and
+    notify-user.sh requires it to cite the request (`in_reply_to`), which is
+    what stops it being a way around that gate. The outreach dedup compares
+    subjects and body heads over a week, so a later alert reads as a duplicate
+    (rc 4); each alert here carries rows that are new, so rc 4 is answered ONCE
+    with `--allow-duplicate` naming them, and never on the first attempt.
+    """
+    argv = ["--category", "reply", "--subject", subject, "--message", message,
+            "--in-reply-to", in_reply_to]
+    result = _run_notify_user(argv)
+    if result.get("rc") == 4:
+        result = _run_notify_user(argv + ["--allow-duplicate", what_is_new])
+        result["duplicate_retried"] = True
+    return result
+
+
+def _run_notify_user(argv: list) -> dict:
+    """Run notify-user.sh with `argv`: the shared, fail-open half of every mail
+    path in this file, inert under pytest (see _notify_decision_needed)."""
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(
             "AGENT_WATCHDOG_NOTIFY_ALLOW_PYTEST"):
         return {"sent": False, "reason": "suppressed under pytest"}
@@ -2541,16 +2580,6 @@ def _notify_decision_needed(subject: str, message: str, *,
         script = Path(__file__).resolve().parent / "notify-user.sh"
         if not script.is_file():
             return {"sent": False, "reason": "notify-user.sh absent"}
-        # decision-needed, NOT blocker. Verified by dry-run: the routing gate
-        # SUPPRESSES 'blocker' as "a status report the fleet can handle itself"
-        # and re-routes it to the findings board -- the same silent fate this
-        # whole notification exists to escape. 'decision-needed' is an
-        # ALWAYS_SEND category, and it is the honest one: the fleet cannot add
-        # RAM, restart a dead peer's terminal, or reboot a host, so a human
-        # genuinely has to decide.
-        argv = ["--category", "decision-needed", "--subject", subject, "--message", message]
-        if allow_duplicate:
-            argv += ["--allow-duplicate", str(allow_duplicate)]
         # bash_cmd resolves BASH explicitly (guard-580: a bare "bash" argv[0]
         # reaches the System32 WSL stub on win32 and can HANG FOREVER -- the
         # worst possible failure for an alert path) and passes the script via
@@ -5550,6 +5579,465 @@ class StoreOvercapProbe(Probe):
         self.unfiled = sorted(str(p) for p in uf) if isinstance(uf, list) else []
 
 
+class CapabilityAlertProbe(Probe):
+    """Alert when one of THIS agent's boxes runs with an important feature off
+    (g-115-13675).
+
+    The REPORT leg of box_capabilities.py, whose docstring has the measured gap
+    (10 of 21 live Bodies with no embedding search, 2026-10-30, and no alert)
+    and the other two legs. Every Body publishes its box's capability line in
+    its own carrier; this reads the agent's carriers from the store of record
+    and acts per (box, feature):
+
+      - FILES one goal when a LIVE box has reported the feature off on
+        POLLS_TO_ALERT consecutive polls and no open goal covers it. The goal
+        store is the alert state, so the dedup survives a reset of this probe's
+        box-local state. Box-scoped key, like MirrorWedgeProbe: the repair runs
+        on that box, and one box's goal must not mask another's.
+      - CLOSES it, level-triggered and never gated on an episode flag
+        (guard-3437), when the box reports the feature on again, or has had no
+        fresh carrier for a day (it left, and nothing there could ever clear
+        the goal; guard-3419). Pending, unclaimed goals only, as `skipped`,
+        with the observation written first (MirrorWedgeProbe's rules). Never
+        on an incomplete read: a box that could not be read has not recovered.
+      - EMAILS the user when something newly goes off, and once more when it
+        comes back on; the user asked for both on 2026-10-30, the second
+        overriding for this probe the owner's 2026-08-10 wish for no mail the
+        fleet can handle itself. A box that left is closed without mail.
+        Which goals have been mailed, off and back on, is part of the state, so
+        a mail that an abandoned check never sent is re-derived from the goals
+        still open on the next poll.
+
+    `unknown` and stale readings neither advance nor reset a streak: absence of
+    signal is not health (MirrorWedgeProbe's rule).
+
+    REDUCER-ONLY, so NOT in WORKER_SAFE_PROBES: it keeps one lease per (box,
+    feature) in the goal queue, filing and retiring it, so two Bodies ticking it
+    would race those leases (the dependency-funnel and release-train reason), and
+    each would mail too. The CHECK runs on every box; the report runs once per
+    agent.
+
+    PACED: one read is ~200 store reads (8.2 s measured from one box,
+    2026-10-30), and the line it reads refreshes every 30 minutes. BUDGETED:
+    run_tick abandons a check past its per-probe deadline and discards its
+    event, so the slow writes stop short of it (FILE_BUDGET_SHARE), the mail
+    goes out before the closes, and work left over is done by the next poll.
+    One write can still outrun every share (a single close took 40 s on
+    alpha's reducer at 14:05Z, 2026-10-30), so an overrun may cost a poll's
+    event; the mailed sets keep it from costing a mail.
+    """
+
+    name = "capability-alert"
+    INTERVAL_MIN = 30
+    POLLS_TO_ALERT = 2
+    # Same reason as StoreOvercapProbe's (guard-1094): a test that ticks every
+    # probe against the real root must not file, close or mail for real.
+    REFUSE_WRITES_UNDER_PYTEST = True
+    # Alert rows kept for a resend after a failed delivery.
+    MAX_UNSENT = 40
+    # Work budget, as shares of run_tick's per-probe deadline: no filing starts
+    # past FILE_BUDGET_SHARE of it and no close past CLOSE_BUDGET_SHARE.
+    # Measured on alpha's reducer 2026-10-30: the read ~8 s, a filing ~10 s, a
+    # close ~11 s; the poll that filed 3 goals and closed 2 overran 60 s and was
+    # abandoned, and its mail landed 1 s after the cutoff.
+    FILE_BUDGET_SHARE = 0.5
+    CLOSE_BUDGET_SHARE = 0.6
+    IN_REPLY_TO = ('2026-10-30, in chat: "I want to be alerted when an agent is '
+                   'running with embedding search, other important features, '
+                   'turned off"')
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.last_polled: Optional[float] = None
+        # "<host-slug>|<feature>" -> consecutive polls that read it off.
+        self.streaks: dict = {}
+        # Mail rows whose mail did not go out: {kind: off, host, feature, status,
+        # goal_id} or {kind: on, host, feature, goal_ids}.
+        self.unsent: list = []
+        # origin_signals of open goals already mailed as off / as back on. None
+        # until the first poll seeds it (state written by older code has none).
+        self.mailed_off: Optional[set] = None
+        self.mailed_on: set = set()
+
+    def check(self) -> list[Event]:
+        now = time.time()
+        if self.last_polled is not None:
+            elapsed = now - self.last_polled
+            # Negative elapsed means the clock moved backwards; re-poll rather
+            # than trust it (the InfraComponentProbe/RetrievalIndexProbe rule).
+            if 0 <= elapsed < self.INTERVAL_MIN * 60:
+                return []
+        self.last_polled = now
+        t0 = self._clock()
+        budget = _tick_deadline_env("AGENT_WATCHDOG_PROBE_DEADLINE_S", 60.0)
+        try:
+            # Lazy imports, the FreshnessProbe convention: an error in either
+            # module must never crash the tick that carries every other probe.
+            import box_capabilities as bc
+            import worker_stall as ws
+            from _paths import WORLD_DIR, agents_root
+            rows, meta = ws.enumerate_carriers(Path(agents_root()))
+            open_goals = bc.open_capability_goals(
+                self.ctx.agent_name, WORLD_DIR, self.ctx.agent_dir)
+        except Exception as exc:  # advisory probe — degrade, never raise
+            sys.stderr.write("[watchdog] capability-alert read failed: %s\n" % exc)
+            return []
+        if open_goals is None:
+            # This read is the dedup (filing passes --override-duplication), so
+            # a queue it could not read must not let it file every box again.
+            sys.stderr.write("[watchdog] capability-alert: goal queue unreadable, "
+                             "nothing filed or closed this poll\n")
+            return []
+        agent = self.ctx.agent_name
+        states = bc.box_states(rows, agent)
+        # A partial read can still FILE (what it saw is real) but must not CLOSE.
+        complete = bool(meta.get("complete")) and not meta.get("carrier_read_errors")
+
+        off_now: dict = {}
+        streaks: dict = {}
+        for slug, st in states.items():
+            fresh = st["live"] and st["reported"]
+            for key in bc.FEATURE_KEYS:
+                k = "%s|%s" % (slug, key)
+                status = (st["caps"] or {}).get(key) if fresh else None
+                if status is None or status == "unknown":
+                    if k in self.streaks:
+                        streaks[k] = self.streaks[k]
+                elif status.startswith("off:"):
+                    streaks[k] = self.streaks.get(k, 0) + 1
+                    off_now[(slug, key)] = status
+                # `ok` drops the streak.
+        self.streaks = streaks
+
+        open_now = set(open_goals)
+        if self.mailed_off is None:
+            # First poll on this state: the goals already open were mailed when
+            # they were filed.
+            self.mailed_off = set(open_now)
+        # The release path (guard-3419): a goal that closed drops out, so the
+        # next episode on that box is mailed again.
+        self.mailed_off &= open_now
+        self.mailed_on &= open_now
+
+        filed, failed, deferred = [], [], 0
+        for (slug, key), status in sorted(off_now.items()):
+            if streaks.get("%s|%s" % (slug, key), 0) < self.POLLS_TO_ALERT:
+                continue
+            signal = bc.signal_for(key, agent, slug)
+            if open_goals.get(signal):
+                continue
+            if self._clock() - t0 >= self.FILE_BUDGET_SHARE * budget:
+                deferred += 1  # still off with no goal, so the next poll files it
+                continue
+            goal = self._file_goal(bc, key, states[slug], status, signal)
+            row = {"host": states[slug]["host"], "feature": key, "status": status,
+                   "goal_id": goal.get("goal_id"), "goal": goal}
+            if goal.get("filed"):
+                filed.append(row)
+                # Queue the mail row now, not after the send: a check abandoned
+                # between this filing and the send keeps the row in its state.
+                self.unsent.append(dict({k: row[k] for k in ("host", "feature", "status", "goal_id")},
+                                        kind="off"))
+                self.mailed_off.add(signal)
+            else:
+                failed.append(row)
+
+        # What the open goals say is still owed: an off mail for a goal whose
+        # filing was cut off before its row was saved, and one back-on mail per
+        # recovery, sent before the close (which may wait a poll or be held by a
+        # claim) and only on the complete read a close needs.
+        recovered = []
+        for signal, goals in sorted(open_goals.items()):
+            parsed = bc.parse_signal(signal, agent)
+            st = states.get(parsed[1]) if parsed else None
+            if not (st and st["live"] and st["reported"]):
+                continue
+            key = parsed[0]
+            status = (st["caps"] or {}).get(key) or ""
+            if status.startswith("off:") and signal not in self.mailed_off:
+                self.mailed_off.add(signal)
+                self.unsent.append({"kind": "off", "host": st["host"], "feature": key,
+                                    "status": status, "goal_id": goals[0].get("id")})
+            elif status == "ok" and complete and signal not in self.mailed_on:
+                self.mailed_on.add(signal)
+                row = {"kind": "on", "host": st["host"], "feature": key,
+                       "goal_ids": [g.get("id") for g in goals if g.get("id")]}
+                self.unsent.append(row)
+                recovered.append(row)
+
+        # Mail before the closes: they are the slow part. Fenced, so a mail that
+        # raises cannot take the closes with it (guard-7699); its rows stay
+        # queued for the next poll.
+        notify = None
+        if self.unsent:
+            pending = list(self.unsent)
+            try:
+                notify = self._send(bc, pending, len(off_now))
+            except Exception as exc:  # noqa: BLE001 — degrade, never raise
+                sys.stderr.write("[watchdog] capability-alert mail failed: %s\n" % exc)
+                notify = {"sent": False, "done": False,
+                          "error": ("%s: %s" % (type(exc).__name__, exc))[:200]}
+            self.unsent = [] if notify.get("done") else pending[-self.MAX_UNSENT:]
+
+        closed = []
+        if complete:
+            for signal, goals in sorted(open_goals.items()):
+                parsed = bc.parse_signal(signal, agent)
+                if not parsed:
+                    continue
+                key, slug = parsed
+                st = states.get(slug)
+                if st is None or st["gone"]:
+                    why = "gone"
+                elif st["live"] and st["reported"] and (st["caps"] or {}).get(key) == "ok":
+                    why = "ok"
+                else:
+                    continue
+                if self._clock() - t0 >= self.CLOSE_BUDGET_SHARE * budget:
+                    deferred += 1  # still recovered or gone, so the next poll closes it
+                    continue
+                res = self._close_goals(bc, goals, key, slug, st, why)
+                closed.append({"host": (st or {}).get("host") or slug, "feature": key,
+                               "why": why, "result": res})
+
+        if not (filed or failed or closed or notify or deferred):
+            return []
+        payload = {
+            "filed": filed, "failed": failed, "closed": closed, "notify": notify,
+            "recovered": ["%s %s" % (r["host"], r["feature"]) for r in recovered],
+            "deferred": deferred, "unsent": len(self.unsent), "off_now": len(off_now),
+            "boxes": len(states), "complete": complete,
+            "read_via": meta.get("read_via"),
+            "carrier_read_errors": meta.get("carrier_read_errors"),
+        }
+        left = "; %d step(s) left to the next poll" % deferred if deferred else ""
+        if filed or failed:
+            detail = ", ".join("%s %s (%s)" % (r["host"], r["feature"], r["status"])
+                               for r in filed + failed)
+            return [Event(
+                probe=self.name, event="capability_off", severity="critical",
+                payload=payload,
+                summary=("capability-alert: %s; %d filed, %d NOT filed (retrying "
+                         "next poll); mail %s%s" % (
+                             detail, len(filed), len(failed),
+                             "sent" if (notify or {}).get("done") else "pending", left)))]
+        if closed or recovered:
+            back = ["%s %s %s" % (c["host"], c["feature"],
+                                  "back on" if c["why"] == "ok" else "box gone")
+                    for c in closed]
+            shut = {(c["host"], c["feature"]) for c in closed}
+            back += ["%s %s back on, goal still open" % (r["host"], r["feature"])
+                     for r in recovered if (r["host"], r["feature"]) not in shut]
+            mailed = ("; mail %s" % ("sent" if (notify or {}).get("done") else "pending")
+                      if recovered else "")
+            return [Event(
+                probe=self.name, event="capability_restored", severity="info",
+                payload=payload,
+                summary="capability-alert: " + ", ".join(back) + mailed + left)]
+        if notify:
+            return [Event(
+                probe=self.name, event="capability_alert_resent", severity="info",
+                payload=payload,
+                summary="capability-alert: resent %d alert row(s), mail %s%s" % (
+                    len(pending), "sent" if notify.get("done") else "still pending", left))]
+        return [Event(
+            probe=self.name, event="capability_alert_deferred", severity="info",
+            payload=payload,
+            summary="capability-alert: %d filing or closing step(s) left to the next "
+                    "poll (work budget)" % deferred)]
+
+    def _clock(self) -> float:
+        """Monotonic seconds for the work budget (a seam for tests)."""
+        return time.monotonic()
+
+    def _file_goal(self, bc, key: str, st: dict, status: str, signal: str) -> dict:
+        """File one goal for (box, feature). Fail-open ({filed: False, error})."""
+        if self.REFUSE_WRITES_UNDER_PYTEST and os.environ.get("PYTEST_CURRENT_TEST"):
+            return {"filed": False, "goal_id": None,
+                    "error": "refused: running under pytest (guard-1094)"}
+        f = bc.feature(key)
+        agent = self.ctx.agent_name
+        host = st.get("host") or "?"
+        reason = bc.reason_text(status)
+        caps_at = st["caps_at"].strftime("%Y-%m-%dT%H:%M:%S") if st.get("caps_at") else "?"
+        # Outside the fail-open try: _box_id() is total and must stay there.
+        reducer_box = _box_id()
+        try:
+            from _paths import WORLD_DIR
+            body = {
+                "title": "Investigate: %s is off on %s's box %s (%s)" % (
+                    f.label, agent, host, reason),
+                "priority": "HIGH",
+                "participants": ["agent"],
+                "description": (
+                    f"agent-watchdog CapabilityAlertProbe, on {agent}'s reducer box "
+                    f"[{reducer_box}], read {agent}'s carriers and found box {host} "
+                    f"reporting {f.label} as `{status}` ({reason}) on "
+                    f"{self.POLLS_TO_ALERT} polls in a row, {self.INTERVAL_MIN} minutes "
+                    f"apart. The line was computed at {caps_at}Z by "
+                    f"core/scripts/box_capabilities.py on that box. The fix runs ON "
+                    f"box {host}: a Body on another box cannot apply it, so leave this "
+                    f"goal to the Body on {host} or a session that can reach that box. "
+                    f"Fix: {f.remedy}. Check it on {host} with "
+                    f"`python3 core/scripts/box_capabilities.py show` (the `now` "
+                    f"block). This goal closes itself, as skipped, when {host} reports "
+                    f"{f.label} ok again or has published no carrier for a day. The "
+                    f"user asked for this alert on {self.IN_REPLY_TO}. Auto-filed by "
+                    f"agent-watchdog CapabilityAlertProbe (g-115-13675)."),
+                "category": "framework-infrastructure",
+                "origin_signal": signal,
+                # The box-local repair must reach the agent whose box it is
+                # (MirrorWedgeProbe's  reason).
+                "intended_agent": agent,
+            }
+            surface = _lane_pin_box_local_surface(agent, WORLD_DIR)
+            if surface:
+                body["work_surface"] = surface
+            from _runtime_bash import BASH as _bash
+            # The fuzzy duplicate gate would refuse box 2's goal against box 1's,
+            # whose title differs only in the host. The exact origin_signal read
+            # in check() is the real dedup, and the close path releases it.
+            _override_reason = (
+                "CapabilityAlertProbe owns exact per-box dedup via the open goals it "
+                "reads by origin_signal, plus a close path; the prose-overlap gate "
+                "would refuse one box's goal against another box's goal that differs "
+                "only in the host (g-115-13675).")
+            proc = subprocess.run(
+                [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
+                 "--source", ESCALATION_SOURCE,
+                 "--override-duplication", _override_reason],
+                input=json.dumps(body, ensure_ascii=True),
+                capture_output=True, text=True,
+                cwd=str(self.ctx.project_root_path), timeout=60,
+            )
+            if proc.returncode != 0:
+                return {"filed": False, "goal_id": None,
+                        "error": (proc.stderr or proc.stdout or "non-zero exit").strip()[:200]}
+            try:
+                goal_id = json.loads(proc.stdout).get("id")
+            except (json.JSONDecodeError, AttributeError):
+                goal_id = None
+            return {"filed": True, "goal_id": goal_id, "error": None}
+        except Exception as e:  # noqa: BLE001 — filing must not kill the event
+            return {"filed": False, "goal_id": None, "error": f"{type(e).__name__}: {e}"}
+
+    def _close_goals(self, bc, goals: list, key: str, slug: str, st: Optional[dict],
+                     why: str) -> dict:
+        """Retire this probe's goals for one (box, feature): MirrorWedgeProbe's
+        _close_wedge_goal guards (pending-or-candidate and unclaimed only,
+        outcome_note before status, `skipped` never `completed`)."""
+        if self.REFUSE_WRITES_UNDER_PYTEST and os.environ.get("PYTEST_CURRENT_TEST"):
+            return {"attempted": False, "detail": "refused: running under pytest (guard-1094)"}
+        f = bc.feature(key)
+        host = (st or {}).get("host") or slug
+        if why == "ok":
+            caps_at = st["caps_at"].strftime("%Y-%m-%dT%H:%M:%S")
+            seen = (f"box {host} reports {f.label} as ok (line computed {caps_at}Z), "
+                    f"so the condition this goal was filed for is gone")
+        else:
+            seen = (f"box {host} has published no carrier for {self.ctx.agent_name} "
+                    f"in over a day, so it has left or stopped running a Body and "
+                    f"nothing there can clear this goal")
+        note = (f"agent-watchdog CapabilityAlertProbe observed that {seen}. The probe "
+                f"did not investigate. It is retiring this goal as `skipped`; if the "
+                f"status still reads open, that write did not land and the goal is "
+                f"safe to close by hand (g-115-13675).")
+        try:
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            from _runtime_bash import BASH as _bash
+            closed, held = [], []
+            for g in goals:
+                gid = g.get("id")
+                if not gid:
+                    continue
+                if not pf.is_retirable(g):
+                    held.append(f"{gid}:{g.get('status')}"
+                                f"{'/claimed' if g.get('claimed_by') else ''}")
+                    continue
+                ok = True
+                for field_name, value in (("outcome_note", note), ("status", "skipped")):
+                    proc = subprocess.run(
+                        [_bash, "core/scripts/aspirations-update-goal.sh", gid,
+                         field_name, value, "--source", g.get("_source", "world")],
+                        capture_output=True, text=True,
+                        cwd=str(self.ctx.project_root_path), timeout=60,
+                    )
+                    if proc.returncode != 0:
+                        held.append(f"{gid}:close-failed")
+                        ok = False
+                        break
+                if ok:
+                    closed.append(gid)
+            return {"attempted": True, "closed": closed, "held": held}
+        except Exception as e:  # noqa: BLE001 — a close failure must not kill the tick
+            return {"attempted": True, "closed": [], "held": [],
+                    "detail": f"error: {type(e).__name__}: {e}"}
+
+    def _send(self, bc, rows: list, off_count: int) -> dict:
+        """One email for the rows that went off or came back on. `done` means
+        stop resending: sent, or refused for a reason a resend cannot fix."""
+        agent = self.ctx.agent_name
+        offs = [r for r in rows if r.get("kind", "off") == "off"]  # pre-kind rows were off
+        ons = [r for r in rows if r.get("kind") == "on"]
+        parts = []
+        for key in bc.FEATURE_KEYS:
+            these = [r for r in offs if r["feature"] == key]
+            if not these:
+                continue
+            f = bc.feature(key)
+            boxes = "; ".join("%s (%s, goal %s)" % (
+                r["host"], bc.reason_text(r["status"]), r.get("goal_id") or "id unreadable")
+                for r in these)
+            parts.append("%s is OFF on: %s.\nFix, on each box: %s." % (f.label, boxes, f.remedy))
+        for key in bc.FEATURE_KEYS:
+            these = [r for r in ons if r["feature"] == key]
+            if not these:
+                continue
+            boxes = "; ".join("%s (goal %s closes itself)" % (
+                r["host"], ", ".join(r.get("goal_ids") or []) or "id unreadable")
+                for r in these)
+            parts.append("%s is back ON on: %s." % (bc.feature(key).label, boxes))
+        message = (
+            "You asked to hear when an agent runs with embedding search or another "
+            "important feature turned off, and when it comes back on. %s's watchdog "
+            "found:\n\n%s\n\n"
+            "Off right now across %s's boxes: %d box/feature pair(s). Each pair has a "
+            "goal, and the goal closes itself when its box reports the feature on "
+            "again." % (agent, "\n\n".join(parts), agent, off_count))
+        what = "; ".join(
+            "%s: %s" % (label, ", ".join("%s %s" % (r["host"], r["feature"]) for r in these))
+            for label, these in (("newly off", offs), ("back on", ons)) if these)
+        subject = ("Feature alert: %s boxes running with a feature off" % agent if offs
+                   else "Feature alert: %s boxes back on" % agent)
+        res = _notify_requested_alert(
+            subject, message, in_reply_to=self.IN_REPLY_TO, what_is_new=what[:300])
+        # 0 sent, 3 re-routed to the board, 4 still a duplicate after the
+        # retry, 2/7 refused as built: a resend cannot change any of them.
+        # Everything else (no transport, transport failed, an exception, the
+        # pytest refusal) is kept for the next poll.
+        res["done"] = res.get("rc") in (0, 2, 3, 4, 7)
+        return res
+
+    def to_dict(self) -> dict:
+        return {"last_polled": self.last_polled, "streaks": dict(self.streaks),
+                "unsent": list(self.unsent),
+                "mailed_off": None if self.mailed_off is None else sorted(self.mailed_off),
+                "mailed_on": sorted(self.mailed_on)}
+
+    def from_dict(self, state: dict) -> None:
+        lp = state.get("last_polled")
+        self.last_polled = lp if isinstance(lp, (int, float)) else None
+        s = state.get("streaks")
+        self.streaks = ({str(k): int(v) for k, v in s.items() if isinstance(v, int)}
+                        if isinstance(s, dict) else {})
+        u = state.get("unsent")
+        self.unsent = [r for r in u if isinstance(r, dict)] if isinstance(u, list) else []
+        mo, mn = state.get("mailed_off"), state.get("mailed_on")
+        self.mailed_off = {x for x in mo if isinstance(x, str)} if isinstance(mo, list) else None
+        self.mailed_on = {x for x in mn if isinstance(x, str)} if isinstance(mn, list) else set()
+
+
 class PeerLivenessProbe(Probe):
     """Cross-agent liveness paging (owner directive 2026-09-05; foxtrot ~9h dark).
 
@@ -5967,6 +6455,7 @@ def build_probes(ctx: WatchdogContext) -> list[Probe]:
         DependencyFunnelProbe(ctx),
         RetrievalIndexProbe(ctx),
         StoreOvercapProbe(ctx),
+        CapabilityAlertProbe(ctx),
     ]
     if ctx.body_role == "worker":
         return [p for p in probes if p.name in WORKER_SAFE_PROBES]

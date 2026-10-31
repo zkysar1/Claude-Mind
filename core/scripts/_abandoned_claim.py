@@ -46,13 +46,16 @@ instead. A partner running as a WORKER Body is therefore invisible in
 — the exact inversion this module exists to prevent.
 
 KEEP-SAFE DIRECTION (guard-4000). The default is REPORT. A release fires only
-when ALL FOUR hold:
+when ALL FIVE hold:
 
   1. no in-flight row of either shape names the goal,
   2. claimed_at is older than `threshold_minutes` (default 180, matching
      DEFAULT_REAP_STALE_MINUTES),
-  3. the goal is non-terminal, and
-  4. the team-state read was AUTHORITATIVE.
+  3. the goal is non-terminal,
+  4. the team-state read was AUTHORITATIVE, and
+  5. the holder is not demonstrably alive: the body-heartbeat carrier of the
+     claim's `claimed_by_sid`, read from the store of record, does not say
+     `fresh-correct` (g-115-12932).
 
 Condition 4 is not ceremony. `team-state-read.sh --json` is the authoritative
 reader; the local tree is a read-through cache under own-cloud (guard-980), and
@@ -66,8 +69,31 @@ first in_flight row write holds a real claim with no row yet. That window must
 not be reaped. The threshold is the bound on it, so it is a parameter, not a
 constant — measure the window before lowering it.
 
-Pure and dependency-free by design: `find_abandoned` takes plain data so the
-predicate can be tested without a daemon, a world, or a live fleet.
+Condition 5 is the holder-liveness input the first four lacked, and it gates the
+RELEASE only: the row stays in `abandoned`, so an alive agent that moved on and
+left a claim behind is still REPORTED (as `hold`, with the carrier named). The
+first four all read the in-flight rows, and a long worker run whose
+`in_flight_bodies` row is missing or reaped meets every one of them. Measured
+2026-10-20: g-115-5399 was released at 08:54 and the SAME sid completed it at
+09:05. A Body that holds TWO claims has ONE row, so its second claim meets all
+four as well (2026-10-25). The carrier is what `heartbeat-tick.sh` rewrites every
+worker cycle and stops rewriting when the Body dies (gates/body_hold.py).
+
+The carrier is read through an INJECTED `carrier_reader(agent, sid)` returning
+`(verdict, evidence)` in stranded-claim-sweep's `_body_carrier_verdict`
+vocabulary, so one word means one thing in both lanes and the judgement stays
+gates.body_hold.evaluate_carrier (g-375-50). Only `fresh-correct` keeps a claim.
+`stale`, `absent`, `closed` and `fresh-wrong` are positive readings that the
+holder is not running, and they permit the release - but only when read from the
+store of record: the same verdict read from the local mirror proves nothing
+(guard-980), so it reports instead. Anything else, a reader that raises, or no
+usable reader reports and releases NOTHING (the guard-4000 direction). A claim
+that records no `claimed_by_sid` has no carrier to read; conditions 1-4 decide it.
+
+Pure by design: `find_abandoned` takes plain data and an injected reader, so the
+predicate can be tested without a daemon, a world, or a live fleet. Called
+WITHOUT a reader, condition 5 is not evaluated (`carrier_checked` is False in the
+report and every row's `carrier` is None): a caller that can release MUST pass one.
 """
 
 from __future__ import annotations
@@ -104,6 +130,18 @@ TERMINAL_STATUSES = frozenset(
 # not abandonment. The blocker/defer lanes own that population; releasing it
 # here would strip a live holder's claim on work they are managing.
 SCANNED_STATUSES = frozenset({"pending", "in-progress"})
+
+# Condition 5 (). The verdict words are stranded-claim-sweep's
+# `_body_carrier_verdict` vocabulary: it is the reader find_abandoned is handed.
+CARRIER_LIVE = "fresh-correct"
+# Verdicts that POSITIVELY say the holder is not running: the carrier is old, was
+# never written, belongs to a Body that closed, or was written by another session.
+CARRIER_NOT_LIVE = frozenset({"stale", "absent", "closed", "fresh-wrong"})
+# `read_via` values that are NOT the store of record. A not-live verdict read
+# there proves nothing (guard-980): the mirror lags, and a lagging mirror shows an
+# old carrier for a Body that is beating right now. A LIVE verdict from the same
+# reads still keeps the claim - fresh evidence is evidence of life wherever it came from.
+_NON_AUTHORITATIVE_READS = frozenset({"fallback-local", "systemexit"})
 
 
 def _parse_ts(value: Any) -> datetime | None:
@@ -158,23 +196,75 @@ def held_goal_ids(team_state: dict | None) -> dict[str, list[str]]:
     return held
 
 
+def _holder_carrier(reader: Any, memo: dict, agent: str, sid: str) -> dict:
+    """The holder's carrier verdict, read once per (agent, sid) per run.
+
+    A reader that raises is an UNREADABLE carrier, never a crash: this runs inside
+    a scan whose other rows still have to be reported. SystemExit is caught too,
+    because the sweep's own reader signals some malformed bodies that way.
+    """
+    key = (agent, sid)
+    if key not in memo:
+        try:
+            verdict, evidence = reader(agent, sid)
+            evidence = evidence if isinstance(evidence, dict) else {}
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
+            verdict = "unreadable"
+            evidence = {"error": f"{type(exc).__name__}: {exc}"[:120]}
+        memo[key] = {
+            "verdict": str(verdict),
+            "age_minutes": evidence.get("carrier_age_minutes"),
+            "host": evidence.get("carrier_host"),
+            "read_via": evidence.get("read_via"),
+            "error": evidence.get("error"),
+        }
+    return dict(memo[key])  # a copy: the caller's row must not alias the cache
+
+
+def _carrier_hold_reason(carrier: dict, sid: str) -> str | None:
+    """Why the holder's carrier forbids a release, or None when it permits one."""
+    verdict = carrier["verdict"]
+    if verdict == CARRIER_LIVE:
+        age = carrier.get("age_minutes")
+        how_old = "of unknown age" if age is None else f"{age:.0f}m old"
+        where = f" on {carrier['host']}" if carrier.get("host") else ""
+        return (f"holder session {sid[:8]} is live: its body-heartbeat carrier "
+                f"is {how_old}{where}")
+    if verdict in CARRIER_NOT_LIVE:
+        if carrier.get("read_via") in _NON_AUTHORITATIVE_READS:
+            return (f"holder carrier read '{verdict}' from the local mirror, not "
+                    "the store of record - a lagging mirror is not proof the "
+                    "holder is gone")
+        return None
+    detail = f": {carrier['error']}" if carrier.get("error") else ""
+    return (f"holder carrier UNREADABLE ({verdict}{detail}) - liveness unknown, "
+            "not releasing")
+
+
 def find_abandoned(
     goals: Iterable[dict],
     team_state: dict | None,
     now: datetime,
     threshold_minutes: float = DEFAULT_THRESHOLD_MINUTES,
     authoritative: bool = True,
+    carrier_reader: Any = None,
 ) -> dict:
     """Report claims no live in-flight row accounts for.
 
     The return carries the POPULATION alongside the finding count, so a small
     number is never mistaken for a small queue (guard-3830) and a zero can be
     told apart from a scan that saw nothing.
+
+    `carrier_reader(agent, sid) -> (verdict, evidence)` feeds keep-safe condition
+    5 (module docstring). It is called only for a row that conditions 1-4 would
+    release, once per holder, and only when the claim records a `claimed_by_sid`.
     """
     held = held_goal_ids(team_state)
     scanned = 0
     claimed_open = 0
     rows: list[dict] = []
+    carrier_memo: dict = {}
+    carrier_held = 0
 
     for goal in goals:
         if not isinstance(goal, dict):
@@ -210,6 +300,22 @@ def find_abandoned(
         if not authoritative:
             reasons.append("team-state read was NOT authoritative")
 
+        # Condition 5 - only for a row 1-4 would release, so a held row costs no read.
+        carrier = None
+        if releasable and carrier_reader is not None:
+            holder_sid = str(goal.get("claimed_by_sid") or "").strip()
+            if not holder_sid:
+                carrier = {"verdict": "no-sid", "age_minutes": None, "host": None,
+                           "read_via": None, "error": None}
+            else:
+                carrier = _holder_carrier(
+                    carrier_reader, carrier_memo, str(claimed_by), holder_sid)
+                why = _carrier_hold_reason(carrier, holder_sid)
+                if why:
+                    releasable = False
+                    reasons.append(why)
+                    carrier_held += 1
+
         rows.append(
             {
                 "goal_id": goal_id,
@@ -221,6 +327,7 @@ def find_abandoned(
                 "aspiration_id": goal.get("aspiration_id"),
                 "releasable": releasable,
                 "hold_reasons": reasons,
+                "carrier": carrier,
             }
         )
 
@@ -234,5 +341,8 @@ def find_abandoned(
         "releasable_count": sum(1 for r in rows if r["releasable"]),
         "threshold_minutes": threshold_minutes,
         "authoritative": authoritative,
+        "carrier_checked": carrier_reader is not None,
+        "carrier_reads": len(carrier_memo),
+        "carrier_held": carrier_held,
         "abandoned": rows,
     }

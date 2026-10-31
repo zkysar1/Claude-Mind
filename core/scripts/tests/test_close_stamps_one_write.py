@@ -93,7 +93,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _runtime_bash import BASH  # noqa: E402
+from _bash_script import run_bash_text  # noqa: E402
 from test_goal_close_risk_tier import _extract_winpath_def  # noqa: E402
 from test_iteration_close_forward_precondition import _extract  # noqa: E402
 from test_post_status_stamps_are_non_fatal import (  # noqa: E402
@@ -245,8 +245,9 @@ def _run(tmp_path: Path, body: str, preamble: str, **env):
     full_env.update({"T_LOG": str(log), "T_HARNESS": "claude-code", "T_MODE": "ok",
                      "T_VV_GOAL": GOAL, "T_VV_JSON": json.dumps(VERDICT)})
     full_env.update(env)
-    p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=60,
-                       env=full_env)
+    # From a file: the harness is about 14 KB, over the 8,186 characters a Windows
+    # `bash -c` argument can carry ().
+    p = run_bash_text(harness, capture_output=True, text=True, timeout=60, env=full_env)
     records = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
     return p, records
 

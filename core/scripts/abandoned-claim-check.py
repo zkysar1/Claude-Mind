@@ -19,6 +19,11 @@ Because that second failure is the dangerous one, the wrapper passes
 `--authoritative` explicitly, and its ABSENCE zeroes every release. Report-only
 is always safe; releasing on a mirror read is not.
 
+The one read made here is keep-safe condition 5 (g-115-12932): the body-heartbeat
+carrier of each would-be-released claim's holder, read in-process through
+stranded-claim-sweep's own reader (`_carrier_reader`). It is a storage-backend
+read, not a subprocess, so the paragraph above still holds.
+
 Exit status is 0 on every path including findings — this is a report lane, and a
 non-zero would make the precheck battery treat a healthy detection as a stage
 failure. Read the OUTPUT, not the rc.
@@ -27,6 +32,7 @@ failure. Read the OUTPUT, not the rc.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from datetime import datetime
@@ -108,6 +114,45 @@ def _iter_goals(payload):
                 return
 
 
+def _carrier_reader():
+    """The reader for keep-safe condition 5 (): stranded-claim-sweep's own
+    `_body_carrier_verdict`, so the holder's carrier is read from the store of record
+    and judged by gates.body_hold.evaluate_carrier exactly as the sweep, the goal
+    selector and the claim endpoint judge it (test_carrier_doors_agree.py). The sweep
+    file has a hyphenated name, so it is loaded by path, as that test loads it.
+
+    A reader that cannot be built is an UNREADABLE carrier for every row, never a
+    reason to release: find_abandoned reports those rows and releases nothing."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "stranded_claim_sweep_carrier",
+            Path(__file__).resolve().parent / "stranded-claim-sweep.py",
+        )
+        sweep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sweep)
+        read, fresh = sweep._body_carrier_verdict, sweep.DEFAULT_CARRIER_FRESH_MINUTES
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        error = f"carrier reader unavailable ({type(exc).__name__}: {exc})"[:160]
+
+        def unavailable(agent, sid):
+            return "unreadable", {"error": error}
+
+        return unavailable
+    return lambda agent, sid: read(agent, sid, fresh)
+
+
+def _carrier_text(carrier: dict) -> str:
+    """One line of carrier evidence, printed beside a RELEASABLE row."""
+    if carrier["verdict"] == "no-sid":
+        return "not read (the claim records no claimed_by_sid)"
+    parts = [carrier["verdict"]]
+    if carrier.get("age_minutes") is not None:
+        parts.append(f"{carrier['age_minutes']:.0f}m old")
+    if carrier.get("host"):
+        parts.append(f"on {carrier['host']}")
+    return ", ".join(parts)
+
+
 def _emit_releasable(report: dict) -> None:
     """Machine-readable tail for the wrapper's --apply loop, emitted in BOTH
     output modes. One emitter, so text and JSON cannot drift apart again."""
@@ -150,6 +195,7 @@ def main() -> int:
         datetime.now(),
         threshold_minutes=args.threshold_minutes,
         authoritative=authoritative,
+        carrier_reader=_carrier_reader(),
     )
     report["team_state_readable"] = isinstance(team_state, dict)
     report["goals_readable"] = bool(goals)
@@ -173,6 +219,7 @@ def main() -> int:
         f"in_flight_rows={report['in_flight_rows']} "
         f"abandoned={report['abandoned_count']} "
         f"releasable={report['releasable_count']} "
+        f"carrier_held={report['carrier_held']} "
         f"threshold={report['threshold_minutes']:.0f}m "
         f"authoritative={report['authoritative']}"
     )
@@ -196,6 +243,8 @@ def main() -> int:
             f"  {mark:10s} {row['goal_id']} claimed_by={row['claimed_by']} "
             f"age={age} | {row['title']}"
         )
+        if row["releasable"] and row.get("carrier"):
+            print(f"             holder carrier: {_carrier_text(row['carrier'])}")
         if row["hold_reasons"]:
             print(f"             held because: {'; '.join(row['hold_reasons'])}")
 

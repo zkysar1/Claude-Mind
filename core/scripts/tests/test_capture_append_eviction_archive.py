@@ -61,6 +61,7 @@ for _p in (str(CORE_SCRIPTS), str(TESTS_DIR)):
 
 import wm  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
+from _bash_script import run_bash_text  # noqa: E402
 
 DAEMON_SRC = REPO / "mind_api" / "src" / "endpoints" / "wm_write.py"
 CLEANUP_SH = CORE_SCRIPTS / "cleanup-stale-bindings.sh"
@@ -599,8 +600,10 @@ def _emit_notice(resp: dict):
     end = src.index("\n}\n", start) + 3
     code = ("set -euo pipefail\n" + src[start:end]
             + 'SLOT="$1"; RESP="$2"\n_emit_notice\necho NOTICE-RETURNED\n')
-    return subprocess.run([BASH, "-c", code, "wm-append", "spark_capture", json.dumps(resp)],
-                          capture_output=True, text=True, timeout=60)
+    # From a file: the function alone is about 11 KB, over the 8,186 characters a Windows
+    # `bash -c` argument can carry ().
+    return run_bash_text(code, "spark_capture", json.dumps(resp),
+                         capture_output=True, text=True, timeout=60)
 
 
 def _resp(evicted, archived, deferred):

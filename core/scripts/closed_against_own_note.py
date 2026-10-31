@@ -27,8 +27,8 @@ from them rather than from the marker alone.
 """
 from __future__ import annotations
 import re
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 TERMINAL_STATUSES = ("completed", "skipped", "expired", "superseded")
 
@@ -138,20 +138,23 @@ def scan_note(note: Any) -> List[Dict[str, Any]]:
     return hits
 
 
-def confidence(hits: List[Dict[str, Any]], *, precedence: bool = True) -> str:
+def confidence(hits: List[Dict[str, Any]], *, precedence: bool = True,
+               discriminators: bool = True) -> str:
     """high / medium / low / none — from position and quoting, never the marker alone.
 
     An UNQUOTED strong marker in the note's head is the incident's own shape and the
     only thing that earns `high`. A quoted marker never rises above `low`, because
     quoting is how a note reports someone else's not-done claim -- often to REFUTE it.
-    A hit flagged `superseded` scores `low` the same way (see progress_note_precedence);
-    `precedence=False` scores it as if the flag were absent, which is how classify_goal
-    reports what the rule changed. scan_note never sets the flag, so the close-time gate,
-    which scores scan_note's own output, is unaffected.
+    A hit flagged `superseded` scores `low` the same way (see progress_note_precedence), and
+    so does a hit flagged `demoted` (see the DISCRIMINATORS block below); `precedence=False`
+    and `discriminators=False` score it as if that flag were absent, which is how
+    classify_goal reports what each rule changed. scan_note never sets either flag, so the
+    close-time gate, which scores scan_note's own output, is unaffected.
     """
     best = "none"
     for h in hits:
-        if h["in_quotes"] or (precedence and h.get("superseded")):
+        if h["in_quotes"] or (precedence and h.get("superseded")) \
+                or (discriminators and h.get("demoted")):
             cand = "low"
         elif h["strength"] == "strong":
             cand = "high" if h["position"] == "head" else "medium"
@@ -227,6 +230,186 @@ def progress_note_precedence(goal: Dict[str, Any]) -> Dict[str, Any]:
                                   "outcome_note"}
 
 
+# DISCRIMINATORS (). The precedence rule above places a progress_note against the
+# close by the record's timestamps and gives up the moment anything is written after the close.
+# These four read the NOTE instead and each demotes only the hit it can explain. A demoted hit
+# is KEPT (it scores `low`, stays in `fields`, and carries `demoted: <code>`), the close-time
+# gate never sees the flag (scan_note does not set it), and a hit the precedence rule already
+# demoted is left alone, so exactly one rule owns each hit and the CLI can name which.
+#
+#   echo          the hit's words sit inside a run of ECHO_MIN_WORDS or more words that also
+#                 appear, in order, in the goal's own verification text. A closure that recites
+#                 its criterion ("...kept open with a named unmet criterion") is quoting the
+#                 criterion, not reporting it unmet. The hit's WHOLE span must be covered, so a
+#                 retraction that borrows a criterion's wording but adds its own marker
+#                 ("criterion 2 is NOT met") keeps its tier.
+#   answered      the hit lies in a dated REOPENED entry that a later-dated CLOSED entry
+#                 answers, both in the SAME field. An entry runs from its header line to the next
+#                 header of either kind. Days are compared strictly: a same-day pair, an undated
+#                 reopen, a reopen with no later closure, and a closure in the OTHER field all
+#                 keep their tier, because none of them places the text before the closure. Text
+#                 after the CLOSED header belongs to the closure's own entry and is never
+#                 demoted: that is where a retraction appended to the note would sit.
+#   other-object  a `reopened` hit whose object is another goal ("reopen "), whose
+#                 subject is another goal (" was reopened"), or whose subject is an
+#                 artifact noun ("a document reopened from the cloud"). This goal's own id
+#                 anywhere within 60 characters before or 80 after the verb keeps the tier (a list
+#                 such as "reopen g-X and g-<this>" includes this goal), and so do a bare
+#                 "reopened", "REOPENED BY g-X" and "reopen this goal". The only artifact noun is
+#                 the measured one (document:  and ); add another only from a
+#                 measured false positive, whose record you hold.
+#   instruction   a `reopen` that opens its sentence or line as "To reopen:" or "To reopen,": an
+#                 instruction to a later reader about HOW to undo the close, which says nothing
+#                 about whether this goal is done (: the backlog-triage skip note ends
+#                 "To reopen: set status back to pending with the update-goal script, ...", and
+#                 the 152 rows carrying that one sentence were the lane's whole novel set). Two
+#                 anchors, each a way a retraction is NOT shaped: "to" is the first word of its
+#                 sentence or line ("had to reopen", "needs to reopen" and "decided to reopen"
+#                 keep their tier), and a colon or comma follows the verb at once. It is not a
+#                 lookbehind on "to ": that would also drop the infinitive of a genuine
+#                 retraction.
+#
+# WHAT THEY DO NOT CLAIM. Reading prose for who a reopen is about is a heuristic, so every
+# pattern is anchored to an explicit id or noun beside the verb: a looser one turns a false
+# positive into the dangerous direction, a missed retraction. Left alone on purpose: the
+# conditional and negated shapes ("reopen only if it recurs", "nobody reopened them"). They are
+# not boilerplate. A conditional states WHEN this goal would be reopened, a judgment about this
+# closure (a note can close a goal with an outcome unmet and a "reopen if" trigger standing in
+# for the deferral, ), so it is settled per goal through `closure_stands`; on
+# 2026-10-30 the ten skipped rows that still read HIGH (9 conditional, 1 negated) all carried
+# one. Also left alone: back-references inside a closing entry ("the reopen of 2026-10-22 above
+# is answered"), because a retraction can cite an earlier reopen date in the same words; and
+# marker slugs. A row such a hit holds at `medium` is the stated limit, not an oversight.
+ECHO_MIN_WORDS = 6
+DEMOTION_REASONS = {
+    "echo": "repeats the goal's own verification wording",
+    "answered": "sits in a dated REOPENED entry that a later-dated CLOSED entry answers",
+    "other-object": "reopens another goal or an artifact, not this goal",
+    "instruction": "tells a later reader how to reopen ('To reopen: ...'), not that this goal "
+                   "is reopened",
+}
+_WORD = re.compile(r"[A-Za-z0-9]+")
+_ENTRY_LEAD = r"^[ \t>*#_\[(-]*"
+_REOPEN_HEADER = re.compile(
+    _ENTRY_LEAD + r"REOPEN(?:ED|ING)?\b[^\n]{0,40}?(\d{4}-\d{2}-\d{2})", re.I | re.M)
+_CLOSED_HEADER = re.compile(
+    _ENTRY_LEAD + r"(?:RE-?)?CLOSED\b[^\n]{0,20}?(\d{4}-\d{2}-\d{2})", re.I | re.M)
+_REF = r"(?:g-\d+-\d+|asp-\d+)"
+_OBJECT_AFTER = re.compile(
+    r"\s+(?:(?:the|goal|parent|child|sibling|its|that|a|an)\s+){0,2}(" + _REF + r")\b", re.I)
+_SUBJECT_BEFORE = re.compile(
+    r"\b(" + _REF + r")\s+(?:(?:was|is|were|got|gets|has\s+been|had\s+been|will\s+be|be|been)"
+    r"\s+){0,2}$", re.I)
+_ARTIFACT_BEFORE = re.compile(
+    r"\b(?:a|an|the|that|this|each|every)\s+(?:[A-Za-z0-9_-]+\s+){0,2}document\s+"
+    r"(?:(?:was|is|were|got|gets|being|been|has\s+been)\s+)?$", re.I)
+
+
+# The `instruction` rule (). The lead-in characters are the ones _ENTRY_LEAD allows
+# before a dated header; `^` here is the start of the text, because the pattern is searched in
+# text[:pos], so a "to" that opens the note and one after a sentence end or a newline both count.
+_INSTRUCTION_LEAD = re.compile(r"(?:^|[.!?;\n])[ \t>*#_\[(-]*to[ \t]+$", re.I)
+_INSTRUCTION_TAIL = re.compile(r"[ \t]*[:,]")
+
+
+def _day(text: str) -> Optional[date]:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _verification_grams(goal: Dict[str, Any]) -> Set[Tuple[str, ...]]:
+    """Every ECHO_MIN_WORDS-word run in the goal's verification text, as lowercase tuples."""
+    verification = goal.get("verification")
+    if not verification:
+        return set()
+    words = [m.group(0).lower() for m in _WORD.finditer(_as_text(verification))]
+    return {tuple(words[i:i + ECHO_MIN_WORDS]) for i in range(len(words) - ECHO_MIN_WORDS + 1)}
+
+
+def _echo_words(text: str, grams: Set[Tuple[str, ...]]) -> List[Tuple[int, int, bool]]:
+    """(start, end, in_echo) for every word of `text`; in_echo when the word lies in an
+    ECHO_MIN_WORDS-word run that the verification text also contains."""
+    words = [(m.group(0).lower(), m.start(), m.end()) for m in _WORD.finditer(text)]
+    covered = [False] * len(words)
+    for i in range(len(words) - ECHO_MIN_WORDS + 1):
+        if tuple(w[0] for w in words[i:i + ECHO_MIN_WORDS]) in grams:
+            for j in range(i, i + ECHO_MIN_WORDS):
+                covered[j] = True
+    return [(s, e, c) for (_w, s, e), c in zip(words, covered)]
+
+
+def _is_echo(hit: Dict[str, Any], words: List[Tuple[int, int, bool]]) -> bool:
+    a, b = hit["pos"], hit["pos"] + len(hit["match"])
+    inside = [c for s, e, c in words if s < b and e > a]
+    return bool(inside) and all(inside)
+
+
+def _answered_spans(text: str) -> List[Tuple[int, int]]:
+    """Character spans of the dated REOPENED entries in `text` that a later CLOSED header in
+    the same text answers (the closure's day is strictly after the reopen's)."""
+    heads: List[Tuple[int, str, date]] = []
+    for kind, pat in (("reopen", _REOPEN_HEADER), ("closed", _CLOSED_HEADER)):
+        for m in pat.finditer(text):
+            day = _day(m.group(1))
+            if day is not None:
+                heads.append((m.start(), kind, day))
+    heads.sort()
+    spans = []
+    for i, (start, kind, day) in enumerate(heads):
+        if kind == "reopen" and any(k == "closed" and d > day for _s, k, d in heads[i + 1:]):
+            spans.append((start, heads[i + 1][0] if i + 1 < len(heads) else len(text)))
+    return spans
+
+
+def _about_another(text: str, hit: Dict[str, Any], own: str) -> bool:
+    """Is this `reopened` hit about another goal or an artifact? False when it names this goal
+    or names nothing -- the cases that must keep their tier. This goal's own id anywhere in the
+    window around the verb keeps the tier too: "reopen g-X and g-<this>" is a list that
+    includes this goal, and the first id alone would call it another goal's."""
+    start, end = hit["pos"], hit["pos"] + len(hit["match"])
+    before = text[max(0, start - 60):start]
+    if own and re.search(r"\b" + re.escape(own) + r"\b", before + text[end:end + 80], re.I):
+        return False
+    after = _OBJECT_AFTER.match(text, end)
+    if after:
+        return True
+    subject = _SUBJECT_BEFORE.search(before)
+    if subject:
+        return True
+    return bool(_ARTIFACT_BEFORE.search(before))
+
+
+def _is_instruction(text: str, hit: Dict[str, Any]) -> bool:
+    """Is this `reopened` hit the verb of a sentence-initial "To reopen:" / "To reopen,"? That
+    tells a later reader how to undo the close and does not say this goal is reopened. False for
+    every other infinitive ("had to reopen", "needs to reopen"): the two anchors are listed under
+    `instruction` in the DISCRIMINATORS block."""
+    return bool(_INSTRUCTION_LEAD.search(text[:hit["pos"]])
+                and _INSTRUCTION_TAIL.match(text, hit["pos"] + len(hit["match"])))
+
+
+def _discriminate(goal: Dict[str, Any], text: str, hits: List[Dict[str, Any]],
+                  grams: Set[Tuple[str, ...]]) -> None:
+    """Set hit["demoted"] to the code of the first discriminator that explains it. Only
+    classify_goal calls this: the close-time gate scores scan_note's own, flag-free output."""
+    own = str(goal.get("id") or goal.get("goal_id") or "").lower()
+    words = _echo_words(text, grams) if grams else []
+    answered = _answered_spans(text)
+    for h in hits:
+        if h["in_quotes"] or h.get("superseded"):
+            continue            # already `low`: a flag here would explain nothing
+        if words and _is_echo(h, words):
+            h["demoted"] = "echo"
+        elif any(a <= h["pos"] < b for a, b in answered):
+            h["demoted"] = "answered"
+        elif h["label"] == "reopened" and _about_another(text, h, own):
+            h["demoted"] = "other-object"
+        elif h["label"] == "reopened" and _is_instruction(text, h):
+            h["demoted"] = "instruction"
+
+
 def classify_goal(goal: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """None when the goal is not terminal or has no not-done marker in either note."""
     if (goal.get("status") or "") not in TERMINAL_STATUSES:
@@ -234,12 +417,17 @@ def classify_goal(goal: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     older = progress_note_precedence(goal)
     per_field = {}
     all_hits: List[Dict[str, Any]] = []
+    grams: Optional[Set[Tuple[str, ...]]] = None
     for field in ("outcome_note", "progress_note"):
-        hits = scan_note(goal.get(field))
+        raw = goal.get(field)
+        hits = scan_note(raw)
         if hits:
             if field == "progress_note" and older["older"]:
                 for h in hits:
                     h["superseded"] = True
+            if grams is None:
+                grams = _verification_grams(goal)
+            _discriminate(goal, _as_text(raw), hits, grams)
             per_field[field] = hits
             all_hits.extend(hits)
     if not all_hits:
@@ -257,6 +445,12 @@ def classify_goal(goal: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         row["precedence"] = {"progress_note_older_than_close": older["older"],
                              "why": older["why"],
                              "confidence_without_precedence": confidence(all_hits, precedence=False)}
+    demoted = [h for h in all_hits if h.get("demoted")]
+    if demoted:
+        row["discriminators"] = {
+            "demoted_hits": len(demoted),
+            "reasons": sorted({h["demoted"] for h in demoted}),
+            "confidence_without_discriminators": confidence(all_hits, discriminators=False)}
     return row
 
 

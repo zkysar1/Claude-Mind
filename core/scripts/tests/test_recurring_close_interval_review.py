@@ -54,6 +54,7 @@ RECURRING_CLOSE_SH = CORE_SCRIPTS / "recurring-close.sh"
 
 sys.path.insert(0, str(CORE_SCRIPTS))
 from _runtime_bash import BASH  # noqa: E402  (guard-580: never a bare "bash")
+from _bash_script import run_bash_text  # noqa: E402
 from _daemon_fixture import DaemonFixture  # noqa: E402  (: counters land via the daemon)
 
 SRC = RECURRING_CLOSE_SH.read_text(encoding="utf-8")
@@ -291,8 +292,9 @@ def _run_region(tmp: Path, *, review: str = "", body_role: str | None = None,
         + "INTERVAL_REVIEW_PRINTED=0\n"
         + block
     )
-    r = subprocess.run([BASH, "-c", script], capture_output=True, text=True,
-                       cwd=str(tmp), timeout=30)
+    # From a file: this script runs about 8.5 KB, over the 8,186 characters a Windows
+    # `bash -c` argument can carry ().
+    r = run_bash_text(script, capture_output=True, text=True, cwd=str(tmp), timeout=30)
     # Only the landing exits inside the extracted text (`exit $MAX_RC`); every
     # other path ends on the kill-the-loop echo.
     want_rc = max_rc if landing else 0
