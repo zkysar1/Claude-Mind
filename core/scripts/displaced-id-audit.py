@@ -54,10 +54,15 @@ UNRELATED_SIM = 0.25
 CONTROL_ID = "guard-321"
 # The archives of the only stores the collision-reid merge re-keys
 # (coordination_merge merge_reasoning_bank / merge_guardrails /
-# merge_pattern_signatures). Only these can hold a displaced record or the
-# record now at its old id, so only these are refreshed before the scan. The
-# other world/meta archives (changelog, board, pipeline, aspirations: 237 MB
-# measured on a fleet box) carry neither ().
+# merge_pattern_signatures) are the ones refreshed before the scan. Of the
+# rest (changelog, board, pipeline, aspirations: 237 MB together, measured on
+# a fleet box) the first three are not known to carry a displaced record or
+# the record now at its old id (). The aspirations archive does carry
+# displaced records: 4 nested goals (..04, re-keyed to ..08),
+# measured 2026-10-08 (). It is scanned without a refresh, so its
+# local copy can lag the store copy; refreshing it was declined 2026-10-27 as
+# measurement for its own sake. Add it to REID_ARCHIVES if that lag ever
+# matters.
 REID_ARCHIVES = ("reasoning-bank-archive.jsonl", "guardrails-archive.jsonl",
                  "pattern-signatures-archive.jsonl")
 

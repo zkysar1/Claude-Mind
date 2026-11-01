@@ -177,3 +177,20 @@ def test_executable_when_runner_has_capability(monkeypatch):
     ids = {g["goal_id"] for g in parsed}
     assert "g-test-fw" in ids and "g-test-ml" in ids, \
         "both goals executable when runner has ml-deps: %r" % parsed
+
+
+def test_runner_capabilities_accessor_delegates_to_the_shared_loader(monkeypatch):
+    """: the selector and defer-recheck read ONE assembler. Every other
+    test here stubs _get_runner_capabilities whole, so nothing else exercises the
+    real accessor: pin that it asks the shared loader and caches the answer."""
+    calls = []
+
+    def fake_loader():
+        calls.append(1)
+        return {"studio-session"}
+
+    monkeypatch.setattr(gs, "load_runner_capabilities", fake_loader)
+    monkeypatch.setattr(gs, "_RUNNER_CAPABILITIES", None)
+    assert gs._get_runner_capabilities() == {"studio-session"}
+    assert gs._get_runner_capabilities() == {"studio-session"}
+    assert calls == [1], "the accessor caches: the loader runs once per process"

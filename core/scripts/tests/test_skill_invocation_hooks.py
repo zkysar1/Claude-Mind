@@ -53,6 +53,7 @@ _TREE_FILES = (
     "_session_binding.py",
     "session-binding-read.sh",
     "_python_launcher.sh",  # session-binding-read.sh sources it ()
+    "_hook_stdin.sh",  # user-prompt-skill-record.sh sources it ()
     "context-reads.py",
     GATE_HOOK,
     RECORD_HOOK,

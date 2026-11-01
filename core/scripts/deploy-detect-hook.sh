@@ -21,6 +21,18 @@
 # "unverified" forever and the goal can never close. So: match `git push` and
 # `git -C <dir> push` only (NOT `git stash push`); exclude --dry-run/-n/--help.
 #
+# PR-MERGE LANDINGS (). A protected default branch cannot be pushed to,
+# so the mandatory landing is branch -> PR -> `gh pr merge`, which contains no
+# `git push`: the push path above registers nothing for the PR branch (correctly)
+# and this hook used to exit before it ever saw the merge. The precision bias is
+# kept by moving the decision OFF the command text. `gh pr merge` only NOMINATES a
+# PR; `pending-deploys.py register-merge` registers its merge commit only when
+# GitHub reports the PR MERGED (into any base), so an unmerged, queued
+# (--auto) or failed merge registers nothing. The hot path stays one raw-string
+# test with a second token ("pr merge"). A merge made inside a wrapper script, in
+# the web UI, or by auto-merge after the command returned is not in the command
+# text and is NOT covered: that is the limit of any command-text hook.
+#
 # Mirrors bash-edit-record.sh: set -u only (NO set -e / pipefail), every probe
 # guarded, agent resolved from the payload session_id (PostToolUse[Bash] gets no
 # MIND_AGENT in env). Fail-open EVERYWHERE (guard-141): a hook failure must
@@ -30,10 +42,11 @@ set -u
 
 input=$(cat 2>/dev/null) || exit 0
 
-# ── HOT PATH: cheap raw pre-filter. No push substring -> exit before any
-#    python3/git. This is what keeps the hook off the per-Bash-call critical path.
+# ── HOT PATH: cheap raw pre-filter. Neither "push" nor "pr merge" in the payload ->
+#    exit before any python3/git. This is what keeps the hook off the per-Bash-call
+#    critical path.
 case "$input" in
-    *push*) : ;;
+    *push*|*"pr merge"*) : ;;
     *) exit 0 ;;
 esac
 
@@ -46,13 +59,20 @@ source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || exit 0
 command=$(printf '%s' "$input" | python3 -c "import sys,json; print(json.load(sys.stdin).get('tool_input',{}).get('command',''))" 2>/dev/null || echo "")
 [ -n "$command" ] || exit 0
 
-# ── PRECISE detection: `git push` or `git -C <dir> push`, as the git subcommand
-#    (excludes `git stash push`, `array.push`, `echo push`, etc.).
-printf '%s' "$command" | grep -qE '(^|[;&|[:space:]])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?push([[:space:]]|;|&|\||$)' 2>/dev/null || exit 0
+# ── PRECISE detection. A push: `git push` or `git -C <dir> push`, as the git
+#    subcommand (excludes `git stash push`, `array.push`, `echo push`, etc.). A
+#    landing: `gh pr merge` as a command word (not `gh pr merge-base`).
+is_push=0
+is_merge=0
+printf '%s' "$command" | grep -qE '(^|[;&|[:space:]])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?push([[:space:]]|;|&|\||$)' 2>/dev/null && is_push=1
+printf '%s' "$command" | grep -qE '(^|[;&|(`[:space:]])gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|;|&|\||\)|`|$)' 2>/dev/null && is_merge=1
 # Exclude non-deploying push forms.
-case "$command" in
-    *--dry-run*|*" -n "*|*" -n"|*--help*) exit 0 ;;
-esac
+if [ "$is_push" = 1 ]; then
+    case "$command" in
+        *--dry-run*|*" -n "*|*" -n"|*--help*) is_push=0 ;;
+    esac
+fi
+[ "$is_push" = 1 ] || [ "$is_merge" = 1 ] || exit 0
 
 # ── Resolve the agent from session_id (no MIND_AGENT in PostToolUse env). ──
 session_id=$(printf '%s' "$input" | python3 -c "import sys,json; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null || echo "")
@@ -83,6 +103,56 @@ if [ -z "$gitdir" ]; then
 fi
 [ -n "$gitdir" ] || gitdir="$PROJECT_ROOT"
 
+# shellcheck source=core/scripts/_repo_slug.sh
+. "$SCRIPT_DIR/_repo_slug.sh" 2>/dev/null || exit 0
+
+# ── The in-flight goal_id: the goal THIS SESSION holds, read by
+#    _executing_goal.py from the session's team-state claim row (the resolver the
+#    tree provenance stamp uses). A session with no claim row — an observer, an
+#    interactive session, a reducer after its close cleared in_flight, a Body that
+#    released its goal — gets an EMPTY goal_id on purpose: a visible unknown. The
+#    execution diary is NOT read: its last phase-4-execute row names whichever goal
+#    ran last, closed or another Body's, and attributed this push to it ().
+#    Known limit: a worker's row is cleared on release, at Body close and by the
+#    reaper, not at goal completion, so a push between a worker's close and its next
+#    claim would carry the goal it just finished (the worker loop makes none). Empty
+#    is acceptable — the stop-hook gate (SG-c) still catches an untagged obligation;
+#    only the per-goal verify gate (SG-b) needs the id. Prints the id (or nothing);
+#    both landing kinds call it as $(_goal_in_flight). ──
+_goal_in_flight() {
+    local _asd
+    _asd="$(agent_dir "$agent" 2>/dev/null)/session"
+    WORLD="${WORLD_DIR:-}" AGENT="$agent" SID="$session_id" STATE_DIR="$_asd" SCRIPTS="$SCRIPT_DIR" python3 - <<'PYEOF' 2>/dev/null || echo ""
+import os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ["SCRIPTS"])
+gid = None
+try:
+    from _executing_goal import read_reducer_sid, resolve_executing_goal_id
+    world = os.environ["WORLD"]
+    if world:
+        gid = resolve_executing_goal_id(
+            Path(world), os.environ["AGENT"], os.environ["SID"],
+            read_reducer_sid(os.environ["STATE_DIR"]),
+            core_path=Path(world) / "team-state.yaml")
+except Exception:
+    pass
+print(gid or "")
+PYEOF
+}
+
+# ── PR-merge landing (). The command text only nominates a PR;
+#    register-merge asks GitHub whether it is MERGED and
+#    records the merge commit. --repo is the working directory's owner/name, used
+#    when the command names no repo of its own. Fail-open (pending-deploys.py never
+#    raises): a failure here must never block the command. ──
+if [ "$is_merge" = 1 ]; then
+    python3 "$SCRIPT_DIR/pending-deploys.py" --agent "$agent" register-merge \
+        --command="$command" --repo="$(gh_slug_for_dir "$gitdir")" \
+        --goal-id="$(_goal_in_flight)" --dir="$gitdir" >/dev/null 2>&1 || true
+fi
+[ "$is_push" = 1 ] || exit 0
+
 # ── Capture repo + sha AT PUSH TIME (sha MUST be captured now — HEAD moves by
 #    resolution time). Guarded single git calls. ──
 sha=$(git -C "$gitdir" rev-parse HEAD 2>/dev/null || echo "")
@@ -94,41 +164,10 @@ sha=$(git -C "$gitdir" rev-parse HEAD 2>/dev/null || echo "")
 # (measured: 90 live, 0 cleared, not_clean on every framework-push close).
 # EMPTY means this clone has no GitHub remote, i.e. nothing gh could verify, so
 # register NOTHING rather than something unresolvable.
-# shellcheck source=core/scripts/_repo_slug.sh
-. "$SCRIPT_DIR/_repo_slug.sh" 2>/dev/null || exit 0
 repo=$(gh_slug_for_dir "$gitdir")
 [ -n "$repo" ] || exit 0  # no GitHub remote -> nothing deploy-verify could resolve
 
-# ── Resolve the in-flight goal_id from the execution diary (last phase-4-execute
-#    phase_start). Empty is acceptable — the stop-hook gate (SG-c) still catches
-#    an untagged obligation; only the per-goal verify gate (SG-b) needs it. ──
-_asd="$(agent_dir "$agent" 2>/dev/null)/session"
-goal_id=""
-_diary="$_asd/execution-diary.jsonl"
-if [ -f "$_diary" ]; then
-    goal_id=$(DIARY="$_diary" python3 - <<'PYEOF' 2>/dev/null || echo ""
-import os, json
-last = ""
-try:
-    # errors="replace": a line cut mid-codepoint must not abort the scan. The torn bytes fail
-    # json.loads and are skipped, so a valid phase-4-execute row after it still names the goal ().
-    with open(os.environ["DIARY"], encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                e = json.loads(line)
-            except Exception:
-                continue
-            if e.get("phase") == "phase-4-execute" and e.get("entry_type") == "phase_start":
-                last = e.get("goal_id", "") or ""
-except Exception:
-    pass
-print(last)
-PYEOF
-)
-fi
+goal_id=$(_goal_in_flight)
 
 # ── Append the obligation (fail-open; pending-deploys.py never raises). ──
 python3 "$SCRIPT_DIR/pending-deploys.py" --agent "$agent" add \

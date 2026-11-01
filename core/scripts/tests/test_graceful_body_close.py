@@ -264,7 +264,7 @@ def test_daemon_claim_probe_is_the_sixth_partition_site(monkeypatch):
     g-375-50 folded site six into site seven: the probe calls
     `gates.body_hold.evaluate_carrier` and keeps no closed set of its own. So this
     test stopped reading a tuple out of the source and calls the probe instead
-    (rb-9927: once the production shape is callable, pin behaviour, not shape).
+    (rb-8963: once the production shape is callable, pin behaviour, not shape).
     A fresh carrier of the holder's own, in EVERY closed state body-manifest
     lists, must read not-live at the daemon. `active` and `parked` at the same
     age must read live. That half is the control: the probe fails open to

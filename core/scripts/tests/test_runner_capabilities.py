@@ -287,6 +287,58 @@ def test_studio_session_only_reachable_via_box_declaration():
         plain, probe_fn=lambda: {"git-push"})
 
 
+# ── load_runner_capabilities: the one assembler () ──────────────────
+# goal-selector's filter and defer-recheck's session-requirement clear both call
+# it. These pin the assembly through the PRODUCTION function with both config
+# layers injected and probes off, so the result does not depend on the host.
+
+_NO_PROBE = {rc.BOX_CONF_PROBE: "false"}
+
+
+def test_loader_box_conf_declares_studio_session(tmp_path):
+    caps = rc.load_runner_capabilities(
+        aspirations_yaml=tmp_path / "absent.yaml",
+        conf={**_NO_PROBE, rc.BOX_CONF_PROVIDES: "studio-session"})
+    assert caps == {"studio-session"}
+
+
+def test_loader_box_without_a_declaration_never_provides_it(tmp_path):
+    # Probes ON: studio-session is declaration-only, so no host probe supplies it.
+    caps = rc.load_runner_capabilities(
+        aspirations_yaml=tmp_path / "absent.yaml", conf={"WORLD_PATH": "/w"})
+    assert "studio-session" not in caps
+
+
+def test_loader_fleet_layer_merges_and_the_box_lacks_is_the_last_word(tmp_path):
+    y = tmp_path / "aspirations.yaml"
+    y.write_text("runner_capabilities:\n  probe: false\n"
+                 "  provides: [gpu, studio-session]\n", encoding="utf-8")
+    caps = rc.load_runner_capabilities(
+        aspirations_yaml=y, conf={rc.BOX_CONF_LACKS: "studio-session"})
+    assert caps == {"gpu"}
+
+
+def test_loader_unreadable_fleet_yaml_degrades_to_the_box_layer(tmp_path):
+    y = tmp_path / "aspirations.yaml"
+    y.write_text("runner_capabilities: [unclosed\n", encoding="utf-8")  # YAML syntax error
+    caps = rc.load_runner_capabilities(
+        aspirations_yaml=y,
+        conf={**_NO_PROBE, rc.BOX_CONF_PROVIDES: "studio-session"})
+    assert caps == {"studio-session"}
+
+
+def test_loader_non_dict_fleet_block_is_ignored(tmp_path):
+    y = tmp_path / "aspirations.yaml"
+    y.write_text("runner_capabilities: not-a-dict\n", encoding="utf-8")
+    assert rc.load_runner_capabilities(aspirations_yaml=y, conf=dict(_NO_PROBE)) == set()
+
+
+def test_loader_default_resolution_returns_a_set():
+    # No injected layers: the live fleet file and the bound agent's conf. The
+    # CONTENT is the box's own business; the contract is a set, never an error.
+    assert isinstance(rc.load_runner_capabilities(), set)
+
+
 # ---------------------------------------------------------------------------
 # product-runtime vs a MULTI-ROOT AGENT_WRITE_PATH ()
 #

@@ -3,7 +3,9 @@
 
 Part of the pending-deploys hard gate (g-115-2688 / SG-a g-115-2688-a). A
 PostToolUse[Bash] hook (deploy-detect-hook.sh) appends an entry on every
-successful `git push` in a CI repo while a goal is in-flight; the closure gate
+successful `git push` in a CI repo while a goal is in-flight, and on every
+`gh pr merge` that GitHub confirms merged (g-115-6625);
+the closure gate
 (iteration-close.sh, SG-b) refuses clean-success goal closure while entries
 exist for the goal; resolution runs deploy-verify.sh (the canonical guard-119
 probe).
@@ -22,6 +24,11 @@ subcommand exits 0.
 
 Subcommands:
     add   --repo R --sha S [--goal-id G] [--dir D]   append (dedup repo+sha+goal_id)
+    register-merge --command=C [--repo R] [--goal-id G] [--dir D]
+                                                      for each `gh pr merge <n>` in the command
+                                                      text whose PR GitHub reports MERGED, append
+                                                      {repo, sha=merge commit}
+                                                      (g-115-6625; prints a JSON registered/skipped report)
     list  [--goal-id G] [--json]                      list all / for one goal
     has-pending [--goal-id G]                          exit 0 if any pending, 1 if none
     clear --repo R --sha S                             remove entries matching repo+sha
@@ -39,6 +46,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -373,6 +381,23 @@ def _push_branch_deploys(git_dir, timeout=10):
     return cur == dref.split("/", 1)[1]
 
 
+def _append_entry(path, repo, sha, goal_id, d, **extra):
+    """Append one obligation unless repo+sha+goal_id is already tracked (a re-push
+    or a repeated merge report of the same sha for the same goal is ONE obligation).
+    Returns True when a row was added. `extra` keys ride along for diagnosis only:
+    no consumer reads them (the gate reads repo, sha, dir and goal_id; g-115-6625)."""
+    entries = _load(path)
+    for e in entries:
+        if e.get("repo") == repo and e.get("sha") == sha and e.get("goal_id") == goal_id:
+            return False
+    entry = {"repo": repo, "sha": sha, "goal_id": goal_id, "dir": d,
+             "ts": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    entry.update(extra)
+    entries.append(entry)
+    _save(path, entries)
+    return True
+
+
 def cmd_add(args):
     path = _store_path(args)
     if path is None:
@@ -404,13 +429,216 @@ def cmd_add(args):
     # forever and the entry never clears. Fail-open on any ambiguity (register).
     if not _push_branch_deploys(d):
         return 0  # non-deploying branch -> no deploy obligation to track
-    entries = _load(path)
-    for e in entries:  # dedup: a re-push of the same sha for the same goal is one obligation
-        if e.get("repo") == repo and e.get("sha") == sha and e.get("goal_id") == goal_id:
-            return 0
-    entries.append({"repo": repo, "sha": sha, "goal_id": goal_id, "dir": d,
-                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S")})
-    _save(path, entries)
+    _append_entry(path, repo, sha, goal_id, d)
+    return 0
+
+
+# ── PR-merge landings () ──────────────────────────────────────────
+#
+# WHY. A repo whose default branch is protected cannot be pushed to: the only
+# landing is branch -> PR -> `gh pr merge`. At push time the commit is on the PR
+# branch, so cmd_add registers nothing (correctly, ), and `gh pr merge`
+# carries no `git push` for the hook's matcher. The gate was therefore silent
+# exactly where the flow is mandatory (measured twice: a manual `add` was needed
+# to register the merge of a protected-branch repo's PR).
+#
+# PRECISION. The hook's rule is that a false positive is worse than a miss: an
+# obligation for a sha that never deployed reads `unverified` forever. So the
+# command text only NOMINATES a (repo, PR number). The registration itself needs
+# GitHub to say the PR is MERGED, and the sha it records is the PR's merge commit
+# -- a commit that exists on the PR's base branch by construction, and one
+# _landed_on_default clears whenever gh works (it belongs to a merged PR; measured
+# on the real API for a merge commit on a default and on an integration branch),
+# so an entry can be slow to resolve but not stranded. `merge_commit_sha` alone is NOT
+# evidence of a merge: an OPEN PR carries the sha of GitHub's trial merge in the
+# same field (measured on the real API: merged=false with the field populated),
+# so `merged` is checked first.
+#
+# THE BASE BRANCH IS DELIBERATELY NOT GATED. The push path registers only the
+# default branch (_push_branch_deploys: "none deploys from a non-default branch
+# today"), and that does not hold for a repo whose feature PRs merge into an
+# integration branch that auto-deploys: across 13 such repos (the last 60 merged
+# PRs of each, 520 in all) 342, or 66%, targeted that branch rather than the
+# default, and 58 of 60 did on the highest. Gating on the default branch here
+# would have skipped the dominant landing flow. A merge into a base that deploys
+# nothing costs one slow probe, then _landed_on_default clears it.
+#
+# COVERAGE, measured over 250 command-position `gh pr merge` invocations in 70
+# session transcripts on one box: 158 name a PR number and take the repo from the
+# working directory, 65 name a number and a literal -R/--repo, 9 pass the repo as
+# an unexpanded shell variable, 6 pass the PR as one, 2 use --auto. This parser
+# reads the first two groups (89%), the PR URL form, and refuses to GUESS the rest:
+# a variable repo or id, a branch-name id, no id at all (the current branch's PR),
+# and --auto (queued, not merged) register nothing. Merges made through a wrapper
+# script, the web UI, or an auto-merge that completes after the command returned
+# never appear in command text at all; that is the limit of any command-text hook
+# and is NOT closed here (one box's transcripts, this session excluded: 271 direct
+# merge calls, 1 through a wrapper).
+
+# `gh pr merge` as a command word. The character before `gh` is a boundary
+# (start, whitespace, `;`, `&`, `|`, `(`, backtick), so a quote immediately before
+# it -- `echo "gh pr merge 5"` -- is text, not a command. A mention inside a longer
+# quoted sentence still nominates; the merged-state check is what bounds it.
+_GH_PR_MERGE_RX = re.compile(r"(?:^|[\s;&|(`])gh\s+pr\s+merge(?=[\s;&|)`]|$)")
+# `gh pr merge` flags that take the NEXT token as their value, so a value such as
+# a sha after --match-head-commit is never read as the PR identifier.
+_MERGE_VALUE_FLAGS = frozenset(("-R", "--repo", "-b", "--body", "-F", "--body-file",
+                                "-t", "--subject", "--match-head-commit", "-A",
+                                "--author-email"))
+_PR_URL_RX = re.compile(r"^https?://[^/\s]+/([^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
+_SHA40_RX = re.compile(r"^[0-9a-f]{40}$")
+# The hook that calls register-merge is registered with a 10 s budget and the
+# dispatcher kills it at that mark. 7 s is ALL the gh time ONE command may spend,
+# shared by every merge in it: a per-call timeout alone let three merges against a
+# slow GitHub run past the budget (: killed at 10.0 s, 1 of 3 registered),
+# and a kill can land inside a store write.
+_MERGE_GH_TIMEOUT = 7
+
+
+def _segment_after(text, pos):
+    """The text from `pos` to the first command separator outside quotes."""
+    quote = ""
+    i, n = pos, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch in ";|&)`\n":
+            break
+        i += 1
+    return text[pos:i]
+
+
+def _pr_target(ident, repo_flag, default_repo):
+    """(repo, number, skip_reason) for one parsed `gh pr merge`."""
+    m = _PR_URL_RX.match(ident or "")
+    if m and _repo_is_qualified(m.group(1)):
+        return m.group(1), int(m.group(2)), None
+    if ident is None:
+        return None, None, "no-pr-id"
+    if not ident.isdigit():
+        return None, None, "pr-id-not-literal"   # a branch name or an unexpanded $VAR
+    if repo_flag is not None:
+        if not _repo_is_qualified(repo_flag):
+            return None, None, "repo-flag-not-literal"
+        return repo_flag, int(ident), None
+    if not default_repo or not _repo_is_qualified(default_repo):
+        return None, None, "no-repo"
+    return default_repo, int(ident), None
+
+
+def _parse_merge_commands(command, default_repo=""):
+    """Every `gh pr merge` in `command` as {"repo", "pr", "skip"}; skip names why a
+    candidate was NOT nominated (None = nominate). `default_repo` is the owner/name
+    of the directory the command ran in, used when no -R/--repo/URL names one."""
+    out, seen = [], set()
+    text = (command or "").replace("\\\n", " ")
+    for m in _GH_PR_MERGE_RX.finditer(text):
+        seg = _segment_after(text, m.end())
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            toks = [t.strip("'\"") for t in seg.split()]
+        ident, repo_flag, skip, i = None, None, None, 0
+        while i < len(toks):
+            t = toks[i]
+            redir = re.match(r"^\d*(?:>>?|<)(.*)$", t)
+            if redir:                        # `>`, `2>`, `>f`, `2>/dev/null`, `</dev/null`
+                i += 1 if redir.group(1) else 2
+                continue
+            if t in ("--auto", "--disable-auto"):
+                skip = "auto-merge"          # queued, not merged: nothing landed yet
+            elif t in ("-h", "--help"):
+                skip = "help"
+            elif t in ("-R", "--repo"):
+                repo_flag = toks[i + 1] if i + 1 < len(toks) else ""
+                i += 2
+                continue
+            elif t.startswith("--repo="):
+                repo_flag = t[len("--repo="):]
+            elif t.startswith("-R") and not t.startswith("--"):
+                repo_flag = t[2:]
+            elif t in _MERGE_VALUE_FLAGS:
+                i += 2
+                continue
+            elif t.startswith("-"):
+                pass                         # a boolean flag (--squash, --merge, -d, ...)
+            elif ident is None:
+                ident = t
+            i += 1
+        if skip:
+            repo, pr = None, None
+        else:
+            repo, pr, skip = _pr_target(ident, repo_flag, default_repo)
+        key = (repo, pr, skip)
+        if key not in seen:
+            seen.add(key)
+            out.append({"repo": repo, "pr": pr, "skip": skip})
+    return out
+
+
+def _merged_pr_landing(repo, pr, timeout=_MERGE_GH_TIMEOUT):
+    """(sha, why): the merge commit of PR `pr` in `repo` ONLY when GitHub reports it
+    MERGED (whatever its base branch), else (None, reason). Fail-SAFE: every
+    gh error, unparseable body or missing field is a reason, never a registration.
+    The PR resource is read whole and parsed (guard-2957, guard-3098): a 404 body
+    on stdout has no `merged` key, so it cannot pass for a merged PR."""
+    try:
+        proc = run_gh(["api", "repos/%s/pulls/%d" % (repo, pr)], timeout=timeout)
+    except Exception:
+        return None, "gh-error"
+    if proc.returncode != 0:
+        return None, "gh-unusable"
+    try:
+        pull = json.loads(proc.stdout or "")
+    except Exception:
+        return None, "unparseable"
+    if not isinstance(pull, dict) or pull.get("merged") is not True:
+        return None, "not-merged"
+    sha = pull.get("merge_commit_sha")
+    if not (isinstance(sha, str) and _SHA40_RX.match(sha)):
+        return None, "no-merge-sha"
+    return sha, "merged"
+
+
+def cmd_register_merge(args):
+    """Register a deploy obligation for each `gh pr merge` in --command whose PR
+    GitHub confirms MERGED. Always exits 0 (fail-open) and
+    prints {"registered": [...], "skipped": [...]} so a miss says why."""
+    path = _store_path(args)
+    report = {"registered": [], "skipped": []}
+    command = args.command or ""
+    here = (args.repo or "").strip()
+    if path is not None and command:
+        deadline = time.monotonic() + _MERGE_GH_TIMEOUT
+        for cand in _parse_merge_commands(command, here):
+            if cand["skip"]:
+                report["skipped"].append({"repo": cand["repo"], "pr": cand["pr"],
+                                          "why": cand["skip"]})
+                continue
+            left = deadline - time.monotonic()
+            if left <= 0:   # budget spent: say so, never run past the hook's kill
+                report["skipped"].append({"repo": cand["repo"], "pr": cand["pr"],
+                                          "why": "out-of-time"})
+                continue
+            sha, why = _merged_pr_landing(cand["repo"], cand["pr"], timeout=left)
+            if not sha:
+                report["skipped"].append({"repo": cand["repo"], "pr": cand["pr"], "why": why})
+                continue
+            # --dir is where the command ran: keep it only when that directory IS
+            # this repo, so deploy-verify never gets a --dir for a different repo.
+            d = (args.dir or "") if cand["repo"] == here else ""
+            added = _append_entry(path, cand["repo"], sha, args.goal_id or "", d,
+                                  via="pr-merge", pr=cand["pr"])
+            report["registered"].append({"repo": cand["repo"], "pr": cand["pr"],
+                                         "sha": sha, "added": added})
+    print(json.dumps(report))
     return 0
 
 
@@ -689,6 +917,13 @@ def _build_parser():
     a.add_argument("--goal-id", dest="goal_id", default="")
     a.add_argument("--dir", default="")
     a.set_defaults(func=cmd_add)
+
+    rm = sub.add_parser("register-merge")
+    rm.add_argument("--command", required=True)
+    rm.add_argument("--repo", default="")
+    rm.add_argument("--goal-id", dest="goal_id", default="")
+    rm.add_argument("--dir", default="")
+    rm.set_defaults(func=cmd_register_merge)
 
     li = sub.add_parser("list")
     li.add_argument("--goal-id", dest="goal_id", default="")

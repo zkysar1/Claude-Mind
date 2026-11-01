@@ -2320,6 +2320,16 @@ def _main(argv=None) -> int:
         print(verdict.reason, file=sys.stderr)
         return 0 if verdict.eligible else 1
     if args.cmd == "goal-eligible":
+        # A goal ID in the skill slot is a call-shape error, not a skill: no skill
+        # field is a bare goal id, and the bridge's `undetermined` about it read to
+        # a worker as "no lifecycle stage" and released a worker-doable goal ().
+        if args.skill and _GOAL_ID_RE.match(args.skill[0]):
+            print(f"usage error: goal-eligible takes the goal's SKILL field verbatim "
+                  f"(e.g. /replay --sharp-wave), not its id ({args.skill[0]!r}). For a "
+                  f"goal with no skill pass no positional; omit --role when "
+                  f"executable_by_role is unset; every flag goes before the skill.",
+                  file=sys.stderr)
+            return 2
         verdict = goal_eligibility(" ".join(args.skill), args.role,
                                    source=args.source, agent=args.agent)
         print(_verdict_word(verdict))

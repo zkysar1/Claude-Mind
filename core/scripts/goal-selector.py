@@ -87,7 +87,7 @@ if hasattr(sys.stderr, "reconfigure"):
 import yaml  # Required — tree.py already depends on PyYAML
 
 from _paths import (WORLD_DIR, AGENT_DIR, META_DIR, CONFIG_DIR, CORE_ROOT,
-                    ENVIRONMENT_ID, agents_root as _agents_root, read_agent_conf,
+                    ENVIRONMENT_ID, agents_root as _agents_root,
                     agent_state_dir)
 from _fileops import locked_modify_yaml  # noqa: E402  ( applications_log)
 from wm import read_wm  # noqa: E402
@@ -116,9 +116,8 @@ from gates.body_hold import evaluate as _body_hold_eval  # noqa: E402  ( SSOT)
 from _goal_census import effective_counts  # noqa: E402  (B9-deep census-augmented counts)
 from _iaus_scorer import iaus_score  # noqa: E402  ( flagged utility scorer)
 from _runner_capabilities import (  # noqa: E402  ( per-runner capability filter)
-    derive_runner_capabilities, box_config_from_conf, merge_capability_config,
-    goal_is_locally_executable, goal_required_capabilities,
-    capability_block_detail)
+    load_runner_capabilities, goal_is_locally_executable,
+    goal_required_capabilities, capability_block_detail)
 from _drain_title import is_drain_action_title  # noqa: E402  ( owner-scope drain SSOT)
 import reducer_selection_policy  # noqa: E402  ( reducer selection policy)
 import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT)
@@ -230,42 +229,14 @@ _RUNNER_CAPABILITIES = None
 def _get_runner_capabilities():
     """Return (process-cached) the capability set this runner provides.
 
-    Two config layers merge before probing (g-115-3079):
-      1. `runner_capabilities` in aspirations.yaml -- git-shared, so it applies
-         FLEET-WIDE. Correct for "no box in this fleet has a GPU"; WRONG for any
-         claim true of one box only.
-      2. `RUNNER_CAPABILITIES_{PROVIDES,LACKS,PROBE}` in the bound agent's
-         `local-paths.conf` -- the only genuinely per-box surface (gitignored AND
-         in owncloud_sync._EXCLUDE_NAMES, so it never reaches git or S3). This is
-         where a Studio host asserts `studio-session`, which by design is never
-         probed (a transient runtime resource on one host, not a box property).
-    merge_capability_config unions provides/lacks (lacks stays authoritative) and
-    lets the box win on `probe`.
-
-    Fail-open at every layer: a config error degrades to probe-only, and a probe
-    error to the empty set. An empty set never filters a goal that lacks
-    requires_capability, so the conservative default is a no-op filter."""
+    Assembled by _runner_capabilities.load_runner_capabilities, the one assembler
+    (shared with defer-recheck so the selector and the sweep cannot disagree about
+    what this box provides, g-115-8703). The two config layers it merges --
+    fleet-wide aspirations.yaml and per-box local-paths.conf -- and its fail-open
+    behaviour are documented there."""
     global _RUNNER_CAPABILITIES
-    if _RUNNER_CAPABILITIES is not None:
-        return _RUNNER_CAPABILITIES
-    fleet_cfg = {}
-    try:
-        asp_config = read_yaml_file(CONFIG_DIR / "aspirations.yaml")
-        rc = asp_config.get("runner_capabilities")
-        if isinstance(rc, dict):
-            fleet_cfg = rc
-    except Exception:
-        fleet_cfg = {}
-    box_cfg = {}
-    try:
-        box_cfg = box_config_from_conf(read_agent_conf())
-    except Exception:
-        box_cfg = {}
-    try:
-        _RUNNER_CAPABILITIES = derive_runner_capabilities(
-            merge_capability_config(fleet_cfg, box_cfg))
-    except Exception:
-        _RUNNER_CAPABILITIES = set()
+    if _RUNNER_CAPABILITIES is None:
+        _RUNNER_CAPABILITIES = load_runner_capabilities()
     return _RUNNER_CAPABILITIES
 # : the one structured prefix that NEVER auto-clears. collect_eligible
 # and collect_blocked exempt it from the 120h defer fall-through so a genuinely

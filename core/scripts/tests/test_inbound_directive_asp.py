@@ -236,7 +236,7 @@ class TheSlot(unittest.TestCase):
     def test_resolves_from_the_queue_and_writes_back_before_the_engine_runs(self):
         with tempfile.TemporaryDirectory() as td:
             f = _Fakes(Path(td))
-            (Path(td) / "spool" / "env-a").mkdir(parents=True)
+            (Path(td) / "spool" / "env-a+char7").mkdir(parents=True)
             env_local = Path(td) / ".env.local"
             p = self._run({
                 "INBOUND_ENVIRONMENT_KEY": "env-a+char7",
@@ -248,7 +248,7 @@ class TheSlot(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("directive aspiration: queue asp-003", p.stderr)
             payload = json.loads(p.stdout)
-            self.assertEqual(payload["environments"][0]["environment"], "env-a")
+            self.assertEqual(payload["environments"][0]["environment"], "env-a+char7")
             self.assertIn("INBOUND_DIRECTIVE_ASP_ID=asp-003", env_local.read_text(encoding="utf-8"))
 
     def test_a_non_host_box_never_reaches_the_mint(self):

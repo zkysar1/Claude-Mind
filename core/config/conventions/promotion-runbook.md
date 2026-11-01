@@ -82,12 +82,25 @@ exit 2 as a work list, not a blocker override prompt:
 ## Phase 2 — Cut the release
 
 `release.sh {patch|minor|major} --summary "..."` then
-`git push origin main vX.Y.Z` — push the ONE tag by name. `--tags` uploads every
+`git push --atomic origin main vX.Y.Z` — push main and the ONE tag by name, in one
+transaction (guard-7670: the plain two-ref form can land one ref and refuse the
+other). `--tags` uploads every
 local tag, and a fleet box carries many that are not releases: measured 2026-09-02,
 `0.0.1`–`0.0.6` and `archive/alpha-stash-*` stash-archive tags went to origin under
 `--tags` beside v2.12.47 — harmless, but every clone now pulls them. release.sh is the
 sole tag creator and never pushes; an untracked file (an agent health ledger, a
 scratch note) counts as DIRTY to its dry-run — commit it as a `chore:` first.
+
+**Three cut-time facts (v2.12.106 hop, g-115-13781).** (1) Cut from a plain full clone of
+the dev origin, hookless and clean (rb-11802): `git clone --reference <primary>` dies rc 128
+with `reference repository ... is shallow` when the primary checkout is shallow. (2) The
+frontier-invariant check fetches the staging repo's `RELEASES.json` anonymously and fails
+closed (`cannot fetch seed RELEASES.json ... (fail-closed)`) while that repo is private. Read
+the feed with `gh api repos/<owner>/<staging-repo>/contents/RELEASES.json -H 'Accept:
+application/vnd.github.raw' > <file>` and cut with `RELEASE_SEED_URL=file://<abs file>
+release.sh ...`; never `--force-release` (g-115-12793 met the same 404). (3) After the push,
+require `git merge-base --is-ancestor vX.Y.Z origin/main` rc 0 and the peeled remote tag
+(`git ls-remote origin 'refs/tags/vX.Y.Z^{}'`) equal to remote `refs/heads/main`.
 
 **Before the cut, run the deployment shape (g-358-244).** The dev suite is green where a
 downstream deployment is red: tests read the dev world's goal ids, capability catalog and agent
@@ -164,7 +177,7 @@ predates `grant-014` (2026-08-27, *"i approeve everytbing this fleet recomends.
 lets ship fast and break things!"*) and is contradicted by `grant-001`
 (2026-04-20, **commit + push, all repos, all branches**, *"go ahead with commit
 and push, don't have to ask me"*) — a tag push IS a push — and by Phase 2 above,
-which already hands `git push origin main vX.Y.Z` to the agent running the
+which already hands `git push --atomic origin main vX.Y.Z` to the agent running the
 promotion. None of grant-014's surviving carve-outs (credentials the agent does
 not hold, legal attestations, physical/new-resource actions, IAM **user**-policy
 changes, the constitutional anchor, net-new recurring spend) covers cutting a
@@ -650,7 +663,12 @@ Run every item; each is a one-liner and each has caught a real defect:
    traveled, what was generalized where, what suite reds are pre-classified,
    and anything the resident agent should adjust in its world overlays. If
    the dest world is git-tracked, commit + push the board file — a post that
-   only lands in your local clone reached nobody.
+   only lands in your local clone reached nobody. Exit 3 (the peer world is not
+   on this box; measured at v2.12.106) or `peer_backend local` means the post is
+   UNDELIVERED: post the same handoff on the LOCAL coordination board instead,
+   tagged with the bare peer-agent name (add `requires_action_by:<agent>@<env-id>`
+   when you need an acknowledgement); `cross-deployment-channel.md`,
+   "UNREACHABLE ≠ UNDELIVERABLE" (g-115-12200 gap 1).
 2. **Live-plant is the DEFAULT — do not stop the resident** (g-115-4807,
    2026-08-29). Residents consume a merged promotion at their next
    iteration boundary (`iteration-push.sh`), the post-merge hook restarts

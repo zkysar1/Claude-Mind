@@ -72,7 +72,7 @@ def resolve_winpath(src: str) -> str:
     args) stayed perfectly true (g-115-8995).
 
     THIS IS A NORMALIZER, NOT A LOOSENED PATTERN, and the distinction is the
-    reason it exists (rb-9927): widening each assertion until it matches
+    reason it exists (rb-8963): widening each assertion until it matches
     `$(_winpath ...)` would re-pin the expression SHAPE at lower resolution and
     go red again on the next path-routing refactor -- which is how a guard test
     earns a reputation for false alarms and gets deleted. Resolving the helper

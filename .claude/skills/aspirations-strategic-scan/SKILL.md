@@ -1002,8 +1002,7 @@ also feed the S5 `signals` list -- that would double-file.
 
 ```
 # Direct py -3 (NOT a bash wrapper) per rb-225/rb-247 (Windows bash-subprocess
-# hang). --apply files verified-NEW gaps into asp-115 via the daemon add-goal
-# endpoint; dedup makes re-filing idempotent across cadences.
+# hang). --apply files verified-NEW gaps into asp-115; dedup keeps re-filing idempotent.
 Bash: py -3 core/scripts/silent-gap-audit.py --apply --output json
 Parse the JSON result.
 Output: ">> Silent-gap audit: {new_gap_count} NEW filed | {len(suppressed_dedup)} dedup-suppressed | {len(suppressed_rb245)} rb-245-suppressed"

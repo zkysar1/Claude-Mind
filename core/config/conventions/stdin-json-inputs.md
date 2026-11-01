@@ -121,10 +121,19 @@ For the idle-stdin door, `core/scripts/tests/test_store_writer_idle_stdin_guard.
 pins the helper and all 11 call sites, and its census fails when any
 `*-add.sh` / `*-append.sh` gains a bare stdin slurp.
 
-**Exempt: hook-wired scripts.** `stop-hook.sh`, `stop-failure-hook.sh`,
-`owncloud-push-on-write.sh`, `tree-sync-check.sh`,
-`user-prompt-skill-record.sh` are invoked by the harness with a real
-payload on stdin. Do not add either guard to them.
+**Hook-wired scripts take a different bound.** The harness or the hook
+dispatcher invokes them with a real payload on stdin, so neither guard above
+fits: there are no flags to refuse, and the first-line probe returns once any
+input has arrived while the `cat` behind it still waits for an EOF that, in the
+real wedge, never comes (rb-1568: the payload had arrived whole and the pipe was
+never closed). Their stdin read carries a TOTAL-time bound instead: `source
+core/scripts/_hook_stdin.sh`, then `hook_stdin_read <VAR> <ceiling_s>`. It is
+`timeout N cat`, the bash twin of `hook_helpers._read_stdin_bounded`. A trip
+leaves `<VAR>` empty (never the partial bytes), warns on stderr, appends a line
+to `core/logs/hook-stdin-timeouts.jsonl`, and still returns 0 so the hook fails
+open (guard-141). The ceiling must sit strictly under the hook's grant
+(guard-1737). The wired roster, the ordering check and the end-to-end cover are
+`core/scripts/tests/test_hook_stdin_bash_bound.py`.
 
 ## Applies To
 

@@ -32,6 +32,8 @@ source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 # Gate 0b.
 # shellcheck source=_runner_proc.sh
 source "$CORE_ROOT/scripts/_runner_proc.sh"
+# Bounded stdin read (). Function definitions only, like _runner_proc.sh, so it is as safe to pull in on this critical path.
+source "$CORE_ROOT/scripts/_hook_stdin.sh"
 cd "$PROJECT_ROOT"
 
 # --- Per-step timing instrumentation () ---
@@ -74,7 +76,9 @@ done
 unset _RFILE _RSIZE _RTMP
 
 # --- Read stdin ONCE (sole Stop hook — no stdin sharing, no race) ---
-STDIN_JSON=$(cat)
+# Bounded (, rb-1568): a Stop event whose stdin never reaches EOF used to park this hook in `cat` until the harness grant (60 s)
+# killed it. 8 s sits strictly under that grant; on a trip STDIN_JSON is empty and the gate=no-sid ALLOW below is the outcome.
+hook_stdin_read STDIN_JSON 8
 
 # --- Resolve a working Python launcher ONCE (, rb-370/guard-335) ---
 # Every $PY site below (SID extraction at line 75 first, then insight capture,

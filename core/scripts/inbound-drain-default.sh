@@ -42,12 +42,16 @@ _emit_skip() {
 
 if [ ! -f "$_ENGINE" ]; then _emit_skip "drain engine absent"; fi
 
-# Environment key. `<envId>+<instanceToken>` is a common systemd instance shape;
-# the spool is per-ENVIRONMENT, so the left half is the answer.
+# Environment key: the directory under the spool root that this box drains, taken AS GIVEN.
+# A key with a '+' (`<owner>+<instance>`) names ONE instance's own spool, <root>/<key>/inbound/,
+# and no other directory. The part left of the '+' is the owner, which holds many instances and
+# has no spool of its own: stripping it pointed every instance at a directory that does not
+# exist, and the drain skipped without a word (). There is deliberately no fallback
+# to the stripped form. A key with no '+' is the legacy per-environment spool, unchanged.
 _KEY="${INBOUND_ENVIRONMENT_KEY:-}"
 if [ -z "$_KEY" ]; then _emit_skip "no INBOUND_ENVIRONMENT_KEY — this box is not an environment host"; fi
-_ENVKEY="${_KEY%%+*}"
-if [ -z "$_ENVKEY" ]; then _emit_skip "malformed environment key '$_KEY'"; fi
+if [ -z "${_KEY%%+*}" ]; then _emit_skip "malformed environment key '$_KEY'"; fi
+_ENVKEY="$_KEY"
 
 # Root: generic env var only. NO built-in candidate paths — guessing a mount
 # point is how a core file acquires a domain name, and a wrong guess reports

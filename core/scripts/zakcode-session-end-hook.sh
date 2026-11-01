@@ -59,8 +59,10 @@ set -euo pipefail
 # py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
 source "$(dirname "${BASH_SOURCE[0]}")/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
+source "$(dirname "${BASH_SOURCE[0]}")/_hook_stdin.sh"
 
-PAYLOAD=$(cat)
+# Bounded (, rb-1568): the documented grant above is 10 s. A trip leaves PAYLOAD empty, which is the "skipped" exit 2 below.
+hook_stdin_read PAYLOAD 8
 if [ -z "$PAYLOAD" ]; then
     echo "[zakcode-session-end-hook] WARNING: empty stdin, skipping" >&2
     exit 2

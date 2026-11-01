@@ -565,7 +565,7 @@ def _setup_recorder_repo(tmp: Path) -> Path:
     core_scripts.mkdir(parents=True)
     (repo / ".claude").mkdir()
     for fname in ("uncommitted-edits-record.sh", "bash-edit-record.sh", "bash-edit-record.py", "_paths.sh",
-                  "_python_launcher.sh", "_bash_inflight.py"):
+                  "_python_launcher.sh", "_hook_stdin.sh", "_bash_inflight.py"):
         dst = core_scripts / fname
         dst.write_bytes((CORE_SCRIPTS / fname).read_bytes())
         dst.chmod(0o755)

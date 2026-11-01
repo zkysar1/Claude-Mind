@@ -255,6 +255,60 @@ def merge_capability_config(fleet_cfg, box_cfg):
     return merged
 
 
+def load_runner_capabilities(aspirations_yaml=None, conf=None):
+    """Return the capability set THIS runner provides, from every config layer.
+
+    The one assembler. goal-selector's capability filter and defer-recheck's
+    session-requirement clear both call it, so the selector and the sweep can
+    never disagree about whether this box provides a capability (g-115-8703).
+
+    Two config layers merge before probing (g-115-3079):
+      1. `runner_capabilities` in aspirations.yaml -- git-shared, so it applies
+         FLEET-WIDE. Correct for "no box in this fleet has a GPU"; WRONG for any
+         claim true of one box only.
+      2. `RUNNER_CAPABILITIES_{PROVIDES,LACKS,PROBE}` in the bound agent's
+         `local-paths.conf` -- the only genuinely per-box surface (gitignored AND
+         in owncloud_sync._EXCLUDE_NAMES, so it never reaches git or S3). This is
+         where a Studio host asserts `studio-session`, which by design is never
+         probed (a transient runtime resource on one host, not a box property).
+    merge_capability_config unions provides/lacks (lacks stays authoritative) and
+    lets the box win on `probe`.
+
+    `aspirations_yaml` and `conf` are test seams: None resolves the live fleet
+    file and the bound agent's conf.
+
+    Fail-open at every layer: a config error degrades to probe-only, and a probe
+    error to the empty set. An empty set never filters a goal that lacks
+    requires_capability, so the conservative default is a no-op filter."""
+    fleet_cfg = {}
+    try:
+        if aspirations_yaml is None:
+            from _paths import CONFIG_DIR
+            aspirations_yaml = Path(CONFIG_DIR) / "aspirations.yaml"
+        import yaml
+        path = Path(aspirations_yaml)
+        if path.exists():
+            with open(path, "r", encoding="utf-8") as fh:
+                rc = (yaml.safe_load(fh) or {}).get("runner_capabilities")
+            if isinstance(rc, dict):
+                fleet_cfg = rc
+    except Exception:
+        fleet_cfg = {}
+    box_cfg = {}
+    try:
+        if conf is None:
+            from _paths import read_agent_conf
+            conf = read_agent_conf()
+        box_cfg = box_config_from_conf(conf)
+    except Exception:
+        box_cfg = {}
+    try:
+        return derive_runner_capabilities(
+            merge_capability_config(fleet_cfg, box_cfg))
+    except Exception:
+        return set()
+
+
 def goal_required_capabilities(goal):
     """Capabilities a goal REQUIRES. Conservative: EXPLICIT `requires_capability`
     only (a list, or a single string). A goal with none returns the empty set and

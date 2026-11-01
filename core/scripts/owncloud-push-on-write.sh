@@ -85,6 +85,8 @@ print(json.dumps({
 SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || exit 0
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || exit 0
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/_hook_stdin.sh" 2>/dev/null || exit 0
 
 # Fast-exit 1: backend. Explicit STORAGE_BACKEND in .env.local wins (legacy
 # form); else derive from ENVIRONMENT_ID + the committed environment registry
@@ -111,7 +113,9 @@ fi
 # form, and its repo-relative POSIX form ("" for world/meta, which live outside
 # the repo). Nothing otherwise. One line, not three: python on Windows ends
 # every line with \r\n, and $(...) strips only the last one.
-input=$(cat)
+# Bounded (, rb-1568): this read sat unbounded for 25 h in production. The grant is 30 s; a trip leaves input empty, no target
+# parses, and the hook exits 0 below.
+hook_stdin_read input 8
 parsed=$(printf '%s' "$input" | \
     WORLD_P="${WORLD_PATH:-}" META_P="${META_PATH:-}" \
     PROOT="${PROJECT_ROOT:-}" APD="${AGENTS_PARENT_DIR:-agents}" \

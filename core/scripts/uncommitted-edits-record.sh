@@ -36,6 +36,8 @@ source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || exit 0
 # py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
 source "$SCRIPT_DIR/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/_hook_stdin.sh" 2>/dev/null || exit 0
 
 # MIND_AGENT must be bound. Without it we have no destination log path.
 if [ -z "${MIND_AGENT:-}" ]; then
@@ -46,7 +48,9 @@ fi
 # made the edit: iteration-commit.sh --session-sid commits only records carrying
 # its own id, so two sessions of one agent on one checkout never commit each
 # other's work in progress (). One parse for both fields.
-input=$(cat)
+# Bounded (, rb-1568). The caller pipes the payload in, so EOF is certain there; the bound covers a direct run. A trip leaves
+# input empty, no file_path parses, and the hook exits 0 below.
+hook_stdin_read input 8
 parsed=$(echo "$input" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('tool_input',{}).get('file_path','')); print(d.get('session_id',''))" 2>/dev/null || echo "")
 parsed="${parsed//$'\r'/}"  # a Windows python ends lines \r\n; a kept \r would blank the id below
 file_path="${parsed%%$'\n'*}"

@@ -768,12 +768,15 @@ exploration_mode:
 #   RUNNER_CAPABILITIES_PROVIDES=studio-session
 #   RUNNER_CAPABILITIES_LACKS=gpu,ml-deps
 #   RUNNER_CAPABILITIES_PROBE=true
-# Both layers merge in goal-selector._get_runner_capabilities: provides/lacks
+# Both layers merge in _runner_capabilities.load_runner_capabilities (the one
+# assembler, read by goal-selector and by defer-recheck): provides/lacks
 # UNION (lacks stays the authoritative last word from either layer), and the
 # box wins on `probe`. See _runner_capabilities.merge_capability_config.
 # `studio-session` is deliberately never probed -- it is a transient runtime
 # resource on one host, not a static box property -- so a Studio host asserting
-# it via local-paths.conf is the ONLY way any runner ever provides it.
+# it via local-paths.conf is the ONLY way any runner ever provides it. The
+# Phase 0.5b defer-recheck sweep reads the same set and clears
+# studio_session_required defers only on a runner that provides it ().
 
 # Periodic "step back and look" phase that reads world signals
 # and generates work from environmental observation rather than

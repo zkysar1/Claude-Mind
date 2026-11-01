@@ -135,8 +135,11 @@ def _setup_mind_repo(tmp: Path, agent="zeta") -> Path:
     # Omitting it does not fail loudly: the hook sources it `|| exit 0` by its
     # fail-open contract (guard-141), so the whole fixture just silently stops
     # registering obligations and every assertion reads "no obligation" (guard-4420).
+    # _executing_goal.py + _team_state.py () are the same kind: the goal id
+    # resolver imports them inside a try/except, so omitting them reads as an EMPTY
+    # goal_id, which is also the correct answer for a session with no claim row.
     for fname in ("deploy-detect-hook.sh", "pending-deploys.py", "_paths.sh",
-                  "_repo_slug.sh"):
+                  "_repo_slug.sh", "_executing_goal.py", "_team_state.py"):
         dst = core_scripts / fname
         dst.write_bytes((CORE_SCRIPTS / fname).read_bytes())
         dst.chmod(0o755)
@@ -169,6 +172,22 @@ def _seed_diary(repo: Path, agent: str, goal_id: str):
                                  "timestamp": "2026-07-19T14:00:00", "goal_id": goal_id}) + "\n")
 
 
+def _seed_in_flight(repo: Path, agent: str, sid: str, goal_id: str):
+    """The claim row the hook reads: team-state agent_status.<agent>.in_flight_bodies.<sid>
+    (g-115-6090). The world is the temp repo's own world/, reached through local-paths.conf
+    the way the hook resolves it in production, so the live team-state is never touched."""
+    import yaml
+    world = repo / "world"
+    world.mkdir(exist_ok=True)
+    (repo / "agents" / agent / "local-paths.conf").write_text(
+        f"WORLD_PATH={_to_bash_path(world)}\nMETA_PATH=\n")
+    state_file = world / "team-state.yaml"
+    state = (yaml.safe_load(state_file.read_text()) if state_file.exists() else None) or {}
+    bodies = state.setdefault("agent_status", {}).setdefault(agent, {}).setdefault("in_flight_bodies", {})
+    bodies[sid] = {"goal_id": goal_id}
+    state_file.write_text(yaml.safe_dump(state))
+
+
 def _run_hook(repo: Path, payload: str, **env_overrides):
     return subprocess.run([GIT_BASH, _to_bash_path(repo / "core" / "scripts" / "deploy-detect-hook.sh")],
                           input=payload, capture_output=True, text=True, timeout=30,
@@ -194,8 +213,9 @@ def test_hook_registers_on_git_push():
     with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
         repo = _setup_mind_repo(Path(td))
         prod = _setup_product_repo(Path(td))
-        _seed_diary(repo, "zeta", "g-115-2688-a")
-        r = _run_hook(repo, _payload(f"git -C {_to_bash_path(prod)} push origin main", prod),
+        _seed_in_flight(repo, "zeta", "sess-push-1", "g-115-2688-a")
+        r = _run_hook(repo, _payload(f"git -C {_to_bash_path(prod)} push origin main", prod,
+                                     sid="sess-push-1"),
                       MIND_AGENT="zeta")
         assert r.returncode == 0, f"crashed: {r.stderr!r}"
         store = _pd_store(repo)
@@ -206,39 +226,74 @@ def test_hook_registers_on_git_push():
         e = entries[0]
         assert e["repo"] == "owner/prod", f"repo parse wrong: {e}"
         assert e["sha"] == _prod_head(prod), f"sha not captured at push time: {e}"
-        assert e["goal_id"] == "g-115-2688-a", f"goal_id not from diary: {e}"
+        assert e["goal_id"] == "g-115-2688-a", f"goal_id not from the session's claim row: {e}"
 
 
-def test_hook_goal_id_survives_a_torn_diary_line():
-    """: one diary line cut mid-codepoint made the inline scan's strict open() raise,
-    and its `except Exception: pass` turned that into an empty goal_id, so the obligation
-    registered untagged and the per-goal verify gate (SG-b) could not see it. Matched pair: the
-    same diary with and without the torn line (bytes e2 80 then a newline) must name the same goal.
+def test_hook_does_not_inherit_a_closed_goal_from_the_diary():
+    """: the hook took the goal id from the LAST phase-4-execute row of the agent-wide
+    execution diary, so a session that never wrote one inherited whichever goal ran last (a closed
+    one, or another Body's) and the per-goal verify gate (SG-b) gated the wrong goal. The id is now
+    the session's own claim row (team-state in_flight_bodies.<sid>); no row is an EMPTY goal_id.
+
+    Matched pair on one fixture shape. The diary's newest phase-4-execute row names a closed goal
+    and follows a torn line (bytes e2 80, the g-115-12214 shape), and a sibling Body holds a claim
+    row of its own: with no row for THIS session the obligation must stay untagged. With the
+    session's row added it must name exactly that goal. The pair is the positive control — a
+    resolver that silently failed to import in the fixture would also read as untagged (guard-4420).
+    Ids are decomposition-child shaped, the longest legal form (guard-2414).
     """
     import pytest
     import yaml
     PROJECT_TMP.mkdir(exist_ok=True)
-    row = json.dumps({"entry_type": "phase_start", "phase": "phase-4-execute",
-                      "timestamp": "2026-07-19T14:00:00", "goal_id": "g-115-12214-t"}).encode("utf-8")
+    sid, closed, sibling, own = "sess-own-1", "g-115-6090-a", "g-115-6090-b", "g-115-6090-c"
     torn = b'{"entry_type":"note","content":"cut \xe2\x80\n'
+    stale = json.dumps({"entry_type": "phase_start", "phase": "phase-4-execute",
+                        "timestamp": "2026-07-19T14:00:00", "goal_id": closed}).encode("utf-8")
     with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
-        for label, head in (("control", b""), ("torn", torn)):
+        for label, own_row, expect in (("no-own-row", False, ""), ("own-row", True, own)):
             sub = Path(td) / label
             sub.mkdir()
             repo = _setup_mind_repo(sub)
             prod = _setup_product_repo(sub)
+            bdir = repo / "agents" / "zeta" / "sessions" / sid
+            bdir.mkdir(parents=True)
+            (bdir / "binding.yaml").write_text("agent: zeta\nmode: autonomous\n")
             diary = repo / "agents" / "zeta" / "session" / "execution-diary.jsonl"
             assert repo.resolve() in diary.resolve().parents, f"fixture path escaped the temp repo: {diary}"
-            diary.write_bytes(head + row + b"\n")
-            if head:
-                with pytest.raises(UnicodeDecodeError):  # positive control: the fixture really is torn
-                    diary.read_bytes().decode("utf-8")
-            r = _run_hook(repo, _payload(f"git -C {_to_bash_path(prod)} push origin main", prod),
-                          MIND_AGENT="zeta")
+            diary.write_bytes(torn + stale + b"\n")
+            with pytest.raises(UnicodeDecodeError):  # positive control: the fixture really is torn
+                diary.read_bytes().decode("utf-8")
+            _seed_in_flight(repo, "zeta", "sess-sibling", sibling)
+            if own_row:
+                _seed_in_flight(repo, "zeta", sid, own)
+            # No MIND_AGENT: the production shape, agent from the binding, goal from the sid's row.
+            r = _run_hook(repo, _payload(f"git -C {_to_bash_path(prod)} push origin main", prod, sid=sid))
             assert r.returncode == 0, f"{label}: crashed: {r.stderr!r}"
             entries = yaml.safe_load(_pd_store(repo).read_text())
             assert len(entries) == 1, f"{label}: {entries}"
-            assert entries[0]["goal_id"] == "g-115-12214-t", f"{label}: goal_id not from diary: {entries[0]}"
+            assert entries[0]["goal_id"] == expect, (
+                f"{label}: expected goal_id {expect!r} (diary named closed {closed!r}, "
+                f"sibling Body holds {sibling!r}): {entries[0]}")
+
+
+def test_hook_registers_untagged_when_no_world_resolves():
+    """: with no WORLD_PATH there is no team-state to read a claim row from. The push must
+    still register an obligation, and its goal_id must be EMPTY — not the stale goal the diary names
+    (the fixture's conf is the default one, with an empty WORLD_PATH)."""
+    import yaml
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        sid = "sess-noworld-1"
+        bdir = repo / "agents" / "zeta" / "sessions" / sid
+        bdir.mkdir(parents=True)
+        (bdir / "binding.yaml").write_text("agent: zeta\nmode: autonomous\n")
+        _seed_diary(repo, "zeta", "g-115-6090-a")
+        r = _run_hook(repo, _payload(f"git -C {_to_bash_path(prod)} push origin main", prod, sid=sid))
+        assert r.returncode == 0, f"crashed: {r.stderr!r}"
+        entries = yaml.safe_load(_pd_store(repo).read_text())
+        assert len(entries) == 1 and entries[0]["goal_id"] == "", f"expected one untagged obligation: {entries}"
 
 
 def test_hook_ignores_git_stash_push():
@@ -309,11 +364,14 @@ def test_hook_resolves_agent_from_session_binding():
         bdir = repo / "agents" / "zeta" / "sessions" / sid
         bdir.mkdir(parents=True)
         (bdir / "binding.yaml").write_text("agent: zeta\nmode: autonomous\n")
-        _seed_diary(repo, "zeta", "g-115-2688-a")
+        _seed_in_flight(repo, "zeta", sid, "g-115-2688-a")
         # No MIND_AGENT -> must resolve from binding.
         r = _run_hook(repo, _payload(f"git -C {_to_bash_path(prod)} push", prod, sid=sid))
         assert r.returncode == 0, f"crashed: {r.stderr!r}"
         assert _pd_store(repo).exists(), "binding-resolved obligation missing"
+        import yaml
+        assert yaml.safe_load(_pd_store(repo).read_text())[0]["goal_id"] == "g-115-2688-a", \
+            "goal_id not resolved from the binding-resolved session's claim row"
 
 
 def test_hook_fail_open_empty_stdin():
@@ -676,6 +734,394 @@ def test_tracker_resolve_reports_malformed_repo_as_usage_error():
         out = json.loads(r.stdout)
         assert out["status"] == "malformed-repo", out
         assert out["cleared"] is False, out
+
+
+# ── : a PR-merge landing registers the merge commit, a branch push does not ──
+#
+# A protected default branch forces branch -> PR -> `gh pr merge`. The push path
+# registers nothing for the PR branch (, test_add_skips_non_default_branch)
+# and `gh pr merge` carries no `git push`, so the gate was silent on the mandatory
+# flow. The fix nominates a PR from the command text and registers only what GitHub
+# confirms: PR MERGED into the default branch, entry sha = its merge commit.
+#
+# guard-4166: most assertions here are ABSENCES (an open PR, an --auto merge, a
+# variable repo register nothing), and a do-nothing hook satisfies every one of
+# them. So each absence is paired with a positive control through the SAME hook
+# and store (test_hook_registers_on_gh_pr_merge_of_a_merged_pr), the absence tests
+# assert gh WAS (or was not) consulted via calls.log, and the matched pair is run
+# against mutants (see the  closure note).
+
+_MERGE_SHA = "c" * 40
+_TRIAL_SHA = "d" * 40
+
+
+def _pull_json(*, merged, sha, base_ref="main", default_branch="main"):
+    """The fields of GET repos/<o>/<n>/pulls/<k> this code reads. An OPEN PR carries the
+    sha of GitHub's TRIAL merge in merge_commit_sha, which is why `merged` is checked."""
+    return json.dumps({"state": "closed" if merged else "open", "merged": merged,
+                       "merge_commit_sha": sha,
+                       "base": {"ref": base_ref, "repo": {"default_branch": default_branch}}})
+
+
+def _fake_gh(td: Path, pulls: dict) -> Path:
+    """A `gh` behind the GH_BIN seam. `gh api repos/<o>/<n>/pulls/<k>` prints pulls["<o>/<n>#<k>"]
+    if present, else 404s on stderr with rc 1 as real gh does. Every call lands in calls.log,
+    so a test can prove gh was or was not consulted."""
+    d = td / "fakegh"
+    d.mkdir()
+    for key, body in pulls.items():
+        repo, num = key.split("#")
+        (d / (repo.replace("/", "_") + "_pulls_" + num + ".json")).write_text(body)
+    gh = d / "gh"
+    gh.write_text('#!/usr/bin/env bash\n'
+                  'echo "$*" >> "$FAKE_GH_DIR/calls.log"\n'
+                  'if [ "$1" = api ]; then\n'
+                  '  p="${2#repos/}"; f="$FAKE_GH_DIR/$(printf %s "$p" | tr / _).json"\n'
+                  '  if [ -f "$f" ]; then cat "$f"; exit 0; fi\n'
+                  'fi\n'
+                  'echo "{\\"message\\":\\"Not Found\\"}" >&2; exit 1\n')
+    gh.chmod(0o755)
+    return d
+
+
+def _gh_env(d: Path) -> dict:
+    return {"GH_BIN": str(d / "gh"), "FAKE_GH_DIR": str(d)}
+
+
+def _gh_calls(d: Path) -> list:
+    log = d / "calls.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _entries(repo: Path) -> list:
+    import yaml
+    store = _pd_store(repo)
+    return (yaml.safe_load(store.read_text()) or []) if store.exists() else []
+
+
+def _merged_218() -> dict:
+    return {"owner/prod#218": _pull_json(merged=True, sha=_MERGE_SHA)}
+
+
+# -- the parser: shapes measured over the fleet's own `gh pr merge` calls --
+
+_DEFAULT = "owner/prod"
+_SHA = "7" * 40
+
+
+def test_parse_merge_commands_reads_the_measured_shapes():
+    cases = [
+        # (command, default repo, expected [(repo, pr, skip)])
+        ("gh pr merge 382 --squash --delete-branch 2>&1", _DEFAULT, [(_DEFAULT, 382, None)]),
+        ("gh pr merge 5 --squash --match-head-commit " + _SHA, _DEFAULT, [(_DEFAULT, 5, None)]),
+        ("gh pr merge 810 -R o/p --squash --match-head-commit " + _SHA
+         + ' --subject "feat(x): a; b | c"', _DEFAULT, [("o/p", 810, None)]),
+        ("gh pr merge 1008 --repo o/p --squash > $S/m.out 2> $S/m.err", _DEFAULT, [("o/p", 1008, None)]),
+        ("gh pr merge 5 --repo=o/p --merge", "", [("o/p", 5, None)]),
+        ("gh pr merge 5 -Ro/p --merge", "", [("o/p", 5, None)]),
+        ("gh pr merge https://github.com/o/p/pull/77 --merge", "", [("o/p", 77, None)]),
+        ("cd /x && gh pr merge 87 --merge && gh pr merge 88 --merge", _DEFAULT,
+         [(_DEFAULT, 87, None), (_DEFAULT, 88, None)]),
+        ("timeout 60 gh pr merge 5 --merge", _DEFAULT, [(_DEFAULT, 5, None)]),
+        ("x=$(gh pr merge 5 --merge)", _DEFAULT, [(_DEFAULT, 5, None)]),
+        ("gh pr merge 9 \\\n  --squash", _DEFAULT, [(_DEFAULT, 9, None)]),
+        # nominated only when nothing about it has to be GUESSED
+        ("gh pr merge 1012 --repo $R --squash", _DEFAULT, [(None, None, "repo-flag-not-literal")]),
+        ("gh pr merge $n --squash", _DEFAULT, [(None, None, "pr-id-not-literal")]),
+        ("gh pr merge my-branch --squash", _DEFAULT, [(None, None, "pr-id-not-literal")]),
+        ("gh pr merge --squash --match-head-commit " + _SHA, _DEFAULT, [(None, None, "no-pr-id")]),
+        ("gh pr merge 5 --merge", "", [(None, None, "no-repo")]),
+        ("gh pr merge 34 --squash --auto --delete-branch", _DEFAULT, [(None, None, "auto-merge")]),
+        # a `;` inside a quoted value must not end the segment before the flag that follows it
+        ('gh pr merge 810 --subject "a; b" --auto', _DEFAULT, [(None, None, "auto-merge")]),
+        ("gh pr merge --help", _DEFAULT, [(None, None, "help")]),
+        # not a `gh pr merge` command word at all
+        ('echo "gh pr merge 5"', _DEFAULT, []),
+        ("gh pr mergeable 5", _DEFAULT, []),
+        ("gh pr view 5", _DEFAULT, []),
+        ("git commit -m x", _DEFAULT, []),
+    ]
+    for command, default, expected in cases:
+        got = [(c["repo"], c["pr"], c["skip"]) for c in _PD._parse_merge_commands(command, default)]
+        assert got == expected, f"{command!r} (default={default!r}): got {got}, expected {expected}"
+
+
+# -- the precision gate: what counts as "landed" --
+
+def _landing(proc_or_exc, repo="o/p", pr=5):
+    def run(args, timeout=30):
+        if isinstance(proc_or_exc, Exception):
+            raise proc_or_exc
+        return proc_or_exc
+    with patch.object(_PD, "run_gh", run):
+        return _PD._merged_pr_landing(repo, pr)
+
+
+def test_merged_pr_landing_accepts_only_a_merged_pr_with_a_sha():
+    ok = _FakeProc(0, _pull_json(merged=True, sha=_MERGE_SHA))
+    assert _landing(ok) == (_MERGE_SHA, "merged"), "the control: a merged PR must be accepted"
+    # the base branch is NOT gated: split repos merge feature PRs into an auto-deploying integration branch
+    dev = _FakeProc(0, _pull_json(merged=True, sha=_MERGE_SHA, base_ref="develop"))
+    assert _landing(dev) == (_MERGE_SHA, "merged"), "a merge into a non-default base must register"
+    refused = [
+        # an OPEN PR carries the trial-merge sha: merge_commit_sha alone is NOT evidence
+        (_FakeProc(0, _pull_json(merged=False, sha=_TRIAL_SHA)), "not-merged"),
+        (_FakeProc(0, _pull_json(merged=True, sha=None)), "no-merge-sha"),
+        (_FakeProc(0, _pull_json(merged=True, sha="abc123")), "no-merge-sha"),
+        (_FakeProc(0, _pull_json(merged=True, sha=_MERGE_SHA.upper())), "no-merge-sha"),
+        # guard-3098: gh prints a 404 BODY on stdout; a non-empty stdout is not a hit
+        (_FakeProc(0, '{"message":"Not Found","status":"404"}'), "not-merged"),
+        (_FakeProc(1, ""), "gh-unusable"),
+        (_FakeProc(0, "not json"), "unparseable"),
+        (_FakeProc(0, "[]"), "not-merged"),
+        (OSError("no gh"), "gh-error"),
+    ]
+    for proc, why in refused:
+        got = _landing(proc)
+        assert got == (None, why), f"expected (None, {why!r}), got {got}"
+
+
+# -- the subcommand --
+
+def test_register_merge_records_the_merge_commit_and_dedups():
+    with tempfile.TemporaryDirectory() as td:
+        d = _fake_gh(Path(td), _merged_218())
+        store = Path(td) / "pd.yaml"
+        argv = ["register-merge", "--command=gh pr merge 218 --merge", "--repo", "owner/prod",
+                "--goal-id", "g-1", "--dir", "/work/prod"]
+        r = _tracker(store, *argv, env=_gh_env(d))
+        assert r.returncode == 0, r.stderr
+        report = json.loads(r.stdout)
+        assert report["registered"] == [{"repo": "owner/prod", "pr": 218, "sha": _MERGE_SHA, "added": True}], report
+        rows = json.loads(_tracker(store, "list", "--json").stdout)
+        assert len(rows) == 1, rows
+        e = rows[0]
+        assert (e["repo"], e["sha"], e["goal_id"], e["dir"]) == ("owner/prod", _MERGE_SHA, "g-1", "/work/prod"), e
+        assert (e["via"], e["pr"]) == ("pr-merge", 218), e
+        # the same merge reported twice for the same goal is one obligation
+        again = json.loads(_tracker(store, *argv, env=_gh_env(d)).stdout)
+        assert again["registered"][0]["added"] is False, again
+        assert len(json.loads(_tracker(store, "list", "--json").stdout)) == 1
+
+
+def test_register_merge_keeps_dir_only_for_the_repo_the_command_ran_in():
+    with tempfile.TemporaryDirectory() as td:
+        d = _fake_gh(Path(td), {"owner/prod#218": _pull_json(merged=True, sha=_MERGE_SHA),
+                                "other/svc#7": _pull_json(merged=True, sha="e" * 40)})
+        store = Path(td) / "pd.yaml"
+        _tracker(store, "register-merge", "--command=gh pr merge 218 --merge; gh pr merge 7 -R other/svc",
+                 "--repo", "owner/prod", "--dir", "/work/prod", env=_gh_env(d))
+        dirs = {e["repo"]: e["dir"] for e in json.loads(_tracker(store, "list", "--json").stdout)}
+        assert dirs == {"owner/prod": "/work/prod", "other/svc": ""}, dirs
+
+
+def test_register_merge_fail_open_without_a_store():
+    env = {k: v for k, v in os.environ.items() if k != "MIND_AGENT"}
+    env["STORAGE_BACKEND"] = "local"
+    r = subprocess.run([sys.executable, str(TRACKER), "register-merge", "--command=gh pr merge 5"],
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 0 and json.loads(r.stdout) == {"registered": [], "skipped": []}, r
+
+
+def test_register_merge_spends_one_gh_budget_across_all_its_candidates():
+    """The hook is killed at its 10 s registry timeout, so the gh time of ONE command is a single
+    budget shared by every merge in it (g-115-6625: three merges against a 6 s-per-call gh were
+    killed at 10.0 s with 1 registered). The merge that runs out of time is reported, not run."""
+    seen = []
+    # One call fits the budget with 0.2 s to spare (so scheduler jitter cannot starve the second
+    # call), and the 0.2 s that remain are shorter than a call (so the second one is cut off).
+    call_s, budget_s = 0.4, 0.6
+
+    def slow_gh(args, timeout=30):
+        seen.append(round(timeout, 2))
+        if timeout < call_s:   # a real timeout overshoots a little: the kill and the wait take time
+            time.sleep(timeout + 0.05)
+            raise subprocess.TimeoutExpired(args, timeout)
+        time.sleep(call_s)
+        return _FakeProc(0, _pull_json(merged=True, sha="%040d" % len(seen)))
+
+    with tempfile.TemporaryDirectory() as td:
+        args = SimpleNamespace(store=str(Path(td) / "pd.yaml"), agent=None, repo="owner/prod",
+                               goal_id="g-1", dir="",
+                               command="gh pr merge 1; gh pr merge 2; gh pr merge 3")
+        buf = io.StringIO()
+        t0 = time.monotonic()
+        with patch.object(_PD, "run_gh", slow_gh), patch.object(_PD, "_MERGE_GH_TIMEOUT", budget_s), \
+                contextlib.redirect_stdout(buf):
+            rc = _PD.cmd_register_merge(args)
+        elapsed = time.monotonic() - t0
+    report = json.loads(buf.getvalue())
+    assert rc == 0, report
+    assert [r["pr"] for r in report["registered"]] == [1], report
+    assert [(s["pr"], s["why"]) for s in report["skipped"]] == [(2, "gh-error"), (3, "out-of-time")], report
+    assert len(seen) == 2 and seen[1] < seen[0], f"the second call must get the REMAINING budget: {seen}"
+    assert elapsed < 1.0, f"three merges spent {elapsed:.2f}s against a {budget_s}s budget (3 whole calls = 1.2s)"
+
+
+# -- the hook, end to end through the real script --
+
+def test_hook_registers_on_gh_pr_merge_of_a_merged_pr():
+    """HALF 2 of , and the POSITIVE CONTROL for every absence below."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        _seed_in_flight(repo, "zeta", "sess-merge-1", "g-115-6625-t")
+        d = _fake_gh(Path(td), _merged_218())
+        r = _run_hook(repo, _payload("gh pr merge 218 --merge", prod, sid="sess-merge-1"),
+                      MIND_AGENT="zeta", **_gh_env(d))
+        assert r.returncode == 0, f"crashed: {r.stderr!r}"
+        rows = _entries(repo)
+        assert len(rows) == 1, f"merge not registered; gh calls={_gh_calls(d)} rows={rows}"
+        e = rows[0]
+        assert (e["repo"], e["sha"], e["goal_id"]) == ("owner/prod", _MERGE_SHA, "g-115-6625-t"), e
+        assert (e["via"], e["pr"], e["dir"]) == ("pr-merge", 218, _to_bash_path(prod)), e
+
+
+def test_hook_registers_nothing_for_an_open_pr_but_does_consult_gh():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        d = _fake_gh(Path(td), {"owner/prod#219": _pull_json(merged=False, sha=_TRIAL_SHA)})
+        r = _run_hook(repo, _payload("gh pr merge 219 --merge", prod), MIND_AGENT="zeta", **_gh_env(d))
+        assert r.returncode == 0
+        assert _gh_calls(d) == ["api repos/owner/prod/pulls/219"], "the PR was never asked about"
+        assert _entries(repo) == [], "an unmerged PR's trial-merge sha must never be registered"
+
+
+def test_hook_registers_a_merge_into_an_integration_branch():
+    """Split repos merge feature PRs into an unprotected integration branch that auto-deploys:
+    across 13 such repos (the last 60 merged PRs of each, 520 in all) 342 did not target the
+    default branch. Gating on the default branch (the push path's rule) skips that whole flow."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        d = _fake_gh(Path(td), {"owner/prod#218": _pull_json(merged=True, sha=_MERGE_SHA,
+                                                             base_ref="develop", default_branch="main")})
+        _run_hook(repo, _payload("gh pr merge 218 --merge", prod), MIND_AGENT="zeta", **_gh_env(d))
+        assert [e["sha"] for e in _entries(repo)] == [_MERGE_SHA], _entries(repo)
+
+
+def test_hook_does_not_ask_gh_about_an_auto_merge_or_a_guessed_repo():
+    """--auto queues the merge (nothing landed yet); `--repo $R` names a repo only the shell knows.
+    Registering either would be a guess, and the cwd repo's PR 218 here IS merged, so a guess shows."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        d = _fake_gh(Path(td), _merged_218())
+        for cmd in ("gh pr merge 218 --auto --merge", "gh pr merge 218 --repo $R --merge",
+                    'echo "gh pr merge 218 --merge"'):
+            r = _run_hook(repo, _payload(cmd, prod), MIND_AGENT="zeta", **_gh_env(d))
+            assert r.returncode == 0
+        assert _gh_calls(d) == [], f"gh was consulted for a command that nominates nothing: {_gh_calls(d)}"
+        assert _entries(repo) == []
+
+
+def test_hook_registers_each_merge_in_a_compound_command():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        d = _fake_gh(Path(td), {"owner/prod#87": _pull_json(merged=True, sha="a" * 40),
+                                "owner/prod#88": _pull_json(merged=True, sha="b" * 40)})
+        _run_hook(repo, _payload("gh pr merge 87 --merge && gh pr merge 88 --merge", prod),
+                  MIND_AGENT="zeta", **_gh_env(d))
+        assert {e["sha"] for e in _entries(repo)} == {"a" * 40, "b" * 40}
+
+
+def test_hook_merge_path_is_fail_open_when_gh_fails():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        d = _fake_gh(Path(td), {})   # every PR 404s, rc 1
+        r = _run_hook(repo, _payload("gh pr merge 218 --merge", prod), MIND_AGENT="zeta", **_gh_env(d))
+        assert r.returncode == 0 and r.stdout == "", (r.returncode, r.stdout, r.stderr)
+        assert _gh_calls(d) == ["api repos/owner/prod/pulls/218"] and _entries(repo) == []
+
+
+def _setup_protected_flow_repo(tmp: Path) -> Path:
+    """owner/prod with a local `main` that origin/HEAD names, plus a PR branch one commit ahead."""
+    prod = _setup_product_repo(tmp)
+    env = _hermetic_env(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+    def g(*a):
+        subprocess.run(["git", "-C", str(prod), *a], env=env, capture_output=True, text=True, timeout=30)
+
+    g("branch", "-M", "main")
+    head = subprocess.run(["git", "-C", str(prod), "rev-parse", "HEAD"], env=env,
+                          capture_output=True, text=True, timeout=30).stdout.strip()
+    g("update-ref", "refs/remotes/origin/main", head)
+    g("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    g("checkout", "-q", "-b", "feature/x")
+    (prod / "g.txt").write_text("y\n")
+    g("add", ".")
+    g("commit", "-q", "-m", "work")
+    return prod
+
+
+def test_protected_branch_flow_registers_at_the_merge_and_never_at_the_branch_push():
+    """The whole branch -> PR -> merge flow through the real hook: pushing the PR branch registers
+    nothing (it never deploys), and merging the PR registers exactly the merge commit."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_protected_flow_repo(Path(td))
+        d = _fake_gh(Path(td), _merged_218())
+        _seed_in_flight(repo, "zeta", "sess-flow-1", "g-115-6625-t")
+        pd = _to_bash_path(prod)
+        _run_hook(repo, _payload(f"git -C {pd} push origin feature/x", prod, sid="sess-flow-1"),
+                  MIND_AGENT="zeta", **_gh_env(d))
+        assert _entries(repo) == [], "a push of the PR branch must not register (check: no phantom entry)"
+        subprocess.run(["git", "-C", str(prod), "checkout", "-q", "main"], env=_hermetic_env(),
+                       capture_output=True, timeout=30)
+        _run_hook(repo, _payload("gh pr merge 218 --merge", prod, sid="sess-flow-1"),
+                  MIND_AGENT="zeta", **_gh_env(d))
+        rows = _entries(repo)
+        assert [(e["sha"], e["goal_id"]) for e in rows] == [(_MERGE_SHA, "g-115-6625-t")], rows
+
+
+def test_dry_run_push_no_longer_ends_the_hook_before_a_merge_in_the_same_command():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        d = _fake_gh(Path(td), _merged_218())
+        pd = _to_bash_path(prod)
+        _run_hook(repo, _payload(f"git -C {pd} push --dry-run; gh pr merge 218 --merge", prod),
+                  MIND_AGENT="zeta", **_gh_env(d))
+        rows = _entries(repo)
+        assert [e["sha"] for e in rows] == [_MERGE_SHA], f"the dry-run push must add nothing: {rows}"
+
+
+def test_hook_hot_path_spawns_no_python_for_unrelated_commands():
+    """The hook runs on EVERY Bash call (). The raw pre-filter is the whole budget: a command with
+    neither token must leave before the first python3, and the merge token must get past it."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        repo = _setup_mind_repo(Path(td))
+        prod = _setup_product_repo(Path(td))
+        shim = Path(td) / "logshim"
+        shim.mkdir()
+        py = shim / "python3"
+        py.write_text('#!/usr/bin/env bash\necho "$1" >> "$PYLOG"\n' f'exec "{sys.executable}" "$@"\n')
+        py.chmod(0o755)
+        log = Path(td) / "py.log"
+        env = {"PYLOG": str(log), "PATH": str(shim) + os.pathsep + os.environ["PATH"],
+               **_gh_env(_fake_gh(Path(td), {}))}   # the merge control must not reach the real gh
+
+        def spawns(cmd):
+            log.write_text("")
+            _run_hook(repo, _payload(cmd, prod), MIND_AGENT="zeta", **env)
+            return len([l for l in log.read_text().splitlines() if l.strip()])
+
+        for cmd in ("ls -la", "git status", "gh pr view 218", "gh pr list --state merged"):
+            assert spawns(cmd) == 0, f"{cmd!r} reached python3: the hot-path pre-filter is gone"
+        assert spawns("gh pr merge 218 --merge") >= 1, "control: the merge token never got past the pre-filter"
 
 
 if __name__ == "__main__":

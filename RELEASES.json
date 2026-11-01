@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.107",
+    "previous_version": "2.12.106",
+    "date": "2026-11-01",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "17 framework commits past v2.12.106 (38 files under core, .claude and mind_api: 2093 insertions, 178 deletions; deploy obligation registered at a merged gh pr merge g-115-6625, stdin bounds for seven hook entry points g-115-8899, studio-session defer recheck g-115-8703, inbound-drain '+' key g-374-1064, goal-eligible refuses a goal id as the skill g-375-234, strategic-scan S4.5 restore g-115-13756). Deployment-shaped gate at e0cf94493d, scoped to 191 test files (run-scoped-suite --since v2.12.106: 16 changed code files, 0 unmapped, 10.0% of 1906; the 13 changed test files are inside it): CONTROL 4/4, 5 red of 4039 tests (3 skipped, NOT run). The same 5 ids are red solo at the v2.12.106 tag and all 5 test files are unchanged since it: 0 new reds. Owners by name: g-115-13797, g-115-8300, g-115-8407; two reds (the honor-banner bare-qualified-tag test and the retire-release-claim cross-lane test) have no owner by name and are filed after the cut. Invisible leg 81/83: the 2 reds (test_guardrails_update_field_argv.sh 36 passed 21 failed; test_runner_dead_check.sh 4 passed 5 failed) read the same counts as the v2.12.106 cut and none of their subjects changed in the range. Pre-cut rails: full-tree domain-leak CLEAN, MODE-STRIP net test 0 left-only. Preflight exit 2 against staging frozen at the v2.12.106 plant (PR 118): 2972 flagged paths, all SEED_MOTION, 0 AUTHORED (deploy-detect-hook.sh is byte-equal to the seed transform of its v2.12.106 blob; coach-mind.yaml is repo-frozen); a negative control on a scratch clone read AUTHORED 9 at rc 2; nothing to back-port. Gap between the tested ref and the cut: 4 commits, 19 files, all under agents/.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.106",
     "previous_version": "2.12.105",
     "date": "2026-10-31",

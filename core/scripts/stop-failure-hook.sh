@@ -12,10 +12,13 @@
 
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
+source "$CORE_ROOT/scripts/_hook_stdin.sh"
 cd "$PROJECT_ROOT"
 
 # --- Read stdin ---
-STDIN_JSON=$(cat)
+# Bounded (, rb-1568). The StopFailure grant is 5 s, so the ceiling is 3: the trip path (two python spawns and the housekeeping
+# loop below) still fits inside the grant. On a trip STDIN_JSON is empty: no SID, no agent, no crash marker.
+hook_stdin_read STDIN_JSON 3
 
 # --- Resolve agent (same pattern as stop-hook.sh) ---
 HOOK_SID=$(printf '%s' "$STDIN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null || echo "")

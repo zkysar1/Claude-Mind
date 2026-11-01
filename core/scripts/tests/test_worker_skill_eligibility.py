@@ -656,6 +656,30 @@ def test_role_flag_must_precede_the_remainder_skill_arg(capsys):
         "a swallowed --role must surface as UNDETERMINED, never as `eligible`")
 
 
+@pytest.mark.parametrize("argv", [
+    ["goal-eligible", "--role", "any", "--source", "world", "g-123-4567"],  # flags first
+    ["goal-eligible", "g-123-4567", "--role", "any"],                       # trailing flag
+])
+def test_goal_id_in_the_skill_slot_is_a_usage_error_not_a_verdict(argv, capsys):
+    """MEASURED MISUSE (): a worker passed the goal's ID where the skill
+    goes, got `undetermined` about a skill no goal has, and released a
+    worker-doable goal on it. The id is refused with rc 2 and a usage line on
+    stderr, and nothing on stdout that a `$(...)` caller could read as a verdict."""
+    rc = we._main(argv)
+    out = capsys.readouterr()
+    assert rc == 2
+    assert out.out == ""
+    assert "SKILL field" in out.err and "g-123-4567" in out.err
+
+
+def test_CONTROL_the_same_goal_with_no_positional_is_still_undetermined(capsys):
+    """The control for the refusal above: a skill-less goal passes no positional
+    and still gets the fail-open `undetermined`, rc 0."""
+    rc = we._main(["goal-eligible", "--source", "world"])
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "undetermined"
+
+
 # ------------- wiring: Phase 1 must actually CALL the role gate -------------
 #
 # guard-1943: pinning the writer says nothing about the wiring. `goal_eligibility`

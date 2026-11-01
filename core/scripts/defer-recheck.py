@@ -19,6 +19,12 @@ the defer condition. Currently handles:
       structurally correct: re-runs each sweep against current state, so
       a defer that doesn't clear today auto-clears the moment external
       state advances to satisfy the condition. (g-115-342, iter-114)
+  (d) "precondition_unmet: [roblox_]studio_session_required" — a session
+      requirement is satisfied on a runner whose local-paths.conf declares the
+      studio-session capability: the sweep stamps the goal's requires_capability
+      (so only such runners select it), then clears the defer. Every other
+      runner leaves it in place and says why; a keystroke/player-input marker
+      keeps it user-only everywhere. (g-115-8703)
 
 Eligibility (added g-001-193, 2026-04-27): goals with `deferred_until` set
 are SKIPPED regardless of defer_reason narrative. Rationale: deferred_until
@@ -82,6 +88,7 @@ import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 # when _paths.py gains new resolution rules.
 from _paths import WORLD_DIR
 from _fileops import locked_append_jsonl
+from _runner_capabilities import goal_required_capabilities, load_runner_capabilities
 
 
 # --- Metrics logging (rb-468 / guard-389 — defer-false-positive rate) -------
@@ -178,9 +185,16 @@ _GID_RE = re.compile(r"g-\d+-\d+(?:-[a-z])?", re.IGNORECASE)  # suffix load-bear
 #             field consumed by goal-selector. Reporting a recognized
 #             pattern surfaces the migration recommendation; auto-clearing
 #             would short-circuit the structural fix.
-#   STUDIO:   "precondition_unmet: domain_session_required" —
-#             RECOGNIZED-ONLY. External user-action gate; cannot auto-clear.
-#             Aggregates count for batched-notification routing.
+#   STUDIO:   "precondition_unmet: [roblox_]studio_session_required" — a session
+#             requirement SATISFIED on a runner providing the studio-session
+#             capability and RECOGNIZED-ONLY everywhere else (user-action gate;
+#             aggregates count for batched-notification routing). The capability
+#             is a per-box declaration, never probed
+#             (_runner_capabilities.NEVER_AUTO_PROVIDED), so only a box whose
+#             local-paths.conf asserts it clears these ().
+#             "domain_session_required" has no capability behind it and stays
+#             recognized-only. A defer naming a keystroke/player-input marker
+#             stays user-only on every box (gates.capability markers).
 PRECON_ELAPSED_RE = re.compile(
     r"precondition_unmet:\s*(\d+(?:\.\d+)?)h_elapsed_since_(g-\d+-\d+)(?:_\w+)?",
     re.IGNORECASE,
@@ -190,9 +204,12 @@ PRECON_TIMEGATE_RE = re.compile(
     re.IGNORECASE,
 )
 PRECON_STUDIO_RE = re.compile(
-    r"precondition_unmet:\s*(domain_session_required|domain_session_required)",
+    r"precondition_unmet:\s*((?:roblox_)?studio_session_required|domain_session_required)",
     re.IGNORECASE,
 )
+# The runner capability that satisfies a studio session requirement. Declaration-
+# only, never probed: see _runner_capabilities.NEVER_AUTO_PROVIDED.
+STUDIO_SESSION_CAPABILITY = "studio-session"
 
 # : Studio source freshness pattern. Recognizes defers whose
 # precondition is "Studio has sync'd Lua post-<dep-commit>" — typically with
@@ -353,21 +370,70 @@ def _try_precon_timegate(reason: str) -> dict | None:
                        f"field (g-001-193 finding)")}
 
 
-def _try_precon_studio(reason: str) -> dict | None:
-    """Pattern (c) — precondition_unmet: domain_session_required.
+def _has_keystroke_marker(reason: str) -> bool:
+    """True when the defer text names a keystroke / player-input gate.
 
-    External user-action requirement (user must open the studio application and
-    invoke the smoke test). Cannot auto-clear. Recognized-only so the
-    sweep classifies these distinctly from "no recognized dependency
-    pattern" and the caller can aggregate count for batched-notification
-    routing when 3+ accumulate (per studio-verify-queue protocol).
+    Asks gates.capability's own classifier, the single source of the keystroke
+    split, so retiring that split (g-115-12250) moves this handler by the same
+    edit instead of leaving a second marker list behind. A classifier that cannot
+    run reads as True: clearing a user-only gate wrongly is the unsafe direction,
+    a missed clear is the status quo (cf. _read_archived_goals).
+    """
+    try:
+        from gates.capability import _classify_session_requirement
+        return _classify_session_requirement("", reason) == "user_keystroke_required"
+    except Exception as e:
+        print(f"[defer-recheck] WARN: keystroke classifier unavailable ({e}); "
+              f"treating the studio defer as keystroke-gated", file=sys.stderr)
+        return True
+
+
+def _try_precon_studio(reason: str, runner_caps=None) -> dict | None:
+    """Pattern (c) — precondition_unmet: [roblox_]studio_session_required.
+
+    A session requirement is a property of the RUNNER: satisfied on the box that
+    holds the live session, a user-action gate everywhere else (g-115-8703).
+    `runner_caps` is the capability set the runner provides
+    (_runner_capabilities.load_runner_capabilities); None reads as lacking.
+
+      * runner provides studio-session and the defer names no keystroke marker ->
+        clear, and ask the caller to stamp requires_capability so only runners
+        providing it select the goal afterwards;
+      * runner provides it but the defer names a keystroke/player-input gate ->
+        skipped, user-only (g-115-12250 owns retiring that half);
+      * runner lacks it, or the token is domain_session_required (no capability
+        behind it) -> skipped. Recognized-only so the sweep classifies these
+        distinctly from "no recognized dependency pattern" and the caller can
+        aggregate count for batched-notification routing when 3+ accumulate (per
+        studio-verify-queue protocol).
     """
     m = PRECON_STUDIO_RE.search(reason)
     if not m:
         return None
-    return {"action": "skipped",
-            "reason": ("precon_studio: domain_session_required — user-action "
-                       "gate, queue for batched smoke test (no auto-clear)")}
+    token = m.group(1).lower()
+    if token == "domain_session_required":
+        return {"action": "skipped",
+                "reason": ("precon_studio: domain_session_required — user-action "
+                           "gate, queue for batched smoke test (no auto-clear)")}
+    have = ",".join(sorted(runner_caps or ())) or "none"
+    if STUDIO_SESSION_CAPABILITY not in (runner_caps or ()):
+        return {"action": "skipped",
+                "reason": (f"precon_studio: {token} — user-action gate on this runner: it "
+                           f"does not provide {STUDIO_SESSION_CAPABILITY} (runner has: {have}); "
+                           f"queue for batched smoke test, or a box declaring "
+                           f"RUNNER_CAPABILITIES_PROVIDES={STUDIO_SESSION_CAPABILITY} clears it "
+                           f"(no auto-clear here)")}
+    if _has_keystroke_marker(reason):
+        return {"action": "skipped",
+                "reason": (f"precon_studio: {token} — runner provides "
+                           f"{STUDIO_SESSION_CAPABILITY} but the defer names a keystroke/"
+                           f"player-input gate (or the classifier could not run): user-only, "
+                           f"no auto-clear")}
+    return {"action": "clear",
+            "reason": (f"precon_studio: {token} — runner provides "
+                       f"{STUDIO_SESSION_CAPABILITY} (runner has: {have}); session "
+                       f"requirement satisfied on this box"),
+            "stamp_capability": STUDIO_SESSION_CAPABILITY}
 
 
 def _try_precon_studio_source(reason: str, by_id: dict) -> dict | None:
@@ -634,7 +700,7 @@ def _try_precon_jsonpath(reason: str) -> dict | None:
             "reason": f"precon_jsonpath: {path}={actual} does not satisfy {op}{expected} (source={src_or_err})"}
 
 
-def _try_new_patterns(reason: str, by_id: dict) -> dict | None:
+def _try_new_patterns(reason: str, by_id: dict, runner_caps=None) -> dict | None:
     """Try all five narrative-pattern handlers in priority order.
 
     g-115-340 added precon_elapsed/precon_timegate/precon_studio.
@@ -647,8 +713,9 @@ def _try_new_patterns(reason: str, by_id: dict) -> dict | None:
     specific check first prevents a false skip via the broader handler.
     precon_elapsed is the cheapest auto-clear path (no external probe);
     the others are state-dependent (timegate is recognize-only;
-    studio is user-action; studio_source calls a probe; jsonpath reads
-    a file). Returns a dict with keys
+    studio clears only on a runner providing studio-session, g-115-8703 —
+    `runner_caps` is that runner's capability set; studio_source calls a
+    probe; jsonpath reads a file). Returns a dict with keys
     {action, reason, [dep_ids,] pattern} when any handler matches;
     None when none match (caller falls back to the "no recognized
     dependency pattern" skip).
@@ -665,7 +732,7 @@ def _try_new_patterns(reason: str, by_id: dict) -> dict | None:
     if r is not None:
         r["pattern"] = "precon_timegate"
         return r
-    r = _try_precon_studio(reason)
+    r = _try_precon_studio(reason, runner_caps)
     if r is not None:
         r["pattern"] = "precon_studio"
         return r
@@ -833,6 +900,28 @@ def _clear_defer(source, goal_id):
     return True, None
 
 
+def _stamp_capability(goal, token):
+    """Add `token` to the goal's requires_capability, keeping what it already has,
+    so only a runner providing it selects the goal once its defer is cleared
+    (g-115-8703).
+
+    Without the stamp, clearing a session-requirement defer from the box that
+    holds the session would expose the goal to every runner: a box lacking the
+    session would pick it up, defer it again, and the next sweep on the session
+    box would clear it again. Returns (ok, detail) like _clear_defer. The caller
+    skips a goal that already carries the token, and stamps BEFORE clearing, so a
+    failed stamp leaves the defer in place instead of the goal exposed to runners
+    that cannot execute it.
+    """
+    have = sorted(goal_required_capabilities(goal))
+    try:
+        _rt.aspirations_update_goal(goal["id"], "requires_capability",
+                                    have + [token], source=goal["_source"])
+    except _rt.RtError as e:
+        return False, "requires_capability stamp failed: " + str(e.body or e)
+    return True, None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--max-age-hours", type=float, default=2.0,
@@ -847,6 +936,9 @@ def main():
                           "Pass empty string to disable."))
     args = ap.parse_args()
     metrics_path = _resolve_metrics_log(args.metrics_log)
+    # What THIS runner provides: a session requirement clears only where the
+    # capability is declared (). Same assembler as goal-selector.
+    runner_caps = load_runner_capabilities()
 
     # Build goal index for dependency lookup (both sources).
     all_goals = _read_goals("world") + _read_goals("agent")
@@ -928,7 +1020,7 @@ def main():
         if not dep_ids:
             # Try the three  precondition_unmet pattern handlers
             # before falling back to "no recognized dependency pattern".
-            new_match = _try_new_patterns(reason, by_id)
+            new_match = _try_new_patterns(reason, by_id, runner_caps)
             if new_match is not None:
                 if new_match["action"] == "clear":
                     entry = {"goal_id": g["id"], "source": g["_source"],
@@ -936,9 +1028,20 @@ def main():
                              "dep_ids": new_match.get("dep_ids", []),
                              "action": "would_clear",
                              "pattern": new_match["pattern"]}
+                    stamp = new_match.get("stamp_capability")
+                    if stamp and stamp in goal_required_capabilities(g):
+                        stamp = None  # already tagged: nothing to write
+                    if stamp:
+                        entry["stamp_capability"] = stamp
                     would_clear.append(g["id"])
                     if args.apply:
-                        ok, clear_error = _clear_defer(g["_source"], g["id"])
+                        # Stamp BEFORE clearing: a failed stamp leaves the defer in
+                        # place, while a cleared-but-unstamped goal is exposed to
+                        # runners that cannot execute it.
+                        ok, clear_error = (_stamp_capability(g, stamp) if stamp
+                                           else (True, None))
+                        if ok:
+                            ok, clear_error = _clear_defer(g["_source"], g["id"])
                         entry["action"] = "cleared" if ok else "clear_failed"
                         if not ok:
                             # Surface the daemon body, not just a count (rb-10397).
@@ -1076,6 +1179,10 @@ def main():
         "archive_indexed": sum(1 for v in dep_origin.values() if v == "archive"),
         "archive_read_failed": archive_read_failed,
         "metrics_log": str(metrics_path) if metrics_path else None,
+        # The vantage this run swept from: a session-requirement defer left in
+        # place on a box without studio-session is that box's gap, not a stuck goal
+        # ().
+        "runner_capabilities": sorted(runner_caps),
     }
 
     if args.output == "human":

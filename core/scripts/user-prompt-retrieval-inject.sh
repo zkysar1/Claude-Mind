@@ -31,7 +31,9 @@
 # The user's text is NEVER shell-interpolated (guard-165 class): it travels
 # via env into python and via argv-list into subprocess.
 trap 'exit 1' ERR
-stdin_payload="$(cat)" || exit 1
+# Bounded stdin (, rb-1568). The grant is 25 s; a trip leaves the payload empty, which the python below skips silently (exit 0).
+source "$(cd "$(dirname "$0")" && pwd)/_hook_stdin.sh"
+hook_stdin_read stdin_payload 8
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 
 JSON_PAYLOAD="$stdin_payload" SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)" \

@@ -354,7 +354,7 @@ def _recorder_repo(tmp_path: Path) -> Path:
     core = repo / "core" / "scripts"
     core.mkdir(parents=True)
     (repo / ".claude").mkdir()
-    for name in ("uncommitted-edits-record.sh", "_paths.sh", "_python_launcher.sh"):
+    for name in ("uncommitted-edits-record.sh", "_paths.sh", "_python_launcher.sh", "_hook_stdin.sh"):
         dst = core / name
         dst.write_bytes((CORE_SCRIPTS / name).read_bytes())
         dst.chmod(0o755)

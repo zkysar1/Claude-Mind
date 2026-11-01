@@ -16,6 +16,7 @@
 # processed. The hook returns 0 unconditionally.
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
+source "$(cd "$(dirname "$0")" && pwd)/_hook_stdin.sh"
 
 # Capture stdin once. The heredoc form below would otherwise redirect stdin
 # to the heredoc CONTENT (the python source), losing the JSON payload from
@@ -23,7 +24,9 @@ source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 # fails with "Expecting value: line 1 column 1 (char 0)" and the
 # 2>/dev/null || true fail-open mask makes the failure silent.
 # See guard-536 for the pattern.
-stdin_payload="$(cat)"
+#
+# Bounded (, rb-1568): the grant is 15 s. A trip leaves the payload empty and the python below exits 0 on an empty payload.
+hook_stdin_read stdin_payload 8
 
 # Single-pass parse + record. Filters by expansion_type=="slash_command"
 # (ignores mcp_prompt expansions and other future expansion types).

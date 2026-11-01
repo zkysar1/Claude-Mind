@@ -431,7 +431,7 @@ def _setup_full_record_env(tmp: Path) -> Path:
     core_scripts = repo / "core" / "scripts"
     # Copy the real scripts + helpers. _paths.sh anchors via BASH_SOURCE so
     # placing it in repo/core/scripts/ makes PROJECT_ROOT resolve to `repo`.
-    for fname in ("uncommitted-edits-record.sh", "_paths.sh", "_python_launcher.sh"):
+    for fname in ("uncommitted-edits-record.sh", "_paths.sh", "_python_launcher.sh", "_hook_stdin.sh"):
         src = CORE_SCRIPTS / fname
         dst = core_scripts / fname
         dst.write_bytes(src.read_bytes())

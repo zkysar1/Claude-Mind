@@ -218,14 +218,70 @@ class CoreDefaultSlotDeclines(unittest.TestCase):
             self.assertTrue(payload["not_a_vessel"])
             self.assertIn("no spool dir", payload["reason"])
 
-    def test_instance_token_is_split_on_the_left_half(self):
-        """`<envId>+<instance>` addresses a PER-ENVIRONMENT spool."""
+    # ── Which directory a key drains () ───────────────────────────
+    # `<owner>+<instance>` names ONE instance's own spool. The left half is the owner, which has
+    # no spool, so the old left-half derivation sent every instance to a directory that did not
+    # exist. Each case below puts a record in the dirs a wrong derivation would read, so a drain
+    # of the wrong one shows in the records it lists, not only in the dir name it reports.
+
+    def _spool(self, td, *dirs):
+        root = Path(td) / "spool"
+        for d in dirs:
+            (root / d / "inbound").mkdir(parents=True)
+            (root / d / "inbound" / f"20261031T000000-{d}.json").write_text(
+                json.dumps({"kind": "directive", "environmentKey": d, "text": f"record for {d}",
+                            "queued_at": "2026-10-31T00:00:00Z", "source": "test"}),
+                encoding="utf-8")
+        return root
+
+    def _drain(self, td, key, root):
+        # INBOUND_DIRECTIVE_ASP_ID short-circuits the aspiration resolver, so no case can
+        # mint into a real queue; the drain stays a dry run (no --apply), so no record moves.
+        return self._run({"INBOUND_ENVIRONMENT_KEY": key, "INBOUND_SPOOL_ROOT": root.as_posix(),
+                          "INBOUND_DIRECTIVE_ASP_ID": "asp-test",
+                          "INBOUND_ENV_LOCAL": (Path(td) / ".env.local").as_posix()})
+
+    def test_a_plus_key_drains_its_own_dir_and_no_other(self):
+        """The owner's dir and a sibling instance's dir both hold a record; neither is read."""
         with tempfile.TemporaryDirectory() as td:
-            (Path(td) / "env-a").mkdir()
-            p = self._run({"INBOUND_ENVIRONMENT_KEY": "env-a+char7", "INBOUND_SPOOL_ROOT": td})
+            root = self._spool(td, "acct-a", "acct-a+char7", "acct-a+char8")
+            p = self._drain(td, "acct-a+char7", root)
             self.assertEqual(p.returncode, 0, p.stderr)
-            # Past every guard, so it reached the engine rather than declining.
-            self.assertNotIn("not_a_vessel", p.stdout)
+            envs = json.loads(p.stdout)["environments"]
+            self.assertEqual([e["environment"] for e in envs], ["acct-a+char7"])
+            self.assertEqual([r["file"] for r in envs[0]["records"]],
+                             ["20261031T000000-acct-a+char7.json"])
+
+    def test_a_plus_key_never_falls_back_to_its_left_half(self):
+        """NEGATIVE CONTROL for the case above. The owner's dir exists and the instance has
+        none: the old derivation reached the engine through the owner's dir. Now the drain
+        declines, names the key it looked for, and the owner's record is not read."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._spool(td, "acct-a")
+            payload = json.loads(self._drain(td, "acct-a+char7", root).stdout)
+            self.assertTrue(payload.get("not_a_vessel"), payload)
+            self.assertIn("no spool dir", payload["reason"])
+            self.assertIn("acct-a+char7", payload["reason"])
+
+    def test_a_key_without_a_plus_drains_that_dir_as_before(self):
+        """The legacy per-environment shape is unchanged, and does not sweep the instance dirs
+        that share its prefix."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._spool(td, "env-a", "env-b", "env-a+char7")
+            p = self._drain(td, "env-a", root)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            envs = json.loads(p.stdout)["environments"]
+            self.assertEqual([e["environment"] for e in envs], ["env-a"])
+            self.assertEqual([r["file"] for r in envs[0]["records"]],
+                             ["20261031T000000-env-a.json"])
+
+    def test_a_key_that_starts_with_a_plus_is_malformed(self):
+        """An empty owner names nothing; it must not become the dir `+char7`."""
+        with tempfile.TemporaryDirectory() as td:
+            root = self._spool(td, "+char7")
+            payload = json.loads(self._drain(td, "+char7", root).stdout)
+            self.assertTrue(payload.get("not_a_vessel"), payload)
+            self.assertIn("malformed", payload["reason"])
 
 
 if __name__ == "__main__":
