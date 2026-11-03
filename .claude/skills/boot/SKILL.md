@@ -116,9 +116,10 @@ Non-blocking check for secrets/credentials availability. Never aborts boot.
 When a missing credential is detected, create an `user_action` goal if one doesn't already exist:
 
 ```
-Bash: load-aspirations-compact.sh → IF path returned: Read it (compact data has IDs, titles — no descriptions/verification)
-Check for existing goals mentioning the key name
-IF no existing goal for this key:
+# Live store, open goals only (a completed goal = key went missing again), never the bounded compact summary (g-115-6720)
+Bash: aspirations-query.sh --title-contains "{KEY_NAME}" --goal-status pending,in-progress,blocked,candidate
+Bash: the same query with --description-contains "{KEY_NAME}"
+IF neither returns a goal for this key:
   Add goal to the infrastructure aspiration (or first active aspiration):
     title: "Add {KEY_NAME} to .env.local"
     description: "Add {KEY_NAME}={value} to .env.local. See .env.example for details."
@@ -212,10 +213,8 @@ IF agents/<agent>/session/handoff.yaml EXISTS (auto-continuation / inline restar
             IF array is non-empty (missing keys exist):
                 Output: "ENV: Missing credentials: {list}"
                 For each missing key:
-                    Bash: load-aspirations-compact.sh → IF path returned: Read it
-                    (compact data has IDs, titles — no descriptions/verification)
-                    Check if user goal already exists for this key
-                    IF no existing goal mentions this key:
+                    Bash: the two Phase -0.5 "Goal creation for missing credentials" queries for {KEY_NAME}
+                    IF neither returns a goal for this key:
                         Add goal to first active aspiration via aspirations-add-goal.sh:
                             (follow Phase -0.5 "Goal creation for missing credentials" schema)
             ELSE:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
+# IRREDUCIBLY LOCAL -- per-tool-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here. The one exception is the single loopback hop to the already-running daemon that core/scripts/_hook_eval.sh tries before the body below (, owner decision c142, hook-tax plan section 8): it never spawns the daemon, and any failure runs this file's original body unchanged.
 # PostToolUse[Read] hook — record file reads into context-reads tracker.
 # Reads JSON from stdin (tool_input.file_path), records if in scope.
 # Ranged reads (offset/limit/pages) ARE recorded, flagged --partial ().
@@ -9,6 +9,14 @@
 # them visible to that advisory while invisible to the BLOCKING dedup gate; see
 # PARTIAL_PREFIX in context-reads.py for why that split is load-bearing.
 set -euo pipefail
+
+# Daemon fast path ( u22): one loopback call BEFORE anything else. The daemon records the read with the same engine
+# (core/scripts/context_reads.py) the script below ends in, and answers 200 only when it did. On any other outcome (daemon down,
+# timeout, a call it declines, a token configured, flag off) the body below runs exactly as it always did, on the same stdin.
+# HOOKS_DAEMON_ENABLED=0 turns the hop off. Contract and the one-hop limit: core/scripts/_hook_eval.sh.
+if [ "${HOOKS_DAEMON_ENABLED:-1}" != 0 ]; then
+    source "${BASH_SOURCE[0]%/*}/_hook_eval.sh" 2>/dev/null && hook_eval_try context-reads-record PostToolUse && exit 0
+fi
 
 # Payload front-end ( u10): _hook_payload.sh reads the common payload in bash, so the interpreter that json.load-s stdin
 # below starts only for a payload it does not recognise (stdin is then put back and that line runs exactly as it always did).

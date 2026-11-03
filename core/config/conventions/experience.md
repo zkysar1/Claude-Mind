@@ -62,6 +62,54 @@ The LLM NEVER reads or edits experience JSONL files directly. All operations go 
 Scripts validate JSON schema before writing. On validation failure: exit non-zero with error.
 All backed by `core/scripts/experience.py` (Python 3, stdlib only).
 
+## Registering a Relayed Record (post-merge, g-115-11292)
+
+A Body that does not hold an agent's live runner claim cannot append to that agent's
+`experience.jsonl` (`no_claim`: the write fence refuses it), so the record it writes reaches the
+claim-holder as an `.md` file through git and has no index row until something makes one.
+`experience-reconcile.py --post-merge` is that step, run by the integrate path rather than by a goal.
+
+**Trigger.** `iteration-push.sh` runs `experience-reconcile.py --post-merge --apply --repo <repo>
+--watermark <GITDIR>/iteration-push-experience-reconcile-watermark` right after the store-regression
+scan, on every call that is neither `--dry-run` nor a cron tick: after the integrate, and on the exits
+where the integrate deferred or conflicted (the step reads `watermark..HEAD` and needs nothing from the
+merge). Fail-open: a script that cannot run is logged (`experience-reconcile: could not run (rc=N)`)
+and never blocks the integrate or the push.
+
+**What it examines.** Only the `exp-*.md` files git ADDED under an agent's `experience/` dir between
+the watermark commit and `HEAD`; it never lists the directory. The legacy backlog is therefore out of
+its reach (measured by dry-run, 2026-10-31, five agents: 336/164, 135/65, 54/10, 137/68, 113/55
+orphan/recoverable `.md`), and registering it would re-stamp `created` to now on months-old traces. That
+stays a manual `experience-reconcile.py [--apply]` sweep.
+
+**Gates (all in the script; the shell wrapper adds none).**
+1. Not a worker Body: its fork `working-memory.yaml` exists, so the script is silent (the worker
+   partition of `experience-add.sh`, g-306-418).
+2. Only agents this box holds the live runner claim for, decided by
+   `owncloud_sync._owned_agents_with_provenance()`, the call the write fence itself uses, so the two cannot
+   disagree. Only provenance `live-claims` proves anything. `local-backend` is "not held" (no fence, so no
+   relay to repair). `transient-error` and `unknown-machine` are "unproven": the pass says so and does not
+   move the watermark.
+3. Orphans only. The missing-`.md` and stem-mismatch branches never run here (an `.md` may simply not
+   have arrived yet); a record whose front matter cannot be recovered is deferred to
+   `core/logs/experience-reconcile-defer-<agent>.jsonl`, not guessed.
+4. Orphan means in NEITHER index, `experience.jsonl` or `experience-archive.jsonl` (g-115-4570).
+5. One local lock beside the watermark (stale after 300 s), so a reducer and an assistant seat on one
+   box cannot register the same arrival twice: this path routes around the daemon's duplicate-id 409.
+
+**The watermark** is a commit sha in a file under `.git`. A clone's first call seeds it at the `HEAD` it
+sees and says so (`watermark seeded at <sha>; arrivals before it are not examined`). After that it moves
+only past a pass that examined its whole range: an unproven claim, a failed append or a held lock leaves it,
+and the next call retries the same range. A watermark that no longer resolves (history rewritten) is reset
+with a `WARN` naming the commit.
+
+**Reading the log.** Quiet when nothing needs saying. Otherwise `experience-reconcile: <agent>: N new
+experience .md in <base>..<head>: registered R, deferred D, already archived-indexed A`, then one
+`registered <id>` line per record (first eight). Confirm with `experience-read.sh --id <id>`.
+
+**By hand.** `py -3 core/scripts/experience-reconcile.py --post-merge --repo . --watermark <file>` is a
+dry-run that writes and seeds nothing; add `--apply` to write.
+
 ## Temporal Credit Fields (MR-Search)
 
 Experience records support temporal credit propagation — when a later goal succeeds because of an earlier goal's research, the earlier experience gets credit. Inspired by MR-Search's discounted temporal credit: `A_{i,n} = Σ γ^(n'-n) × r̃_{i,n'}`.

@@ -191,9 +191,8 @@ Edit meta/meta.yaml: update overall_imp_k (rolling avg), last_session_imp_k, ses
 
 ```
 IF stop_mode != true:
-    Bash: load-aspirations-compact.sh → IF path returned: Read it
-    Filter goals where participants contains "user" and status != "completed"
-    IF any: output visible recap with goal IDs and titles
+    Bash: open-user-goals.sh   # LIVE store, open statuses; the compact summary is bounded (g-115-13848)
+    IF count > 0: output visible recap with goal IDs and titles   # rc != 0 = unavailable, never 0
     Store count for handoff
 ```
 

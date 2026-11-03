@@ -32,8 +32,18 @@ subject, shared entity ids (goal/guard/rb/pq ids), or a body-fingerprint
 overlap all count. False positives cost one suppressed email that is still
 recorded and re-routable; false negatives are exactly the complaint.
 
+A producer that can state the EXACT identity of its notice says so instead
+(g-115-13510): a send may carry a match key and a repeat window. Two rows that
+both carry a key are the same notice if and only if the keys are equal -- the
+fuzzy legs are not consulted, because they cannot see what the producer's own
+structure sees (two alerts whose first 400 body characters are the same
+paragraph, naming different accounts). A row without a key is matched the old
+way, so every row already on the ledger keeps its meaning. The key is stored as
+a digest, never as the producer wrote it.
+
 Windows: blocker 24h (a persistent outage may re-alert daily), everything
 else 7 days (a question asked once a week is one question, not three).
+A producer may shorten the window for its own notice, never lengthen it.
 
 PII: the recipient is the user's PERSONAL address (guard-4061) -- the ledger
 stores it in SHAPE only (o***@e***.com), never in full.
@@ -116,6 +126,11 @@ DIGEST_CATEGORIES = frozenset({"user-digest"})
 SUBJECT_JACCARD = 0.6
 BODY_JACCARD = 0.7
 BODY_FP_CHARS = 400
+# A producer may shorten the window of its own notice (), never lengthen it,
+# and never below this floor: a window of 0 would switch the gate off for that producer
+# without the justification --allow-duplicate demands.
+MIN_DECLARED_WINDOW_HOURS = 1
+KEY_DIGEST_CHARS = 16
 
 _ID_RE = re.compile(r"\b(?:g-\d{1,3}-\d+|asp-\d+|guard-\d+|rb-\d+|pq-[a-z0-9-]+|sq-\d+|hyp-[a-z0-9-]+)\b", re.I)  # goal seq open-ended: guard-1161
 _STOP = {
@@ -379,12 +394,32 @@ def _board_outreach_rows(world: Path, since: datetime) -> list:
 # matching
 # --------------------------------------------------------------------------
 
-def window_for(category: str) -> timedelta:
-    return timedelta(hours=WINDOW_HOURS.get((category or "").lower(), WINDOW_HOURS["_default"]))
+def window_for(category: str, declared_hours: float | None = None) -> timedelta:
+    """The repeat window for a category; a producer's `declared_hours` may only SHORTEN it."""
+    base = timedelta(hours=WINDOW_HOURS.get((category or "").lower(), WINDOW_HOURS["_default"]))
+    if declared_hours is None:
+        return base
+    return min(base, timedelta(hours=max(declared_hours, MIN_DECLARED_WINDOW_HOURS)))
+
+
+def key_digest(raw) -> str:
+    """The stored and compared form of a producer's match key ('' when it gave none).
+
+    Hashed so the ledger -- which is synced fleet-wide and mirrored to peers -- never
+    carries what the producer put in the key (an identifier, an account name), and so a
+    key of any length compares in constant space."""
+    text = str(raw).strip() if raw is not None else ""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:KEY_DIGEST_CHARS] if text else ""
 
 
 def match_reason(cand: dict, subject_norm: str, subj_tokens: set, ids: set, body_fp: str,
-                 ids_all: set | None = None) -> str | None:
+                 ids_all: set | None = None, match_key: str = "") -> str | None:
+    # A producer-stated identity decides on its own (). It binds only when BOTH
+    # sides carry one: a row with no key predates the field (or its sender never stated
+    # one), so it is matched the old way below and keeps the meaning it always had.
+    cand_key = cand.get("match_key") or ""
+    if match_key and cand_key:
+        return "same match key" if match_key == cand_key else None
     # `ids` = identity (subject-sourced). `ids_all` = subject+body union, used
     # only for the weak leg below; defaults to `ids` so older callers behave as
     # if no body citations existed (conservative: fewer weak matches).
@@ -461,7 +496,8 @@ def match_reason(cand: dict, subject_norm: str, subj_tokens: set, ids: set, body
 
 def find_prior(subject: str, body: str, category: str, *, world: Path | None = None,
                now: datetime | None = None, exclude_suppressed: bool = True,
-               freshness: str | None = None) -> list:
+               freshness: str | None = None, match_key: str = "",
+               window_hours: float | None = None) -> list:
     world = Path(world or WORLD_DIR)
     # Pull the store copy before deciding (). A caller that already
     # refreshed passes its basis through so the fetch happens ONCE per decision;
@@ -470,7 +506,7 @@ def find_prior(subject: str, body: str, category: str, *, world: Path | None = N
     if freshness is None:
         freshness = refresh_ledger(world)
     now = now or _now()
-    since = now - window_for(category)
+    since = now - window_for(category, window_hours)
     subject_norm = normalize_subject(subject)
     subj_tokens = tokens(subject_norm)
     ids = identity_ids(subject)          # : subject-sourced identity
@@ -500,7 +536,7 @@ def find_prior(subject: str, body: str, category: str, *, world: Path | None = N
         if is_digest:
             why = "digest already sent this window"
         else:
-            why = match_reason(r, subject_norm, subj_tokens, ids, fp, ids_all)
+            why = match_reason(r, subject_norm, subj_tokens, ids, fp, ids_all, match_key)
         if why:
             hits.append({**{k: r.get(k) for k in ("id", "ts", "env", "agent", "category", "subject", "source", "goal_id")}, "why": why})
     hits.sort(key=lambda h: h.get("ts") or "", reverse=True)
@@ -514,7 +550,7 @@ def find_prior(subject: str, body: str, category: str, *, world: Path | None = N
 def build_record(*, agent: str, category: str, subject: str, body: str, goal_id: str = "",
                  transport: str = "", rc: int | None = None, to: str = "",
                  suppressed_duplicate_of: str = "", override_reason: str = "",
-                 env: str = "", now: datetime | None = None) -> dict:
+                 env: str = "", now: datetime | None = None, match_key: str = "") -> dict:
     now = now or _now()
     stamp = now.strftime("%Y%m%dT%H%M%S")
     digest = hashlib.sha1((subject or "").encode() + b"\0" + (body or "").encode()).hexdigest()
@@ -539,6 +575,8 @@ def build_record(*, agent: str, category: str, subject: str, body: str, goal_id:
         rec["suppressed_duplicate_of"] = suppressed_duplicate_of
     if override_reason:
         rec["duplicate_override_reason"] = override_reason[:300]
+    if match_key:
+        rec["match_key"] = match_key
     return rec
 
 

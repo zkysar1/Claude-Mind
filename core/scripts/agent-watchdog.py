@@ -57,6 +57,11 @@ Active probes:
     stale_hours old with framework commits past it on origin/main (g-115-11017).
     Files ONE fleet-wide Investigate goal per stalled tag and retires it when a
     newer tag lands; release-train-check.sh is the read-only re-measure.
+  - EvolutionCollisionProbe — hourly census of the merge-registered evolution
+    streams for revision_id families (rows sharing an id, distinct content)
+    with no rescue twin, which the next cross-box merge collapses to one row
+    (g-115-8256). Files ONE fleet-wide Investigate goal; reducer-only;
+    evolution_collision_census.py is the read-only re-measure.
 
 LOG FORMATS
 -----------
@@ -2180,6 +2185,482 @@ def mh_threshold() -> int:
         return 3
 
 
+class LockStaleBreakProbe(Probe):
+    """Own-cloud lock-lapse visibility ( outcome 3): counts the
+    `[lock-stale-break] victim=self` lines the lock backends write to
+    mind_api/state/spawn.log, so a lock storm is seen within a day. Before this
+    probe nothing read those lines: the finding goal measured 47, 16 and 19 of
+    them on three boxes with no reader. A holder that loses its lock mid-write
+    logs the line at release; a fenced write turns the lapse into a conflict
+    retry and an unfenced one into a lost update (fence audit:
+    audit-reports/g-115-11695/fence-audit-2026-10-31.md), so the count is the
+    one box-local signal that lapses are happening at all.
+
+    WHY IT READS INCREMENTALLY. spawn.log is a mixed, historical sink that
+    mirror_health.py declines to depend on, and the victim line carries no
+    timestamp, so a 24 h window cannot be read off the lines. The probe keeps the
+    byte offset it has consumed, counts only complete lines it has not yet seen,
+    and stamps each with the tick that first saw it. Each counted line is keyed
+    by (generation, byte offset) and the keys live in the saved state, so two
+    Bodies ticking one box, or a tick replayed from an older state file, count a
+    line once. The state file is box-local, and one box has one log. A line is
+    stamped by the tick that first saw it, so a probe that was not ticking for
+    days counts that backlog as one fresh window: a storm found late is reported,
+    at worst a stale one for a day, which the clear then retires.
+
+    WHY A ROTATION DOES NOT RESTART AT BYTE 0. cap_log_file (_paths.sh,
+    guard-586) rewrites spawn.log IN PLACE once it passes 10 MiB: it keeps the
+    last 2000 lines and appends a `log-cap: truncated` line. The kept lines are
+    the OLD file's tail, so lines this probe already counted sit in them; reading
+    the new file from byte 0 would count them again and stamp them fresh, and a
+    storm that ended days ago would come back for another 24 h. Everything after
+    the last cap marker was written after the rewrite, so the probe resumes there
+    (`_resume_offset`). The price is bounded and stated: victim lines written
+    between the previous tick and the rewrite sit inside the kept tail and are
+    not counted, one tick gap's worth once per cap. A truncation with no marker,
+    in the same file, resumes at its end for the same reason; a new file with no
+    marker is read from byte 0, because nothing in it was seen.
+
+    WHY A CONTROL TOKEN, AND WHAT IT PROVES. A count of zero is a reading only if
+    the matcher could have seen a line. `daemon-start:` is the prefix
+    mind-api-start.sh's `_log` puts on every line it writes into the same file
+    (177 to 332 per MiB window across this box's 3.66 MB log, measured
+    2026-11-01; the rarer `recycling` ran 13 to 45), so a log of >=
+    BLIND_MIN_BYTES that never shows it is a different file, a changed format or
+    a blanked one. That state is announced (lock_break_probe_blind) and the probe
+    then stops CLEARING: a zero taken blind is not a reading, and absence of
+    signal is not health (guard-980 class). It still FILES, because a line that
+    matched the marker is positive evidence whatever the control token says, so
+    blindness can cost a late clear and never a missed storm (guard-3618: the
+    existential branch needs one sighting, the universal one needs full reach).
+    The control proves the read path; the matcher is pinned by the test fixture
+    lines and by the writers' source.
+
+    TRANSITIONS (state-deduped, hysteresis so a count hovering at the edge does
+    not file and retire in turn):
+      - lock_break_storm (critical): the 24 h count reaches STORM_THRESHOLD.
+        Files ONE box-scoped Investigate goal, deduped by origin_signal. The
+        filer runs when the storm begins, whenever new lines arrive while it
+        holds, and on every tick after a failed attempt. It does not run on a
+        quiet tick of a holding storm: a storm's lines linger in the window for
+        a day, and a goal an investigator closed would otherwise be refiled one
+        tick later with no new evidence. The only thing carried between ticks is
+        that the last attempt FAILED (`file_pending`), never that a goal covers
+        the box: coverage is re-read from the store by the filer's dedup, which
+        is the cache MirrorWedgeProbe let go stale (g-115-7437).
+      - lock_break_storm_cleared (info): the count falls below CLEAR_BELOW.
+        Retires the goal this probe filed, as `skipped`. The close runs on every
+        tick below that level and is not gated on this probe's own state
+        (guard-3437: a state reset must not orphan a goal). It does not run
+        while the probe is blind.
+      - lock_break_probe_blind / lock_break_probe_sighted (info): the control
+        token is absent / has returned.
+
+    Worker-safe: it reads this box's log and keeps a BOX-scoped lease, the same
+    shape as MirrorWedgeProbe and GitDriftProbe, which are already in
+    WORKER_SAFE_PROBES.
+    """
+
+    name = "lock-stale-break"
+    MARKER = b"[lock-stale-break] victim=self"
+    CONTROL = b"daemon-start:"
+    # Written by cap_log_file (_paths.sh) as the LAST line of an in-place rewrite.
+    LOG_CAP_MARKER = b"] log-cap: truncated "
+    WINDOW_SECONDS = 24 * 3600
+    # 5 in 24 h. Measured storms ( names the boxes): one box logged 36
+    # lines in about 4.5 h and another 19 in 7 days, both above it; a third logged
+    # 16 over 19 days, on three nights at about 5 a night, which is at it. The
+    # quiet baseline read 2026-11-01 is 0 to 1 line per whole log on three other
+    # boxes. A starting value: every event payload carries the 24 h count, so it
+    # can be reset from data.
+    STORM_THRESHOLD = 5
+    # The storm ends below 2 (the quiet baseline above), not below the threshold,
+    # so a count of 4 then 5 then 4 is one episode and not three filings.
+    CLEAR_BELOW = 2
+    # One tick reads at most this much. A bigger backlog skips ahead to the last
+    # 16 MB and says so (skipped_bytes), because a tail capture that does not
+    # report itself makes the presence of an event a proxy for how much log
+    # accumulated (guard-6324). One box's whole log measured 4.8 MB.
+    MAX_SCAN_BYTES = 16 * 1024 * 1024
+    # 1 MiB without the control token cannot be chance when each MiB measured on
+    # this box holds 177 to 332 of it.
+    BLIND_MIN_BYTES = 1024 * 1024
+    MAX_SEEN = 2000
+    _KEY_RE = re.compile(rb"(?:lock_key|path)=(\S+)")
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.baselined = False
+        self.inode: Optional[int] = None
+        self.generation = 0
+        self.offset = 0
+        self.seen: list = []  # [[generation, line_offset, first_seen_epoch, lock_key], ...]
+        self.control_total = 0
+        self.scanned_total = 0
+        self.blind = False
+        self.storm = False
+        self.file_pending = False  # the last filing attempt FAILED: retry next tick
+
+    def _log_path(self) -> Path:
+        rt = os.environ.get("RUNTIME_DIR")
+        base = Path(rt) if rt else self.ctx.project_root_path / "mind_api" / "state"
+        return base / "spawn.log"
+
+    @staticmethod
+    def _read(path: Path, start: int, stop: int) -> bytes:
+        with open(path, "rb") as f:
+            f.seek(start)
+            return f.read(stop - start)
+
+    def _resume_offset(self, p: Path, size: int, in_place: bool) -> int:
+        """Where to resume in a file that was rotated or truncated under us (class
+        docstring, "WHY A ROTATION DOES NOT RESTART AT BYTE 0"): just after the
+        last cap marker if there is one, else the end of a file rewritten in
+        place, else the start of a new file. The marker is appended after the
+        rewrite, so a tick landing in the instant between the two sees an older
+        marker inside the kept tail and may recount from there: a window of
+        microseconds, once per cap."""
+        base = max(0, size - self.MAX_SCAN_BYTES)
+        try:
+            data = self._read(p, base, size)
+        except OSError:
+            return size if in_place else 0
+        i = data.rfind(self.LOG_CAP_MARKER)
+        if i >= 0:
+            le = data.find(b"\n", i)
+            return base + (le + 1 if le >= 0 else len(data))
+        return size if in_place else 0
+
+    def initialize(self) -> None:
+        self._baseline()
+
+    def _baseline(self) -> None:
+        """Starting reading at the CURRENT end of the log. Lines already there are
+        history, not a new storm (the watchdog convention: a first tick emits
+        nothing). A missing log leaves `baselined` False and check() retries."""
+        p = self._log_path()
+        try:
+            st = os.stat(p)
+            data = self._read(p, max(0, st.st_size - self.MAX_SCAN_BYTES), st.st_size)
+        except OSError:
+            return
+        self.inode = st.st_ino
+        self.offset = st.st_size
+        self.control_total = data.count(self.CONTROL)
+        self.scanned_total = len(data)
+        self.baselined = True
+
+    def check(self) -> list[Event]:
+        if not self.baselined:
+            self._baseline()
+            return []
+        p = self._log_path()
+        try:
+            st = os.stat(p)
+        except OSError:
+            return []  # no log, no signal: hold state
+        if st.st_ino != self.inode or st.st_size < self.offset:
+            # Rotated or truncated: its offsets, its control accounting and its
+            # dedupe keys start over, and reading resumes where nothing already
+            # counted can be read twice (_resume_offset).
+            in_place = st.st_ino == self.inode
+            self.generation += 1
+            self.inode = st.st_ino
+            self.control_total = 0
+            self.scanned_total = 0
+            self.offset = self._resume_offset(p, st.st_size, in_place)
+        now = time.time()
+        skipped = new_lines = read_bytes = 0
+        if st.st_size > self.offset:
+            start = self.offset
+            if st.st_size - start > self.MAX_SCAN_BYTES:
+                skipped = st.st_size - start - self.MAX_SCAN_BYTES
+                start = st.st_size - self.MAX_SCAN_BYTES
+            try:
+                data = self._read(p, start, st.st_size)
+            except OSError:
+                return []
+            # Only COMPLETE lines are consumed: a line still being written is
+            # re-read whole on the next tick instead of split across two.
+            cut = data.rfind(b"\n") + 1
+            if cut == 0 and len(data) >= self.MAX_SCAN_BYTES:
+                cut = len(data)
+            chunk = data[:cut]
+            read_bytes = len(chunk)
+            known = {(e[0], e[1]) for e in self.seen}
+            pos = 0
+            while True:
+                i = chunk.find(self.MARKER, pos)
+                if i < 0:
+                    break
+                ls = chunk.rfind(b"\n", 0, i) + 1
+                le = chunk.find(b"\n", i)
+                line = chunk[ls:le] if le >= 0 else chunk[ls:]
+                pos = le + 1 if le >= 0 else len(chunk)
+                key = (self.generation, start + ls)
+                if key in known:
+                    continue
+                m = self._KEY_RE.search(line)
+                self.seen.append([self.generation, start + ls, now,
+                                  m.group(1).decode("utf-8", "replace") if m else "?"])
+                known.add(key)
+                new_lines += 1
+            self.control_total += chunk.count(self.CONTROL)
+            self.scanned_total += len(chunk)
+            self.offset = start + cut
+        cutoff = now - self.WINDOW_SECONDS
+        self.seen = [e for e in self.seen if e[2] >= cutoff]
+        truncated = len(self.seen) > self.MAX_SEEN
+        if truncated:
+            self.seen = self.seen[-self.MAX_SEEN:]
+        n24 = len(self.seen)
+        by_key: dict = {}
+        for e in self.seen:
+            by_key[e[3]] = by_key.get(e[3], 0) + 1
+        top = dict(sorted(by_key.items(), key=lambda kv: (-kv[1], kv[0]))[:8])
+        payload = {
+            "victim_self_24h": n24, "new_this_tick": new_lines,
+            "threshold": self.STORM_THRESHOLD, "clear_below": self.CLEAR_BELOW,
+            "window_hours": self.WINDOW_SECONDS // 3600, "by_lock_key": top,
+            "log": str(p), "log_bytes": st.st_size, "read_bytes": read_bytes,
+            "skipped_bytes": skipped, "control_token": self.CONTROL.decode(),
+            "control_total": self.control_total, "scanned_total": self.scanned_total,
+            "seen_truncated": truncated,
+        }
+        events: list[Event] = []
+        blind_now = (self.scanned_total >= self.BLIND_MIN_BYTES
+                     and self.control_total == 0)
+        if blind_now != self.blind:
+            self.blind = blind_now
+            events.append(Event(
+                probe=self.name,
+                event="lock_break_probe_blind" if blind_now else "lock_break_probe_sighted",
+                severity="info", payload=payload,
+                summary=(f"lock-stale-break probe is BLIND: {self.scanned_total} bytes of "
+                         f"{p.name} read without the control token "
+                         f"'{self.CONTROL.decode()}' — a zero count is not a reading"
+                         if blind_now else
+                         f"lock-stale-break probe can see {p.name} again (control token "
+                         f"'{self.CONTROL.decode()}' x{self.control_total})"),
+            ))
+        # Blind stops the CLEAR below, never the filing here: a zero taken blind
+        # proves nothing, but a line that matched the marker is positive evidence.
+        if n24 >= self.STORM_THRESHOLD:
+            # File when the storm begins, when new lines arrive while it holds, and
+            # on every tick after a failed attempt. NOT on every tick: the lines of
+            # a storm that has ended linger in the window for a day, and a goal an
+            # investigator closed would be refiled a tick later with no new evidence.
+            # Nothing here remembers that a goal COVERS the box (that cache is what
+            # went stale in MirrorWedgeProbe): the filer re-reads coverage itself.
+            goal = {"filed": False, "goal_id": None, "error": "no new evidence"}
+            if not self.storm or new_lines or self.file_pending:
+                goal = self._file_storm_goal(payload)
+                self.file_pending = not (goal.get("filed") or goal.get("dedup"))
+            if not self.storm:
+                self.storm = True
+                events.append(Event(
+                    probe=self.name, event="lock_break_storm", severity="critical",
+                    payload={**payload, "goal": goal},
+                    summary=(f"lock STORM: {n24} lost-lock line(s) in {payload['window_hours']}h "
+                             f"on this box (>= {self.STORM_THRESHOLD}); "
+                             f"top: {next(iter(top), 'none parsed')} "
+                             f"({goal.get('goal_id') or goal.get('error')})"),
+                ))
+        elif n24 < self.CLEAR_BELOW and not self.blind:
+            closed = self._close_storm_goal(n24)
+            if self.storm or closed.get("closed"):
+                events.append(Event(
+                    probe=self.name, event="lock_break_storm_cleared", severity="info",
+                    payload={**payload, "closed": closed},
+                    summary=(f"lock storm cleared — {n24} line(s) in "
+                             f"{payload['window_hours']}h"
+                             + (f" ({closed.get('detail')})" if closed.get("detail") else "")),
+                ))
+            self.storm = False
+            self.file_pending = False
+        # Between CLEAR_BELOW and STORM_THRESHOLD: hold, so the count hovering at
+        # the edge neither files nor retires.
+        return events
+
+    def _origin_signal(self) -> str:
+        """Dedup key for this probe's goal. ONE builder, two callers (file and
+        close are the take and the release of one lease, guard-3419). BOX-scoped:
+        the log is box-local and a box-agnostic key would let one box's open goal
+        mask another box's storm."""
+        return (f"investigate:lock-stale-break-storm-"
+                f"{self.ctx.agent_name}-on-{_box_id()}")
+
+    def _file_storm_goal(self, payload: dict) -> dict:
+        """File one deduped Investigate goal. Fail-open ({filed: False, error})."""
+        origin_signal = self._origin_signal()
+        box = _box_id()
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            if pf.open_goal_exists(origin_signal, WORLD_DIR, self.ctx.agent_dir):
+                return {"filed": False, "dedup": True, "goal_id": None,
+                        "error": "open goal exists (dedup)"}
+            by_key = "; ".join(f"{k} x{n}" for k, n in payload["by_lock_key"].items()) \
+                or "none parsed"
+            body = {
+                "title": (f"Investigate: own-cloud lock lapses on {self.ctx.agent_name}'s box "
+                          f"[{box}] — holders are losing their locks mid-write"),
+                "priority": "MEDIUM",
+                "participants": ["agent"],
+                "description": (
+                    f"The watchdog lock-stale-break probe on {self.ctx.agent_name}'s box "
+                    f"[{box}] counted {payload['victim_self_24h']} "
+                    f"'[lock-stale-break] victim=self' line(s) in the last "
+                    f"{payload['window_hours']} h of {payload['log']} (storm level "
+                    f"{payload['threshold']}; by lock: {by_key}). The control token "
+                    f"'{payload['control_token']}' read {payload['control_total']} in "
+                    f"{payload['scanned_total']} bytes, so the count reads the file. Each "
+                    f"line is a holder that lost its lock mid-write (g-115-8536). A fenced "
+                    f"own-cloud write turns the lapse into a conflict retry; raw local "
+                    f"writes, write-all helpers with a cold fence and LocalBackend lose the "
+                    f"update (fence audit: world audit-reports/g-115-11695/"
+                    f"fence-audit-2026-10-31.md). ON BOX {box}: (1) re-count with "
+                    f"grep -a -c '[lock-stale-break] victim=self' mind_api/state/spawn.log "
+                    f"and the control grep -a -c recycling on the same file; (2) group the "
+                    f"lines by lock key and read the write-queue telemetry (turn_stolen) "
+                    f"for the same hours; (3) compare against the S3 stall record "
+                    f"(g-115-11229 class) and the hold-time measurement owned by "
+                    f"g-115-12887; (4) where the own-cloud lock lease from g-115-11695 is "
+                    f"present, a victim=self line means the lease failed, was off or hit "
+                    f"its cap. Auto-filed by agent-watchdog LockStaleBreakProbe "
+                    f"(g-115-11695); the probe retires this goal as skipped when the "
+                    f"{payload['window_hours']} h count falls below {payload['clear_below']}."
+                ),
+                "category": "framework-infrastructure",
+                "origin_signal": origin_signal,
+                "intended_agent": self.ctx.agent_name,
+            }
+            surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
+            if surface:
+                body["work_surface"] = surface
+            from _runtime_bash import BASH as _bash
+            # This probe owns exact box-scoped dedup via open_goal_exists above; the
+            # goal-dup-gate's fuzzy keyword check would otherwise block the filing
+            # on the generic lock/own-cloud tokens of goals already in the queue
+            # (automated-filer-gate-interaction: an unattended filer with upstream
+            # machine-key dedup retries with an audited override).
+            _override_reason = (
+                "LockStaleBreakProbe owns exact box-scoped dedup via "
+                "open_goal_exists(origin_signal); the goal-dup-gate keyword check "
+                "false-positives on generic own-cloud/lock tokens already in the "
+                "queue and would silently defeat the storm auto-file (g-115-11695).")
+            proc = subprocess.run(
+                [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
+                 "--source", ESCALATION_SOURCE,
+                 "--override-duplication", _override_reason],
+                input=json.dumps(body, ensure_ascii=True),
+                capture_output=True, text=True,
+                cwd=str(self.ctx.project_root_path), timeout=60,
+            )
+            if proc.returncode != 0:
+                return {"filed": False, "goal_id": None,
+                        "error": (proc.stderr or proc.stdout or "non-zero exit").strip()[:200]}
+            try:
+                goal_id = json.loads(proc.stdout).get("id")
+            except (json.JSONDecodeError, AttributeError):
+                goal_id = None
+            return {"filed": True, "goal_id": goal_id, "error": None}
+        except Exception as e:  # noqa: BLE001 — filing failure must not kill the event
+            return {"filed": False, "goal_id": None, "error": f"{type(e).__name__}: {e}"}
+
+    def _close_storm_goal(self, n24: int) -> dict:
+        """Retire the goal THIS probe filed, once the storm it describes is over.
+
+        Closed as `skipped`, never `completed`: nobody investigated, the
+        condition ended. Two narrowing guards, because a background probe may
+        only touch what it created itself: origin_signal equality (box-scoped, via
+        the same builder the filer uses) and pf.is_retirable (pending or candidate
+        and unclaimed; an in-progress goal is left to its owner and reported as
+        held). Statuses come from pointer_freshness, not a private list
+        (detector-dedup-lease-without-release: a `candidate` is invisible to a
+        pending/in-progress list on both sides of the lease). Fail-open: a failed
+        close leaves a stale goal, the status quo ante, and never kills the tick.
+        """
+        origin_signal = self._origin_signal()
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            open_goals = pf.open_goal_records(origin_signal, WORLD_DIR, self.ctx.agent_dir)
+            if not open_goals:
+                return {"attempted": False, "detail": None}
+            closed, held = [], []
+            from _runtime_bash import BASH as _bash
+            for g in open_goals:
+                gid = g.get("id")
+                if not gid:
+                    continue
+                if not pf.is_retirable(g):
+                    held.append(f"{gid}:{g.get('status')}"
+                                f"{'/claimed' if g.get('claimed_by') else ''}")
+                    continue
+                # An OBSERVATION, written before the status write so a partial
+                # failure leaves the goal open WITH an explanation; it must not
+                # assert a close that has not happened yet.
+                note = (f"agent-watchdog LockStaleBreakProbe observed {n24} "
+                        f"'[lock-stale-break] victim=self' line(s) in the last "
+                        f"{self.WINDOW_SECONDS // 3600} h on {self.ctx.agent_name}'s box, "
+                        f"under its clear level of {self.CLEAR_BELOW}, so the storm this goal "
+                        f"was filed for is over. No investigation was performed. The probe "
+                        f"is retiring this goal as `skipped`; if the status still reads "
+                        f"open, that write did not land and the goal is safe to close by "
+                        f"hand.")
+                ok = True
+                for field, value in (("outcome_note", note), ("status", "skipped")):
+                    proc = subprocess.run(
+                        [_bash, "core/scripts/aspirations-update-goal.sh", gid,
+                         field, value, "--source", g.get("_source", "world")],
+                        capture_output=True, text=True,
+                        cwd=str(self.ctx.project_root_path), timeout=60,
+                    )
+                    if proc.returncode != 0:
+                        held.append(f"{gid}:close-failed")
+                        ok = False
+                        break
+                if ok:
+                    closed.append(gid)
+            parts = []
+            if closed:
+                parts.append("closed " + ",".join(closed))
+            if held:
+                parts.append("held " + ",".join(held))
+            return {"attempted": True, "closed": closed, "held": held,
+                    "detail": "; ".join(parts) or None}
+        except Exception as e:  # noqa: BLE001 — a close failure must not kill the tick
+            return {"attempted": True, "closed": [], "held": [],
+                    "detail": f"error: {type(e).__name__}: {e}"}
+
+    def to_dict(self) -> dict:
+        return {"baselined": self.baselined, "inode": self.inode,
+                "generation": self.generation, "offset": self.offset,
+                "seen": self.seen, "control_total": self.control_total,
+                "scanned_total": self.scanned_total, "blind": self.blind,
+                "storm": self.storm, "file_pending": self.file_pending}
+
+    def from_dict(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        self.baselined = bool(state.get("baselined"))
+        ino = state.get("inode")
+        self.inode = int(ino) if isinstance(ino, int) else None
+        self.generation = int(state.get("generation") or 0)
+        self.offset = int(state.get("offset") or 0)
+        seen = state.get("seen")
+        self.seen = [list(e) for e in seen
+                     if isinstance(e, (list, tuple)) and len(e) == 4] if isinstance(seen, list) else []
+        self.control_total = int(state.get("control_total") or 0)
+        self.scanned_total = int(state.get("scanned_total") or 0)
+        self.blind = bool(state.get("blind"))
+        self.storm = bool(state.get("storm"))
+        self.file_pending = bool(state.get("file_pending"))
+
+
 def daemon_health_json(root: Path, timeout: float = 1.0) -> Optional[dict]:
     """Fetch the daemon's /v1/admin/health BODY (vs daemon_health_probe, which
     returns only reachability). Returns None when unreachable or unparseable —
@@ -3654,6 +4135,152 @@ class GitDriftProbe(Probe):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# SleepChildProbe — a shell under Claude Code that has slept for over an hour ()
+# ─────────────────────────────────────────────────────────────────────────────
+
+_SHELL_COMMS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+_CLAUDE_COMMS = frozenset({"claude", "claude.exe"})
+_SLEEP_WORD_RE = re.compile(r"\bsleep\b")
+_PROCESS_TABLE_POLL_RE = re.compile(r"\bp(?:grep|kill)\b")
+
+
+def _sleep_child_threshold() -> float:
+    """Seconds a sleep-containing shell child of Claude Code may live before it is
+    reported. Override with AGENT_WATCHDOG_SLEEP_CHILD_SECONDS (a positive number)."""
+    raw = os.environ.get("AGENT_WATCHDOG_SLEEP_CHILD_SECONDS", "").strip()
+    if raw:
+        try:
+            v = float(raw)
+            if math.isfinite(v) and v > 0:  # inf would silently switch the probe off
+                return v
+        except ValueError:
+            pass
+    return 3600.0
+
+
+def _proc_stat_fields(entry: Path) -> Optional[tuple]:
+    """(comm, ppid, starttime_in_clock_ticks) from /proc/<pid>/stat, else None. The
+    comm sits in parentheses and may hold spaces or parentheses itself, so the split
+    is at the LAST ')'; the fields after it are numbered from 3 (state)."""
+    text = read_text_safe(entry / "stat")
+    if not text:
+        return None
+    head, sep, tail = text.rpartition(")")
+    if not sep:
+        return None
+    fields = tail.split()
+    try:
+        return head.partition("(")[2], int(fields[1]), int(fields[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def sleep_shell_children_of_claude(proc_root: Path = Path("/proc"), clk_tck: int = 0,
+                                   now_boot: Optional[float] = None) -> list[dict]:
+    """Shells whose parent is a live Claude Code process and whose command line
+    mentions ``sleep``, oldest first: [{pid, ppid, started, age_seconds,
+    polls_process_table}].
+
+    THE SHAPE IT EXISTS FOR. The Bash tool's shell carries the whole command text in
+    its own command line, so a ``while ...; do sleep 20; done`` that never ends is a
+    shell child of claude that keeps ``sleep`` in its argv for as long as it lives
+    (a pane wedged 26 h on a self-matching ``pgrep -f`` poll: g-115-3398, guard-1238).
+    The stuck pane cannot tick its own watchdog, so the reader is any OTHER Body on
+    the same box, which sees the same /proc.
+
+    AGE is counted on CLOCK_BOOTTIME, the clock ``starttime`` in /proc/<pid>/stat is
+    counted on. /proc/uptime is NOT that clock inside an LXD container, where lxcfs
+    serves the container's uptime: measured on the box that built this probe it ran
+    8035 s behind, so every age came out negative.
+
+    Linux-only by construction: no /proc (Windows, macOS) means [] and the probe fails
+    OPEN. The command text is never returned, only whether it names pgrep/pkill,
+    because a command line can carry anything the agent typed.
+    """
+    try:
+        entries = [e for e in proc_root.iterdir() if e.name.isdigit()]
+        if now_boot is None:
+            now_boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (OSError, AttributeError):
+        return []
+    if not clk_tck:
+        try:
+            clk_tck = os.sysconf("SC_CLK_TCK")
+        except (ValueError, OSError, AttributeError):
+            clk_tck = 100
+    stats = {}
+    for entry in entries:
+        got = _proc_stat_fields(entry)
+        if got:
+            stats[int(entry.name)] = got
+    claude_pids = {pid for pid, (comm, _, _) in stats.items() if comm in _CLAUDE_COMMS}
+    out = []
+    for pid, (comm, ppid, started) in stats.items():
+        if comm not in _SHELL_COMMS or ppid not in claude_pids:
+            continue
+        try:
+            cmdline = (proc_root / str(pid) / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if not _SLEEP_WORD_RE.search(cmdline):
+            continue
+        out.append({"pid": pid, "ppid": ppid, "started": started,
+                    "age_seconds": int(now_boot - started / clk_tck),
+                    "polls_process_table": bool(_PROCESS_TABLE_POLL_RE.search(cmdline))})
+    return sorted(out, key=lambda r: -r["age_seconds"])
+
+
+class SleepChildProbe(Probe):
+    """Reports a shell child of Claude Code that has had ``sleep`` in its command line
+    for longer than the threshold (default 1 h; g-115-3398).
+
+    BOX-LEVEL, so it is in WORKER_SAFE_PROBES: it reads /proc, which every Body on the
+    box shares, and the wedged pane cannot tick itself. One event per process (keyed
+    by pid + start time and persisted across ticks), so a wedge that lasts a day is
+    one report, not one per tick. It reports and never kills: the shell belongs to
+    another pane.
+    """
+    name = "sleep-child"
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.reported: dict = {}  # "<pid>:<starttime ticks>" -> age_seconds when first reported
+
+    def check(self) -> list[Event]:
+        threshold = _sleep_child_threshold()
+        events: list[Event] = []
+        live: dict = {}
+        for row in sleep_shell_children_of_claude():
+            if row["age_seconds"] < threshold:
+                continue
+            key = "%d:%d" % (row["pid"], row["started"])
+            live[key] = self.reported.get(key, row["age_seconds"])
+            if key in self.reported:
+                continue
+            hint = (" and names pgrep/pkill, so it may be polling a pattern that matches its own"
+                    " command line (guard-1238)") if row["polls_process_table"] else ""
+            events.append(Event(
+                probe=self.name, event="sleep_child_wedged", severity="critical",
+                payload={"pid": row["pid"], "ppid": row["ppid"], "age_seconds": row["age_seconds"],
+                         "threshold_seconds": int(threshold),
+                         "polls_process_table": row["polls_process_table"]},
+                summary=(f"sleep-child: shell pid {row['pid']} (child of claude pid {row['ppid']}) has run "
+                         f"{row['age_seconds'] / 3600.0:.1f} h with `sleep` in its command line{hint}; "
+                         f"kill {row['pid']} to release that pane"),
+            ))
+        self.reported = live
+        return events
+
+    def to_dict(self) -> dict:
+        return {"reported": self.reported}
+
+    def from_dict(self, state: dict) -> None:
+        rep = state.get("reported") if isinstance(state, dict) else None
+        self.reported = ({str(k): v for k, v in rep.items() if isinstance(v, (int, float))}
+                         if isinstance(rep, dict) else {})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # ReleaseTrainProbe — the release train's time-push trigger ()
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -4570,6 +5197,217 @@ class InfraComponentProbe(Probe):
             self.condition = {k: str(v) for k, v in cond.items()}
 
 
+def _cold_snapshot_check(root: Path, agent: str, file_: bool = False,
+                         timeout: float = 50.0) -> dict:
+    """Run `cold-snapshot-tick.py --check` and return its parsed JSON verdict.
+
+    A subprocess on THIS interpreter, like _infra_health_check, so a hung
+    object-store call is killed by the timeout instead of stalling the tick.
+    Exit 0 (healthy) and 1 (not on cadence) both mean the check RAN; a timeout, any
+    other exit code, or output that is not a JSON object returns {} -- "the prober
+    is broken" is a different finding from "the backup is late".
+    """
+    cmd = [sys.executable,
+           str(root / "core" / "scripts" / "cold-snapshot-tick.py"), "--check"]
+    if file_:
+        cmd.append("--file")
+    try:
+        r = subprocess.run(
+            cmd, cwd=str(root), capture_output=True, text=True, timeout=timeout,
+            env={**os.environ, "MIND_AGENT": agent},
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+    if r.returncode not in (0, 1):
+        return {}
+    try:
+        parsed = json.loads((r.stdout or "").strip() or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+class ColdSnapshotProbe(Probe):
+    """Is the cold snapshot being taken? ()
+
+    THE GAP. cold-snapshot-tick.py decides WHEN to snapshot, and every way the
+    snapshot goes quiet is a way that script goes quiet with it: its marker read
+    errors end in a fail-open `return 0`, its stuck-claim report is skipped once a
+    claim is older than one interval, and when the tick is never invoked nothing
+    runs to notice. A backup that stops without saying so is the failure that lane
+    exists to prevent. This probe is the observer outside the script: it asks the
+    script's own read-only `--check` (the verdict is assess(), unit-tested there)
+    and carries a bad one to someone.
+
+    WHY THIS SITE. It rides the watchdog tick, which iteration-close.sh fires from
+    do_productivity_check on a line of its own, ~200 lines ahead of the
+    cold-snapshot tick's. A break in that tick's invocation, in its script, or in
+    a lane between the two leaves this poll running, which is the case (c) the
+    tick cannot report on itself. It does NOT survive every loop stopping: with no
+    reducer closing, neither runs. The marker is one object the whole fleet shares
+    (the tested artifact and the effect have the same scope, guard-2585), so any
+    reducer's poll reads the same answer, and a box that runs only workers takes no
+    reading but costs the fleet nothing it needs.
+
+    THE CONSUMER IS A GOAL. An event alone reaches core/logs/watchdog-<agent>.jsonl
+    and one stderr line, which are box-local and read by nobody (g-115-11717), so a
+    confirmed finding files ONE deduped Investigate through the script's own
+    filing path, under the detection lane the candidate tier exempts.
+
+    TWO STRIKES. The first not-healthy reading only arms the probe; the finding is
+    declared, and filed, when the NEXT poll (30 min later) reads the same state. A
+    daily snapshot is not made later by 30 minutes, and one unreachable-store blip
+    per poll would otherwise file a goal every few days (guard-5202: a signal that
+    cries wolf trains its reader to skip it). A state change restarts the count, and
+    the filing is a second call made only after the confirming reading, so a state
+    that changed at that poll is never filed on its first reading.
+
+    REDUCER-ONLY, EXCLUDED_DUPLICATE_SUPPRESSED's reason and true of it: one shared
+    marker, so N Bodies polling it on one cadence would report one fault N times.
+    The cost is stated rather than papered over: a box running only a worker takes
+    no reading (the worker loop never reaches this tick), and any reducer's poll
+    shows the same marker.
+
+    Cross-tick state: last_polled, condition (the last DECLARED state: "healthy",
+    an unhealthy state, or "unrunnable"), suspect + strikes (the unconfirmed
+    state and its run length), last_filed (when a filing was last handled).
+    """
+
+    name = "cold-snapshot"
+    INTERVAL_MIN = 30
+    CONFIRM_POLLS = 2
+    REFILE_HOURS = 24      # re-ask the filer while a finding stands; its own dedup decides
+    # The read-only check, then (only on a confirmed finding) the check plus the
+    # script's filing, which bounds its own add-goal call at 30 s: 20 + 38 stays
+    # inside the 60 s per-probe deadline.
+    CHECK_TIMEOUT_S = 20.0
+    FILE_TIMEOUT_S = 38.0
+    # The sibling filers' refusal (guard-1094): a test that ticks every probe against
+    # the real project root must not read the real store or file a real goal. A test
+    # of THIS probe stubs _cold_snapshot_check and turns this off explicitly.
+    INERT_UNDER_PYTEST = True
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.last_polled: Optional[float] = None
+        self.condition: Optional[str] = None
+        self.suspect: Optional[str] = None
+        self.strikes = 0
+        self.last_filed: Optional[float] = None
+
+    def check(self) -> list[Event]:
+        if self.INERT_UNDER_PYTEST and os.environ.get("PYTEST_CURRENT_TEST"):
+            return []
+        now = time.time()
+        if self.last_polled is not None:
+            elapsed = now - self.last_polled
+            # Negative elapsed means the clock moved backwards; re-poll rather
+            # than trust it (the InfraComponentProbe rule).
+            if 0 <= elapsed < self.INTERVAL_MIN * 60:
+                return []
+        self.last_polled = now
+        result = _cold_snapshot_check(
+            self.ctx.project_root_path, self.ctx.agent_name, False,
+            self.CHECK_TIMEOUT_S)
+
+        if not result or not result.get("state"):
+            # The check could not be RUN. Report once so it cannot sit silently
+            # broken, then stay quiet (the InfraComponentProbe rule).
+            if self.condition != "unrunnable":
+                self.condition = "unrunnable"
+                return [Event(
+                    probe=self.name, event="cold_snapshot_check_unrunnable",
+                    severity="info", payload={},
+                    summary=("cold-snapshot: check_unrunnable — `cold-snapshot-tick.py "
+                             "--check` could not be run (timeout, crash or unreadable "
+                             "output). Nothing is watching the cold snapshot until this "
+                             "is fixed."))]
+            return []
+
+        state = str(result["state"])
+        events: list[Event] = []
+        if result.get("healthy"):
+            if self.condition not in (None, "healthy", "unrunnable"):
+                events.append(Event(
+                    probe=self.name, event="cold_snapshot_recovered", severity="info",
+                    payload={"state": state, "was": self.condition,
+                             "detail": result.get("detail")},
+                    summary=(f"cold-snapshot: recovered — {self.condition} -> {state}: "
+                             f"{result.get('detail')}")))
+            self.condition = "healthy"
+            self.suspect, self.strikes, self.last_filed = None, 0, None
+            return events
+
+        if self.suspect == state:
+            self.strikes += 1
+        else:
+            self.suspect, self.strikes = state, 1
+        # File only a CONFIRMED state, and not again until the last handled filing is
+        # REFILE_HOURS old. The filing is a second call made after the read-only
+        # check above has decided, so a state that changed at this poll (its count
+        # just restarted at 1) is never filed on its first reading.
+        filed = None
+        refile_due = (self.last_filed is None
+                      or not 0 <= now - self.last_filed < self.REFILE_HOURS * 3600)
+        if self.strikes >= self.CONFIRM_POLLS and refile_due:
+            filed = _cold_snapshot_check(
+                self.ctx.project_root_path, self.ctx.agent_name, True,
+                self.FILE_TIMEOUT_S).get("filed")
+            if isinstance(filed, dict):
+                if filed.get("filed") or filed.get("suppressed"):
+                    self.last_filed = now
+                else:
+                    sys.stderr.write(
+                        "[watchdog] cold-snapshot: Investigate NOT filed (%s), "
+                        "retrying next poll\n" % (filed.get("error")
+                                                  or filed.get("stderr")
+                                                  or filed.get("rc") or "no detail"))
+        if self.strikes >= self.CONFIRM_POLLS and self.condition != state:
+            self.condition = state
+            if isinstance(filed, dict) and filed.get("filed"):
+                delivery = "Investigate filed"
+            elif isinstance(filed, dict) and filed.get("suppressed"):
+                delivery = "Investigate already open (%s)" % filed["suppressed"]
+            elif not refile_due:
+                delivery = ("Investigate already handled this episode, asked again "
+                            "after %dh" % self.REFILE_HOURS)
+            else:
+                delivery = "Investigate NOT filed yet, retrying next poll"
+            events.append(Event(
+                probe=self.name, event="cold_snapshot_not_on_cadence",
+                severity="critical",
+                payload={"state": state, "detail": result.get("detail"),
+                         "age_hours": result.get("age_hours"),
+                         "interval_hours": result.get("interval_hours"),
+                         "marker_status": result.get("marker_status"),
+                         "marker_verdict": result.get("marker_verdict"),
+                         "filed": filed},
+                summary=(f"cold-snapshot: NOT ON CADENCE ({state}) — "
+                         f"{result.get('detail')}; {delivery}")))
+        return events
+
+    def to_dict(self) -> dict:
+        return {"last_polled": self.last_polled, "condition": self.condition,
+                "suspect": self.suspect, "strikes": self.strikes,
+                "last_filed": self.last_filed}
+
+    def from_dict(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        lp = state.get("last_polled")
+        self.last_polled = lp if isinstance(lp, (int, float)) else None
+        cond = state.get("condition")
+        self.condition = cond if isinstance(cond, str) else None
+        sus = state.get("suspect")
+        self.suspect = sus if isinstance(sus, str) else None
+        try:
+            self.strikes = max(0, int(state.get("strikes") or 0))
+        except (TypeError, ValueError):
+            self.strikes = 0
+        lf = state.get("last_filed")
+        self.last_filed = lf if isinstance(lf, (int, float)) else None
+
+
 # Probes that read ONLY box-level state — daemon port, mirror, clock, memory,
 # store freshness. None of them reads agent-state, running-session-id or
 # runner-heartbeat, so they are correct on a worker Body exactly as written.
@@ -4591,6 +5429,14 @@ WORKER_SAFE_PROBES = frozenset({
     # SAFE there, it is where the condition it detects actually accumulates
     # ().
     "git-drift",
+    # sleep-child joins for the same reason git-drift did: the pane it detects is a
+    # DIFFERENT Body's, so the reader must be any Body on the box, workers included.
+    # A wedged shell cannot tick its own watchdog; /proc is shared ().
+    "sleep-child",
+    # lock-stale-break joins for the same reason as mirror-wedge: it reads the
+    # BOX-local spawn.log and keeps a box-scoped goal lease, and a lost lock is
+    # suffered by whichever Body holds it, reducer or not ().
+    "lock-stale-break",
 })
 
 
@@ -5579,6 +6425,219 @@ class StoreOvercapProbe(Probe):
         self.unfiled = sorted(str(p) for p in uf) if isinstance(uf, list) else []
 
 
+class EvolutionCollisionProbe(Probe):
+    """Colliding revision_id families in the evolution streams ().
+
+    THE DEFECT IS SILENT AND ITS CLOCK IS SHORT. merge_evolution_stream keeps ONE
+    row per revision_id, so rows that share an id with distinct content lose all
+    but one of them at the next cross-box merge. 120 rows of one stream went that
+    way over ~9 days and were found by forensics, not by any monitor; the only
+    recovery source, a box's own .history, turns metadata-only after 7 days. The
+    census is evolution_collision_census.py (read-only, and the re-measure the
+    goal below cites); this probe is its CLOCK and its CONSUMER.
+
+    WHY THIS SITE. It rides the tick iteration-close.sh already fires, the loop
+    clock StoreOvercapProbe rides, for the same reason: the writers whose rows
+    collide run only while a loop runs, so that clock is running whenever a
+    collision can be created. Nothing the census reads is produced by the
+    watchdog, so it does not go silent with the thing it monitors. Hourly is far
+    inside the 7-day recovery window and far outside the census's cost (six
+    streams, ~30 MB, 0.3 s measured).
+
+    THE CONSUMER IS A GOAL. An event alone reaches core/logs/watchdog-<agent>.jsonl
+    and one stderr line, which are box-local and read by nobody (a store_overcap
+    event sat there 20+ h, g-115-11717), so a hit files ONE fleet-wide Investigate
+    goal. Level-triggered with no episode flag: every poll re-reads the streams
+    and, while a family stands and no goal is open, files again -- which is also
+    the retry for a filing that failed. An OPEN goal is the dedup, so a standing
+    family neither re-files nor re-emits. There is deliberately no auto-retire:
+    the Body that takes the goal re-measures, and a goal that outlives its
+    families costs one census run to close.
+
+    A BLIND census is not a clean one. The census reports `blind` when it
+    enumerated nothing, could not read a stream, or met a line that is not a JSON
+    object; that is logged to stderr every poll and files nothing, because the
+    population a family would be found in was not read.
+
+    REDUCER-ONLY, EXCLUDED_DUPLICATE_SUPPRESSED's reason and true of it: the
+    streams are a FLEET store, so N Bodies ticking this would report one
+    collision N times. The cost is stated rather than papered over: a box running
+    only a worker takes no reading (the worker loop never reaches the tick,
+    g-306-240), and any reducer's copy of the shared store shows the same families.
+    """
+
+    name = "evolution-collision"
+    INTERVAL_MIN = 60
+    # One key for the whole fleet (guard-2107). `drift_detected:` is sanctioned
+    # AND exempt from the candidate tier that parks an `investigate:` head where
+    # the selector never offers it (StoreOvercapProbe measured that, 2026-10-02).
+    GOAL_ORIGIN_SIGNAL = "drift_detected:evolution-stream-colliding-revision-ids"
+    # The sibling filers' refusal (guard-1094): a test that ticks every probe
+    # against the real project root must not file a real goal.
+    REFUSE_WRITES_UNDER_PYTEST = True
+    TITLE_FAMILIES = 2
+    DESCRIBE_FAMILIES = 12
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.last_polled: Optional[float] = None
+
+    def check(self) -> list[Event]:
+        now = time.time()
+        if self.last_polled is not None:
+            elapsed = now - self.last_polled
+            # Negative elapsed means the clock moved backwards; re-poll rather
+            # than trust it (the StoreOvercapProbe rule).
+            if 0 <= elapsed < self.INTERVAL_MIN * 60:
+                return []
+        self.last_polled = now
+        try:
+            # Lazy import inside check(), the FreshnessProbe convention: an import
+            # error in the census must never crash the tick that carries every
+            # other probe.
+            import evolution_collision_census
+            rep = evolution_collision_census.census()
+        except Exception as exc:  # advisory probe -- degrade, never raise
+            sys.stderr.write("[watchdog] evolution-collision census failed: %s\n" % exc)
+            return []
+        if rep.get("verdict") == "blind":
+            sys.stderr.write(
+                "[watchdog] evolution-collision census is BLIND (not a clean reading): "
+                "enumerated=%s read=%s unreadable=%s partial=%s\n"
+                % (rep.get("streams_enumerated"), rep.get("streams_read"),
+                   rep.get("unreadable"), rep.get("partial")))
+            return []
+        families = rep.get("unrescued_families") or []
+        if not families:
+            return []
+        goal = self._file_collision_goal(rep)
+        if goal.get("dedup"):
+            return []    # an open goal already covers the episode
+        if goal.get("filed"):
+            delivery = "goal %s filed" % (goal.get("goal_id") or "(id unreadable)")
+        else:
+            delivery = "goal NOT filed (%s), retrying next poll" % goal.get("error")
+        return [Event(
+            probe=self.name, event="evolution_collision", severity="critical",
+            payload={
+                "families": families[:self.DESCRIBE_FAMILIES],
+                "family_count": len(families),
+                "unrescued_contents": rep.get("unrescued_contents"),
+                "streams_read": rep.get("streams_read"),
+                "rows": rep.get("rows"),
+                "goal": goal,
+            },
+            summary=("evolution-collision: %d unrescued colliding famil%s (%s content(s) "
+                     "destroyed at the next cross-box merge unless rescued); %s"
+                     % (len(families), "y" if len(families) == 1 else "ies",
+                        rep.get("unrescued_contents"), delivery)))]
+
+    def _file_collision_goal(self, rep: dict) -> dict:
+        """File one deduped Investigate goal. Fail-open ({filed: False, error})."""
+        origin_signal = self.GOAL_ORIGIN_SIGNAL
+        if self.REFUSE_WRITES_UNDER_PYTEST and os.environ.get("PYTEST_CURRENT_TEST"):
+            return {"filed": False, "goal_id": None,
+                    "error": "refused: running under pytest (guard-1094)"}
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            if pf.open_goal_exists(origin_signal, WORLD_DIR, self.ctx.agent_dir):
+                return {"filed": False, "dedup": True, "goal_id": None,
+                        "error": "open goal exists (dedup)"}
+            fams = rep["unrescued_families"]
+            shown = fams[:self.DESCRIBE_FAMILIES]
+            rows = "; ".join(
+                "%s :: %s (%d rows, %d distinct contents, %d with no rescue twin, differs in %s)"
+                % (Path(f["stream"]).name, f["revision_id"], f["rows"],
+                   f["distinct_contents"], f["unrescued_contents"],
+                   ",".join(f["differing_fields"]) or "no top-level field")
+                for f in shown)
+            more = (" (+%d more not listed; the census names them all)"
+                    % (len(fams) - len(shown)) if len(fams) > len(shown) else "")
+            head = ", ".join("%s::%s" % (Path(f["stream"]).name, f["revision_id"])
+                             for f in fams[:self.TITLE_FAMILIES])
+            n = len(fams)
+            body = {
+                # Observed facts only; the cause is inferred and labelled below.
+                "title": ("Investigate: %d evolution-stream revision_id %s hold content "
+                          "with no rescue twin -- %s%s"
+                          % (n, "family" if n == 1 else "families", head,
+                             " (+%d more)" % (n - self.TITLE_FAMILIES)
+                             if n > self.TITLE_FAMILIES else "")),
+                "priority": "HIGH",
+                "participants": ["agent"],
+                "description": (
+                    f"agent-watchdog EvolutionCollisionProbe on {self.ctx.agent_name}'s box "
+                    f"read {rep.get('streams_read')} evolution stream(s) "
+                    f"({rep.get('rows')} rows) and found {n} revision_id famil"
+                    f"{'y' if n == 1 else 'ies'}: rows that share one id with DISTINCT "
+                    f"content, at least one content of which has no rescue twin (a row "
+                    f"whose _collision_rescue_of names the id, under another revision_id, "
+                    f"with equal content). merge_evolution_stream keeps ONE row per id, so "
+                    f"at the next cross-box merge up to {rep.get('unrescued_contents')} "
+                    f"content(s) are destroyed silently. Observed: {rows}{more}. "
+                    f"DEADLINE: .history is box-local and turns metadata-only after 7 "
+                    f"days, so the box that WROTE the colliding rows holds the recovery "
+                    f"source and its window closes on that clock -- find that box first. "
+                    f"REMEDY (reasoned from the 2026-08-29 recovery, not measured on "
+                    f"these rows): append each unrescued content under revision_id "
+                    f"'<id>-rescue-<first 12 hex of sha256 of the row minus revision_id, "
+                    f"_collision_rescue_of and _rescue_source>' with _collision_rescue_of "
+                    f"set to the id, one locked_append_jsonl call per record (guard-5469), "
+                    f"and verify by running merge_evolution_stream(raw, raw) over the live "
+                    f"bytes and diffing content sets, never by row count (guard-5474); the "
+                    f"tree node evolution-stream-union-by-id-collapse has the recipe. Then "
+                    f"find the cause: inferred, not verified, it is one of a regression in "
+                    f"make_revision_id, a new writer, or a peer on an older commit. "
+                    f"RE-MEASURE (read-only): py -3 core/scripts/evolution_collision_census.py "
+                    f"(exit 0 clean, 1 families, 2 blind). This goal is a SNAPSHOT: the "
+                    f"probe files at most one while one is open, and does not retire it, "
+                    f"so re-measure before acting and close it once the census exits 0. "
+                    f"Auto-filed by EvolutionCollisionProbe (g-115-8256)."
+                ),
+                "category": "framework-infrastructure",
+                "origin_signal": origin_signal,
+                "verification": {"outcomes": [
+                    "py -3 core/scripts/evolution_collision_census.py exits 0, and the "
+                    "closure note names the cause of the collision",
+                ]},
+                # No intended_agent: the remedy is fleet-wide, so any Body may take it.
+            }
+            from _runtime_bash import BASH as _bash
+            _override_reason = (
+                "EvolutionCollisionProbe owns exact fleet-wide dedup via "
+                "open_goal_exists(origin_signal); the prose-overlap dup gate would refuse "
+                "this goal against the evolution-stream goals that share its vocabulary, "
+                "and an unattended filer has no reader to surface that refusal "
+                "(guard-1173, g-115-8256).")
+            proc = subprocess.run(
+                [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
+                 "--source", ESCALATION_SOURCE,
+                 "--override-duplication", _override_reason],
+                input=json.dumps(body, ensure_ascii=True),
+                capture_output=True, text=True,
+                cwd=str(self.ctx.project_root_path), timeout=60,
+            )
+            if proc.returncode != 0:
+                return {"filed": False, "goal_id": None,
+                        "error": (proc.stderr or proc.stdout or "non-zero exit").strip()[:200]}
+            try:
+                goal_id = json.loads(proc.stdout).get("id")
+            except (json.JSONDecodeError, AttributeError):
+                goal_id = None
+            return {"filed": True, "goal_id": goal_id, "error": None}
+        except Exception as e:  # noqa: BLE001 -- filing must not kill the event
+            return {"filed": False, "goal_id": None, "error": f"{type(e).__name__}: {e}"}
+
+    def to_dict(self) -> dict:
+        return {"last_polled": self.last_polled}
+
+    def from_dict(self, state: dict) -> None:
+        lp = state.get("last_polled")
+        self.last_polled = lp if isinstance(lp, (int, float)) else None
+
+
 class CapabilityAlertProbe(Probe):
     """Alert when one of THIS agent's boxes runs with an important feature off
     (g-115-13675).
@@ -6448,13 +7507,17 @@ def build_probes(ctx: WatchdogContext) -> list[Probe]:
         ClockSkewProbe(ctx),
         FreshnessProbe(ctx),
         MirrorWedgeProbe(ctx),
+        LockStaleBreakProbe(ctx),
         MemoryHeadroomProbe(ctx),
         GitDriftProbe(ctx),
+        SleepChildProbe(ctx),
         ReleaseTrainProbe(ctx),
         InfraComponentProbe(ctx),
+        ColdSnapshotProbe(ctx),
         DependencyFunnelProbe(ctx),
         RetrievalIndexProbe(ctx),
         StoreOvercapProbe(ctx),
+        EvolutionCollisionProbe(ctx),
         CapabilityAlertProbe(ctx),
     ]
     if ctx.body_role == "worker":

@@ -920,9 +920,8 @@ FOR EACH skill in underperforming:
     IF skill.total_evaluations >= quality_thresholds.min_evaluations (5):
         Bash: world-cat.sh forged-skills.yaml
         IF skill is a forged skill (exists in world/forged-skills.yaml):
-            # Check if any pending goals depend on this skill
-            Bash: load-aspirations-compact.sh
-            IF no pending goals use this skill:
+            Bash: aspirations-query.sh --goal-status pending --goal-field skill {skill.skill}  # then /{skill.skill}; g-115-6720
+            IF none:
                 Log: "SKILL CURATION: Retiring {skill.skill} — quality {skill.overall} after {skill.total_evaluations} evaluations"
                 Add goal: "Retire forged skill: {skill.skill}" to current/evolution aspiration
             ELSE:
@@ -1083,11 +1082,8 @@ FOR EACH skill in flagged.skills:
 `source core/scripts/_paths.sh && bash core/scripts/audit-schema-gate.sh \
         --jsonl-path "$WORLD_DIR/pattern-signatures.jsonl" \
         --field-names "outcome_stats.accuracy,outcome_stats.total,outcome_stats.confirmed"`
-(`utilization.retrieval_count` REMOVED 2026-07-30, g-029-82: pattern-signature
-records carry NO `utilization` block, so including it made this gate block on
-every run — measured `would_block:true, fields_missing:[utilization.retrieval_count]`
-across all 19 records, which silently skipped the whole calibration block. The
-three fields above were verified present.)
+(`utilization.retrieval_count` REMOVED 2026-07-30, g-029-82: absent on all 19 records
+then live, so it blocked this gate on every run. The three fields above were verified present.)
 
 `bash core/scripts/pattern-signatures-read.sh --active` → get active patterns as JSON. For each pattern:
 1. Check calibration rules from the `calibration_protocol` section (live schema):
@@ -1152,6 +1148,7 @@ three fields above were verified present.)
    validation hook, which does not exist today. -->
 
    - ~~`utilization.retrieval_count >= 10 AND outcome_stats.total < 2`~~ → **INERT, DO NOT USE (g-029-82, 2026-07-30).** Pattern-signature records have no `utilization` block at all: the 19 live records carry exactly `category, conditions, confused_with, created, description, expected_outcome, id, last_matched, name, outcome_stats, retrieval_cues, separation_markers, status, tags, validation_status`. The rule appears to have conflated TREE-NODE schema (tree nodes DO carry `retrieval_count` / `utility_ratio`) with pattern-signature schema, so it could never fire. There is no retrieval counter on these records, so the retrieval-VOLUME half is unmeasurable; the never-matched half is already covered by rule 2 above (`outcome_stats.total == 0 AND sessions_since_creation > 10`), and `last_matched` is the nearest real field. MUST NOT be used to justify pruning until a retrieval counter exists. The retained guidance below remains correct in spirit: **PRUNE ONLY IF outcome-recording is WIRED** for this pattern (it is a meta-pattern recorded via hypothesis resolution per guard-575, OR a `sig-NNN-auto-detect.py` auto-probe exists). If NO recording mechanism exists, `total < 2` reflects MISSING TRACKING, not pattern failure → RETAIN (a high `retrieval_count` is positive reference-value signal — LLMs keep finding it relevant). Audit 2026-06-14 (g-115-1441): 14/19 active patterns are unwired and ZERO auto-probe scripts exist, so this rule false-flags valuable reference patterns unless the wiring check gates it.
+   - **Before acting on any flag, run the guard-4715 history check** (`history-list.sh` + `history-field.sh`, per its action_hint): grew ⇒ calibrate; fell or `(dropped)` ⇒ hold.
 2. For flagged patterns: propose specific condition changes
 3. Update `validation_status` based on current stats
 4. Log changes to pattern calibration via `echo '<json>' | bash core/scripts/evolution-log-append.sh`

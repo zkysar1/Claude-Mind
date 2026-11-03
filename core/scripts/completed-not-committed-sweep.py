@@ -100,6 +100,12 @@ remedies — push the commit vs merge the pull request. stranded_no_pr is
 report-only (a branch with no PR may still be live work). Without --apply the
 whole sweep is report-only (dry run).
 
+The stranded lane also leaves a HELD DRAFT pull request alone while a COMPLETED
+Investigate under the same key names the pull request's current head sha, so the
+verdict stands until the head moves or the pull request closes instead of being
+re-derived by another Body every sweep (g-115-13847). "investigate_suppressed"
+in the report lists each one with the reason.
+
 PURE CORE. `extract_commit_shas`, `is_code_deliverable`, `classify_goal`,
 `landed_shas`, and `classify_stranded` are pure (no git, no daemon, no forge) —
 the origin status, default-branch containment and pull-request record for each
@@ -944,6 +950,11 @@ def classify_stranded(goal, now, sha_status, default_status, pr_status,
             # `draft` made the  fork inert — same dict, same
             # field-by-field rebuild, one year of the same lesson.
             "body": pr.get("body"),
+            # : the tip a completed Investigate's verdict is keyed to
+            # (_completed_investigate_for_held_head). Same field-by-field
+            # rebuild as `draft` and `body` above: omit it here and the
+            # held-draft dedup is inert in production while its tests pass.
+            "head_sha": pr.get("head_sha"),
         }
     else:
         entry["pull_request"] = None
@@ -1645,7 +1656,7 @@ def _gh(repo, *args, timeout=30):
 
 _PR_UNAVAILABLE = {"state": "UNAVAILABLE", "number": None, "url": None,
                    "title": None, "created_at": None, "merge_commit_sha": None,
-                   "draft": None}
+                   "draft": None, "head_sha": None}
 
 
 def probe_sha_pull_request(sha, candidate_repos):
@@ -1727,11 +1738,15 @@ def probe_sha_pull_request(sha, candidate_repos):
             # from a handoff artifact. Without it `draft` alone says "the author
             # marked this not-ready", which is FALSE for the majority of drafts
             # this sweep flags — see pr_declares_merge_gate ().
+            # head_sha is the pull request's tip. A COMPLETED Investigate's
+            # verdict about a held draft stands only while the tip it was
+            # reached against is still the tip ().
             return {"state": state, "number": p.get("number"),
                     "url": p.get("html_url"), "title": p.get("title"),
                     "created_at": p.get("created_at"),
                     "merge_commit_sha": p.get("merge_commit_sha"),
-                    "draft": p.get("draft"), "body": p.get("body")}
+                    "draft": p.get("draft"), "body": p.get("body"),
+                    "head_sha": (p.get("head") or {}).get("sha")}
 
         norms = [_norm(p) for p in prs if isinstance(p, dict)]
         if not norms:
@@ -1959,6 +1974,35 @@ def _existing_investigate(goal_id, all_goals,
     return False
 
 
+def _completed_investigate_for_held_head(entry, all_goals):
+    """Id of a COMPLETED stranded-unmerged Investigate whose verdict still stands
+    for this entry's held draft pull request, else None (g-115-13847).
+
+    `_existing_investigate` dedups only on an OPEN Investigate, so once a Body
+    completes one for a draft that is held on purpose, the next sweep files an
+    identical HIGH Investigate and a Body repeats a full work unit. Matching ANY
+    status instead would silence the detector for that goal for good (guard-3419),
+    so this is a lease keyed to the evidence the verdict was reached against: it
+    holds only while the pull request is an OPEN DRAFT and its CURRENT head sha is
+    named in the completed Investigate's description. A moved head, a pull request
+    that closed, merged or left draft, and a head the probe could not read all fall
+    through to a fresh filing. A description that pre-dates the recorded head still
+    matches when that head was one of the goal's own stranded commits, which it
+    names. Only `completed` counts: a skipped or expired Investigate reached no
+    verdict."""
+    pr = entry.get("pull_request") or {}
+    head = pr.get("head_sha")
+    if not (pr.get("draft") is True and pr.get("state") == "OPEN" and head):
+        return None
+    keys = signal_candidates(STRANDED_SIGNAL_PREFIX, entry["goal_id"],
+                             entry.get("source") or "world")
+    for g in all_goals:
+        if (g.get("origin_signal") in keys and g.get("status") == "completed"
+                and head in (g.get("description") or "")):
+            return g.get("id")
+    return None
+
+
 def _file_investigate(entry):
     """File one Investigate goal into the resolved escalation aspiration
     (world/asp-115 upstream). Returns the filed goal
@@ -2139,6 +2183,10 @@ def _file_investigate(entry):
                 f"Pull request #{pr.get('number')} ({pr.get('url')}) is still "
                 f"OPEN{' as a DRAFT' if _is_draft else ''} after "
                 f"{pr.get('age_hours')}h."
+                # : names the tip this finding was reached against, so
+                # _completed_investigate_for_held_head can tell an unchanged held
+                # draft from one that has moved since this Investigate completed.
+                f"{' PR head sha: ' + pr['head_sha'] + '.' if pr.get('head_sha') else ''}"
                 f"{' ALSO stranded on: ' + ', '.join('#%s (%s, %s)' % (o['number'], o['state'], o['url']) for o in entry['other_pull_requests']) + ' — merging only the first leaves the rest of this goal invisible.' if entry.get('other_pull_requests') else ''}"
                 # States the OBSERVATION and stops. The old text asserted "the
                 # deliverable has not reached the default branch, so no user
@@ -2437,6 +2485,7 @@ def main():
               file=sys.stderr)
 
     investigate_created = []
+    investigate_suppressed = []
     if args.apply:
         for entry in real_flagged:
             # source= must mirror what _file_investigate WRITES, or the dedup
@@ -2473,6 +2522,21 @@ def main():
             if _existing_investigate(entry["goal_id"], all_goals,
                                      STRANDED_SIGNAL_PREFIX,
                                      source=entry.get("source") or "world"):
+                continue
+            # : a held draft whose tip a COMPLETED Investigate already
+            # judged is not re-filed; the report names why, so a quiet sweep is
+            # distinguishable from a blind one.
+            done = _completed_investigate_for_held_head(entry, all_goals)
+            if done:
+                pr = entry.get("pull_request") or {}
+                investigate_suppressed.append({
+                    "goal_id": entry["goal_id"],
+                    "pull_request": pr.get("number"),
+                    "head_sha": pr.get("head_sha"),
+                    "completed_investigate": done,
+                    "reason": ("held draft pull request: its head is unchanged "
+                               "since a COMPLETED Investigate named it"),
+                })
                 continue
             gid = _file_investigate(entry)
             if gid:
@@ -2511,6 +2575,7 @@ def main():
         "benign_merged_pr": merged_pr,
         "pr_probe_unavailable": pr_probe_unavailable,
         "investigate_created": investigate_created,
+        "investigate_suppressed": investigate_suppressed,
         "applied": bool(args.apply),
         "now": now.isoformat(timespec="seconds"),
     }
@@ -2572,6 +2637,11 @@ def main():
                   f"({e['source']}): PR #{pr.get('number')} merged; work is on "
                   f"the default branch under the rewritten merge commit | "
                   f"off-default={e['shas_off_default']} | {e['title']}")
+        for s in investigate_suppressed:
+            print(f"  [investigate_suppressed] {s['goal_id']}: PR "
+                  f"#{s['pull_request']} is a held draft whose head "
+                  f"{(s['head_sha'] or '')[:10]} is unchanged since "
+                  f"{s['completed_investigate']} completed | not re-filed")
     else:
         print(json.dumps(result, indent=2))
     return 0

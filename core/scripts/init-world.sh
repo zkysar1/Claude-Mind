@@ -590,8 +590,18 @@ if seed_needed "$WORLD/scripts/trailing-text-detector.py"; then
 fi
 
 # --- 9.7. Team state ---
-bash "$CORE_ROOT/scripts/team-state-init.sh"
-echo "  Initialized team-state.yaml"
+# ADVISORY (): a per-agent, daemon-backed row write must not decide whether
+# the WORLD counts as initialized. Under set -e a failure here (daemon unreachable,
+# missing_agent_header) exited BEFORE the final `touch .initialized`, so a fully
+# seeded world read as never-initialized. Explicit per-step; set -e is not weakened.
+# RT_NO_AUTOSPAWN=1: init must not start a daemon at provision time. The first
+# team-state update creates a missing file itself (update() passes
+# initial=_empty_state() to locked_modify_yaml in team_state_write.py).
+if RT_NO_AUTOSPAWN=1 bash "$CORE_ROOT/scripts/team-state-init.sh"; then
+    echo "  Initialized team-state.yaml"
+else
+    echo "  WARN: team-state init failed (rc=$?) — continuing; world init does not depend on it" >&2
+fi
 
 # --- 10. Changelog ---
 # : guarded for consistency (changelog.jsonl is sweep-excluded /

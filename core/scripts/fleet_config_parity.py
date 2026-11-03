@@ -74,8 +74,10 @@ WHAT IT CHECKS
                                 pins against — found by a human, not by this tool.
                                 A live box (body-heartbeat < 24h) with no manifest
                                 node is DRIFT (exit 1); an older carrier, or a
-                                manifest node with no carrier, is INFO. Skipped on
-                                --node runs. g-115-5172.
+                                manifest node with no carrier, is INFO. A live box
+                                the manifest lists under `excluded_boxes` WITH a
+                                reason is INFO carrying that reason (g-115-13553).
+                                Skipped on --node runs. g-115-5172.
 
 SECRETS CONTRACT (the property that must never regress)
   The remote collector is an ALLOWLIST emitter: it prints only the fields enumerated
@@ -1153,6 +1155,36 @@ def _live_boxes(agents_root_dir=None):
     return boxes, meta
 
 
+def _excluded_boxes(manifest):
+    """Live boxes the manifest has CLASSIFIED as unmeasurable: -> (host->reason, unusable).
+
+    "Exclude it with a stated reason" is what the filed box-drift Investigate asks
+    for, and until g-115-13553 there was nowhere to write the exclusion down: a box
+    this checker cannot measure (a workstation whose shell is not bash; a worker
+    container off the tailnet whose sshd refuses the sweep's key) still emitted
+    LIVE-BOX-NOT-IN-MANIFEST every sweep, exited 1, and was re-filed after each
+    close. Three goals in a row closed on a manifest comment that, in its own words,
+    "does not and cannot silence that line".
+
+    `excluded_boxes` is a mapping HOST -> reason. It downgrades the box to an INFO
+    line that CARRIES the reason, never to silence: an exclusion is the check's blind
+    spot (guard-2259), so it has to say why and stay on the page every sweep. An
+    entry whose reason is not a non-blank string is NOT honoured (the box stays
+    DRIFT) and its host lands in `unusable` so the drift line can say why. A section
+    that is not a mapping honours nothing, which fails toward the visible gap.
+    """
+    raw = manifest.get("excluded_boxes")
+    ok, unusable = {}, set()
+    if not isinstance(raw, dict):
+        return ok, unusable
+    for host, reason in raw.items():
+        if isinstance(reason, str) and reason.strip():
+            ok[str(host)] = " ".join(reason.split())
+        else:
+            unusable.add(str(host))
+    return ok, unusable
+
+
 def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
     """Manifest HOST list vs the live BOX set ().
 
@@ -1206,6 +1238,7 @@ def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
                          or "carrier enumeration could not bound the fleet")
         return out
     m_hosts = {n.get("host") for n in (manifest.get("nodes") or []) if n.get("host")}
+    excluded, unusable = _excluded_boxes(manifest)
     out["checked"] = True
     out["manifest_hosts"] = sorted(m_hosts)
     out["boxes"] = sorted(boxes)
@@ -1216,14 +1249,24 @@ def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
             out["info"].append(
                 "INFO box %s ran a Mind but its last body-heartbeat is %.0fh old — "
                 "a box that has stopped, not an unmeasured live node" % (host, age_h))
+        elif host in excluded:
+            out["info"].append(
+                "INFO box %s is live and UNMEASURED by classification — the manifest "
+                "excludes it (excluded_boxes): %s" % (host, excluded[host]))
         else:
             out["drift"].append(
                 "LIVE-BOX-NOT-IN-MANIFEST: %s wrote a body-heartbeat %s but has no "
                 "fleet-manifest node — this checker never measures it, and its "
-                "config drift is invisible" % (
+                "config drift is invisible%s" % (
                     host,
                     "%.1fh ago" % age_h if age_h is not None
-                    else "with an unparseable timestamp"))
+                    else "with an unparseable timestamp",
+                    " [excluded_boxes lists it without a reason, so the exclusion is "
+                    "not honoured]" if host in unusable else ""))
+    for host in sorted(set(excluded) & m_hosts):
+        out["info"].append(
+            "INFO excluded_boxes lists %s but it is also a manifest node, so it IS "
+            "measured — drop the stale exclusion" % host)
     for host in sorted(m_hosts - set(boxes)):
         out["info"].append(
             "INFO manifest node %s has no body-heartbeat carrier — it IS measured by "
@@ -1702,7 +1745,9 @@ def _file_investigate(nodes, payload, kind="drift"):
             "not assume one homogeneous class; check what each box actually is first. "
             "Its newest body-heartbeat carrier names the resident agent and the "
             "MACHINE_ID it self-reports, which is enough to tell a fleet node from a "
-            "workstation.\n\n"
+            "workstation. To exclude one, add `<host>: <reason>` under `excluded_boxes:` "
+            "in the manifest: the box then reports as INFO carrying that reason and is "
+            "no longer filed here. A blank reason is not honoured.\n\n"
             "REGISTERING NEEDS MEASURED FIELDS AND A VANTAGE POINT. A manifest node "
             "carries addr / shape / user / root and no carrier supplies any of them — "
             "_box_parity deliberately does NOT auto-append for exactly this reason: "
@@ -1713,7 +1758,8 @@ def _file_investigate(nodes, payload, kind="drift"):
             "with no ssh route every node reports UNREACHABLE and nothing can be "
             "measured.\n\n"
             "Re-run: bash core/scripts/fleet-config-parity.sh --json\n"
-            "Manifest: world/config/fleet-manifest.yaml (add the node rows there).\n"
+            "Manifest: world/config/fleet-manifest.yaml (add the node rows, or the "
+            "excluded_boxes entries, there).\n"
             "No secret VALUE appears above or anywhere in this checker's output paths — "
             "env vars are compared by key NAME only."
             % (payload["checked_at"], payload["checked_from"], len(nodes),

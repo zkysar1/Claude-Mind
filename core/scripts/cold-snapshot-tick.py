@@ -80,7 +80,9 @@ MODES
 -----
   --tick (default)  decide, claim, spawn `--run` DETACHED, exit immediately.
                     Never waits: the snapshot is minutes of walk+compress+upload
-                    and must not become the loop's iteration time.
+                    and must not become the loop's iteration time. "Immediately"
+                    holds up to TICK_DEADLINE_S: past that ceiling a stalled
+                    object-store call is abandoned and the tick is skipped.
   --run             execute cold-snapshot.sh AND the transcripts DR copy, write
                     both verdicts back into the marker, file ONE deduped
                     Investigate naming whichever legs were not ok.
@@ -96,9 +98,36 @@ the same problem, and it is the expensive one to solve twice. See
 `_transcripts_leg` for the bounded-coupling argument and
 `transcripts_dr_copy.py` for the lane's own measurement.
   --dry-run         report the decision only; claims nothing, spawns nothing.
+  --check           READ-ONLY health verdict on the shared marker (g-115-6406):
+                    one JSON object, exit 0 = on cadence / running / no object
+                    store, 1 = not on cadence, 3 = the check itself broke.
+                    Claims nothing, spawns nothing. `--file` adds the deduped
+                    Investigate when the verdict is 1.
 
 All paths fail-open: any error prints to stderr and returns 0, because this
-runs inside productivity-check and must never abort loop continuation.
+runs inside productivity-check and must never abort loop continuation. (`--check`
+is the exception: it is not run inside the close, and its exit code is its answer.)
+
+THE DETECTOR (g-115-6406): WHY decide() IS NOT ENOUGH
+-----------------------------------------------------
+decide() answers "should the tick fire now". It cannot answer "is the snapshot
+being taken", because every way the snapshot goes quiet is a way THIS script goes
+quiet. Three modes, read off the code rather than assumed:
+  (b) a claim whose run died stays `status: running`. decide() does NOT refuse
+      while it stands: past the stuck ceiling it re-fires and reports `stuck`, so
+      the cost is bounded. But the interval branch is tested BEFORE the stuck one,
+      so a claim older than one interval re-fires with `stuck: False` and no
+      Investigate. assess() reports stuck at any age.
+  (c) the tick is never invoked (the call site breaks, or no loop closes). Only an
+      observer outside this script can see that: ColdSnapshotProbe in
+      agent-watchdog.py polls `--check` from the watchdog tick, which is a
+      different line of the same close phase as this tick.
+  (d) the marker cannot be read. _read_marker re-raises every non-404 error, which
+      main()'s fail-open net turns into `return 0` plus one stderr line nobody
+      reads; _backend() maps any resolution error to None, which do_tick turns into
+      a silent `return 0`. assess() calls both `unreadable`.
+A verdict only helps if someone is told, so the Investigate is filed under the
+detection lane (see ORIGIN_SIGNAL), not under a head the selector never offers.
 """
 from __future__ import annotations
 
@@ -108,6 +137,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -127,7 +157,24 @@ RUN_LOG = SCRIPT_DIR.parent / "logs" / "cold-snapshot.log"
 # (2026-09-13 run), which S3 ingress does not charge for.
 DEFAULT_INTERVAL_HOURS = 24.0    # daily -- inside the basement store's 7-day noncurrent net
 DEFAULT_STUCK_HOURS = 2.0        # a claim still "running" past this is a dead run
+# --check only: not on cadence once the marker is this many intervals old. Measured
+# 2026-10-29 from the marker's own version list: 15 consecutive daily claims, each
+# landing 24.0 to 24.6 h after the previous run finished (runs took 0.16 to 0.5 h),
+# so a healthy marker is never older than ~24.6 h when the next claim fires and
+# 1.5x leaves ~11 h before a healthy fleet could read overdue. The derived value is
+# overridable with COLD_SNAPSHOT_OVERDUE_HOURS; keep any override above the interval.
+DEFAULT_OVERDUE_FACTOR = 1.5
 DEFAULT_PREFIX = "cold-snapshots"
+
+# Wall-clock ceiling for one --tick (). iteration-close.sh WAITS for
+# this process, and the object-store client's connect/read/retry limits bound each
+# socket operation, not the call. Measured at the backend's own Config: a connect
+# that never completes costs one marker read 44 s, an endpoint that accepts and
+# never answers 126 s, and one that answers a byte every 2.5 s 220 s (every recv
+# lands inside the read timeout). 150 s = the 126 s plus headroom, so a stalled
+# read still reaches its own fail-open path (an outer bound at or under the inner
+# one turns that path into dead code); the ceiling stops a slower or a SECOND call.
+TICK_DEADLINE_S = 150.0
 
 # Escalation target for the Investigate this lane files. RESOLVED, never
 # literal (): `` names the UPSTREAM deployment's framework
@@ -143,7 +190,14 @@ except Exception:
     AGENT_DIR = WORLD_DIR = None
     ASP_ID, _ASP_VIA, ASP_SOURCE = "asp-115", "fallback:import-failed", "world"
 
-ORIGIN_SIGNAL = "investigate:cold-snapshot-tick"
+# The head must be one the candidate tier EXEMPTS. An `investigate:` head is filed as
+# `candidate`, which the selector never offers (core/config/aspirations.yaml
+# candidate_tier: candidate_origins has investigate, exempt_origins has
+# drift_detected; measured 2026-10-29, 275 investigate-head goals sit at status
+# candidate; StoreOvercapProbe in agent-watchdog.py records the same first-filing
+# landing). This lane exists to be acted on, so it files under the detection lane.
+# Until  it read `investigate:cold-snapshot-tick`.
+ORIGIN_SIGNAL = "drift_detected:cold-snapshot-tick"
 DEDUP_HOURS = 48
 
 
@@ -159,19 +213,25 @@ def _now_utc() -> _dt.datetime:
     return _dt.datetime.now(_dt.timezone.utc)
 
 
-def _backend():
-    """The own-cloud backend, or None when there is no object store.
+def _backend_with_reason():
+    """(backend, why_none): the own-cloud backend, or None and the reason.
 
-    None is the correct answer for LocalBackend (tests, local-only
-    deployments): there is no remote retention clock to protect against, which
-    is the same call `cold_snapshot.py` makes with its
-    `skipped-local-backend` verdict.
+    why_none is None for the one deliberate no-store answer, LocalBackend (tests,
+    local-only deployments): there is no remote retention clock to protect
+    against, which is the same call `cold_snapshot.py` makes with its
+    `skipped-local-backend` verdict. A string means resolution FAILED. The tick
+    treats both as a silent skip; --check must not, because a store that cannot be
+    resolved is not a store with nothing to protect (g-115-6406).
     """
     try:
         from storage_backend import get_backend
         b = get_backend()
-        if not hasattr(b, "s3"):
-            return None
+        has_store = hasattr(b, "s3")
+    except Exception as exc:
+        return None, f"storage backend unresolvable ({type(exc).__name__})"
+    if not has_store:
+        return None, None
+    try:
         # The marker lives WITH the archive (): when cold_snapshot.py
         # resolves a dedicated DR target, the cadence lease goes there too. A
         # `live` target shares the live backend as before. A REFUSED target
@@ -182,10 +242,15 @@ def _backend():
         import cold_snapshot as cs
         target = cs.resolve_cold_target(os.environ)
         if target["mode"] == "pinned":
-            return cs.build_cold_backend(target)
-        return b
-    except Exception:
-        return None
+            return cs.build_cold_backend(target), None
+        return b, None
+    except Exception as exc:
+        return None, f"cold-snapshot target unresolvable ({type(exc).__name__})"
+
+
+def _backend():
+    """The own-cloud backend, or None when there is no object store."""
+    return _backend_with_reason()[0]
 
 
 def _marker_key(backend, prefix: str) -> str:
@@ -247,6 +312,78 @@ def decide(age_seconds, body, interval_seconds: float, stuck_seconds: float) -> 
     return {"due": False, "reason": f"fresh:{age_seconds / 3600:.1f}h", "stuck": False}
 
 
+# --check verdicts. The first two are healthy; every other state is a finding, and
+# _STATE_PHRASE is the noun phrase its Investigate title reads "reported <phrase>".
+_STATE_PHRASE = {
+    "stuck-running": "a stuck claim",
+    "last-run-failed": "a failed last run",
+    "overdue": "an overdue snapshot",
+    "no-marker": "no cadence marker",
+    "unreadable": "an unreadable cadence marker",
+}
+
+
+def assess(age_seconds, body, interval_seconds: float, stuck_seconds: float,
+           overdue_seconds=None, read_error=None) -> dict:
+    """Pure health verdict on the marker -- the detector's unit-testable core.
+
+    decide() asks "should the tick fire now"; this asks "is the snapshot being
+    taken", so it stays answerable when the tick is the thing that is broken (see
+    THE DETECTOR in the module docstring). Returns {"state", "healthy", "detail"};
+    state is one of on-cadence and running (healthy), stuck-running,
+    last-run-failed, overdue, no-marker, unreadable.
+
+    THE ORDER IS THE POINT. A read error, or a body with no recognisable status, is
+    `unreadable` BEFORE any age test: _read_marker maps an undecodable body to {},
+    which decide() reads as a plain age, so a corrupt marker with a fresh
+    LastModified would otherwise pass as healthy. A running claim is judged against
+    the stuck ceiling at ANY age; decide() stops looking once the interval passed.
+    """
+    if overdue_seconds is None:
+        overdue_seconds = interval_seconds * DEFAULT_OVERDUE_FACTOR
+    if read_error:
+        return {"state": "unreadable", "healthy": False,
+                "detail": f"the marker could not be read: {read_error}"}
+    if age_seconds is None:
+        return {"state": "no-marker", "healthy": False,
+                "detail": "no cadence marker exists, so no run has ever claimed an interval"}
+    hours = age_seconds / 3600
+    status = (body or {}).get("status")
+    if status not in ("running", "ok", "failed"):
+        return {"state": "unreadable", "healthy": False,
+                "detail": f"the marker was written {hours:.1f}h ago but its body has no "
+                          f"recognisable status (status={status!r})"}
+    if status == "running":
+        if age_seconds >= stuck_seconds:
+            return {"state": "stuck-running", "healthy": False,
+                    "detail": f"the last claim has read status=running for {hours:.1f}h "
+                              f"(stuck ceiling {stuck_seconds / 3600:.1f}h), so that run died or hung"}
+        return {"state": "running", "healthy": True,
+                "detail": f"a run claimed the interval {hours:.1f}h ago, inside the stuck ceiling"}
+    if status == "failed":
+        return {"state": "last-run-failed", "healthy": False,
+                "detail": f"the marker was written {hours:.1f}h ago with status=failed "
+                          f"(verdict={(body or {}).get('verdict')!r})"}
+    if age_seconds >= overdue_seconds:
+        return {"state": "overdue", "healthy": False,
+                "detail": f"the marker was last written {hours:.1f}h ago with status=ok; the "
+                          f"interval is {interval_seconds / 3600:.0f}h and overdue starts at "
+                          f"{overdue_seconds / 3600:.0f}h, so no run has claimed an interval since"}
+    return {"state": "on-cadence", "healthy": True,
+            "detail": f"the marker was last written {hours:.1f}h ago with status=ok"}
+
+
+def _describe_read_error(exc) -> str:
+    """The error CLASS and provider code only, never the message: a provider
+    message can carry request ids and account identifiers, and this text lands in
+    a goal description."""
+    try:
+        code = exc.response.get("Error", {}).get("Code", "") or ""
+    except Exception:
+        code = ""
+    return type(exc).__name__ + (f":{code}" if code else "")
+
+
 def _recent_investigate_exists() -> bool:
     """Suppress a duplicate tick Investigate.
 
@@ -305,17 +442,22 @@ def _recent_investigate_exists() -> bool:
     return False if read_any else True
 
 
-def _file_investigate(reason: str, detail: str) -> dict:
-    """File a deduped Investigate under  via aspirations-add-goal.sh."""
+def _file_investigate(reason: str, detail: str, headline: str = "") -> dict:
+    """File a deduped Investigate under  via aspirations-add-goal.sh.
+
+    `headline` replaces the opening sentence for a caller that did not fire the
+    snapshot (the --check detector); the default describes a run that did.
+    """
     if _recent_investigate_exists():
         return {"filed": False, "suppressed": "recent-duplicate"}
     filer = os.environ.get("MIND_AGENT") or "<see description>"
+    opening = headline or (f"cold-snapshot-tick.py ({filer}) fired the cold snapshot "
+                           f"and the run did not report verdict=ok.")
     payload = {
-        "title": f"Investigate: cold-snapshot tick reported {reason} — the weekly "
+        "title": f"Investigate: cold-snapshot tick reported {reason} — the scheduled "
                  f"retention-immune backup may not have landed",
         "description": (
-            f"cold-snapshot-tick.py ({filer}) fired the cold snapshot and the run "
-            f"did not report verdict=ok. Detail: {detail}\n\n"
+            f"{opening} Detail: {detail}\n\n"
             f"This lane replaced recurring goal g-115-4317, whose verification "
             f"required an Investigate on any non-ok verdict — a backup that "
             f"reports success without landing is worse than none.\n\n"
@@ -327,7 +469,10 @@ def _file_investigate(reason: str, detail: str) -> dict:
             f"status=running means the run process died after claiming, so look "
             f"for a crash rather than an upload failure. ListBucket is DENIED to "
             f"this principal, so verify by head/get on a known key, never by "
-            f"listing the prefix."
+            f"listing the prefix; (5) this goal is a snapshot taken when it was "
+            f"filed, so re-read the marker first with `py -3 "
+            f"core/scripts/cold-snapshot-tick.py --check` (read-only; exit 0 is "
+            f"healthy, 1 is not on cadence) before acting on it."
         ),
         "priority": "MEDIUM",
         "participants": ["agent"],
@@ -336,6 +481,18 @@ def _file_investigate(reason: str, detail: str) -> dict:
         "work_class": "framework",
         "intended_agent": "either",
         "tags": ["cold-snapshot", "backup-integrity", "cold-snapshot-tick"],
+        # Without outcomes the goal can only be asserted done (the verification-
+        # outcomes advisory). The duplication gate scores a file path found in an
+        # OUTCOME as a target file and blocks against every open goal that touches
+        # it, and this filer is unattended: a dry run on wording that carried this
+        # script's path blocked on an unrelated open goal (2026-10-29). So the
+        # second outcome names the mode and the command sits in triage step (5).
+        "verification": {"outcomes": [
+            "the closure note names the cause of the state this goal reports, read "
+            "from core/logs/cold-snapshot.log and the marker rather than inferred",
+            "the tick's read-only `--check` mode (triage step 5 in the description) "
+            "exits 0 after a scheduled run has landed since the fix",
+        ]},
     }
     try:
         from _runtime_bash import bash_cmd     # Windows-safe bash resolution (guard-580)
@@ -350,6 +507,39 @@ def _file_investigate(reason: str, detail: str) -> dict:
         return {"filed": False, "rc": result.returncode,
                 "stderr": (result.stderr or "").strip()[:300]}
     return {"filed": True}
+
+
+def _tick_with_deadline(args, deadline_s: float) -> int:
+    """do_tick under one wall-clock ceiling, so the close that waits on it cannot be stretched.
+
+    A worker thread and a join, not SIGALRM, so it holds on every platform this
+    runs on (agent-watchdog's _check_with_deadline is the precedent). The thread
+    is a daemon: an abandoned call ends with this short-lived process instead of
+    holding it open. A ceiling that lands after the claim write but before the
+    detached run spawned leaves a claim with no run, which the stuck-detector
+    re-fires after DEFAULT_STUCK_HOURS, as it does for any run that dies after
+    its claim. do_tick's exception is re-raised HERE so main()'s fail-open
+    handler still sees it.
+    """
+    box: dict = {}
+
+    def _worker():
+        try:
+            box["rc"] = do_tick(args)
+        except BaseException as exc:       # handed back below, never lost on the thread
+            box["exc"] = exc
+
+    worker = threading.Thread(target=_worker, name="cold-snapshot-tick", daemon=True)
+    worker.start()
+    worker.join(deadline_s)
+    if worker.is_alive():
+        print(f"[cold-snapshot-tick] tick exceeded its {deadline_s:g}s wall-clock bound - "
+              f"skipped this tick (fail-open; the stalled call is abandoned and ends with "
+              f"this process)", file=sys.stderr)
+        return 0
+    if "exc" in box:
+        raise box["exc"]
+    return box["rc"]
 
 
 def do_tick(args) -> int:
@@ -402,6 +592,58 @@ def do_tick(args) -> int:
     print(json.dumps({"op": "cold-snapshot-tick", "spawned": True,
                       "marker_key": key, **verdict}))
     return 0
+
+
+def do_check(args) -> int:
+    """Read-only health verdict on the shared marker: one JSON object on stdout,
+    exit 0 healthy / no object store, 1 not on cadence, 3 the check itself broke.
+
+    Claims nothing and spawns nothing, so it is safe to run by hand and from a
+    probe. With --file an unhealthy verdict also files the deduped Investigate; the
+    watchdog probe passes it only on its confirming poll, and a by-hand run never
+    does. The marker key is not printed: it carries the customer prefix.
+    """
+    try:
+        interval_h = _hours_env("COLD_SNAPSHOT_INTERVAL_HOURS", DEFAULT_INTERVAL_HOURS)
+        stuck_h = _hours_env("COLD_SNAPSHOT_STUCK_HOURS", DEFAULT_STUCK_HOURS)
+        overdue_h = _hours_env("COLD_SNAPSHOT_OVERDUE_HOURS",
+                               interval_h * DEFAULT_OVERDUE_FACTOR)
+        backend, why = _backend_with_reason()
+        age = body = read_error = None
+        if backend is None and why is None:
+            verdict = {"state": "not-applicable", "healthy": True,
+                       "detail": "no object store on this backend, so no remote "
+                                 "retention clock to protect"}
+        else:
+            if backend is None:
+                read_error = why
+            else:
+                try:
+                    age, body = _read_marker(backend, _marker_key(backend, args.prefix))
+                except Exception as exc:
+                    read_error = _describe_read_error(exc)
+            verdict = assess(age, body, interval_h * 3600, stuck_h * 3600,
+                             overdue_h * 3600, read_error)
+        out = {"op": "cold-snapshot-check", **verdict,
+               "age_hours": None if age is None else round(age / 3600, 2),
+               "interval_hours": interval_h, "stuck_hours": stuck_h,
+               "overdue_hours": overdue_h,
+               "marker_status": (body or {}).get("status"),
+               "marker_verdict": (body or {}).get("verdict"),
+               "finished_at": (body or {}).get("finished_at"),
+               "claimed_by_agent": (body or {}).get("claimed_by_agent")}
+        if args.file and not verdict["healthy"]:
+            filer = os.environ.get("MIND_AGENT") or "unknown"
+            out["filed"] = _file_investigate(
+                _STATE_PHRASE[verdict["state"]], verdict["detail"],
+                headline=(f"cold-snapshot-tick.py --check ({filer}) read the shared "
+                          f"cadence marker and the cold snapshot is not on cadence "
+                          f"({verdict['state']})."))
+        print(json.dumps(out))
+        return 0 if verdict["healthy"] else 1
+    except Exception as exc:
+        print(f"[cold-snapshot-tick --check] {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 3
 
 
 def _transcripts_leg() -> dict:
@@ -520,11 +762,19 @@ def main() -> int:
                     help="execute the snapshot and record its verdict (spawned by --tick)")
     ap.add_argument("--dry-run", action="store_true",
                     help="report the cadence decision only; claim nothing, spawn nothing")
+    ap.add_argument("--check", action="store_true",
+                    help="read-only health verdict on the marker (exit 0 healthy, "
+                         "1 not on cadence, 3 the check broke); claims nothing")
+    ap.add_argument("--file", action="store_true",
+                    help="with --check: file the deduped Investigate when not healthy")
     ap.add_argument("--prefix", default=DEFAULT_PREFIX,
                     help=f"key prefix under the env root (default: {DEFAULT_PREFIX})")
     args = ap.parse_args()
+    if args.check:
+        # Outside the fail-open net below: the exit code IS the answer here.
+        return do_check(args)
     try:
-        return do_run(args) if args.run else do_tick(args)
+        return do_run(args) if args.run else _tick_with_deadline(args, TICK_DEADLINE_S)
     except Exception as exc:      # fail-open — never abort productivity-check
         print(f"[cold-snapshot-tick] {exc}", file=sys.stderr)
         return 0

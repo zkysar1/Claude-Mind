@@ -30,6 +30,18 @@ that always runs):
     0  clean, or only gains/re-serializations
     1  GENUINE LOSS — records or terminal fields absent from the post-state
     2  usage / the pre-state could not be resolved at all
+
+FOUR DESIGNED MERGE OUTCOMES THE AUDIT MISREAD (g-115-11235): three are NOT LOSS and one
+is NOT CLEAN. Each exculpatory class is COUNTED in the store's result, never silently dropped:
+    RENUMBER  a goal the merge re-id'd (the loser of an id collision) is judged where
+              it now lives, not against the other side's goal at its old id
+    EVICTED   a goal tombstoned in archived_census.evicted_ids is not unreachable
+    RELEASE   a terminal field that vanished because the OTHER side cleared it on purpose:
+              our side still equals the merge base and the post-state equals the second parent
+    FORK      a GAINED record whose displaced_from holder shares its `created` is the
+              stale half of a rule fork: the store's verdict is LOSS, not a clean gain
+The fork list is computed apart and decides the verdict alone, so no exculpation above can
+silence it.
 """
 from __future__ import annotations
 
@@ -265,6 +277,126 @@ def _displaced_aliases(idx: dict) -> set:
     return out
 
 
+def _displaced_from_ids(rec) -> list:
+    """The ids a record names in `displaced_from` (a string, or a list on some stores)."""
+    df = rec.get("displaced_from") if isinstance(rec, dict) else None
+    if isinstance(df, str):
+        return [df]
+    return [d for d in df if isinstance(d, str)] if isinstance(df, (list, tuple)) else []
+
+
+def _goal_relation(pre: dict, post: dict) -> str:
+    """'same', 'different' or 'unknown': is `post` the same LOGICAL goal as `pre`?
+
+    The merge layer's own identity (coordination_merge._goal_identity): `alloc_nonce`
+    when both carry one — immutable and unique, so two nonces that differ are two
+    goals — else (created_at, title). A goal carrying neither is 'unknown', and the
+    caller falls back to comparing by id, which is what this audit did before.
+    """
+    na, nb = pre.get("alloc_nonce"), post.get("alloc_nonce")
+    if na and nb:
+        return "same" if na == nb else "different"
+    ka = (pre.get("created_at"), pre.get("title"))
+    kb = (post.get("created_at"), post.get("title"))
+    if all(ka) and all(kb):
+        return "same" if ka == kb else "different"
+    return "unknown"
+
+
+def _renumber_map(pre_idx: dict, post_idx: dict) -> dict:
+    """{pre id: (successor id, how)} for goals the merge RENUMBERED (goal stores only).
+
+    A collision between two goals re-ids the loser and leaves the OTHER side's goal at
+    the contested id, so judging pre[id] against post[id] compares two different goals.
+    Measured on downstream merge 9976a960f: g-001-1033 and g-001-1034 read as completed ->
+    pending, verdict LOSS, when both had been renumbered (displaced_from the old ids)
+    and were still completed. A goal counts as renumbered when the post-state holds a
+    DIFFERENT goal at its old id (or none) and the SAME goal at another id.
+
+    The match is on `alloc_nonce` when the pre goal carries one, because displaced_from
+    is written ONCE, at the first re-id, and names the first hop: a goal that moved
+    twice cannot be found by it. Measured in an alpha carrier drain, 2026-10-28: nonce
+    a30ada989929, displaced_from g-001-439, id g-001-443 on HEAD and g-001-445 in the
+    merge-tree result. A goal without a nonce (12 percent of the store, measured
+    2026-08-31) is matched on the merge layer's fallback identity (created_at, title)
+    PLUS a displaced_from naming the old id: displaced_from alone is not evidence of
+    the same goal (guard-1896). An ambiguous match says nothing, which keeps the
+    id comparison and so errs toward reporting.
+    """
+    by_nonce, by_key = {}, {}
+    for gid, g in post_idx.items():
+        if g.get("alloc_nonce"):
+            by_nonce.setdefault(g["alloc_nonce"], []).append(gid)
+        if g.get("created_at") and g.get("title"):
+            by_key.setdefault((g["created_at"], g["title"]), []).append(gid)
+    out = {}
+    for rid, pre in pre_idx.items():
+        here = post_idx.get(rid)
+        if here is not None and _goal_relation(pre, here) != "different":
+            continue  # still at its id, or nothing says otherwise: the id comparison stands
+        n = pre.get("alloc_nonce")
+        by_n = [c for c in by_nonce.get(n, []) if c != rid] if n else []
+        if len(by_n) == 1:
+            out[rid] = (by_n[0], "alloc_nonce")
+            continue
+        key = (pre.get("created_at"), pre.get("title"))
+        if by_n or not all(key):
+            continue
+        legacy = [c for c in by_key.get(key, [])
+                  if c != rid and rid in _displaced_from_ids(post_idx[c])]
+        if len(legacy) == 1:
+            out[rid] = (legacy[0], "displaced_from")
+    return out
+
+
+def _evicted_ids(records: list) -> set:
+    """Goal ids the merge layer holds TOMBSTONED: every aspiration's archived_census.evicted_ids.
+
+    Eviction removes a finished goal from the live list and records only its id here,
+    with NO copy in the companion archive, so the archive filter cannot see it.
+    Measured downstream, 2026-09-17: integrating 1230 origin commits into a two-week-stale
+    clone, the audit flagged 28 non-terminal goals as lost and exited 1; all 28 were
+    evicted with terminal dispositions (24 completed, 3 skipped, 1 expired), because
+    terminality is tested at the PRE state and a stale box reads every goal finished
+    in the gap as open. Read the way coordination_merge._merge_aspiration_record
+    reads it ({status: [ids]}, garbage-tolerant), so "evicted" means what the merge
+    layer means by it.
+    """
+    out = set()
+    for asp in records:
+        census = asp.get("archived_census") if isinstance(asp, dict) else None
+        ids = census.get("evicted_ids") if isinstance(census, dict) else None
+        for vals in (ids.values() if isinstance(ids, dict) else ()):
+            if isinstance(vals, list):
+                out.update(str(gid) for gid in vals)
+    return out
+
+
+def _forks(pre_idx: dict, post_idx: dict) -> list:
+    """GAINED records that are one half of a rule FORK (id-keyed stores, not goals).
+
+    merge_guardrails keys a record on (created, full rule), so a rule edit on one side
+    yields two records with the SAME `created`: the edited one and the stale copy,
+    re-id'd with displaced_from naming the contested id. Counted as a gain, the stale
+    copy (it can carry a retracted claim) read CLEAN: downstream merge 9976a960f rated
+    guardrails.jsonl CLEAN with guard-2182 among 10 gains. A collision between two
+    UNRELATED records is also re-id'd with displaced_from, but they were created at
+    different moments, so a shared `created` is what separates a fork from a collision.
+    """
+    out = []
+    for rid in sorted(set(post_idx) - set(pre_idx)):
+        rec = post_idx[rid]
+        created = rec.get("created")
+        if not created:
+            continue
+        for old in _displaced_from_ids(rec):
+            holder = post_idx.get(old)
+            if holder is not None and holder is not rec and holder.get("created") == created:
+                out.append({"id": rid, "kind": "fork", "of": old, "created": str(created)[:40]})
+                break
+    return out
+
+
 def _classify_absent(pre_idx: dict, absent_ids: list) -> "tuple[list, list]":
     """Split absent ids into EXPECTED (terminal at the pre-state) and ALARM.
 
@@ -289,19 +421,27 @@ def _classify_absent(pre_idx: dict, absent_ids: list) -> "tuple[list, list]":
     return expected, alarm
 
 
-def _regressions(pre_idx: dict, post_idx: dict) -> list:
+def _regressions(pre_idx: dict, post_idx: dict, renumbered: "dict | None" = None) -> list:
     """Per-id damage that leaves the record PRESENT — the half an id-set diff
-    cannot see, and the half guard-424 actually measured."""
+    cannot see, and the half guard-424 actually measured.
+
+    `renumbered` ({pre id: (successor id, how)}, from _renumber_map) moves the
+    comparison of a renumbered goal to where it now lives: judged against whatever
+    holds its OLD id it compared two different goals, and read a renumber as damage.
+    """
+    renumbered = renumbered or {}
     out = []
     for rid, pre in pre_idx.items():
-        post = post_idx.get(rid)
+        moved = renumbered.get(rid)
+        post = post_idx.get(moved[0] if moved else rid)
         if post is None:
             continue  # counted as a lost id, not as a regression
+        where = {"renumbered_to": moved[0]} if moved else {}
         pre_field, pre_st = _lifecycle(pre)
         _, post_st = _lifecycle(post)
         if pre_st in TERMINAL and post_st not in TERMINAL:
             out.append({"id": rid, "kind": "backward_lifecycle",
-                        "field": pre_field, "from": pre_st, "to": post_st})
+                        "field": pre_field, "from": pre_st, "to": post_st, **where})
         # A record that has CLOSED since the pre-state is expected to have shed
         # its defer_reason — closing clears the defer. Measured: 
         # reported a lost `human_blocked:` defer and was completed 2026-09-15,
@@ -324,8 +464,76 @@ def _regressions(pre_idx: dict, post_idx: dict) -> list:
                 if f == "defer_reason" and str(pre.get(f)).startswith("precondition_unmet:"):
                     continue
                 out.append({"id": rid, "kind": "dropped_field", "field": f,
-                            "was": str(pre.get(f))[:80]})
+                            "was": str(pre.get(f))[:80], **where})
     return out
+
+
+def _merge_inputs(pre_sha: str, post_sha: "str | None") -> "tuple[str | None, str | None]":
+    """(base, theirs) of the merge that produced the post-state, or (None, None).
+
+    `theirs` is the OTHER parent: MERGE_HEAD while a merge is still in progress and the
+    post-state is the working tree, else the parent of the post commit (HEAD when the
+    post-state is the working tree) that is not the pre-state. The pre-state must be one
+    of exactly two parents, else there is no merge to read and no release can be claimed:
+    a plain commit, an octopus merge and an unrelated pre-state all land here. `base` is
+    the merge base of the pre-state and theirs.
+    """
+    theirs = None
+    if not post_sha:
+        mh = _git("rev-parse", "-q", "--verify", "MERGE_HEAD")
+        if mh.returncode == 0 and mh.stdout.strip():
+            theirs = mh.stdout.strip()
+    if theirs is None:
+        res = _git("rev-list", "--parents", "-n", "1", post_sha or "HEAD")
+        parts = res.stdout.split() if res.returncode == 0 else []
+        others = [p for p in parts[1:] if p != pre_sha]
+        if pre_sha not in parts[1:] or len(others) != 1:
+            return None, None
+        theirs = others[0]
+    base = _git("merge-base", pre_sha, theirs)
+    if base.returncode != 0 or not base.stdout.strip():
+        return None, None
+    return base.stdout.strip(), theirs
+
+
+def _side_index(sha: str, path: str, extractor) -> "dict | None":
+    """The id index of `path` at `sha`, or None when the file did not exist there."""
+    text, verdict = _read_rev(sha, path)
+    if verdict == "absent":
+        return None
+    recs, _ = _jsonl_records(text)
+    return extractor(recs)
+
+
+def _split_released(regs: list, pre_idx: dict, base_idx, theirs_idx) -> "tuple[list, list]":
+    """Split the regressions into (damage, RELEASED): a vanished terminal field the other side cleared.
+
+    The rule is structural and keeps no list of defer prefixes: the field is gone from the
+    post-state, our side (pre) still holds what the merge base held, and the second parent
+    (theirs) holds nothing there, so the merge took the other side's deliberate edit. A
+    prefix rule cannot see it: `human_blocked:` never auto-clears, yet a human answer
+    clears it on purpose. Measured downstream: merge dc18f1d81 (a dependency's defer cleared
+    two minutes after the dependency completed) and merge 530e322a1 (four human_blocked
+    defers released by the owner's recorded answer) each exited 1 on goals that had been
+    released legitimately, and the printed remedy would have re-blocked them. Only a
+    vanished field is eligible: a backward lifecycle move is never released here, and a
+    renumbered goal stays reported because its record on the other side sits under
+    another id.
+    """
+    if base_idx is None or theirs_idx is None:
+        return regs, []
+    kept, released = [], []
+    for g in regs:
+        pre = pre_idx.get(g["id"]) or {}
+        base, theirs = base_idx.get(g["id"]), theirs_idx.get(g["id"])
+        f = g.get("field")
+        if (g["kind"] == "dropped_field" and "renumbered_to" not in g
+                and base is not None and theirs is not None
+                and base.get(f) == pre.get(f) and theirs.get(f) in (None, "")):
+            released.append(g)
+        else:
+            kept.append(g)
+    return kept, released
 
 
 def audit_store(sha: str, path: str, handler_name: str,
@@ -394,25 +602,46 @@ def audit_store(sha: str, path: str, handler_name: str,
     # are candidates for loss.
     # REACHABLE = still present, moved to the companion archive, renumbered by the
     # merge, or SUCCEEDED by a record that names it in origin_signal. Only what is
-    # unreachable by all four is a candidate for loss.
-    reachable = set(post_idx) | arch_ids | arch_aliases | live_aliases
-    absent = sorted(set(pre_idx) - reachable)
+    # unreachable by all four is a candidate for loss. A goal the merge layer
+    # tombstoned in archived_census.evicted_ids is reachable too, but it is kept
+    # out of `reachable` here so the verdict can still COUNT it (absent_evicted):
+    # an exemption that reports nothing cannot be told from a filter that eats loss.
+    is_goal = unit == "goal"
+    renumbered = _renumber_map(pre_idx, post_idx) if is_goal else {}
+    evicted = _evicted_ids(post_recs) if is_goal else set()
+    reachable = set(post_idx) | arch_ids | arch_aliases | live_aliases | set(renumbered)
+    unreached = set(pre_idx) - reachable
+    absent = sorted(unreached - evicted)
     expected, alarm = _classify_absent(pre_idx, absent)
     gained = sorted(set(post_idx) - set(pre_idx))
-    regressions = _regressions(pre_idx, post_idx)
+    regressions = _regressions(pre_idx, post_idx, renumbered)
+    forks = [] if is_goal else _forks(pre_idx, post_idx)
+    released = []
+    if any(g["kind"] == "dropped_field" for g in regressions):
+        base_sha, theirs_sha = _merge_inputs(sha, post_sha)
+        if theirs_sha:
+            regressions, released = _split_released(
+                regressions, pre_idx, _side_index(base_sha, path, extractor),
+                _side_index(theirs_sha, path, extractor))
 
     return {"path": path, "handler": handler_name,
-            "verdict": "LOSS" if (alarm or regressions) else "CLEAN",
+            "verdict": "LOSS" if (alarm or regressions or forks) else "CLEAN",
             "mode": f"union-by-id ({unit})",
             "pre": len(pre_idx), "post": len(post_idx),
             "archived": len(arch_ids),
             "alias_and_successor_ids": len(arch_aliases | live_aliases),
             "absent_total": len(absent),
+            "absent_evicted": len(unreached & evicted),
             "absent_expected_terminal": len(expected),
             "alarm_ids": alarm[:20], "alarm_count": len(alarm),
             "gained_count": len(gained),
             "regressions": regressions[:20],
             "regression_count": len(regressions),
+            "released": released[:20], "release_count": len(released),
+            "renumbered": [{"id": k, "to": v[0], "by": v[1]}
+                           for k, v in sorted(renumbered.items())][:20],
+            "renumber_count": len(renumbered),
+            "forks": forks[:20], "fork_count": len(forks),
             "unparseable_lines": {"pre": pre_bad, "post": post_bad}}
 
 
@@ -498,7 +727,9 @@ def _main(argv=None) -> int:
               f"{scope['clean']} clean, {scope['skipped_absent_at_pre']} skipped (absent at pre), "
               f"{scope['not_audited_non_jsonl']} not audited (non-JSONL), {scope['loss']} LOSS")
         for r in results:
-            if r["verdict"] == "CLEAN":
+            informational = (r.get("renumber_count") or r.get("absent_evicted")
+                             or r.get("release_count"))
+            if r["verdict"] == "CLEAN" and not informational:
                 continue
             print(f"  [{r['verdict']}] {r['path']} ({r['handler']})")
             if r.get("reason"):
@@ -514,6 +745,17 @@ def _main(argv=None) -> int:
                 print(f"      lost {r['lost_rows']} unique row(s); sample: {r.get('sample_lost')}")
             for g in (r.get("regressions") or []):
                 print(f"      REGRESSION {g}")
+            for g in (r.get("forks") or []):
+                print(f"      FORK {g} — the stale half of a rule edit is live beside the edited one")
+            if r.get("renumber_count"):
+                print(f"      RENUMBER {r['renumber_count']} goal(s) re-id'd by the merge, "
+                      f"judged at the new id (informational): {r.get('renumbered')[:5]}")
+            if r.get("release_count"):
+                print(f"      RELEASE {r['release_count']} field(s) cleared by the other side on "
+                      f"purpose (informational, not loss): {r.get('released')[:5]}")
+            if r.get("absent_evicted"):
+                print(f"      EVICTED {r['absent_evicted']} goal(s) absent from live and archive but "
+                      "tombstoned in archived_census.evicted_ids (informational, not loss)")
         if not losses:
             print("VERDICT: NOTHING LOST IN ANY STORE. Counts may move in either "
                   "direction — a dedup or re-serialization is not loss (guard-598).")

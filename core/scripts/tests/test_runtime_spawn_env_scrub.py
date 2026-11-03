@@ -17,6 +17,11 @@ while KEEPING RUNTIME_DIR (sanctioned per-test daemon isolation) and the
 path context (WORLD_PATH/META_PATH arrive from the spawning shell by
 design — see _load_env_local docstring).
 
+The scrubbed list itself lives in core/scripts/_daemon_env_scrub.sh
+(g-115-8604), shared with mind-api-start.sh; this file pins the rt_spawn call
+site against it, and names the file so the impact-scoped tier selects it when
+that list changes (g-115-13327).
+
 Test strategy mirrors test_runtime_staleness_autorestart.py (rb-919): source
 the REAL _runtime.sh, override only the leaf primitives (rt_python_launcher
 → a fake launcher that dumps its environ to a capture file; rt_daemon_kill →
@@ -216,6 +221,24 @@ def test_git_repo_override_vars_scrubbed():
         "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_PREFIX", "GIT_COMMON_DIR",
     )}
     assert not leaked, f"git repo-override vars leaked into daemon env: {leaked}"
+    assert "PATH" in keys, "sanity: capture missing PATH -- harness broken"
+
+
+def test_operator_key_scrubbed():
+    """: the operator API key must not reach the spawned daemon.
+
+    Measured twice (2026-10-24 cc-03, 2026-10-26 a laptop): a respawn from a
+    shell that exported the key handed it to the new daemon, which never reads
+    it, so every key rotation needed a restart plus a root-level census. The
+    needle is a literal, never a real key; WORLD_PATH is the positive control,
+    a sanctioned keep that must survive in the same capture."""
+    captured = _run_spawn(
+        'export AYO_OPERATOR_KEY="pin-needle-operator"\n'
+        'export WORLD_PATH="/tmp/some-world"\n'
+    )
+    keys = _env_keys(captured)
+    assert "AYO_OPERATOR_KEY" not in keys, "the operator key reached the daemon env"
+    assert "WORLD_PATH" in keys, "positive control: a sanctioned keep was scrubbed"
     assert "PATH" in keys, "sanity: capture missing PATH -- harness broken"
 
 

@@ -11,6 +11,9 @@ test_hooks_eval.py pins the daemon half. This file pins the other half, where th
      `read` takes a pipe one byte at a time, so the capture is a block read and its cost is pinned.
   4. The hop is tried again on every call while the daemon is down or wedged. A daemon that never answers
      costs the full timeout each time, so a failure opens a window in which the hop is not tried at all.
+  5. The outcomes go uncounted, so no soak can state a miss rate (plan outcome 3). Every call that considers the
+     hop ends in one counted outcome, a call that never considers it is not counted, the count cannot break a hook,
+     and a decline (the daemon's 409, by design) is told from a failure (guard-4178).
 
 Each test runs the REAL evolution-record.sh and _hook_eval.sh copied into the project root the in-thread
 daemon serves, with a stub in place of evolution-record.py that records the bytes it was handed. The
@@ -400,9 +403,11 @@ def test_a_claim_of_several_events_sends_the_one_the_payload_names_whatever_the_
     served = _helper_with_claim(staged.root, post, "evolution-record", *claim)
     assert (served.returncode, served.stdout) == (0, b"") and b"rc=0 leftover=\n" in served.stderr, served.stderr
     assert len(staged.spy.handlers()) == 1 and staged.spy.rejects() == []
+    assert _counts(staged.root) == {"served": 1}
     refused = _helper_with_claim(staged.root, pre, "evolution-record", *claim)
     assert b"rc=1 leftover=\n" in refused.stderr and refused.stdout == pre, refused.stderr
     assert staged.spy.rejects() == [(404, "hook_not_served")]
+    assert _counts(staged.root) == {"served": 1, "http": 1}, "a 404 is a failure of the claim, not a decline"
     assert "evolution-record / PreToolUse" in staged.spy.details[-1], staged.spy.details
     assert len(staged.spy.handlers()) == 1, "the 404 is before any handler"
     _no_leaks(staged.root)
@@ -846,3 +851,270 @@ def test_the_window_belongs_to_the_daemon_whose_port_file_the_call_used(staged):
     proc, _ = _run(staged.root, raw, extra={"PATH": extra["PATH"]})
     assert proc.returncode == 0 and not _stub_ran(staged.root)
     assert len(staged.spy.handlers()) == 1 and _launches(curl_log) == 2, "control: the shared daemon is still asked"
+
+
+# --- every call that considers the hop ends in one counted outcome ---------------------------------------
+
+CENSUS = CORE_SCRIPTS / "hook-eval-census.sh"
+HOOK = "evolution-record"
+CLASSES = {"served", "declined", "skip", "noport", "refused", "timeout", "curl", "http", "body"}
+
+
+def _counts(root: Path, hook: str = HOOK) -> dict:
+    """{class: count} for one hook: the size of each hook-eval-count.<hook>.<class> file beside daemon.port."""
+    state = root / "mind_api" / "state"
+    return {p.name.rsplit(".", 1)[1]: p.stat().st_size
+            for p in sorted(state.glob(f"hook-eval-count.{hook}.*")) if p.is_file()}
+
+
+def _failing_curl(root: Path, rc: int, printed: str = "") -> str:
+    """A `curl` first on PATH that prints `printed` on stdout (what `-w '%{http_code}'` would) and exits with this
+    status without connecting."""
+    bindir = root / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    script = bindir / "curl"
+    script.write_text(f"#!/bin/sh\nprintf %s '{printed}'\nexit {rc}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return f"{bindir}{os.pathsep}{os.environ['PATH']}"
+
+
+def _census(*args: str):
+    return subprocess.run(["bash", str(CENSUS), *args], capture_output=True, text=True, timeout=60)
+
+
+def test_the_classes_are_the_ones_the_plan_counts_and_the_helper_is_their_only_list():
+    out = subprocess.run(["bash", "-c", 'source "$1"; echo $HOOK_EVAL_CLASSES', "bash", str(CORE_SCRIPTS / "_hook_eval.sh")],
+                         capture_output=True, text=True, timeout=30)
+    assert set(out.stdout.split()) == CLASSES and len(out.stdout.split()) == len(CLASSES)
+    assert "served skip" not in CENSUS.read_text(encoding="utf-8"), "the census must read the helper's list, not carry its own"
+
+
+def test_a_served_call_is_counted_and_the_count_accumulates(staged):
+    raw = _raw(str(staged.root / "target.py"))
+    for expected in (1, 2, 3):
+        proc, _ = _run(staged.root, raw)
+        assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+        assert _counts(staged.root) == {"served": expected}
+    assert len(staged.spy.handlers()) == 3 and not _stub_ran(staged.root), "control: the daemon served all three"
+    _no_leaks(staged.root)
+
+
+def _engine_failure(ctx, env):
+    raise RuntimeError("the engine failed")
+
+
+def _arrange_miss(staged, kind: str) -> dict:
+    """Set up one kind of miss and return the extra environment its call needs."""
+    state = staged.root / "mind_api" / "state"
+    if kind == "declined":
+        _plant(staged.root, staged.root / "target.py")                       # a sidecar to finalize: the daemon declines
+    elif kind == "engine-failure":
+        staged.spy.result = _engine_failure                                  # the handler raises: the daemon says 5xx
+    elif kind == "body":
+        staged.spy.result = lambda ctx, env: (0, "advisory\n", "")           # a 200 that is not the silent pass
+    elif kind == "refused":
+        _point_at_a_dead_daemon(staged.root)
+    elif kind == "curl":
+        return {"PATH": _failing_curl(staged.root, 56)}                      # a failure that is neither refused nor timed out
+    elif kind == "noport":
+        (state / "daemon.port").unlink()
+    elif kind == "noport-garbage":
+        (state / "daemon.port").write_text("not-a-port\n", encoding="utf-8")
+    else:
+        raise AssertionError(kind)
+    return {}
+
+
+@pytest.mark.parametrize("kind,cls", [("declined", "declined"), ("engine-failure", "http"), ("body", "body"),
+                                      ("refused", "refused"), ("curl", "curl"), ("noport", "noport"),
+                                      ("noport-garbage", "noport")],
+                         ids=["declined-409", "engine-failure-5xx", "non-silent-200", "refused", "other-curl-failure",
+                              "no-port-file", "unreadable-port-file"])
+def test_every_kind_of_miss_is_counted_under_its_own_class_and_the_body_still_runs(staged, kind, cls):
+    extra = _arrange_miss(staged, kind)
+    raw = _raw(str(staged.root / "target.py"))
+    proc, _ = _run(staged.root, raw, extra=extra)
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+    assert _stub_bytes(staged.root) == raw, "a miss costs the old path: the body ran on the exact bytes"
+    assert _counts(staged.root) == {cls: 1}
+    _no_leaks(staged.root)
+
+
+@pytest.mark.parametrize("printed,cls", [("409", "declined"), ("400", "http"), ("401", "http"), ("404", "http"),
+                                         ("500", "http"), ("503", "http"), ("", "http"), ("4090", "http"),
+                                         ("000", "http")],
+                         ids=["409", "400", "401", "404", "500", "503", "no-status", "longer-than-409", "000"])
+def test_only_a_409_is_a_decline_and_any_other_status_curl_fails_on_is_an_http_failure(staged, printed, cls):
+    """The status is what curl itself prints (-w), so each row is a curl that exits 22 and prints this. A decline is
+    told from a failure by the exact status, and a curl that exits 22 and says nothing is a failure, never a decline."""
+    raw = _raw(str(staged.root / "target.py"))
+    proc, _ = _run(staged.root, raw, extra={"PATH": _failing_curl(staged.root, 22, printed)})
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+    assert _stub_bytes(staged.root) == raw, "either way the old path ran on the exact bytes"
+    assert _counts(staged.root) == {cls: 1}
+    _no_leaks(staged.root)
+
+
+@pytest.mark.parametrize("rc,cls", [(7, "refused"), (28, "timeout"), (56, "curl"), (0, "body")],
+                         ids=["refused", "timeout", "other-curl-failure", "exit-0-without-the-silent-pass"])
+def test_the_status_is_read_only_when_curl_exits_22(staged, rc, cls):
+    """A 409 printed beside any other exit status changes nothing: the exit status decides the class first."""
+    raw = _raw(str(staged.root / "target.py"))
+    proc, _ = _run(staged.root, raw, extra={"PATH": _failing_curl(staged.root, rc, "409")})
+    assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+    assert _stub_bytes(staged.root) == raw
+    assert _counts(staged.root) == {cls: 1}
+
+
+def test_the_helper_leaves_the_callers_variables_alone(staged):
+    """A launcher sources the helper into its own shell, so a name the helper uses must neither leak out of it nor
+    overwrite the launcher's. The declined call is the one that runs curl and reads its status."""
+    target = staged.root / "target.py"
+    _plant(staged.root, target)
+    script = ('code=mine crc=mine cls=mine resp=mine body=mine; source "$1/core/scripts/_hook_eval.sh"; '
+              'hook_eval_try evolution-record PostToolUse; echo "$code $crc $cls $resp $body" >&2')
+    proc = subprocess.run(["bash", "-c", script, "bash", str(staged.root)], input=_raw(str(target)),
+                          env=_env(staged.root), cwd=str(staged.root), capture_output=True, timeout=60)
+    assert proc.stderr == b"mine mine mine mine mine\n", proc.stderr
+    assert _counts(staged.root) == {"declined": 1}, "control: the call went through curl and was counted"
+
+
+def test_a_daemon_that_never_answers_is_counted_once_as_a_timeout_and_then_as_time_away(staged):
+    raw = _raw(str(staged.root / "target.py"))
+    with _hanging_server() as port:
+        (staged.root / "mind_api" / "state" / "daemon.port").write_text(f"{port}\n", encoding="utf-8")
+        _run(staged.root, raw)
+        assert _counts(staged.root) == {"timeout": 1}
+        _run(staged.root, raw)
+        _run(staged.root, raw)
+    assert _counts(staged.root) == {"timeout": 1, "skip": 2}, "the calls inside the window are outage time, kept apart"
+    assert _stub_bytes(staged.root) == raw
+
+
+def test_a_refusal_opens_a_window_and_the_calls_inside_it_count_as_skipped_not_as_refused(staged):
+    _point_at_a_dead_daemon(staged.root)
+    raw = _raw(str(staged.root / "target.py"))
+    for _ in range(3):
+        proc, _ = _run(staged.root, raw)
+        assert proc.returncode == 0 and _stub_bytes(staged.root) == raw
+    assert _counts(staged.root) == {"refused": 1, "skip": 2}
+
+
+@pytest.mark.parametrize("case", ["flag-off", "token-in-env", "event-outside-the-claim", "names-no-event",
+                                  "no-session-id", "unresolved-identity", "not-json"])
+def test_a_call_that_never_considers_the_hop_is_not_counted(staged, case):
+    root = staged.root
+    good = _raw(str(root / "target.py"))
+    raw, extra = good, {}
+    if case == "flag-off":
+        extra = {"HOOKS_DAEMON_ENABLED": "0"}
+    elif case == "token-in-env":
+        extra = {"MIND_API_TOKEN": "not-a-real-token"}
+    elif case == "event-outside-the-claim":
+        raw = _as_event(good, "PreToolUse")
+    elif case == "names-no-event":
+        raw = good.replace(b'  "hook_event_name": "PostToolUse",\n', b"")
+        assert raw != good, "the edit must have landed"
+    elif case == "no-session-id":
+        raw = b'{"tool_name": "Edit"}'
+    elif case == "unresolved-identity":
+        raw = _raw(str(root / "target.py"), sid="sid-without-a-binding")
+    else:
+        raw = b"not json at all\n"
+    proc, _ = _run(root, raw, extra=extra)
+    assert proc.returncode == 0 and _stub_bytes(root) == raw
+    assert _counts(root) == {}
+    # control: the same harness counts the served call that follows, so the empty count above is the hop's doing.
+    (root / "stub-out.bin").unlink()
+    _run(root, good)
+    assert _counts(root) == {"served": 1} and not _stub_ran(root)
+
+
+def test_a_count_that_cannot_be_written_is_no_count_and_no_error(staged):
+    """A directory where each file would go: the write fails, and the hook still exits 0 in silence, served or not."""
+    state = staged.root / "mind_api" / "state"
+    target = staged.root / "target.py"
+    raw = _raw(str(target))
+    (state / f"hook-eval-count.{HOOK}.served").mkdir()
+    served, _ = _run(staged.root, raw)
+    assert (served.returncode, served.stdout, served.stderr) == (0, b"", b"")
+    assert not _stub_ran(staged.root) and len(staged.spy.handlers()) == 1, "still served"
+    (state / f"hook-eval-count.{HOOK}.declined").mkdir()
+    _plant(staged.root, target)
+    declined, _ = _run(staged.root, raw)
+    assert (declined.returncode, declined.stdout, declined.stderr) == (0, b"", b"")
+    assert _stub_bytes(staged.root) == raw
+    assert _counts(staged.root) == {}, "nothing was counted, and nothing was created in place of the directories"
+
+
+def test_concurrent_calls_lose_no_count(staged):
+    raw = _raw(str(staged.root / "target.py"))
+    n = 12
+    procs = [subprocess.Popen(["bash", str(staged.root / "core" / "scripts" / "evolution-record.sh")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=_env(staged.root), cwd=str(staged.root)) for _ in range(n)]
+    outs = [p.communicate(raw, timeout=120) for p in procs]
+    assert [p.returncode for p in procs] == [0] * n and all(o == (b"", b"") for o in outs)
+    assert _counts(staged.root) == {"served": n}
+    assert len(staged.spy.handlers()) == n, "control: all of them reached the daemon"
+
+
+def test_the_census_adds_up_the_count_files_per_hook_and_in_all(tmp_path):
+    def put(name: str, n: int) -> None:
+        (tmp_path / name).write_bytes(b"." * n)
+
+    put("hook-eval-count.alpha-hook.served", 97)
+    put("hook-eval-count.alpha-hook.http", 2)
+    put("hook-eval-count.alpha-hook.skip", 1)
+    put("hook-eval-count.beta-hook.served", 10)
+    # none of these is a count: an unknown class, a name that is no hook id, a directory, an unrelated file
+    put("hook-eval-count.alpha-hook.bogus", 5)
+    put("hook-eval-count.Bad_Hook.served", 5)
+    (tmp_path / "hook-eval-count.dir-hook.served").mkdir()
+    put("daemon.port", 5)
+    proc = _census("--dir", str(tmp_path), "--json")
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    zero = dict.fromkeys(CLASSES, 0)
+    assert got["hooks"] == {
+        "alpha-hook": {**zero, "served": 97, "http": 2, "skip": 1, "missed": 3, "total": 100, "miss_pct": 3.0},
+        "beta-hook": {**zero, "served": 10, "missed": 0, "total": 10, "miss_pct": 0.0},
+    }
+    assert got["total"] == {**zero, "served": 107, "http": 2, "skip": 1, "missed": 3, "total": 110, "miss_pct": 2.72}
+    table = _census("--dir", str(tmp_path))
+    rows = {line.split()[0]: line for line in table.stdout.splitlines() if line.strip()}
+    assert table.returncode == 0 and rows["alpha-hook"].split()[-3:] == ["3", "100", "3.00"]
+    assert rows["TOTAL"].split()[-3:] == ["3", "110", "2.72"], table.stdout
+
+
+def test_the_census_of_an_empty_directory_is_all_zero_and_a_bad_call_is_refused(tmp_path):
+    empty = _census("--dir", str(tmp_path), "--json")
+    got = json.loads(empty.stdout)
+    assert empty.returncode == 0 and got["hooks"] == {} and got["total"]["total"] == 0 and got["total"]["miss_pct"] == 0.0
+    missing = _census("--dir", str(tmp_path / "nope"))
+    assert missing.returncode == 2 and "no such directory" in missing.stderr
+    for bad in (["--bogus"], ["--dir"]):
+        refused = _census(*bad)
+        assert refused.returncode == 2 and refused.stdout == "", bad
+
+
+def test_the_census_reads_what_the_launcher_wrote_and_agrees_with_the_daemon_that_counted_the_same_calls(staged):
+    target = staged.root / "target.py"
+    raw = _raw(str(target))
+    _run(staged.root, raw)
+    _run(staged.root, raw)                                    # two served
+    _plant(staged.root, target)
+    _run(staged.root, raw)                                    # one declined: a 409 the curl reports as rc 22
+    _point_at_a_dead_daemon(staged.root)
+    _run(staged.root, raw)                                    # one refused, which opens a window
+    _run(staged.root, raw)                                    # one inside it
+    census = _census("--dir", str(staged.root / "mind_api" / "state"), "--json")
+    assert census.returncode == 0, census.stderr
+    row = json.loads(census.stdout)["hooks"][HOOK]
+    assert (row["served"], row["declined"], row["http"], row["refused"], row["skip"]) == (2, 1, 0, 1, 1)
+    assert (row["missed"], row["total"], row["miss_pct"]) == (3, 5, 60.0)
+    # rb-10455: caller and callee counting the same event, their disagreement being the diagnostic. The daemon saw the
+    # calls that reached it (served, declined, non-silent), and none of the refused or skipped ones.
+    assert row["served"] + row["declined"] + row["http"] + row["body"] == len(staged.spy.handlers()) == 3
+    assert staged.spy.rejects() == [(409, "needs_local_body")]
+    assert row["declined"] == sum(1 for r in staged.spy.rejects() if r[0] == 409), "declines are the daemon's 409s"

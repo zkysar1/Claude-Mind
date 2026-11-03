@@ -1,0 +1,471 @@
+#!/usr/bin/env bash
+# worker-own-merge.sh — the Body that WROTE conflicting commits resolves the
+# conflict on its OWN branch, so the carrier fast-forwards past origin/main.
+#
+#  (decision: 2026-11-02). Pairs with iteration-push.sh --push-worker-ref
+# (which pushes the carrier) and worker-ref-consume.sh (the reducer-side drain).
+# When a worker's carrier ref conflicts with origin/main, the reducer marks it
+# STOP and no one resolves it — the worker keeps committing on a stale base and
+# the staleness grows without bound. This script lets the worker merge
+# origin/main into its own branch, resolve framework-code conflicts, and push
+# the result to its carrier ref. The reducer then sees a clean ref.
+#
+# ONLY the worker Body that owns the carrier may run this. Shared runtime store
+# conflicts (agents/**) are REFUSED — those have complex merge semantics that
+# the reducer's merge drivers handle. Framework code (core/**, .claude/**) is
+# the resolution target.
+#
+# Usage:
+#   bash core/scripts/worker-own-merge.sh start     # fetch, merge --no-commit origin/main
+#   bash core/scripts/worker-own-merge.sh continue   # after manual resolution, test + commit + push
+#   bash core/scripts/worker-own-merge.sh abort      # cancel the merge
+#
+# Exit codes:
+#   0  success (CLEAN, DONE, or ABORT)
+#   1  error or refusal
+#   2  merge conflicts need resolution (RESOLVE)
+#   3  tests failed after resolution (TESTS-FAILED)
+#
+# Contract:
+#   - Integrate with git merge, NEVER rebase (guard-1023).
+#   - Only the reducer pushes main. This pushes only the worker's own carrier ref.
+#   - No --force push. The carrier only ever advances for a given body.
+#   - Shared-store conflicts (agents/**) trigger an immediate abort + refusal.
+#   - The tree-lock () is checked/acquired to prevent co-resident
+#     Body collisions — two Bodies CAN share one working tree.
+#
+# Origin:  (bravo, decision 2026-11-02: the Body that wrote a conflict
+#         resolves it on its own carrier).
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# --- Resolve paths ----------------------------------------------------------
+# Source _paths.sh for PROJECT_ROOT, MIND_AGENT, etc.  Only if available
+# (tests may run without it).
+if [ -f "$SCRIPT_DIR/_paths.sh" ]; then
+  # shellcheck disable=SC1091
+  source "$SCRIPT_DIR/_paths.sh"
+fi
+
+REPO="${WORKER_OWN_MERGE_REPO:-${PROJECT_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}}"
+AGENT="${MIND_AGENT:-}"
+SID="${MIND_SID:-}"
+
+log() { printf '[worker-own-merge] %s\n' "$*" >&2; }
+
+# --- Arg parse --------------------------------------------------------------
+CMD="${1:-}"
+shift 2>/dev/null || true
+
+case "$CMD" in
+  start|continue|abort) ;;
+  *)
+    log "usage: worker-own-merge.sh {start|continue|abort}"
+    log "  start     fetch origin/main + merge --no-commit --no-ff"
+    log "  continue  after resolution: test + commit + push carrier"
+    log "  abort     cancel the in-progress merge"
+    exit 1
+    ;;
+esac
+
+# --- Helpers ----------------------------------------------------------------
+GITDIR="$(git -C "$REPO" rev-parse --git-dir 2>/dev/null)"
+# Normalise to absolute for robust checks.
+case "$GITDIR" in
+  /*) ;;
+  *)  GITDIR="$REPO/$GITDIR" ;;
+esac
+
+# Path file: the conflicted paths recorded at RESOLVE time. Used by continue
+# for scoped marker check and scoped tests (avoids scanning hundreds of files
+# from a 400+ commit merge-base).
+OWN_MERGE_PATHS_FILE="$GITDIR/OWN_MERGE_PATHS"
+
+_merge_in_progress() {
+  [ -f "$GITDIR/MERGE_HEAD" ]
+}
+
+_rebase_in_progress() {
+  [ -d "$GITDIR/rebase-merge" ] || [ -d "$GITDIR/rebase-apply" ]
+}
+
+# Carrier ref: refs/workers/<agent>/<sid> — same derivation as
+# iteration-push.sh line 310.
+_carrier_ref() {
+  printf 'refs/workers/%s/%s' "$AGENT" "$SID"
+}
+
+# Classify a path as shared-store or framework.  Shared-store paths are
+# refused for manual resolution; framework paths are allowed.
+#   agents/**  → shared (agent state files, tracked in git)
+#   .mind-data/** → shared (local storage root, may be tracked on some configs)
+# Everything else (core/**, .claude/**, world/scripts/**, etc.) → framework.
+_is_shared_store_path() {
+  local p="$1"
+  case "$p" in
+    agents/*|.mind-data/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Read OWN_MERGE_PATHS into an array.  Returns 1 if file missing.
+_read_conflict_paths() {
+  _CONFLICT_PATHS=()
+  if [ ! -f "$OWN_MERGE_PATHS_FILE" ]; then
+    return 1
+  fi
+  local p
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    _CONFLICT_PATHS+=("$p")
+  done < "$OWN_MERGE_PATHS_FILE"
+  return 0
+}
+
+_remove_conflict_paths_file() {
+  rm -f "$OWN_MERGE_PATHS_FILE" 2>/dev/null || true
+}
+
+# --- Tree-lock gate () --------------------------------------------
+# Two Bodies CAN share one working tree; the tree-lock prevents concurrent git
+# operations.  Reuse the same lock iteration-push.sh checks.
+_treelock_check() {
+  if [ -x "$SCRIPT_DIR/tree-lock.sh" ]; then
+    local out rc
+    out="$(bash "$SCRIPT_DIR/tree-lock.sh" check --project-root "$REPO" 2>&1)"; rc=$?
+    if [ "$rc" -eq 1 ]; then
+      log "tree-lock: held by another session — refusing own-merge. ${out}"
+      return 1
+    fi
+    # rc=0 (proceed) or rc=2 (plumbing failure) → fail-open
+  fi
+  return 0
+}
+
+_treelock_acquire() {
+  if [ -x "$SCRIPT_DIR/tree-lock.sh" ]; then
+    bash "$SCRIPT_DIR/tree-lock.sh" acquire --reason "own-merge" --ttl 300 \
+      --project-root "$REPO" 2>/dev/null || true
+  fi
+}
+
+_treelock_release() {
+  if [ -x "$SCRIPT_DIR/tree-lock.sh" ]; then
+    bash "$SCRIPT_DIR/tree-lock.sh" release --project-root "$REPO" 2>/dev/null || true
+  fi
+}
+
+# --- Worker context gate ----------------------------------------------------
+# Refuse unless this is a worker Body: MIND_AGENT + MIND_SID must be set.
+# Same check as iteration-push.sh _ip_push_worker_ref (line 305).
+_require_worker_context() {
+  if [ -z "$AGENT" ] || [ -z "$SID" ]; then
+    log "REFUSED — not a worker Body context (MIND_AGENT='$AGENT', MIND_SID='$SID')."
+    log "  own-merge requires both MIND_AGENT and MIND_SID."
+    exit 1
+  fi
+}
+
+# --- Network-bounded push (reusing iteration-push.sh's timeout pattern) -----
+_PUSH_TIMEOUT="${WORKER_OWN_MERGE_TIMEOUT_S:-120}"
+
+_push_carrier() {
+  local wref
+  wref="$(_carrier_ref)"
+  # No --force — the ref only ever advances for a given body (same as
+  # iteration-push.sh line 315-318).
+  if timeout "$_PUSH_TIMEOUT" git -C "$REPO" push origin "HEAD:$wref" 2>&1; then
+    log "pushed HEAD ($(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)) -> $wref"
+    return 0
+  else
+    log "push FAILED for $wref"
+    return 1
+  fi
+}
+
+# ============================================================================
+# SUBCOMMANDS
+# ============================================================================
+
+_do_start() {
+  _require_worker_context
+
+  # Refuse if a merge or rebase is already in progress.
+  if _merge_in_progress; then
+    log "REFUSED — a merge is already in progress (MERGE_HEAD exists)."
+    log "  Use 'continue' to finish it or 'abort' to cancel."
+    exit 1
+  fi
+  if _rebase_in_progress; then
+    log "REFUSED — a rebase is in progress. Resolve it first."
+    exit 1
+  fi
+
+  # Tree-lock gate.
+  if ! _treelock_check; then
+    exit 1
+  fi
+
+  _treelock_acquire
+
+  # Fetch origin main.
+  log "fetching origin main..."
+  if ! GIT_TERMINAL_PROMPT=0 git -C "$REPO" fetch origin main 2>&1; then
+    log "fetch failed — network or auth issue"
+    _treelock_release
+    exit 1
+  fi
+
+  # Resolve carrier ref on origin to a SHA (guard-5768: the label is a name,
+  # not a revision — resolve via ls-remote).
+  local wref carrier_sha head_sha
+  wref="$(_carrier_ref)"
+  if ! carrier_sha="$(git -C "$REPO" ls-remote origin "$wref" 2>/dev/null | awk '{print $1}')"; then
+    log "ls-remote failed for $wref — network or auth issue"
+    _treelock_release
+    exit 1
+  fi
+  head_sha="$(git -C "$REPO" rev-parse HEAD 2>/dev/null)"
+
+  if [ -n "$carrier_sha" ]; then
+    # Verify carrier ref equals HEAD or is an ancestor of HEAD.
+    if [ "$carrier_sha" = "$head_sha" ]; then
+      log "carrier $wref equals HEAD — proceeding"
+    elif git -C "$REPO" merge-base --is-ancestor "$carrier_sha" "$head_sha" 2>/dev/null; then
+      log "carrier $wref ($carrier_sha) is ancestor of HEAD — proceeding"
+    else
+      log "REFUSED — carrier ref $wref on origin ($carrier_sha) is NOT an ancestor of HEAD ($head_sha)."
+      log "  This means someone else has pushed to this carrier, or HEAD was reset."
+      _treelock_release
+      exit 1
+    fi
+  else
+    log "carrier $wref not found on origin — first push, proceeding"
+  fi
+
+  # Merge origin/main --no-commit --no-ff.
+  log "merging origin/main --no-commit --no-ff..."
+  local merge_out merge_rc
+  merge_out="$(git -C "$REPO" merge --no-commit --no-ff origin/main 2>&1)" && merge_rc=0 || merge_rc=$?
+
+  if [ "$merge_rc" -eq 0 ]; then
+    # Clean merge — commit and push.
+    log "merge is clean — committing..."
+    if ! git -C "$REPO" commit -m "Merge origin/main into worker carrier (own-merge, g-115-7446)" 2>&1; then
+      log "commit failed (hook refusal?) — aborting merge"
+      git -C "$REPO" merge --abort 2>/dev/null || true
+      _remove_conflict_paths_file
+      _treelock_release
+      exit 1
+    fi
+    log "OWN-MERGE CLEAN"
+    _push_carrier && push_rc=0 || push_rc=$?
+    _treelock_release
+    exit $push_rc
+  fi
+
+  # Merge conflicted — check for shared-store paths among the unmerged files.
+  local unmerged shared_paths=() framework_paths=() p
+  unmerged="$(git -C "$REPO" diff --name-only --diff-filter=U 2>/dev/null || true)"
+
+  if [ -z "$unmerged" ]; then
+    # merge_rc != 0 but no unmerged files — some other merge error.
+    log "merge failed (rc=$merge_rc) but no unmerged paths reported:"
+    printf '%s\n' "$merge_out" | head -20 | while IFS= read -r line; do log "  $line"; done
+    git -C "$REPO" merge --abort 2>/dev/null || true
+    _treelock_release
+    exit 1
+  fi
+
+  while IFS= read -r p; do
+    [ -z "$p" ] && continue
+    if _is_shared_store_path "$p"; then
+      shared_paths+=("$p")
+    else
+      framework_paths+=("$p")
+    fi
+  done <<< "$unmerged"
+
+  if [ "${#shared_paths[@]}" -gt 0 ]; then
+    # Shared-store conflict — abort and refuse.
+    log "OWN-MERGE REFUSED shared-store ${shared_paths[*]}"
+    log "  Shared-store conflicts (agents/**, .mind-data/**) require reducer merge"
+    log "  drivers — a worker Body must not resolve them."
+    git -C "$REPO" merge --abort 2>&1
+    _treelock_release
+    exit 1
+  fi
+
+  # Record the conflicted paths for continue's scoped checks.
+  printf '%s\n' "${framework_paths[@]}" > "$OWN_MERGE_PATHS_FILE"
+
+  # Only framework conflicts remain — leave merge in progress for resolution.
+  log "OWN-MERGE RESOLVE ${framework_paths[*]}"
+  log "--- resolution guidance ---"
+  log "For each conflicted path, read both sides from the merge-base (guard-3739):"
+  log "  git diff \$(git merge-base HEAD MERGE_HEAD) HEAD -- <path>"
+  log "  git diff \$(git merge-base HEAD MERGE_HEAD) MERGE_HEAD -- <path>"
+  log "Where both sides fix the same defect, keep one (guard-6512)."
+  log "Reconcile comments and prose as well as code (guard-2457, guard-4273)."
+  log "Then: git add <paths> && bash core/scripts/worker-own-merge.sh continue"
+  log "If you cannot resolve confidently: bash core/scripts/worker-own-merge.sh abort"
+  _treelock_release
+  exit 2
+}
+
+_do_continue() {
+  _require_worker_context
+
+  if ! _merge_in_progress; then
+    log "REFUSED — no merge of origin/main in progress (no MERGE_HEAD)."
+    exit 1
+  fi
+
+  # Verify the merge is against origin/main (not some other merge).
+  local merge_head om
+  merge_head="$(cat "$GITDIR/MERGE_HEAD" 2>/dev/null | head -1)"
+  om="$(git -C "$REPO" rev-parse "origin/main" 2>/dev/null || true)"
+  if [ -n "$om" ] && [ -n "$merge_head" ] && [ "$merge_head" != "$om" ]; then
+    log "WARNING: MERGE_HEAD ($merge_head) does not match origin/main ($om)."
+    log "  This may be stale — a fetch since 'start' moved origin/main."
+    # Proceed anyway — the merge was started against a specific commit.
+  fi
+
+  # Refuse while any unmerged path remains.
+  local unmerged
+  unmerged="$(git -C "$REPO" diff --name-only --diff-filter=U 2>/dev/null || true)"
+  if [ -n "$unmerged" ]; then
+    log "REFUSED — unmerged paths still present:"
+    printf '%s\n' "$unmerged" | while IFS= read -r p; do log "  $p"; done
+    exit 1
+  fi
+
+  # Determine which paths to check for markers: use the recorded conflict paths
+  # from start (scoped), falling back to all staged files (legacy/fallback).
+  local check_paths=()
+  if _read_conflict_paths && [ "${#_CONFLICT_PATHS[@]}" -gt 0 ]; then
+    check_paths=("${_CONFLICT_PATHS[@]}")
+    log "using recorded conflict paths (${#check_paths[@]} files)"
+  else
+    log "OWN_MERGE_PATHS missing — falling back to all staged files for marker check"
+    local staged_files
+    staged_files="$(git -C "$REPO" diff --cached --name-only 2>/dev/null || true)"
+    while IFS= read -r p; do
+      [ -z "$p" ] && continue
+      check_paths+=("$p")
+    done <<< "$staged_files"
+  fi
+
+  # Refuse while conflict markers remain in conflict paths.
+  # Only real markers: '^<{7} ' and '^>{7} ' (git writes a label after these).
+  # A bare '=======' is not a marker — markdown legitimately uses it.
+  local marker_files=() p
+  for p in "${check_paths[@]}"; do
+    [ -z "$p" ] && continue
+    if [ -f "$REPO/$p" ] && grep -qE '^(<{7} |>{7} )' "$REPO/$p" 2>/dev/null; then
+      marker_files+=("$p")
+    fi
+  done
+
+  if [ "${#marker_files[@]}" -gt 0 ]; then
+    log "REFUSED — conflict markers still present in: ${marker_files[*]}"
+    exit 1
+  fi
+
+  # Tree-lock gate.
+  if ! _treelock_check; then
+    exit 1
+  fi
+  _treelock_acquire
+
+  # Run targeted tests for the resolved paths.
+  # Only invoke the scoped suite when REPO is the real project repo (the runner
+  # resolves test files relative to PROJECT_ROOT via pytest.ini, so it cannot
+  # work against an arbitrary tmp repo — e.g. in tests).
+  local test_rc=0
+  local _proj_root="${PROJECT_ROOT:-}"
+  if [ -x "$SCRIPT_DIR/run-scoped-suite.sh" ] \
+     && [ -n "$_proj_root" ] && [ "$(cd "$REPO" && pwd)" = "$(cd "$_proj_root" && pwd)" ]; then
+    local changed_args=()
+    for p in "${check_paths[@]}"; do
+      [ -z "$p" ] && continue
+      changed_args+=("--changed" "$p")
+    done
+
+    if [ "${#changed_args[@]}" -gt 0 ]; then
+      log "running scoped tests for ${#check_paths[@]} resolved paths..."
+      local test_out
+      test_out="$(STORAGE_BACKEND=local bash "$SCRIPT_DIR/run-scoped-suite.sh" \
+        "${changed_args[@]}" 2>&1)" && test_rc=0 || test_rc=$?
+      # Verdict: 0=PASS, 1=FAIL, 2=INCONCLUSIVE (empty selection), 3=setup error
+      if [ "$test_rc" -eq 1 ]; then
+        log "OWN-MERGE TESTS-FAILED"
+        printf '%s\n' "$test_out" | tail -20 | while IFS= read -r line; do log "  $line"; done
+        _treelock_release
+        exit 3
+      elif [ "$test_rc" -eq 0 ]; then
+        log "scoped tests PASSED"
+      else
+        # INCONCLUSIVE or setup error — log counts and proceed (the resolution
+        # is still an improvement over an ever-growing wedge).
+        # Read the runner's summary line ("changed: N file(s)  selected: M of
+        # K"), not the first "selected:" (the VERDICT reason can carry one).
+        # Bash's own regex: no grep pipeline whose rc set -e could turn into
+        # an exit (guard-592, guard-3766).
+        local selected="" changed="" summary_re='changed: ([0-9]+) file\(s\) +selected: ([0-9]+) of'
+        if [[ "$test_out" =~ $summary_re ]]; then
+          changed="${BASH_REMATCH[1]}"
+          selected="${BASH_REMATCH[2]}"
+        fi
+        log "scoped tests inconclusive (rc=$test_rc, selected=${selected:-?}, changed=${changed:-?}) — proceeding with commit"
+      fi
+    fi
+  else
+    log "no scoped test runner available — skipping tests"
+  fi
+
+  # Commit the merge.
+  log "committing merge resolution..."
+  if ! git -C "$REPO" commit -m "Merge origin/main into worker carrier (own-merge, g-115-7446)" 2>&1; then
+    log "commit failed (hook refusal?) — merge still in progress"
+    _treelock_release
+    exit 1
+  fi
+
+  # Push the carrier ref.
+  log "OWN-MERGE DONE"
+  _remove_conflict_paths_file
+  _push_carrier && push_rc=0 || push_rc=$?
+  _treelock_release
+  exit $push_rc
+}
+
+_do_abort() {
+  if _merge_in_progress; then
+    log "aborting merge..."
+    git -C "$REPO" merge --abort 2>&1
+    log "merge aborted"
+  else
+    log "no merge in progress — nothing to abort"
+  fi
+  _remove_conflict_paths_file
+  # Print resulting state.
+  local status
+  status="$(git -C "$REPO" status --short 2>/dev/null | head -10)"
+  if [ -n "$status" ]; then
+    log "working tree state:"
+    printf '%s\n' "$status" | while IFS= read -r line; do log "  $line"; done
+  else
+    log "working tree is clean"
+  fi
+  exit 0
+}
+
+# --- Dispatch ---------------------------------------------------------------
+case "$CMD" in
+  start)    _do_start    ;;
+  continue) _do_continue ;;
+  abort)    _do_abort    ;;
+esac

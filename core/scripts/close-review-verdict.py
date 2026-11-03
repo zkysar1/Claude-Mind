@@ -106,6 +106,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -115,7 +116,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _fileops import locked_modify_json  # noqa: E402
-from _runtime_bash import BASH  # noqa: E402
+from _runtime_bash import bash_cmd  # noqa: E402
 from gates.closure_evidence import CARRIER_ID_RE, DEFERRED_RE, parse_rows  # noqa: E402
 from gates.residual_work import ACTIVE_STATUSES  # noqa: E402
 from goal_close_risk_tier import named_entities  # noqa: E402
@@ -459,19 +460,8 @@ def route_marker(findings: list, verdict: str = "REJECT") -> str:
     return f"close-review-{kind}:{digest}"
 
 
-def route_command(goal_id: str, source: str, reviewer: str, findings: list,
-                  verdict: str = "REJECT") -> list:
-    """The argv that routes a REJECT's findings into the goal record.
-
-    A scoped CALL to `goal-field-append.sh` — the framework's one goal-field
-    append writer, which owns the CAS read-modify-write every hand-rolled
-    version of this got wrong. Re-implementing the append here would be a second
-    copy that drifts silently when that writer changes.
-
-    bash is _runtime_bash.BASH, never a bare argv[0] (guard-580): on Windows
-    that is Git's bin/bash.exe, not the System32 WSL stub, nor the usr/bin
-    binary shutil.which finds, which has no coreutils on a clean PATH (rb-1472).
-    """
+def route_text(reviewer: str, findings: list, verdict: str = "REJECT") -> str:
+    """The note a routed verdict appends to the goal's progress_note."""
     body = "\n".join(f"- {f}" for f in findings)
     # The header must not overstate the verdict. An APPROVE_WITH_NOTES released
     # the close; announcing it as "blocked until reworked" would tell the next
@@ -483,15 +473,32 @@ def route_command(goal_id: str, source: str, reviewer: str, findings: list,
     # failed routing on every goal with no progress_note (, 2026-09-26),
     # and any field it did seed would be born un-appendable for the next writer.
     if str(verdict).upper() == "APPROVE_WITH_NOTES":
-        text = (f"close-review APPROVE_WITH_NOTES by {reviewer}: the close was "
+        return (f"close-review APPROVE_WITH_NOTES by {reviewer}: the close was "
                 f"APPROVED; these are non-blocking observations recorded for "
                 f"whoever picks this up next:\n{body}")
-    else:
-        text = (f"close-review REJECT by {reviewer}: the close is blocked until "
-                f"these are reworked and re-reviewed:\n{body}")
-    return [BASH, (SCRIPT_DIR / "goal-field-append.sh").as_posix(),
-            "--source", source, goal_id, "progress_note",
-            route_marker(findings, verdict), text]
+    return (f"close-review REJECT by {reviewer}: the close is blocked until "
+            f"these are reworked and re-reviewed:\n{body}")
+
+
+def route_command(goal_id: str, source: str, findings: list, value_file: str,
+                  verdict: str = "REJECT") -> list:
+    """The argv that routes a verdict's findings into the goal record.
+
+    A scoped CALL to `goal-field-append.sh` — the framework's one goal-field
+    append writer, which owns the CAS read-modify-write every hand-rolled
+    version of this got wrong. Re-implementing the append here would be a second
+    copy that drifts silently when that writer changes.
+
+    The note travels in VALUE_FILE, a POSIX-form path, never in argv
+    (g-115-13071): on Windows an argument holding whitespace is cut to 8,186
+    characters on its way into bash, and loses one backslash of every pair,
+    both with rc 0, so a long REJECT reached its goal without its later
+    findings. bash_cmd resolves bash (never a bare argv[0], guard-580) and
+    refuses any argument Windows would still corrupt.
+    """
+    return bash_cmd((SCRIPT_DIR / "goal-field-append.sh").as_posix(),
+                    "--source", source, goal_id, "progress_note",
+                    route_marker(findings, verdict), "--value-file", value_file)
 
 
 def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
@@ -515,21 +522,31 @@ def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
               "Body nothing; add --finding, or drop --route-to-goal.",
               file=sys.stderr)
         return False
-    cmd = route_command(goal_id, source, reviewer, findings, verdict)
-    for attempt, wait in enumerate((0, *ROUTE_BACKOFF_S), start=1):
-        if wait:
-            print(f"close-review-verdict: routing attempt {attempt - 1} failed "
-                  f"(rc={proc.returncode}); retrying in {wait}s", file=sys.stderr)
-            time.sleep(wait)
-        try:
+    tmp = None
+    try:
+        # The note rides in a file (route_command says why), written with "\n"
+        # line ends so Windows adds no CR the note never had.
+        fd, tmp = tempfile.mkstemp(prefix="close-review-route-", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(route_text(reviewer, findings, verdict))
+        cmd = route_command(goal_id, source, findings, Path(tmp).as_posix(), verdict)
+        for attempt, wait in enumerate((0, *ROUTE_BACKOFF_S), start=1):
+            if wait:
+                print(f"close-review-verdict: routing attempt {attempt - 1} failed "
+                      f"(rc={proc.returncode}); retrying in {wait}s", file=sys.stderr)
+                time.sleep(wait)
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"close-review-verdict: ROUTING FAILED ({exc.__class__.__name__}: {exc}) "
-                  f"— the {verdict} is on disk but the goal record was NOT annotated. "
-                  f"{reroute_advice(goal_id, source, reviewer)}", file=sys.stderr)
-            return False
-        if proc.returncode not in ROUTE_RETRY_RCS:
-            break
+            if proc.returncode not in ROUTE_RETRY_RCS:
+                break
+    # ValueError: bash_cmd refused an argument Windows would corrupt.
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"close-review-verdict: ROUTING FAILED ({exc.__class__.__name__}: {exc}) "
+              f"— the {verdict} is on disk but the goal record was NOT annotated. "
+              f"{reroute_advice(goal_id, source, reviewer)}", file=sys.stderr)
+        return False
+    finally:
+        if tmp:
+            os.unlink(tmp)
     if proc.returncode != 0:
         # The writer's own advice ("Re-run the identical command ...") is right for
         # ITS command and wrong for this one, so that one sentence is cut: the only

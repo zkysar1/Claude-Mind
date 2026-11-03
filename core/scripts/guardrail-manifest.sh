@@ -9,7 +9,11 @@
 #   guardrails-read.sh --category <cat>    (a whole lane)
 # Rationale + the measurement that rejected per-line compression: guardrail_manifest.py
 #
-# Usage: guardrail-manifest.sh [--stats] [--assert-total N]
+# Usage: guardrail-manifest.sh [--stats] [--assert-total N] [--critical-only]
+#   --critical-only emits just the CRITICAL always-load core (rule text in full), so
+#   a caller that does not need the whole-corpus index pays a cost that does not grow
+#   with the corpus. The post-compaction re-prime of an observer session is the first
+#   such caller (). It refuses, rc 2, when the core is unavailable.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

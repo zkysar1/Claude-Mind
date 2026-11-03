@@ -161,8 +161,10 @@ IF the goal produced code changes in the primary workspace:
 
     **2b.3: Post-Deploy Service-Health Assertion (MANDATORY when the deploy affects a live service)**
 
-    2b.2 proves the deploy RUN reached success — i.e. the code was DEPLOYED. It
-    does NOT prove the deployed SERVICE is HEALTHY. A green run can still leave a
+    2b.2 proves the deploy RUN reached success. A run whose deploy step was
+    skipped also concludes success, so confirm the verification mechanism reads
+    the deploy step or job, not only the run. It does NOT prove the deployed
+    SERVICE is HEALTHY. A green run can still leave a
     service that crashed on startup, fails its health endpoint, or brought a
     dependency down. "Deployed" and "healthy" are different claims.
 

@@ -61,6 +61,12 @@
 #     FETCH_INTERVAL_MIN while a deep-close commit sits stranded local-only
 #     (the rb-3970 completed-but-not-on-origin phantom window). Auth/network
 #     failures do not match the race signature and defer directly.
+#   - Tree-index gate (): REFUSE to push, loudly, when the push would deliver a
+#     knowledge-tree index (<world>/knowledge/tree/_tree.yaml) the tree readers cannot load —
+#     one YAML error there fails retrieve.sh on every box that pulls it. Judged at the tip
+#     being pushed, before the first push and again before the push-race retry. A break
+#     origin already holds never wedges unrelated work, and the worker carrier ref is exempt.
+#     Fail-open when the check cannot run. Override: TREE_INDEX_PARSE_OVERRIDE="<why>".
 #   - Headless-safe: GIT_TERMINAL_PROMPT=0 turns a would-be credential PROMPT into
 #     an immediate failure instead of a hang.
 #   - Auth via the repo's configured credential helper (GCM `manager` over HTTPS);
@@ -274,6 +280,9 @@ if [ "$DRY_RUN" != 1 ] && [ -n "$GITDIR" ] && [ ! -f "$_IP_SR_WATERMARK" ]; then
   _sr_seed="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
   [ -n "$_sr_seed" ] && { printf '%s\n' "$_sr_seed" >"$_IP_SR_WATERMARK"; } 2>/dev/null
 fi
+# : the base of _ip_experience_reconcile (below). Not seeded here: experience-reconcile.py
+# seeds it itself on its first completed call, at the HEAD that call sees, and says so in the log.
+_IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 
 # NOTE ON PLACEMENT (): this helper is defined ABOVE the tree-lock gate rather
 # than beside its other call site, because the gate itself now calls it. PURE RELOCATION —
@@ -1196,6 +1205,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blo
       cbehind="$(git -C "$REPO" rev-list --count "$BRANCH..$UPSTREAM" 2>/dev/null || echo '?')"
       log "═══ REPEATING MERGE CONFLICT — ESCALATION REQUIRED (g-306-315) ═══"
       log "The last ${n} integrate attempts since ${since} ALL hit a TRUE content conflict (behind=${cbehind}). Retrying can NEVER clear this and every peer fix stays concealed behind the blocked merge. CALLER MUST ESCALATE NOW: (1) post a coordination-board escalation naming the conflicted path(s) from the merge output above + behind=${cbehind} + this box; (2) worker Body: append an sq-013 observation to spark_capture so the reducer files an Unblock — reducer: file the Unblock directly. Then continue the cycle on local code; do NOT hand-resolve mid-goal and do NOT stop the loop."
+      log "Worker Body own-merge remedy (g-115-7446): if the conflicted paths are FRAMEWORK code (not agents/** or .mind-data/**), run 'bash core/scripts/worker-own-merge.sh start' to merge origin/main into your carrier branch. See worker-own-merge.sh header for the full protocol."
       printf '%s\n' "$since" >"$mk" 2>/dev/null || true
     fi
   fi
@@ -1245,7 +1255,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blo
     # conflict is the one shape that retrying can NEVER clear on its own.
     _hint="read the defer reason above — YOUR OWN COMMIT REFUSED BY A COMMIT-MSG GATE, which leaves the index staged and defers every push thereafter (g-115-9807; check the staged-set line below and agents/<agent>/session/commit-refused.json), a partner's staged entries (guard-741), index.lock contention, or dirty shared files — and clear it"
     if [ "${1:-}" = "conflict-abort" ]; then
-      _hint="this is a TRUE cross-machine content conflict, NOT a dirty tree — resolve it by hand (git merge ${UPSTREAM}) and commit the resolution; retrying alone will never clear it"
+      _hint="this is a TRUE cross-machine content conflict, NOT a dirty tree — a worker Body resolves it with 'bash core/scripts/worker-own-merge.sh start' (g-115-7446; never a bare hand-merge); any other box: resolve it by hand (git merge ${UPSTREAM}) and commit the resolution; retrying alone will never clear it"
     elif [ "${1:-}" = "durable-crossagent-defer" ]; then
       #  (wedge shape B). The dirty-defer hint above prescribes "clear
       # it", which for THIS shape is the one FORBIDDEN action —  defers
@@ -1451,6 +1461,13 @@ _ip_semantic_verdict() {
   if ! _ip_extract_side "$_lpfx" "$_lf" || ! _ip_extract_side "$_rpfx" "$_rf"; then
     rm -f "$_lf" "$_rf"; echo unparseable; return 0
   fi
+  # : equal bytes are the whole proof and need no parser. The comparator
+  # below decodes both sides as UTF-8 BEFORE it reaches its own byte short-circuit,
+  # so a pair that is byte-identical but not valid UTF-8 came back `unparseable`
+  # and a durable file equal to the upstream blob deferred on every cycle.
+  if cmp -s -- "$_lf" "$_rf"; then
+    rm -f "$_lf" "$_rf"; echo identical; return 0
+  fi
   # $SCRIPT_DIR, never "$REPO/core/scripts": $REPO is the repo being PUSHED,
   # which --repo can point anywhere (in tests it is a bare temp clone with no
   # core/ tree at all). Resolving the comparator against the target repo made
@@ -1553,6 +1570,35 @@ _ip_git_mergeable() {
   [ -n "$(git -C "$REPO" config --get "merge.$_drv.driver" 2>/dev/null)" ]
 }
 
+# The single merge retry both exits of the self-heal share: the end of the heal
+# (after a clear or commit) and the staged-only early exit (), so the
+# conflict-abort below exists once. rc 0 = landed, 2 = TRUE content conflict
+# (aborted cleanly), 1 = still failed.
+_ip_selfheal_retry_merge() {
+  # Retry the merge ONCE. Reassigns the OUTER MERGE_OUT/MERGE_RC (intentional —
+  # the caller's post-helper defer log then reflects the retry outcome).
+  _ip_merge_upstream
+  if [ "$MERGE_RC" -eq 0 ]; then
+    return 0
+  fi
+  # Retry still failed — TWO distinct shapes, and they need different diagnoses
+  # (guard-1985). If MERGE_HEAD exists the retry actually STARTED and hit a true
+  # content conflict: the churn WAS healed, so the caller's dirty-defer guidance
+  # ("a partner's staged entries / index.lock contention / dirty shared files")
+  # names none of the cause, and its companion line explicitly rules OUT the one
+  # shape that did occur ("NOT ... cross-agent churn (auto-cleared)"). Signal it
+  # separately with rc=2 so the caller ticks the right streak shape and prints
+  # the conflict guidance the FIRST-merge path already prints for this shape.
+  if _ip_merge_conflicted; then
+    _ip_log_conflict_paths
+    git -C "$REPO" merge --abort >/dev/null 2>&1 || true
+    log "self-heal: churn healed, but the merge retry hit a TRUE content conflict (rc=${MERGE_RC}) — aborted cleanly"
+    return 2
+  fi
+  log "self-heal: merge retry still failed after clearing churn (rc=${MERGE_RC}) — defer"
+  return 1
+}
+
 _selfheal_cross_agent_churn_remerge() {
   local self="${MIND_AGENT:-}"
   if [ -z "$self" ]; then
@@ -1563,7 +1609,7 @@ _selfheal_cross_agent_churn_remerge() {
   # guard-741: the shared multi-agent index can hold a CONCURRENT agent's STAGED
   # cross-agent files. NEVER discard staged work — if the index has any staged
   # entry, defer (the bare merge already refuses on staged overlap anyway).
-  local _staged=() _sp
+  local _staged=() _sp _st_committed=0
   while IFS= read -r -d '' _sp; do _staged+=("$_sp"); done \
     < <(git -C "$REPO" diff --cached --name-only -z 2>/dev/null)
   if [ "${#_staged[@]}" -gt 0 ]; then
@@ -1585,8 +1631,80 @@ _selfheal_cross_agent_churn_remerge() {
         return 1
       fi
     else
-      log "self-heal: staged index entries present — guard-741, defer (never discard partner's staged work)"
-      return 1
+      # : a staged entry under THIS agent's own namespace is neither a
+      # partner's work (guard-741's subject) nor serialization churn, so no arm
+      # admitted it and the gate re-deferred it every iteration (a temp-drain
+      # rename staged but never committed stranded a box 6 ahead / 22 behind).
+      # Partition by namespace: own entries (agents/<self>/, plus the storage root
+      # on the local backend, as the dirty-path arm classifies it) are committed
+      # here, pathspec-limited to the EXACT staged paths (never a bare commit,
+      # never `git add`), so a partner's racing stage is excluded; everything
+      # else keeps the guard-741 defer below, whose wording tests assert
+      # (guard-695). --no-renames lists BOTH halves of a staged rename, so the
+      # delete half is committed with the add half, and a rename OUT of a
+      # partner's namespace still leaves a foreign half that defers.
+      local _st_own=() _st_name _st_backend _st_out _st_rc
+      _st_backend="$(_ip_storage_backend)"
+      while IFS= read -r -d '' _sp; do
+        case "$_sp" in
+          agents/*)
+            _st_name="${_sp#agents/}"; _st_name="${_st_name%%/*}"
+            if [ "$_st_name" = "$self" ]; then _st_own+=("$_sp"); fi
+            ;;
+          .mind-data/*)
+            if [ "$_st_backend" = "local" ]; then _st_own+=("$_sp"); fi
+            ;;
+        esac
+      done < <(git -C "$REPO" diff --cached --name-only --no-renames -z 2>/dev/null)
+      if [ "${#_st_own[@]}" -gt 0 ]; then
+        # : a commit takes the WORKING-TREE copy of each path, so an
+        # append-only store that lost rows HEAD holds is repaired, or left out of
+        # this commit, exactly as in the dirty-path arm below. A path left out
+        # stays staged, so the guard-741 defer that follows still stands.
+        local _sg_err _sg_drop _l _kept=()
+        _sg_err="$(mktemp)"
+        _sg_drop="$(python3 "$SCRIPT_DIR/append-only-stub-guard.py" --repo "$REPO" "${_st_own[@]}" 2>"$_sg_err")"
+        while IFS= read -r _l; do [ -n "$_l" ] && log "self-heal: $_l"; done <"$_sg_err"
+        rm -f "$_sg_err"
+        if [ -n "$_sg_drop" ]; then
+          for _sp in "${_st_own[@]}"; do
+            grep -qxF -- "$_sp" <<<"$_sg_drop" || _kept+=("$_sp")
+          done
+          _st_own=("${_kept[@]+"${_kept[@]}"}")
+        fi
+      fi
+      if [ "${#_st_own[@]}" -gt 0 ]; then
+        log "self-heal: committing ${#_st_own[@]} STAGED own-namespace path(s) pre-merge — guard-741 protects a partner's staged work, not this agent's own (g-115-9626)"
+        # DECLARE THEN ASSIGN (): `local _x="$(cmd)"` would set $? from
+        # `local`. No goal id in the subject: goal-claim-commit-gate checks every
+        # id in a subject whose scope names none (the dirty-path arm's own note).
+        _st_out="$(git -C "$REPO" commit -q -m "chore($self): pre-merge self-namespace churn (staged, iteration-push self-heal)" \
+             -- "${_st_own[@]}" 2>&1)"
+        _st_rc=$?
+        if [ "$_st_rc" -ne 0 ]; then
+          # guard-7024: the commit's own output is the real reason (a pre-commit
+          # or commit-msg refusal) — LOGGED, never discarded. Nothing is unstaged:
+          # these entries were staged before this heal and guard-741 forbids
+          # discarding staged work, so a failed heal leaves the index as found.
+          log "self-heal: pathspec-limited commit of STAGED own-namespace path(s) failed (rc=${_st_rc}) — defer; the index is left as found (g-115-9626)"
+          if [ -n "$_st_out" ]; then
+            printf '%s\n' "$_st_out" | while IFS= read -r _hl; do
+              log "self-heal:   | ${_hl}"
+            done
+          else
+            log "self-heal:   | (no output at rc=${_st_rc} — a SILENT non-zero; this line is the whole evidence)"
+          fi
+          return 1
+        fi
+        _st_committed=1
+      fi
+      _staged=()
+      while IFS= read -r -d '' _sp; do _staged+=("$_sp"); done \
+        < <(git -C "$REPO" diff --cached --name-only -z 2>/dev/null)
+      if [ "${#_staged[@]}" -gt 0 ]; then
+        log "self-heal: staged index entries present — guard-741, defer (never discard partner's staged work)"
+        return 1
+      fi
     fi
   fi
 
@@ -1604,6 +1722,12 @@ _selfheal_cross_agent_churn_remerge() {
 
   local total=$(( ${#dirty[@]} + ${#untracked[@]} ))
   if [ "$total" -eq 0 ]; then
+    if [ "$_st_committed" -eq 1 ]; then
+      # : the staged own entries WERE the blocker. They are committed,
+      # nothing else is dirty, so the only step left is the single merge retry.
+      _ip_selfheal_retry_merge
+      return $?
+    fi
     log "self-heal: no unstaged/untracked files — not a dirty-tree churn shape, defer"
     return 1
   fi
@@ -1728,6 +1852,11 @@ _selfheal_cross_agent_churn_remerge() {
             #   differs from both, not mergeable ........ defer  ()
             # Ordering is load-bearing: the mergeable probe runs BEFORE the defer
             # so the deadlock never forms; see _ip_git_mergeable.
+            # : the two `identical` rows CLEAR rather than commit. The
+            # merge restores those same bytes one step later, so the clear is
+            # content-neutral, whereas a commit would add a partner-namespace commit
+            # on every box that races the own-cloud cache. The push-race recovery
+            # merge runs this same lattice, so its refusal no longer defers on them.
             if _ip_git_mergeable "$rel"; then
               log "self-heal: DURABLE cross-agent file $rel differs from HEAD and $UPSTREAM, but git has a configured commutative merge driver — COMMIT it, the driver reconciles at the merge (g-115-6572)"
               mergeable_cross+=("$rel"); continue
@@ -2082,28 +2211,9 @@ _selfheal_cross_agent_churn_remerge() {
     [ "${#cross_untracked[@]}" -gt 0 ] && { git -C "$REPO" clean -fdq -- "${cross_untracked[@]}" 2>/dev/null || true; }
   fi
 
-  # Retry the merge ONCE. Reassigns the OUTER MERGE_OUT/MERGE_RC (intentional —
-  # the caller's post-helper defer log then reflects the retry outcome).
-  _ip_merge_upstream
-  if [ "$MERGE_RC" -eq 0 ]; then
-    return 0
-  fi
-  # Retry still failed — TWO distinct shapes, and they need different diagnoses
-  # (guard-1985). If MERGE_HEAD exists the retry actually STARTED and hit a true
-  # content conflict: the churn WAS healed, so the caller's dirty-defer guidance
-  # ("a partner's staged entries / index.lock contention / dirty shared files")
-  # names none of the cause, and its companion line explicitly rules OUT the one
-  # shape that did occur ("NOT ... cross-agent churn (auto-cleared)"). Signal it
-  # separately with rc=2 so the caller ticks the right streak shape and prints
-  # the conflict guidance the FIRST-merge path already prints for this shape.
-  if _ip_merge_conflicted; then
-    _ip_log_conflict_paths
-    git -C "$REPO" merge --abort >/dev/null 2>&1 || true
-    log "self-heal: churn healed, but the merge retry hit a TRUE content conflict (rc=${MERGE_RC}) — aborted cleanly"
-    return 2
-  fi
-  log "self-heal: merge retry still failed after clearing churn (rc=${MERGE_RC}) — defer"
-  return 1
+  # Retry the merge ONCE (the same retry the staged-only early exit above takes).
+  _ip_selfheal_retry_merge
+  return $?
 }
 
 # --- Conflict self-heal () ------------------------------------------
@@ -2174,6 +2284,7 @@ _ip_defer_exit() {
   # so a box whose integrate keeps conflicting or deferring (where unmerged local commits pile up)
   # is scanned too. It first sat only below this exit, so a wedged box was never scanned.
   _ip_store_regression_check  # defer-exit scan ()
+  _ip_experience_reconcile    # likewise reads watermark..HEAD and needs nothing from the merge ()
   soft_exit 1
 }
 
@@ -2421,6 +2532,57 @@ _ip_store_regression_check() {
   esac
 }
 
+# --- Orphan experience .md registration () -------------------------
+# A box that does not hold an agent's live runner claim cannot write that agent's experience.jsonl
+# (no_claim), so a record written there reaches the claim-holder as an .md file through git and has
+# no index row until something makes one. `experience-reconcile.py --post-merge --apply` is that
+# step: it registers ONLY the orphan .md files git delivered since the watermark, ONLY for agents
+# this box holds the live runner claim for, and never the missing-.md branch. Every gate lives in
+# the script (a worker Body is silent there); this wrapper supplies the repo and the base and carries
+# the output into the log. Dry-run and the tick leave it alone as they leave the store-regression scan:
+# the watermark only moves when a pass examined its whole range, so the loop's next call picks up
+# what a tick fast-forwarded in. Detail: core/config/conventions/experience.md
+# Fail-open: a script that cannot run says so and never blocks the integrate or the push.
+_ip_experience_reconcile() {
+  local out rc line
+  [ "$DRY_RUN" = 1 ] && return 0
+  [ "${_IP_TICK_HANDOFF:-0}" = 1 ] && return 0
+  if [ ! -f "$SCRIPT_DIR/experience-reconcile.py" ]; then
+    log "experience-reconcile: experience-reconcile.py is not beside this script — skipped, fail-open"; return 0
+  fi
+  out="$(python3 "$SCRIPT_DIR/experience-reconcile.py" --post-merge --apply --repo "$REPO" --watermark "$_IP_ER_WATERMARK" 2>&1)"; rc=$?
+  printf '%s\n' "$out" | while IFS= read -r line; do [ -n "$line" ] && log "experience-reconcile: ${line#experience-reconcile: }"; done
+  if [ "$rc" != 0 ]; then
+    log "experience-reconcile: could not run (rc=${rc}): $(printf '%s' "$out" | tail -n 1) — skipped, fail-open; the watermark did not move, so the next call retries"
+  fi
+  return 0
+}
+
+# --- Tree-index parse check () ------------------------------------
+# One YAML error in <world>/knowledge/tree/_tree.yaml fails tree.py read_tree(), so
+# retrieve.sh, on every box that pulls it, and no commit or push gate parsed the file:
+# a peer deployment pushed one lone apostrophe in a single-quoted scalar and two boxes'
+# retrieval stayed down until a hand fix ~14 minutes later (2026-10-15).
+# Runs before the BRANCH push only. The worker carrier ref is exempt on purpose: readers
+# do not load it, and a refusal there would strand a Body's commits ().
+# check-tree-index-parses.py judges the TIP being pushed and only an index THIS push
+# changes, so a commit that fixes the file clears the refusal, and a break origin already
+# holds never wedges unrelated work. Returns 0 to go ahead, 1 to refuse.
+# Fail-open: a check that cannot run says so and never blocks the push.
+# Override: TREE_INDEX_PARSE_OVERRIDE="<why>" in this script's environment (the gate logs it).
+_ip_tree_index_gate() {
+  local out rc=0 line
+  out="$(python3 "$SCRIPT_DIR/check-tree-index-parses.py" --push-range "$UPSTREAM" "$BRANCH" --repo "$REPO" 2>&1)" || rc=$?
+  case "$rc" in
+    0) printf '%s\n' "$out" | while IFS= read -r line; do [ -n "$line" ] && log "tree-index: ${line#\[check-tree-index-parses\] }"; done
+       return 0;;
+    1) log "⚠ REFUSING TO PUSH ${BRANCH}: it would deliver a knowledge-tree index the tree readers cannot load (g-115-12629), and retrieve.sh would fail on every box that pulls it. NOTHING WAS PUSHED; this repeats every iteration until the file is fixed and committed."
+       printf '%s\n' "$out" | while IFS= read -r line; do [ -n "$line" ] && log "tree-index: ${line#\[check-tree-index-parses\] }"; done
+       return 1;;
+    *) log "tree-index: parse check could not run (rc=${rc}): $(printf '%s' "$out" | tail -n 1) — NOT refusing, fail-open"; return 0;;
+  esac
+}
+
 # --- Integrate (merge origin-ahead commits; never rebase, never force) -------
 # Without this, the first push from a SECOND machine leaves this machine
 # non-fast-forward forever (the 2026-07-03 divergence wedge).
@@ -2464,7 +2626,7 @@ if [ "$BEHIND" -gt 0 ]; then
         _ip_log_conflict_paths
         git -C "$REPO" merge --abort >/dev/null 2>&1 || true
         log "MERGE CONFLICT with $UPSTREAM — aborted cleanly, will retry next iteration."
-        log "If this repeats every iteration it is a TRUE cross-machine content conflict (the merge itself conflicted — NOT the dirty-tree defer shape): resolve manually (git merge $UPSTREAM) or investigate which store conflicted."
+        log "If this repeats every iteration it is a TRUE cross-machine content conflict (the merge itself conflicted — NOT the dirty-tree defer shape): a worker Body runs 'bash core/scripts/worker-own-merge.sh start' (g-115-7446); any other box resolves manually (git merge $UPSTREAM) or investigates which store conflicted."
         _ip_defer_streak_tick "conflict-abort"
         _ip_defer_exit
       fi
@@ -2483,7 +2645,7 @@ if [ "$BEHIND" -gt 0 ]; then
         # guidance and tick the same streak shape, or the alarm sends the reader
         # hunting staged entries and dirty shared files that are not there.
         log "MERGE CONFLICT with $UPSTREAM (surfaced by the churn self-heal retry) — aborted cleanly, will retry next iteration."
-        log "If this repeats every iteration it is a TRUE cross-machine content conflict (the merge itself conflicted — NOT the dirty-tree defer shape): resolve manually (git merge $UPSTREAM) or investigate which store conflicted."
+        log "If this repeats every iteration it is a TRUE cross-machine content conflict (the merge itself conflicted — NOT the dirty-tree defer shape): a worker Body runs 'bash core/scripts/worker-own-merge.sh start' (g-115-7446); any other box resolves manually (git merge $UPSTREAM) or investigates which store conflicted."
         _ip_defer_streak_tick "conflict-abort"
         _ip_defer_exit
       else
@@ -2536,6 +2698,9 @@ fi
 # is the one that sees the directive. Fail-open and self-skipping (dry-run, tick).
 # _ip_defer_exit runs it too: a deferred or conflicted integrate never reaches this line.
 _ip_store_regression_check
+# : then register the orphan experience .md files that landed since the last pass.
+# After the merge on purpose: the files it just delivered are what this step exists to index.
+_ip_experience_reconcile
 
 # --no-push: the fetch+integrate above IS the whole job. Exit before the push
 # decision (). This is the session-start continuity pull for
@@ -2636,6 +2801,9 @@ if [ "$AHEAD" -lt "$MIN_COMMITS" ] && [ "$AGE_MIN" -lt "$MAX_AGE_MIN" ]; then
   soft_exit 0
 fi
 
+# Before the dry-run exit, so a preview never promises a push this check would refuse.
+if ! _ip_tree_index_gate; then soft_exit 1; fi
+
 if [ "$DRY_RUN" = 1 ]; then
   log "dry-run: WOULD push ${BRANCH} -> origin (${AHEAD} ahead, oldest ${AGE_MIN}m old)"
   soft_exit 0
@@ -2668,8 +2836,8 @@ fi
 # phantom window; both 2026-07-18 phantoms rode this shape, and 
 # landed first-try via exactly this unthrottled fetch+merge+push sequence).
 # Recover ONCE in-invocation: unthrottled fetch -> merge (same safety as the
-# integrate step: abort on MERGE_HEAD, defer on refusal — churn was already
-# self-healed moments ago, so a NEW refusal defers) -> one retry push. Bounded
+# integrate step: abort on MERGE_HEAD; a dirty-tree refusal runs that step's
+# self-heal once before it defers, ) -> one retry push. Bounded
 # (no loop), fail-soft, never forced. Skipped under --no-fetch (recovery needs
 # its own fetch). Auth/network failures do NOT match the race signature — an
 # immediate retry cannot fix those, so they keep the plain defer below.
@@ -2694,13 +2862,38 @@ if [ "$NO_FETCH" -eq 0 ] && printf '%s' "$PUSH_OUT" | grep -qiE 'non-fast-forwar
         _ip_log_conflict_paths
         git -C "$REPO" merge --abort >/dev/null 2>&1 || true
         log "recovery merge CONFLICT with $UPSTREAM — aborted cleanly, will retry next iteration"
-      else
-        log "recovery merge refused (rc=${RMERGE_RC}) — will retry next iteration: $(printf '%s' "$RMERGE_OUT" | tail -n 1)"
+        soft_exit 1
       fi
-      soft_exit 1
+      #  (carrying ): a dirty-tree refusal gets the SAME
+      # self-heal the integrate step runs, once. "Churn was already self-healed
+      # moments ago" holds only when the first merge ran; under a throttled fetch it
+      # did not, so this merge is the first to meet a partner file that own-cloud
+      # sync has already rewritten on disk (a durable file byte-identical to the
+      # upstream blob is the measured case). Same function, so the same guards and
+      # refusals apply: a staged index, or a durable file that differs from HEAD and
+      # upstream with no merge driver, still defers untouched. The heal's own single
+      # merge retry is the only retry; nothing here loops or forces.
+      _selfheal_rc=0
+      _selfheal_cross_agent_churn_remerge || _selfheal_rc=$?
+      if [ "$_selfheal_rc" -eq 0 ]; then
+        log "recovery merge integrated ${RBEHIND} origin commit(s) after the churn self-heal (g-115-10143)"
+      else
+        if [ "$_selfheal_rc" -eq 2 ]; then
+          log "recovery merge CONFLICT with $UPSTREAM (surfaced by the churn self-heal retry) — aborted cleanly, will retry next iteration"
+        else
+          # The heal's merge retry rewrote MERGE_OUT/MERGE_RC, or left them as the
+          # original refusal when it declined first: either way they hold the latest.
+          RMERGE_OUT="$MERGE_OUT"
+          RMERGE_RC="$MERGE_RC"
+          log "recovery merge refused (rc=${RMERGE_RC}) — will retry next iteration: $(printf '%s' "$RMERGE_OUT" | tail -n 1)"
+        fi
+        soft_exit 1
+      fi
     fi
     _ip_prune_redundant_excludes
   fi
+  # The recovery merge moved the tip: a textual merge of two parseable indexes can be unparseable.
+  if ! _ip_tree_index_gate; then soft_exit 1; fi
   RPUSH_OUT="$(GIT_TERMINAL_PROMPT=0 $IP_TMO git -C "$REPO" push origin "$BRANCH" 2>&1)"
   RPUSH_RC=$?
   if [ "$RPUSH_RC" -eq 0 ]; then

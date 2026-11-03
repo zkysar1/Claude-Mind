@@ -60,6 +60,7 @@ Public API:
              world_dir, agent_name, goal_priority, goal_category) -> dict
     find_existing_successor(items, original_goal_id, other_items) -> dict|None
     build_successor_goal(original_goal_id, gate_result, new_goal_id) -> dict
+    candidate_carrier_remedy(gate_result, source) -> str   # "" when none
 
 `items` is the queue being WRITTEN (the --source target); `other_items` is
 THE OTHER QUEUE — world when the target is agent, agent when the target is
@@ -80,6 +81,7 @@ Output dict shape (evaluate):
       "matched_markers": [str, ...],          # marker names, first-hit order
       "residual_clause": str | None,          # sentence behind the suggestion
       "carrier_refs_found": [{"goal_id": str, "live": bool, "status": str|None}],
+      "candidate_carriers": [str, ...],       # cited carriers in status candidate
       "own_provenance_found": bool,           # accept path 1b (marker-windowed)
       "owner_decline_found": bool,
       "provenance_found": bool,               # accept path 4 (clause-scoped)
@@ -108,10 +110,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from _fileops import locked_append_jsonl  # type: ignore
+from gates.closure_evidence import (  # type: ignore  # the outcome-table grammar has one home
+    CARRIER_ID_RE,
+    ROW_RE,
+    _ends_row,
+    parse_rows,
+)
 
 # Statuses under which a cited carrier (or a dedup-found successor) counts as
 # LIVE. Same set the defer-time Layer-D dedup uses for Unblocks.
 ACTIVE_STATUSES = ("pending", "in-progress")
+
+# A cited carrier in this status is NOT live (the candidate tier holds goals
+# filed under an investigate/idea/maintain origin) but one groom promote makes
+# it live. The refusal names that exit and Layer D files no twin of it.
+CANDIDATE_STATUS = "candidate"
 
 # Conservative residual markers — Step 8.55 vocabulary, tightened to phrases
 # that rarely appear in a fully-executed goal's outcome. Bare "follow-up" /
@@ -237,7 +250,9 @@ _WORK_CONTEXT_RE = re.compile(
 )
 
 
-GOAL_ID_RE = re.compile(r"\bg-\d{1,4}-\d+\b")  # seq is open-ended: guard-1161
+# One id pattern for both gates, so a letter-suffixed sub-goal (-c) is read
+# whole and not as its parent  (guard-2414). Seq is open-ended: guard-1161.
+GOAL_ID_RE = CARRIER_ID_RE
 
 # Vocabulary that marks a nearby goal id as a CARRIER citation rather than an
 # incidental cross-reference. Window below is ±120 chars — wider than the
@@ -337,6 +352,28 @@ def _noun_marker_survives(text: str, start: int) -> bool:
     return bool(_WORK_CONTEXT_RE.search(clause))
 
 
+def _without_superseded_rows(text: str) -> str:
+    """The note minus every OUTCOME row that a later "(corrected)" row for the same
+    outcome replaces; closure_evidence.parse_rows owns that grammar. Left in, a
+    replaced NOT MET row still trips the deferral markers, so the in-place repair
+    goal-schemas.md prescribes ended in a refusal and an --override-residual."""
+    replaced = {e["header"] for e in parse_rows(text)["superseded"]}
+    if not replaced:
+        return text
+    kept: List[str] = []
+    dropping = False
+    for line in text.splitlines():
+        head = line.strip()
+        if head in replaced or head[:160] in replaced:
+            dropping = True
+            continue
+        if dropping and not (ROW_RE.match(line) or _ends_row(line)):
+            continue
+        dropping = False
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
 def _extract_carrier_candidates(text: str) -> List[str]:
     """Goal ids within CARRIER_WINDOW chars of carrier vocabulary."""
     vocab_spans = [m.start() for m in CARRIER_VOCAB_RE.finditer(text)]
@@ -403,6 +440,7 @@ def evaluate(goal_id: str,
         "matched_markers": [],
         "residual_clause": None,
         "carrier_refs_found": [],
+        "candidate_carriers": [],
         "own_provenance_found": False,
         "owner_decline_found": False,
         "provenance_found": False,
@@ -422,6 +460,7 @@ def evaluate(goal_id: str,
         # scan and blocking on absence would refuse every legacy close.
         result["skipped_reason"] = "empty_outcome_note"
         return result
+    text = _without_superseded_rows(text)
 
     first_start: Optional[int] = None
     for name, rx in RESIDUAL_MARKERS:
@@ -455,6 +494,8 @@ def evaluate(goal_id: str,
             {"goal_id": gid, "live": live, "status": status})
         if live:
             live_found = True
+        elif status == CANDIDATE_STATUS:
+            result["candidate_carriers"].append(gid)
     result["owner_decline_found"] = bool(OWNER_DECLINE_RE.search(text))
 
     # The clause behind the first marker — computed ONCE here because three
@@ -617,6 +658,28 @@ def evaluate(goal_id: str,
         f"shape)."
     )
     return result
+
+
+def candidate_carrier_remedy(gate_result: Dict[str, Any],
+                             source: str = "world") -> str:
+    """The extra refusal exit when a cited carrier is a CANDIDATE, or "" when
+    none is. A candidate is not live, so the close stays refused (the verdict is
+    unchanged), but the closer's fix is one promote, not a second goal: both
+    callers (the CLI twin and the daemon) print this text and file no Layer-D
+    twin when it is non-empty. `source` is the closing --source, which is the
+    candidate's queue in the usual same-queue case; a wrong queue fails loudly
+    in groom-verdict.sh rather than silently."""
+    ids = list(gate_result.get("candidate_carriers") or [])
+    if not ids:
+        return ""
+    return (
+        f"Cited carrier(s) in status candidate: {', '.join(ids)}. A candidate "
+        f"is not live, so it cannot lift this block. Promote it and retry: "
+        f"bash core/scripts/groom-verdict.sh --goal {ids[0]} --verdict promote "
+        f"--source {source} --dry-run --evidence \"<why>\" (drop --dry-run to "
+        f"apply; the dry run prints promote_budget, and rc=5 means the promote "
+        f"cap is spent, in which case fold the candidate into an already-live "
+        f"goal with --verdict merge --survivor <live goal> and cite that goal)")
 
 
 def find_existing_successor(items: Optional[List[Dict[str, Any]]],

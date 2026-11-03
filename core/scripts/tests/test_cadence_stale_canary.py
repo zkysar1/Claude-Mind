@@ -168,3 +168,43 @@ def test_cadences_tracked_independently(hermetic):
     assert rep["cadences"]["felt-sense"]["fired"] is True
     assert rep["cadences"]["evolution"]["new_stuck_count"] == 0
     assert rep["cadences"]["curriculum"]["new_stuck_count"] == 0
+
+
+# ------------------------------------------------- birth grace () -----
+
+def _set_goals_completed(wm, n):
+    data = yaml.safe_load(wm.read_text()) or {}
+    data.setdefault("slots", {})["loop_state"] = {"goals_completed": n}
+    wm.write_text(yaml.dump(data), encoding="utf-8")
+
+
+def test_newborn_mind_files_nothing_inside_birth_grace(hermetic):
+    _set_goals_completed(hermetic["wm"], 2)
+    r = _runner(firing_names={reg.cadences()[0]["name"]})
+    for _ in range(5):
+        rep = canary.run(3, False, check_runner=r, birth_grace_goals=6)
+    assert hermetic["filed"] == []
+    assert rep["cadences"][reg.cadences()[0]["name"]]["birth_grace"] is True
+    assert _counters(hermetic["wm"]).get(reg.cadences()[0]["name"], 0) == 0
+
+
+def test_mind_past_birth_grace_still_files_positive_control(hermetic):
+    _set_goals_completed(hermetic["wm"], 6)
+    name = reg.cadences()[0]["name"]
+    r = _runner(firing_names={name})
+    for _ in range(3):
+        canary.run(3, False, check_runner=r, birth_grace_goals=6)
+    assert [n for n, _ in hermetic["filed"]] == [name]
+
+
+def test_missing_loop_state_gets_no_grace_and_zero_disables(hermetic):
+    name = reg.cadences()[0]["name"]
+    r = _runner(firing_names={name})
+    for _ in range(3):
+        canary.run(3, False, check_runner=r, birth_grace_goals=6)
+    assert [n for n, _ in hermetic["filed"]] == [name]
+    hermetic["filed"].clear()
+    _set_goals_completed(hermetic["wm"], 0)
+    for _ in range(3):
+        canary.run(3, False, check_runner=r, birth_grace_goals=0)
+    assert [n for n, _ in hermetic["filed"]] == [name]

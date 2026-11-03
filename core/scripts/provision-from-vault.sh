@@ -68,14 +68,16 @@
 # the trap, and hand-built the safe append; a convention doc did not stop the
 # third. --append-key is that hand-built procedure, mechanised.
 #
-# ── Configuration (env vars; defaults suit ENVIRONMENT_ID=ayoai-mind) ───────────
+# ── Configuration (env vars) ────────────────────────────────────────────────────
 #   BOOTSTRAP_KEY_PATH  bootstrap SSH key (default /root/.ssh/efs-master-key.pem)
 #   VAULT_SSH_HOST      operator host fronting the vault                 (REQUIRED)
 #   VAULT_SSH_USER      SSH user on the operator host   (default ec2-user)
 #   VAULT_REMOTE_PATH   path to the vault file on the operator host      (REQUIRED)
-#   ENVIRONMENT_ID      environment id (default ayoai-mind)
+#   ENVIRONMENT_ID      environment id (NO default; REQUIRED unless VAULT_KEY_PREFIX
+#                       is set -- exit 2 when both are unset, )
 #   VAULT_KEY_PREFIX    vault key prefix to strip (default: uppercased first
-#                       segment of ENVIRONMENT_ID, e.g. ayoai-mind -> AYOAI)
+#                       segment of ENVIRONMENT_ID, e.g. ayoai-mind -> AYOAI;
+#                       REQUIRED when ENVIRONMENT_ID is unset)
 #
 # Exits non-zero on any failure. Idempotent: re-running against an already-
 # provisioned node is a safe no-op unless --force.
@@ -122,9 +124,22 @@ REPO_ROOT="$(cd "$CORE_ROOT/.." && pwd)"                     # repo root
 : "${OUT:=$REPO_ROOT/.env.local}"
 : "${BOOTSTRAP_KEY_PATH:=/root/.ssh/efs-master-key.pem}"
 : "${VAULT_SSH_USER:=ec2-user}"
-: "${ENVIRONMENT_ID:=ayoai-mind}"
+# ENVIRONMENT_ID has NO default (). Its only use is the prefix derivation below,
+# and the prefix decides WHICH environment's credentials this writes into .env.local, so a
+# default that named a real environment made a deployment that merely OMITTED both variables
+# provision that environment's credentials. Name the environment (ENVIRONMENT_ID) or the
+# prefix (VAULT_KEY_PREFIX); empty counts as unset. The refusal sits ahead of every other
+# guard so a misconfigured bring-up fails first and names the fix. Under `set -u` only the
+# ${VAR:-} read form is safe on a possibly-unset variable (guard-6283).
 # Derive the default vault key prefix from the first segment of the env id.
 if [ -z "${VAULT_KEY_PREFIX:-}" ]; then
+    if [ -z "${ENVIRONMENT_ID:-}" ]; then
+        echo "provision-from-vault: ENVIRONMENT_ID and VAULT_KEY_PREFIX are both unset — one of them is required." >&2
+        echo "  The prefix decides WHICH environment's credentials are written; there is no default." >&2
+        echo "  Set ENVIRONMENT_ID (the prefix is its uppercased first segment, e.g. acme-mind -> ACME)" >&2
+        echo "  or set VAULT_KEY_PREFIX directly." >&2
+        exit 2
+    fi
     VAULT_KEY_PREFIX="$(printf '%s' "$ENVIRONMENT_ID" | cut -d- -f1 | tr '[:lower:]' '[:upper:]')"
 fi
 

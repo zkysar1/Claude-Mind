@@ -120,11 +120,22 @@ def health(ctx) -> "Response":  # type: ignore[name-defined]
         write_path = file_locks.write_path_status()
     except Exception:  # never 500 the health probe over a diagnostic field
         write_path = None
+    # The own-cloud lock leases THIS process runs (). A healthy lease is
+    # silent in spawn.log, so a log count of zero cannot tell "leases working" from
+    # "leases off"; only a counter can show them running. Same store-independence
+    # argument as write_path: process memory only. Counts this daemon alone (a script
+    # keeps its own). None = the module did not load.
+    try:
+        import lock_lease
+        lock_lease_stats = lock_lease.stats()
+    except Exception:  # never 500 the health probe over a diagnostic field
+        lock_lease_stats = None
     return Response.json(
         {
             "ok": True,
             "write_path_wedged": None if write_path is None else write_path["wedged"],
             "write_path": write_path,
+            "lock_lease": lock_lease_stats,
             "version": __version__,
             "uptime_s": uptime_s,
             "pid": ctx.pid,

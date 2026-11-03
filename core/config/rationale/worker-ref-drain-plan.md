@@ -154,6 +154,46 @@ WITHOUT its origin reads (it stays a local, read-only plan), `--retire` re-reads
 everything inside its own call and stays the authority (guard-5952), and a gate that
 cannot run reads CARRY. The detail is in `worker-ref-retire-gate.md`.
 
+## Why a fault exits 4
+
+The landing check's exit code is its verdict (0 / 1 / 2), so a caller that branches on it can tell
+a verdict from a crash only if the two never share a code, and they did. An uncaught exception
+exits 1, which `landed` reads as NOT AS PLANNED; a script python cannot open exits 2, which
+`landed` reads as UNMEASURED; and the shell's own refusal of `--landed` without `--plan` exited 1.
+Measured (alpha, 2026-10-31, g-306-506 unit f): `plan` fed `{"refs":[1]}` raised `AttributeError`
+and exited 1 with nothing on stdout. Either would have reached the reader as a finding about the
+landing that nothing measured (guard-5093, guard-5430).
+
+So `worker_ref_drain.py` answers any exception after argument parsing with `FAULT_RC = 4`: the
+traceback and one `drain FAULT` line on stderr, nothing on stdout. The shell exits 4 for a missing
+`--plan` and, in `--landed` and `--drain` both, for a missing `worker_ref_drain.py`, because python
+reports that with exit 2 (guard-5093's own prescription: assert the target exists, reserve one
+non-verdict code). 4 is the code the post-merge module (unit c, on a carrier ref when this was
+written) reserves for the same purpose. The hold route (unit b, also on a carrier ref) exits 4 for a
+different state, HEAD moved and then a post-merge assertion failed, so if both land as written, 4 is
+mode-scoped (`--merge --hold` against `--landed`, `--drain` and `--post`) until unit (f3) settles it.
+
+A usage error is a fault too (unit f4). argparse exits 2 after printing the usage, and 2 is UNMEASURED
+in `landed` and a refusal in `plan`, so a mistyped flag read as an answer: measured, `landed --bogus`
+and `landed --repo . --plan /no/such/plan.json` (an unusable plan) both exited 2 with nothing on stdout.
+`_DrainParser.error()` prints the usage and a `drain FAULT: UsageError` line and exits 4. It is the one
+hook argparse calls for every usage error, a sub-parser is built with the class of its parent, and
+`--help` never reaches it, so `--help` still exits 0 (which is also why the `main()` handler catches
+`Exception` and not `BaseException`). The shell cannot produce a usage error (it checks `--plan` itself
+and passes only flags the helper declares), so this reaches a direct caller of the helper and a skew
+between the two files.
+
+Every producer of 4 in this tree, written down where the next diagnosis will look (guard-4563: a code
+that several paths share loses its meaning for the next reader): `worker_ref_drain.py` `main()` (an
+exception after argument parsing: a traceback and `drain FAULT: <ExceptionType>`),
+`_DrainParser.error()` (`drain FAULT: UsageError`), and `worker-ref-consume.sh` (`--landed` without
+`--plan`: `REFUSED`; `--landed` or `--drain` with `worker_ref_drain.py` missing: `FAULT`). The log line
+tells them apart, because the code does not. The producers on the carrier refs (units b and c) join this
+list when they reach main; unit (f3) owns that.
+
+One limit. No input was found that crashes `landed`, because its reads are wrapped into UNMEASURED, so
+its fault path is pinned by an injected exception rather than a real one.
+
 ## Cross-references
 
 - g-306-506 (this mode), g-306-284 (the protocol it mechanizes)
@@ -166,5 +206,7 @@ cannot run reads CARRY. The detail is in `worker-ref-retire-gate.md`.
 - rb-100376 (carrier_merge_audit CLEARS over a goal-id swap in an aspirations line),
   rb-10878 (a failing plan tool can still leave a valid artifact), guard-5011 (assert the
   commit a merge made, not the file content a copy would have produced)
+- guard-5093 (a wrapper's own failure codes must not collide with its instrument's verdict codes),
+  guard-5430 (a caller must tell "blocked" from "could not run"; python's crash exit is 1)
 - `core/scripts/tests/test_worker_ref_drain.py` — verdicts pinned on real git fixtures
 - `core/config/rationale/worker-carrier-and-closure-evidence.md` — the carrier itself

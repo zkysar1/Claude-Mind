@@ -147,7 +147,7 @@ A2. **Bind Agent to Session**
    (No write to `agents/<agent-name>/session/latest-session-id` here. For autonomous mode, the Phase C9.9 runner claim atomically writes both `latest-session-id` and `running-session-id` together. Same runner-only-writes-both rule as IDLE Step 0.)
 
    **HALT ON EMPTY SID** — if output contains `ERROR:EMPTY_MIND_SID`, STOP. Do NOT proceed to Phase A3. Display to the user:
-   > Cannot initialize agent `<agent-name>`: the PreToolUse[Bash] hook did not inject `MIND_SID`. Close this terminal, open a new one, and retry `/start <agent-name>`. If the issue persists, check `.claude/settings.json` for the PreToolUse hook registration and `core/scripts/bash-agent-inject.sh` / `.py`.
+   > Cannot initialize agent `<agent-name>`: the PreToolUse[Bash] hook did not inject `MIND_SID`. Close this terminal, open a new one, and retry `/start <agent-name>`. If the issue persists, check the PreToolUse hook registration (the dispatcher slot in `.claude/settings.json` and `core/config/hook-registry.json`, which lists the hooks it runs) and `core/scripts/bash-agent-inject.sh` / `.py`.
 
    Phase 2.6: the binding lives at `agents/<agent-name>/sessions/$MIND_SID/binding.yaml` — the per-session dir name IS the SID. One binding per session, no shared root file. The directory shape is also the queryable record of "how many sessions has this agent had" (count subdirs under `agents/<agent-name>/sessions/`).
 

@@ -118,6 +118,18 @@ UNBOUNDED_LOOKBACK = None
 # pre- sentinels have none either -- both correctly fall through to the
 # bounded MAX_BG_CLOSE_DURATION_MIN path, so this is backward-compatible.
 NONRECURRING_PRODUCER = "nonrecurring-state-update"
+# : the RECURRING lookback above models a bounded SCRIPT runtime, which
+# holds only when the spark fires AFTER recurring-close.sh launches. The loop
+# digest orders the Phase-6 spark BEFORE the state-update residue and the close,
+# so the stamp-to-set_at gap there is the LLM's unbounded span: 23m to 49m on
+# seven closes in 44 days, compaction included, every one a false `fire`.
+# recurring-close.sh now writes the occurrence's own CLAIM time into the sentinel
+# (`occurrence_started_at`); passed as --occurrence-start it REPLACES the lookback
+# as the window's floor, because a spark for this close is stamped after the
+# claim and one from an earlier occurrence before it. The floor is the claim and
+# not the goal's previous lastAchievedAt: with the spark after the close, the
+# previous occurrence's own stamp post-dates that value. Absent, empty, date-only
+# or unparseable keeps the bounded window, so older sentinels behave as before.
 
 #  (echo's addendum, 2026-08-05). SECOND, INDEPENDENT failure
 # mode of `check`, and the one the close_id fix this goal originally prescribed
@@ -201,7 +213,8 @@ def recently_fired(fired_map, goal_id, now, window_minutes=DEFAULT_WINDOW_MIN):
 
 def fired_in_consumption_window(fired_map, goal_id, set_at,
                                 lookback_minutes=MAX_BG_CLOSE_DURATION_MIN,
-                                lookahead_minutes=DEFAULT_WINDOW_MIN):
+                                lookahead_minutes=DEFAULT_WINDOW_MIN,
+                                occurrence_start=None):
     """Consumption-based dedup ( / rb-1674; window widened by
     g-306-80 / rb-2615). True iff goal_id was recorded within the consumption
     window [set_at - lookback_minutes, set_at + lookahead_minutes] bracketing
@@ -227,6 +240,11 @@ def fired_in_consumption_window(fired_map, goal_id, set_at,
     once so any recorded fire IS this close's (g-115-3351; see the constant's
     comment for why no finite bound is calibratable there).
 
+    An `occurrence_start` datetime (g-115-9998) is the floor in place of
+    set_at - lookback_minutes: the recurring occurrence's claim time, before
+    which a recorded fire belongs to an earlier occurrence and after which it
+    is this close's however long the pre-close span ran.
+
     Fail-safe: a non-dict map, a None set_at, a missing entry, or an unparseable
     fired timestamp all return False (fire), never True — the dedup must never
     suppress a spark on bad data (a redundant fire is the safe failure
@@ -238,6 +256,8 @@ def fired_in_consumption_window(fired_map, goal_id, set_at,
     if ts is None:
         return False
     hi = set_at + timedelta(minutes=lookahead_minutes)
+    if occurrence_start is not None:
+        return occurrence_start <= ts <= hi
     if lookback_minutes is None:
         return ts <= hi
     lo = set_at - timedelta(minutes=lookback_minutes)
@@ -496,10 +516,20 @@ def cmd_check(args):
         # field — keeps the bounded MAX_BG_CLOSE_DURATION_MIN behavior, which is
         # correct for it: there the lookback models a bounded script runtime.
         producer = (getattr(args, "producer", None) or "").strip()
-        lookback = (UNBOUNDED_LOOKBACK if producer == NONRECURRING_PRODUCER
-                    else MAX_BG_CLOSE_DURATION_MIN)
+        nonrecurring = producer == NONRECURRING_PRODUCER
+        lookback = UNBOUNDED_LOOKBACK if nonrecurring else MAX_BG_CLOSE_DURATION_MIN
+        # : the occurrence floor. A date-only value means midnight, an
+        # unsafe-early floor; a tz-aware one cannot be compared with the naive
+        # stamps. Either keeps the bounded window.
+        floor = None
+        raw_floor = getattr(args, "occurrence_start", None)
+        if not nonrecurring and isinstance(raw_floor, str) and "T" in raw_floor:
+            floor = _parse_dt(raw_floor)
+            if floor is not None and floor.tzinfo is not None:
+                floor = None
         deduped = fired_in_consumption_window(fired, args.goal_id, set_at,
-                                              lookback_minutes=lookback)
+                                              lookback_minutes=lookback,
+                                              occurrence_start=floor)
     else:
         # FALLBACK (no sentinel set_at supplied): time-window heuristic.
         deduped = recently_fired(fired, args.goal_id, _now(), args.window_min)
@@ -558,6 +588,13 @@ def main(argv=None):
                          "span, and a non-recurring goal closes exactly once so any recorded "
                          "fire is necessarily this close's. Absent/other (recurring-close.sh, "
                          "or a pre-g-115-3351 sentinel) keeps the bounded behavior.")
+    pc.add_argument("--occurrence-start", default=None,
+                    help="ISO timestamp of when THIS occurrence of a recurring goal was claimed "
+                         "(sentinel payload `occurrence_started_at`, g-115-9998). When valid it is "
+                         "the window's FLOOR in place of set_at - MAX_BG_CLOSE_DURATION_MIN: a spark "
+                         "for this close is stamped after the claim, one from an earlier occurrence "
+                         "before it, however long the LLM's pre-close span ran. Empty, date-only or "
+                         "unparseable keeps the bounded window; ignored for the non-recurring producer.")
     pc.add_argument("--diary-file", default=None,
                     help="path to the executing agent's execution-diary.jsonl. Consulted ONLY "
                          "when spark_fired_session has no entry for the goal (g-115-4201): the "

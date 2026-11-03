@@ -94,6 +94,40 @@ Pure by design: `find_abandoned` takes plain data and an injected reader, so the
 predicate can be tested without a daemon, a world, or a live fleet. Called
 WITHOUT a reader, condition 5 is not evaluated (`carrier_checked` is False in the
 report and every row's `carrier` is None): a caller that can release MUST pass one.
+
+THE SECOND CLASS: THE ROW OUTLIVES ITS HOLDER (g-115-10920). Everything above is
+blind to a claim that an in-flight row DOES account for: `find_abandoned` skips any
+goal a row names, and a dead Body's `in_flight_bodies` row persists until someone
+reaps it. body_row_reaper is owning-agent-only (a non-owner's write loses the shard
+merge) and keeps a row whose sid still holds a claim; stranded-claim-sweep releases
+only `claimed_by == its own agent`, and keeps a claim when the diary holds ANY
+execution entry for that goal after the claim. So when the holder agent's reducer
+is down, or the Body wrote one diary row for the goal before it died, nothing
+releases the claim and nothing reports it. The selector cannot see it either:
+`in-progress` is in its SKIP_STATUSES, so no
+claim-expiry ladder ever evaluates a worker's `--start` claim. Measured 2026-09-25:
+g-115-817 (a recurring inbox sweep, interval 1.19 h) sat claimed by a Body whose
+carrier froze at 01:16:09; the inbox went unswept about 14.7 h and this lane read
+abandoned=0, because it judged row presence, not carrier freshness.
+
+`find_dead_holders` reports that class and is REPORT-ONLY: its rows carry no
+`releasable` field and no `--apply` path reads them. A release there must also clear
+the row, or the goal stays hidden by every agent's partner_held_ids; and a stale
+carrier is also what a LIVE Body with a broken heartbeat writer reads
+(check-team-state-before-silent rule 5), so a wrong release costs the holder's hours
+of work and a duplicate side effect. A claim is reported only when ALL hold:
+
+  1. the claim records a `claimed_by_sid`, and the `in_flight_bodies` row of the
+     claim's own agent under THAT sid names the goal. A row under another sid does
+     not account for this holder. A reducer `in_flight` row naming the goal excludes
+     it outright: a reducer carries no Body carrier, so its claim would read `absent`
+     and every live reducer's claim would report dead,
+  2. the claim is older than `threshold_minutes`, and
+  3. the holder's carrier, read from the store of record, is positively not live
+     (`stale`, `absent`, `closed`, `fresh-wrong`), judged by the same
+     `_carrier_hold_reason` as condition 5. An unreadable carrier, a reader that
+     raises, or a not-live verdict read from the local mirror reports nothing and is
+     COUNTED in `dead_holder_unread`, so a blind scan cannot read as a clean one.
 """
 
 from __future__ import annotations
@@ -345,4 +379,86 @@ def find_abandoned(
         "carrier_reads": len(carrier_memo),
         "carrier_held": carrier_held,
         "abandoned": rows,
+    }
+
+
+def find_dead_holders(
+    goals: Iterable[dict],
+    team_state: dict | None,
+    now: datetime,
+    threshold_minutes: float = DEFAULT_THRESHOLD_MINUTES,
+    carrier_reader: Any = None,
+) -> dict:
+    """Report claims whose per-Body in-flight row outlives a holder that is gone.
+
+    The class `find_abandoned` cannot see (module docstring, THE SECOND CLASS).
+    Report-only: no row here is releasable, and nothing acts on this list.
+
+    `carrier_reader(agent, sid) -> (verdict, evidence)` is the same injected reader
+    `find_abandoned` takes. WITHOUT one nothing is evaluated: a dead holder cannot be
+    told from a live one on the row alone, so `dead_holder_examined` stays 0.
+
+    The return carries the POPULATION beside the finding count (guard-3830):
+    `dead_holder_examined` is the claims that met the row and age conditions and so
+    had a carrier read; `dead_holder_unread` is the ones whose carrier could not be
+    judged from the store of record (silent, but counted).
+    """
+    reducer_held: set[str] = set()
+    body_rows: dict[tuple[str, str], str] = {}
+    if isinstance(team_state, dict):
+        for agent, status in (team_state.get("agent_status") or {}).items():
+            if not isinstance(status, dict):
+                continue
+            flight = status.get("in_flight")
+            if isinstance(flight, dict) and flight.get("goal_id"):
+                reducer_held.add(str(flight["goal_id"]))
+            bodies = status.get("in_flight_bodies")
+            if isinstance(bodies, dict):
+                for sid, row in bodies.items():
+                    if isinstance(row, dict) and row.get("goal_id"):
+                        body_rows[(str(agent), str(sid))] = str(row["goal_id"])
+
+    carrier_memo: dict = {}
+    examined = 0
+    unread = 0
+    rows: list[dict] = []
+    for goal in goals:
+        if not isinstance(goal, dict) or goal.get("status") not in SCANNED_STATUSES:
+            continue
+        claimed_by = goal.get("claimed_by")
+        holder_sid = str(goal.get("claimed_by_sid") or "").strip()
+        goal_id = str(goal.get("id") or "")
+        if not (claimed_by and holder_sid and goal_id) or goal_id in reducer_held:
+            continue
+        if body_rows.get((str(claimed_by), holder_sid)) != goal_id:
+            continue  # no row of THIS holder names it: find_abandoned's class, or none
+        age = _age_minutes(goal.get("claimed_at") or goal.get("started"), now)
+        if age is None or age < threshold_minutes or carrier_reader is None:
+            continue
+        examined += 1
+        carrier = _holder_carrier(carrier_reader, carrier_memo, str(claimed_by), holder_sid)
+        if carrier["verdict"] == CARRIER_LIVE:
+            continue  # a live Body holding its goal: the ordinary case, never reported
+        if _carrier_hold_reason(carrier, holder_sid) is not None:
+            unread += 1
+            continue
+        rows.append(
+            {
+                "goal_id": goal_id,
+                "claimed_by": claimed_by,
+                "claimed_by_sid": holder_sid,
+                "claimed_at": goal.get("claimed_at") or goal.get("started"),
+                "age_minutes": round(age, 1),
+                "title": str(goal.get("title") or "")[:100],
+                "aspiration_id": goal.get("aspiration_id"),
+                "carrier": carrier,
+            }
+        )
+
+    rows.sort(key=lambda r: -r["age_minutes"])
+    return {
+        "dead_holder_count": len(rows),
+        "dead_holder_examined": examined,
+        "dead_holder_unread": unread,
+        "dead_holders": rows,
     }

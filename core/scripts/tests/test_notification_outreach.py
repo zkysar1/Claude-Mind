@@ -411,3 +411,101 @@ def test_peer_mirror_still_posts_outside_pytest(monkeypatch):
     assert argv[argv.index("--peer") + 1] == "claude-mind"
     assert text.startswith("USER-OUTREACH env:")
     assert res[0]["rc"] == 3, "unreachable peer: the post is skipped, the send is unaffected"
+
+
+# --------------------------------------------------------------------------- #
+# A producer states the identity of its own notice ()
+# --------------------------------------------------------------------------- #
+# Measured 2026-10-30 on a daily instrument's alerts: the second alert of the day named a
+# DIFFERENT set of tripped checks and was refused as a copy of the first, 160 s inside the
+# 24 h blocker window. The text matcher could not tell them apart: the subjects differ only
+# by a one-digit count its tokeniser drops, and the body opens with the same fixed paragraph.
+# These tests use the same shape with placeholder names.
+
+OPENING = ("The widget-service reported a change nothing explains. This is not a rate error. "
+           "Read the items named below before touching any setting.")
+SUBJECT_ONE = "Widget-service: 1 CHECK(S) tripped -- unexplained change"
+SUBJECT_TWO = "Widget-service: 2 CHECK(S) tripped -- unexplained change"
+
+
+def test_without_a_stated_identity_the_pair_is_refused_as_a_copy(world):
+    """POSITIVE CONTROL for every test below: the text alone cannot tell this pair apart."""
+    _rec(world, category="blocker", subject=SUBJECT_ONE, body=OPENING)
+    hits = no.find_prior(SUBJECT_TWO, OPENING, "blocker", world=world, now=NOW + timedelta(hours=1))
+    assert hits and hits[0]["why"].startswith("subject overlap")
+
+
+def test_a_different_key_is_a_different_notice_whatever_the_text_says(world):
+    _rec(world, category="blocker", subject=SUBJECT_ONE, body=OPENING, match_key=no.key_digest("widget|item-a"))
+    later = NOW + timedelta(hours=1)
+    assert no.find_prior(SUBJECT_TWO, OPENING, "blocker", world=world, now=later,
+                         match_key=no.key_digest("widget|item-a,item-b")) == []
+    # even byte-identical text: the producer says these are two notices
+    assert no.find_prior(SUBJECT_ONE, OPENING, "blocker", world=world, now=later,
+                         match_key=no.key_digest("widget|item-b")) == []
+
+
+def test_the_same_key_is_the_same_notice_whatever_the_text_says(world):
+    prior = _rec(world, category="blocker", subject=SUBJECT_ONE, body=OPENING, match_key=no.key_digest("widget|item-a"))
+    hits = no.find_prior("[Bravo] Something worded nothing like it", "and a body that shares no words", "blocker",
+                         world=world, now=NOW + timedelta(hours=1), match_key=no.key_digest("widget|item-a"))
+    assert [h["why"] for h in hits] == ["same match key"] and hits[0]["id"] == prior["id"]
+
+
+def test_a_row_without_a_key_keeps_its_old_meaning_in_both_directions(world):
+    """A key binds only when BOTH sides carry one, so every row already on the ledger keeps its meaning."""
+    _rec(world, category="blocker", subject=SUBJECT_ONE, body=OPENING)                      # written before the field existed
+    later = NOW + timedelta(hours=1)
+    assert no.find_prior(SUBJECT_TWO, OPENING, "blocker", world=world, now=later, match_key=no.key_digest("k"))
+    other = world / "other"
+    (other / "board").mkdir(parents=True)
+    _rec(other, category="blocker", subject=SUBJECT_ONE, body=OPENING, match_key=no.key_digest("k"))
+    assert no.find_prior(SUBJECT_TWO, OPENING, "blocker", world=other, now=later)           # a keyless send
+
+
+def test_an_unrelated_notice_is_not_matched_by_a_key_either_way(world):
+    """NEGATIVE CONTROL: neither a key nor its absence manufactures a match."""
+    _rec(world, category="blocker", subject=SUBJECT_ONE, body=OPENING, match_key=no.key_digest("widget|item-a"))
+    later = NOW + timedelta(hours=1)
+    unrelated = ("[Echo] Leaderboard submission is ready", "Nothing to do with the widget-service.")
+    assert no.find_prior(*unrelated, "blocker", world=world, now=later) == []
+    assert no.find_prior(*unrelated, "blocker", world=world, now=later, match_key=no.key_digest("other")) == []
+
+
+def test_key_digest_is_stable_fixed_length_and_blank_for_nothing():
+    assert no.key_digest(None) == "" and no.key_digest("") == "" and no.key_digest("   ") == ""
+    k = no.key_digest("widget|item-a,item-b")
+    assert k == no.key_digest("  widget|item-a,item-b  ") and len(k) == no.KEY_DIGEST_CHARS
+    assert k != no.key_digest("widget|item-a,item-c")
+
+
+def test_the_ledger_row_carries_the_digest_never_the_producers_key(world):
+    raw_key = "widget|account-4f2a9c"
+    r = _rec(world, category="blocker", subject=SUBJECT_ONE, body=OPENING, match_key=no.key_digest(raw_key))
+    assert r["match_key"] == no.key_digest(raw_key)
+    assert raw_key not in no.ledger_path(world).read_text()
+    assert "match_key" not in _rec(world, category="blocker", subject="[Alpha] Plain note g-1-1", body="x"), \
+        "a send that states no identity must leave a row shaped exactly as before"
+
+
+def test_a_declared_window_can_only_shorten_the_category_window():
+    day = timedelta(hours=24)
+    assert no.window_for("blocker") == day
+    assert no.window_for("blocker", 20) == timedelta(hours=20)
+    assert no.window_for("blocker", 48) == day, "a producer may not lengthen its own window"
+    assert no.window_for("blocker", 0) == timedelta(hours=no.MIN_DECLARED_WINDOW_HOURS), "a window of 0 would switch the gate off"
+    assert no.window_for("planning", 20) == timedelta(hours=20) and "planning" not in no.WINDOW_HOURS
+
+
+def test_the_measured_gap_is_inside_the_category_window_and_outside_the_declared_one(world):
+    """The two alerts of 2026-10-30 were 86,240 s apart: 160 s inside the 24 h window."""
+    key = no.key_digest("widget|item-a")
+    prior = _rec(world, category="blocker", subject=SUBJECT_ONE, body=OPENING, match_key=key,
+                 now=NOW - timedelta(seconds=86240))
+    assert no.find_prior(SUBJECT_ONE, OPENING, "blocker", world=world, now=NOW, match_key=key), \
+        "control: with only the category window the repeat is refused"
+    assert no.find_prior(SUBJECT_ONE, OPENING, "blocker", world=world, now=NOW, match_key=key, window_hours=20) == []
+    # ...and a true repeat INSIDE the declared window is still refused
+    assert [h["id"] for h in no.find_prior(SUBJECT_ONE, OPENING, "blocker", world=world,
+                                           now=NOW - timedelta(seconds=86240) + timedelta(hours=19),
+                                           match_key=key, window_hours=20)] == [prior["id"]]

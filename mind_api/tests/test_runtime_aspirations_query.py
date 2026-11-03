@@ -418,6 +418,67 @@ def test_query_unknown_field_against_goalless_store_is_empty_not_400(running_dae
 
 
 # ---------------------------------------------------------------------------
+# A field the SCHEMA knows is not a typo, even when no record carries it
+# ()
+#
+# The refusal above keys on "no goal record carries this key" -- a census. A
+# fleet with zero outstanding claims carries no `claimed_by` anywhere, so the
+# census called a real field a typo: /stop consolidation's claim-release query
+# and a production resident's own access log both took the 400 (7 of 278
+# requests on one graded run: claimed_by 4, completed_by 1, dispatch_lane 2).
+# The endpoint now consults the schema SSOT (_goal_fields.is_known) first.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("key,value", [
+    ("claimed_by", "alpha"),
+    ("completed_by", "alpha"),
+    ("dispatch_lane", "directive"),
+])
+def test_query_known_field_no_record_carries_is_empty_not_400(
+        seeded_with_goals, key, value):
+    """DISCRIMINATING: each key is a schema field that NO seeded goal carries, so
+    `field_key_seen` stays False and the census-only refusal fired on all three.
+    The premise is asserted, not assumed (guard-2353): if a future fixture row
+    starts carrying the key this test would pass for the wrong reason."""
+    project_root, port = seeded_with_goals
+    for path in (project_root / "world" / "aspirations.jsonl",
+                 project_root / "agents" / "alpha" / "aspirations.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            for goal in json.loads(line).get("goals", []):
+                assert key not in goal, f"fixture premise broken: {key!r} is carried"
+    status, body = _get(port, "/v1/aspirations/query",
+                        {"goal_field_name": key, "goal_field_value": value})
+    assert status == 200
+    assert json.loads(body) == []
+
+
+@pytest.mark.parametrize("key", [
+    # A near-miss of a KNOWN field. Acceptance is by exact schema name, never
+    # fuzzy: if the registry check ever became a prefix/similarity match this
+    # typo would sail through as an empty 200, the false zero  closed.
+    "claimed_bye",
+    # A KNOWN STRAY (_goal_fields.GOAL_STRAY_FIELDS: twin of created_at). The
+    # writer refuses it, so the reader must not bless it either.
+    "created",
+])
+def test_query_near_miss_and_stray_names_are_still_refused(seeded_with_goals, key):
+    project_root, port = seeded_with_goals
+    for path in (project_root / "world" / "aspirations.jsonl",
+                 project_root / "agents" / "alpha" / "aspirations.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            for goal in json.loads(line).get("goals", []):
+                assert key not in goal, f"fixture premise broken: {key!r} is carried"
+    try:
+        _get(port, "/v1/aspirations/query",
+             {"goal_field_name": key, "goal_field_value": "x"})
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+        assert json.loads(e.read().decode("utf-8"))["error"] == "unknown_goal_field"
+    else:
+        raise AssertionError(f"expected 400 for {key!r}: the schema does not know it")
+
+
+# ---------------------------------------------------------------------------
 # Filter: BOOLEAN goal fields ()
 #
 # guard-2353: a boundary move gets no evidence from a pre-existing suite unless

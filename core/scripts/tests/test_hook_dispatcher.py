@@ -444,7 +444,10 @@ def test_explain_names_the_children_a_call_would_run(rig):
 
 
 def _live_settings():
-    return hr.load_json(REPO / ".claude" / "settings.json")
+    """The tree's hook list as separate slots would list it. The builder refuses an installed pair on purpose, so a
+    test that feeds it the tree's own settings starts here: the file itself while it is per-slot, the accessor's view
+    of it once the pair is installed (g-115-13503)."""
+    return hr.effective_settings(hr.load_json(REPO / ".claude" / "settings.json"))
 
 
 def test_live_settings_split_loses_no_hook_and_passes_the_anchor():
@@ -616,7 +619,8 @@ def test_effective_settings_keeps_a_hook_that_shares_a_block_with_the_dispatcher
 
 
 def test_effective_settings_refuses_rather_than_reading_two_slots_as_the_whole_list(tmp_path, monkeypatch):
-    candidate, _ = hr.split_for_dispatcher(_live_settings())
+    per_slot = _live_settings()  # taken before the registry path is spoiled: on an installed pair the view reads the real one
+    candidate, _ = hr.split_for_dispatcher(per_slot)
     monkeypatch.setenv("HOOK_DISPATCHER_REGISTRY", str(tmp_path / "missing.json"))
     with pytest.raises(hr.RegistryUnreadable, match="cannot read the hook registry"):
         hr.effective_settings(candidate)
@@ -627,8 +631,7 @@ def test_effective_settings_refuses_rather_than_reading_two_slots_as_the_whole_l
     for shape in ([], {}, {"hooks": []}, {"hooks": None}):
         with pytest.raises(hr.RegistryUnreadable, match="not an object with a hooks object"):
             hr.effective_settings(candidate, shape)
-    per_slot = _live_settings()  # per-slot settings never consult the registry, so the same bad path is no obstacle
-    assert hr.effective_settings(per_slot) is per_slot
+    assert hr.effective_settings(per_slot) is per_slot  # per-slot settings never consult the registry, so the same bad path is no obstacle
 
 
 def test_registry_path_is_the_override_then_the_project_then_this_checkout():

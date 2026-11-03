@@ -292,8 +292,9 @@ def _build_backend(bucket: str, region: str):
     called by this harness -- per g-372-01 the override is S3-only and the lock
     tables stay regional -- so the table names need only be syntactically present."""
     import owncloud_backend as ob
+    from storage_backend import require_environment_id
     return ob.OwnCloudBackend(
-        env_id=os.environ.get("ENVIRONMENT_ID", "ayoai-mind"),
+        env_id=require_environment_id(),
         bucket=bucket,
         lock_table=os.environ.get("STORAGE_DDB_LOCK_TABLE", "unused-by-conformance"),
         sessions_table=os.environ.get("STORAGE_DDB_SESSIONS_TABLE",
@@ -358,7 +359,7 @@ def main() -> int:
         try:
             env_root = f"{backend._customer_prefix()}{backend.env_id}/"
         except Exception:                                       # noqa: BLE001
-            env_root = f"{os.environ.get('ENVIRONMENT_ID', 'ayoai-mind')}/"
+            env_root = f"{backend.env_id}/"
         prefix = f"{env_root}_conformance/{run_id}"
     except Exception as exc:                                    # noqa: BLE001
         # A botocore too old for PutObject IfMatch fails HERE, by design: the

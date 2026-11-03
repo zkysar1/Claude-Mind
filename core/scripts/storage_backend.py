@@ -743,6 +743,33 @@ REGISTRY_KEY_TO_ENV = {
 }
 
 
+def require_environment_id(env=None) -> str:
+    """The deployment's ENVIRONMENT_ID, or a loud RuntimeError when it is unset or blank.
+
+    For the sites where the value NAMES a world's key space (an object-key prefix,
+    a runner-claim namespace): a default there does not fail and does not run
+    degraded, it addresses whichever world the default names. The old default at
+    those sites was a REAL world id, so a deployment that merely OMITTED the
+    variable read and wrote that world's keys (the 2026-07-09 collision truncated
+    a queue the same way). Sites that only LABEL a record, or that treat "unset"
+    as the legacy N-var mode (``_apply_registry_defaults``), keep their own
+    handling and must not call this: it never returns a default. Defined in this
+    dependency-free seam so the local-backend claim arm can use it without
+    importing the cloud backend (communication-clarity.md rule 5: fail visibly,
+    no silent fallback).
+    """
+    env = os.environ if env is None else env
+    env_id = (env.get("ENVIRONMENT_ID") or "").strip()
+    if not env_id:
+        raise RuntimeError(
+            "require_environment_id: ENVIRONMENT_ID is not set (or is blank). It "
+            "names the world whose object keys this process reads and writes, and "
+            "there is no safe default: a fallback to a real world id would silently "
+            "address THAT world's store. Set ENVIRONMENT_ID=<this deployment's world "
+            "id> in .env.local (the id of a file under core/config/environments/).")
+    return env_id
+
+
 def _warn_registry_unresolved(env_id: str, reg_file: Path, why: str) -> None:
     """Announce a registry-derivation miss on stderr ().
 

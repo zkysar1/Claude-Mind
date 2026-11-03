@@ -838,14 +838,16 @@ the lane is made of. So before writing a finding:
 
 - **Asserting a TREND about your own behavior** (drifting, concentrating,
   slipping, improving, "N consecutive X") → COUNT THE WINDOW first:
-  `Bash: wm-read.sh loop_state --json` and tally
-  `counted_goals_this_session` by aspiration prefix. **Its elements are bare
-  goal-id STRINGS, not dicts** — derive the aspiration from the id (`g-115-*`
-  → asp-115); a `.get("aspiration_id")` over them raises `AttributeError` and
-  aborts the very measurement this bullet mandates. (`goals_completed_this_session`
-  is an int counter, not the list — same trap aspirations-precheck Phase
-  0-pre.0b documents for the slot NAME, one level down at the element TYPE.
-  Measured 2026-08-05, echo.)
+  `Bash: wm-read.sh goals_completed_this_session --json` — the TOP-LEVEL slot,
+  a LIST of dict rows `{goal_id, aspiration_id, recurring, work_class,
+  _item_ts}`, one row per CLOSE — then keep rows with `_item_ts` after the last
+  stamp and tally by `aspiration_id`. **NOT `loop_state.counted_goals_this_session`:**
+  that is the g-115-664 bump-idempotency list, DISTINCT goals only (rb-12619),
+  so a recurring goal's second close is absent from it. Measured 2026-11-01
+  (alpha): a window of 7 closes read n=1 from it; the session read 118 ids
+  against 243 distinct goals and 617 closes in the close log.
+  `loop_state.goals_completed_this_session` is an INT counter (rb-3517): the
+  same slot NAME one level down, not the list.
 - **…but that tally answers only "was the perceived run real?" — it is NOT
   the directive-lane metric, and substituting it is a 20pp error.** The
   moment the trend you are about to assert is *directive-lane compliance*

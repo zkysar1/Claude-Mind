@@ -7,7 +7,9 @@ entry, so backfill counts measure real capture misses; (2) live_dedup=False
 previous_revision_id to the matched existing entry; (4) null-after_hash
 entries and deleted-file blobs never match; (5) the join key normalizes
 backslash path drift; (6) any-signal_source entries participate, last-seen
-revision_id wins.
+revision_id wins; (7) rows the store-hygiene rotation moved into
+<stem>-archive.jsonl still count as recorded, read through the storage backend
+(g-115-13766).
 
 Run: STORAGE_BACKEND=local py -3 -m pytest core/scripts/tests/test_evolution_git_sweep_live_dedup.py -q
 """
@@ -177,3 +179,174 @@ def test_sweep_no_match_appends_normally():
         ])
         new, skipped, skipped_live = _sweep(m, world, live_dedup=True)
         assert len(new) == 1 and skipped_live == 0
+
+
+# ------------------------------------------------ rotation-sink layer ()
+# store-hygiene rotation moves the oldest live rows into <stem>-archive.jsonl. A
+# loader that reads the live file alone reports every rotated commit as `new`, and
+# --apply re-appends it.
+
+SINK = "skill-evolution-archive.jsonl"
+SKILL_PATH = ".claude/skills/tskill/SKILL.md"
+
+
+def test_sink_path_follows_the_hygiene_engine_naming_rule():
+    m = load_mod()
+    assert m._sink_path(Path("w") / "skill-evolution.jsonl") == Path("w") / SINK
+
+
+def test_loaders_read_the_rotation_sink_and_live_wins_on_a_shared_key():
+    m = load_mod()
+    with tempfile.TemporaryDirectory() as d:
+        _write_stream(d, SINK, [
+            {"revision_id": "skill-arch-1", "file_path": ".claude/skills/a/SKILL.md",
+             "after_hash": "sha256:aaa"},
+            {"revision_id": "skill-arch-2", "file_path": ".claude/skills/b/SKILL.md",
+             "after_hash": "sha256:bbb"},
+        ])
+        _write_stream(d, "skill-evolution.jsonl", [
+            {"revision_id": "skill-live-1", "file_path": ".claude/skills/a/SKILL.md",
+             "after_hash": "sha256:aaa"},
+        ])
+        assert m.load_existing_revision_ids(d)["skill_edit"] == {
+            "skill-arch-1", "skill-arch-2", "skill-live-1"}
+        pairs = m.load_existing_after_hashes(d)["skill_edit"]
+        # a content-state held only by the sink is present ...
+        assert pairs[(".claude/skills/b/SKILL.md", "sha256:bbb")] == "skill-arch-2"
+        # ... and one held by both resolves to the live (newer) row
+        assert pairs[(".claude/skills/a/SKILL.md", "sha256:aaa")] == "skill-live-1"
+        # a stream with no sink is read as before
+        assert m.load_existing_revision_ids(d)["rule_edit"] == set()
+
+
+def test_a_non_dict_row_is_skipped_and_does_not_end_the_read():
+    m = load_mod()
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "skill-evolution.jsonl").write_text(
+            json.dumps({"revision_id": "skill-1"}) + "\n"
+            + json.dumps("not a row") + "\n"
+            + json.dumps({"revision_id": "skill-2"}) + "\n", encoding="utf-8")
+        assert m.load_existing_revision_ids(d)["skill_edit"] == {"skill-1", "skill-2"}
+
+
+def _new_row_for_the_commit(m, world):
+    """Sweep a world that has no record of the commit and return the row it would write."""
+    new, skipped, skipped_live = _sweep(m, world, live_dedup=True)
+    assert len(new) == 1 and skipped == 0 and skipped_live == 0
+    return new[0]
+
+
+def test_sweep_treats_a_rotated_out_commit_as_existing_not_new():
+    m = load_mod()
+    content = "# tskill\n\n## Steps\n\nrotated out\n"
+    with tempfile.TemporaryDirectory() as d:
+        repo = _mk_repo_with_skill(d, content)
+        world = Path(d) / "world"
+        world.mkdir()
+        m.PROJECT_ROOT = repo
+        # control: a commit absent from both the stream and the sink IS new
+        row = _new_row_for_the_commit(m, world)
+        # the row has since been rotated out of the live stream into the sink
+        _write_stream(world, SINK, [row])
+        new, skipped, skipped_live = _sweep(m, world, live_dedup=True)
+        assert new == [] and skipped == 1 and skipped_live == 0
+        # the id check is not the live-dedup flag's to turn off
+        new2, skipped2, _ = _sweep(m, world, live_dedup=False)
+        assert new2 == [] and skipped2 == 1
+
+
+def test_sweep_matches_an_archived_row_with_a_pre_suffix_id_by_content_state():
+    m = load_mod()
+    content = "# tskill\n\n## Steps\n\npre-suffix id\n"
+    with tempfile.TemporaryDirectory() as d:
+        repo = _mk_repo_with_skill(d, content)
+        world = Path(d) / "world"
+        world.mkdir()
+        m.PROJECT_ROOT = repo
+        row = _new_row_for_the_commit(m, world)
+        # rows written before make_revision_id gained its file-path segment carry the id without it
+        old_id = row["revision_id"].rsplit("-", 1)[0]
+        assert old_id != row["revision_id"]
+        _write_stream(world, SINK, [
+            {"revision_id": old_id, "file_path": SKILL_PATH, "after_hash": m.body_hash(content)}])
+        new, skipped, skipped_live = _sweep(m, world, live_dedup=True)
+        assert new == [] and skipped == 0 and skipped_live == 1
+
+
+def test_apply_does_not_reappend_a_row_that_only_the_sink_holds():
+    m = load_mod()
+    content = "# tskill\n\n## Steps\n\napply\n"
+    with tempfile.TemporaryDirectory() as d:
+        repo = _mk_repo_with_skill(d, content)
+        m.PROJECT_ROOT = repo
+        bare, rotated = Path(d) / "bare", Path(d) / "rotated"
+        bare.mkdir()
+        rotated.mkdir()
+        row = _new_row_for_the_commit(m, bare)
+
+        def apply(world):
+            live = world / "skill-evolution.jsonl"
+            live.write_text(json.dumps({"revision_id": "skill-other"}) + "\n", encoding="utf-8")
+            before = live.read_bytes()
+            new, _, _ = m.sweep_file_kind(
+                "skill_edit", [".claude/skills/**/SKILL.md"], None, None, world,
+                dry_run=False, verbose=False, live_dedup=True)
+            return live.read_bytes() != before, len(new)
+
+        # control: with no sink the apply writes the commit
+        assert apply(bare) == (True, 1)
+        # with the row in the sink, the live stream is left alone
+        _write_stream(rotated, SINK, [row])
+        assert apply(rotated) == (False, 0)
+
+
+def test_sink_is_read_through_the_backend_not_the_local_mirror(monkeypatch):
+    """A box whose local copy of the sink lags the store must still see the store's rows."""
+    import storage_backend
+    m = load_mod()
+    mirror = {"revision_id": "skill-in-mirror", "file_path": SKILL_PATH, "after_hash": "sha256:m"}
+    store_only = {"revision_id": "skill-store-only", "file_path": SKILL_PATH, "after_hash": "sha256:s"}
+
+    class LaggingMirror:
+        def read_authoritative_bytes(self, path):
+            return ((json.dumps(mirror) + "\n" + json.dumps(store_only) + "\n").encode("utf-8"))
+
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: LaggingMirror())
+    with tempfile.TemporaryDirectory() as d:
+        _write_stream(d, SINK, [mirror])  # the stale local copy: a strict prefix of the store's
+        assert "skill-store-only" in m.load_existing_revision_ids(d)["skill_edit"]
+        assert ((SKILL_PATH, "sha256:s") in m.load_existing_after_hashes(d)["skill_edit"])
+
+
+def test_swept_streams_declare_no_archive_override():
+    """_sink_path assumes the default <stem>-archive<suffix> sink. A registry entry that gives a
+    swept stream an `archive_path` moves its sink to where the sweep does not look."""
+    import jsonl_hygiene
+    m = load_mod()
+    swept = set(m._STREAM_FILENAME.values())
+    entries = [e for e in jsonl_hygiene._load_registry().get("stores") or []
+               if isinstance(e, dict) and Path(str(e.get("path", ""))).name in swept]
+    # positive control: the registry loads and names the stream this fix is about
+    assert any(Path(e["path"]).name == "skill-evolution.jsonl" for e in entries)
+    for e in entries:
+        assert not e.get("archive_path"), (
+            f"{e['path']} overrides its rotation sink; teach evolution-git-sweep._sink_path")
+
+
+def test_a_sink_that_cannot_be_read_degrades_loudly_and_the_live_rows_still_count(monkeypatch, capsys):
+    """An unexpected sink read error must not stop the sweep, must say so on stderr, and must
+    leave the live rows counted. The stderr line is the proof the branch ran (guard-2536)."""
+    import _fresh_read
+    m = load_mod()
+
+    def unreachable(path, *, label):
+        raise RuntimeError("store unreachable")
+
+    monkeypatch.setattr(_fresh_read, "read_text_for_membership", unreachable)
+    with tempfile.TemporaryDirectory() as d:
+        _write_stream(d, SINK, [{"revision_id": "skill-arch-1", "file_path": SKILL_PATH, "after_hash": "sha256:a"}])
+        _write_stream(d, "skill-evolution.jsonl", [
+            {"revision_id": "skill-live-1", "file_path": SKILL_PATH, "after_hash": "sha256:b"}])
+        ids = m.load_existing_revision_ids(d)["skill_edit"]
+    assert ids == {"skill-live-1"}  # the live row is read; the sink's row is not counted
+    assert "rotation sink read failed for skill-evolution-archive.jsonl: store unreachable" in capsys.readouterr().err

@@ -8,6 +8,7 @@ thread, and a spec can never silently fail to fire (the measured-shape fixture).
 
 import importlib.util
 import json
+import platform
 import re
 import sys
 import tempfile
@@ -349,9 +350,12 @@ def test_a_lane_is_not_started_when_its_est_s_exceeds_the_time_left(capsys):
 def test_a_lane_dropped_in_one_run_starts_before_the_lanes_that_ran_in_the_last_one(
         capsys, tmp_path):
     """Outcome 2, second pin, through run() (the caller layer) with the end rows of the
-    earlier runs as the only input. Room for four of six lanes: run 1 starts the first four
-    in registry order and drops the last two; run 2 must start those two FIRST, so no lane
-    waits out more than one run (the union of any two consecutive runs is all six)."""
+    earlier runs as the only input. A lane takes 10 s on the fake clock and the budget is 45 s.
+    Run 1 has no history, so every lane needs only the 3 s floor: it starts five lanes in
+    registry order and drops the last. From run 2 each measured lane needs its 10 s, so a run
+    has room for four: run 2 must start the dropped lane FIRST, then run on in registry order
+    and drop the two it cannot fit, which run 3 starts first. No lane waits out more than
+    one run (the union of any two consecutive runs is all six)."""
     ag, now = tmp_path / "alpha", [0.0]
     lanes = [l for l in db.LANES if l["name"] in _ROT]
     assert len(lanes) == 6 and {l["est_s"] for l in lanes} == {3}
@@ -361,22 +365,23 @@ def test_a_lane_dropped_in_one_run_starts_before_the_lanes_that_ran_in_the_last_
     def one_run():
         rec = Rec(agent_dir=ag)
         rep = _run(capsys, runner=_timed(rec, now), only=set(names), jobs=1,
-                   clock=lambda: now[0], budget_s=35, env={"MIND_AGENT_DIR": str(ag)})
+                   clock=lambda: now[0], budget_s=45, env={"MIND_AGENT_DIR": str(ag)})
         return list(rec.lane_argvs()), rep
 
     order1, rep1 = one_run()
     order2, rep2 = one_run()
     order3, rep3 = one_run()
-    assert order1 == scripts[:4]                       # no history: registry order
-    assert {d["name"] for d in rep1["dropped"]} == set(names[4:])
-    assert order2 == scripts[4:] + scripts[:2]         # last run's drops lead
-    assert {d["name"] for d in rep2["dropped"]} == set(names[2:4])
-    assert order3 == scripts[2:4] + scripts[:2]
+    assert order1 == scripts[:5]                       # no history: registry order
+    assert {d["name"] for d in rep1["dropped"]} == set(names[5:])
+    assert order2 == scripts[5:] + scripts[:3]         # last run's drop leads
+    assert {d["name"] for d in rep2["dropped"]} == set(names[3:5])
+    assert order3 == scripts[3:5] + scripts[:2]        # and so do these two
+    assert {d["name"] for d in rep3["dropped"]} == {names[2], names[5]}
     assert set(rep1["executed"]) | set(rep2["executed"]) == set(names)
     assert set(rep2["executed"]) | set(rep3["executed"]) == set(names)
     # the per-lane wall time of every lane that started is readable from the end row
     first = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
-    assert first["lane_ms"] == {n: 10000 for n in names[:4]}
+    assert first["lane_ms"] == {n: 10000 for n in names[:5]}
 
 
 def test_with_no_history_the_slowest_lane_still_starts_first(capsys):
@@ -420,6 +425,159 @@ def test_a_dropped_lane_counts_its_runs_in_a_row_and_only_a_start_ends_the_count
     assert why[la].endswith("dropped 3 runs in a row") and why[lb].endswith("dropped 2 runs in a row")
     # a first drop keeps the exact prefix classify_shortfall counts, and says no count
     assert why[lc] == "over budget (0s) — not started"
+
+
+# -- the start rule reads what THIS box measured () ---------------------
+
+def _end_row(executed=(), killed=(), lane_ms=None, mode="apply", **kw):
+    """An earlier `deferrable-battery-end` row carrying only what the start rule reads. A
+    killed lane's reason is the one `_run_script` writes on a timeout."""
+    return {"event": db._END_EVENT, "mode": mode, "executed": list(executed),
+            "blind": [{"name": n, "phase": "x", "reason": f"{n}.sh: timeout after 9s"}
+                      for n in killed],
+            "dropped": [], "held": [], "lane_ms": dict(lane_ms or {}), **kw}
+
+
+def _seed_log(ag, rows):
+    (ag / "session").mkdir(parents=True, exist_ok=True)
+    (ag / "session" / "precheck-drops.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+
+def test_the_need_is_the_larger_of_the_p90_finish_and_the_longest_kill_window():
+    host = "box-a"
+    rows = [_end_row(executed=["lane-a"], lane_ms={"lane-a": s * 1000})
+            for s in (10, 20, 30, 40, 50, 60, 70, 80, 90, 100)]
+    assert db._lane_needs(rows, "apply", host) == {"lane-a": (90.0, "p90 finish")}
+    # a kill window beyond the p90 wins ...
+    rows.insert(0, _end_row(killed=["lane-a"], lane_ms={"lane-a": 120_040}))
+    assert db._lane_needs(rows, "apply", host)["lane-a"] == (120.04, "kill window")
+    # ... and a shorter one does not lower it
+    rows[0] = _end_row(killed=["lane-a"], lane_ms={"lane-a": 41_000})
+    assert db._lane_needs(rows, "apply", host)["lane-a"] == (90.0, "p90 finish")
+    # a lane that was only ever killed is still measured
+    assert db._lane_needs([_end_row(killed=["lane-k"], lane_ms={"lane-k": 19_020})],
+                          "apply", host) == {"lane-k": (19.02, "kill window")}
+
+
+def test_rows_of_another_host_or_mode_and_blind_lanes_that_were_not_killed_say_nothing():
+    host = "box-a"
+    ok = _end_row(executed=["lane-a"], lane_ms={"lane-a": 30_000})
+    want = {"lane-a": (30.0, "p90 finish")}
+    assert db._lane_needs([ok], "apply", host) == want                    # control: no host key
+    assert db._lane_needs([{**ok, "host": host}], "apply", host) == want  # control: this host
+    assert db._lane_needs([{**ok, "host": "box-b"}], "apply", host) == {}
+    assert db._lane_needs([ok], "dry_run", host) == {}
+    blind = _end_row(lane_ms={"lane-a": 30_000})   # blind for a reason that is not the clock
+    blind["blind"] = [{"name": "lane-a", "phase": "x", "reason": "unexpected rc=1"}]
+    assert db._lane_needs([blind], "apply", host) == {}
+    junk = [{"event": db._END_EVENT, "mode": "apply", "lane_ms": "no"},
+            _end_row(executed=["lane-a"], lane_ms={"lane-a": True}),
+            _end_row(executed=["lane-a"], lane_ms={"lane-a": "7"}),
+            {"event": db._END_EVENT, "mode": "apply", "blind": ["x"],
+             "lane_ms": {"lane-a": 5000}}]
+    assert db._lane_needs(junk, "apply", host) == {}
+
+
+def test_a_lane_is_not_started_when_what_the_box_measured_exceeds_the_time_left(
+        capsys, tmp_path):
+    """A lane at the 3 s floor that took 20 s on each of its last runs is not started with 19
+    s left: it would be killed at the deadline and read BLIND. The control: with exactly 20 s
+    it starts, so the pin cannot pass by dropping it always."""
+    lane = BY_NAME["locus-sweep"]
+    assert lane["est_s"] == db._MIN_START_S, "the premise: est_s alone would start it"
+    ag = tmp_path / "alpha"
+    _seed_log(ag, [_end_row(executed=[lane["name"]], lane_ms={lane["name"]: 20_000})
+                   for _ in range(3)])
+
+    def run(budget):
+        return _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
+                    clock=lambda: 0.0, budget_s=budget, env={"MIND_AGENT_DIR": str(ag)})
+
+    short = run(19)
+    [drop] = short["dropped"]
+    assert drop["name"] == lane["name"] and drop["consecutive"] == 1
+    assert drop["reason"].startswith("over budget (19s) — not started")
+    assert "p90 finish 20s exceeds the 19s left" in drop["reason"]
+    assert (drop["need_s"], drop["need_src"]) == (20, "p90 finish")
+    assert short["executed"] == [] and short["blind"] == []
+    assert run(20)["executed"] == [lane["name"]]
+
+
+def test_a_lane_killed_in_a_window_is_not_started_in_that_window_again(capsys, tmp_path):
+    """The window a deadline killed it in is a floor, rounded UP past the kill latency the log
+    carries: killed holding 12 s (12.034 s on the clock) it needs 13, so a 12 s window is the
+    one place it must not start. The control starts it with 13 s."""
+    lane = BY_NAME["locus-sweep"]
+    ag = tmp_path / "alpha"
+    _seed_log(ag, [_end_row(killed=[lane["name"]], lane_ms={lane["name"]: 12_034})])
+
+    def run(budget):
+        return _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
+                    clock=lambda: 0.0, budget_s=budget, env={"MIND_AGENT_DIR": str(ag)})
+
+    [drop] = run(12)["dropped"]
+    assert "kill window 13s exceeds the 12s left" in drop["reason"]
+    assert run(13)["executed"] == [lane["name"]]
+
+
+def test_the_registry_est_s_stays_the_floor_under_a_faster_history(capsys, tmp_path):
+    lane = BY_NAME["dropped-field-audit"]
+    ag = tmp_path / "alpha"
+    _seed_log(ag, [_end_row(executed=[lane["name"]], lane_ms={lane["name"]: 5_000})])
+    rep = _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
+               clock=lambda: 0.0, budget_s=lane["est_s"] - 1, env={"MIND_AGENT_DIR": str(ag)})
+    [drop] = rep["dropped"]
+    assert (drop["need_s"], drop["need_src"]) == (lane["est_s"], "est_s")
+    assert f"est_s {lane['est_s']}s exceeds the {lane['est_s'] - 1}s left" in drop["reason"]
+
+
+def test_among_lanes_not_dropped_before_the_one_that_needs_the_most_starts_first(
+        capsys, tmp_path):
+    first, second = BY_NAME["locus-sweep"], BY_NAME["phantom-goal-audit"]
+    assert db.LANES.index(first) < db.LANES.index(second) and first["est_s"] == second["est_s"]
+    both = {first["name"], second["name"]}
+    plain = Rec()
+    _run(capsys, apply=True, runner=plain, only=both, jobs=1)
+    assert list(plain.lane_argvs()) == [first["script"], second["script"]]  # control
+    ag = tmp_path / "alpha"
+    _seed_log(ag, [_end_row(executed=[second["name"]], lane_ms={second["name"]: 40_000})])
+    measured = Rec(agent_dir=ag)
+    _run(capsys, apply=True, runner=measured, only=both, jobs=1,
+         env={"MIND_AGENT_DIR": str(ag)})
+    assert list(measured.lane_argvs()) == [second["script"], first["script"]]
+
+
+def test_the_end_row_names_its_box_and_the_start_rule_that_decided_the_run(capsys, tmp_path):
+    ag = tmp_path / "alpha"
+    rep = _run(capsys, apply=True, runner=Rec(agent_dir=ag), env={"MIND_AGENT_DIR": str(ag)})
+    row = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
+    assert row["host"] == platform.node() and row["kernel"] == platform.release()
+    assert row["host"] and row["kernel"], "a blank box name is no provenance"
+    assert row["start_rule"] == db._START_RULE == "measured-need-1"
+    assert (rep["host"], rep["kernel"]) == (row["host"], row["kernel"])
+
+
+def test_a_kill_still_ends_the_drop_streak_and_the_next_shortfall_is_a_counted_drop():
+    """Decided in , not inherited: the streak counts DROPS. A lane killed at the
+    deadline got a slot, which is exactly what ends it; what the kill changes is the lane's
+    NEED, so the next window too short for it is a counted drop, not a second kill."""
+    over = {"name": "lane-a", "phase": "x", "reason": "over budget (100s) — not started"}
+    dropped = {"event": db._END_EVENT, "dropped": [over], "executed": [], "blind": []}
+    killed = {"event": db._END_EVENT, "dropped": [], "executed": [],
+              "blind": [{"name": "lane-a", "phase": "x",
+                         "reason": "lane-a.sh: timeout after 9s"}]}
+    assert db._drop_streaks([dropped, dropped]) == {"lane-a": 2}              # control
+    assert db._drop_streaks([killed, dropped, dropped]) == {}                 # the kill ends it
+    assert db._drop_streaks([dropped, killed, dropped]) == {"lane-a": 1}      # counts from 1
+
+
+def test_the_lanes_given_a_measured_est_s_are_off_the_default_and_rounded_up_to_5():
+    for name in ("hand-command-audit", "goal-field-census-ratchet",
+                 "tree-last-updated-drift-check", "blocked-signal-resolution-check",
+                 "role-multiplier-coverage-audit"):
+        est = BY_NAME[name]["est_s"]
+        assert est > db._MIN_START_S and est % 5 == 0, name
 
 
 # -- judging a lane -----------------------------------------------------------
@@ -649,6 +807,21 @@ def test_a_finding_is_a_finding_in_the_human_line_too(capsys):
     out = capsys.readouterr().out
     assert "▸ FINDING: abandoned-claim-check (phase 0.5b.23)" in out
     assert "1 finding / " in out
+
+
+def test_a_dead_holder_row_is_a_finding_and_a_hold_row_is_not(capsys):
+    """: the lane's second class prints DEAD-HOLDER, and the battery must
+    count it. A `hold` line (a claim something accounts for) stays silent."""
+    def lane_out(line):
+        db.run(as_json=False, apply=True,
+               env={"MIND_AGENT_DIR": str(_fresh_agent_dir())},
+               runner=Rec(responses={"abandoned-claim-check.sh": (0, line, None, "")}))
+        return capsys.readouterr().out
+
+    dead = lane_out("  DEAD-HOLDER g-1-1 claimed_by=a age=600m | t\n")
+    assert "▸ FINDING: abandoned-claim-check (phase 0.5b.23)" in dead
+    hold = lane_out("  hold       g-1-1 claimed_by=a age=1m | t\n")
+    assert "FINDING: abandoned-claim-check" not in hold
 
 
 def test_save_dir_keeps_each_lanes_raw_output(capsys, tmp_path):

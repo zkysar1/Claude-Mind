@@ -53,7 +53,7 @@ the id namespace and were not consulted when this script was written:
 experience-orphan-ratchet.py's INDEX_FILES ("the archive is an index, not
 a graveyard"), and the daemon write path, whose _check_no_duplicate_id
 spans BOTH stores and returns 409 duplicate_id for exactly the appends
-this script would have made. Note --apply calls locked_append_jsonl
+this script would have made. Note --apply calls locked_append_jsonl_many
 directly, so that 409 never fires here — the guard exists but this code
 path routes around it.
 
@@ -65,16 +65,33 @@ read — each is an id missing from the guard set, i.e. the pre-fix hazard
 returning one record at a time — and an archive that exists but cannot be
 opened raises rather than degrading to an empty guard (see archived_ids).
 
+POST-MERGE MODE (g-115-11292). A box that does not hold an agent's live runner claim
+cannot write that agent's experience.jsonl (no_claim), so a record written there reaches
+the claim-holder as an .md file through git and has no index row until something makes
+one. `--post-merge` is that step; iteration-push.sh runs it after every integrate. It
+registers ONLY orphan .md files that git delivered since a watermark, ONLY for agents this
+box holds the live runner claim for, and never the missing-.md / stem-mismatch branches
+(a .md may simply not have arrived yet, and those repairs stay manual). Because the set it
+examines is `git diff --diff-filter=A <watermark> HEAD` over each agent's experience dir,
+the legacy orphan backlog is never swept by it: registering those would re-stamp
+`created` to now on months-old traces. The watermark is a commit sha in a file under .git;
+it advances only after a pass that examined its whole range, so an unreadable claim table,
+a failed append or a held lock retries on the next call instead of dropping arrivals.
+A worker Body never runs it (experience-add.sh's worker partition, g-306-418).
+
 Usage:
   py -3 core/scripts/experience-reconcile.py                  # dry-run
   py -3 core/scripts/experience-reconcile.py --apply          # write
   py -3 core/scripts/experience-reconcile.py --agent alpha    # one
+  py -3 core/scripts/experience-reconcile.py --post-merge --repo . --watermark <file> [--apply]
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -82,8 +99,8 @@ from pathlib import Path
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from _paths import PROJECT_ROOT, agent_dir as _agent_dir, enumerate_agent_confs  # noqa: E402
-from _fileops import locked_append_jsonl  # noqa: E402
+from _paths import PROJECT_ROOT, agent_dir as _agent_dir, agent_session_dir, enumerate_agent_confs  # noqa: E402
+from _fileops import locked_append_jsonl, locked_append_jsonl_many  # noqa: E402
 
 # SSOT: the experience TYPE enum is OWNED by the write side (experience.py:35).
 # This audit used to carry its own copy of the set, and the two drifted the day
@@ -359,7 +376,11 @@ def archived_ids(agent_dir: Path) -> tuple:
     return out, unparsed
 
 
-def reconcile_agent(agent: str, apply: bool) -> dict:
+def reconcile_agent(agent: str, apply: bool, *, orphans_only: bool = False,
+                    only_stems=None) -> dict:
+    # orphans_only / only_stems are --post-merge's two bounds (): skip the
+    # missing_md / stem_mismatch / missing_no_path branches entirely, and restrict the
+    # orphan candidates to the stems git just delivered. Both default to the old sweep.
     agent_dir = _agent_dir(agent)
     jsonl_path = agent_dir / "experience.jsonl"
     exp_dir = agent_dir / "experience"
@@ -386,7 +407,10 @@ def reconcile_agent(agent: str, apply: bool) -> dict:
     for p in exp_dir.rglob("exp-*.md") if exp_dir.exists() else []:
         md_files[p.stem] = p
 
-    goal_index = load_goal_index()
+    # Loaded on first use. Reading every agent's queue and archive was ~2.5 s of this
+    # script's 2.8 s (measured 2026-10-31, five agents, dry-run) and --post-merge runs on
+    # the integrate path: an orphan whose front matter carries a category never needs it.
+    goal_index = None
     md_stems = set(md_files.keys())
     # Orphan means "referenced by NEITHER index", not "absent from live".
     # Archival MOVES a row out of experience.jsonl, so subtracting the live
@@ -402,25 +426,31 @@ def reconcile_agent(agent: str, apply: bool) -> dict:
     # thousands of records must not print the same shape as a genuinely
     # clean one.
     archived_indexed = sorted((md_stems - set(jsonl_ids.keys())) & arch_ids)
-    # Two missing-md classes:
-    #  - missing_md_path: content_path field is set but file does not exist.
-    #  - stem_mismatch:   record id does not match any .md stem under
-    #                     <agent>/experience/, regardless of content_path
-    #                     pointing elsewhere. The  calibration used
-    #                     this set-difference test; rb-443's "bidirectional
-    #                     integrity" promise is stem-keyed.
-    missing_md_path = sorted([
-        i for i, r in jsonl_ids.items()
-        if r.get("content_path") and not (PROJECT_ROOT / r["content_path"]).exists()
-    ])
-    stem_mismatch = sorted([
-        i for i in jsonl_ids.keys()
-        if i and i not in md_stems and i not in missing_md_path
-    ])
+    if only_stems is not None:
+        orphan_md = [s for s in orphan_md if s in only_stems]
+        archived_indexed = [s for s in archived_indexed if s in only_stems]
+    if orphans_only:
+        missing_md_path, stem_mismatch, missing_no_path = [], [], []
+    else:
+        # Two missing-md classes:
+        #  - missing_md_path: content_path field is set but file does not exist.
+        #  - stem_mismatch:   record id does not match any .md stem under
+        #                     <agent>/experience/, regardless of content_path
+        #                     pointing elsewhere. The  calibration used
+        #                     this set-difference test; rb-443's "bidirectional
+        #                     integrity" promise is stem-keyed.
+        missing_md_path = sorted([
+            i for i, r in jsonl_ids.items()
+            if r.get("content_path") and not (PROJECT_ROOT / r["content_path"]).exists()
+        ])
+        stem_mismatch = sorted([
+            i for i in jsonl_ids.keys()
+            if i and i not in md_stems and i not in missing_md_path
+        ])
+        missing_no_path = sorted([
+            i for i, r in jsonl_ids.items() if not r.get("content_path")
+        ])
     missing_md = missing_md_path
-    missing_no_path = sorted([
-        i for i, r in jsonl_ids.items() if not r.get("content_path")
-    ])
 
     backfilled_jsonl = []
     backfilled_md = []
@@ -466,6 +496,8 @@ def reconcile_agent(agent: str, apply: bool) -> dict:
         # whose goal_id exists in the world queue with a category attached.
         category = fm.get("category", "")
         if not category and goal_id:
+            if goal_index is None:
+                goal_index = load_goal_index()
             looked_up = goal_index.get(goal_id)
             if looked_up:
                 category = looked_up[1] or category
@@ -552,13 +584,15 @@ def reconcile_agent(agent: str, apply: bool) -> dict:
                          "summary_len": len(rec.get("summary", ""))})
 
     if apply:
-        # Locked appends — _fileops.locked_append_jsonl wraps each write in
+        # Locked appends — _fileops.locked_append_jsonl_many wraps the write in
         # acquire_lock/save_history/append_changelog/release_lock so a
         # concurrent agent loop appending to the same experience.jsonl
         # cannot race-corrupt the file (Windows O_APPEND emulation is not
-        # atomic for concurrent writers).
-        for r in backfilled_jsonl:
-            locked_append_jsonl(jsonl_path, r)
+        # atomic for concurrent writers). ONE write for the whole batch: under a
+        # whole-object-PUT backend the singular append re-PUTs the entire ~3 MB
+        # index per record, which --post-merge cannot afford on the integrate path
+        # after a surge of arrivals (guard-6134, guard-6904). An empty batch is a no-op.
+        locked_append_jsonl_many(jsonl_path, backfilled_jsonl)
 
         for entry in backfilled_md:
             md = md_for_record(jsonl_ids[entry["id"]])
@@ -600,7 +634,10 @@ def reconcile_agent(agent: str, apply: bool) -> dict:
                 locked_append_jsonl(defer_log, d2)
                 existing_keys.add(key)
 
-    return {
+    # None, never 0, for what orphans_only did not evaluate: a run that skipped a
+    # branch must not print the same shape as one that found it clean (guard-1760).
+    skipped = (lambda n: None) if orphans_only else len
+    result = {
         "agent": agent,
         "before": {"orphan_md": len(orphan_md),
                    # Not an orphan and not an error: a trace whose index row
@@ -611,9 +648,9 @@ def reconcile_agent(agent: str, apply: bool) -> dict:
                    # that many ids are missing from the guard set, each one
                    # a potential duplicate append under --apply.
                    "archive_unparsed": arch_unparsed,
-                   "missing_md": len(missing_md),
-                   "stem_mismatch": len(stem_mismatch),
-                   "missing_no_path": len(missing_no_path)},
+                   "missing_md": skipped(missing_md),
+                   "stem_mismatch": skipped(stem_mismatch),
+                   "missing_no_path": skipped(missing_no_path)},
         "actions": {
             "jsonl_records_backfilled": len(backfilled_jsonl),
             "md_files_backfilled": len(backfilled_md),
@@ -622,13 +659,224 @@ def reconcile_agent(agent: str, apply: bool) -> dict:
         "applied": apply,
         "defer_log": str(defer_log) if (apply and deferred) else None,
     }
+    if orphans_only:
+        # Named so the --post-merge log line can say WHICH records, without
+        # changing the shape of a manual run's output.
+        result["backfilled_ids"] = [r["id"] for r in backfilled_jsonl]
+        result["deferred_detail"] = [f"{d['id']} ({d['reason'][:90]})" for d in deferred]
+    return result
 
 
-def main():
+# --- --post-merge () ------------------------------------------------
+# Held-lock staleness. A run is a git diff plus a handful of appends (seconds); a lock
+# older than this belongs to a run that died, and the next call may break it.
+POST_MERGE_LOCK_STALE_SECONDS = 300
+
+
+def _read_watermark(path) -> str:
+    """First token of the watermark file, '' when it is absent or unreadable."""
+    try:
+        text = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return text.split()[0] if text else ""
+
+
+def _write_watermark(path, sha: str) -> None:
+    p = Path(path)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(sha + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _git_out(repo, *args) -> str:
+    """stdout of `git -C <repo> <args>`; RuntimeError carrying git's stderr on a non-zero rc."""
+    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.decode("utf-8", "replace").strip() or f"git {args[0]} rc={p.returncode}")
+    return p.stdout.decode("utf-8", "replace")
+
+
+def is_worker_body() -> bool:
+    """True when this process runs inside a worker Body: its fork working-memory.yaml exists.
+
+    The predicate experience-add.sh uses, for the same reason: derived from the fork
+    file, never from BODY_ROLE (guard-2445 - present in Bash-tool context, inert
+    elsewhere). A worker may write only the experience record of a goal it holds
+    (g-306-418); registering another goal's orphan is not that."""
+    sid, agent = os.environ.get("MIND_SID", ""), os.environ.get("MIND_AGENT", "")
+    return bool(sid and agent and (agent_session_dir(agent, sid) / "working-memory.yaml").is_file())
+
+
+def claim_state() -> tuple:
+    """('held', {agents}) | ('not-held', why) | ('unproven', why).
+
+    The write fence's own rule: OwnCloudBackend._put refuses a write into an agent dir
+    this box does not own, deciding with owncloud_sync._owned_agents_with_provenance(),
+    so the same call decides here and the two cannot disagree. Only provenance
+    'live-claims' proves anything. 'transient-error' and 'unknown-machine' mean the box
+    may own the dir and failed to read the claim table: UNPROVEN, so the caller retries
+    instead of concluding that nobody holds it."""
+    try:
+        from owncloud_sync import _owned_agents_with_provenance
+        owned, prov = _owned_agents_with_provenance()
+    except Exception as exc:  # incl. OwnCloudPermissionError: an automatic step must not break the integrate
+        return "unproven", f"claim table unreadable ({type(exc).__name__}: {str(exc)[:120]})"
+    if prov == "local-backend":
+        return "not-held", "local backend: no runner-claim fence, so no relay to repair"
+    if prov != "live-claims":
+        return "unproven", f"claim provenance {prov}"
+    if not owned:
+        return "not-held", "this box holds no live runner claim"
+    return "held", set(owned)
+
+
+def added_experience_stems(repo, base: str, head: str, agents) -> dict:
+    """{agent: {stem, ...}} for the exp-*.md files ADDED under each agent's experience
+    dir between two commits. A file git did not deliver in that range is not a candidate,
+    which is what keeps the legacy backlog out of reach of --post-merge."""
+    specs = {}
+    for agent in agents:
+        try:
+            rel = (_agent_dir(agent) / "experience").resolve().relative_to(Path(repo).resolve())
+        except ValueError:
+            continue  # outside this repo: git cannot have delivered it
+        specs[agent] = rel.as_posix()
+    if not specs:
+        return {}
+    # --no-renames: a moved file reads as added at its new path, an orphan like any other.
+    raw = _git_out(repo, "diff", "--name-only", "--diff-filter=A", "--no-renames", "-z",
+                   base, head, "--", *specs.values())
+    out = {}
+    for name in raw.split("\0"):
+        leaf = name.rsplit("/", 1)[-1]
+        if not (leaf.startswith("exp-") and leaf.endswith(".md")):
+            continue
+        for agent, spec in specs.items():
+            if name.startswith(spec + "/"):
+                out.setdefault(agent, set()).add(leaf[:-3])
+                break
+    return out
+
+
+def post_merge_register(repo, watermark, apply: bool) -> tuple:
+    """Register the orphan experience .md files a merge delivered. Returns (rc, lines).
+
+    rc 0 = ran, including every skip, seed and warn. rc 2 = could not run, or a
+    registration failed: the watermark did NOT advance, so the next call retries.
+    Quiet when nothing needs saying - it runs on every integrate."""
+    lines = []
+
+    def say(msg):
+        lines.append(f"experience-reconcile: {msg}")
+
+    if is_worker_body():
+        return 0, lines  # silent: a worker Body never writes the agent-wide index
+    repo, lock, backend = Path(repo), Path(str(watermark) + ".lock"), None
+    if apply:
+        # Two non-worker sessions on the claim-holder's box (the reducer and an assistant
+        # seat) can integrate in the same second. Both would read the same watermark and
+        # append the same orphan, and this path routes AROUND the daemon's duplicate-id 409.
+        from storage_backend import LocalBackend
+        backend = LocalBackend()
+        try:
+            backend.acquire_lock(lock, timeout=0, stale_seconds=POST_MERGE_LOCK_STALE_SECONDS)
+        except TimeoutError:
+            say("another post-merge run holds the lock; skipped, the watermark is untouched")
+            return 0, lines
+    try:
+        try:
+            head = _git_out(repo, "rev-parse", "--verify", "-q", "HEAD^{commit}").strip()
+        except RuntimeError as exc:
+            say(f"cannot resolve HEAD in {repo}: {exc}")
+            return 2, lines
+        wm = _read_watermark(watermark)
+        if not wm:
+            if apply:
+                _write_watermark(watermark, head)
+                say(f"first run on this clone: watermark seeded at {head[:12]}; "
+                    f"arrivals before it are not examined")
+            else:
+                say(f"dry-run: no watermark yet; a real run seeds it at {head[:12]}")
+            return 0, lines
+        try:
+            base = _git_out(repo, "rev-parse", "--verify", "-q", f"{wm}^{{commit}}").strip()
+        except RuntimeError:
+            base = ""
+        if not base:
+            say(f"WARN base {wm[:12]} does not resolve in this repo (history rewritten or object "
+                f"pruned); {'watermark reset to' if apply else 'a real run resets it to'} "
+                f"{head[:12]}, so arrivals before it were NOT examined")
+            if apply:
+                _write_watermark(watermark, head)
+            return 0, lines
+        if base == head:
+            return 0, lines
+        try:
+            added = added_experience_stems(repo, base, head, discover_agents())
+        except RuntimeError as exc:
+            say(f"could not list the experience .md added in {base[:12]}..{head[:12]}: {exc}; "
+                f"watermark not advanced")
+            return 2, lines
+        if not added:
+            if apply:
+                _write_watermark(watermark, head)
+            return 0, lines
+        verdict, detail = claim_state()
+        if verdict == "unproven":
+            say(f"{sum(len(v) for v in added.values())} new experience .md in {base[:12]}..{head[:12]} "
+                f"NOT examined: {detail}; watermark not advanced, the next call retries")
+            return 0, lines
+        held = detail if verdict == "held" else set()
+        if verdict == "not-held" and not apply:
+            say(f"dry-run: {sum(len(v) for v in added.values())} new experience .md in "
+                f"{base[:12]}..{head[:12]}, none would be registered here: {detail}")
+        failed = False
+        for agent in sorted(set(added) & held):
+            stems = added[agent]
+            try:
+                r = reconcile_agent(agent, apply, orphans_only=True, only_stems=stems)
+            except Exception as exc:  # NoClaimError (claim lapsed mid-run), a lock timeout, an unreadable archive
+                say(f"{agent}: could not register ({type(exc).__name__}: {str(exc)[:160]}); "
+                    f"watermark not advanced, the next call retries")
+                failed = True
+                continue
+            if "skipped" in r:
+                continue
+            reg, dfr = r["actions"]["jsonl_records_backfilled"], r["actions"]["deferred"]
+            arch = r["before"]["archived_indexed"]
+            if not (reg or dfr or arch):
+                continue  # every new .md was already indexed: the normal case, and no news
+            verb = "registered" if apply else "would register"
+            say(f"{agent}: {len(stems)} new experience .md in {base[:12]}..{head[:12]}: {verb} {reg}, "
+                f"deferred {dfr}, already archived-indexed {arch}")
+            for rid in r["backfilled_ids"][:8]:
+                say(f"  {verb} {rid}")
+            for d in r["deferred_detail"][:5]:
+                say(f"  deferred {d} (unrecoverable front matter; see core/logs/experience-reconcile-defer-{agent}.jsonl)")
+        if failed:
+            return 2, lines
+        if apply:
+            _write_watermark(watermark, head)
+        return 0, lines
+    finally:
+        if backend is not None:
+            backend.release_lock(lock)
+
+
+def main(argv=None):
     discovered = discover_agents()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true",
                     help="Write changes. Default is dry-run.")
+    ap.add_argument("--post-merge", action="store_true",
+                    help="Register the orphan .md files git delivered since --watermark, for "
+                         "agents this box holds the live runner claim for. iteration-push.sh "
+                         "runs this after each integrate; a worker Body never does.")
+    ap.add_argument("--repo", default=str(PROJECT_ROOT),
+                    help="--post-merge: the git repo to diff (default: the project root).")
+    ap.add_argument("--watermark",
+                    help="--post-merge: file holding the last examined commit sha (required).")
     # choices is set dynamically from local-paths.conf glob, so adding a
     # third agent (or running in a single-agent fresh repo) requires no code
     # change. If discovery returns empty, choices is None and any name is
@@ -636,7 +884,15 @@ def main():
     ap.add_argument("--agent", choices=discovered or None,
                     help="Restrict to one agent. Default: all discovered "
                          f"({', '.join(discovered) if discovered else 'none'}).")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+
+    if args.post_merge:
+        if not args.watermark:
+            ap.error("--post-merge requires --watermark")
+        rc, lines = post_merge_register(args.repo, args.watermark, args.apply)
+        for line in lines:
+            print(line)
+        sys.exit(rc)
 
     agents = [args.agent] if args.agent else discovered
     results = []

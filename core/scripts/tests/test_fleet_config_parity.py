@@ -401,7 +401,7 @@ _FRESH_TS = datetime.now().isoformat(timespec="seconds")
 
 def _run_with_fleet(monkeypatch, unreachable_agents, blackout_cfg=None, peers=4,
                     nodes_filter=None, self_unreachable=False, roster=None,
-                    boxes=None):
+                    boxes=None, excluded=None):
     """Drive run() over a synthetic fleet: one self node plus `peers` peers.
 
     Self always collects (it is read locally), which is the real-world shape — during
@@ -415,6 +415,8 @@ def _run_with_fleet(monkeypatch, unreachable_agents, blackout_cfg=None, peers=4,
     manifest = dict(MANIFEST, nodes=nodes)
     if blackout_cfg is not None:
         manifest["blackout_escalation"] = blackout_cfg
+    if excluded is not None:
+        manifest["excluded_boxes"] = excluded
 
     monkeypatch.setattr(fcp, "_load_manifest", lambda *a, **k: (manifest, None))
     monkeypatch.setattr(fcp, "_gh_deploy_keys", lambda repo: (DEPLOY_KEYS, None))
@@ -968,13 +970,13 @@ _MANI_BOXES = dict(MANIFEST, nodes=[
     for a in ("alpha", "bravo", "echo", "zeta", "foxtrot")])
 
 
-def _bparity(monkeypatch, boxes, *, fleet_complete=True, meta=None):
+def _bparity(monkeypatch, boxes, *, fleet_complete=True, meta=None, manifest=_MANI_BOXES):
     monkeypatch.setattr(
         fcp, "_live_boxes",
         lambda agents_root_dir=None: (
             dict(boxes),
             meta or {"complete": True, "read_via": "authoritative", "reason": None}))
-    return fcp._box_parity(_MANI_BOXES, fleet_complete=fleet_complete)
+    return fcp._box_parity(manifest, fleet_complete=fleet_complete)
 
 
 def test_live_box_missing_from_manifest_is_box_DRIFT(monkeypatch):
@@ -1046,6 +1048,77 @@ def test_stale_box_is_INFO_not_drift(monkeypatch):
     assert bp["drift"] == [], "a stopped box must not be DRIFT: %r" % (bp["drift"],)
     assert any("retired-box" in i for i in bp["info"]), (
         "a stopped box must still be REPORTED, never silently dropped: %r" % (bp["info"],))
+
+
+# ── Exclusion: a live box the manifest CLASSIFIES as unmeasurable () ──
+# The filed Investigate told its reader to "exclude it with a stated reason" and the
+# checker had no field to write that into, so a classified box was re-alarmed and
+# re-filed every sweep ( ->  ->  -> ). The
+# contract pinned here: a reasoned exclusion is VISIBLE info (never silence), an
+# unreasoned one is not honoured, and it never widens past the box it names.
+
+_FIVE = ("alpha", "bravo", "echo", "zeta", "foxtrot")
+
+
+def _fleet_plus(**extra):
+    boxes = {"%s-box" % a: _FRESH for a in _FIVE}
+    boxes.update({k.replace("_", "-"): v for k, v in extra.items()})
+    return boxes
+
+
+def _excluding(section):
+    return dict(_MANI_BOXES, excluded_boxes=section)
+
+
+def test_excluded_live_box_is_INFO_carrying_its_reason_not_drift(monkeypatch):
+    bp = _bparity(monkeypatch, _fleet_plus(desk_box=_FRESH),
+                  manifest=_excluding({"desk-box": "owner workstation, not a bash host"}))
+    assert bp["drift"] == [], "a classified box must not be DRIFT: %r" % (bp["drift"],)
+    hit = [i for i in bp["info"] if "desk-box" in i]
+    assert hit and "owner workstation, not a bash host" in hit[0], (
+        "an exclusion must stay VISIBLE and say why, never go silent: %r" % (bp["info"],))
+
+
+@pytest.mark.parametrize("reason", ["", "   ", None, 7, ["a reason"]])
+def test_exclusion_without_a_usable_reason_is_not_honoured(monkeypatch, reason):
+    bp = _bparity(monkeypatch, _fleet_plus(desk_box=_FRESH),
+                  manifest=_excluding({"desk-box": reason}))
+    drift = [d for d in bp["drift"] if "desk-box" in d]
+    assert drift and "LIVE-BOX-NOT-IN-MANIFEST" in drift[0], (
+        "'exclude with a stated reason' means a blank one excludes nothing: %r" % (bp,))
+    assert "without a reason" in drift[0], "the drift line must say why the exclusion failed"
+    assert not any("desk-box" in i for i in bp["info"])
+
+
+def test_an_exclusion_hides_only_the_box_it_names(monkeypatch):
+    """Negative control: a bug that treated ANY exclusion as 'skip the check' would
+    pass the first test above and silently hide every other unmeasured box."""
+    bp = _bparity(monkeypatch, _fleet_plus(desk_box=_FRESH, other_box=_FRESH),
+                  manifest=_excluding({"desk-box": "owner workstation"}))
+    assert any("other-box" in d and "LIVE-BOX-NOT-IN-MANIFEST" in d for d in bp["drift"])
+    assert not any("desk-box" in d for d in bp["drift"])
+    assert not any("without a reason" in d for d in bp["drift"])
+
+
+def test_exclusion_of_a_registered_node_is_reported_as_stale(monkeypatch):
+    bp = _bparity(monkeypatch, _fleet_plus(),
+                  manifest=_excluding({"alpha-box": "was unmeasurable"}))
+    assert bp["drift"] == []
+    assert any("alpha-box" in i and "stale exclusion" in i for i in bp["info"]), (
+        "an exclusion that no longer excludes anything must say so: %r" % (bp["info"],))
+
+
+@pytest.mark.parametrize("section", [["desk-box"], "desk-box", 3])
+def test_malformed_exclusion_section_honours_nothing_and_does_not_raise(monkeypatch, section):
+    bp = _bparity(monkeypatch, _fleet_plus(desk_box=_FRESH), manifest=_excluding(section))
+    assert any("desk-box" in d and "LIVE-BOX-NOT-IN-MANIFEST" in d for d in bp["drift"])
+
+
+def test_a_stopped_excluded_box_keeps_the_stopped_INFO(monkeypatch):
+    bp = _bparity(monkeypatch, _fleet_plus(desk_box=_STALE),
+                  manifest=_excluding({"desk-box": "owner workstation"}))
+    assert bp["drift"] == []
+    assert any("desk-box" in i and "has stopped" in i for i in bp["info"]), bp["info"]
 
 
 def test_manifest_host_with_no_carrier_is_INFO_not_drift(monkeypatch):
@@ -1134,6 +1207,21 @@ def test_unmeasured_live_box_makes_the_whole_run_exit_1(monkeypatch):
     boxes["unlisted-box"] = _FRESH
     rc, filed = _run_with_fleet(monkeypatch, set(), boxes=boxes)
     assert rc == 1, "an unmeasured live box must fail the run, not just print"
+
+
+def test_excluded_live_box_neither_fails_the_run_nor_files(monkeypatch):
+    """The run-level half: the sweep's exit code and the filer are what the re-filing
+    loop actually reads. The control re-runs the SAME fleet with no exclusion, so the
+    clean result above it is the exclusion's doing and not a fixture that cannot fail."""
+    boxes = {"self-box": _FRESH}
+    boxes.update({"peer%d-box" % i: _FRESH for i in range(4)})
+    boxes["desk-box"] = _FRESH
+    rc, filed = _run_with_fleet(monkeypatch, set(), boxes=boxes,
+                                excluded={"desk-box": "owner workstation"})
+    assert rc == 0, "a reasoned exclusion must not fail the sweep"
+    assert filed == [], "a reasoned exclusion must not be re-filed: %r" % (filed,)
+    rc_ctrl, filed_ctrl = _run_with_fleet(monkeypatch, set(), boxes=boxes)
+    assert rc_ctrl == 1 and [k for k, _ in filed_ctrl] == ["box-drift"]
 
 
 def test_healthy_fleet_with_matching_boxes_still_exits_0(monkeypatch):
@@ -1776,7 +1864,7 @@ def test_box_drift_investigate_names_the_boxes_and_the_registration_bar(monkeypa
     goal = calls["goal"]
     assert "unlisted-box" in goal["description"]
     assert "world/config/fleet-manifest.yaml" in goal["description"]
-    for token in ("CLASSIFY", "MEASURED", "ssh"):
+    for token in ("CLASSIFY", "MEASURED", "ssh", "excluded_boxes"):
         assert token in goal["description"], (
             "the report must state how to act on it (%r missing)" % token)
     assert goal["priority"] == "HIGH"

@@ -23,6 +23,8 @@ that an email opening with our own archaeology "caused anxiety"):
                       YOU line and age, oldest first
   3. Blocked          what is stuck, why, and what it holds up
   4. Done             this window, by agent and by aspiration
+  4b. Grant uses      what the fleet did on the owner's standing grants this window
+                      (grant_use.py ledger), by grant id; a floor, never a census
   5. In progress      active aspirations, progress fractions
   5b. Queue burn      the burn meter's last week (intake_pressure.py): queued and
                       parked stocks, filings with the HIGH ones, completions, trend
@@ -662,10 +664,27 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
     except Exception as e:  # noqa: BLE001 - the digest never dies on a read; the flag says it failed
         burn, burn_read_ok = {"problem": f"the read raised {type(e).__name__}"}, False
 
+    # ---- grant uses: the standing-grant receipt ledger (grant_use.py, ) -----
+    # The on-disk report prints these rows for agents; this is the copy the owner reads.
+    # `grants_read_ok` is a renderer input in both twins, like `burn_read_ok`: a ledger
+    # that could not be read must never print as "none recorded". The ledger is a floor,
+    # so the coverage sentence travels with the rows.
+    grants, grants_read_ok = {}, False
+    try:
+        import grant_use  # noqa: WPS433
+        g_since = since.strftime("%Y-%m-%dT%H:%M:%S") if since else None
+        grants = {"rows": grant_use.read_uses(world, g_since), "heads": grant_use.grant_heads(world),
+                  "since": g_since, "none_line": grant_use.none_recorded_line(g_since),
+                  "coverage_note": grant_use.COVERAGE_NOTE}
+        grants_read_ok = True
+    except Exception as e:  # noqa: BLE001 - the digest never dies on a read; the flag says it failed
+        grants, grants_read_ok = {"problem": f"the read raised {type(e).__name__}"}, False
+
     return {"done": done, "batches": batches, "recurring": recurring, "needs": needs, "pqs": pqs, "blocked": blocked,
             "blocked_total": blocked_total, "by_cause": by_cause, "active_asps": active_asps, "hyp": hyp,
             "pulse": pulse, "outcome": outcome, "cost": cost, "coverage": coverage,
             "burn": burn, "burn_read_ok": burn_read_ok,
+            "grants": grants, "grants_read_ok": grants_read_ok,
             # Degraded-mode visibility, not a renderer input: presence in the
             # structured output is what makes a dead exemption auditable.
             "owner_decided_predicate_loaded": _OWNER_DECIDED_LOADED,
@@ -763,6 +782,46 @@ def _burn_note(rows: list) -> str:
             "Ready: the pending ones that could start now. Parked: the candidate tier. Filed and "
             f"Completed are per-day rates over the trailing {rows[-1]['window_hours']:g} h. "
             "Source: world/readings/burn-meter.jsonl, one row per day (intake_pressure.py report).")
+
+
+# The Grant uses section is shaped ONCE for both twins (guard-4392): its three states, the
+# grouping and the bounds are not re-derived per renderer. Plain text; the HTML twin
+# escapes it. Every bound announces itself with a marker that names where the rest lives
+# (: an unannounced cut deletes the tail, and the newest use sits there).
+_GRANT_ROWS_PER_GROUP = 3
+
+
+def _grant_view(data: dict, max_items: int) -> dict:
+    g = data.get("grants") or {}
+    # NO DEFAULT on the flag, for the burn_read_ok reason (guard-1718): an absent key is a failed read.
+    if not data.get("grants_read_ok"):
+        return {"state": "unknown", "count": "?",
+                "text": "⚠ Unknown — the grant-use ledger read FAILED"
+                        + (f" ({g['problem']})" if g.get("problem") else "")
+                        + '. This is NOT "no grant was used".'}
+    rows = g.get("rows") or []
+    note = g.get("coverage_note") or ""
+    if not rows:
+        return {"state": "none", "count": "0", "text": g.get("none_line") or "none recorded.", "note": note}
+    heads = g.get("heads")  # None = the table could not be read, which is not "no scope labels exist"
+    by_grant = {}
+    for r in rows:
+        by_grant.setdefault(r["grant_id"], []).append(r)
+    groups = []
+    for gid in sorted(by_grant):
+        items = sorted(by_grant[gid], key=lambda r: r["ts"], reverse=True)
+        shown = items[:_GRANT_ROWS_PER_GROUP]
+        groups.append({
+            "id": gid, "head": (heads or {}).get(gid), "dangling": heads is not None and gid not in heads,
+            "n": len(items), "more": len(items) - len(shown),
+            "rows": [f"{r['ts'][:16].replace('T', ' ')} {_clip(r.get('action', '?'), 80)} → "
+                     f"{_clip(r.get('target', '?'), 80)}{' [' + r['goal_id'] + ']' if r.get('goal_id') else ''} "
+                     f"({r.get('writer', '?')}, {r.get('agent') or '?'})" for r in shown]})
+    shown_groups = groups[:max_items]
+    since = g.get("since")
+    return {"state": "listed", "count": f"{len(rows)} use(s), {len(groups)} grant(s)", "groups": shown_groups,
+            "more_groups": len(groups) - len(shown_groups), "heads_unreadable": heads is None, "note": note,
+            "rest": "grant-use.sh report" + (f" --since {since}" if since else "")}
 
 
 def render(data: dict, *, agent: str, since: datetime | None, now: datetime, notes: str, max_items: int) -> str:
@@ -898,6 +957,28 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
             L.append(f"  - … +{len(items) - 4} more")
     if len(by_asp) > 8:
         L.append(f"… and {len(by_asp) - 8} more aspirations touched")
+    L.append("")
+
+    # ---- grant uses (what the fleet did on the owner's standing authority)
+    gv = _grant_view(data, max_items)
+    L.append(f"## Grant uses this window ({gv['count']})")
+    if gv["state"] != "listed":
+        L.append(gv["text"])
+    else:
+        if gv["heads_unreadable"]:
+            L.append("⚠ The standing-grant table could not be read, so scope labels are omitted.")
+        for grp in gv["groups"]:
+            label = (" — NOT IN THE STANDING-GRANT TABLE" if grp["dangling"]
+                     else (f" — {grp['head']}" if grp["head"] else ""))
+            L.append(f"**{grp['id']}**{label} ({grp['n']})")
+            for row in grp["rows"]:
+                L.append(f"  - {row}")
+            if grp["more"]:
+                L.append(f"  - … +{grp['more']} more ({gv['rest']})")
+        if gv["more_groups"]:
+            L.append(f"… and {gv['more_groups']} more grant(s) ({gv['rest']})")
+    if gv.get("note"):
+        L.append(f"_{gv['note']}_")
     L.append("")
 
     # ---- in progress
@@ -1224,6 +1305,29 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
             parts.append(f'<p style="margin:0;font-size:12px;color:#888">… and {len(by_asp) - 8} more aspirations touched</p>')
         inner = "".join(parts)
     out.append(_card(f"Done this window ({len(organic)}" + (f" + {n_batch} batch-closed" if n_batch else "") + ")", inner, "#28a745", "#f6fff8"))
+
+    # ---- Grant uses
+    gv = _grant_view(data, max_items)
+    if gv["state"] != "listed":
+        inner = f'<p style="margin:0;color:{"#b26a00" if gv["state"] == "unknown" else "#888"}">{_e(gv["text"])}</p>'
+    else:
+        parts = []
+        if gv["heads_unreadable"]:
+            parts.append('<p style="margin:0 0 6px;font-size:12px;color:#b26a00">⚠ The standing-grant table could not be '
+                         'read, so scope labels are omitted.</p>')
+        for grp in gv["groups"]:
+            label = (' — <span style="color:#dc3545">NOT IN THE STANDING-GRANT TABLE</span>' if grp["dangling"]
+                     else (f' — {_e(grp["head"])}' if grp["head"] else ""))
+            lis = "".join(f"<li>{_e(row)}</li>" for row in grp["rows"])
+            more = f'<li style="color:#888">… +{grp["more"]} more ({_e(gv["rest"])})</li>' if grp["more"] else ""
+            parts.append(f'<div style="margin-bottom:8px"><b>{_e(grp["id"])}</b>{label} <span style="color:#888">({grp["n"]})</span>'
+                         f'<ul style="margin:3px 0 0;padding-left:18px;font-size:12px;line-height:1.45">{lis}{more}</ul></div>')
+        if gv["more_groups"]:
+            parts.append(f'<p style="margin:0;font-size:12px;color:#888">… and {gv["more_groups"]} more grant(s) ({_e(gv["rest"])})</p>')
+        inner = "".join(parts)
+    if gv.get("note"):
+        inner += f'<p style="margin:6px 0 0;font-size:11px;color:#999">{_e(gv["note"])}</p>'
+    out.append(_card(f"Grant uses this window ({gv['count']})", inner, "#17a2b8", "#f4fcfd"))
 
     # ---- In progress (bars)
     asps = sorted(data["active_asps"], key=lambda a: (-a["window_done"], -a["done"]))[:12]

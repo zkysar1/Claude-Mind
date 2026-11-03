@@ -331,6 +331,28 @@ def main():
         # the identical conversion for comparisons, so this changes no verdict.
         file_path = os.path.normpath(os.path.join(_pr, file_path)).replace("\\", "/")
 
+    # --- Log-statement credential gate (guard-4525, guard-7377, ) ---
+    # A Python write that ADDS a log statement carrying a whole header block, argument list,
+    # environment dump, request or response body, or a handler's whole inbound event is refused.
+    # Like the scratchpad deny below it needs only the tool input, so it holds in an unbound
+    # session. Only a .py target pays for the import. The module fails open and logs its own
+    # runtime failures; this guard covers an import-time one.
+    _lcg = None
+    if isinstance(file_path, str) and file_path.lower().endswith(".py"):
+        try:
+            from log_credential_gate import check as _log_credential_check
+            _lcg = _log_credential_check(tool_name, tool_input, file_path)
+        except Exception as _exc:
+            _lcg = None
+            try:
+                import _gate_log
+                _gate_log.log("log-credential-write-gate", "fail_open", caller="path-resolution-hook",
+                              gate_error=type(_exc).__name__, extra={"decision_path": "hook_import_failed"})
+            except Exception:
+                pass
+    if _lcg is not None and _lcg.decision == "refuse":
+        emit_deny(_lcg.message)
+
     # --- Harness-scratchpad deny (P4, 2026-08-21) ---
     # The platform injects a per-session scratchpad (<system-temp>/claude/
     # <project-slug>/<sid>/) and instructs the model to use it for ALL temp
@@ -356,6 +378,45 @@ def main():
     # consolidated norm_path/is_under to end, one predicate later.
     if is_harness_scratchpad(file_path):
         emit_deny(scratchpad_deny_reason(tool_name, file_path))
+
+    # --- Owner-PII write gate (guard-4061, ) ---
+    # A write that ADDS the owner's personal address in full is refused. Like the
+    # scratchpad deny it needs only the tool input, so it sits BEFORE agent
+    # resolution and holds in an unbound session. The module fails open and logs
+    # its own runtime failures; this guard covers an import-time one.
+    try:
+        from owner_pii_write_gate import check as _owner_pii_check
+        _pii = _owner_pii_check(tool_name, tool_input, file_path)
+    except Exception as _exc:
+        _pii = None
+        try:
+            import _gate_log
+            _gate_log.log("owner-pii-write-gate", "fail_open", caller="path-resolution-hook",
+                          gate_error=type(_exc).__name__)
+        except Exception:
+            pass
+    if _pii is not None and _pii.decision == "refuse":
+        emit_deny(_pii.message)
+
+    # --- Owner-gated setting write gate (guard-795, ) ---
+    # A write to a registered site that binds an owner-gated setting to a value the owner has
+    # not ratified is refused. The registry is the world's (world/config/owner-gated-settings.yaml)
+    # and absent means inert. Like the PII gate it needs only the tool input, so it sits BEFORE
+    # agent resolution. The module fails open and logs its own runtime failures; this guard
+    # covers an import-time one.
+    try:
+        from owner_gated_setting_gate import check as _owner_setting_check
+        _ogs = _owner_setting_check(tool_name, tool_input, file_path)
+    except Exception as _exc:
+        _ogs = None
+        try:
+            import _gate_log
+            _gate_log.log("owner-gated-setting-write-gate", "fail_open", caller="path-resolution-hook",
+                          gate_error=type(_exc).__name__, extra={"decision_path": "hook_import_failed"})
+        except Exception:
+            pass
+    if _ogs is not None and _ogs.decision == "refuse":
+        emit_deny(_ogs.message)
 
     project_root = os.environ.get("PROJECT_ROOT", "")
     if not project_root:

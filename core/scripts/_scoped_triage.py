@@ -19,10 +19,17 @@ SELECTION, not of the change (rb-11248). One standing red in a commonly selected
 file denied the fast tier to every later change that selected it, and clearing
 it by hand took about an hour (measured 2026-10-22: 23 standing reds, none new).
 
-EVERY LABEL FAILS CLOSED. Whatever this module cannot establish -- an
-unparseable log, a test it cannot find, a fixture it cannot resolve, a base
-copy that would not build, an open queue that would not read -- reads as the
-condition NOT met. That leaves the full tier owed, exactly as before.
+WHAT THE TRIAGE CANNOT ESTABLISH FAILS CLOSED -- an unparseable log, a test it
+cannot find, a fixture it cannot resolve, a base copy that would not build, an
+open queue that would not read. Each reads as the condition NOT met, which
+leaves the full tier owed, exactly as before. A label it DID establish can
+still be wrong where the reach check is blind, because that check reads the
+test and does not run it: it misses a sweep inside a helper the test calls, a
+program the test runs, a path built at runtime, and a changed conftest.py the
+red's fixture comes from. A standing red that is already owned is pre-existing
+and owned by the same fact, so the reach check is the only barrier. Criteria
+(b) to (d) of run-full-suite-after-deep-code.md stay the caller's: this module
+does not enforce (d).
 
 Rationale (why the reach check is static, why the base copy cannot see the
 daemon, what risk remains): core/config/rationale/run-full-suite-after-deep-code.md

@@ -119,12 +119,13 @@ OPEN_AFTER = ("pending",)
 SPEC_DEFAULTS = {"groom_bite": 20, "promote_cap_per_firing": 3,
                  "touch_stale_hours": 20, "promote_window_hours": 20}
 CONFIG_PATH = SCRIPT_DIR.parent / "config" / "aspirations.yaml"
-#: §4 starvation fail-safe rows and §9 kill-switch drain rows are not grooming
-#: promotes, so neither spends a groomer's cap. Two stamps, not one: metric (e)
+#: §4 starvation fail-safe rows, §9 kill-switch drain rows and the priority-raise
+#: rows (a HIGH priority write on a candidate, ) are not grooming
+#: promotes, so none spends a groomer's cap. Separate stamps, not one: metric (e)
 #: reads the starvation stamp alone, and a drain stamped as one would corrupt it.
 STARVATION_PROMOTER = "starvation-failsafe"
 DRAIN_PROMOTER = "kill-switch-drain"
-UNCAPPED_PROMOTERS = (STARVATION_PROMOTER, DRAIN_PROMOTER)
+UNCAPPED_PROMOTERS = (STARVATION_PROMOTER, DRAIN_PROMOTER, ct.PRIORITY_PROMOTER)
 TERMINAL_GOAL = ("completed", "skipped", "expired", "superseded")
 DEAD_ASP = ("completed", "retired")
 TIER_NAMES = {0: "intended_agent", 1: "role_top_class", 2: "hash_partition"}

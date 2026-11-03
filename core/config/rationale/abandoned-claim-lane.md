@@ -130,11 +130,71 @@ and so `--apply`, honours the carrier. The cost is stated: an alive holder's
 genuinely abandoned claim is no longer released by `--apply`. The holder releases
 it, or the report goes to the claim's owner (digest 0.5b.23).
 
+## The second class: the row outlives its holder (g-115-10920)
+
+Everything above decides "abandoned" from the in-flight rows and skips a claim a
+row accounts for. A Body that dies leaves its `in_flight_bodies` row behind, and
+when the holder agent's reducer is down nothing else removes the row or the claim:
+
+| reader | why it cannot reach the claim |
+|---|---|
+| `body_row_reaper` | decides only about the caller's OWN shard (a non-owner's write loses the shard merge), and keeps a row whose sid still holds a claim |
+| `stranded-claim-sweep` | releases only `claimed_by == its own agent`; and `_scan_diary_text` (stranded-claim-sweep.py:756-790) keeps a claim when the diary holds ANY execution entry for that goal after the claim, with no upper time bound |
+| goal selector | `SKIP_STATUSES` holds `in-progress`, so no claim-expiry ladder evaluates a worker's `--start` claim; `claim_timeout_hours` gates only the pending path (sig-51) |
+| this lane, `find_abandoned` | `continue`s on any goal a row names: reads row presence, not carrier freshness |
+
+Measured 2026-09-25: g-115-817 (a recurring inbox sweep, `interval_hours` 1.19)
+was claimed 21:43:59 by a Body whose carrier froze at 01:16:09; the inbox went
+unswept about 14.7 h, 96 keys were buried, and this lane read abandoned=0.
+
+`find_dead_holders` is the report for that class, as a SEPARATE function so the
+first class keeps its contract (a claim a row accounts for costs no carrier read)
+and its tests. It is REPORT-ONLY, by design, for three reasons. A release there
+must also clear the row (otherwise every agent's partner_held_ids still hides the
+goal); a stale carrier is also what a LIVE Body with a broken heartbeat writer
+reads (check-team-state-before-silent rule 5, rb-3427: a signal that shares a
+writer with what it measures cannot detect its own failure); and a wrong release
+costs the holder's hours of work and a duplicate side effect. The actuator already
+exists and is named on every row: `body-claims-release.py --agent A --sid S
+--dry-run` releases every claim of that sid and clears its row. Two cheaper-looking
+shapes were rejected: the selector admitting in-progress goals (its claim filter
+excludes only foreign and sibling claims, so the goal a Body itself holds would be
+offered back to that Body), and a fleet-scoped arm of the sweep (the same
+wrong-release cost with no corroboration step).
+
+What a row needs: a recorded `claimed_by_sid`; the row of the claim's own agent
+under that sid names the goal (a reducer `in_flight` row naming it excludes the
+claim, because a reducer has no Body carrier and would read `absent`); the claim
+older than the threshold; and the carrier positively not live from the store of
+record. Anything unjudgeable is silent but COUNTED (`dead_holder_unread`). `absent`
+is a lead, not proof of death: a live session that never writes a carrier (an
+owner-driven assistant session, rb-12963) reads `absent` too, and a row from before
+g-306-349 may have no carrier at all (in-flight-row-carrier-predicate-gap); none of
+the 9 live holders measured below was `absent`.
+
+Measured on the live fleet 2026-10-31 over the full population: 22 claimed-open
+goals, 19 whose own sid has a row naming them, 9 past the 180 m floor, and all 9
+carriers `fresh-correct` (1.7 to 45 m old, authoritative reads): the lane reports
+0, the correct answer for a healthy fleet. With the reader injected: one simulated
+death gave exactly that one row, every holder dead gave 9 of 9, a mirror-read
+not-live verdict gave 0 reported and 9 unread, and `find_abandoned` on the same
+inputs gave 0 in every case.
+
+For the g-115-817 shape the earliest report is the carrier's staleness window: the
+carrier froze at 01:16:09, the 100 m window (`DEFAULT_CARRIER_FRESH_MINUTES`) expires
+at 02:56, which is 1.40 x the goal's interval after the last proof of life; the claim
+was already 3 h 32 m old at the freeze, past the 180 m floor. That leaves 42.8 min
+of the 2 x interval (142.8 min) for the lane to run. NOT established: how often the
+deferrable battery runs this lane (measured at 4 of 14 iterations on one box before
+g-115-8001; not re-measured), and a Body that dies inside the first 80 minutes of a
+claim is reported only once the floor passes.
+
 ## Trace
 
 g-306-445; guard-6002, rb-10174; g-306-438 (sibling: vanished-goal phantom
 rows); g-306-191 / g-306-412 (the reaper this complements); board
 `msg-20260904-202041-alpha-5486`, `msg-20260905-000140-echo-5607`.
-Implementation: `core/scripts/_abandoned_claim.py` (pure predicate),
+Second class: g-115-10920 (origin g-115-817; rb-11888, rb-12958, rb-100338).
+Implementation: `core/scripts/_abandoned_claim.py` (pure predicates),
 `abandoned-claim-check.py` (CLI), `abandoned-claim-check.sh` (wrapper);
 tests `core/scripts/tests/test_abandoned_claim.py`.

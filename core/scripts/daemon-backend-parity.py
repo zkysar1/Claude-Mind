@@ -19,16 +19,16 @@ carried STORAGE_BACKEND=local).
             functions is the point: a hand parse of .env.local goes blind on a box
             whose STORAGE_BACKEND is derived from ENVIRONMENT_ID, which is where the
             fleet is converging.
-  launcher  Does mind-api-start.sh hand a pytest-parented spawn a scrubbed
-            environment, hatch included? Runs the pinning tests
-            (test_daemon_start_env_scrub.py): they execute the REAL launcher against
-            an isolated RUNTIME_DIR and never touch the live daemon. The negative
-            control then says which automated callers the scrub does NOT cover (the
-            launcher scrubs only under PYTEST_CURRENT_TEST).
+  launcher  Does mind-api-start.sh hand the daemon a scrubbed environment when the
+            parent is a pytest run (shared-daemon hatch included) AND when it spawns
+            the SHARED daemon for any caller, --keep-env aside (g-115-13498)? Runs
+            the pinning tests (test_daemon_start_env_scrub.py): they execute the REAL
+            launcher against an isolated RUNTIME_DIR or a fixture clone and never
+            touch the live daemon.
 
-Output: one verdict line per probe - PASS, FAIL or N/A - then OPEN / INFO lines that
-are not verdicts. Exit 1 only on FAIL. N/A is never a pass: it names what could not
-be read. ASCII only; no secret and no .env.local content is printed.
+Output: one verdict line per probe - PASS, FAIL or N/A. Exit 1 only on FAIL. N/A is
+never a pass: it names what could not be read. ASCII only; no secret and no
+.env.local content is printed.
 """
 from __future__ import annotations
 
@@ -60,33 +60,19 @@ BACKEND_CLASS = {
 }
 
 LAUNCHER_TESTS = "core/scripts/tests/test_daemon_start_env_scrub.py"
-# The cases that decide the verdict: the scrubbed key list, and the incident's exact
-# combination (shared-daemon hatch + pytest parent + STORAGE_BACKEND=local).
+# The cases that decide the verdict: the scrubbed key list; the 2026-09-02 incident's exact
+# combination (shared-daemon hatch + pytest parent + STORAGE_BACKEND=local); the 2026-10-28
+# one (no pytest parent, a caller's pinned STORAGE_BACKEND=local, the SHARED daemon); and the
+# two controls that bound the fix - --keep-env keeps a hand-set identity on the shared daemon
+# and does not lift the scrub for a pytest parent (). Outcomes are keyed by
+# function name (parse_outcomes), so none of these may be parametrized.
 VERDICT_TESTS = (
     "test_pytest_parent_scrubs_storage_config",
     "test_shared_daemon_hatch_does_not_lift_the_scrub",
+    "test_shared_daemon_spawn_is_scrubbed_without_a_pytest_parent",
+    "test_keep_env_keeps_the_callers_environment_on_the_shared_runtime",
+    "test_keep_env_does_not_lift_the_scrub_for_a_pytest_parent",
 )
-# Negative control: an unscrubbed launch must keep the caller's environment. While it
-# passes, the callers below are NOT covered by the scrub ().
-CONTROL_TEST = "test_operator_launch_is_not_scrubbed"
-# The spawn-site guard whose shape IS the gap: the scrub runs for a pytest parent only.
-# The control above runs against an isolated RUNTIME_DIR, which a fix that scrubs only a
-# spawn of the SHARED daemon would leave unscrubbed - so the control alone cannot retire
-# the OPEN claim. This line can: any fix has to rewrite it ().
-LAUNCHER = "core/scripts/mind-api-start.sh"
-GAP_SHAPE = 'if [ -n "${PYTEST_CURRENT_TEST:-}" ]; then daemon_scrub_inherited_env; fi'
-
-# Automated callers that start the shared daemon through the launcher with THEIR OWN
-# environment. Each was read, not assumed (): an entry CALLS the launcher.
-# owncloud-pull.sh is absent on purpose - it only prints the restart command in an
-# error message. invokes_launcher() re-reads every entry on each run.
-AUTOMATED_CALLERS = {
-    "core/githooks/post-merge": "git post-merge hook",
-    "core/githooks/post-commit": "git post-commit hook",
-    "core/scripts/_runtime.sh": "rt_try_autospawn",
-    "core/scripts/owncloud-endpoint-flip.sh": "endpoint flip restart",
-    "core/scripts/sessionstart-orchestrator.sh": "SessionStart hook",
-}
 
 # Run in a child whose environment already went through daemon_scrub_inherited_env,
 # so nothing the caller exported can stand in for what .env.local / the environment
@@ -189,20 +175,6 @@ def live(root: Path) -> int:
     return 1 if status == "FAIL" else 0
 
 
-def _text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-
-
-def invokes_launcher(path: Path) -> bool:
-    """True when `path` names mind-api-start.sh on a line that is neither a comment nor
-    a printed message."""
-    return any("mind-api-start.sh" in line and not line.strip().startswith(("#", "echo", "printf"))
-               for line in _text(path).splitlines())
-
-
 def parse_outcomes(output: str) -> dict:
     """{test function name: PASSED|FAILED|ERROR} from pytest -rA short-summary lines."""
     return {m.group(2): m.group(1)
@@ -227,31 +199,13 @@ def launcher() -> int:
             print(f"FAIL: pinning test(s) {missing} did not run (renamed or deleted?) - the launcher "
                   f"scrub is unverified (pytest rc={proc.returncode}, {len(outcomes)} outcome lines)")
         else:
-            print(f"FAIL: the launcher spawned the shared daemon from a pytest parent with an "
-                  f"unscrubbed environment - pinning test(s) {failed} failed (g-115-8604 regressed)")
+            print(f"FAIL: the launcher handed the daemon an unscrubbed environment - pinning "
+                  f"test(s) {failed} failed (g-115-8604 / g-115-13498 regressed)")
         print("\n".join(proc.stdout.strip().splitlines()[-25:]))
         return 1
-    print(f"PASS: mind-api-start.sh scrubs a pytest-parented spawn, shared-daemon hatch included - "
-          f"{', '.join(VERDICT_TESTS)} passed against the real launcher in an isolated RUNTIME_DIR")
-    callers = [p for p in AUTOMATED_CALLERS if invokes_launcher(PROJECT_ROOT / p)]
-    stale = [p for p in AUTOMATED_CALLERS if p not in callers]
-    control = outcomes.get(CONTROL_TEST)
-    gap_shape = GAP_SHAPE in _text(PROJECT_ROOT / LAUNCHER)
-    if control == "PASSED" and gap_shape:
-        names = "; ".join(f"{p} ({AUTOMATED_CALLERS[p]})" for p in callers)
-        print(f"OPEN: the launcher scrubs only a pytest-parented spawn ({CONTROL_TEST} passes: an "
-              f"unscrubbed launch keeps the caller's STORAGE_BACKEND), so these automated callers "
-              f"start the shared daemon with their own environment (fix: g-115-13498): {names}. "
-              "'daemon-backend-parity.py live' is the detector for this class")
-    else:
-        print(f"INFO: the OPEN claim no longer holds as written (control test {CONTROL_TEST} is "
-              f"{control or 'absent'}; the launcher's pytest-only scrub guard is "
-              f"{'still there' if gap_shape else 'gone'}) - g-115-13498 landed, a caller started "
-              "scrubbing itself, or the harness broke. Re-derive the OPEN line, GAP_SHAPE and "
-              "AUTOMATED_CALLERS, and read the pytest output")
-    if stale:
-        print(f"INFO: AUTOMATED_CALLERS is stale - {stale} no longer name the launcher outside a "
-              "comment or message; refresh the table")
+    print(f"PASS: mind-api-start.sh scrubs a pytest-parented spawn (shared-daemon hatch included) and "
+          f"every spawn of the shared daemon unless --keep-env - {', '.join(VERDICT_TESTS)} passed "
+          f"against the real launcher (isolated RUNTIME_DIR or a fixture clone)")
     return 0
 
 
@@ -262,8 +216,8 @@ def main(argv=None) -> int:
     lv.add_argument("--root", type=Path, default=PROJECT_ROOT,
                     help="project root whose .env.local and registry define the expected "
                          "backend (tests only)")
-    sub.add_parser("launcher", help="the launcher scrubs a pytest-parented spawn; names the "
-                                    "automated callers it does not cover")
+    sub.add_parser("launcher", help="the launcher scrubs a pytest-parented spawn and every "
+                                    "spawn of the shared daemon (unless --keep-env)")
     args = ap.parse_args(argv)
     return live(args.root) if args.mode == "live" else launcher()
 

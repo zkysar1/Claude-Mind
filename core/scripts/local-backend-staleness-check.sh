@@ -160,7 +160,7 @@ if [ "$BEHIND" -ge "$BEHIND_THRESHOLD" ]; then
     echo "⚠ LOCAL-BACKEND STALENESS: this clone is ${BEHIND} commit(s) BEHIND ${UPSTREAM}.${_note}"
     echo "   Under STORAGE_BACKEND=local the git remote is the ONLY cross-machine sync point — a stale"
     echo "   clone reads every world/meta store from a stale tree and produces confident WRONG readings"
-    echo "   (fleet liveness, partner state, goal queues). Run: git -C \"$PROJECT_ROOT\" pull --ff-only"
+    echo "   (fleet liveness, partner state, goal queues). Run: (cd \"$PROJECT_ROOT\" && bash core/scripts/iteration-push.sh --no-push)"
 fi
 
 if [ -n "$PEERS" ]; then

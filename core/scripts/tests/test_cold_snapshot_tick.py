@@ -15,7 +15,14 @@ implementation either fires 5x or silently stops firing at all.
 import datetime as dt
 import importlib.util
 import json
+import socket
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
+
+import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 
@@ -215,6 +222,164 @@ def test_dedup_gate_suppresses_on_open_duplicate(tmp_path, monkeypatch):
     assert TICK._recent_investigate_exists() is True
 
 
+# ---- wall-clock bound on --tick () -------------------------------
+#
+# iteration-close.sh WAITS for this process. The object-store client's connect,
+# read and retry limits bound each socket operation, not the call: at the
+# backend's own Config one stalled marker read measured 44 s against an address
+# that never completes the connect and 126 s against an endpoint that accepts
+# and never answers, and an endpoint that trickles bytes inside the read timeout
+# is bounded by neither. So the tick carries its own ceiling, TICK_DEADLINE_S.
+
+class _SilentServer:
+    """Accepts connections and never answers, so a read against it ends only on a timeout."""
+
+    def __init__(self):
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(16)
+        self.port = self._srv.getsockname()[1]
+        self._held = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            self._held.append(conn)
+
+    def close(self):
+        # Lets a call abandoned mid-read fail fast instead of lingering to its own timeout.
+        self._srv.close()
+        for conn in self._held:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+# Child process: a real botocore client built with the backend's own Config
+# (owncloud_backend.py: 10 s connect, 30 s read, 3 retries) aimed at the silent
+# socket, standing in for the marker backend. Nothing in the call that hangs is mocked.
+_STALLED_TICK = '''
+import importlib.util, sys
+import boto3
+from botocore.config import Config
+spec = importlib.util.spec_from_file_location("cold_snapshot_tick", sys.argv[1])
+tick = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tick)
+class _Backend:
+    env_id = "test-env"
+    bucket = "test-bucket"
+    def _customer_prefix(self):
+        return "cust/"
+backend = _Backend()
+backend.s3 = boto3.client(
+    "s3", endpoint_url="http://127.0.0.1:" + sys.argv[2], region_name="us-east-1",
+    aws_access_key_id="x", aws_secret_access_key="x",
+    config=Config(retries={"max_attempts": 3, "mode": "standard"},
+                  connect_timeout=10.0, read_timeout=30.0))
+tick._backend = lambda: backend
+tick.TICK_DEADLINE_S = float(sys.argv[3])
+sys.argv = ["cold-snapshot-tick.py", "--tick"]
+sys.exit(tick.main())
+'''
+
+
+def test_tick_returns_inside_its_ceiling_when_the_marker_read_never_answers():
+    """The literal condition: the marker read hangs, the tick still exits 0 in bounded time.
+
+    Red on a tick with no ceiling: the child is still blocked in the read when the
+    20 s guard fires (the backend's own limits would let it run ~126 s).
+    """
+    pytest.importorskip("boto3")
+    ceiling = 1.5
+    server = _SilentServer()
+    try:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", _STALLED_TICK, str(SCRIPTS / "cold-snapshot-tick.py"),
+                 str(server.port), str(ceiling)],
+                capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"the tick was still blocked 20 s after its {ceiling}s ceiling")
+    finally:
+        server.close()
+    assert proc.returncode == 0, proc.stderr
+    bound_lines = [ln for ln in proc.stderr.splitlines() if "wall-clock bound" in ln]
+    assert len(bound_lines) == 1, proc.stderr
+    assert bound_lines[0].startswith("[cold-snapshot-tick]") and "1.5s" in bound_lines[0]
+
+
+def test_a_blocked_tick_is_cut_at_the_ceiling_with_one_stderr_line(monkeypatch, capsys):
+    release = threading.Event()
+
+    def blocked(args):
+        release.wait(5)
+        return 0
+
+    monkeypatch.setattr(TICK, "do_tick", blocked)
+    monkeypatch.setattr(TICK, "TICK_DEADLINE_S", 0.3, raising=False)
+    monkeypatch.setattr(sys, "argv", ["cold-snapshot-tick.py", "--tick"])
+    try:
+        t0 = time.monotonic()
+        rc = TICK.main()
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+    assert rc == 0
+    assert 0.25 <= elapsed < 3, elapsed
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1, lines
+    assert lines[0].startswith("[cold-snapshot-tick]") and "0.3s wall-clock bound" in lines[0]
+
+
+def test_a_tick_that_raises_inside_the_ceiling_still_fails_open_with_its_own_line(monkeypatch, capsys):
+    """do_tick runs on a worker thread; its exception must still reach main()'s handler.
+
+    A wrapper that absorbs the callee's exception shrinks the caller's try/except
+    extent: the original line would vanish, or the failure would escape main().
+    """
+    def boom(args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(TICK, "do_tick", boom)
+    monkeypatch.setattr(sys, "argv", ["cold-snapshot-tick.py", "--tick"])
+    assert TICK.main() == 0
+    assert capsys.readouterr().err == "[cold-snapshot-tick] boom\n"
+
+
+def test_a_tick_that_finishes_inside_the_ceiling_passes_its_result_through(monkeypatch, capsys):
+    monkeypatch.setattr(TICK, "do_tick", lambda args: 7)
+    monkeypatch.setattr(sys, "argv", ["cold-snapshot-tick.py", "--tick"])
+    assert TICK.main() == 7
+    assert capsys.readouterr().err == ""
+
+
+def test_the_detached_run_leg_is_not_under_the_tick_ceiling(monkeypatch, capsys):
+    """--run IS the multi-minute snapshot; cutting it at the tick's ceiling would abandon an upload."""
+    def slow_run(args):
+        time.sleep(0.6)
+        return 5
+
+    monkeypatch.setattr(TICK, "do_run", slow_run)
+    monkeypatch.setattr(TICK, "TICK_DEADLINE_S", 0.2, raising=False)
+    monkeypatch.setattr(sys, "argv", ["cold-snapshot-tick.py", "--run"])
+    assert TICK.main() == 5
+    assert capsys.readouterr().err == ""
+
+
+def test_close_comment_names_the_ceiling_that_makes_returns_immediately_true():
+    """'Returns immediately' holds only up to the ceiling; a comment that drops it invites the next unbounded edit."""
+    src = (SCRIPTS / "iteration-close.sh").read_text(encoding="utf-8")
+    idx = src.index("Returns immediately")
+    assert "TICK_DEADLINE_S" in src[idx:idx + 600], (
+        "the iteration-close.sh comment claims the tick 'Returns immediately' without "
+        "naming the TICK_DEADLINE_S ceiling that makes it true (g-115-12917)")
+
+
 # ---- wiring: the trigger half of the integration path -----------------------
 
 def test_tick_is_wired_into_iteration_close():
@@ -326,3 +491,405 @@ def test_backend_keeps_the_live_store_for_the_marker_when_the_target_is_refused(
 def test_backend_shares_the_live_store_pre_cutover(monkeypatch):
     live = _wire(monkeypatch, "live")
     assert TICK._backend() is live
+
+
+# ---- the detector: assess() and --check () ------------------------
+#
+# decide() answers "should the tick fire now". These pin the other question, "is the
+# snapshot being taken", for the three modes the tick cannot report on itself:
+# (b) a stuck running claim, (c) no run for far too long, (d) an unreadable marker.
+
+DAY = 24 * 3600.0
+OVERDUE = 36 * 3600.0
+
+
+def _assess(age, body, read_error=None, overdue=OVERDUE):
+    return TICK.assess(age, body, DAY, STUCK, overdue, read_error)
+
+
+def test_assess_on_cadence_is_healthy():
+    v = _assess(7.3 * 3600, {"status": "ok", "verdict": "ok"})
+    assert (v["state"], v["healthy"]) == ("on-cadence", True)
+
+
+def test_assess_a_healthy_fleet_never_reads_overdue():
+    """The headroom the default threshold claims, pinned at the measured maximum.
+
+    Measured 2026-10-29 from the marker's own version list: 15 consecutive daily
+    claims, each landing 24.0 to 24.64 h after the previous run finished. A marker
+    that old is the NORMAL moment before the next claim, so it must read healthy
+    (guard-5202: an overdue-detector denominated by a number the fleet never meets
+    is a standing false alarm).
+    """
+    assert _assess(24.64 * 3600, {"status": "ok"})["healthy"] is True
+
+
+def test_assess_overdue_boundary_is_inclusive():
+    assert _assess(OVERDUE - 1, {"status": "ok"})["state"] == "on-cadence"
+    v = _assess(OVERDUE, {"status": "ok"})
+    assert (v["state"], v["healthy"]) == ("overdue", False)
+
+
+def test_assess_default_overdue_is_one_and_a_half_intervals():
+    assert TICK.assess(DAY * 1.5 - 1, {"status": "ok"}, DAY, STUCK)["healthy"] is True
+    assert TICK.assess(DAY * 1.5, {"status": "ok"}, DAY, STUCK)["state"] == "overdue"
+
+
+def test_assess_running_inside_the_ceiling_is_a_live_peer_not_a_finding():
+    v = _assess(120.0, {"status": "running"})
+    assert (v["state"], v["healthy"]) == ("running", True)
+
+
+def test_assess_running_past_the_ceiling_is_stuck():
+    v = _assess(STUCK + 1, {"status": "running"})
+    assert (v["state"], v["healthy"]) == ("stuck-running", False)
+
+
+def test_assess_reports_stuck_at_any_age_where_decide_stops_looking():
+    """The mode-(b) hole, both halves pinned.
+
+    decide() tests the interval BEFORE the stuck branch, so a claim older than one
+    interval re-fires with `stuck: False` and the tick files nothing. The detector
+    must still call it stuck, or a run that died and was never noticed for a day
+    would be reported by nobody.
+    """
+    age = DAY + 3600
+    assert TICK.decide(age, {"status": "running"}, DAY, STUCK)["stuck"] is False
+    assert _assess(age, {"status": "running"})["state"] == "stuck-running"
+
+
+def test_assess_failed_marker_is_a_finding():
+    v = _assess(3600.0, {"status": "failed", "verdict": "error"})
+    assert (v["state"], v["healthy"]) == ("last-run-failed", False)
+    assert "error" in v["detail"]
+
+
+def test_assess_no_marker_is_a_finding():
+    v = _assess(None, None)
+    assert (v["state"], v["healthy"]) == ("no-marker", False)
+
+
+def test_assess_read_error_is_unreadable_and_wins_over_any_age():
+    v = _assess(None, None, read_error="ClientError:AccessDenied")
+    assert (v["state"], v["healthy"]) == ("unreadable", False)
+    assert "ClientError:AccessDenied" in v["detail"]
+    # The error outranks a (stale-cache) reading that would otherwise look fine.
+    assert _assess(100.0, {"status": "ok"}, read_error="boom")["state"] == "unreadable"
+
+
+def test_every_unhealthy_state_has_an_investigate_title_phrase():
+    """do_check files with _STATE_PHRASE[state]. A state missing from it would raise
+    inside the fail-open net, exit 3, and reach the probe as 'unrunnable' instead of as
+    the finding it is."""
+    cases = [
+        _assess(None, None),                                          # no-marker
+        _assess(100.0, {"status": "ok"}, read_error="e"),             # unreadable
+        _assess(100.0, {}),                                           # unreadable
+        _assess(STUCK + 1, {"status": "running"}),                    # stuck-running
+        _assess(100.0, {"status": "failed"}),                         # last-run-failed
+        _assess(OVERDUE, {"status": "ok"}),                           # overdue
+    ]
+    unhealthy = [v for v in cases if not v["healthy"]]
+    assert {v["state"] for v in unhealthy} == {
+        "no-marker", "unreadable", "stuck-running", "last-run-failed", "overdue"}
+    for v in unhealthy:
+        assert v["state"] in TICK._STATE_PHRASE, v["state"]
+    # And the table carries nothing the verdict cannot emit.
+    assert set(TICK._STATE_PHRASE) == {v["state"] for v in unhealthy}
+
+
+def test_assess_body_without_a_status_is_unreadable_where_decide_passes_it():
+    """A corrupt marker with a fresh LastModified.
+
+    _read_marker maps an undecodable body to {}; decide() then reads a plain age and
+    calls it fresh. assess() must not: the status is what every other check reads.
+    """
+    assert TICK.decide(3600.0, {}, DAY, STUCK)["due"] is False
+    for body in ({}, None, {"status": "weird"}, {"verdict": "ok"}):
+        v = _assess(3600.0, body)
+        assert (v["state"], v["healthy"]) == ("unreadable", False), body
+
+
+# ---- _backend_with_reason: a store that cannot be resolved is not "no store" --
+
+def test_backend_with_reason_names_a_local_backend_as_no_store_with_no_reason(monkeypatch):
+    import types
+    monkeypatch.setitem(__import__("sys").modules, "storage_backend",
+                        types.SimpleNamespace(get_backend=lambda: object()))
+    assert TICK._backend_with_reason() == (None, None)
+
+
+def test_backend_with_reason_names_a_resolution_failure(monkeypatch):
+    import types
+
+    def _boom():
+        raise RuntimeError("no credentials")
+    monkeypatch.setitem(__import__("sys").modules, "storage_backend",
+                        types.SimpleNamespace(get_backend=_boom))
+    backend, why = TICK._backend_with_reason()
+    assert backend is None
+    assert "RuntimeError" in why and "no credentials" not in why
+
+
+def test_backend_with_reason_names_a_pinned_target_that_cannot_be_built(monkeypatch):
+    """The tick maps this to a silent skip; --check must say so."""
+    import types
+
+    def _boom(target):
+        raise KeyError("missing key")
+    live = _live_backend()
+    monkeypatch.setitem(__import__("sys").modules, "cold_snapshot", types.SimpleNamespace(
+        resolve_cold_target=lambda env: {"mode": "pinned"}, build_cold_backend=_boom))
+    monkeypatch.setitem(__import__("sys").modules, "storage_backend",
+                        types.SimpleNamespace(get_backend=lambda: live))
+    backend, why = TICK._backend_with_reason()
+    assert backend is None and "KeyError" in why
+    assert TICK._backend() is None      # the tick's behaviour is unchanged
+
+
+# ---- do_check: the CLI contract ----------------------------------------------
+
+def _args(**kw):
+    return TICK.argparse.Namespace(prefix="cold-snapshots", file=kw.get("file", False))
+
+
+def _marker(monkeypatch, age, body):
+    monkeypatch.setattr(TICK, "_backend_with_reason", lambda: (_StubBackend(), None))
+    monkeypatch.setattr(TICK, "_read_marker", lambda b, k: (age, body))
+
+
+def _out(capsys):
+    return json.loads(capsys.readouterr().out)
+
+
+def test_check_on_cadence_exits_0_and_does_not_print_the_key(monkeypatch, capsys):
+    _marker(monkeypatch, 7 * 3600.0, {"status": "ok", "verdict": "ok",
+                                       "claimed_by_agent": "a", "finished_at": "t"})
+    assert TICK.do_check(_args()) == 0
+    raw_out = capsys.readouterr().out
+    out = json.loads(raw_out)
+    assert out["state"] == "on-cadence" and out["healthy"] is True
+    assert out["age_hours"] == 7.0 and out["overdue_hours"] == 36.0
+    assert "cust/" not in raw_out and "_last-run" not in raw_out
+
+
+def test_check_overdue_exits_1(monkeypatch, capsys):
+    _marker(monkeypatch, 40 * 3600.0, {"status": "ok"})
+    assert TICK.do_check(_args()) == 1
+    assert _out(capsys)["state"] == "overdue"
+
+
+def test_check_overdue_threshold_is_overridable(monkeypatch, capsys):
+    monkeypatch.setenv("COLD_SNAPSHOT_OVERDUE_HOURS", "30")
+    _marker(monkeypatch, 31 * 3600.0, {"status": "ok"})
+    assert TICK.do_check(_args()) == 1
+    out = _out(capsys)
+    assert out["state"] == "overdue" and out["overdue_hours"] == 30.0
+
+
+def test_check_with_no_object_store_is_not_applicable(monkeypatch, capsys):
+    monkeypatch.setattr(TICK, "_backend_with_reason", lambda: (None, None))
+    assert TICK.do_check(_args()) == 0
+    out = _out(capsys)
+    assert (out["state"], out["healthy"]) == ("not-applicable", True)
+
+
+def test_check_with_an_unresolvable_store_is_unreadable_not_applicable(monkeypatch, capsys):
+    """Mode (d), variant 1: the tick would skip this in silence."""
+    monkeypatch.setattr(TICK, "_backend_with_reason",
+                        lambda: (None, "cold-snapshot target unresolvable (KeyError)"))
+    assert TICK.do_check(_args()) == 1
+    out = _out(capsys)
+    assert out["state"] == "unreadable" and "KeyError" in out["detail"]
+
+
+def test_check_read_error_is_unreadable_and_prints_class_and_code_only(monkeypatch, capsys):
+    """Mode (d), variant 2: _read_marker re-raises every non-404 error."""
+    from botocore.exceptions import ClientError
+    monkeypatch.setattr(TICK, "_backend_with_reason", lambda: (_StubBackend(), None))
+
+    def _denied(b, k):
+        raise ClientError({"Error": {"Code": "AccessDenied",
+                                     "Message": "request-id-9f3 account 000111222333"}},
+                          "GetObject")
+    monkeypatch.setattr(TICK, "_read_marker", _denied)
+    assert TICK.do_check(_args()) == 1
+    raw_out = capsys.readouterr().out
+    out = json.loads(raw_out)
+    assert out["state"] == "unreadable"
+    assert "ClientError:AccessDenied" in out["detail"]
+    assert "request-id-9f3" not in raw_out and "000111222333" not in raw_out
+
+
+def test_check_never_claims_or_spawns(monkeypatch, capsys):
+    def _forbidden(*a, **k):
+        raise AssertionError("--check must not write or spawn")
+    _marker(monkeypatch, 40 * 3600.0, {"status": "running"})
+    monkeypatch.setattr(TICK, "_write_marker", _forbidden)
+    monkeypatch.setattr(TICK.subprocess, "Popen", _forbidden)
+    monkeypatch.setattr(TICK.subprocess, "run", _forbidden)
+    assert TICK.do_check(_args()) == 1       # stuck-running, and nothing was touched
+    assert _out(capsys)["state"] == "stuck-running"
+
+
+def test_check_files_only_on_request_and_only_when_unhealthy(monkeypatch, capsys):
+    calls = []
+
+    def _fake_file(reason, detail, headline=""):
+        calls.append((reason, detail, headline))
+        return {"filed": True}
+    monkeypatch.setattr(TICK, "_file_investigate", _fake_file)
+
+    _marker(monkeypatch, 40 * 3600.0, {"status": "ok"})
+    TICK.do_check(_args(file=False))
+    assert calls == []                       # a by-hand run never files
+    capsys.readouterr()
+
+    _marker(monkeypatch, 7 * 3600.0, {"status": "ok"})
+    TICK.do_check(_args(file=True))
+    assert calls == []                       # healthy: nothing to file
+    capsys.readouterr()
+
+    _marker(monkeypatch, 40 * 3600.0, {"status": "ok"})
+    assert TICK.do_check(_args(file=True)) == 1
+    out = _out(capsys)
+    assert out["filed"] == {"filed": True}
+    assert len(calls) == 1
+    reason, detail, headline = calls[0]
+    assert reason == "an overdue snapshot"
+    assert "--check" in headline and "overdue" in headline
+
+
+def test_check_that_breaks_exits_3_instead_of_reading_as_healthy(monkeypatch, capsys):
+    def _boom():
+        raise RuntimeError("resolver exploded")
+    monkeypatch.setattr(TICK, "_backend_with_reason", _boom)
+    assert TICK.do_check(_args()) == 3
+    assert "resolver exploded" in capsys.readouterr().err
+
+
+def test_main_runs_check_outside_the_fail_open_net(monkeypatch, capsys):
+    """The tick returns 0 on every error because it runs inside the close; --check's
+    exit code IS its answer, so main() must pass it through."""
+    _marker(monkeypatch, 40 * 3600.0, {"status": "ok"})
+    monkeypatch.setattr(TICK.sys, "argv", ["cold-snapshot-tick.py", "--check"])
+    assert TICK.main() == 1
+    assert _out(capsys)["state"] == "overdue"
+
+
+# ---- the finding must reach a selector ---------------------------------------
+
+def test_origin_signal_is_a_sanctioned_head_the_candidate_tier_exempts():
+    """An `investigate:` head is filed as `candidate`, which the selector never offers.
+
+    Measured 2026-10-29: 275 investigate-head goals sit at status candidate in this
+    world. The tick's own Investigate (stuck claim, failed verdict) shipped under
+    that head, so the one signal this lane exists to raise could park unseen. Pinned
+    against the live config rather than a literal, so a later edit that moves the
+    head into candidate_origins reddens this instead of silently re-parking it.
+    """
+    import yaml
+    from gates import origin_signal
+    cfg = yaml.safe_load((SCRIPTS.parent / "config" / "aspirations.yaml")
+                         .read_text(encoding="utf-8"))["candidate_tier"]
+    head = TICK.ORIGIN_SIGNAL.split(":", 1)[0]
+    assert head in cfg["exempt_origins"]
+    assert head not in cfg["candidate_origins"]
+    assert origin_signal.is_valid(TICK.ORIGIN_SIGNAL)
+
+
+def test_investigate_payload_uses_the_detector_headline_and_not_a_stale_word(monkeypatch):
+    """--check's goal must not claim the tick fired a run, and the cadence is daily."""
+    seen = {}
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _run(cmd, input=None, **kw):
+        seen["payload"] = json.loads(input)
+        return _Proc()
+    monkeypatch.setattr(TICK, "_recent_investigate_exists", lambda: False)
+    monkeypatch.setattr(TICK.subprocess, "run", _run)
+    res = TICK._file_investigate("an overdue snapshot", "marker 40h old",
+                                 headline="the --check detector read the marker.")
+    assert res == {"filed": True}
+    p = seen["payload"]
+    assert p["origin_signal"] == TICK.ORIGIN_SIGNAL
+    assert p["description"].startswith("the --check detector read the marker. Detail:")
+    assert "fired the cold snapshot" not in p["description"]
+    assert "weekly" not in p["title"] and "scheduled" in p["title"]
+    assert "cold-snapshot-tick.py --check" in p["description"]      # the re-measure command
+
+
+def test_investigate_payload_default_opening_is_unchanged_for_a_run_failure(monkeypatch):
+    seen = {}
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _run(cmd, input=None, **kw):
+        seen["payload"] = json.loads(input)
+        return _Proc()
+    monkeypatch.setattr(TICK, "_recent_investigate_exists", lambda: False)
+    monkeypatch.setattr(TICK.subprocess, "run", _run)
+    TICK._file_investigate("a stuck claim", "dead after 3h")
+    assert "fired the cold snapshot and the run did not report verdict=ok" in \
+        seen["payload"]["description"]
+
+
+def test_the_filed_goal_clears_the_gates_that_can_be_evaluated_offline(monkeypatch):
+    """The tick's filing path had never run in production (no goal has ever carried
+    its origin), so no gate in the add-goal battery had met its body. Pin the ones
+    that can be evaluated offline: a field the allowlist does not know is refused, a
+    prose 'Verification outcomes:' marker with an empty structured field is blocked,
+    a goal with no structured outcomes can only be asserted done, and the duplication
+    gate scores a file path in an outcome against every open goal that touches it."""
+    import _goal_fields
+    from gates import goal_duplication, prose_verification, verification_outcomes
+    seen = {}
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _run(cmd, input=None, **kw):
+        seen["payload"] = json.loads(input)
+        return _Proc()
+    monkeypatch.setattr(TICK, "_recent_investigate_exists", lambda: False)
+    monkeypatch.setattr(TICK.subprocess, "run", _run)
+    TICK._file_investigate("an overdue snapshot", "marker 40h old")
+    p = seen["payload"]
+    assert set(p) <= set(_goal_fields.GOAL_KNOWN_FIELDS), sorted(set(p) - set(_goal_fields.GOAL_KNOWN_FIELDS))
+    assert prose_verification.evaluate(dict(p))["would_block"] is False
+    assert verification_outcomes.evaluate(dict(p))["warned"] is False
+    outcomes = p["verification"]["outcomes"]
+    assert len(outcomes) == 2 and all(isinstance(o, str) and o for o in outcomes)
+    assert "`--check`" in outcomes[1]
+    # The gate's own extractor, not a regex of mine: an empty set here is what let the
+    # dry run pass without an override (the first body blocked on pending_queue).
+    paths, _keywords, source = goal_duplication._extract_signals(dict(p))
+    assert source == "verification" and paths == set(), paths
+
+
+def test_the_duplication_gate_extractor_would_see_a_path_in_an_outcome():
+    """Control for the pin above: an empty path set is only a measurement if the same
+    extractor returns the path when an outcome carries it.
+
+    This is the wording of outcome 2 in the body that was blocked on 2026-10-29: the
+    gate scored the script's path as a target file against an open goal about another
+    defect. The gate's remedy for a path that enters through a 'run X to check' clause
+    is to reword it, not to override, and an override by habit erodes the audit value of
+    every override in the ledger (gates/goal_duplication.py, g-115-3408).
+    """
+    from gates import goal_duplication
+    body = {"title": "t", "description": "d", "verification": {"outcomes": [
+        "`py -3 core/scripts/cold-snapshot-tick.py --check` exits 0 after a "
+        "scheduled run has landed since the fix"]}}
+    paths, _keywords, source = goal_duplication._extract_signals(body)
+    assert source == "verification"
+    assert paths == {"core/scripts/cold-snapshot-tick.py"}

@@ -97,9 +97,12 @@ red test stops at its first failure, so it never runs the code after that
 point, and a change that broke that code is invisible to it: its red masks the
 change. That is why a red that reaches the change keeps the full tier owed,
 and why that full run must come from a box where the test passes. On a box
-where it is red, the full run is masked the same way. Every label fails
-closed: one the triage cannot establish counts as not met, so the block reads
-`FAST TIER: QUALIFIES` only when all three hold for every red.
+where it is red, the full run is masked the same way. A label the triage
+cannot establish counts as not met (it fails closed), so the block reads
+`FAST TIER: QUALIFIES` only when all three hold for every red. That says
+nothing about a label it did establish: that one can still be wrong where the
+reach check is blind (see "What risk remains"). The sentence "Every label fails
+closed" stood here until g-115-13237 retracted it for that reason.
 
 **Why the reach check reads the test instead of tracing it.** Tracing which
 code a red test runs (coverage) sees only the part before its first failure,
@@ -141,15 +144,47 @@ takes guard-6394's side: no `daemon.port`, and `RT_NO_AUTOSPAWN=1`. A red
 that needs the daemon then fails in the copy otherwise than in the scoped run,
 and is not labelled pre-existing. That costs a full run, never a false pass.
 
-**What risk remains.** The reach check misses a test that reaches the change
-only indirectly: through a subprocess call to another script that calls the
-changed one, or through a path built at runtime from pieces that never spell
-the file. The manual triage it replaces had the same blind spot, because it
-grepped the test file. A signature can also match when two causes fail the
-same bare assertion (`assert rc == 0`). A false qualify needs all of these at
-once: a red that reaches the change only indirectly; a copy that fails it
-with the scoped run's exact signature both with and without the change; and
-an open goal that already names that test.
+**What risk remains.** The labels were wrong while they looked established in
+six ways, found 2026-10-24 by a fresh-eyes review at 1fb47c9aab and closed by
+g-115-13237, each probe now a committed regression test: a test that loops over
+a directory names no file in it (bd649573dd); an arm killed before pytest wrote
+its report left the previous run's fixed-name report to be read as this run's
+(b07f039393); the base copy still saw the change when a path was outside git
+(bd649573dd), when a rename left its old path out of the change set, and when
+the arms inherited the live `PROJECT_ROOT` (both b07f039393); and a qualifying
+FAIL never ran the selection's `main()`-style files, which a PASS runs
+(f03d8f8963). 1dacceb6a0 made a change set that git will not give leave every
+label unmet instead of raising.
+
+What is still not seen is a limit of reading the test statically, stated here
+rather than closed:
+
+- a subprocess call to another script that calls the changed one, and a path
+  built at runtime from pieces that never spell the file. The manual triage it
+  replaces had the same blind spot, because it grepped the test file;
+- a sweep inside a helper the test CALLS, and a sweep done by a program the test
+  RUNS. Following sweeps through the import closure marked 99.3% of 2,299
+  sampled tests as reaching a change that touched nothing they use, so no FAIL
+  could ever qualify (`test_a_sweep_in_an_imported_module_is_not_followed`);
+- a changed `conftest.py` that the red's fixture comes from. The check asks
+  whether a reached node NAMES a changed file, and a fixture does not name the
+  conftest it lives in. Measured 2026-10-31 at ebbe807706 in a throwaway repo:
+  a change that broke an assertion the red never reaches printed
+  `FAST TIER: QUALIFIES`, while the same break in an imported helper module read
+  `DOES NOT QUALIFY` (probe: `world/audit-reports/g-115-13237/`; tracked by
+  g-115-13815). Criterion (d) already owes the full tier for a changed
+  `conftest.py`; the block does not enforce (d);
+- two causes that fail the same bare assertion (`assert rc == 0`), which share
+  a signature.
+
+**Why the three labels are not three independent chances.** A false qualify
+needs the reach check to miss, a copy that fails the red with the same
+signature with and without the change, and an open goal that names that test.
+This section used to say a false qualify "needs all of these at once", which
+reads as a joint rarity. The last two come together when the red is a STANDING
+red: a test already failing at the base for another reason, whose first failure
+hides the new break, is pre-existing and owned because it is standing. The reach
+check is then the only barrier, so one blind spot in the list above is enough.
 
 ## Why the scope names THREE testpaths (g-115-3748, 2026-07-31)
 
@@ -338,6 +373,23 @@ pre-restart copy were all in the live aspiration's `archived_census.evicted_ids`
 five append-only logs held every archived row. Fix g-115-13498; the detection that
 would have flagged it within one cadence pass is g-115-8616, pending since
 2026-09-02.
+
+RESOLVED (g-115-13498, alpha worker Body, `uname -r` 6.8.0-142-generic, 2026-11-02).
+One chokepoint replaced the per-caller list: `mind-api-start.sh` now scrubs the
+`_daemon_env_scrub.sh` keys on EVERY spawn of the shared daemon (the project's own
+`mind_api/state`), not only under `PYTEST_CURRENT_TEST`, so the git hooks,
+`rt_try_autospawn`, the endpoint flip, the SessionStart hook and `framework_pull.py`
+(which runs the launcher from Python and was not on the 2026-10-28 list) all arrive
+scrubbed. `--keep-env` is the one explicit opt-out for an operator who wants a hand-set
+identity on the shared daemon. A spawn into an isolated `RUNTIME_DIR` from a non-test
+parent stays unscrubbed, and a pytest parent is scrubbed whatever the flag. Pinned by
+`test_daemon_start_env_scrub.py`: its shared-runtime cases run a COPY of the launcher in
+a tmp project tree (the launcher derives its root from its own path, so the clone's
+`mind_api/state` is the "shared" dir and this box's is never named), each with a
+mutation proof. `daemon-backend-parity.py launcher` reads those tests, and its `live`
+mode confirmed this box's daemon serving the backend a clean launch resolves. The pin
+advice above stays: a pin still travels to every child, and `--keep-env` or a direct
+`python -m mind_api.src` launch is unscrubbed by design.
 
 ## Evidence behind the method items (g-115-1496 block)
 

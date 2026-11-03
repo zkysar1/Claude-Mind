@@ -82,6 +82,12 @@ export STORAGE_BACKEND=local
 # Unset it here for the whole invisible half; a suite that exercises the
 # segment lane sets it explicitly for itself.
 unset GATE_FIRINGS_SEGMENTED
+# Same class, third flag (): the pytest conftest pins the own-cloud lock
+# lease off so a test that walks away from a lock leaves no renewal thread behind to
+# touch the next test's row. No file in this half reaches an own-cloud backend today
+# (measured against all 83 listed files); the export keeps one that does from leaking
+# a renewer. A suite that exercises the lease sets it explicitly for itself.
+export MIND_LOCK_LEASE_RENEW=0
 
 PER_FILE_TIMEOUT="${PER_FILE_TIMEOUT:-300}"
 
@@ -102,6 +108,24 @@ command -v python3 >/dev/null 2>&1 || { echo "ERROR: no python3 on PATH — _pat
 # (the  test seam, loop-state-save.py) is scrubbed with the same
 # shape: a suite sets it explicitly per harness, never inherits it.
 unset MIND_SID BODY_WM_PATH BODY_ROLE MIND_CHECKPOINT_PATH
+
+#  follow-up (the invisible-suite argv-strictness reds): the strip
+# above removes the forked-Body identity vars, but the SUBAGENT WRITE GUARD
+# (core/scripts/subagent-write-guard.py) keys its harness-context detection on
+# the HARNESS session markers (ZAKCODE_SESSION / CLAUDECODE) as well as on
+# MIND_SID. A worker-Body shell carries ZAKCODE_SESSION in its env; once the
+# body identity is scrubbed, the guard reads "harness context + no MIND_SID"
+# = unmarked harness writer and REFUSES the guarded writer wrapper (exit 3)
+# BEFORE the argv parser ever runs — which is exactly the rc=3 the
+# test_guardrails_update_field_argv.sh reds were hitting (got: 3, want: 2/0/1).
+# The dispatched suite must not inherit that harness context (a test-fixture
+# context, not a subagent context), so strip the markers too. The pytest half
+# gets the same treatment via the PYTEST_CURRENT_TEST exemption in the guard;
+# this runner is the no-conftest delegation path, so it must scrub its own
+# launch env for BOTH halves. Unset (not restore): these are launch-context
+# markers with no correct ambient value for a test dispatcher, mirroring the
+# one-way pop in the conftests.
+unset ZAKCODE_SESSION CLAUDECODE
 
 # ---- Bound-agent resolution () -----------------------------------
 # The production scripts these suites invoke resolve their agent via

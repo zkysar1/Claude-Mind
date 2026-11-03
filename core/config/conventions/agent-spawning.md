@@ -74,11 +74,11 @@ prompt; omitting it is a refusal, not a style preference.
 
 **Promotion note (g-115-12588):** this hook registers a NEW hook definition
 in `settings.json` (`PreToolUse` matchers `Agent`/`Task`/`task` →
-`core/scripts/agent-spawn-check.sh`). Claude Code loads hook definitions at
-session start only, so a promotion carrying this registration owes the
-residents-restart fallback of `promotion-runbook.md` Phase 6 step 2 (the
-stop/start bracket, USER-executed) — the runbook's "settings.json hook
-DEFINITIONS change" clause, not the live-plant default.
+`core/scripts/agent-spawn-check.sh`). A live session takes a hook-definition
+change at its next tool call on current builds (`promotion-runbook.md` Phase 6
+step 2; rb-9625), so the live-plant default applies; the residents-restart
+fallback (USER-executed) is only for a harness build that predates the
+settings refresh.
 
 ## Mandatory Spawning Pattern
 

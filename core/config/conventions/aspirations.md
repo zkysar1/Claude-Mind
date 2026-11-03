@@ -118,10 +118,11 @@ Two script families — world (default) and agent — operate on separate queues
 
 | Script | Purpose | Stdin |
 |--------|---------|-------|
-| `load-aspirations-compact.sh` | Cached compact active aspirations (dedup-aware) | — |
+| `load-aspirations-compact.sh` | Prints the path of the cached BOUNDED summary (`aspirations-compact-summary.json`): every aspiration shell plus a tiered, goal-capped slice that omits most pending-MEDIUM/LOW goals (2026-10-31: 3041 of 3523 eligible goals omitted), and prints nothing when the file is already in context ("dedup-aware" means that, not goal dedup). **Orientation only.** It is never a goal-dedup or existence corpus: ask `aspirations-query.sh --title-contains` and `--description-contains` with no `--goal-status` (candidate and completed owners count, guard-4938). For a count or ratio read the FULL `aspirations-compact.json` (guard-3694). g-115-6720 | — |
+| `open-user-goals.sh [--json]` | Count and list of OPEN (pending/in-progress/blocked/candidate) goals whose `participants` contain `user`, read from the LIVE store — the user-goal recap's source; the compact summary above is BOUNDED and hides most of them (g-115-13848) | — |
 | `aspirations-query.sh --goal-status <status>` | Query goals by status across both queues (lightweight) — **LIVE only, see note below** | — |
 | `aspirations-query.sh --goal-field <field> <value>` | Query goals by field value across both queues — **LIVE only**, EXCEPT an `id` lookup (g-115-7310): when the live stores hold no record it falls through to the ARCHIVE (a record found there comes back stamped `disposition=archived`) and then to the owning aspiration's `archived_census.evicted_ids` (an evicted id comes back as an `evicted` tombstone row — `terminal_status`, no record, no timestamp). Only a recordless id with no tombstone still answers `[]`, and that empty is the honest `unknown`, not "never existed" (`goal-resolve.py` resolves across every store). Other field values stay LIVE only | — |
-| `aspirations-query.sh --title-contains <substr>` | Query goals by title substring across both queues — **LIVE only** | — |
+| `aspirations-query.sh --title-contains <substr>` | Query goals by title substring across both queues — **LIVE only**. With `--description-contains <substr>` this is the goal-dedup probe: no `--goal-status`, two token sets, the second not your own phrasing (guard-1204, guard-4938) | — |
 | `aspirations-read.sh --active` | Return active world aspirations as full JSON | — |
 | `aspirations-read.sh --active-compact` | Compact active aspirations (no descriptions/verification) | — |
 | `aspirations-read.sh --id <id>` | Return one world aspiration by ID: live store first, then silently the ARCHIVE, so a hit shows existence, not location (guard-7484) | — |

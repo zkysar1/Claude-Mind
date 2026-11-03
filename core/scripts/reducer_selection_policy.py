@@ -230,3 +230,67 @@ def is_reducer_only_row(row: dict, skill_is_reducer_only: bool = False) -> bool:
     if str(row.get("executable_by_role") or "").strip().lower() == ROLE_REDUCER:
         return True
     return bool(skill_is_reducer_only)
+
+
+#: How long a role release keeps a goal out of the selector's hoists, in hours.
+#: Read off two goals' release_negatives and recorded in 's notes (both
+#: goals are archived since):  took four role releases in 1.6 h and
+#:  four in 4.5 h before the reducer closed each one. A day covers both
+#: with margin and bounds what a WRONG release can cost: one day of not being
+#: promoted to a worker, never a lasting mark on the goal.
+ROLE_RELEASE_WINDOW_HOURS = 24.0
+
+
+def latest_role_release_at(release_negatives, now: datetime.datetime,
+                           window_hours: float = ROLE_RELEASE_WINDOW_HOURS
+                           ) -> Optional[str]:
+    """The `at` of the newest `kind: role` release inside the window, else None.
+
+    A Body that claims a goal and finds it is not worker work releases it with
+    `--reason-kind role` (worker-loop Phase 2.9), which appends
+    `{box, agent, kind, reason, at}` to the goal's `release_negatives`. The
+    hoists key on `executable_by_role`, and a goal whose author never stamped it
+    is invisible to them: g-376-239 took four role releases in under two hours
+    and each next select walk promoted it again. This reads the release record
+    itself, so a goal declined on role grounds stops being promoted without
+    anyone having to stamp it.
+
+    DERIVED, NOT STAMPED, ON PURPOSE. A stamp is permanent and one Body's
+    judgement can be wrong: g-115-13107's own first two role releases were
+    misreads of closed instance g-376-239's work, and a stamp written on the
+    first would have hidden a worker-eligible framework fix from every worker.
+    A dated read ages out.
+
+    Only an entry whose `kind` is exactly `role` counts: an untyped, `progress`
+    or `not-due` release says nothing about who may run the goal. An entry whose
+    `at` does not parse is skipped, never counted -- a release we cannot date
+    cannot be shown to be recent, and the consumer of this answer is the gate
+    that EXCLUDES. Returned as the entry's own string so the row says WHEN.
+    `now` is passed in: this module reads no clock.
+    """
+    if not isinstance(release_negatives, list):
+        return None
+    cutoff = now - datetime.timedelta(hours=float(window_hours))
+    newest_ts, newest_at = None, None
+    for entry in release_negatives:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("kind") or "").strip().lower() != "role":
+            continue
+        ts = _parse_ts(entry.get("at"))
+        if ts is None or ts < cutoff:
+            continue
+        if newest_ts is None or ts > newest_ts:
+            newest_ts, newest_at = ts, entry.get("at")
+    return newest_at
+
+
+def is_role_released_row(row: dict) -> bool:
+    """Did a Body recently decline this scored candidate on role grounds?
+
+    Reads the `role_release_at` key goal-selector's `score_goal` sets from
+    `latest_role_release_at`. The key is sparse by construction -- it exists
+    only on a goal with an in-window role release -- so every other row keeps
+    the exact shape it had before g-115-13107.
+    """
+    return isinstance(row, dict) and bool(row.get("role_release_at"))

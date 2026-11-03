@@ -511,10 +511,12 @@ def _query_goals(field, value, timeout=20):
 
     None on any failure (daemon down, non-zero rc, non-JSON output), which
     reads as unreadable and holds. That includes the daemon's
-    `unknown_goal_field` refusal, which it returns when NO record in the queried
-    queues carries the key. A close REMOVES claimed_by_sid, so a queue where
-    nobody holds a claim cannot answer, and the fence holds until one does.
-    That is deliberate: a renamed field must never read as "no claim held".
+    `unknown_goal_field` refusal, which it returns for a name the goal schema
+    does not know, so a renamed field must never read as "no claim held". A name
+    the schema DOES know that no record carries answers `[]` (g-115-11008): a
+    close REMOVES claimed_by_sid, so a queue where nobody holds a claim is an
+    answer ("no claim held"), not a failure. Before that fix the refusal covered
+    this case too, and the fence held until someone claimed.
     """
     script = pathlib.Path(__file__).resolve().parent / "aspirations-query.sh"
     try:

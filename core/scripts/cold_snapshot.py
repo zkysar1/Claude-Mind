@@ -182,6 +182,15 @@ def resolve_cold_target(env) -> dict:
                 "reason": f"{COLD_ENDPOINT_VAR} names the live store's own "
                           "endpoint: same hardware is not outside the blast "
                           "radius, whatever the bucket"}
+    # Both endpoints empty resolve to the SAME place (aws-regional), so the
+    # equality test above, guarded by `live_endpoint and`, never sees the case
+    # where they are most equal. There the bucket is the only separation left.
+    cold_bucket = _get("COLD_SNAPSHOT_S3_BUCKET")
+    if not live_endpoint and not cold_endpoint and cold_bucket == live_bucket:
+        return {**base, "mode": "refused", "verdict": "refused-colocated",
+                "reason": "both endpoints resolve to aws-regional and "
+                          "COLD_SNAPSHOT_S3_BUCKET equals STORAGE_S3_BUCKET: "
+                          "the archive would land in the live bucket it protects"}
     return {**base, "mode": "pinned", "endpoint": cold_endpoint or AWS_REGIONAL,
             "bucket": _get("COLD_SNAPSHOT_S3_BUCKET"),
             "reason": "dedicated DR target, independent of the live store"}

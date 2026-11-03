@@ -488,6 +488,88 @@ def test_score_goal_emits_executable_by_role_as_none_when_unstamped():
     assert R.is_reducer_only_row(result) is False
 
 
+# ---- role releases as evidence () ---------------------------------
+#
+# Where a goal's author never stamped executable_by_role, the typed role entries
+# in its release_negatives are the only evidence a Body declined it. The pure
+# reader takes `now` (this module reads no clock) and score_goal emits the answer
+# as a SPARSE row key, so the other ~4,000 rows keep their exact shape.
+
+def _neg(kind, hours_ago, box="zc-11"):
+    return {"box": box, "agent": "alpha", "kind": kind, "reason": "r",
+            "at": _ts(hours_ago)}
+
+
+def test_latest_role_release_is_the_newest_in_window_role_entry():
+    negs = [_neg("role", 20), _neg("role", 3), _neg("role", 9)]
+    assert R.latest_role_release_at(negs, NOW) == _ts(3)
+
+
+def test_only_kind_role_counts():
+    """An untyped, progress or not-due release says nothing about who may run
+    the goal; counting one would hide a worker-eligible goal."""
+    others = [_neg(k, 1) for k in ("progress", "not-due", "other", "capability",
+                                   "locus")]
+    others.append({"box": "x", "at": _ts(1)})          # legacy untyped entry
+    assert R.latest_role_release_at(others, NOW) is None
+    assert R.latest_role_release_at(others + [_neg("role", 1)], NOW) == _ts(1)
+
+
+def test_the_window_has_an_edge_and_is_a_parameter():
+    assert R.ROLE_RELEASE_WINDOW_HOURS == 24.0
+    assert R.latest_role_release_at([_neg("role", 23.9)], NOW) == _ts(23.9)
+    assert R.latest_role_release_at([_neg("role", 24.1)], NOW) is None
+    assert R.latest_role_release_at([_neg("role", 2)], NOW, window_hours=1) is None
+
+
+def test_an_entry_that_cannot_be_dated_is_skipped_never_counted():
+    """The consumer is the gate that EXCLUDES, and a release we cannot date cannot
+    be shown to be recent."""
+    junk = [{"kind": "role", "at": "not-a-date"}, {"kind": "role"},
+            {"kind": "role", "at": None}, "prose", None, 7]
+    assert R.latest_role_release_at(junk, NOW) is None
+    for bad in (None, "x", {}, 5):
+        assert R.latest_role_release_at(bad, NOW) is None
+
+
+def test_is_role_released_row_reads_the_sparse_key():
+    assert R.is_role_released_row({"role_release_at": _ts(1)}) is True
+    assert R.is_role_released_row({"role_release_at": None}) is False
+    assert R.is_role_released_row({}) is False
+    assert R.is_role_released_row(None) is False
+
+
+def test_score_goal_emits_role_release_at_only_for_a_recent_role_release():
+    """guard-1362 / guard-5921: the EMITTER carries the key, and it is sparse. A
+    goal with no recent role release keeps the exact key set it had before
+    g-115-13107."""
+    gs._ACTIVE_DIRECTIVES = []
+    now = datetime.datetime.now()
+    recent = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S")
+    old = (now - datetime.timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def emit(**extra):
+        goal = {"id": "g-x-3", "title": "t", "priority": "HIGH"}
+        goal.update(extra)
+        cand = {"goal": goal, "aspiration": {"id": "asp-x"}, "source": "world"}
+        return gs.score_goal(cand, {}, [], [])
+
+    plain = emit()
+    declined = emit(release_negatives=[{"box": "zc-11", "agent": "alpha",
+                                        "kind": "role", "reason": "r", "at": recent}])
+    assert declined["role_release_at"] == recent
+    assert R.is_role_released_row(declined) is True
+    assert set(declined) - set(plain) == {"role_release_at"}
+    assert set(plain) - set(declined) == set()
+
+    for extra in ({},
+                  {"release_negatives": [{"kind": "role", "at": old}]},
+                  {"release_negatives": [{"kind": "progress", "at": recent}]}):
+        row = emit(**extra)
+        assert "role_release_at" not in row, extra
+        assert R.is_role_released_row(row) is False
+
+
 # ---- the frozen-clock seam ( follow-up; the time-bomb regression) ----
 
 def test_the_floor_honours_an_injected_clock(monkeypatch):

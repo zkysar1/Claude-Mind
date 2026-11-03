@@ -37,12 +37,13 @@
 #                   rejects true duplicates; --force just re-attempts the POST).
 #     --dry-run     do everything EXCEPT the registering POST + ssh-config write.
 #
-# ── Config (env; defaults suit ENVIRONMENT_ID=ayoai-mind) ──────────────────────
+# ── Config (env) ───────────────────────────────────────────────────────────────
 #   BOOTSTRAP_KEY_PATH   bootstrap SSH key (default /root/.ssh/efs-master-key.pem)
 #   VAULT_SSH_HOST       operator host fronting the vault              (REQUIRED*)
 #   VAULT_SSH_USER       SSH user on the operator host (default ec2-user)
 #   VAULT_REMOTE_PATH    vault file path on the operator host          (REQUIRED*)
-#   VAULT_KEY_PREFIX     vault key prefix (default: uppercased 1st seg of ENV_ID)
+#   VAULT_KEY_PREFIX     vault key prefix (default: uppercased 1st seg of ENV_ID;
+#                        REQUIRED when ENVIRONMENT_ID is unset)
 #   GH_REPO              owner/repo to register the deploy key on (default: the
 #                        owner/repo of this checkout's origin remote; a run that
 #                        has a token refuses when it can derive neither)
@@ -50,7 +51,8 @@
 #                        (default <PREFIX>_FLEET_GH_DEPLOYKEY_ADMIN_TOKEN)
 #   GITHUB_API_BASE      API base (default https://api.github.com)
 #   SSH_KEY_DIR          deploy-key + ssh config dir (default /root/.ssh)
-#   ENVIRONMENT_ID       environment id (default ayoai-mind)
+#   ENVIRONMENT_ID       environment id (NO default; REQUIRED unless VAULT_KEY_PREFIX
+#                        is set -- exit 2 when both are unset, )
 #   (* REQUIRED unless PROVISION_GH_VAULT_FILE is set — the test seam below)
 #
 # ── Test seams (UNSET in production) ───────────────────────────────────────────
@@ -87,11 +89,24 @@ fi
 # ── Resolve defaults ───────────────────────────────────────────────────────────
 : "${BOOTSTRAP_KEY_PATH:=/root/.ssh/efs-master-key.pem}"
 : "${VAULT_SSH_USER:=ec2-user}"
-: "${ENVIRONMENT_ID:=ayoai-mind}"
 GH_REPO="${GH_REPO:-}"   # resolved after the dormant skip: only a registration needs a repo
 : "${GITHUB_API_BASE:=https://api.github.com}"
 : "${SSH_KEY_DIR:=/root/.ssh}"
+# ENVIRONMENT_ID has NO default (). Its only use is the prefix derivation below,
+# and the prefix decides WHICH environment's vault entry this reads (the deploy-key admin
+# token), so a default that named a real environment made a deployment that merely OMITTED
+# both variables read that environment's token. Name the environment (ENVIRONMENT_ID) or the
+# prefix (VAULT_KEY_PREFIX); empty counts as unset. Same refusal and position as the
+# sibling provision-from-vault.sh, ahead of every other guard. Under `set -u` only the
+# ${VAR:-} read form is safe on a possibly-unset variable (guard-6283).
 if [ -z "${VAULT_KEY_PREFIX:-}" ]; then
+    if [ -z "${ENVIRONMENT_ID:-}" ]; then
+        echo "provision-github-from-vault: ENVIRONMENT_ID and VAULT_KEY_PREFIX are both unset — one of them is required." >&2
+        echo "  The prefix decides WHICH environment's vault entry is read; there is no default." >&2
+        echo "  Set ENVIRONMENT_ID (the prefix is its uppercased first segment, e.g. acme-mind -> ACME)" >&2
+        echo "  or set VAULT_KEY_PREFIX directly." >&2
+        exit 2
+    fi
     VAULT_KEY_PREFIX="$(printf '%s' "$ENVIRONMENT_ID" | cut -d- -f1 | tr '[:lower:]' '[:upper:]')"
 fi
 : "${GH_DEPLOYKEY_VAULT_KEY:=${VAULT_KEY_PREFIX}_FLEET_GH_DEPLOYKEY_ADMIN_TOKEN}"

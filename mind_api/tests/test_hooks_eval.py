@@ -1130,4 +1130,6 @@ def test_exactly_the_audited_pairs_are_served():
     """Serving a pair is a decision with a byte-compat table behind it. A new key here must
     arrive with its own table, so this fails until the set below is edited on purpose."""
     assert set(he.HOOKS) == {("presence-tick", "PreToolUse"), ("presence-tick", "PostToolUse"),
-                             ("evolution-record", "PostToolUse")}
+                             ("evolution-record", "PostToolUse"), ("context-reads-record", "PostToolUse"),
+                             ("bash-edit-record", "PostToolUse"), ("lock-symmetry-lint", "PostToolUse"),
+                             ("tree-sync-check", "PostToolUse")}

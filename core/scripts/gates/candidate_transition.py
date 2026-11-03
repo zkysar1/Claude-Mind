@@ -25,6 +25,11 @@ status=superseded" refusal, which this module carves out for candidate
 prev-status and leaves intact for every other prev-status — the
 g-353-62 intent-satisfaction evidence gate still owns those).
 
+The table keys on a STATUS write, and a goal also reaches HIGH by a PRIORITY
+write. priority_route() below takes that second write through the
+candidate -> pending row, so §3a's "HIGH is never parked" holds in the write
+path as well as at filing (g-115-13783).
+
 Ledger (spec §5): every ALLOWED candidate transition appends one row to
 world/candidate-grooming-ledger.jsonl shaped
   {ts, agent, goal_id, verdict, evidence}
@@ -131,6 +136,59 @@ def evaluate(prev_status: Optional[str], new_status: Optional[str]) -> Dict[str,
         f"candidate transition table (allowed: "
         f"{', '.join(ALLOWED_TRANSITIONS)}; forbidden: "
         f"{', '.join(FORBIDDEN_TRANSITIONS)}). {RULE}."
+    )
+    return out
+
+
+# --- The priority door () -----------------------------------------
+#
+# §3a's ruling, HIGH is never parked, was written for the FILING door
+# (route_intake). A goal also becomes HIGH after it is filed, by a priority
+# write on a candidate, and nothing routed that write: the gate above runs for
+# field == "status" only, so the goal read HIGH and stayed at status candidate,
+# where collect_candidates() (status == pending) never sees it. Both live
+# writers do this: GitDriftProbe's band-rise raise and
+# dependency-timeout-check's _boost_priority. The route lives here, in the
+# write path, so a third writer needs no change of its own.
+#
+# The route is the §2 candidate -> pending row taken implicitly: the same
+# locked write sets the status and appends the same ledger row (verdict
+# promote). The row is stamped promoted_by=priority-raise, which groom.py's
+# promote cap does not count (UNCAPPED_PROMOTERS): a HIGH promote is never
+# capped (§3a), so a probe's raise must not spend a groomer's slots.
+
+PRIORITY_FIELD = "priority"
+
+#: the promoted_by stamp of the implicit row
+PRIORITY_PROMOTER = "priority-raise"
+
+
+def priority_route(prev_status: Optional[str], prev_priority: Optional[str],
+                   field: Optional[str], value: Any) -> Dict[str, Any]:
+    """Decide whether one PRIORITY write also promotes a candidate. Pure; no I/O.
+
+    HIGH is read the way route_intake reads it (`_is_high`): case-insensitive on
+    the value. Returns a dict:
+      promote:  bool — True only for field == "priority", a HIGH value, and a
+                stored status of candidate.
+      status:   str | None — the status the same write sets ("pending").
+      verdict:  str | None — the ledger verdict for the row ("promote").
+      evidence: dict — merged into the row's evidence; the call sites hand it
+                to append_ledger() unchanged.
+    """
+    out: Dict[str, Any] = {"promote": False, "status": None, "verdict": None,
+                           "evidence": {}}
+    if (field != PRIORITY_FIELD or prev_status != CANDIDATE
+            or str(value or "").upper() != "HIGH"):
+        return out
+    out.update(
+        promote=True,
+        status="pending",
+        verdict=ALLOWED_TRANSITIONS["pending"],
+        # priority_from / priority_to, not from / to: append_ledger spreads the
+        # evidence AFTER its own keys, so a "from"/"to" here would overwrite them.
+        evidence={"promoted_by": PRIORITY_PROMOTER,
+                  "priority_from": prev_priority, "priority_to": value},
     )
     return out
 

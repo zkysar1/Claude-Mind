@@ -48,12 +48,35 @@
 # clock that stepped back cannot switch the hop off for days. A decline (409) or any other HTTP answer proves the daemon is
 # up and starts no window. A marker that cannot be read or written is no window and no error: the hook never fails on it.
 #
+# COUNT. Every call that considers the hop ends in one counted outcome, so a soak can state a miss rate (hook-tax plan
+# outcome 3: under 1% of calls). One byte is appended to <runtime dir>/hook-eval-count.<hook-id>.<class> and the count
+# is the file's size: an O_APPEND write of one byte cannot interleave with another process's, costs one builtin and no
+# fork, and needs no lock and no parser. The classes are HOOK_EVAL_CLASSES: `served` (the silent pass) and the misses
+# `declined` (the daemon answered 409 needs_local_body: it chose not to serve this call, which is by design, but the
+# call still pays the hop and then the old path), `skip` (a skip window was open: no attempt), `noport` (no readable
+# daemon.port: no daemon is running), `refused` (curl rc 7), `timeout` (rc 28), `http` (rc 22 with any other status: a
+# 4xx or a 5xx), `curl` (any other curl failure) and `body` (a 200 that was not the silent pass). The status is curl's
+# own `-w`, written after the body into the response file and read when curl exits 22. `skip` and `noport` are time the
+# daemon was away; they stay apart from the per-call failures because a failure count under repeated attempts measures
+# the length of an outage, not how often a call failed. `declined` stays apart for the opposite reason: it is the daemon
+# working as designed, and summed into the failures it makes a hook that is mostly declined look broken (guard-4178). A
+# call that never considers the hop (flag off, a token configured, no `timeout`, a payload that does not reach EOF, an
+# event or an identity the hop does not serve) is not counted: it is not a miss. A miss costs only the old path, because
+# the local body runs in the same call, so nothing is deferred and there is no spool to drain. Counts are per box (the
+# runtime dir is machine-local) and are never reset; a soak reads them at its start and end (hook-eval-census.sh). A
+# count that cannot be written is no count and no error: the hook never fails on it.
+#
 # EVENT. The launcher names the events it serves ($2 onward) and the payload must say one of them in hook_event_name, or there is no
 # hop and the local body runs. presence-tick is bound to PreToolUse and PostToolUse under ONE command string and the harness gives
 # both the same environment, so the launcher cannot tell them apart before it reads stdin: it names every event the daemon serves
 # for it, and the envelope carries the one the payload names. A launcher that named an event the daemon does not serve would pay a
 # loopback round trip to be told 404 on each such call. The check is a regex on the bytes already read. A payload that does not
 # name its event is not served (both hosts name it; the local script reads a missing name as Post).
+
+HOOK_EVAL_CLASSES="served declined skip noport refused timeout curl http body"
+
+# _hook_eval_count <runtime dir> <hook-id> <class>: one outcome, see COUNT above. Silent on every failure.
+_hook_eval_count() { { printf . >> "$1/hook-eval-count.$2.$3"; } 2>/dev/null || :; }
 
 # The public entry point: the attempt, then stdin put back unless the call was served (the caller exits then).
 hook_eval_try() {
@@ -69,10 +92,10 @@ hook_eval_try() {
 _hook_eval_attempt() {
     local hook_id="${1:-}" event="" root="${BASH_SOURCE[0]%/*}/../.." ev="" served=0
     local -a events=("${@:2}")
-    local raw="" payload="" rc=0 sid="" agent="${MIND_AGENT:-}" cwd="$PWD" f="" port="" port_file=""
+    local raw="" payload="" rc=0 sid="" agent="${MIND_AGENT:-}" cwd="$PWD" f="" port="" port_file="" code=""
     local envelope="" resp="" body="" crc=0 head="" re_sid='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._-]+)"'
     local re_event='"hook_event_name"[[:space:]]*:[[:space:]]*"([A-Za-z]+)"'
-    local tmo="${HOOK_STDIN_TIMEOUT_S:-8}" win="${HOOK_EVAL_SKIP_S:-30}" skip="" skip_until="" now=""
+    local tmo="${HOOK_STDIN_TIMEOUT_S:-8}" win="${HOOK_EVAL_SKIP_S:-30}" skip="" skip_until="" now="" dir="" cls=""
     unset HOOK_EVAL_STDIN
 
     [[ $hook_id =~ ^[a-z][a-z0-9-]*$ ]] || return 1
@@ -87,9 +110,10 @@ _hook_eval_attempt() {
         body=""
     fi
     port_file="${RT_PORT_FILE:-${RT_DIR:-$root/mind_api/state}/daemon.port}"
-    [[ -r $port_file ]] || return 1
+    dir=${port_file%/*}
+    [[ -r $port_file ]] || { _hook_eval_count "$dir" "$hook_id" noport; return 1; }
     { read -r port < "$port_file"; } 2>/dev/null
-    [[ $port =~ ^[0-9]{1,5}$ ]] || return 1
+    [[ $port =~ ^[0-9]{1,5}$ ]] || { _hook_eval_count "$dir" "$hook_id" noport; return 1; }
     # cwd travels in the envelope as a JSON string; one that would need escaping is not worth a hop.
     [[ $cwd == /* && $cwd != *[\"\\]* && ! $cwd =~ [[:cntrl:]] ]] || return 1
     [[ $tmo =~ ^[1-9][0-9]*$ ]] || tmo=8       # timeout reads 0 as "no bound at all"
@@ -102,6 +126,7 @@ _hook_eval_attempt() {
         printf -v now '%(%s)T' -1 2>/dev/null
         if [[ $skip_until =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]+$ ]] &&
            (( 10#$skip_until > 10#$now && 10#$skip_until - 10#$now <= win )); then
+            _hook_eval_count "$dir" "$hook_id" skip
             return 1
         fi
     fi
@@ -139,21 +164,28 @@ _hook_eval_attempt() {
     printf -v envelope '{"v":1,"agent":"%s","sid":"%s","cwd":"%s","event":"%s","hook_id":"%s","payload":%s}' \
         "$agent" "$sid" "$cwd" "$event" "$hook_id" "$payload"
     resp="${TMPDIR:-/tmp}/hook-eval.$$.$RANDOM"
-    curl -s --fail --noproxy '*' --connect-timeout 1 --max-time 2 -o "$resp" \
+    curl -s --fail --noproxy '*' --connect-timeout 1 --max-time 2 -w '\n%{http_code}' \
         -H "X-Mind-Agent: $agent" -H 'Content-Type: application/json' \
-        --data-binary @- "http://127.0.0.1:$port/v1/hooks/eval" <<<"$envelope" 2>/dev/null
-    crc=$?
+        --data-binary @- "http://127.0.0.1:$port/v1/hooks/eval" <<<"$envelope" 2>/dev/null >"$resp" || crc=$?
     if [[ -e $resp ]]; then
         body=$(<"$resp")
         rm -f "$resp"
     fi
+    code=${body##*$'\n'}               # curl's own status, the file's last line (--fail keeps an error body out)
     if (( crc == 7 || crc == 28 )); then       # refused, or no answer in time: stop asking for a while
         printf -v now '%(%s)T' -1 2>/dev/null
         if [[ $now =~ ^[0-9]+$ ]]; then
             { printf '%s\n' "$(( 10#$now + win ))" > "$skip"; } 2>/dev/null || :
         fi
     fi
-    (( crc == 0 )) || return 1
     # The silent pass is recognised by its pinned tail (test_hooks_eval.py), with no JSON parser.
-    [[ $body == *'"exit_code": 0, "stdout": "", "stderr": ""'* ]]
+    case $crc in
+        0) [[ $body == *'"exit_code": 0, "stdout": "", "stderr": ""'* ]] && cls=served || cls=body ;;
+        7) cls=refused ;;
+        28) cls=timeout ;;
+        22) [[ $code == 409 ]] && cls=declined || cls=http ;;
+        *) cls=curl ;;
+    esac
+    _hook_eval_count "$dir" "$hook_id" "$cls"
+    [[ $cls == served ]]
 }

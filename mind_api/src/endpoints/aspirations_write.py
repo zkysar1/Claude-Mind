@@ -57,6 +57,8 @@ import hashlib
 import json
 import re
 import sys
+import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -129,6 +131,7 @@ from gates.residual_work import (  # noqa: E402
     evaluate as _residual_work_eval,
     find_existing_successor as _rw_find_existing_successor,
     build_successor_goal as _rw_build_successor,
+    candidate_carrier_remedy as _rw_candidate_remedy,
 )
 from _override_helpers import audit_bulk_override as _audit_bulk_override  # noqa: E402
 # PR 7c additions:
@@ -139,6 +142,12 @@ from gates.field_shrink import evaluate as _field_shrink_eval  # noqa: E402
 from gates.goal_count_census import (  # noqa: E402
     count_goals as _census_count_goals,
     evaluate as _census_eval,
+)
+from gates.closure_would_block import (  # noqa: E402  (, report-only)
+    GATE_ID as _CWB_GATE_ID,
+    PATH_COMPLETE_BY as _CWB_PATH_COMPLETE_BY,
+    PATH_UPDATE_GOAL as _CWB_PATH_UPDATE_GOAL,
+    evaluate as _cwb_eval,
 )
 from gates.lane_pin import evaluate as _lane_pin_eval  # noqa: E402
 from gates.reallocation_exempt import (  # noqa: E402  ( SSOT)
@@ -157,6 +166,8 @@ from gates.approval_reference import evaluate as _approval_ref_eval  # noqa: E40
 from gates.prose_verification import evaluate as _prose_verification_eval  # noqa: E402
 from gates.verification_outcomes import evaluate as _verification_outcomes_eval  # noqa: E402
 from gates.check_schema import evaluate as _check_schema_eval  # noqa: E402
+from gates.paid_probe import evaluate as _paid_probe_eval  # noqa: E402  #  / guard-7798
+from gates.paid_probe import introduced as _paid_probe_introduced  # noqa: E402
 from gates.user_leg_scope import (  # noqa: E402
     evaluate as _user_leg_scope_eval,
     VALID_USER_LEG_SCOPES as _VALID_USER_LEG_SCOPES,
@@ -470,6 +481,76 @@ def _census_persist(base_dir: Path, count: int) -> None:
         # pre-ship by exercising the write instead of only compiling it.
         tmp.replace(path)
     except Exception:
+        return
+
+
+# ── closure would-block observation () ────────────────────────────
+# REPORT ONLY. These helpers record what a closure-evidence gate WOULD refuse at
+# the two daemon chokepoints that never reach iteration-close.sh do_verify's real
+# gate (update_goal status=completed, complete_by), and they can refuse nothing:
+# no helper returns a value a caller branches on to stop a write. The gate module
+# has no try/except (guard-3803); the fail-open surface is HERE, so a fault is
+# counted as a `fail_open` firing instead of vanishing. Observe BEFORE the write
+# pops the claim (the population is read off it); record AFTER the write has
+# persisted, so a refused or lost close leaves no row.
+
+def _cwb_observe(ctx, goal: dict, closure_path: str):
+    """The observation for closing `goal` now, or None when the evaluation faulted."""
+    try:
+        return _cwb_eval(
+            goal, closure_path=closure_path,
+            request_sid=ctx.query.get("sid"),
+            closer_role=ctx.headers.get("x-mind-body-role"))
+    except Exception as exc:  # noqa: BLE001 - an observation must never abort a close
+        try:
+            _gate_log.log(
+                _CWB_GATE_ID, "fail_open",
+                caller=f"daemon:{closure_path}",
+                gate_error=f"{type(exc).__name__}: {exc}",
+                payload={"goal_id": goal.get("id")},
+                meta_dir=ctx.paths.meta,
+                agent_name=ctx.paths.agent_name or None)
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _cwb_record(ctx, goal_id: str, obs: dict) -> None:
+    """Log one close observation. `payload` is `{"goal_id": ...}` so its hash is the
+    one closure-evidence-gate.py logs for the same goal, which is how a report tells
+    a close the real gate saw from one it did not."""
+    try:
+        _gate_log.log(
+            _CWB_GATE_ID, "pass",        # report-only: evaluated, allowed
+            caller=f"daemon:{obs['closure_path']}",
+            trigger_matched=obs["decision_path"],
+            payload={"goal_id": goal_id},
+            extra={"event": "close",
+                   **{k: v for k, v in obs.items() if k != "decision_path"}},
+            meta_dir=ctx.paths.meta,
+            agent_name=ctx.paths.agent_name or None)
+    except Exception:  # noqa: BLE001 - telemetry must not break a close
+        return
+
+
+def _cwb_record_outcome_class(ctx, goal_id: str, goal: dict, fields: dict) -> None:
+    """Log the outcome_class stamp that follows a close. iteration-close.sh writes it
+    through update-goal-fields AFTER the status commit, so the close row cannot carry
+    it; the report joins this row to the close by goal id."""
+    try:
+        if "outcome_class" not in fields:
+            return
+        _gate_log.log(
+            _CWB_GATE_ID, "noop",
+            caller="daemon:update_goal_fields",
+            trigger_matched="outcome-class-stamp",
+            payload={"goal_id": goal_id},
+            extra={"event": "outcome_class",
+                   "outcome_class": str(fields.get("outcome_class") or "")[:16],
+                   "goal_status": goal.get("status")},
+            meta_dir=ctx.paths.meta,
+            agent_name=ctx.paths.agent_name or None)
+    except Exception:  # noqa: BLE001
         return
 
 
@@ -866,6 +947,30 @@ def _assert_no_invalid_checks(goal: Dict[str, Any], *, ctx=None) -> None:
         raise ValueError(verdict["message"])
 
 
+def _assert_paid_probes_cached(goal: Dict[str, Any], *, ctx=None) -> None:
+    """Raise ValueError on a paid or rate-limited selector gate with no result cache
+    (guard-7798, g-306-572).
+
+    SIBLING OF _assert_no_invalid_checks at the same ADD seams, for the same reason: the
+    CLI validate_aspiration runs gates.paid_probe, the daemon is the live write path
+    (guard-547). ADD sites only -- run from the update_goal candidate it would wedge every
+    status change on a goal that already carries an uncached entry. The EDIT path asks
+    gates.paid_probe.introduced instead (see update_goal). What counts as paid is the
+    world's registry, so a world without one is unaffected.
+    """
+    import sys  # local-import convention (see _assert_no_invalid_checks)
+
+    verdict = _paid_probe_eval(
+        goal,
+        meta_dir=(ctx.paths.meta if ctx is not None else None),
+        agent_name=((ctx.paths.agent_name or None) if ctx is not None else None),
+    )
+    if verdict["warning"]:
+        print(f"[daemon] {verdict['warning']}", file=sys.stderr)
+    if verdict["would_block"]:
+        raise ValueError(verdict["message"])
+
+
 def _assert_depends_on_consistency(goal: Dict[str, Any], *, ctx=None) -> None:
     """Raise ValueError when depends_on is not backed by blocked_by ().
 
@@ -1050,6 +1155,38 @@ def _archived_aspiration_hint(base_dir: Path, asp_id: str) -> str:
     except (OSError, ValueError):
         pass
     return ""
+
+
+#: An aspiration in one of these states is not a filing target, so a refusal never
+#: offers it (the same set the framework's escalation resolver treats as dead).
+_NON_TARGET_ASP_STATUSES = frozenset({"retired", "archived", "completed"})
+_HELD_ASP_HINT_LIMIT = 10
+
+
+def _held_aspiration_ids_hint(items: List[Dict[str, Any]],
+                              limit: int = _HELD_ASP_HINT_LIMIT) -> str:
+    """Error-path-only suffix naming the aspirations this source HOLDS ().
+
+    A caller that names an id its world lacks (a literal copied from a document
+    written for another deployment) was told only which id was missing, so it could
+    not retarget without a second discovery call, and 2 of 13 such refusals on
+    resident worlds were never re-filed. The refusal now carries the live ids,
+    bounded to the first `limit` in file order with the total when there are more.
+    Retired, archived and completed aspirations are left out: a listed id must be
+    one add-goal accepts. Fail-open: an unreadable record returns "" and the
+    refusal keeps its old text.
+    """
+    try:
+        live = [str(a["id"]) for a in items
+                if isinstance(a, dict) and a.get("id")
+                and str(a.get("status") or "").lower() not in _NON_TARGET_ASP_STATUSES
+                and not a.get("archived")]
+    except Exception:
+        return ""
+    if not live:
+        return " -- this source holds no live aspiration."
+    more = f" (first {limit} of {len(live)})" if len(live) > limit else ""
+    return f" -- this source holds: {', '.join(live[:limit])}{more}."
 
 
 def _find_goal(items: List[Dict[str, Any]], goal_id: str) -> Optional[Tuple[int, int, Dict]]:
@@ -2852,10 +2989,125 @@ def _closing_lane_routing(asp, goal) -> Optional[str]:
     return follow_on
 
 
+# ── add-goal idempotent replay ( outcome 2) ───────────────────────
+# A caller that dies mid-call and re-sends the SAME request must get the goal the
+# first call filed, not a second one. The duplication gate cannot promise that:
+# it runs OUTSIDE the file lock (a TOCTOU window by design) and the server is
+# threaded, so two identical requests in flight can both pass it and both write;
+# a re-send after the first lands meets goal_duplication_blocked (a 400 that reads
+# like a failed write, guard-1578) or, under an override, files the twin (rb-12060).
+# So the request itself is the identity: the store, the filing agent and the exact
+# body. Identical requests run one at a time; a success is remembered for
+# _ADD_GOAL_REPLAY_TTL_S and replayed with a warning. Only a 200 is remembered, so
+# a refused call is evaluated afresh. In-memory per daemon: a restart forgets,
+# which only restores today's behavior. Any failure in this layer falls through to
+# the normal call; it never decides whether a request is valid.
+_ADD_GOAL_REPLAY_TTL_S = 600
+_ADD_GOAL_REPLAY_MAX = 256
+_add_goal_replay: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # key -> (monotonic_at, 200 body)
+_add_goal_key_locks: Dict[str, List[Any]] = {}  # key -> [lock, requests holding or waiting]
+_add_goal_guard = threading.Lock()  # guards the two dicts above, never held across a call
+
+
+def _add_goal_replay_key(ctx) -> Optional[str]:
+    try:
+        source = (ctx.query.get("source") or "world").lower()
+        if source not in ("world", "agent"):
+            return None  # the add-goal call itself answers invalid_source
+        live_path, _base = _resolve_paths(ctx, source)
+        h = hashlib.sha256()
+        for part in (str(live_path), (ctx.query.get("asp_id") or "").strip(), source,
+                     _agent_name(ctx) or ""):
+            h.update(part.encode("utf-8", "surrogatepass") + b"\0")
+        h.update(ctx.body or b"")
+        return h.hexdigest()
+    except Exception:  # noqa: BLE001 — see the comment block above
+        return None
+
+
+def _log_add_goal_timing(ctx, marks: List[Tuple[str, float]], resp) -> None:
+    """One stderr line per add-goal call that got past request validation, so the access
+    log's single duration_ms can be split by phase (g-115-6676 outcome 1: the p90 tail
+    of 25-40 s was never decomposed). Each phase value is the time since the previous
+    mark; "lock" is the wait to take the store lock and "write"/"unlock" are where a
+    fenced PUT would show. Telemetry only: it never raises and never touches resp."""
+    import sys
+    try:
+        if len(marks) < 2:
+            return
+        phases = " ".join(f"{name}={at - prev:.2f}"
+                          for (_, prev), (name, at) in zip(marks, marks[1:]))
+        goal_id = ""
+        if resp.status == 200:
+            goal_id = json.loads(resp.body.decode("utf-8")).get("goal_id") or ""
+        print(f"[daemon add_goal] timing status={resp.status} "
+              f"asp={ctx.query.get('asp_id') or ''} goal={goal_id} "
+              f"total={time.monotonic() - marks[0][1]:.2f}s {phases}", file=sys.stderr)
+    except Exception:  # noqa: BLE001 — telemetry must not decide a request
+        pass
+
+
 def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
+    from ..server import Response
+
+    marks: List[Tuple[str, float]] = []
+    key = _add_goal_replay_key(ctx)
+    if key is None:
+        resp = _add_goal_once(ctx, marks)
+        _log_add_goal_timing(ctx, marks, resp)
+        return resp
+    with _add_goal_guard:
+        entry = _add_goal_key_locks.setdefault(key, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            with _add_goal_guard:
+                hit = _add_goal_replay.get(key)
+                age = (time.monotonic() - hit[0]) if hit is not None else None
+                if hit is not None and age > _ADD_GOAL_REPLAY_TTL_S:
+                    del _add_goal_replay[key]
+                    hit = None
+            if hit is not None:
+                body = dict(hit[1])
+                body["idempotent_replay"] = True
+                body["warnings"] = [
+                    f"IDEMPOTENT REPLAY (g-115-6676): an identical add-goal request for "
+                    f"{body.get('aspiration_id')} succeeded {int(age)}s ago as "
+                    f"{body.get('goal_id')}; this call filed NOTHING and returns that "
+                    f"goal. To file a second goal, change the request body."
+                ] + list(body.get("warnings") or [])
+                return Response.json(body)
+            resp = _add_goal_once(ctx, marks)
+            _log_add_goal_timing(ctx, marks, resp)
+            if resp.status == 200:
+                try:
+                    done = json.loads(resp.body.decode("utf-8"))
+                    with _add_goal_guard:
+                        _add_goal_replay[key] = (time.monotonic(), done)
+                        for old in sorted(_add_goal_replay, key=lambda k: _add_goal_replay[k][0])[
+                                :max(0, len(_add_goal_replay) - _ADD_GOAL_REPLAY_MAX)]:
+                            del _add_goal_replay[old]
+                except Exception:  # noqa: BLE001 — remembering is best-effort
+                    pass
+            return resp
+    finally:
+        with _add_goal_guard:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _add_goal_key_locks.pop(key, None)
+
+
+def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
+                   ) -> "Response":  # type: ignore[name-defined]
     import sys  # local-import convention (this module imports sys per-function)
     from ..server import Response
 
+    def _mark(phase: str) -> None:
+        # : phase boundaries for _log_add_goal_timing; a no-op without a list.
+        if marks is not None:
+            marks.append((phase, time.monotonic()))
+
+    _mark("start")
     asp_id = (ctx.query.get("asp_id") or "").strip()
     if not asp_id:
         return Response.error(400, "missing_param", "query parameter 'asp_id' required")
@@ -2996,18 +3248,22 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # window between gate evaluation and the write is accepted (legacy CLI
     # has the same window). ---
     gate_resp, warnings, bulk_audit = _run_add_goal_pipeline(ctx, goal, source)
+    _mark("gate")
     if gate_resp is not None:
         return gate_resp
 
     try:
         with file_locks.locked(live_path):
+            _mark("lock")
             items = _read_jsonl(live_path)
+            _mark("read")
             found = _find_aspiration(items, asp_id)
             if found is None:
                 return Response.error(
                     404, "aspiration_not_found",
                     f"Aspiration {asp_id} not found in {source}"
-                    + _archived_aspiration_hint(base_dir, asp_id))
+                    + _archived_aspiration_hint(base_dir, asp_id)
+                    + _held_aspiration_ids_hint(items))
             asp_idx, asp = found
 
             #  file-time routing check, evaluated INSIDE the lock
@@ -3075,6 +3331,12 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 # a plausible-looking type name that predicate.py cannot dispatch
                 # — the shape of 18 of the 19 invalid checks now in the queue.
                 _assert_no_invalid_checks(goal, ctx=ctx)
+                # Paid-probe cache parity ( / guard-7798): a selector
+                # gate whose command the world registered as paid must carry a
+                # cache_ttl_minutes of at least its floor. The same module is
+                # the CLI half's, and predicate.py applies the floor at
+                # evaluation for goals that never pass this seam.
+                _assert_paid_probes_cached(goal, ctx=ctx)
                 # depends_on/blocked_by parity (). Third instance of
                 # the same CLI-only-check orphaning: a goal carrying depends_on
                 # with no matching blocked_by is invisible to the selector's
@@ -3103,10 +3365,13 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # History snapshot BEFORE write so a daemon crash leaves a
             # recoverable copy.
             history.snapshot(live_path, base_dir, agent, summary=f"add-goal {goal['id']}")
+            _mark("snapshot")
             _atomic_write_jsonl(live_path, items)
+            _mark("write")
             changelog.append(base_dir, agent, live_path, "edit",
                              summary=f"add-goal {goal['id']}",
                              lines_changed=len(items))
+            _mark("changelog")
             # Invalidate while the lock is held — keeps the cache flip inside
             # the same critical section as the write. Out-of-lock invalidate
             # leaves a narrow window where a reader can stat the new mtime,
@@ -3115,6 +3380,7 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
             _jsonl_cache().invalidate(live_path)
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
+    _mark("unlock")
 
     # never-success-without-persistence invariant (): the write above
     # returned without raising, but under own-cloud a bare-locked() write can
@@ -3135,6 +3401,7 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
             500, "write_not_persisted",
             f"add-goal for {goal['id']} did not persist to the authoritative "
             f"store (own-cloud write-loss, g-115-2208); retry the add")
+    _mark("verify")
 
     # Audit bulk override AFTER the goal lands (mirror of add(ctx) and legacy
     # cmd_add_goal's post-write audit ordering — records blast radius only for
@@ -3160,6 +3427,7 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # files a separate Investigate goal in asp-115 if a significant mismatch
     # is detected. Fail-open: returns None on any error.
     routing_audit_investigate_id = _file_routing_audit_investigate(ctx, goal)
+    _mark("audit")
 
     response_body: Dict[str, Any] = {
         "ok": True,
@@ -3644,6 +3912,41 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
 
                 print(f"[daemon] {new['warning']}", file=sys.stderr)
 
+            # Paid-probe cache gate on the same edit ( / guard-7798).
+            # INTRODUCED-ONLY, never retroactive: a defer or release write that
+            # carries the whole verification object over a goal that already holds
+            # an uncached entry must still land. Reuses _pre_goal above, so the
+            # common case costs no second read of the store.
+            _pp = _paid_probe_introduced(
+                _pre_goal, {"verification": value}, meta_dir=ctx.paths.meta,
+                agent_name=ctx.paths.agent_name or None)
+            if _pp["warning"]:
+                import sys  # local-import convention (see _assert_no_prose_drift)
+
+                print(f"[daemon] {_pp['warning']}", file=sys.stderr)
+            if _pp["would_block"]:
+                return Response.error(400, "validation_failed", _pp["message"])
+
+    # fire_when is the other field the selector evaluates on every pass; its edit
+    # gets the same introduced-only check (). Rare field, so it reads for
+    # itself rather than widening the verification block above.
+    if field == "fire_when":
+        try:
+            _fw_found = _find_goal(_read_jsonl(live_path), goal_id)
+        except Exception:
+            _fw_found = None  # fail-open: the in-lock 404 below is authoritative
+        if _fw_found is not None:
+            _pp = _paid_probe_introduced(
+                _fw_found[2]["goals"][_fw_found[1]], {"fire_when": value},
+                meta_dir=ctx.paths.meta, agent_name=ctx.paths.agent_name or None)
+            if _pp["warning"]:
+                import sys  # local-import convention (see _assert_no_prose_drift)
+
+                print(f"[daemon] {_pp['warning']}", file=sys.stderr)
+            if _pp["would_block"]:
+                return Response.error(400, "validation_failed", _pp["message"])
+
+    _cwb_obs = None   # : set in-lock on a real status->completed, recorded post-write
     try:
         with file_locks.locked(live_path):
             items = _read_jsonl(live_path)
@@ -3862,6 +4165,29 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                                      **({"progress_note": companion_progress}
                                         if companion_progress is not None
                                         else {})},
+                        "ledger": _ct_ledger,
+                    }
+
+            # The priority door (): a HIGH priority write on a
+            # candidate takes the §2 candidate -> pending row in this same
+            # locked write (goal-intake-management.md §3a: HIGH is never parked).
+            # The decision is gates.candidate_transition.priority_route. MIRROR
+            # of cmd_update_goal in core/scripts/aspirations.py (guard-742/2323).
+            # The status and the ledger row land with the priority, so a refusal
+            # further down leaves neither.
+            _pr = None
+            if field == "priority":
+                from gates.candidate_transition import (
+                    priority_route as _ct_priority_route,
+                    append_ledger as _ct_ledger)
+                _pr = _ct_priority_route(
+                    goal.get("status"), goal.get("priority"), field, value)
+                if _pr["promote"]:
+                    _ct_row_due = {
+                        "verdict": _pr["verdict"],
+                        "new_status": _pr["status"],
+                        "agent": agent or "unknown",
+                        "evidence": _pr["evidence"],
                         "ledger": _ct_ledger,
                     }
 
@@ -4218,6 +4544,14 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             f"({existing.get('_source')} queue, strategy="
                             f"{existing.get('_match_strategy')}) — "
                             f"idempotent skip; cite it in outcome_note")
+                    elif rw_result.get("candidate_carriers"):
+                        # A cited carrier already exists, in status candidate:
+                        # one promote makes it live, so a twin would duplicate
+                        # it. Mirror of the CLI twin in core/scripts/aspirations.py.
+                        filing_status = (
+                            f"no successor filed — cited carrier(s) "
+                            f"{', '.join(rw_result['candidate_carriers'])} in "
+                            f"status candidate; promote one (see detail)")
                     else:
                         # Target routing: the original goal's own aspiration
                         # first (a residual continues that aspiration's work
@@ -4258,6 +4592,9 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                                 # Fail-open: the refusal still stands; the
                                 # successor is best-effort.
                                 filing_status = f"filing failed: {exc}"
+                    _rw_remedy = _rw_candidate_remedy(rw_result, source)
+                    _rw_remedy_tail = (f" Or: {_rw_remedy}."
+                                       if _rw_remedy else "")
                     return Response.json({
                         "error": "residual_work_blocked",
                         "gate": "residual-work-gate",
@@ -4279,8 +4616,22 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             f"{filed_successor_id or 'g-NNN-NN'}'), "
                             f"record an explicit owner decline, or pass "
                             f"--override-residual \"<justification>\" "
-                            f"(audited to residual-work-overrides.jsonl)."),
+                            f"(audited to residual-work-overrides.jsonl)."
+                            f"{_rw_remedy_tail}"),
                     }, status=400)
+
+            # Closure would-block observation (). REPORT ONLY: it
+            # computes what a closure-evidence gate would decide for this close
+            # and stashes it; nothing below reads it to refuse, and the row is
+            # written after the store write persisted (see the record site). It
+            # sits after every completion refusal above so only closes that go
+            # through are counted, and before step 9 pops the claim the
+            # population is read from. A transition only: a repeat status write
+            # on an already-completed goal is not a close (recurring goals were
+            # refused above, so this is the one-shot close).
+            if (field == "status" and value == "completed"
+                    and goal.get("status") != "completed"):
+                _cwb_obs = _cwb_observe(ctx, goal, _CWB_PATH_UPDATE_GOAL)
 
             # === Pre-mutation advisories (PR 7h) ===
             # Read pre-update state for advisories whose result depends on
@@ -4391,6 +4742,17 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             _prev_interval_hours = goal.get("interval_hours")
 
             goal[field] = value
+            if _pr is not None and _pr["promote"]:
+                # The priority door (), the other half of the gate
+                # block above: the status rides the priority write. Tell the
+                # writer, because a priority raise that unparks its goal is an
+                # effect the caller did not ask for by name (guard-5957).
+                goal["status"] = _pr["status"]
+                warnings.append(
+                    f"{goal_id}: priority {value} on a candidate also promoted it "
+                    f"candidate -> {_pr['status']} (goal-intake-management.md §3a: "
+                    f"HIGH is never parked; ledger verdict {_pr['verdict']}, "
+                    f"promoted_by {_pr['evidence']['promoted_by']})")
             # asp is items[asp_idx] (same dict reference); mutation above
             # already persists. No rebind needed.
 
@@ -4727,7 +5089,9 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                               + ("+outcome_note" if companion_note is not None
                                  else "")
                               + ("+progress_note"
-                                 if companion_progress is not None else ""))
+                                 if companion_progress is not None else "")
+                              + ("+promote"
+                                 if _pr is not None and _pr["promote"] else ""))
             history.snapshot(live_path, base_dir, agent,
                              summary=_write_summary)
             _atomic_write_jsonl(live_path, items)
@@ -4771,8 +5135,13 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     # iteration, not 7h later at the next re-sync. Conservative fail-open
     # (see _verify_transition_persisted): a real success can never become a
     # false failure.
-    if field in _CRITICAL_TRANSITION_FIELDS:
+    # : a priority write that carried the candidate -> pending promote
+    # is a status transition too, so the status is verified like one.
+    _promoted = _pr is not None and _pr["promote"]
+    if field in _CRITICAL_TRANSITION_FIELDS or _promoted:
         expected = {field: goal.get(field)}
+        if _promoted:
+            expected["status"] = goal.get("status")
         if field == "status" and value in _TERMINAL_GOAL_STATUSES:
             expected["claimed_by"] = None  # step 9 popped the claim in-lock
         _ok, _mm = _verify_transition_persisted(live_path, asp["id"], goal_id,
@@ -4789,6 +5158,12 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 f"update-goal {goal_id} {field} did not persist to the "
                 f"authoritative store (own-cloud write-loss, g-115-2429); "
                 f"retry the update [{_detail}]")
+
+    # Closure would-block row (). After the transition persisted and
+    # read back, outside the aspirations lock: a refused, failed or lost close
+    # has no row, and the log append never holds the store.
+    if _cwb_obs is not None:
+        _cwb_record(ctx, goal_id, _cwb_obs)
 
     # === PR 7i post-lock E9 skip observation ===
     # Fires AFTER the lock releases so the wm-append doesn't hold
@@ -6055,6 +6430,7 @@ def complete_by(ctx):
     now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     warnings: List[str] = []
 
+    _cwb_obs = None   # : set in-lock on a real close, recorded post-write
     try:
         with file_locks.locked(live_path):
             items = _read_jsonl(live_path)
@@ -6089,6 +6465,15 @@ def complete_by(ctx):
                 print(f"[daemon complete-by] NON-HOLDER: {nonholder_warning}",
                       file=sys.stderr)
 
+            # Closure would-block observation (). REPORT ONLY, and
+            # read before either branch pops the claim. complete-by has NO
+            # closure gate: its one-shot branch sets status=completed outright.
+            # A recurring call is one cycle close. A one-shot call on a goal that
+            # is already completed is the reducer's attribution re-call after
+            # update-goal closed it (see the team-state note below), not a close.
+            if goal.get("recurring") or goal.get("status") != "completed":
+                _cwb_obs = _cwb_observe(ctx, goal, _CWB_PATH_COMPLETE_BY)
+
             if goal.get("recurring"):
                 # Recurring: cycle back to pending, update tracking fields.
                 goal.pop("claimed_by", None)
@@ -6119,6 +6504,19 @@ def complete_by(ctx):
 
                 goal["lastAchievedAt"] = now
                 goal["achievedCount"] = goal.get("achievedCount", 0) + 1
+
+                # : the cycle this stamp records IS the run a
+                # dependency pull asked for, so retire the pull in the SAME
+                # write that stamps it. recurring-close.sh clears it as the LAST
+                # write of a close, after four phases: 4m19s on 2026-09-23
+                # (, from the closer's own log), and for that whole window
+                # the goal read "just achieved" AND "still pulled". A live signal
+                # admits a goal regardless of schedule, so a second run was one
+                # selection away. Null, never key removal (: a removal
+                # is resurrected by the cross-box merge). Gated, so a goal with
+                # no signal gains no key (absence stays the no-op path).
+                if goal.get("pull_signal") is not None:
+                    goal["pull_signal"] = None
 
                 # Streak reset: missed interval (>streak_mult x) resets to 1.
                 # streak_mult lives in core/config/aspirations.yaml
@@ -6236,6 +6634,11 @@ def complete_by(ctx):
             f"complete-by for {goal_id} did not persist to the "
             f"authoritative store (own-cloud write-loss, g-115-2429); "
             f"retry the completion [{_cb_detail}]")
+
+    # Closure would-block row (): the completion persisted and read
+    # back, outside the aspirations lock. See the update_goal record site.
+    if _cwb_obs is not None:
+        _cwb_record(ctx, goal_id, _cwb_obs)
 
     # Team-state cross-write AFTER aspirations lock released.
     #
@@ -9689,6 +10092,7 @@ def _validate_aspiration(asp: Dict[str, Any], *, auto_id: bool = False) -> None:
         # validator); telemetry falls back to the module-default meta_dir.
         _assert_no_prose_drift(goal)
         _assert_no_invalid_checks(goal)  # , same ADD-path parity
+        _assert_paid_probes_cached(goal)  #  / guard-7798, same ADD-path parity
         _assert_depends_on_consistency(goal)  # , same ADD-path parity
         _assert_intended_agent_vocab(goal)  # selection-stack review 2026-08-21, same ADD-path parity
         _assert_capability_vocab(goal)  # , same ADD-path parity
@@ -10664,6 +11068,10 @@ def update_goal_fields(ctx) -> "Response":  # type: ignore[name-defined]
                        f"not read back as written from the authoritative store "
                        f"[{detail}]; retry the update"),
             "unwritten": unwritten}, status=500)
+
+    # : the outcome_class stamp a close writes AFTER its status commit,
+    # so the close row (written at the status write) can be joined to it.
+    _cwb_record_outcome_class(ctx, goal_id, goal, fields)
 
     return Response.json({"ok": True, "goal_id": goal_id, "aspiration_id": asp["id"],
                           "source": source, "fields": list(fields), "goal": goal})

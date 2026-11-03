@@ -640,36 +640,35 @@ keep-safe release conditions, holder-liveness independence):
 `core/config/rationale/abandoned-claim-lane.md`
 
 ```
-# 0.5b.23 abandoned-claim-check — a goal sitting status=in-progress with
-# claimed_by set while NO in-flight row of EITHER shape names it. The population
-# falls BETWEEN the three existing claim tools, so none of them reports it:
-# clear-stale-claims is terminal-only, claim-liveness-check asks "is this claim
-# still MINE", claim-integrity-check asks about field damage (guard-6002).
+# 0.5b.23 abandoned-claim-check — a goal status=in-progress with claimed_by set
+# while NO in-flight row of EITHER shape names it. clear-stale-claims,
+# claim-liveness-check and claim-integrity-check cannot see it (guard-6002).
 Bash: decision=$(bash core/scripts/aspirations-precheck-budget-meter.sh check abandoned-claim-check)
 Bash: bash core/scripts/abandoned-claim-check.sh --json
-# THE `.sh` IS LOAD-BEARING, not a style preference (guard-3864, g-115-6188):
-# only the wrapper sources _paths.sh, reads team-state through
-# team-state-read.sh, and passes --authoritative. A bare
-# `py -3 core/scripts/abandoned-claim-check.py` reads whatever file it is handed
-# — and under own-cloud the local tree is a read-through cache (guard-980), so a
-# thin mirror shows ZERO in-flight rows: the whole fleet reads as abandoned.
+# THE `.sh` IS LOAD-BEARING (guard-3864, g-115-6188): only the wrapper reads
+# team-state authoritatively and passes --authoritative. A bare `py -3` of the
+# .py reads a mirror (guard-980), shows ZERO in-flight rows, and reads the whole
+# fleet as abandoned.
 IF the wrapper failed OR scanned_goals == 0: surface UNRELIABLE and STOP — a
    zero over an unread population is not a measurement (rb-245, guard-2298).
 ALWAYS report claimed_in_progress and in_flight_rows BESIDE abandoned_count:
    "1 of 1 scanned" and "1 of 400 scanned" are different findings (guard-3830).
 IF authoritative is false: report, release NOTHING — the read was a mirror.
-ELIF abandoned_count == 0: continue silently to Phase 0.5c.
+ELIF abandoned_count == 0 AND dead_holder_count == 0: continue silently to Phase 0.5c.
 ELSE: surface each row with claimed_by, age_minutes and hold_reasons.
    REPORT-ONLY from this lane. `--apply` exists on the wrapper and is
    deliberately NOT invoked here (guard-4000 keep-safe): releasing a partner's
    live claim is the exact failure this detector exists to avoid causing.
    Route by lane (guard-1007) — the HOLDER releases its own claim, or file ONE
    consolidated Investigate naming the ids.
-# Holder liveness is INPUT TO DISPOSITION, NEVER TO DETECTION: the first live
-# run found a 62h-old abandoned claim, its holder alive 4 minutes earlier
-# (own writer, not guard-3604's case): alive AND abandoned, which a liveness
-# gate misses. `--apply` honours it (g-115-12932): a fresh holder
-# carrier makes the row `hold`, never RELEASABLE (`carrier_held`).
+   dead_holders[] (g-115-10920) are the OTHER class: a row still names the claim
+   but the holder's carrier, read from the store of record, says the Body is
+   gone. A LEAD, not a finding: corroborate (the legs each row prints), then
+   evict with body-claims-release.py. Report dead_holder_examined and
+   dead_holder_unread BESIDE the count; unread means "not judged", never "alive".
+# Holder liveness is INPUT TO DISPOSITION, NEVER TO DETECTION (a 62h-old
+# abandoned claim, its holder alive 4m earlier): `--apply` honours it
+# (g-115-12932), a fresh carrier makes the row `hold`, never RELEASABLE.
 ```
 
 ## Phase 0.5c

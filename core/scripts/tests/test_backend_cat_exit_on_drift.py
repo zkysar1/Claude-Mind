@@ -40,7 +40,7 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "core" / "scripts" / "backend-cat.sh"
 
 
-def _run(*args, backend="local"):
+def _run(*args, backend="local", **env):
     # BASH, never a bare "bash" argv[0] (guard-580: resolves to System32 WSL on
     # win32 and can hang forever). .as_posix(), never str(Path) — bash silently
     # strips the backslashes of a str(WindowsPath) (guard-581).
@@ -49,7 +49,7 @@ def _run(*args, backend="local"):
         cwd=str(REPO),
         capture_output=True,
         text=True,
-        env={**os.environ, "STORAGE_BACKEND": backend},
+        env={**os.environ, "STORAGE_BACKEND": backend, **env},
     )
 
 
@@ -91,6 +91,16 @@ def test_local_backend_exits_zero_under_the_flag():
     decline, which is why it is 0 and not 4."""
     r = _run("head", "CLAUDE.md", "--exit-on-drift")
     assert r.returncode == 0
+    assert "the file IS the store" in r.stdout
+
+
+def test_a_stdout_that_cannot_encode_the_verdict_line_keeps_the_answer():
+    """ F10. The verdict lines carry an em dash, and a strict print
+    of one to an ASCII stdout raised: here, outside any try, as a traceback and
+    rc 1 where the answer is 0. The own-cloud half (a match turned into rc 4) is
+    pinned in test_backend_cat_baseline_leg.py."""
+    r = _run("head", "CLAUDE.md", "--exit-on-drift", PYTHONIOENCODING="ascii")
+    assert r.returncode == 0, r.stderr
     assert "the file IS the store" in r.stdout
 
 

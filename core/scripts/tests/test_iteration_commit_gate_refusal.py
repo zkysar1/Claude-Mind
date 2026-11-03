@@ -404,13 +404,19 @@ def _run_push_streak(repo: Path, agent: str):
     )
 
 
-def _force_staged_defer(tmp_path: Path, staged_rel: str):
+def _force_staged_defer(tmp_path: Path, staged_rel: str, refuse_own_commit: bool = False):
     """Make A BEHIND origin with a staged entry the incoming merge ALSO touches.
 
     The overlap is load-bearing and was wrong in the first draft: a staged path
     the merge does not touch merges cleanly, the self-heal never runs, and no
     streak fires — the harness then proves nothing while looking like it ran.
-    Mirrors test_selfheal_staged_crossagent_defers_guard741's shape."""
+    Mirrors test_selfheal_staged_crossagent_defers_guard741's shape.
+
+    refuse_own_commit (g-115-9626): the self-heal COMMITS a staged entry in the
+    agent's own namespace, so such an entry defers only when that commit is
+    refused — the pre-commit hook installed here is that refusal, the cause the
+    measured stranding actually had. A partner's entry needs no hook: guard-741
+    defers on it unconditionally."""
     origin, a = _clone_pair_local(tmp_path)
     # seed the contested path so BOTH clones share a base for it
     p = a / staged_rel
@@ -434,6 +440,10 @@ def _force_staged_defer(tmp_path: Path, staged_rel: str):
     # self-heal sees a staged entry not identical to HEAD -> guard-741 defer.
     p.write_text("staged-locally\n")
     _git(a, "add", staged_rel)
+    if refuse_own_commit:
+        hook = a / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\necho REFUSED-BY-TEST-HOOK >&2\nexit 1\n")
+        hook.chmod(0o755)
     return a
 
 
@@ -443,7 +453,7 @@ def test_streak_evidence_reports_a_self_only_staged_set():
     blocking everything' and the reader was sent into partner forensics."""
     PROJECT_TMP.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
-        a = _force_staged_defer(Path(td), "agents/alpha/notes.txt")
+        a = _force_staged_defer(Path(td), "agents/alpha/notes.txt", refuse_own_commit=True)
         r = _run_push_streak(a, "alpha")
         out = r.stderr
         assert "staged-set evidence" in out, out
@@ -470,7 +480,7 @@ def test_streak_cause_list_names_a_refused_commit():
     actual cause of the measured stranding and was not among the three named."""
     PROJECT_TMP.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
-        a = _force_staged_defer(Path(td), "agents/alpha/notes.txt")
+        a = _force_staged_defer(Path(td), "agents/alpha/notes.txt", refuse_own_commit=True)
         r = _run_push_streak(a, "alpha")
         out = r.stderr
         assert "INTEGRATE-DEFER STREAK" in out, out
@@ -483,7 +493,7 @@ def test_streak_evidence_surfaces_the_refusal_signal_when_present():
     leaves behind is what turns the streak message from a guess into a pointer."""
     PROJECT_TMP.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
-        a = _force_staged_defer(Path(td), "agents/alpha/notes.txt")
+        a = _force_staged_defer(Path(td), "agents/alpha/notes.txt", refuse_own_commit=True)
         sess = a / "agents" / "alpha" / "session"
         sess.mkdir(parents=True, exist_ok=True)
         (sess / "commit-refused.json").write_text(

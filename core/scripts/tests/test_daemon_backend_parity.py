@@ -10,7 +10,7 @@ shared-daemon storage-backend incident class (core/scripts/daemon-backend-parity
             that let it stand in for the file would fail the PASS case below.
   launcher  the verdict and exit-code plumbing over canned pytest output. The scrub
             itself is pinned by test_daemon_start_env_scrub.py, which this probe
-            runs for real; re-running three launcher spawns here would triple that.
+            runs for real; re-running its launcher spawns here would multiply that.
 
 The N/A branches are tested as hard as the FAIL one: an N/A that fires when it should
 not reads as a quiet box, which is the failure this probe exists to end.
@@ -191,21 +191,47 @@ def _run_launcher(monkeypatch, capsys, stdout=None, raises=None):
 
 ALL_GREEN = dict(test_pytest_parent_scrubs_storage_config="PASSED",
                  test_shared_daemon_hatch_does_not_lift_the_scrub="PASSED",
-                 test_operator_launch_is_not_scrubbed="PASSED")
+                 test_shared_daemon_spawn_is_scrubbed_without_a_pytest_parent="PASSED",
+                 test_keep_env_keeps_the_callers_environment_on_the_shared_runtime="PASSED",
+                 test_keep_env_does_not_lift_the_scrub_for_a_pytest_parent="PASSED")
 
 
-def test_launcher_green_run_passes_and_names_every_open_caller(monkeypatch, capsys):
+def test_launcher_verdict_tests_are_exactly_the_pinned_set():
+    assert set(PARITY.VERDICT_TESTS) == set(ALL_GREEN), (
+        "VERDICT_TESTS and the canned green run drifted apart - a verdict test was added, "
+        "renamed or dropped on one side only")
+
+
+def test_launcher_green_run_passes_with_no_open_claim(monkeypatch, capsys):
+    """ landed: the scrub covers the shared daemon for every caller, so the probe
+    no longer lists callers it does not cover."""
     rc, out = _run_launcher(monkeypatch, capsys, _pytest_output(**ALL_GREEN))
     assert rc == 0 and out.startswith("PASS:"), out
-    assert "OPEN:" in out and "g-115-13498" in out
-    for path in PARITY.AUTOMATED_CALLERS:
-        assert path in out, f"{path} not named in the OPEN line"
+    assert "OPEN:" not in out and "INFO:" not in out, out
 
 
 def test_launcher_scrub_regression_is_a_fail(monkeypatch, capsys):
     broken = dict(ALL_GREEN, test_shared_daemon_hatch_does_not_lift_the_scrub="FAILED")
     rc, out = _run_launcher(monkeypatch, capsys, _pytest_output(**broken))
-    assert rc == 1 and out.startswith("FAIL:") and "g-115-8604 regressed" in out, out
+    assert rc == 1 and out.startswith("FAIL:") and "regressed" in out, out
+
+
+def test_launcher_shared_runtime_regression_is_a_fail(monkeypatch, capsys):
+    """The 2026-10-28 shape (no pytest parent, the shared daemon) is a verdict test, not a
+    control: its failure is a FAIL whatever the isolated-runtime tests say."""
+    broken = dict(ALL_GREEN, test_shared_daemon_spawn_is_scrubbed_without_a_pytest_parent="FAILED")
+    rc, out = _run_launcher(monkeypatch, capsys, _pytest_output(**broken))
+    assert rc == 1 and out.startswith("FAIL:") and "g-115-13498 regressed" in out, out
+    assert "test_shared_daemon_spawn_is_scrubbed_without_a_pytest_parent" in out
+
+
+def test_launcher_missing_keep_env_control_is_a_fail_not_a_pass(monkeypatch, capsys):
+    """The --keep-env controls bound the fix from the other side; a renamed or deleted
+    one must not read as a clean launcher."""
+    partial = {k: v for k, v in ALL_GREEN.items()
+               if k != "test_keep_env_keeps_the_callers_environment_on_the_shared_runtime"}
+    rc, out = _run_launcher(monkeypatch, capsys, _pytest_output(**partial))
+    assert rc == 1 and "did not run" in out, out
 
 
 def test_launcher_missing_pinning_test_is_a_fail_not_a_pass(monkeypatch, capsys):
@@ -225,47 +251,6 @@ def test_launcher_timeout_is_a_fail(monkeypatch, capsys):
     assert rc == 1 and out.startswith("FAIL:") and "unverified" in out, out
 
 
-def test_launcher_control_flip_is_info_not_fail(monkeypatch, capsys):
-    """ landing flips the negative control; the verdict must stay a PASS."""
-    flipped = dict(ALL_GREEN, test_operator_launch_is_not_scrubbed="FAILED")
-    rc, out = _run_launcher(monkeypatch, capsys, _pytest_output(**flipped))
-    assert rc == 0 and out.startswith("PASS:"), out
-    assert "INFO:" in out and "OPEN:" not in out, out
-
-
-def test_launcher_open_line_retires_when_the_scrub_guard_is_rewritten(monkeypatch, capsys):
-    """The control runs against an isolated RUNTIME_DIR, so a fix that scrubs only a
-    spawn of the SHARED daemon leaves it green. The guard line is what retires OPEN."""
-    monkeypatch.setattr(PARITY, "GAP_SHAPE", 'if [ -z "${RUNTIME_DIR:-}" ]; then daemon_scrub_inherited_env; fi')
-    rc, out = _run_launcher(monkeypatch, capsys, _pytest_output(**ALL_GREEN))
-    assert rc == 0 and out.startswith("PASS:"), out
-    assert "INFO:" in out and "gone" in out and "OPEN:" not in out, out
-
-
-def test_gap_shape_is_the_line_the_launcher_carries():
-    """DELIBERATE TRIPWIRE for . While the launcher scrubs only a pytest
-    parent, the probe reports OPEN. The fix has to rewrite this line; when this test
-    fails, retire the OPEN line, GAP_SHAPE and AUTOMATED_CALLERS in
-    daemon-backend-parity.py in the same change."""
-    assert PARITY.GAP_SHAPE in PARITY._text(REPO / PARITY.LAUNCHER)
-
-
 def test_parse_outcomes_reads_failed_lines_that_carry_a_message():
     out = f"FAILED {TESTS}::test_a - AssertionError: boom\nPASSED {TESTS}::test_b\nERROR {TESTS}::test_c\n"
     assert PARITY.parse_outcomes(out) == {"test_a": "FAILED", "test_b": "PASSED", "test_c": "ERROR"}
-
-
-# --- the caller table is read, not assumed ---------------------------------------
-
-@pytest.mark.parametrize("path", sorted(PARITY.AUTOMATED_CALLERS))
-def test_every_named_automated_caller_invokes_the_launcher(path):
-    assert PARITY.invokes_launcher(REPO / path), f"{path} no longer calls mind-api-start.sh"
-
-
-def test_a_message_only_mention_is_not_a_caller():
-    """owncloud-pull.sh prints the restart command in an error message and never runs
-    it: the 2026-10-28 scope note on g-115-8616 listed it as a caller, and it is not one."""
-    pull = REPO / "core" / "scripts" / "owncloud-pull.sh"
-    assert "mind-api-start.sh" in pull.read_text(encoding="utf-8"), "positive control: it IS mentioned"
-    assert not PARITY.invokes_launcher(pull)
-    assert not PARITY.invokes_launcher(REPO / "core" / "scripts" / "no-such-file.sh")

@@ -838,11 +838,11 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
 
 8.7. User Goal Recap (skip in stop_mode):
    IF stop_mode != true:
-     Bash: load-aspirations-compact.sh → IF path returned: Read it
-     (compact aspirations now in context for user goal recap)
-     Filter goals where participants contains "user" and status != "completed"
+     Bash: open-user-goals.sh
+     (open goals with "user" in participants, from the LIVE store; the compact summary is
+      bounded and hides most of them, g-115-13848. First line = the count N)
 
-     IF any user goals exist:
+     IF N > 0:
        Output visible recap:
        "═══ USER ACTION ITEMS ══════════════════════
        {N} goals waiting for your input:

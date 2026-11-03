@@ -151,6 +151,12 @@ def read_goal(src_file: str, goal_id: str) -> dict | None:
 def main() -> int:
     """Emit `field<TAB>value` lines for the caller to write. rc=1 = emit nothing.
 
+    A goal that carries a pull_signal also gets `pull_signal<TAB>null` (g-115-10669):
+    recurring-close.sh clears the signal in the same write as its counters and this
+    path never reaches that write, so a goal a worker closed here stayed admitted to
+    the pool on the signal until max_age_hours. Not arithmetic, so it is not in
+    compute() or TALLY_FIELDS. Null, never key removal (g-115-6590).
+
     Fail-open by contract: every failure path prints a reason to stderr and
     returns 1 with NO field lines, so a caller that writes whatever it receives
     performs zero writes and the close proceeds. The tally is detection
@@ -193,6 +199,8 @@ def main() -> int:
 
     for field, value in compute(goal, outcome, outcome_origin, now).items():
         print(f"{field}\t{value}")
+    if goal.get("pull_signal") is not None:
+        print("pull_signal\tnull")
     return 0
 
 

@@ -16,7 +16,17 @@ import pytest
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent))
 
+import notification_routing_gate as _nrg  # noqa: E402
 from notification_routing_gate import decide, SEND, SUPPRESS  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _core_policy_only(monkeypatch):
+    """These tests pin the CORE policy. decide() also reads the box's world overlay
+    (notification-routing-overlay.yaml, g-115-11003), and a deployed overlay is meant to flip verdicts, so
+    without this a world that carries one would turn the core pins red. The overlay is pinned in
+    test_notification_routing_overlay.py."""
+    monkeypatch.setattr(_nrg, "_load_overlay", lambda: ((), []))
 
 
 # --------------------------------------------------------------------------- #
@@ -96,6 +106,38 @@ def test_reply_is_not_a_bypass_of_the_status_categories():
 def test_human_only_override_sends_even_on_a_suppressed_category(body, label):
     verdict, reason, _dest = decide("blocker", "subject", body)
     assert verdict == SEND, f"{label} must reach the user: {reason}"
+
+
+@pytest.mark.parametrize("body", [
+    # The sentence from the incident (): an `info` notification asking
+    # the owner to revoke a legacy key was SUPPRESSED because `key\b` does not
+    # match inside 'keys', and the only human-only action in it was invisible.
+    "please revoke the legacy user API keys at platform.openai.com/api-keys",
+    "needs two new API keys from you",
+    "the legacy api-keys need revoking by you",
+])
+def test_plural_api_keys_is_a_credential_request(body):
+    """Both plural spellings reach the owner, under the empty subject the
+    incident used. The singular row in the table above is the positive control
+    for the class; this pins the part the singular-only pattern could not see."""
+    verdict, reason, dest = decide("info", "", body)
+    assert verdict == SEND, f"{body!r} must reach the user: {reason}"
+    assert dest is None
+    assert "credential grant" in reason, reason
+
+
+@pytest.mark.parametrize("body", [
+    "rebuilt 3 cache keys after the retry loop, no action needed",
+    "sort key collision resolved by the retry loop",
+    "primary keys re-indexed, nothing for you to do",
+])
+def test_bare_key_is_not_a_credential_request(body):
+    """The hazard the goal names: the fix is `keys?` on the `api` compound, NOT a
+    bare `key`. A bare `key` would un-suppress fleet-handleable status reports,
+    which the 2026-08-10 directive says the owner does not want to read."""
+    verdict, reason, dest = decide("info", "routine sweep", body)
+    assert verdict == SUPPRESS, f"{body!r} should stay fleet-side: {reason}"
+    assert dest
 
 
 def test_captcha_is_human_only_and_names_its_class():

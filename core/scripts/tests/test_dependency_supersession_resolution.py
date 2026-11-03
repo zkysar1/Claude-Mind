@@ -486,12 +486,19 @@ def test_every_done_ids_build_site_is_expanded():
     Counting rather than pattern-matching one known site is deliberate — a
     FOURTH build site added later fails here instead of silently inheriting
     the old semantics.
+
+    RE-PINNED (g-115-8300, via g-115-13107's check). The three sites used to
+    build the sets inline (`global_done_ids = set()`, `global_done_ids_retry =
+    set()`); they now call the one builder `global_goal_id_sets(` (the select
+    pass, its all-blocked retry, and `blocked`), so the old anchors matched
+    nothing and this test read 0-of-3 red while the invariant still held. The
+    count is the same three; only the anchor moved.
     """
     path = os.path.join(os.path.dirname(__file__), "..", "goal-selector.py")
     with open(path, encoding="utf-8") as fh:
         src = fh.read()
-    builds = src.count("global_done_ids = set()") + \
-        src.count("global_done_ids_retry = set()")
+    builds = src.count("global_goal_id_sets(") - \
+        src.count("def global_goal_id_sets(")
     calls = src.count("expand_done_ids_via_supersession(") - \
         src.count("def expand_done_ids_via_supersession(")
     assert builds == 3, f"build sites moved: found {builds}, expected 3"

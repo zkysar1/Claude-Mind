@@ -157,8 +157,9 @@ def _build_backend(bucket: str, region: str):
     are never touched by an enumeration -- per g-372-01 the endpoint override is
     S3-only -- so the table names need only be syntactically present."""
     import owncloud_backend as ob
+    from storage_backend import require_environment_id
     return ob.OwnCloudBackend(
-        env_id=os.environ.get("ENVIRONMENT_ID", "ayoai-mind"),
+        env_id=require_environment_id(),
         bucket=bucket,
         lock_table=os.environ.get("STORAGE_DDB_LOCK_TABLE", "unused-by-enumerate"),
         sessions_table=os.environ.get("STORAGE_DDB_SESSIONS_TABLE",

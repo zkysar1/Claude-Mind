@@ -38,9 +38,15 @@ changing either.
   `test_hook_stdin_timeout_ordering.py` resolves 28 of 28 hook scripts through it
   and 3 without. 13 deliberate mutations of the accessor and of two repointed
   readers each turn a named test red.
-- **Not applied:** `.claude/settings.json` is unchanged and
-  `core/config/hook-registry.json` does not exist, so no live call reaches the
-  dispatcher.
+- **Applied 2026-11-01 (g-115-13503):** merge 23b02087f5 put the two dispatcher
+  slots and the nine kept ones in `.claude/settings.json` and the other 92 hooks
+  in `core/config/hook-registry.json` (md5 a953e333ec9da353e2f0a9c34121a38d;
+  settings.json md5 df273d78dc02563c6ea9a779b62f5d95), both byte-identical to a
+  fresh `hook_registry.py candidate` build from the per-slot list. A live Claude
+  Code 2.1.287 session took the change at its next tool call
+  (`promotion-runbook.md` Phase 6). `hook_registry.py check` rebuilds from
+  settings.json and never opens the registry file, so its zero is no evidence
+  about an installed one (Known gaps).
 - **Not established:** see Known gaps. The lab used scripted children, not the
   91 live hooks. The premise above was not reproduced: the dispatcher cost 53 to
   85 ms MORE per call than 25 separate slots (a single-call run and two 120-call
@@ -178,7 +184,26 @@ which hooks are registered, for which tool, or which scripts they run reads
   the Zak-Code settings file, which carries a non-tool event. The scan sees a
   Python file that writes the name `settings.json` in its text. It does not see a
   reader that builds the name from pieces or imports the path, a shell reader, or
-  prose.
+  prose. Nor does it see a reader that never parses the `hooks` key and searches the
+  whole file as text: `test_bare_bash_authoring_gate_telemetry.py` looked for its
+  gate's name in `json.dumps(settings)`, passed the scan, and went red on the pair
+  tree (2026-11-01: one red in the 1593 tests of the 62 files that name settings.json
+  or a hook; repointed). What catches that shape is running those files on a pair tree.
+- **A test that builds a pair from the tree's own list starts from the accessor.** The
+  builder refuses an installed pair, so a test that feeds it the tree's settings.json
+  takes `effective_settings(...)` of the file first: the file itself while it is
+  per-slot, the reconstruction once the pair is installed. `_live_settings()` in
+  `test_hook_dispatcher.py` is that start, and the stdin-timeout grants test and the
+  scripts-referenced gate's live-settings test take the same one. Measured 2026-10-31
+  on a worktree of main with the pair installed (settings.json from `candidate`, the
+  registry at `core/config/hook-registry.json`): 12 tests in 21 hook-related files were
+  red before this (10 in `test_hook_dispatcher.py` and the two just named), 0 after,
+  with 911 collected both times (908 passed, 3 skipped for want of a Zak-Code checkout)
+  on the pair tree and on the per-slot tree. An accessor that returns its input turns 16
+  of the 79 tests in those three files red on the pair tree, and one that drops the
+  registry's blocks turns 7 red. Take the view before a test spoils
+  `HOOK_DISPATCHER_REGISTRY`: on a pair the view reads the registry. Who adds a hook
+  after the install still has no per-slot file to start from (Known gaps).
 
 ## One call
 
@@ -422,7 +447,11 @@ deterministic one (differences 1 to 3 above).
 - There is no checker for an INSTALLED pair beyond the shape rules, and where the
   per-slot source lives once the pair is installed is open. A hook added to
   settings.json by hand after the install is an ordinary slot and defeats the
-  purpose; nothing flags it yet.
+  purpose; nothing flags it yet. A settings.json that names the dispatcher slot
+  while the registry is missing or stale fails open on every registry hook, and
+  `check` does not see it: it rebuilds from settings.json and never opens the
+  registry file (negative control 2026-11-01: a registry missing one hook still
+  read findings 0). Owner: g-115-13965.
 - Readers of the hook list, separated 2026-10-29 by scanning the 3256 Python files
   under `core/` and `mind_api/`: 17 name settings.json and parse its `hooks` key. 13
   read through the accessor (the gate and 12 tests, one of them
@@ -445,10 +474,13 @@ list, which are repointed and must stay so before any install (Reading the hook
 list). Delivered 2026-10-30: one Claude Code
 Body ran the dispatcher for a day beside a per-slot Body (Status, "Pilot day"),
 and the result with its recommendation went to the owner through the
-fleet-manager seat. Open on the goal: the owner's go/no-go, and on a go the
-dev → staging → production promotion (`promotion-cycle.md`) with a Zak-Code
-resident verified running it. A hook-definition change is the one
-promotion that needs resident restarts (`promotion-cycle.md` rule 5).
+fleet-manager seat; the owner's go came 2026-11-01 and the pair landed the same
+day (Status). Open on the goal: the full suite on the landed head, the
+promotion (the versioned train delivers; the verifier checks settings.json, the
+registry and the engine files together at each target HEAD), a Zak-Code
+resident verified running it, and the slope re-measure. The restart fallback of
+`promotion-cycle.md` rule 5 is for a harness build that does not re-read the
+hook list mid-session (`promotion-runbook.md` Phase 6).
 
 The pilot's measure is the slope of the Bash floor over the whole day on both
 Bodies, with the real hooks, not a daily median: the dispatcher's fixed cost per

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from _abandoned_claim import (  # noqa: E402
     find_abandoned,
+    find_dead_holders,
     held_goal_ids,
 )
 
@@ -461,10 +462,10 @@ def test_the_production_reader_speaks_the_predicates_vocabulary(tmp_path, monkey
         assert (row["carrier"]["verdict"], row["releasable"]) == (verdict, releasable), body
 
 
-def _run_cli(tmp_path, monkeypatch, capsys, goals, reader, *extra):
+def _run_cli(tmp_path, monkeypatch, capsys, goals, reader, *extra, team_state=None):
     goals_file, ts_file = tmp_path / "goals.json", tmp_path / "ts.json"
     goals_file.write_text(json.dumps(goals), encoding="utf-8")
-    ts_file.write_text(json.dumps(_team_state(alpha={})), encoding="utf-8")
+    ts_file.write_text(json.dumps(team_state or _team_state(alpha={})), encoding="utf-8")
     monkeypatch.setattr(cli, "_carrier_reader", lambda: reader)
     monkeypatch.setattr(sys, "argv", ["abandoned-claim-check.py", "--goals", str(goals_file),
                                       "--team-state", str(ts_file), "--authoritative", *extra])
@@ -535,3 +536,194 @@ def test_the_wrapper_counts_five_conditions_and_the_release_reason_names_the_fif
     assert "nothing met all five keep-safe conditions" in src
     assert "nothing met all four" not in src
     assert "body-heartbeat carrier does not read live" in src
+
+
+# ---- : the second class - the in-flight row OUTLIVES its holder ---------
+#
+# THE DEFECT. find_abandoned skips any goal an in-flight row names, and a dead Body's
+# `in_flight_bodies` row persists until someone reaps it (the reaper is owning-agent-only;
+# the owner's sweep keeps a claim with any diary row after it). So a claim whose Body died
+# with its row in place was invisible:  (a 1.19 h recurring inbox sweep) sat
+# claimed 14.7 h on 2026-09-25 while this lane read abandoned=0.
+# find_dead_holders reads the holder's carrier for exactly those claims, and REPORTS them.
+# Every "reports" case below has its opposite beside it, so a predicate that always fires,
+# or never does, goes red. The fixture is the goal's own check: a foreign in-progress
+# claim, a stale carrier, a persistent row; and the same claim with a live holder.
+
+_DEAD = ("stale", {"carrier_age_minutes": 223.0, "carrier_host": "box-1", "read_via": "authoritative"})
+
+
+def _row_ts(gid="g-1", *, sid=SID, agent="alpha"):
+    """Team-state whose `agent` shard holds an in_flight_bodies row for `sid` naming `gid`."""
+    return _team_state(**{agent: {"in_flight_bodies": {sid: {"goal_id": gid}}}})
+
+
+def test_a_row_that_outlives_its_dead_holder_is_reported_where_the_first_class_is_blind():
+    goals, ts = [_held_goal("g-115-817", age_minutes=600)], _row_ts("g-115-817")
+    # The control: the first class cannot see it, because a row accounts for the claim.
+    assert find_abandoned(goals, ts, NOW)["abandoned_count"] == 0
+
+    reader = _reader(_DEAD[0], **_DEAD[1])
+    report = find_dead_holders(goals, ts, NOW, carrier_reader=reader)
+    assert (report["dead_holder_count"], report["dead_holder_examined"],
+            report["dead_holder_unread"]) == (1, 1, 0)
+    row = report["dead_holders"][0]
+    assert (row["goal_id"], row["claimed_by"], row["claimed_by_sid"]) == ("g-115-817", "alpha", SID)
+    assert row["age_minutes"] == 600.0 and row["carrier"]["verdict"] == "stale"
+    assert "releasable" not in row, "report-only: nothing may read a dead-holder row as releasable"
+    assert reader.calls == [("alpha", SID)]
+
+
+def test_a_live_holder_is_examined_and_never_reported():
+    goals, ts = [_held_goal("g-1", age_minutes=600)], _row_ts()
+    reader = _reader("fresh-correct", carrier_age_minutes=5.0, carrier_host="box-1",
+                     read_via="authoritative")
+    report = find_dead_holders(goals, ts, NOW, carrier_reader=reader)
+    # examined=1 is the positive control: the predicate LOOKED, and the answer was "alive".
+    assert (report["dead_holder_count"], report["dead_holder_examined"],
+            report["dead_holder_unread"]) == (0, 1, 0)
+    assert reader.calls == [("alpha", SID)]
+
+
+@pytest.mark.parametrize("verdict,evidence", [
+    ("stale", {"carrier_age_minutes": 131.0, "carrier_host": "box-1", "read_via": "authoritative"}),
+    ("closed", {"carrier_age_minutes": 5.0, "carrier_body_state": "closed-graceful",
+                "read_via": "authoritative"}),
+    ("fresh-wrong", {"carrier_age_minutes": 5.0, "carrier_sid": "0ther-si", "read_via": "authoritative"}),
+    ("absent", {}),  # the sweep's reader sets no read_via on a missing object
+])
+def test_every_positive_not_live_verdict_reports_the_claim(verdict, evidence):
+    assert verdict in CARRIER_NOT_LIVE
+    report = find_dead_holders([_held_goal("g-1")], _row_ts(), NOW,
+                               carrier_reader=_reader(verdict, **evidence))
+    assert report["dead_holder_count"] == 1 and report["dead_holders"][0]["carrier"]["verdict"] == verdict
+
+
+@pytest.mark.parametrize("reader", [
+    _reader("unreadable"),
+    _reader("a-verdict-nobody-defined"),
+    _raising(RuntimeError("store down")),
+    _raising(SystemExit(1)),
+    (lambda agent, sid: None),
+], ids=["unreadable", "unknown-verdict", "raises", "system-exit", "not-a-pair"])
+def test_an_unjudgeable_carrier_reports_nothing_and_is_counted(reader):
+    report = find_dead_holders([_held_goal("g-1")], _row_ts(), NOW, carrier_reader=reader)
+    assert (report["dead_holder_count"], report["dead_holder_examined"],
+            report["dead_holder_unread"]) == (0, 1, 1)
+
+
+@pytest.mark.parametrize("via", ["fallback-local", "systemexit"])
+def test_a_not_live_verdict_read_from_the_mirror_reports_nothing_and_is_counted(via):
+    # guard-980: a lagging mirror shows an old carrier for a Body that is beating now.
+    report = find_dead_holders([_held_goal("g-1")], _row_ts(), NOW, carrier_reader=_reader(
+        "stale", carrier_age_minutes=300.0, read_via=via))
+    assert (report["dead_holder_count"], report["dead_holder_unread"]) == (0, 1)
+
+
+def test_only_a_row_of_the_holders_own_sid_accounts_for_the_claim():
+    goal = [_held_goal("g-1")]
+    idle = _reader(*_DEAD[:1], **_DEAD[1])
+    wrong_sid = _row_ts(sid="a-different-sid")                    # a phantom row, not this holder's
+    wrong_goal = _row_ts("g-other")                               # this holder's row names another goal
+    wrong_agent = _row_ts(agent="zeta")                           # the row sits on another agent's shard
+    no_row = _team_state(alpha={})                                # find_abandoned's class
+    reducer = _team_state(alpha={"in_flight": {"goal_id": "g-1"},
+                                 "in_flight_bodies": {SID: {"goal_id": "g-1"}}})
+    for ts in (wrong_sid, wrong_goal, wrong_agent, no_row, reducer):
+        report = find_dead_holders(goal, ts, NOW, carrier_reader=idle)
+        assert (report["dead_holder_count"], report["dead_holder_examined"]) == (0, 0), ts
+    # A reducer's claim carries no Body carrier, so reading one would call every live
+    # reducer dead: the reducer row excludes the claim before any read is made.
+    assert idle.calls == []
+    # ...and the no-row case is still the first class's, releasable as before.
+    assert find_abandoned(goal, no_row, NOW)["releasable_count"] == 1
+
+
+@pytest.mark.parametrize("goal", [
+    _held_goal("g-1", age_minutes=10),                 # younger than the 180 m floor
+    _held_goal("g-1", status="blocked"),               # a deliberate hold, never scanned
+    _held_goal("g-1", status="completed"),
+    _held_goal("g-1", claimed_by=None),
+    _held_goal("g-1", sid=None),                       # no sid, so no carrier to read
+    {**_held_goal("g-1"), "claimed_at": "not-a-timestamp"},
+], ids=["young", "blocked", "terminal", "unclaimed", "no-sid", "unparseable-age"])
+def test_the_age_status_and_sid_conditions_gate_the_read(goal):
+    reader = _reader(*_DEAD[:1], **_DEAD[1])
+    report = find_dead_holders([goal], _row_ts(), NOW, carrier_reader=reader)
+    assert (report["dead_holder_count"], report["dead_holder_examined"]) == (0, 0)
+    assert reader.calls == []
+
+
+def test_without_a_reader_no_dead_holder_is_evaluated_and_the_report_says_so():
+    report = find_dead_holders([_held_goal("g-1")], _row_ts(), NOW)
+    assert (report["dead_holder_count"], report["dead_holder_examined"]) == (0, 0)
+
+
+def test_the_production_reader_speaks_the_dead_holder_vocabulary(tmp_path, monkeypatch):
+    """Real carrier files through the reader the CLI builds: the words it answers in
+    must be the words find_dead_holders acts on. A reader that said `dead` would be
+    unjudgeable and the lane would report nothing, ever."""
+    agent_dir = tmp_path / "agents" / "alpha"
+    (agent_dir / "session").mkdir(parents=True)
+    monkeypatch.setattr(_paths, "agent_dir", lambda name: agent_dir)
+    reader = cli._carrier_reader()
+    now = datetime.now()
+
+    def beat(minutes_ago, *, sid=SID, state="active"):
+        ts = (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+        return json.dumps({"sid": sid, "agent": "alpha", "host": "box-1", "ts": ts,
+                           "body_state": state})
+
+    cases = [  # (carrier file body or None, reported, unread)
+        (beat(5), 0, 0),                                  # alive: silent, though examined
+        (beat(130), 1, 0),                                # 's shape: frozen carrier
+        (beat(5, state="closed-graceful"), 1, 0),
+        (beat(5, sid="0ther-sid"), 1, 0),
+        (None, 1, 0),
+        ("{ not json", 0, 1),
+    ]
+    for body, reported, unread in cases:
+        path = agent_dir / "session" / f"body-heartbeat-{SID}.json"
+        path.unlink(missing_ok=True)
+        if body is not None:
+            path.write_text(body, encoding="utf-8")
+        goal = _held_goal("g-1")
+        goal["claimed_at"] = (now - timedelta(minutes=600)).isoformat(timespec="seconds")
+        report = find_dead_holders([goal], _row_ts(), now, carrier_reader=reader)
+        assert (report["dead_holder_count"], report["dead_holder_unread"],
+                report["dead_holder_examined"]) == (reported, unread, 1), body
+
+
+def _cli_dead_holder_goal():
+    """The CLI reads the real clock, not NOW, so this claim is dated against it."""
+    goal = _held_goal("g-115-817")
+    goal["claimed_at"] = (datetime.now() - timedelta(minutes=600)).isoformat(timespec="seconds")
+    return goal
+
+
+def test_the_cli_prints_a_dead_holder_row_and_keeps_it_out_of_the_release_marker(
+        tmp_path, monkeypatch, capsys):
+    goals, ts = [_cli_dead_holder_goal()], _row_ts("g-115-817")
+    out = _run_cli(tmp_path, monkeypatch, capsys, goals, lambda a, s: _DEAD, team_state=ts)
+    lines = out.splitlines()
+
+    assert "abandoned=0 releasable=0" in lines[0]
+    assert lines[0].endswith("dead_holder=1 dead_holder_examined=1 dead_holder_unread=0")
+    at = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("DEAD-HOLDER g-115-817"))
+    assert re.fullmatch(r"DEAD-HOLDER g-115-817 claimed_by=alpha age=60[01]m \| title for g-115-817",
+                        lines[at].strip())
+    assert lines[at + 1].strip() == ("holder carrier: stale, 223m old, on box-1; its in_flight_bodies "
+                                     "row 2866bd0c still names the goal")
+    assert f"--agent alpha --sid {SID} --dry-run" in lines[at + 2]
+    assert not [ln for ln in lines if ln.startswith("RELEASABLE_IDS")], (
+        "a dead-holder row reached the marker the --apply loop releases from")
+
+
+def test_the_cli_json_carries_the_dead_holder_rows_and_no_release_marker(
+        tmp_path, monkeypatch, capsys):
+    goals, ts = [_cli_dead_holder_goal()], _row_ts("g-115-817")
+    out = _run_cli(tmp_path, monkeypatch, capsys, goals, lambda a, s: _DEAD, "--json", team_state=ts)
+    assert not [ln for ln in out.splitlines() if ln.startswith("RELEASABLE_IDS")]
+    report = json.loads(out)
+    assert (report["dead_holder_count"], report["abandoned_count"], report["releasable_count"]) == (1, 0, 0)
+    assert report["dead_holders"][0]["goal_id"] == "g-115-817"

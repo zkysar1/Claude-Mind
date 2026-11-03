@@ -471,6 +471,10 @@ def test_real_repo_union_scope_is_evidence_gated():
         "agents/alpha/changelog.jsonl": "ayoai-ledger",     # pruning
         "agents/alpha/experience.jsonl": "ayoai-ledger",    # archival
         "agents/alpha/aspirations.jsonl": "ayoai-ledger",   # RMW status updates
+        # Counters that two loops rewrite (): a reducer handover aborted
+        # its integrate on exactly these two paths (merge 3c3c921bac).
+        "agents/alpha/aspirations-meta.json": "ayoai-ledger",   # goal_count rewrites
+        "agents/alpha/health/.last-check": "ayoai-ledger",      # cadence marker
         # The six readings/baselines ledgers that carried
         # merge=ayoai-append-ledger here ( routing + 
         # migration) LEFT the tracked tree on 2026-10-22 (): they now
@@ -1478,6 +1482,237 @@ def test_staged_unparseable_churn_still_defers(tmp_path):
     assert "guard-741, defer" in r.stderr, r.stderr
 
 
+# --------------------------------------------------------------------------- #
+# : a staged entry under the agent's OWN namespace must not defer the
+# merge forever. guard-741 protects a PARTNER's staged work; the gate admitted no
+# arm for the agent's own entries, so a temp-drain rename that was staged and
+# never committed stranded a box 6 ahead / 22 behind (2026-09-10).
+#
+# The foreign, lookalike, cross-namespace and wrong-backend cases pin shapes the
+# namespace partition must NOT take: a narrowing silently drops cases the old
+# suite never tested (rb-8315).
+# --------------------------------------------------------------------------- #
+
+GUARD741_LINE = ("self-heal: staged index entries present — guard-741, defer "
+                 "(never discard partner's staged work)")
+STAGED_HEAL_SUBJECT = ("chore(testagent): pre-merge self-namespace churn "
+                       "(staged, iteration-push self-heal)")
+OWN_DIR = "agents/testagent"
+OWN_NOTES = f"{OWN_DIR}/notes.md"
+OWN_TEMP_OLD = f"{OWN_DIR}/temp/drain-old.md"
+OWN_TEMP_NEW = f"{OWN_DIR}/temp/drain-new.md"
+NINE = "".join(f"l{i}\n" for i in range(1, 10))
+NINE_A = NINE.replace("l1\n", "l1-from-a\n", 1)      # A edits line 1 ...
+NINE_B = NINE.replace("l9\n", "l9-from-b\n", 1)      # ... B edits line 9: a clean merge
+
+
+def _setup_overlap(tmp_path, *extra):
+    """A seeds and B edits every path in `extra` beside the agent's own notes and
+    temp file, so a STAGED change to any of them overlaps the merge and git refuses
+    it; A ends up behind AND ahead."""
+    origin, a, b = _clone_pair(tmp_path)
+    paths = (OWN_NOTES, OWN_TEMP_OLD, *extra)
+    for rel in paths:
+        _commit_file(a, rel, NINE, f"seed {rel}")
+    _commit_file(a, PARTNER_JSONL, CANON, "seed partner store")
+    _must(a, "push", "-q", "origin", "main")
+    _must(b, "pull", "-q", "origin", "main")
+    for rel in paths:
+        _commit_file(b, rel, NINE_B, f"B: touch {rel}")
+    _commit_file(b, PARTNER_JSONL, CANON.replace('"n":2', '"n":22'), "B: real partner work")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "from_a.txt", "a\n", "A: local work")   # A ahead -> non-ff
+    return origin, a, b
+
+
+def _stage_edit(a: Path, rel: str) -> None:
+    (a / rel).write_text(NINE_A, encoding="utf-8", newline="\n")
+    _must(a, "add", rel)
+
+
+def _staged_names(a: Path) -> list:
+    return sorted(_must(a, "diff", "--cached", "--name-only", "--no-renames").splitlines())
+
+
+def _staged_heal_commits(a: Path) -> list:
+    return [ln.split("\t", 1)[0] for ln in _must(a, "log", "--format=%H\t%s", "-8").splitlines()
+            if ln.split("\t", 1)[1:] == [STAGED_HEAL_SUBJECT]]
+
+
+def _commit_name_status(a: Path, sha: str) -> list:
+    return sorted(_must(a, "show", "--no-renames", "--name-status", "--format=", sha).splitlines())
+
+
+def _text(a: Path, rel: str) -> str:
+    return (a / rel).read_text(encoding="utf-8")
+
+
+def test_staged_self_rename_is_committed_and_the_merge_proceeds(tmp_path):
+    """THE measured shape: a temp-drain rename inside the agent's namespace."""
+    origin, a, b = _setup_overlap(tmp_path)
+    _must(a, "mv", OWN_TEMP_OLD, OWN_TEMP_NEW)                 # STAGED rename, never committed
+    assert _staged_names(a) == sorted([OWN_TEMP_OLD, OWN_TEMP_NEW])
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert GUARD741_LINE not in r.stderr, r.stderr
+    assert "committing 2 STAGED own-namespace path(s)" in r.stderr, r.stderr
+    heal = _staged_heal_commits(a)
+    assert len(heal) == 1, _must(a, "log", "--format=%s", "-8")
+    # BOTH halves of the rename are in the one commit: the delete rides with the add.
+    assert _commit_name_status(a, heal[0]) == sorted([f"D\t{OWN_TEMP_OLD}", f"A\t{OWN_TEMP_NEW}"])
+    assert _staged_names(a) == []
+    # The merge itself landed: B's edit to the old path followed the rename.
+    assert "l9-from-b" in _text(a, OWN_TEMP_NEW)
+    assert not (a / OWN_TEMP_OLD).exists()
+    assert '"n":22' in _text(a, PARTNER_JSONL)
+    _must(a, "fetch", "-q", "origin", "main")
+    _must(a, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+
+
+def test_staged_self_modify_is_committed_and_the_merge_proceeds(tmp_path):
+    """A staged change that is NOT identical to HEAD is real work: commit it."""
+    origin, a, b = _setup_overlap(tmp_path)
+    _stage_edit(a, OWN_NOTES)
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert GUARD741_LINE not in r.stderr, r.stderr
+    assert "SEMANTICALLY identical" not in r.stderr, r.stderr
+    heal = _staged_heal_commits(a)
+    assert len(heal) == 1, _must(a, "log", "--format=%s", "-8")
+    assert _commit_name_status(a, heal[0]) == [f"M\t{OWN_NOTES}"]
+    assert "l1-from-a" in _text(a, OWN_NOTES) and "l9-from-b" in _text(a, OWN_NOTES)
+    assert _staged_names(a) == []
+    _must(a, "fetch", "-q", "origin", "main")
+    _must(a, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+
+
+def test_staged_self_entry_plus_dirty_self_file_heals_both_and_merges(tmp_path):
+    """The tree is not clean after the staged commit: the normal heal then runs."""
+    origin, a, b = _setup_overlap(tmp_path)
+    _stage_edit(a, OWN_NOTES)
+    (a / OWN_TEMP_OLD).write_text(NINE_A, encoding="utf-8", newline="\n")   # dirty, UNSTAGED
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert GUARD741_LINE not in r.stderr, r.stderr
+    assert len(_staged_heal_commits(a)) == 1, _must(a, "log", "--format=%s", "-8")
+    assert "l1-from-a" in _text(a, OWN_TEMP_OLD) and "l9-from-b" in _text(a, OWN_TEMP_OLD)
+    assert _must(a, "status", "--porcelain") == ""
+    _must(a, "fetch", "-q", "origin", "main")
+    _must(a, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+
+
+def test_staged_foreign_entry_still_defers_with_the_exact_guard741_line(tmp_path):
+    """FAIL-SAFE CONTROL: a partner's staged work is never committed or discarded."""
+    origin, a, b = _setup_overlap(tmp_path)
+    (a / PARTNER_JSONL).write_text(REAL_EDIT, encoding="utf-8", newline="\n")
+    _must(a, "add", PARTNER_JSONL)
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert GUARD741_LINE in r.stderr, r.stderr
+    assert "STAGED own-namespace" not in r.stderr, r.stderr
+    assert _staged_heal_commits(a) == []
+    assert _staged_names(a) == [PARTNER_JSONL]
+    assert '"n":22' not in _text(a, PARTNER_JSONL)             # the merge did not proceed
+
+
+def test_staged_mixed_self_and_foreign_commits_the_self_half_and_defers(tmp_path):
+    """The defer wins for the merge; the self half is still committed."""
+    origin, a, b = _setup_overlap(tmp_path)
+    _stage_edit(a, OWN_NOTES)
+    (a / PARTNER_JSONL).write_text(REAL_EDIT, encoding="utf-8", newline="\n")
+    _must(a, "add", PARTNER_JSONL)
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert GUARD741_LINE in r.stderr, r.stderr
+    heal = _staged_heal_commits(a)
+    assert len(heal) == 1, _must(a, "log", "--format=%s", "-8")
+    assert _commit_name_status(a, heal[0]) == [f"M\t{OWN_NOTES}"]   # the self half ONLY
+    assert _staged_names(a) == [PARTNER_JSONL]                       # the foreign half untouched
+    assert '"n":22' not in _text(a, PARTNER_JSONL)                   # no merge: the defer won
+
+
+@pytest.mark.parametrize("lookalike", ["testagent2", "testagent-x", "testagent.bak"])
+def test_staged_lookalike_namespace_is_not_the_agents_own(tmp_path, lookalike):
+    """Name-component equality, not a prefix match: agents/testagent2/ is a partner."""
+    rel = f"agents/{lookalike}/notes.md"
+    origin, a, b = _setup_overlap(tmp_path, rel)
+    _stage_edit(a, rel)
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert GUARD741_LINE in r.stderr, r.stderr
+    assert "STAGED own-namespace" not in r.stderr, r.stderr
+    assert _staged_heal_commits(a) == []
+    assert _staged_names(a) == [rel]
+
+
+def test_staged_rename_out_of_a_partner_namespace_keeps_the_foreign_half_staged(tmp_path):
+    """A rename from agents/partner/ into the agent's namespace has a FOREIGN half."""
+    old = "agents/partner/drain-old.md"
+    origin, a, b = _setup_overlap(tmp_path, old)
+    _must(a, "mv", old, OWN_TEMP_NEW)
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert GUARD741_LINE in r.stderr, r.stderr
+    heal = _staged_heal_commits(a)
+    assert len(heal) == 1, _must(a, "log", "--format=%s", "-8")
+    assert _commit_name_status(a, heal[0]) == [f"A\t{OWN_TEMP_NEW}"]    # the self half ONLY
+    assert _staged_names(a) == [old]                                    # the partner's half stays staged
+
+
+@pytest.mark.parametrize("backend,own", [("local", True), ("own-cloud", False), (None, True)])
+def test_staged_storage_root_is_the_agents_own_only_on_the_local_backend(tmp_path, backend, own):
+    """The dirty-path arm's own rule: .mind-data/ is this box's write only under `local`.
+
+    `None` is the ABSENT-input axis (guard-1515): with STORAGE_BACKEND unset the
+    backend resolver falls back to the structural probe, and .mind-data/ is TRACKED
+    in this repo, so it still answers `local`."""
+    rel = ".mind-data/world/staged-notes.md"
+    origin, a, b = _setup_overlap(tmp_path, rel)
+    _stage_edit(a, rel)
+
+    env = _env_agent("testagent")
+    if backend is None:
+        env.pop("STORAGE_BACKEND")
+    else:
+        env["STORAGE_BACKEND"] = backend
+    r = subprocess.run(
+        [BASH, str(PUSH_SH), "--repo", str(a), *_default_flags()],
+        capture_output=True, text=True, timeout=120, env=env,
+    )
+
+    if own:
+        assert GUARD741_LINE not in r.stderr, r.stderr
+        assert len(_staged_heal_commits(a)) == 1, _must(a, "log", "--format=%s", "-8")
+        assert _staged_names(a) == []
+    else:
+        assert GUARD741_LINE in r.stderr, r.stderr
+        assert _staged_heal_commits(a) == []
+        assert _staged_names(a) == [rel]
+
+
+def test_staged_self_commit_refused_by_a_hook_logs_the_real_reason_and_keeps_the_index(tmp_path):
+    """guard-7024: the refusal's own text is logged, and nothing staged is unstaged."""
+    origin, a, b = _setup_overlap(tmp_path)
+    _stage_edit(a, OWN_NOTES)
+    hook = a / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho REFUSED-BY-TEST-HOOK >&2\nexit 1\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+
+    r = _run_push_as_agent(a, "testagent", *_default_flags())
+
+    assert "STAGED own-namespace path(s) failed (rc=1)" in r.stderr, r.stderr
+    assert "self-heal:   | REFUSED-BY-TEST-HOOK" in r.stderr, r.stderr
+    assert _staged_heal_commits(a) == []
+    assert _staged_names(a) == [OWN_NOTES]                              # index left as found
+
+
 def test_dirty_shared_yaml_crlf_churn_does_not_block_merge(tmp_path):
     """The .yaml/CRLF half: a shared file differing only by line endings.
 
@@ -1869,6 +2104,197 @@ def test_selfheal_durable_crossagent_comparator_failure_defers_without_claiming_
     assert "differs in CONTENT" not in r.stderr, (
         "asserted a CONTENT difference on bytes that are semantically IDENTICAL "
         "to HEAD, while the comparator never ran: " + r.stderr)
+
+
+# ---------------------------------------------------------------------------
+#  (carrying ): the push-race RECOVERY merge runs the same
+# dirty-tree self-heal as the integrate arm.
+#
+# The recovery merge used to stop at its first refusal on the premise that churn
+# "was already self-healed moments ago". That holds only when the first merge ran.
+# Under a throttled fetch it did not: the integrate step sees BEHIND=0, the push is
+# rejected, and the recovery merge is the FIRST merge to meet a partner file that
+# own-cloud sync has already rewritten on disk. Seen by hand by zeta on cc-02
+# (2026-09-17, 2026-10-30) and cc-03 (2026-10-07), each time with a recovery log
+# line that named no path.
+#
+# Every test below reaches the dirty path ONLY at the recovery merge: A primes
+# FETCH_HEAD, B pushes afterwards, and a 60-minute throttle then makes the integrate
+# step skip its fetch. The precondition helper asserts that, so a fixture that
+# drifted back to the first-merge shape fails loudly instead of passing vacuously.
+# ---------------------------------------------------------------------------
+
+_RECOVERY_FLAGS = ("--min-commits", "1", "--fetch-interval-min", "60", "--strict")
+
+
+def _put(path, data):
+    """str -> UTF-8 with LF; bytes -> verbatim (an undecodable file is a fixture too)."""
+    if isinstance(data, bytes):
+        path.write_bytes(data)
+    else:
+        path.write_text(data, encoding="utf-8", newline="\n")
+
+
+def _recovery_dirty_fixture(tmp_path, rel, base, incoming, local):
+    """A tracked partner file `rel` that is dirty on A and changed on origin, with
+    the dirt meeting git only at the recovery merge. Under the integrate arm's
+    own flags (no throttle) the same state blocks at the FIRST merge instead."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {rel: base})
+    _must(a, "fetch", "origin", "main")        # prime FETCH_HEAD so the throttle holds
+    _put(b / rel, incoming)
+    _must(b, "add", rel)
+    _must(b, "commit", "-q", "-m", "B: partner v2", "--", rel)
+    _must(b, "push", "-q", "origin", "main")   # origin moves AFTER A's fetch
+    _commit_file(a, "core/scripts/rec10143.sh", "echo rec\n", "A: framework work")
+    _put(a / rel, local)
+    return origin, a, b
+
+
+def _assert_blocked_at_the_recovery_merge(r):
+    """The precondition every recovery test stands on: the first merge never ran."""
+    assert "fetch throttled" in r.stderr, r.stderr
+    assert "commit(s) local lacks" not in r.stderr, r.stderr
+    assert "push rejected (race shape)" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("rel,base,incoming", [
+    ("agents/bravo/aspirations.jsonl", CANON, '{"id":"e7","kind":"note","n":7}\n'),
+    ("agents/bravo/self.md", "# bravo v1\n", "# bravo v2\n"),
+], ids=["ledger", "identity-file-without-a-merge-driver"])
+def test_pushrace_recovery_clears_a_durable_file_byte_identical_to_upstream(
+        tmp_path, rel, base, incoming):
+    """ outcome 1: a durable cross-agent file whose working copy hash
+    equals the upstream blob no longer wedges the recovery merge. The proof is the
+    hash equality asserted below; clearing is content-neutral because the merge
+    restores those same bytes one step later, so no commit is needed."""
+    origin, a, b = _recovery_dirty_fixture(tmp_path, rel, base, incoming, incoming)
+    # POSITIVE CONTROL for the fixture: A's copy IS the upstream blob, and not HEAD's.
+    assert _must(a, "hash-object", rel) == _must(b, "rev-parse", f"HEAD:{rel}")
+    assert _must(a, "hash-object", rel) != _must(a, "rev-parse", f"HEAD:{rel}")
+
+    r = _run_push_env(a, "alpha", *_RECOVERY_FLAGS)
+    _assert_blocked_at_the_recovery_merge(r)
+    assert r.returncode == 0, f"identical-to-upstream must clear and land: {r.stderr}"
+    assert "push-race recovery OK" in r.stderr, r.stderr
+    assert f"self-heal: DISCARDING uncommitted tracked cross-agent work: {rel}" in r.stderr
+    assert "g-115-6145" not in r.stderr, r.stderr
+    assert (a / rel).read_text() == incoming
+    assert _must(a, "status", "--porcelain") == ""
+    _must(a, "fetch", "-q", "origin", "main")
+    counts = _must(a, "rev-list", "--left-right", "--count", "origin/main...main")
+    assert counts.split() == ["0", "0"], f"not converged: {counts}"
+
+
+def test_pushrace_recovery_commits_a_git_mergeable_durable_ledger(tmp_path):
+    """ check 1: a mergeable cross-agent ledger that first blocks at the
+    RECOVERY merge (not the first merge) exits 0 with 'push-race recovery OK'. It is
+    COMMITTED under its configured driver (g-115-6572), never cleared."""
+    rel = "agents/bravo/experience.jsonl"
+    e3 = '{"id":"e3","kind":"note","n":3}\n'
+    e4 = '{"id":"e4","kind":"note","n":4}\n'
+    origin, a, b = _recovery_dirty_fixture(tmp_path, rel, CANON, CANON + e3, CANON + e4)
+    _install_ledger_attrs(a, "agents/*/experience.jsonl")
+    _install_ledger_driver(a)
+
+    r = _run_push_env(a, "alpha", *_RECOVERY_FLAGS)
+    _assert_blocked_at_the_recovery_merge(r)
+    assert r.returncode == 0, f"a mergeable ledger must heal at the recovery merge: {r.stderr}"
+    assert "g-115-6572" in r.stderr, r.stderr
+    assert "g-115-6145" not in r.stderr, r.stderr
+    assert "push-race recovery OK" in r.stderr, r.stderr
+    merged = (a / rel).read_text()
+    ids = {json.loads(line)["id"] for line in merged.splitlines() if line.strip()}
+    assert ids == {"e1", "e2", "e3", "e4"}, merged       # the driver unioned both sides
+    assert _must(a, "status", "--porcelain") == ""
+
+
+def test_pushrace_recovery_still_defers_a_durable_file_that_differs_from_both(tmp_path):
+    """ check 2 /  outcome 2: a durable file with no merge
+    driver that differs from BOTH HEAD and upstream still defers at the recovery
+    merge. Not cleared (its bytes exist nowhere else) and not committed."""
+    rel = "agents/bravo/self.md"
+    local = "# LOCAL UNCOMMITTED IDENTITY\n"
+    origin, a, b = _recovery_dirty_fixture(tmp_path, rel, "# bravo v1\n", "# bravo v2\n", local)
+    _install_ledger_attrs(a)          # a driver exists, but routes aspirations.jsonl, not self.md
+    _install_ledger_driver(a)
+    head_blob = _must(a, "rev-parse", f"HEAD:{rel}")
+
+    r = _run_push_env(a, "alpha", *_RECOVERY_FLAGS)
+    _assert_blocked_at_the_recovery_merge(r)
+    assert r.returncode == 1, f"must defer, not clear or commit: {r.stderr}"
+    assert "recovery merge refused" in r.stderr, r.stderr
+    assert "g-115-6145" in r.stderr, r.stderr
+    assert (a / rel).read_text() == local                          # never cleared
+    assert _must(a, "rev-parse", f"HEAD:{rel}") == head_blob       # never auto-committed
+    _must(a, "fetch", "-q", "origin", "main")
+    assert _must(a, "rev-parse", "origin/main") == _tip(b)         # origin untouched, never forced
+
+
+def test_pushrace_recovery_still_defers_on_a_staged_index_entry(tmp_path):
+    """guard-741 at the recovery merge: a STAGED entry is a concurrent agent's
+    in-flight work and is never discarded, exactly as at the integrate merge."""
+    rel = "agents/bravo/state.jsonl"
+    origin, a, b = _recovery_dirty_fixture(tmp_path, rel, "v1\n", "v2-from-b\n",
+                                           "staged-by-partner\n")
+    _must(a, "add", rel)
+
+    r = _run_push_env(a, "alpha", *_RECOVERY_FLAGS)
+    _assert_blocked_at_the_recovery_merge(r)
+    assert r.returncode == 1, f"a staged entry must defer: {r.stderr}"
+    assert "staged index entries present" in r.stderr and "guard-741" in r.stderr, r.stderr
+    assert "recovery merge refused" in r.stderr, r.stderr
+    assert (a / rel).read_text() == "staged-by-partner\n"
+    assert rel in _must(a, "diff", "--cached", "--name-only")
+
+
+def test_pushrace_recovery_heal_retries_once_and_a_true_conflict_aborts_cleanly(tmp_path):
+    """The recovery heal is bounded to ONE merge retry. Here the heal commits this
+    agent's own diverged file, the retry then hits a TRUE content conflict, and that
+    aborts cleanly: no MERGE_HEAD, no second heal pass, the local bytes recoverable
+    from the pre-merge commit, origin untouched."""
+    rel = "agents/alpha/state.jsonl"
+    origin, a, b = _recovery_dirty_fixture(tmp_path, rel, "v1\n", "v2-from-b\n", "dirty-self\n")
+
+    r = _run_push_env(a, "alpha", *_RECOVERY_FLAGS)
+    _assert_blocked_at_the_recovery_merge(r)
+    assert r.returncode == 1, f"true divergence must surface, not push: {r.stderr}"
+    assert "surfaced by the churn self-heal retry" in r.stderr, r.stderr
+    assert r.stderr.count("committing 1 SELF-namespace file(s) pre-merge") == 1, r.stderr
+    assert r.stderr.count("the merge retry hit a TRUE content conflict") == 1, r.stderr
+    assert not (a / ".git" / "MERGE_HEAD").exists()
+    assert _must(a, "show", f"HEAD:{rel}") == "dirty-self"
+    _must(a, "fetch", "-q", "origin", "main")
+    assert _must(a, "rev-parse", "origin/main") == _tip(b)
+
+
+@pytest.mark.parametrize("arm", ["recovery", "integrate"])
+def test_durable_file_byte_identical_to_upstream_clears_even_when_not_utf8(tmp_path, arm):
+    """ outcome 1, the literal case: the proof is hash equality, so it must
+    not depend on the bytes being parseable. The semantic comparator decodes UTF-8
+    before it reaches its own byte short-circuit and answered `unparseable` for an
+    identical pair that is not valid UTF-8, so such a durable file deferred every
+    cycle. Both arms share the verdict function, so both are pinned."""
+    rel = "agents/bravo/self.md"
+    incoming = b"# caf\xe9 v2\n"
+    with pytest.raises(UnicodeDecodeError):    # POSITIVE CONTROL: the fixture really is undecodable
+        incoming.decode("utf-8")
+    origin, a, b = _recovery_dirty_fixture(tmp_path, rel, "# bravo v1\n", incoming, incoming)
+    assert _must(a, "hash-object", rel) == _must(b, "rev-parse", f"HEAD:{rel}")
+
+    if arm == "recovery":
+        r = _run_push_env(a, "alpha", *_RECOVERY_FLAGS)
+        _assert_blocked_at_the_recovery_merge(r)
+        landed = "push-race recovery OK"
+    else:
+        r = _run_push_env(a, "alpha", *_default_flags("--strict"))
+        assert "commit(s) local lacks" in r.stderr, r.stderr   # the FIRST merge is the one that met it
+        landed = "push OK"
+    assert r.returncode == 0, f"byte-identical must clear whatever its encoding: {r.stderr}"
+    assert landed in r.stderr, r.stderr
+    assert "g-115-6145" not in r.stderr, r.stderr
+    assert (a / rel).read_bytes() == incoming
+    assert _must(a, "status", "--porcelain") == ""
 
 
 # ---------------------------------------------------------------------------
@@ -4163,3 +4589,223 @@ def test_store_regression_scan_reports_an_unexamined_range_not_a_clean_zero(tmp_
     assert "store-regression: WARN base 0123456789ab does not resolve" in r.stderr, r.stderr
     assert "NOT examined" in r.stderr and "ESCALATION REQUIRED" not in r.stderr, r.stderr
     assert wm.read_text(encoding="utf-8").strip() == _tip(a)
+
+
+# --------------------------------------------------------------------------- #
+# orphan experience .md registration after the integrate ()
+# --------------------------------------------------------------------------- #
+# The integrate step runs `experience-reconcile.py --post-merge --apply`, which registers the
+# orphan experience .md files git delivered since a watermark under .git, on the box that holds
+# the agent's live runner claim. WHAT it registers and what gates it is pinned in
+# test_experience_reconcile_post_merge.py; these tests pin the CALL: where it sits, what moves its
+# base and that it can never block the cycle. A local-backend clone holds no runner claim, so the
+# base file is what is observable without a stand-in; the last test puts one in. Every "did not
+# move" assertion has a control that does move it (guard-4166).
+_ER_WM = "iteration-push-experience-reconcile-watermark"
+_ER_ROW = json.dumps({"id": "exp-g-900-00", "type": "goal_execution", "category": "framework-hygiene",
+                      "summary": "seed row", "content_path": "agents/alpha/experience/exp-g-900-00.md"}) + "\n"
+_ER_MD = ("---\ntype: goal_execution\ncategory: framework-hygiene\ngoal_id: g-900-01\ndate: 2026-10-31\n---\n\n"
+          "# A trace a worker Body wrote and could not index\n\nBody.\n")
+
+
+def _er_env(**extra) -> dict:
+    """A non-worker Body's environment. The script is silent inside a worker Body (its fork
+    working-memory.yaml exists), so a suite run from one would see nothing happen."""
+    env = {k: v for k, v in os.environ.items() if k not in ("MIND_SID", "MIND_AGENT", "BODY_WM_PATH")}
+    env["STORAGE_BACKEND"] = "local"
+    env.update(extra)
+    return env
+
+
+def _er_loop(a: Path, **env_extra) -> subprocess.CompletedProcess:
+    """The loop's own call: fetch + integrate, never push."""
+    return subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--no-push", "--strict")],
+                          capture_output=True, text=True, timeout=120, env=_er_env(**env_extra))
+
+
+def _er_shim(tmp_path: Path, arm: str) -> dict:
+    """env_extra whose python3 runs the bash `arm` ($REAL = the real interpreter) for
+    experience-reconcile.py and passes every other script through untouched."""
+    # On Windows which() finds no python3 (see the store-regression crash test above).
+    real = shutil.which("python3") or (Path(sys.executable).as_posix() if os.name == "nt" else None)
+    assert real, "no python3 on PATH"
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "python3").write_text(
+        "#!/usr/bin/env bash\n"
+        f'REAL="{real}"\n'
+        'case "${1:-}" in\n'
+        f"  */experience-reconcile.py) {arm};;\n"
+        "esac\n"
+        'exec "$REAL" "$@"\n', encoding="utf-8", newline="\n")
+    (shim / "python3").chmod(0o755)
+    return {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+
+
+def _er_behind_by_one(tmp_path: Path):
+    """A and B share a base; B pushes one more commit, so A's next integrate lands exactly one."""
+    _, a, b = _clone_pair(tmp_path)
+    _commit_file(b, "up.txt", "up\n", "B: up")
+    _must(b, "push", "-q", "origin", "main")
+    return a, b
+
+
+def test_experience_reconcile_hook_seeds_after_the_integrate_and_then_follows_head(tmp_path):
+    a, b = _er_behind_by_one(tmp_path)
+    wm = a / ".git" / _ER_WM
+    start = _tip(a)
+    assert not wm.exists(), "premise: no call has run on this clone yet"
+    r = _er_loop(a)
+    assert r.returncode == 0, r.stderr
+    assert "integrated 1 origin commit" in r.stderr, r.stderr          # premise: the merge landed
+    assert _tip(a) != start
+    assert wm.read_text(encoding="utf-8").strip() == _tip(a), "seeded AFTER the merge, at the tip it made"
+    assert "experience-reconcile: first run on this clone: watermark seeded at" in r.stderr, r.stderr
+    # A base that only ever seeded would pass everything above: the next integrate must move it.
+    _commit_file(b, "up2.txt", "up2\n", "B: up2")
+    _must(b, "push", "-q", "origin", "main")
+    r2 = _er_loop(a)
+    assert r2.returncode == 0, r2.stderr
+    assert wm.read_text(encoding="utf-8").strip() == _tip(a) != start
+    # Quiet = nothing to report. (Not "no line at all": with MIND_AGENT scrubbed, as here, _paths prints
+    # its own unset-agent WARN and the step relays whatever the script wrote.)
+    assert "new experience .md" not in r2.stderr and "could not run" not in r2.stderr, r2.stderr
+
+
+def test_experience_reconcile_hook_dry_run_neither_seeds_nor_moves_the_base(tmp_path):
+    a, b = _er_behind_by_one(tmp_path)
+    wm = a / ".git" / _ER_WM
+    r = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--dry-run")],
+                       capture_output=True, text=True, timeout=120, env=_er_env())
+    assert r.returncode == 0, r.stderr
+    assert "experience-reconcile:" not in r.stderr and not wm.exists(), "a dry-run mutates nothing"
+    assert _er_loop(a).returncode == 0                                  # CONTROL: the real call does seed
+    assert wm.read_text(encoding="utf-8").strip() == _tip(a)
+    start = _tip(a)
+    _commit_file(b, "up2.txt", "up2\n", "B: up2")
+    _must(b, "push", "-q", "origin", "main")
+    r2 = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--dry-run")],
+                        capture_output=True, text=True, timeout=120, env=_er_env())
+    assert r2.returncode == 0, r2.stderr
+    assert wm.read_text(encoding="utf-8").strip() == start, "a dry-run proves nothing, so it consumes nothing"
+
+
+@pytest.mark.parametrize("tick", ["fast-forward", "handed-off"])
+def test_experience_reconcile_hook_leaves_the_tick_alone_and_the_loop_catches_up(tmp_path, tick):
+    """The cron tick lands commits without running the step, so it cannot consume a range for a
+    caller that can act on it: the loop's NEXT call examines watermark..HEAD. `handed-off` is the
+    tick whose non-fast-forward is passed to the loop's own --no-push integrate."""
+    _, a, b = _clone_pair(tmp_path)
+    wm = a / ".git" / _ER_WM
+    assert _er_loop(a).returncode == 0                                  # puts the base down
+    start = wm.read_text(encoding="utf-8").strip()
+    _commit_file(b, "up.txt", "up\n", "B: up")
+    _must(b, "push", "-q", "origin", "main")
+    env_extra = None
+    if tick == "handed-off":
+        _commit_file(a, "local.txt", "l\n", "A: local")                 # not a fast-forward
+        env_extra = _claim_probe(tmp_path, "none", _NONE)
+    t = _ff(a, "--strict", env_extra=env_extra)
+    out = t.stdout + t.stderr
+    assert t.returncode == 0, out
+    assert _tip(a) != start, out                                        # premise: the tick landed something
+    if tick == "handed-off":
+        assert "running the loop's --no-push integrate (g-375-96)" in out, out
+        assert "integrated 1 origin commit(s) into main" in out, out
+    assert "experience-reconcile:" not in out, out
+    assert wm.read_text(encoding="utf-8").strip() == start, "the tick must not move the base"
+    assert _er_loop(a).returncode == 0                                  # CONTROL: the loop's call does
+    assert wm.read_text(encoding="utf-8").strip() == _tip(a)
+
+
+def test_experience_reconcile_hook_still_runs_when_the_integrate_conflicts(tmp_path):
+    """The step reads watermark..HEAD and needs nothing from the merge, so a box whose integrate
+    keeps conflicting is examined too. The control is the same hook on a clean integrate above."""
+    a, b = _er_behind_by_one(tmp_path)
+    wm = a / ".git" / _ER_WM
+    assert _er_loop(a).returncode == 0
+    start = wm.read_text(encoding="utf-8").strip()
+    _commit_file(b, "base.txt", "B version\n", "B: rewrite base")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "base.txt", "A version\n", "A: rewrite base")
+    tip = _tip(a)
+    r = _er_loop(a)
+    assert r.returncode == 1, r.stderr                                  # --strict surfaces the conflict: the premise
+    assert "MERGE CONFLICT" in r.stderr, r.stderr
+    assert _tip(a) == tip != start, "nothing merged, so HEAD is still the box's own commit"
+    assert wm.read_text(encoding="utf-8").strip() == tip, "the base followed HEAD although the merge did not land"
+
+
+def test_experience_reconcile_hook_failure_is_logged_and_never_blocks_the_cycle(tmp_path):
+    a, b = _er_behind_by_one(tmp_path)
+    wm = a / ".git" / _ER_WM
+    assert _er_loop(a).returncode == 0
+    start = wm.read_text(encoding="utf-8").strip()
+    _commit_file(b, "up2.txt", "up2\n", "B: up2")
+    _must(b, "push", "-q", "origin", "main")
+    r = _er_loop(a, **_er_shim(tmp_path, 'echo "simulated reconcile crash" >&2; exit 2'))
+    assert r.returncode == 0, r.stderr
+    assert "integrated 1 origin commit" in r.stderr, r.stderr           # the cycle went on
+    assert "experience-reconcile: could not run (rc=2): simulated reconcile crash" in r.stderr, r.stderr
+    assert "skipped, fail-open" in r.stderr, r.stderr
+    assert wm.read_text(encoding="utf-8").strip() == start, "a crashed pass must not move the base"
+    assert _er_loop(a).returncode == 0                                  # CONTROL: the healthy call catches up
+    assert wm.read_text(encoding="utf-8").strip() == _tip(a)
+
+
+# The driver stands in for the two things a hermetic clone cannot supply: the project root the
+# script resolves agent dirs against, and a runner claim (the local backend has none).
+_ER_DRIVER = """\
+import importlib.util, os, sys
+from pathlib import Path
+script, clone = Path(sys.argv[1]), Path(os.environ["ER_CLONE"])
+spec = importlib.util.spec_from_file_location("experience_reconcile", script)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m.PROJECT_ROOT = clone
+m._agent_dir = lambda name: clone / "agents" / name
+m.discover_agents = lambda: ["alpha"]
+m.claim_state = ((lambda: ("held", {"alpha"})) if os.environ["ER_CLAIM"] == "held"
+                 else (lambda: ("not-held", "test: this box holds no claim")))
+m.main(sys.argv[2:])
+"""
+
+
+@pytest.mark.parametrize("claim", ["held", "not-held"])
+def test_experience_reconcile_hook_registers_what_the_integrate_delivered(tmp_path, claim):
+    """The goal end to end: an orphan experience .md that arrives by git merge is registered in the
+    claim-holder's experience.jsonl by the integrate itself, with no manual step. `not-held` is the
+    control: the same arrival on a box that holds no claim is left alone and the base still moves."""
+    _, a, b = _clone_pair(tmp_path)
+    idx, md = "agents/alpha/experience.jsonl", "agents/alpha/experience/exp-g-900-01.md"
+    _seed_and_sync(a, b, {idx: _ER_ROW})
+    driver = tmp_path / "er_driver.py"
+    driver.write_text(_ER_DRIVER, encoding="utf-8", newline="\n")
+    env = {**_er_shim(tmp_path, f'exec "$REAL" "{driver.as_posix()}" "$@"'),
+           "ER_CLONE": str(a), "ER_CLAIM": claim}
+    wm = a / ".git" / _ER_WM
+    assert _er_loop(a, **env).returncode == 0                           # seeds the base
+    _commit_file(b, md, _ER_MD, "worker Body: trace for g-900-01")
+    _must(b, "push", "-q", "origin", "main")
+
+    r = _er_loop(a, **env)
+    assert r.returncode == 0, r.stderr
+    assert "integrated 1 origin commit" in r.stderr, r.stderr           # premise: git delivered it
+    assert (a / md).is_file(), "premise: the .md is on this box"
+    rows = [json.loads(ln) for ln in (a / idx).read_text(encoding="utf-8").splitlines() if ln.strip()]
+    ids = [x["id"] for x in rows]
+    assert ids.count("exp-g-900-00") == 1, "the seed row is untouched"
+    assert wm.read_text(encoding="utf-8").strip() == _tip(a), "the pass examined its range, so the base moved"
+    if claim == "held":
+        assert ids.count("exp-g-900-01") == 1, ids
+        row = next(x for x in rows if x["id"] == "exp-g-900-01")
+        assert (row["type"], row["goal_id"], row["content_path"]) == (
+            "goal_execution", "g-900-01", md), row
+        assert "experience-reconcile: alpha: 1 new experience .md in" in r.stderr, r.stderr
+        assert "registered 1, deferred 0" in r.stderr and "registered exp-g-900-01" in r.stderr, r.stderr
+        r2 = _er_loop(a, **env)                                         # nothing new: no second row
+        assert r2.returncode == 0, r2.stderr
+        ids2 = [json.loads(ln)["id"] for ln in (a / idx).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        assert ids2.count("exp-g-900-01") == 1, ids2
+    else:
+        assert "exp-g-900-01" not in ids, ids

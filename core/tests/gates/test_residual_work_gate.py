@@ -800,3 +800,50 @@ class TestIdentifierHeadAnchor:
         enumerated answer here.
         """
         assert "remainder" in _eval(clause)["matched_markers"]
+
+
+class TestSuffixedCarrierAndCorrectedRows:
+    """: two refusals a correct close hit, measured on the -b
+    close (a note citing the live sub-goal g-374-134-c was read as citing its
+    non-live parent) and on the in-place repair goal-schemas.md prescribes."""
+
+    def test_the_id_pattern_reads_a_suffixed_sub_goal_whole(self):
+        from gates.residual_work import GOAL_ID_RE
+        assert GOAL_ID_RE.findall("deferred to the follow-on unit g-374-134-c") == ["g-374-134-c"]
+        assert GOAL_ID_RE.findall("the parent g-374-134 stays") == ["g-374-134"]
+        # the illegal sibling form: a two-letter suffix is not a sub-goal id
+        assert GOAL_ID_RE.findall("g-374-134-cc") == ["g-374-134"]
+
+    def test_pending_suffixed_carrier_lifts_the_block(self):
+        items = _world(_goal("g-374-134", "decomposed"), _goal("g-374-134-c", "pending"))
+        r = _eval("No code was written; the rest is deferred to the follow-on unit g-374-134-c.",
+                  items=items)
+        assert r["would_block"] is False
+        assert r["carrier_refs_found"] == [
+            {"goal_id": "g-374-134-c", "live": True, "status": "pending"}]
+
+    NOT_MET = ("OUTCOME 1: NOT MET — no code was written this pass; the work is deferred.\n")
+    CORRECTED = ("\nOUTCOME 1 (corrected): MET — the code is written, 3 files changed. "
+                 "Source: git show --stat.")
+
+    def test_uncorrected_not_met_row_still_refuses(self):
+        r = _eval(self.NOT_MET)
+        assert r["would_block"] is True
+        assert "no_code_written" in r["matched_markers"]
+
+    def test_a_row_replaced_by_a_corrected_row_is_not_scanned(self):
+        r = _eval(self.NOT_MET + self.CORRECTED)
+        assert r["would_block"] is False
+        assert r["matched_markers"] == []
+
+    def test_a_corrected_row_for_another_outcome_does_not_hide_the_residual(self):
+        note = (self.NOT_MET
+                + "\nOUTCOME 2 (corrected): MET — 12 rows moved. Source: store read 12.")
+        assert _eval(note)["would_block"] is True
+
+    def test_prose_outside_the_replaced_row_is_still_scanned(self):
+        note = ("No product code was written for the second half.\n\n"
+                + self.NOT_MET + self.CORRECTED)
+        r = _eval(note)
+        assert r["would_block"] is True
+        assert "no_code_written" in r["matched_markers"]

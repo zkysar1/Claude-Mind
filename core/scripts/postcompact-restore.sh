@@ -118,6 +118,17 @@ if [ -z "$RUNNING_SID" ] || [ "$SID" != "$RUNNING_SID" ]; then
     # constant-name audit grep — the separate literal-string-hardcoder class
     # that same table has to enumerate by hand.
     if [ ! -f "$(agent_session_dir "$AGENT" "$SID")/working-memory.yaml" ]; then
+        # An observer lost its prime to this very compaction, and the runner restore is not
+        # for it (the guard above stays as it is). Hand it the observer-shaped re-prime,
+        # built BESIDE the guard and never through it (): the new script prints
+        # nothing for a session whose own mode is not reader or assistant, and never the
+        # runner imperative. Fail-open on every axis, so the old silent `exit 0` is the
+        # worst case: a missing script is skipped, and any error is swallowed by `|| true`
+        # (its own stderr still reaches the hook log, so a failure is not invisible).
+        # Rationale (WHY a separate path): core/config/rationale/observer-compact-reprime.md
+        if [ -f "$CORE_ROOT/scripts/postcompact-observer-restore.py" ]; then
+            MIND_AGENT="$AGENT" MIND_SID="$SID" python3 "$CORE_ROOT/scripts/postcompact-observer-restore.py" || true
+        fi
         exit 0
     fi
 fi

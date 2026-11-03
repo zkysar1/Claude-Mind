@@ -39,6 +39,12 @@ PATTERNS = {
     # A data argument carrying a credential: the PARAMETER name looks like one (api_key=$X) or the VARIABLE does ($MY_TOKEN).
     # The short flags -d and -F are also shell test and grep flags, so they count only on a line that names curl; the
     # long flags are curl's own and count on a continuation line too.
+    # A credential handed to a helper script as a POSITIONAL argument (): an interpreter, a script path, any
+    # arguments, then a variable whose name looks like a credential. Every other pattern here needs a curl flag, so a
+    # helper that took the key as argv[2] was invisible. The fix is an environment prefix (KEY="$KEY" py -3 x.py ...).
+    "G6": re.compile(r"(?:python3?|py\s+-3|node|ruby|bash|sh)\s+\"?[^\s\"']*\.(?:py|sh|js)\"?"
+                     r"(?:\s+\"[^\"]*\"|\s+'[^']*'|\s+[^\s\"'|;&<>`]+)*?\s+\"?\$\{?[A-Za-z_]*"
+                     r"(?:api_?key|operator_key|token|secret|passw)", re.I),
     "G5": re.compile(r"(?:--(?:data(?:-raw|-binary|-urlencode|-ascii)?|form(?:-string)?)|curl[^|#]*\s(?-i:-d|-F))[\s=]+[\"']?"
                      r"(?:[^\"'\s]*(?:key|token|secret|passw|cred|bearer|jwt)[^\"'\s]*=\$"
                      r"|[^\"'\s]*\$\{?[A-Za-z_]*(?:key|token|secret|passw|cred|bearer|jwt))", re.I),
@@ -50,12 +56,13 @@ _PREFILTER = {
     "G0": ("-H", "--header"), "G1": ("-H", "--header"), "G2": ("-H", "--header"),
     "G3": ("curl",), "GURL": ("://",), "G4A": ("-H", "--header"), "G4B": ("-H", "--header"),
     "G5": ("--data", "--form", "curl"),
+    "G6": (".py", ".sh", ".js"),
 }
 
 # The positive controls: per pattern, lines that MUST match it. Placeholders only - no real header or credential name.
 # The flags are filled in at import (@H@ and friends) so this file holds no counted line of its own; a census that finds
 # its own controls would need an exemption for the tool that defines it.
-_FILL = {"@H@": "-H", "@OB@": "--oauth2-bearer", "@DU@": "--data-urlencode", "@D@": "-d", "@Q@": "?"}
+_FILL = {"@H@": "-H", "@OB@": "--oauth2-bearer", "@DU@": "--data-urlencode", "@D@": "-d", "@Q@": "?", "@PY@": "py", "@SH@": "bash"}
 
 
 def _fill(line):
@@ -73,6 +80,8 @@ CONTROLS = {k: tuple(_fill(x) for x in v) for k, v in {
     "GURL": ('curl -s "https://example.invalid/x@Q@api_key=$SOME_VALUE"',),
     "G4A": ('subprocess.run(["curl", "@H@", f"Authorization: Bearer {value}", url])',),
     "G4B": ('subprocess.run(["curl", "@H@", auth_header, url])',),
+    "G6": ('@PY@ -3 "$DIR/helper.py" "$PAYLOAD_JSON" "$SOME_API_KEY"',
+           '@SH@ ./helper.sh --flag value $SOME_TOKEN'),
     "G5": ('curl -sS @DU@ "api_key=$SOME_VALUE" https://example.invalid/x',
            '@DU@ "x=$MY_SECRET" \\',
            'curl -sS @D@ "x=$MY_TOKEN" https://example.invalid/x'),
@@ -92,6 +101,7 @@ DEFUSED = (
     'if [ ! -d "$ROOT/$ENV_KEY" ]; then echo missing; fi',
     'DIRCHK=$(test -d $SP/$RUN_KEY && echo PRESENT || echo ABSENT)',
     'grep -F "$SOME_KEY" file.log | tail -5',
+    'SOME_API_KEY="$SOME_API_KEY" py -3 "$DIR/helper.py" "$PAYLOAD_JSON"',
 )
 
 SCAN_EXTS = (".sh", ".py", ".md", ".yaml")

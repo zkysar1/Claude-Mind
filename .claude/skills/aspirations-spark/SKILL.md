@@ -1530,9 +1530,12 @@ When sq-018 fires after goal completion:
        correct, because the lane is genuinely sealed, but it means the DECLINE
        branch below (not the threshold) is now the load-bearing control.
 
+   (f) The lane aspiration is resolved per world, never a literal id (g-374-600); the
+       read's refusal stays visible. Rationale: core/config/rationale/lane-aspiration-per-world.md
+
    Measure the lane, then route. ONE read supplies all four signals — do not add a
    second call:
-   Bash: bash core/scripts/aspirations-read.sh --source world --id asp-115 2>/dev/null | py -3 -c "
+   Bash: _et="$(bash core/scripts/escalation-target.sh)"; bash core/scripts/aspirations-read.sh --source "${_et##* }" --id "${_et%% *}" | py -3 -c "
    import sys,json,re,datetime
    raw=sys.stdin.read(); i=raw.find('{')
    d=json.loads(raw[i:])
@@ -1648,7 +1651,7 @@ When sq-018 fires after goal completion:
    population the gate will nearly always be above it, so what actually prevents a
    treadmill is the DRAIN_RECENT decline branch plus step 2's routing question.
 
-3. FILE the check as a Maintain-style goal under asp-115 (framework hygiene). The goal
+3. FILE the check as a Maintain-style goal under the aspiration step 2.5 resolved. The goal
    exists for SCOPE-DISCIPLINE -- adding the check inline during THIS goal's spark would
    be scope creep (implementation-discipline.md) -- NOT because the agent lacks authority.
    `.claude/skills/verify-learning/SKILL.md` is an agent-editable framework file
@@ -1667,6 +1670,7 @@ When sq-018 fires after goal completion:
    # against the unrelated g-115-1993 evolution-capture checks).
    # aspirations-add-goal.sh reads JSON from STDIN (BODY="$(cat)" at line 103);
    # positional JSON args are silently discarded.
+   _et="$(bash core/scripts/escalation-target.sh)"
    echo '{"title":"Maintain: add verify-learning check for <file>",
       "description":"What changed during <goal.id>, why a check is needed, suggested check form",
       "status":"pending","priority":"MEDIUM","category":"framework-hygiene",
@@ -1674,7 +1678,7 @@ When sq-018 fires after goal completion:
       "discovered_by":"<goal.id>",
       "discovery_type":"capability_gap",
       "origin_signal":"maintain:sq-018-<distinct-tag-for-this-check>"}' \
-     | bash core/scripts/aspirations-add-goal.sh --source world asp-115
+     | bash core/scripts/aspirations-add-goal.sh --source "${_et##* }" "${_et%% *}"
 
 4. Log: `echo '{"event":"spark","details":"sq-018: Goal <goal-id> proposed verify-learning check for <file>","date":"<today>"}' | bash core/scripts/evolution-log-append.sh`
 

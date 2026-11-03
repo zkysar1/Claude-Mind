@@ -542,6 +542,24 @@ rt_wait_for_ready() {
     return 1
 }
 
+# rt_wait_for_ready_through_drain — rt_wait_for_ready for a caller that found the
+# spawn lock HELD. The holder may be draining the old daemon's in-flight requests
+# (, _daemon_drain_wait.sh), so the wait is widened by that window; without
+# it this caller reports "daemon unreachable" for a restart that is still going to
+# succeed. Cold path (a held lock), so the helper is sourced here and not at the top
+# of this hot-path file; fail-open to the plain wait if it cannot be loaded.
+rt_wait_for_ready_through_drain() {
+    local saved="$RT_SPAWN_WAIT_MS" rc=0
+    # shellcheck disable=SC1091
+    source "${PROJECT_ROOT:-}/core/scripts/_daemon_drain_wait.sh" 2>/dev/null || true
+    if declare -F daemon_drain_window_seconds >/dev/null 2>&1; then
+        RT_SPAWN_WAIT_MS=$(( saved + $(daemon_drain_window_seconds) * 1000 ))
+    fi
+    rt_wait_for_ready || rc=$?
+    RT_SPAWN_WAIT_MS="$saved"
+    return "$rc"
+}
+
 # rt_acquire_spawn_lock / rt_release_spawn_lock — wrapper-side spawn mutex.
 #
 # The daemon's own _spawn_lock (mind_api/src/__main__.py) serializes the
@@ -774,9 +792,11 @@ rt_daemon_kill() {
     # Mirrors mind-api-start.sh _kill_escalate.
     local waited=0
     local max_iters=5
+    local stopped_answering=0
     while [ "$waited" -lt "$max_iters" ]; do
         if [ -n "$port" ]; then
             if ! _rt_health_curl -s -f --max-time 0.3 "http://127.0.0.1:${port}/v1/admin/health" >/dev/null 2>&1; then
+                stopped_answering=1
                 break
             fi
         else
@@ -785,6 +805,19 @@ rt_daemon_kill() {
         sleep 0.1
         waited=$((waited + 1))
     done
+
+    # : the loop above bounds the time to STOP ANSWERING, not to exit. A
+    # daemon that closed its socket may still be finishing the requests it was serving,
+    # so wait (bounded) for the PROCESS before the force-reap below cuts them. Same
+    # helper, same bound as mind-api-start.sh _kill_escalate. Fail-open: a helper that
+    # will not load leaves the old behaviour.
+    if [ "$stopped_answering" = "1" ]; then
+        # shellcheck disable=SC1091
+        source "$PROJECT_ROOT/core/scripts/_daemon_drain_wait.sh" 2>/dev/null || true
+        if declare -F daemon_drain_wait >/dev/null 2>&1; then
+            daemon_drain_wait "$pid" rt_log_spawn || true
+        fi
+    fi
 
     # Unconditional force-reap by KNOWN PIDs.
     rt_force_kill_tree "$pid" "$parent_pid"
@@ -828,7 +861,7 @@ rt_ensure_running() {
             rt_release_spawn_lock
             return $rc
         fi
-        if rt_wait_for_ready && rt_is_up; then
+        if rt_wait_for_ready_through_drain && rt_is_up; then
             return 0
         fi
         return 1
@@ -863,7 +896,7 @@ rt_ensure_running() {
     fi
     # Lock held by another wrapper — wait for them to publish the daemon
     # instead of racing in with a parallel spawn.
-    if rt_wait_for_ready; then
+    if rt_wait_for_ready_through_drain; then
         return 0
     fi
     return 1

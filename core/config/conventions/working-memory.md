@@ -195,9 +195,16 @@ Configured in `core/config/memory-pipeline.yaml` under `working_memory_pruning`:
   (g-306-293/308/316). On a worker **Body WM**, each capture-lane victim is first
   copied to `sessions/<unitKey>/capture-evictions-archive.jsonl`, which is staged
   with the Body WM at close and at reap and lands in `world/body-staged-wm/<agent>/`.
-  A failed copy KEEPS the victim until the lane reaches 2x its cap. The append
-  response reports `evicted`, `evicted_archived` (null = no archive applies) and
-  `eviction_deferred` (g-115-9852). The agent-wide WM's append path archives nothing.
+  That copy is a RECORD, not a delivery: no process reads it, so nothing replays an
+  archived entry to the reducer (g-115-12905). On a Body WM an UNFLAGGED entry whose
+  `goal_id` is in the top-level `goals_completed_this_session` is not chosen as the
+  victim while the lane is under 2x its cap: the next-oldest unprotected peer of the
+  same flag class goes instead, and when the whole class is protected the append
+  leaves the lane over cap until the Body closes. Flagged entries are never protected
+  (the carrier mirrors them). A failed copy KEEPS the victim, bounded by the same 2x.
+  The append response reports `evicted`, `evicted_archived` (null = no archive applies),
+  `eviction_deferred` (g-115-9852) and `eviction_deferred_reason` (`archive_failed`,
+  `readable_protected`, or null). The agent-wide WM's append path archives nothing.
   wm-prune's capture evictions archive to `agents/<agent>/capture-evictions-archive.jsonl`
   (g-115-9662).
 - **Unflagged relay warning** (g-115-11077): appending an unflagged `sq_trigger: "sq-013"`

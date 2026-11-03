@@ -347,8 +347,10 @@ def _local_claim_store(ctx):
     service.
 
     Returns None — preserving the historical no-op exactly — when git or a
-    remote is missing. Never raises: a claim-store construction failure must
-    degrade to today's behaviour, not 500 the endpoint.
+    remote is missing. A claim-store construction failure degrades to today's
+    behaviour rather than 500 the endpoint, with ONE deliberate exception: an
+    unset or blank ENVIRONMENT_ID raises, because the claim namespace is keyed
+    on it and there is no safe default (g-115-10487).
     """
     scripts_dir = str(ctx.paths.project_root / "core" / "scripts")
     if scripts_dir not in sys.path:
@@ -364,11 +366,16 @@ def _local_claim_store(ctx):
         remote = GitRefClaimStore.default_remote(root)
         if not GitRefClaimStore.available(root, remote):
             return None
-        return GitRefClaimStore(
-            repo_root=root,
-            env_id=os.environ.get("ENVIRONMENT_ID", "ayoai-mind"),
-            remote=remote,
-        )
+    except Exception:  # noqa: BLE001 — same degrade-to-no-op contract
+        return None
+    # OUTSIDE the degrade-to-no-op swallow, on purpose: an absent ENVIRONMENT_ID is
+    # a misconfiguration, not a missing store, and the old default named a real
+    # world's claim namespace. It surfaces as the daemon's 500 internal_error whose
+    # detail names the variable.
+    from storage_backend import require_environment_id
+    env_id = require_environment_id()
+    try:
+        return GitRefClaimStore(repo_root=root, env_id=env_id, remote=remote)
     except Exception:  # noqa: BLE001 — same degrade-to-no-op contract
         return None
 
@@ -670,7 +677,10 @@ def runner_claims(ctx) -> "Response":  # type: ignore[name-defined]
         # "own-cloud"`), never as false — an older daemon omits it entirely and
         # would otherwise start reporting every own-cloud box as unclaimable.
         "claim_store": True,
-        "environment_id": os.environ.get("ENVIRONMENT_ID", "ayoai-mind"),
+        # The store's OWN env id (what the claims below are scoped to), or None
+        # when it cannot tell — never a default world id. Same getattr-None idiom
+        # as the fields that follow.
+        "environment_id": getattr(be, "env_id", None),
         # The freshness threshold a caller must apply to heartbeat_at to decide
         # "live" vs "stale". Reported here rather than re-derived caller-side so
         # there is ONE source of truth: this value was recalibrated 900 -> 3900

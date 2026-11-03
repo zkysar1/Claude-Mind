@@ -24,12 +24,14 @@ Usage:
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "core" / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -46,6 +48,7 @@ from _fileops import (  # noqa: E402
     release_lock,
     _rmw_with_conflict_retry,
 )
+from _path_helpers import assert_not_cruft  # noqa: E402
 
 
 class FileLockManager:
@@ -117,6 +120,8 @@ def manager() -> FileLockManager:
 _TELEMETRY_LOCK = threading.Lock()
 _HOLDS: Dict[str, float] = {}     # lock key → monotonic time the hold began
 _WAITING: Dict[str, int] = {}     # lock key → threads blocked on acquire
+_HOLD_THREADS: Dict[str, int] = {}   # lock key → ident of the thread that holds it
+_LAST_SAMPLE: Dict[str, float] = {}  # lock key → monotonic time of the last holder sample
 
 # A hold older than this is pathological BY CONSTRUCTION, not by guesswork:
 # acquire_lock's own file-lock timeout is 30s (locked()'s `timeout` default,
@@ -164,6 +169,104 @@ ACQUIRE_GIVEUP_SECONDS = float(
 ACQUIRE_POLL_SECONDS = float(
     os.environ.get("MIND_WRITE_PATH_POLL_S", "5") or 5)
 
+# ─── Slow-hold holder sampling () ─────────────────────────────────
+# WHY THIS EXISTS: /health says HOW LONG a hold has run (longest_hold_s) and
+# never WHERE the holder is. Measured on one live daemon (2026-11-02, its
+# access.log 2026-10-19..11-02, n=349 update-goal): median 4.3 s, p90 14.0 s,
+# p99 35.8 s, max 52.0 s. The 52 s write had NO other aspirations writer in
+# flight on this daemon, so it was not a local queue: its own hold ran 52 s, in
+# its own work or in a wait on the cross-box lock. A stack tells those apart; a
+# lone writer is sampled only once a second writer queues behind it (see HOW),
+# and otherwise leaves just the hold-end row. The fleet's earlier 85-270 s holds
+# were attributed to CPU-bound threads from one `py-spy dump` someone ran by
+# hand before a restart (guard-7778: 87 of 92 threads in one function). That
+# works when a human is watching; this makes the daemon take the same sample
+# itself, while the hold is old. It is DETECTION, not remediation (guard-7135):
+# what a sample names is still to be fixed.
+#
+# HOW, AND WHY NO NEW THREAD: a blocked writer already wakes every
+# ACQUIRE_POLL_SECONDS to read the holder's age (acquire_or_wedge). That same
+# wake-up now samples the holder thread's stack once the age passes
+# HOLD_SAMPLE_AFTER_S, so a hold nobody waits on costs nothing and a hold
+# somebody is stuck behind is sampled at the poll cadence. At release a hold that
+# ran past the threshold leaves one `hold-end` row with its total, so a long hold
+# with no waiter is still counted (without a stack).
+#
+# SAFETY: reads `sys._current_frames()` and appends one short line to a
+# machine-local runtime file. It takes no lock the write path takes,
+# `_TELEMETRY_LOCK` is held only for dict operations (never across the file
+# write), and every failure is swallowed: this must never turn a slow write into
+# a failed one. A hold younger than the threshold behaves exactly as before.
+HOLD_SAMPLE_AFTER_S = float(os.environ.get("MIND_HOLD_SAMPLE_AFTER_S", "15") or 15)
+# At most one sample per key per this many seconds, however many writers block.
+HOLD_SAMPLE_PERIOD_S = float(os.environ.get("MIND_HOLD_SAMPLE_PERIOD_S", "5") or 5)
+HOLD_SAMPLE_FRAMES = 18             # innermost frames kept per sample
+HOLD_SAMPLE_FILE = "write-hold-samples.jsonl"
+HOLD_SAMPLE_MAX_BYTES = 4_000_000   # past this the file rotates to <name>.1 (one generation)
+
+
+def _hold_sample_path() -> Path:
+    """The daemon's runtime dir (RUNTIME_DIR, else mind_api/state) + the sample file."""
+    override = os.environ.get("RUNTIME_DIR")
+    base = Path(override) if override else Path(__file__).resolve().parent.parent / "state"
+    return base / HOLD_SAMPLE_FILE
+
+
+def _append_hold_row(row: dict) -> None:
+    """Append one JSON line to the sample file. Never raises."""
+    try:
+        path = _hold_sample_path()
+        assert_not_cruft(path.parent, "mkdir (file_locks hold sample)")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if path.stat().st_size > HOLD_SAMPLE_MAX_BYTES:
+                os.replace(path, path.with_name(path.name + ".1"))
+        except FileNotFoundError:
+            pass
+        line = (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except Exception:  # noqa: BLE001 - telemetry must never break a write
+        pass
+
+
+def _holder_stack(tid: int) -> Optional[List[str]]:
+    """The holder thread's innermost frames as 'function@file:line', or None."""
+    frame = sys._current_frames().get(tid)
+    if frame is None:
+        return None
+    return [f"{fs.name}@{os.path.basename(fs.filename)}:{fs.lineno}"
+            for fs in traceback.extract_stack(frame)[-HOLD_SAMPLE_FRAMES:]]
+
+
+def _sample_holder(key: str, age: float) -> None:
+    """Record where the current holder of `key` is, at most once per period. Never raises."""
+    try:
+        now = time.monotonic()
+        with _TELEMETRY_LOCK:
+            last = _LAST_SAMPLE.get(key)
+            if last is not None and now - last < HOLD_SAMPLE_PERIOD_S:
+                return
+            tid = _HOLD_THREADS.get(key)
+            if tid is None:
+                return
+            _LAST_SAMPLE[key] = now
+            blocked = _WAITING.get(key, 0)
+        stack = _holder_stack(tid)
+        if stack is None:
+            return
+        names = {t.ident: t.name for t in threading.enumerate()}
+        _append_hold_row({
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": "hold-sample",
+            "pid": os.getpid(), "key": key, "age_s": round(age, 1),
+            "holder_tid": tid, "holder_name": names.get(tid),
+            "blocked_writers": blocked, "stack": stack})
+    except Exception:  # noqa: BLE001 - telemetry must never break a write
+        pass
+
 
 class WritePathWedged(TimeoutError):
     """A writer gave up because the CURRENT holder is wedged.
@@ -207,6 +310,8 @@ def acquire_or_wedge(thread_lock: threading.Lock, key: str, *,
         if thread_lock.acquire(timeout=poll_seconds):
             return
         age = _holder_age(key)
+        if age is not None and age >= HOLD_SAMPLE_AFTER_S:
+            _sample_holder(key, age)
         if age is not None and age > giveup_seconds:
             with _TELEMETRY_LOCK:
                 blocked = _WAITING.get(key, 0)
@@ -307,6 +412,7 @@ def thread_locked(path: Path, *, key: Optional[str] = None,
                 _WAITING.pop(key, None)
     with _TELEMETRY_LOCK:
         _HOLDS[key] = time.monotonic()
+        _HOLD_THREADS[key] = threading.get_ident()
     try:
         yield key
     finally:
@@ -314,8 +420,18 @@ def thread_locked(path: Path, *, key: Optional[str] = None,
         # recorded must never outlast the window where it is actually held,
         # or an idle daemon reports a phantom hold that ages into a wedge.
         with _TELEMETRY_LOCK:
-            _HOLDS.pop(key, None)
+            started = _HOLDS.pop(key, None)
+            _HOLD_THREADS.pop(key, None)
+            _LAST_SAMPLE.pop(key, None)
+            blocked = _WAITING.get(key, 0)
+        held = None if started is None else time.monotonic() - started
         thread_lock.release()
+        # After the release, so the row's I/O is never inside the hold itself.
+        if held is not None and held >= HOLD_SAMPLE_AFTER_S:
+            _append_hold_row({
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": "hold-end",
+                "pid": os.getpid(), "key": key, "held_s": round(held, 1),
+                "blocked_writers": blocked})
 
 
 # How long a writer waits for the cross-process file lock before failing with

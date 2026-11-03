@@ -94,7 +94,20 @@ import os
 import sys
 from pathlib import Path
 
+# A Windows interpreter ends every print() with CRLF, which each shell consumer of `list`
+# and `head` would then have to strip. Pin LF at the source (, B5); `cat`
+# writes raw bytes and is untouched.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(newline="\n")
+
 from storage_backend import get_backend
+
+# The verdict lines below carry U+2014. On a stdout that cannot encode it (an
+# ASCII or cp932 locale; nothing here sets PYTHONUTF8) a strict print raised
+# inside head's probe and turned a match into rc 4 (). Escape what
+# the stream cannot carry; a UTF-8 stdout prints exactly as before.
+sys.stdout.reconfigure(errors="backslashreplace")
 
 sub = os.environ["BC_SUB"]
 raw = os.environ["BC_PATH"]

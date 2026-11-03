@@ -81,10 +81,15 @@ exit 2 as a work list, not a blocker override prompt:
 
 ## Phase 2 — Cut the release
 
-`release.sh {patch|minor|major} --summary "..."` then
+`release.sh {patch|minor|major} --summary "..."` (the summary becomes the annotated
+tag message, which is not edited once pushed: write only measured totals and
+dispositions already executed, never a promise such as "filed after the cut";
+rb-100571) then
 `git push --atomic origin main vX.Y.Z` — push main and the ONE tag by name, in one
-transaction (guard-7670: the plain two-ref form can land one ref and refuse the
-other). `--tags` uploads every
+atomic update (without `--atomic` git updates each ref on its own: a non-fast-forward
+main is rejected while the tag lands, leaving a tag whose release commit main never
+received — the v2.12.98 shape, recorded in g-115-12415 and guard-7670), then read back
+`git merge-base --is-ancestor vX.Y.Z origin/main` (rc 0). `--tags` uploads every
 local tag, and a fleet box carries many that are not releases: measured 2026-09-02,
 `0.0.1`–`0.0.6` and `archive/alpha-stash-*` stash-archive tags went to origin under
 `--tags` beside v2.12.47 — harmless, but every clone now pulls them. release.sh is the
@@ -171,8 +176,8 @@ a restart is owed.)
 ### Who cuts, and WHEN (g-373-82, decided 2026-09-15 — this was previously unowned)
 
 **WHO: the fleet. Any agent. This is not a human-reserved step.** `release.sh`'s
-own header says "the human decides when to `git push origin main --tags`" — that
-sentence is a **stale reservation** and must not be read as a live gate. It
+own header said until g-115-11121 "the human decides when to `git push origin main --tags`" — that
+sentence was a **stale reservation** and must not be read as a live gate. It
 predates `grant-014` (2026-08-27, *"i approeve everytbing this fleet recomends.
 lets ship fast and break things!"*) and is contradicted by `grant-001`
 (2026-04-20, **commit + push, all repos, all branches**, *"go ahead with commit
@@ -676,22 +681,28 @@ Run every item; each is a one-liner and each has caught a real defect:
    plants write per-file via atomic `os.replace` — measured across the
    promote/v2.9.x→v2.12.x train (39 unattended PRs, residents operating
    throughout). The stop/start bracket is a FALLBACK, warranted only when
-   the promotion changes `settings.json` hook DEFINITIONS (Claude Code
-   loads hook defs at session start only; measured ~2 of 30 promotions)
+   the promotion changes `settings.json` hook DEFINITIONS and a resident's
+   harness build does not re-read them mid-session (Claude Code does, at the
+   next tool call: measured on 2.1.283, 2.1.285 and 2.1.287; Zak-Code builds
+   before dc7dbbc6 do not, rb-9625; a build not listed needs the probe below;
+   hook-definition changes were ~2 of 30 promotions)
    or a box-level runtime/CLI upgrade rides the same window (check:
    `git diff -U0 vPREV vNEW -- .claude/settings.json`; an added `"command"` entry under
    `hooks` is the trigger, 4 at v2.12.104). When the
    fallback is used: the USER restarts the resident agents — not the
    promoting agent's call.
-   ONE READING ON "session start only" (2026-10-27, a resident reducer
-   session): a `settings.json` hook entry landed by a worker-tip merge at
-   about 09:25Z was live when first probed at about 10:00Z, in a session
-   started the day before. That session compacted at 09:33Z in between, so
-   the reading neither confirms nor refutes the claim (a compaction may
-   re-read hook definitions; rb-5450 measured same-session silence in July
-   on an older build). To separate them, probe a landing BEFORE the next
-   compaction: run a harmless command of the shape the new hook flags and
-   look for its advisory text, which proves the entry is live.
+   MEASURED 2026-11-01 (a resident reducer session, Claude Code 2.1.287,
+   g-115-13503): a `settings.json` that replaced the per-slot hook list with
+   one dispatcher slot per event, landed by a `git merge` inside one Bash
+   call, governed the very next tool calls of the same session with no
+   compaction between. The two Reads right after the merge produced
+   dispatcher hook attachments in the session transcript, and the next Bash
+   call found the dispatcher's hook-fires sentinel touched 0.18 s before it
+   started. This supersedes the July same-session silence (rb-5450, an older
+   build) and the 2026-10-27 reading, which a compaction confounded. To probe
+   a build not listed above: run a harmless command of the shape the new
+   hook flags and look for its advisory text, or count the new hook's
+   attachments in the session transcript before and after.
 3. First post-plant brief from the resident agent is part of the promotion:
    read it, verify anything it attributes to the plant (last-writer +
    introduction-commit checks distinguish "plant caused it" from "plant

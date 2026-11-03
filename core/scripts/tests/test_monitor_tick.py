@@ -741,9 +741,63 @@ def test_subprocess_runner_missing_script_not_clean(tmp_path):
     assert rc != 0
 
 
+# ---- : a probe script this deployment lacks is NOT a trip ----------
+
+def test_subprocess_runner_missing_script_is_a_launch_failure_not_a_trip(tmp_path):
+    """`bash missing.sh` launches fine and exits 127, which run_tick classifies as a
+    TRIP -- so a deployment without the script filed an Unblock for a detector it
+    never had. The runner reports rc=None (launch failure) for a path that is absent,
+    the same outcome the launch-exception branch already documents."""
+    missing = tmp_path / "scripts" / "absent-probe.sh"
+    rc, out = TICK._subprocess_runner(str(missing), [], project_root=tmp_path)
+    assert rc is None
+    assert "script not found" in out and str(missing) in out
+
+
+def _one_probe_registry(tmp_path, script):
+    return _write_registry(tmp_path, enabled=["example-probe"], probes=[{
+        "id": "example-probe", "script": str(script), "interval_hours": 1,
+        "on_trip": "file_goal", "target_asp": "asp-900",
+        "origin_signal_prefix": "monitor-probe",
+    }])
+
+
+def test_run_tick_absent_probe_script_files_nothing_and_a_real_trip_still_files(tmp_path):
+    """Through run_tick with the REAL runner. Arm A: the registry names a script the
+    deployment lacks -> launch_error, nothing converted, no filing attempt at the
+    registry's target aspiration. Arm B (positive control): the same registry with
+    the script present and exiting 1 -> tripped and converted, so arm A's silence is
+    the guard and not a dead tick."""
+    seen = []
+
+    def recorder(probe, evidence):
+        seen.append((probe.get("target_asp"), evidence))
+        return {"filed": False}
+
+    script = tmp_path / "scripts" / "example-probe.sh"
+
+    # Arm A -- script absent.
+    reg = _one_probe_registry(tmp_path, script)
+    state_a = tmp_path / "state-a.json"
+    res = TICK.run_tick(str(reg), str(state_a), project_root=str(tmp_path),
+                        on_trip_fn=recorder)
+    assert res["tripped"] == [] and seen == []
+    assert any("script not found" in e["error"] for e in res["errors"])
+    assert json.loads(state_a.read_text())["probes"]["example-probe"]["last_outcome"] == "launch_error"
+
+    # Arm B -- script present, trips.
+    script.parent.mkdir()
+    script.write_text("#!/usr/bin/env bash\necho receipt missing\nexit 1\n", encoding="utf-8")
+    state_b = tmp_path / "state-b.json"
+    res = TICK.run_tick(str(reg), str(state_b), project_root=str(tmp_path),
+                        on_trip_fn=recorder)
+    assert res["tripped"] == ["example-probe"]
+    assert seen == [("asp-900", "receipt missing")]
+
+
 # ---- FW-1b.2 win32 stdin-detach fix () ---------------------------
 
-def test_subprocess_runner_detaches_stdin(monkeypatch):
+def test_subprocess_runner_detaches_stdin(monkeypatch, tmp_path):
     """The runner must pass stdin=DEVNULL: MSYS bash on win32 blocks on the
     inherited stdin handle under capture_output, riding every .sh probe to the
     60s timeout (ZDS isolation-proof, g-115-2576)."""
@@ -760,7 +814,11 @@ def test_subprocess_runner_detaches_stdin(monkeypatch):
         return R()
 
     monkeypatch.setattr(TICK.subprocess, "run", fake_run)
-    rc, out = TICK._subprocess_runner("/tmp/x.sh", [])
+    # The runner launches only a script that EXISTS (), so give it one;
+    # subprocess.run is faked, so the file is never executed.
+    script = tmp_path / "x.sh"
+    script.write_text("exit 0\n", encoding="utf-8")
+    rc, out = TICK._subprocess_runner(str(script), [])
     assert rc == 0 and out == "ok"
     assert captured.get("stdin") == sp.DEVNULL
     assert captured.get("capture_output") is True

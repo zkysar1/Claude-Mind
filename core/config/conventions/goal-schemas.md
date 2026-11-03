@@ -1242,11 +1242,23 @@ Two rules follow, and they are the whole reason this field is safe to ship:
 a clear through that path is normally the newer write; the age bound covers the
 cases where it is not.
 
+**Where the clear lands (g-115-10669).** The consumer's cycle is stamped by the
+daemon's `complete-by` (`lastAchievedAt`, `achievedCount`), and that same write
+retires a live signal: null, and only when the key is present. Until 2026-10-29 the
+only clear was the LAST write of `recurring-close.sh`, after four phases. The
+closer's own log for the 2026-09-23 incident shows `lastAchievedAt` 04:19:49 with
+the signal still set and the clear at about 04:24:08, so for 4m19s the goal read
+"just achieved" and "still pulled" and, because a live signal admits a goal
+regardless of schedule, ranked #1 on another box. A signal beside a fresh
+`lastAchievedAt` on a checkout older than that change is an in-flight close, not a
+lost clear: read the closer's log before diagnosing one. The daemon only picks the
+change up after it restarts.
+
 ## Producer / consumer
 
 | Field | Written by | Read by |
 |-------|-----------|---------|
-| `pull_signal` | `core/scripts/pull-signal-set.sh` — the ONE producer, called from two lanes (below) | `goal-selector.py` `apply_pull_boost` (post-scoring pass); CLEARED by `recurring-close.sh` at the consumer goal's close |
+| `pull_signal` | `core/scripts/pull-signal-set.sh` — the ONE producer, called from two lanes (below) | `goal-selector.py` `apply_pull_boost` (post-scoring pass); CLEARED by the daemon's `complete-by` in the write that stamps the consumer goal's cycle (g-115-10669), and again by `recurring-close.sh` at the end of its close if still set |
 
 Both lanes call the same self-gating script, so a double-fire costs one
 `SKIP-live` and nothing else. The decision is the pure function

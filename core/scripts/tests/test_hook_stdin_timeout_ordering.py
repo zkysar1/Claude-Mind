@@ -128,7 +128,10 @@ def test_grants_are_the_same_when_the_hooks_live_in_the_dispatcher_registry(tmp_
     """With the dispatcher pair installed () settings.json names two slots and the real hooks, with their
     timeouts, are in the registry. The grants must come out as before, or the floor below fails the day it is installed."""
     per_slot = _hook_helper_grants()
-    candidate, registry = hook_registry.split_for_dispatcher(hook_registry.load_json(SETTINGS))
+    # The builder refuses an installed pair on purpose, so it starts from the accessor's view of the tree's list: the
+    # file itself while it is per-slot, the list the registry and the kept slots make up once the pair is installed.
+    candidate, registry = hook_registry.split_for_dispatcher(
+        hook_registry.effective_settings(hook_registry.load_json(SETTINGS)))
     (tmp_path / "settings.json").write_text(json.dumps(candidate), encoding="utf-8")
     (tmp_path / "registry.json").write_text(json.dumps(registry), encoding="utf-8")
     monkeypatch.setenv("HOOK_DISPATCHER_REGISTRY", str(tmp_path / "registry.json"))

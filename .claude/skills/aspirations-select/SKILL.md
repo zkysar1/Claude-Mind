@@ -134,19 +134,19 @@ IF partner_held_ids is non-empty:
 ```
 
 ### Phase 2.03: Always-Run Lane (g-353-137)
-A recurring goal whose cadence must not depend on winning the scorer draw opts in
-with `dispatch_lane: always-run` or `always-run:<agent>` (guard-1895 corollary:
-remove it from the competition, never tune it to win). The lane replaces the
-SCORE, never a GATE: it pins only a goal the selector already lists.
+A recurring goal that must not ride the scorer draw opts in with
+`dispatch_lane: always-run[:<agent>]` (guard-1895 corollary: remove it from the
+competition, never tune it to win). The lane replaces the SCORE, never a GATE: it pins
+only a goal the selector already lists. It yields after 3 consecutive pins over a HIGH
+reducer-only top.
 ```
-Bash: lane = bash core/scripts/always-run-lane.sh   # exit 0 always; one JSON object
+Bash: lane = bash core/scripts/always-run-lane.sh --top <ranked_goals[0].goal_id> --advance   # exit 0 always; JSON
 IF lane.pin AND lane.pin in {g.goal_id for g in ranked_goals}:
     Move that candidate to ranked_goals[0]; always_run_pin = lane.pin
-    Output: "▸ ALWAYS-RUN LANE: {lane.pin} due ({lane.overdue_x}x interval) — dispatched outside the scorer draw"
-    # Phases 2.05/2.07 must NOT re-sort it down. Gates still apply: 2.27, 2.5b and
-    # 2.55 can each reject it, and then selection falls back to the scorer order.
+    Output: "▸ ALWAYS-RUN LANE: {lane.pin} due ({lane.overdue_x}x interval) — outside the scorer draw"
+    # 2.05/2.07 must NOT re-sort it down. Gates 2.27, 2.5b and 2.55 can still reject it (then scorer order).
 ELIF lane.pin:
-    Output: "▸ ALWAYS-RUN LANE: {lane.pin} due but not a candidate (gated) — not pinned"
+    Output: "▸ ALWAYS-RUN LANE: {lane.pin} due but gated — not pinned"
 # lane.error: log it and continue on the scorer path (fail-open).
 ```
 

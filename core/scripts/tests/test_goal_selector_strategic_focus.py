@@ -444,11 +444,18 @@ def test_banner_never_writes_to_stdout(focus, capsys):
 def test_banner_is_wired_into_the_selection_path():
     """Behavior tests on the helper still pass if nobody calls it (the exact
     failure mode of sh-004, which had ZERO code readers for two months)."""
+    import re
     src = (CORE_SCRIPTS / "goal-selector.py").read_text(encoding="utf-8")
-    assert "emit_strategic_focus_banner(scored, AGENT_NAME)" in src, (
+    # The call also hands the banner the Body's agent dir (): without
+    # it the banner's role gate sees no running-session-id and a reducer reads as
+    # UNKNOWN. Whitespace-tolerant, so a reflow does not trip the pin.
+    assert re.search(
+        r"emit_strategic_focus_banner\(\s*scored,\s*AGENT_NAME,\s*"
+        r"agent_dir=AGENT_DIR\s*\)", src), (
         "REGRESSION: the strategic-focus banner is defined but never invoked — "
         "the pairwise half of the standing directive is unenforced again "
-        "(g-115-3251)."
+        "(g-115-3251) — or it is invoked without the Body's agent dir, so its "
+        "role gate cannot tell a reducer from a worker (g-115-13107)."
     )
 
 

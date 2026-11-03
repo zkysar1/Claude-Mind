@@ -43,6 +43,8 @@ REPO = Path(__file__).resolve().parents[3]         # repo root
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import hook_registry  # noqa: E402
+
 # bare-bash-authoring-gate.py has hyphens in the filename -> load via importlib
 # (the repo's standard shape for a hyphenated script; a plain import raises
 # ModuleNotFoundError). The module's __main__ guard keeps main() from running
@@ -156,7 +158,8 @@ def test_hook_is_registered_in_settings_json():
     what a correctly-behaving hook produces on a quiet day. This assertion is
     the liveness half, and it is why per-command logging is not needed for it.
     """
-    settings = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    settings = hook_registry.effective_settings(
+        json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8")))
     assert "bare-bash-authoring-gate" in json.dumps(settings)
 
 

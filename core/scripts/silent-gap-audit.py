@@ -18,7 +18,9 @@ the detectors — they are the two suppression gates:
 
   (2) DEDUP-AGAINST-OPEN-GOALS — every surfaced gap is checked against the
       title + description + origin_signal text of all OPEN goals (world+agent)
-      and SKIPPED when already covered. This both prevents duplicate-goal spam
+      and SKIPPED when already covered. OPEN means every NON-terminal status:
+      pending, in-progress, blocked AND candidate, the intake status every new
+      filing lands in (g-115-13756). This both prevents duplicate-goal spam
       AND is the re-file-idempotency mechanism: a gap filed last cadence is now
       an open goal whose text contains the gap's target token, so the next
       cadence's dedup suppresses it.
@@ -65,6 +67,9 @@ if str(SCRIPT_DIR) not in sys.path:
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 from _paths import WORLD_DIR, META_DIR, AGENT_NAME, agent_dir  # noqa: E402
+# : the goal-status vocabulary is IMPORTED, never restated, so a status
+# added upstream lands on the correct side of the open/terminal split without an edit.
+from aspirations import TERMINAL_GOAL_STATUSES, VALID_GOAL_STATUSES  # noqa: E402
 
 # : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
@@ -168,6 +173,12 @@ SITUATIONAL_SKILL_BASE = (
 # is the documented alt if that residual proves noisy.)
 COMPLETED_DEDUP_WINDOW_DAYS = 14
 
+# OPEN = every NON-terminal goal status (): pending, in-progress, blocked
+# and candidate. `candidate` is the intake status every new framework filing lands
+# in, so a corpus that skips it lets a gap be re-filed while its own earlier filing
+# still sits there. Derived from the vocabulary, never retyped (rb-9405).
+OPEN_GOAL_STATUSES = frozenset(VALID_GOAL_STATUSES) - frozenset(TERMINAL_GOAL_STATUSES)
+
 
 def load_domain_specs(world_dir=WORLD_DIR):
     """Load deployment-specific detector specs from the optional domain config
@@ -240,12 +251,13 @@ def _read_goals(source):
 
 
 def open_goal_corpus(all_goals):
-    """Build the dedup corpus: one lowercased text blob per OPEN goal
-    (pending/in-progress) concatenating title + description + origin_signal.
-    Pure (takes goals in) so dedup is unit-testable."""
+    """Build the dedup corpus: one lowercased text blob per OPEN goal (every
+    non-terminal status, OPEN_GOAL_STATUSES: candidate included) concatenating
+    title + description + origin_signal. Pure (takes goals in) so dedup is
+    unit-testable."""
     corpus = []
     for g in all_goals:
-        if g.get("status") not in ("pending", "in-progress"):
+        if g.get("status") not in OPEN_GOAL_STATUSES:
             continue
         text = " ".join([
             str(g.get("title") or ""),

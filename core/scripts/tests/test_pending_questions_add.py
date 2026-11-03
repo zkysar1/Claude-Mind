@@ -340,6 +340,12 @@ def test_real_endpoint_accepts_the_body_without_any_override(sb, tmp_path, monke
         assert stored["defer_reason"].startswith("human_blocked:")
         assert stored["priority"] == "HIGH" and stored["category"] == "taxonomy"
 
+        # An identical re-send inside the replay window gets the first goal back and files nothing
+        # (test_add_goal_idempotent_replay.py), so the duplicate gate is only reached once that memory
+        # is gone: forget it, as that test's own fixture does.
+        from mind_api.src.endpoints import aspirations_write as aw
+        aw._add_goal_replay.clear()
+
         # The same question filed again is refused by the duplicate gate.
         status2, out2 = _post(df.port, body)
         assert status2 == 400 and "goal_duplication_blocked" in out2, (status2, out2[:300])

@@ -213,6 +213,17 @@ worker must never arm; not the `/aspirations` re-entry; and not the agent-wide
 execution diary or reasoning snapshot, which belong to the reducer or another
 session on the box. It does not need `compact-checkpoint.yaml`.
 
+A **reader or assistant session** (an observer: it holds no `running-session-id` of its own and
+forked no working memory) gets a third, bounded banner from
+`postcompact-observer-restore.py` (g-115-6125): its binding (agent, SID, mode, agent state, Self
+path), its mode contract lifted from `core/config/modes/<mode>.md`, and a directive to run three
+fixed read-only reads (Self, the reasoning-bank recency window, and the CRITICAL guardrail core via
+`guardrail-manifest.sh --critical-only`). It is printed only to a session whose own mode is
+`reader` or `assistant`, and carries no runner imperative, no in-flight goal and no loop re-entry.
+`postcompact-restore.sh` reaches it only from the branch where its runner guard declines a
+session, so the guard is unchanged. Why, and the cost bound:
+`core/config/rationale/observer-compact-reprime.md`.
+
 The in-flight goal block checks the anchored goal's live status. A terminal goal
 prints **STALE ANCHOR** (ignore it, select fresh work), except on the reducer when
 the execution diary shows `iteration-close --phase verify` ran for it and the

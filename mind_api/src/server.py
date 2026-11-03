@@ -541,6 +541,36 @@ class _Handler(BaseHTTPRequestHandler):
 
 # --- Server -----------------------------------------------------------------
 
+# : a stopping daemon lets the requests it is already serving finish
+# before the process exits. Until this, SIGTERM stopped the accept loop and the
+# interpreter exit killed every handler thread (daemon threads) mid-call, so any
+# write in flight at a recycle came back to its caller as a connection reset
+# (curl 56, WRITE OUTCOME UNKNOWN; rb-12219). Writes here take SECONDS, not
+# milliseconds: on one worker box (access.log, 91,230 requests, 2026-10-09 to
+# 2026-10-31) the median was 7.7 s for wm/append, 4.0 s for update-goal, 5.1 s for
+# claim and 9.1 s for add-goal; a 10 s bound covers about 92% of the in-flight
+# write time there and a 3 s bound about 45%.
+DEFAULT_DRAIN_SECONDS = 10
+# The restart holds the wrapper-side spawn lock (45 s stale TTL) through the drain,
+# and the callers waiting on that lock give up well before then.
+MAX_DRAIN_SECONDS = 30
+
+
+def drain_seconds() -> int:
+    """Seconds a stopping daemon waits for requests it is already serving.
+
+    MIND_API_DRAIN_SECONDS in whole ASCII digits; 0 turns the drain off. Unset,
+    empty, signed, fractional or any other text reads as DEFAULT_DRAIN_SECONDS, and
+    a larger value is capped at MAX_DRAIN_SECONDS. The shell restarters read the
+    SAME variable the SAME way (core/scripts/_daemon_drain_wait.sh) and a test pins
+    the pair: they wait for this process to exit, so a bound that differed would
+    force-kill a drain still in progress.
+    """
+    raw = "".join(os.environ.get("MIND_API_DRAIN_SECONDS", "").split())
+    if not (raw.isascii() and raw.isdigit()):
+        return DEFAULT_DRAIN_SECONDS
+    return min(int(raw), MAX_DRAIN_SECONDS)
+
 
 class _BackloggedHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with a listen backlog sized for a shared daemon.
@@ -554,9 +584,65 @@ class _BackloggedHTTPServer(ThreadingHTTPServer):
     multi-agent fleet (~1 orphan every ~90s under a 6-agent fleet). 128 covers
     the fleet's burst with wide margin; the OS clamps the value to the
     platform backlog ceiling, so a too-large value is harmless.
+
+    It also counts the connections being served (g-115-11246) so a stopping
+    daemon can wait for them: see drain_seconds().
     """
 
     request_queue_size = 128
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # Before super().__init__: the constructor binds and listens, and the
+        # counter must exist for the first connection it accepts.
+        self._in_flight = 0
+        self._in_flight_cv = threading.Condition()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        # Count the connection HERE, on the accept loop's own thread, before its
+        # handler thread exists. Counting inside the handler thread leaves a window
+        # where an accepted connection is invisible to drain(): the loop exits, the
+        # socket closes and drain() reads zero while that thread is still starting,
+        # and that is exactly the request the drain exists to save.
+        with self._in_flight_cv:
+            self._in_flight += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_done()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_done()
+
+    def _request_done(self) -> None:
+        with self._in_flight_cv:
+            self._in_flight -= 1
+            if self._in_flight <= 0:
+                self._in_flight_cv.notify_all()
+
+    def in_flight(self) -> int:
+        with self._in_flight_cv:
+            return self._in_flight
+
+    def drain(self, timeout: float) -> int:
+        """Wait up to `timeout` seconds for the connections being served to finish.
+
+        Returns how many are STILL running (0 = drained). Call it after the accept
+        loop has stopped and the listening socket is closed: from then on the count
+        only falls.
+        """
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._in_flight_cv:
+            while self._in_flight > 0:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self._in_flight_cv.wait(left)
+            return self._in_flight
 
 
 class Server:
@@ -632,6 +718,9 @@ class Server:
         self._log_lifecycle("started", port=self.actual_port, pid=os.getpid(),
                             parent_pid=parent_pid)
 
+        # A local, not self._http: stop() nulls the attribute while this thread's
+        # finally is still running, and the drain below needs the server object.
+        httpd = self._http
         try:
             self._http.serve_forever()
         finally:
@@ -660,6 +749,10 @@ class Server:
             except Exception as e:  # noqa: BLE001 — must never mask the exit
                 released = False
                 self._log_lifecycle("socket_close_failed", error=repr(e))
+            # : after the socket (a new caller is refused outright, a
+            # definite answer) and before the files (a draining daemon stays
+            # findable to daemon-orphan-sweep.sh, which keeps what they name).
+            self._drain_in_flight(httpd)
             if released:
                 lifecycle.clear_runtime_files(self.project_root)
             else:
@@ -675,6 +768,27 @@ class Server:
             self._http.shutdown()
             self._http.server_close()
             self._http = None
+
+    def _drain_in_flight(self, httpd: Optional[ThreadingHTTPServer]) -> None:
+        """Let the requests already being served finish before this process exits.
+
+        Bounded by drain_seconds(); logs only when there was something to wait for.
+        Never raises: the exit this runs on the way to must not be masked.
+        """
+        try:
+            bound = drain_seconds()
+            running = httpd.in_flight() if httpd is not None else 0
+            if bound <= 0 or running <= 0:
+                return
+            started = time.monotonic()
+            self._log_lifecycle("drain_started", in_flight=running, bound_s=bound)
+            left = httpd.drain(bound)
+            self._log_lifecycle(
+                "drain_finished" if left == 0 else "drain_timeout",
+                in_flight_at_start=running, still_running=left,
+                waited_s=round(time.monotonic() - started, 2), bound_s=bound)
+        except Exception as e:  # noqa: BLE001 — must never mask the exit
+            self._log_lifecycle("drain_failed", error=repr(e))
 
     # --- logging ---
 

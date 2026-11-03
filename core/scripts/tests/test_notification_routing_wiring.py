@@ -45,6 +45,19 @@ import notification_routing_gate as nrg  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_helpers import BASH  # noqa: E402
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _core_policy_only(monkeypatch):
+    """Pin the CORE policy in-process: decide() also reads the box's world overlay
+    (notification-routing-overlay.yaml, g-115-11003), which a world may deploy to flip verdicts. The
+    subprocess tests below inherit the real world except test_cli_exit_codes_are_the_verdict, which pins an
+    empty one because it asserts a SUPPRESS; the others assert only verdicts an overlay cannot move (a
+    category-driven SEND, a nonexistent flag). The overlay itself is pinned in
+    test_notification_routing_overlay.py."""
+    monkeypatch.setattr(nrg, "_load_overlay", lambda: ((), []))
+
 
 # ---------------------------------------------------------------- decide_and_log
 
@@ -137,7 +150,8 @@ def _cli(*args):
     )
 
 
-def test_cli_exit_codes_are_the_verdict():
+def test_cli_exit_codes_are_the_verdict(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIND_WORLD", str(tmp_path))  # the child reads the overlay from the world too
     assert _cli("--category", "decision-needed", "--subject", "s", "--quiet").returncode == 0
     assert _cli("--category", "completion", "--subject", "s", "--quiet").returncode == 1
 

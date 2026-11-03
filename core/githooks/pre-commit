@@ -221,6 +221,23 @@ _gate check-repo-root-entries $PY "$REPO/core/scripts/check-repo-root-entries.py
 # writer and sets FRAMEWORK_WRITE_OVERRIDE itself (logged as an override).
 _gate check-framework-origin-writes $PY "$REPO/core/scripts/check-framework-origin-writes.py" "$REPO"
 
+# Gate 17: no UNPARSEABLE knowledge-tree index (g-115-12629, measured on a peer
+# deployment 2026-10-15). One YAML error in <world>/knowledge/tree/_tree.yaml
+# fails tree.py read_tree(), so retrieve.sh, on every box that receives the file,
+# and nothing on the commit or push path parsed it: a hand-edited summary with one
+# lone apostrophe in a single-quoted scalar was committed and pushed, and two
+# boxes' retrieval stayed down until a hand fix ~14 minutes later. The edit-time
+# gate (tree-yaml-validate-gate.py) covers a Write/Edit; this is the backstop for
+# a shell write, a hand edit or a merge. It parses the STAGED blob with the
+# readers' own loader and refuses only on a positive finding — a fault of its own
+# exits 0, because a hook that refuses on its own error wedges every commit that
+# stages the index (guard-4349). Conditional on a staged index, so an ordinary
+# commit pays nothing. iteration-push runs the same script before it pushes.
+# Override: TREE_INDEX_PARSE_OVERRIDE="<why>" (logged as an override firing).
+if git diff --cached --name-only | grep -qE '(^|/)knowledge/tree/_tree\.yaml$'; then
+    _gate check-tree-index-parses $PY "$REPO/core/scripts/check-tree-index-parses.py" --staged --repo "$REPO"
+fi
+
 # ADVISORY 16 (NOT a _gate): a PEER Body holds this working tree, so this commit
 # moves HEAD out from under their running suite (g-115-8957). WARN ONLY — it
 # never blocks and never changes the commit's exit status.

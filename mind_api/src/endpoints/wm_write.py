@@ -1299,6 +1299,8 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
     # capture lane, not a Body WM, or under cap), a different fact from 0 archived.
     _evicted_archived = None
     _eviction_deferred = 0
+    # : same reason. None = not deferred; else why the lane is over cap.
+    _eviction_deferred_reason = None
     # : same reason, and the same trap — the post-lock push below reads
     # this on EVERY append, including the scalar and error paths that never
     # reach the branch that sets it.
@@ -1478,10 +1480,38 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                 # of wm.py enforce_slot_limit(may_evict=) + cmd_append.
                 _sid = (ctx.headers.get("x-mind-sid") or "").strip()
                 _archive_file = None
+                _protect = None
+                _archive_kept = False
                 if (root_slot in CAPTURE_SLOTS and _sid
                         and _wm_path(ctx) == ctx.paths.body_wm_path(_sid)):
                     _archive_file = _wm_path(ctx).parent / CAPTURE_EVICTION_ARCHIVE
                     _evicted_archived = 0
+                    # : the archive above has no reader (nothing replays
+                    # it; the reducer's merge reads only the Body WM), so a victim
+                    # it holds is on file, NOT delivered. An UNFLAGGED entry of a
+                    # goal this Body completed is the reducer's to read at close
+                    # and exists nowhere else (the carrier mirrors flagged entries
+                    # only, guard-6181): it is protected from eviction while the
+                    # lane is under EVICTION_ARCHIVE_CEILING x its cap, then the
+                    # bound wins. Per-WINDOW, not per-call (guard-4236): membership
+                    # is a property of the entry and of the top-level
+                    # `goals_completed_this_session`, so it holds on every later
+                    # append. TWIN of core/scripts/wm.py cmd_append; this daemon
+                    # copy is the LIVE path (guard-742/547).
+                    _done = set()
+                    _rows = data.get("goals_completed_this_session")
+                    for _r in (_rows if isinstance(_rows, list) else []):
+                        _g = _r.get("goal_id") if isinstance(_r, dict) else _r
+                        if isinstance(_g, str):
+                            _done.add(_g)
+
+                    def _protect(entry):
+                        if len(arr) > limit * EVICTION_ARCHIVE_CEILING:
+                            return False
+                        if not isinstance(entry, dict) or entry.get("load_bearing"):
+                            return False
+                        _g = entry.get("goal_id")
+                        return isinstance(_g, str) and _g in _done
                 arr.sort(key=_eviction_sort_key)
                 _floor = _unflagged_floor(limit)
                 # Sorted (flag, ts) => unflagged are the PREFIX, so this count is
@@ -1494,18 +1524,37 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                     if arr[_victim] is item and len(arr) > 1:
                         _victim = (_victim + 1 if _victim + 1 < len(arr)
                                    else _victim - 1)
+                    if _protect is not None and _protect(arr[_victim]):
+                        # Stay inside the class the floor chose (unflagged prefix
+                        # or flagged suffix): crossing it would hand the lane's
+                        # reserved unflagged share to flagged peers.
+                        _span = (range(_n_unflagged) if _victim < _n_unflagged
+                                 else range(_n_unflagged, len(arr)))
+                        _alt = next((_i for _i in _span
+                                     if arr[_i] is not item and not _protect(arr[_i])),
+                                    None)
+                        if _alt is None:
+                            break
+                        _victim = _alt
                     if _archive_file is not None:
                         if archive_evicted_capture_local(
                                 _archive_file, root_slot, arr[_victim],
                                 "append_array_limit"):
                             _evicted_archived += 1
                         elif len(arr) <= limit * EVICTION_ARCHIVE_CEILING:
+                            _archive_kept = True
                             break
                     if _victim < _n_unflagged:
                         _n_unflagged -= 1
                     arr.pop(_victim)
                     _evicted += 1
                 _eviction_deferred = len(arr) - limit if len(arr) > limit else 0
+                # Why the lane is over cap: the archive write failed, else every
+                # candidate was protected. One reason per call: the loop stops at
+                # the first deferral.
+                if _eviction_deferred:
+                    _eviction_deferred_reason = (
+                        "archive_failed" if _archive_kept else "readable_protected")
                 # : this eviction used to be entirely silent — rc=0,
                 # {"ok": true}, nothing recorded. Measured on one worker Body:
                 # 215 capture entries destroyed (exp_capture 115, spark_capture
@@ -1587,9 +1636,12 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
     # : `evicted_archived` (null = no archive applies, else how many of
     # `evicted` have a copy) and `eviction_deferred` (victims KEPT because their
     # archive failed, so the lane is over cap by this much) are always present too.
+    # : `eviction_deferred_reason` is always present too: null when
+    # nothing was deferred, else "archive_failed" or "readable_protected".
     out = {"ok": True, "slot": slot, "evicted": _evicted,
            "evicted_archived": _evicted_archived,
            "eviction_deferred": _eviction_deferred,
+           "eviction_deferred_reason": _eviction_deferred_reason,
            "placement": _placement, "carrier_pushed": _carrier_pushed}
     if _healed_scalar is not None:
         # Surface the heal in the SAME response as the write, never silently:

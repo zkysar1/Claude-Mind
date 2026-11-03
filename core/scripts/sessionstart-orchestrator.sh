@@ -143,7 +143,21 @@ printf '%s' "$STDIN_JSON" | bash "$SCRIPT_DIR/wm-contamination-check.sh" || true
 # construction (no network / no upstream / detached HEAD all exit 0 silently),
 # and `|| true` keeps the chain's contract even if the script itself is edited
 # badly later.
-bash "$SCRIPT_DIR/local-backend-staleness-check.sh" || true
+# Captured, not streamed, so Step 2.65 acts on the verdict printed here: one
+# measurement and no second fetch. The text still reaches stdout unchanged.
+STALENESS_OUT="$(bash "$SCRIPT_DIR/local-backend-staleness-check.sh" || true)"
+[ -z "$STALENESS_OUT" ] || printf '%s\n' "$STALENESS_OUT"
+
+# ─── Step 2.65: assistant-resume.sh () ──────────────────────────
+# An assistant session whose context continues across a compact or a resume never
+# re-reads core/config/modes/assistant.md, so its Session-Start Sync does not run
+# again; the check above is warn-only and postcompact-restore.sh skips every
+# non-runner. When the verdict captured above says BEHIND, the component prints a
+# "RE-SYNC REQUIRED BEFORE YOUR NEXT EDIT" imperative (IDLE assistant sessions
+# only). It gates on source=compact|resume itself, so it sits BEFORE the
+# source=compact block below, which would starve resume (guard-404). Writes
+# nothing; fail-open + `|| true` like every step here.
+printf '%s' "$STDIN_JSON" | ASSISTANT_RESUME_STALENESS_OUT="$STALENESS_OUT" bash "$SCRIPT_DIR/assistant-resume.sh" || true
 
 # ─── Step 2.7: housekeeping tick (P1, 2026-08-21) ──────────────────────────
 # Per-box temp-purge + scratchpad-GC cadence (housekeeping-tick.py). Assistant

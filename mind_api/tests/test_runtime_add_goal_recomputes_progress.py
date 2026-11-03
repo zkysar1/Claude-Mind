@@ -143,8 +143,17 @@ def test_both_append_paths_recompute_progress():
     assert _fn_calls_recompute(tree, "update_goal"), (
         "positive control failed: update_goal has always recomputed, so a False "
         "here means this test's AST resolution is broken, not that the code is")
-    assert _fn_calls_recompute(tree, "add_goal"), (
+    # add_goal is the idempotent-replay wrapper since ; the append itself
+    # lives in _add_goal_once. Pin the wrapper's delegation too, so the recompute
+    # check cannot pass over a body that the route no longer reaches.
+    assert _fn_calls_recompute(tree, "_add_goal_once"), (
         "add_goal does not recompute progress on append (g-115-6476)")
+    assert any(
+        isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)
+        and sub.func.id == "_add_goal_once"
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "add_goal"
+        for sub in ast.walk(node)), "add_goal no longer delegates to _add_goal_once"
     assert _fn_calls_recompute(tree, "_file_routing_audit_investigate"), (
         "the routing-audit append path does not recompute progress "
         "(g-115-6476) — it files into aspirations that may never close a goal, "

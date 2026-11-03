@@ -87,7 +87,7 @@ def box(tmp_path):
     rt.mkdir()
 
     def run(*, store: bytes, local_bytes: bytes, baseline, exit_on_drift=True,
-            etag=None, manifest_text=None):
+            etag=None, manifest_text=None, ioencoding="utf-8"):
         local.write_bytes(local_bytes)
         cfg = tmp_path / "cfg.json"
         cfg.write_text(json.dumps({"etag": etag or f'"{_md5(store)}"',
@@ -104,7 +104,7 @@ def box(tmp_path):
                "BC_ROOT": str(tmp_path), "BC_WORLD": str(world), "BC_META": "",
                "FAKE_BACKEND_CFG": str(cfg), "RUNTIME_DIR": str(rt),
                "PYTHONPATH": os.pathsep.join([str(fake), str(SCRIPTS)]),
-               "PYTHONIOENCODING": "utf-8"}
+               "PYTHONIOENCODING": ioencoding}
         return subprocess.run([sys.executable, "-"], input=_heredoc(), cwd=str(tmp_path),
                               env=env, capture_output=True, text=True, encoding="utf-8")
     return run
@@ -170,6 +170,17 @@ def test_an_indeterminate_store_compare_gives_no_three_way_verdict(box):
     r = box(store=A, local_bytes=A, baseline=_md5(A), etag='"abc123-4"')
     assert r.returncode == 4
     assert "three-way n/a" in _baseline_line(r)
+
+
+def test_a_match_stays_a_match_on_a_stdout_that_cannot_encode_the_line(box):
+    """ F10, seen live on own-cloud: under PYTHONIOENCODING=ascii the
+    em dash in this line raised inside the probe's try, so a matching file
+    printed 'probe failed' and exited 4. The line now escapes what the stream
+    cannot carry, and the answer stays the store compare's."""
+    r = box(store=A, local_bytes=A, baseline=_md5(A), ioencoding="ascii")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "[match]" in r.stdout and "probe failed" not in r.stdout
+    assert "[AGREE" in _baseline_line(r)
 
 
 def test_an_unreadable_manifest_never_masks_the_store_compare(box):

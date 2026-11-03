@@ -103,6 +103,9 @@ try:
 except Exception:
     ASP_ID, _ASP_VIA, ASP_SOURCE = "asp-115", "fallback:import-failed", "world"
 DEFAULT_THRESHOLD = 3
+# Goals a mind must complete before FIREs count (). The incident filed at
+# iteration 3; 6 clears the first threshold-3 pair of cadence cycles.
+DEFAULT_BIRTH_GRACE_GOALS = 6
 # Re-file suppression window (mirrors stale-sentinel-canary DEDUP_HOURS). The
 # stuck condition is INTERMITTENT (a persistently-skipped dispatch re-trips the
 # count every `threshold` runs after each post-fire reset), so without dedup the
@@ -132,6 +135,14 @@ def _read_threshold(override: int | None) -> int:
         return max(1, int(section.get("threshold_iterations", DEFAULT_THRESHOLD)))
     except (TypeError, ValueError):
         return DEFAULT_THRESHOLD
+
+
+def _read_birth_grace() -> int:
+    try:
+        cfg = yaml.safe_load((Path(CORE_ROOT) / "config" / "aspirations.yaml").read_text(encoding="utf-8")) or {}
+        return max(0, int((cfg.get("stale_cadence") or {}).get("birth_grace_goals", DEFAULT_BIRTH_GRACE_GOALS)))
+    except Exception:
+        return DEFAULT_BIRTH_GRACE_GOALS
 
 
 def _run_check(check_cmd: list[str]) -> tuple[bool | None, str | None]:
@@ -353,8 +364,11 @@ def _file_investigate(cadence: str, stuck: int, cadence_dict: dict, dry_run: boo
         return {"ok": True, "stdout": result.stdout.strip()[:300]}
 
 
-def run(threshold: int, dry_run: bool, check_runner=None) -> dict:
+def run(threshold: int, dry_run: bool, check_runner=None, birth_grace_goals: int | None = None) -> dict:
     """Read WM under lock, evaluate cadences, optionally write back + file.
+
+    birth_grace_goals: FIREs are not counted while loop_state.goals_completed is
+    below it (None reads stale_cadence.birth_grace_goals; 0 disables).
 
     check_runner: injectable (check_cmd) -> (firing|None, err|None) for tests.
     Defaults to the real bash subprocess runner (_run_check). Fire states are
@@ -362,6 +376,8 @@ def run(threshold: int, dry_run: bool, check_runner=None) -> dict:
     would deadlock against a held lock), then the counters are updated under lock.
     """
     runner = check_runner or _run_check
+    if birth_grace_goals is None:
+        birth_grace_goals = _read_birth_grace()
     report: dict = {
         "checked_at": _now_iso(),
         "threshold_iterations": threshold,
@@ -417,6 +433,13 @@ def run(threshold: int, dry_run: bool, check_runner=None) -> dict:
         if not isinstance(counters, dict):
             counters = {}
 
+        # Unreadable or absent loop_state means NO grace: fail toward detection.
+        loop_state = slots.get("loop_state")
+        done = loop_state.get("goals_completed") if isinstance(loop_state, dict) else None
+        in_birth_grace = isinstance(done, int) and not isinstance(done, bool) and done < birth_grace_goals
+        report["birth_grace_goals"] = birth_grace_goals
+        report["goals_completed"] = done
+
         for name, firing, err, cadence_dict in fire_states:
             prev = int(counters.get(name, 0) or 0)
             entry: dict = {
@@ -430,6 +453,14 @@ def run(threshold: int, dry_run: bool, check_runner=None) -> dict:
                 # Check could not run — fail-open: treat as noop, reset, surface
                 # the error. A broken check must never manufacture a stuck count.
                 new_count = 0
+            elif firing and in_birth_grace:
+                # A newborn mind has never run any cadence, so every one FIREs from
+                # its first iteration and the threshold is met by its third ().
+                # Do not count: the dispatch it would file competes with the mind's
+                # first real work. The canary only runs from an iteration close, so
+                # goals_completed climbs every run and the grace cannot outlast it.
+                new_count = 0
+                entry["birth_grace"] = True
             elif firing:
                 new_count = prev + 1
             else:

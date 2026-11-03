@@ -27,6 +27,14 @@ its two guards) and run it against a stub body. A test that reproduced those
 lines instead would keep passing after someone inverted the guard in production
 -- which is the failure this file exists to catch.
 
+g-115-10669 / g-115-12753 add a third property: the DEFINITION must sit above the
+first run_phase. The trap's `declare -F` guard is false until the definition statement
+has executed, so a definition after the dispatch left the rescue dead for a kill DURING
+a phase (the field case: `timeout` killed a close in productivity, no ABORT-PATH
+FINALIZE line, counters unmoved, pull_signal still set, so a pulled goal stayed in the
+pool). The tests for it take the REAL region in file order; a harness that places the
+function itself cannot see the defect, which is why C1 never did.
+
 Cross-refs: g-115-8668 (this fix), g-115-4138 + guard-2592 (the sentinel half of
 the same window, and the `timeout N` delivery vector), guard-1185 (double-count),
 g-115-898 / test_recurring_close_outcome_origin.py (the genuine/forced-flip split
@@ -34,14 +42,23 @@ this must preserve), g-115-7136 (`deep_write_landed` narration gate).
 """
 from __future__ import annotations
 
+import importlib
+import json
+import os
+import signal
 import subprocess
+import sys
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from _bash_helpers import BASH as BASH_PATH  # rb-1472: bin-first, clean-PATH-safe
 
-SCRIPT = Path(__file__).resolve().parents[1] / "recurring-close.sh"
+CORE_SCRIPTS = Path(__file__).resolve().parents[1]
+SCRIPT = CORE_SCRIPTS / "recurring-close.sh"
+GID = "g-100-01"
 
 
 def _lines() -> list[str]:
@@ -406,3 +423,259 @@ def test_py_rc_is_preseeded_so_an_early_return_cannot_trip_set_u():
     assert seed, "PY_RC is never pre-seeded; an early return would trip `set -u`"
     assert assign and consume, "PY_RC assign/consume anchors drifted"
     assert seed[0] < assign[0] < consume[0]
+
+
+# ───  / : the rescue must exist DURING the dispatch ───
+
+
+def test_finalize_counters_is_defined_before_the_phase_dispatch():
+    """The trap guards its call with `declare -F finalize_counters`, and a bash function does
+    not exist until its definition statement has run. A definition AFTER the first run_phase
+    leaves the rescue dead for every kill during a phase -- the window the trap exists to
+    cover. Measured twice on one box (2026-09-27, 2026-10-15): a `timeout` kill during
+    productivity, no `ABORT-PATH FINALIZE` line, counters unmoved. The test above pins the
+    TRAP's position and nothing pinned the FUNCTION's (guard-5820, companion 3)."""
+    lines = _lines()
+    start, _ = _function_span("finalize_counters")
+    first_phase = next(i for i, l in enumerate(lines) if l.startswith("run_phase "))
+    assert start < first_phase, (
+        f"finalize_counters() is defined at line {start + 1}, after the first run_phase at line "
+        f"{first_phase + 1}: a kill during any phase finds it undefined and the rescue is "
+        "skipped silently"
+    )
+
+
+def _real_region(*, stub_body: bool) -> str:
+    """The REAL script text from the flag block through the normal-path call, in file order.
+
+    Order is what these tests measure, so the harness places no piece itself: the flags,
+    run_phase, the trap, the function and the dispatch sit where the script puts them. With
+    stub_body the function body after its three guard lines becomes a marker write, which
+    isolates the control flow from the counter writes."""
+    lines = _lines()
+    first = [i for i, l in enumerate(lines) if l == "COUNTERS_OWED=0"]
+    call = [i for i, l in enumerate(lines) if l == "finalize_counters"]
+    assert len(first) == 1 and len(call) == 1, (
+        f"region anchors drifted: COUNTERS_OWED=0 x{len(first)}, finalize_counters call x{len(call)}"
+    )
+    region = lines[first[0]:call[0] + 1]
+    if stub_body:
+        head = region.index("finalize_counters() {")
+        guard = region.index("    COUNTERS_FINALIZED=1", head)
+        close = next(i for i in range(head + 1, len(region)) if region[i] == "}")
+        region = region[:guard + 1] + ["    printf 'fired\\n' >> \"$MARKER\""] + region[close:]
+    return "\n".join(region)
+
+
+def _harness_text(marker: Path, *, stub_body: bool, src_file: Path) -> str:
+    """`bash` is shadowed so the REAL run_phase reaches a stub instead of the real close phases:
+    the phase named HOLD_PHASE sleeps (the kill lands there) and every other returns 0 at once.
+    `python3` is pinned to this interpreter, the one that has PyYAML."""
+    return f"""set -uo pipefail
+FAILED_PHASE=""
+MARKER="{marker}"
+SCRIPT_DIR="{CORE_SCRIPTS}"
+SRC_FILE="{src_file}"
+GOAL_ID="{GID}"
+SOURCE=world
+OUTCOME=deep
+ORIGINAL_OUTCOME=deep
+OVERRIDE_UNCOMMITTED=""
+OVERRIDE_DOMAIN_SUITE=""
+TREE_UPDATED=""
+TREE_UPDATED_OVERRIDE=""
+ARTIFACTS_COUNT=""
+ENCODING_SCORE=""
+FINDINGS_COUNT=""
+NO_RETRIEVAL_APPLICABLE=""
+SUMMARY=""
+COMMON=(--goal "$GOAL_ID" --source "$SOURCE")
+
+python3() {{ command "{sys.executable}" "$@"; }}
+bash() {{
+    case "${{1:-}}" in
+        */iteration-close.sh)
+            shift
+            local phase=""
+            while [[ $# -gt 0 ]]; do
+                case "$1" in --phase) phase="$2"; shift 2 ;; *) shift ;; esac
+            done
+            echo "$phase" >> "$STUB_LOG"
+            [[ "$phase" == "$HOLD_PHASE" ]] && sleep 60
+            return 0 ;;
+        */wm-read.sh) echo null; return 0 ;;
+        *) command bash "$@" ;;
+    esac
+}}
+
+{_real_region(stub_body=stub_body)}
+printf 'reached-end\\n' >> "$MARKER"
+"""
+
+
+def _run_killed_close(tmp_path: Path, *, hold_phase: str, stub_body: bool,
+                      src_file: Path | None = None, env: dict | None = None):
+    """Run the REAL region in its own process group and deliver SIGTERM to the WHOLE group while
+    `hold_phase` sleeps, which is what `timeout` and the Bash tool's bound do. Returns
+    (returncode, stderr, marker lines)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    marker, stub_log = tmp_path / "fired.log", tmp_path / "phases.log"
+    stub_log.write_text("", encoding="utf-8")
+    harness = tmp_path / "harness.sh"
+    harness.write_text(
+        _harness_text(marker, stub_body=stub_body, src_file=src_file or tmp_path / "none.jsonl"),
+        encoding="utf-8",
+    )
+    child_env = dict(os.environ if env is None else env)
+    child_env.update({"STUB_LOG": str(stub_log), "HOLD_PHASE": hold_phase})
+    proc = subprocess.Popen(
+        [BASH_PATH, str(harness)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=child_env, start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while hold_phase not in stub_log.read_text(encoding="utf-8").split():
+            assert proc.poll() is None and time.monotonic() < deadline, (
+                f"the harness never reached the held phase {hold_phase!r}: rc={proc.poll()} "
+                f"phases={stub_log.read_text(encoding='utf-8')!r}"
+            )
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGTERM)
+        _, err = proc.communicate(timeout=60)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+    fired = marker.read_text(encoding="utf-8").split("\n") if marker.exists() else []
+    return proc.returncode, err, [l for l in fired if l]
+
+
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="delivers the kill to a POSIX process group")
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize(
+    "phase,abort_name,rescued",
+    [
+        ("verify", "verify", False),
+        ("state-update", "state-update", True),
+        ("learning-gate", "learning-gate", True),
+        ("productivity-check", "productivity", True),
+    ],
+)
+def test_sigterm_during_a_phase_finalizes_the_counters_once(tmp_path, phase, abort_name, rescued):
+    """THE DEFECT, run against the real file order (). A kill during state-update,
+    learning-gate or productivity must land the counter block exactly once and say so; a kill
+    during verify must NOT, because nothing had committed yet (COUNTERS_OWED is set when verify
+    lands) and the trap is a repair path, not an unconditional writer. The verify row is the
+    control: it shows the harness really exercises the gate rather than always firing."""
+    rc, err, fired = _run_killed_close(tmp_path, hold_phase=phase, stub_body=True)
+    assert rc == 143, f"expected the TERM exit 143, got {rc}; stderr={err!r}"
+    assert f"ABORT during: {abort_name}" in err, f"the kill did not land in the {phase} phase: {err!r}"
+    assert "reached-end" not in fired, "the harness ran to completion, so nothing was killed"
+    if rescued:
+        assert fired.count("fired") == 1, (
+            f"a SIGTERM during {phase} ran the counter block {fired.count('fired')} time(s), want 1: "
+            "the g-115-8668 rescue is dead for the in-phase window (the definition sits below the "
+            f"dispatch). stderr={err!r}"
+        )
+        assert "ABORT-PATH FINALIZE" in err, f"the rescue ran without its log line: {err!r}"
+    else:
+        assert fired.count("fired") == 0, "the counters were advanced for a close that never committed"
+        assert "ABORT-PATH FINALIZE" not in err
+
+
+def _pulled_world(tmp: Path, set_at: datetime) -> Path:
+    """A recurring goal carrying a LIVE pull_signal; a genuine deep close advances every counter."""
+    world = tmp / "world"
+    world.mkdir()
+    goal = {"id": GID, "title": "Recurring goal", "description": "fixture", "status": "pending",
+            "priority": "MEDIUM", "recurring": True, "interval_hours": 4.0,
+            "consecutive_routine": 0, "consecutive_deep": 0, "substantive_runs": 4,
+            "substantive_hits": 1, "blocked_by": [],
+            "pull_signal": {"set_at": set_at.strftime("%Y-%m-%dT%H:%M:%S"), "reason": "pulled forward"},
+            "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
+            "participants": ["agent"]}
+    asp = {"id": "asp-100", "title": "Test", "motivation": "t", "scope": "project",
+           "priority": "MEDIUM", "status": "active", "created": "2026-09-25T00:00:00",
+           "goals": [goal]}
+    (world / "aspirations.jsonl").write_text(json.dumps(asp) + "\n", encoding="utf-8")
+    (world / "aspirations-archive.jsonl").write_text("", encoding="utf-8")
+    return world
+
+
+def _goal_in(world: Path) -> dict:
+    for line in (world / "aspirations.jsonl").read_text(encoding="utf-8").splitlines():
+        for g in json.loads(line).get("goals", []):
+            if g["id"] == GID:
+                return g
+    raise AssertionError("fixture goal vanished from the tmp store")
+
+
+@POSIX_ONLY
+def test_a_pulled_goal_leaves_the_pool_when_its_close_is_killed_during_a_phase(tmp_path):
+    """ outcome 2, end to end with the REAL function body and a real daemon write.
+
+    A recurring goal admitted to the pool by a live pull_signal re-enters it, ranked first, if
+    the close that ran it does not clear the signal. Here the close is killed during
+    productivity, after verify committed. The store must then carry `pull_signal: null` (null,
+    never key removal) with every counter advanced once in ONE rewrite, and the selector's own
+    liveness predicate -- the one its eligibility gate and its boost both call -- must read the
+    signal as not live. The batch test pins this chain for an uninterrupted close; this pins it
+    for the interruption, which the definition order used to defeat."""
+    from _daemon_fixture import DaemonFixture  # in-process server, imported here to keep collection light
+
+    saved_agent = os.environ.get("MIND_AGENT")
+    os.environ.setdefault("MIND_AGENT", "bravo")
+    if str(CORE_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(CORE_SCRIPTS))
+    try:
+        gs = importlib.import_module("goal-selector")
+    finally:
+        if saved_agent is None:
+            os.environ.pop("MIND_AGENT", None)
+        else:
+            os.environ["MIND_AGENT"] = saved_agent
+    cfg = {"enabled": True, "boost": 4.0, "max_age_hours": 24.0}
+    now = datetime.now()
+
+    world = _pulled_world(tmp_path, now - timedelta(hours=1))
+    assert gs.pull_signal_live_age_hours(_goal_in(world)["pull_signal"], cfg, now) is not None, (
+        "the fixture signal must be live before the close, or the test proves nothing"
+    )
+    meta, agent = tmp_path / "meta", tmp_path / "agent"
+    (agent / "session").mkdir(parents=True)
+    meta.mkdir()
+    with DaemonFixture(world):
+        env = dict(os.environ)
+        for key in ("BODY_ROLE", "MIND_SID", "RT_PORT_FILE"):
+            env.pop(key, None)
+        env.update({
+            "MIND_WORLD": str(world), "MIND_META": str(meta), "MIND_AGENT": "alpha",
+            "MIND_AGENT_DIR": str(agent),
+            "BODY_WM_PATH": str(tmp_path / "wm.yaml"),  # guard-3375: nothing may reach a live WM
+            "STORAGE_BACKEND": "local",  # guard-955
+        })
+        rc, err, _ = _run_killed_close(
+            tmp_path / "run", hold_phase="productivity-check", stub_body=False,
+            src_file=world / "aspirations.jsonl", env=env,
+        )
+
+    assert rc == 143, f"expected the TERM exit 143, got {rc}; stderr={err!r}"
+    assert "ABORT during: productivity" in err and "ABORT-PATH FINALIZE" in err, (
+        f"the kill did not land in productivity or the rescue did not run: {err!r}"
+    )
+    g = _goal_in(world)
+    assert "pull_signal" in g and g["pull_signal"] is None, (
+        f"the interrupted close left the pull_signal set: {g.get('pull_signal')!r}; stderr={err!r}"
+    )
+    assert (g["consecutive_routine"], g["consecutive_deep"], g["substantive_runs"],
+            g["substantive_hits"]) == (0, 1, 5, 2), f"counters not advanced exactly once: {g!r}"
+    assert g["last_outcome_origin"] == "genuine"
+    assert gs.pull_signal_live_age_hours(g["pull_signal"], cfg, now) is None, (
+        "the selector still reads the signal as live, so the goal would be admitted again"
+    )
+    log = world / "changelog.jsonl"
+    rewrites = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rewrites = [r for r in rewrites if r.get("file") == "aspirations.jsonl"]
+    assert len(rewrites) == 1, f"the rescue rewrote the goal store {len(rewrites)} times, want 1"

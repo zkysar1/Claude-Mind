@@ -36,8 +36,8 @@ in the live meta.
 Pass: all N components' updates survive.
 Fail: any component missing a last_success (clobbered).
 
-Same authoring pattern as test_team_state_race.py (g-240-52); that sibling
-still targets the live world, so do not copy that part.
+Same authoring pattern as test_team_state_race.py (g-240-52), which is hermetic
+too as of g-115-13092, as is test_audit_baselines_race.py.
 """
 
 from __future__ import annotations

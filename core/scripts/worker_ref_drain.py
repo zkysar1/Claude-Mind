@@ -61,6 +61,9 @@ CLI (used by worker-ref-consume.sh --drain):
     landed --repo R --plan FILE [--tested-tree T] [--json]
 `plan` exits 0 whenever a plan was produced, 2 when the report does not parse or
 `--save` failed. `landed` exits 0 LANDED AS PLANNED, 1 NOT AS PLANNED, 2 UNMEASURED.
+Any other exception exits 4 (FAULT_RC) with its traceback: 1 and 2 are verdicts here, and an
+uncaught exception would exit 1, which `landed` reads as NOT AS PLANNED. A usage error exits 4
+too, with the usage and a `drain FAULT: UsageError` line: argparse's own 2 is UNMEASURED here.
 """
 from __future__ import annotations
 
@@ -72,6 +75,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -90,6 +94,7 @@ RANK = {"MERGE": 0, "MERGE-VERIFY-FIRST": 1, "CARRY": 2, "STOP": 3}
 CODE_PATHS = ("core", ".claude", "mind_api", "CLAUDE.md", "conftest.py", "pytest.ini")
 LAND_RANK = {"LANDED AS PLANNED": 0, "UNMEASURED": 1, "NOT AS PLANNED": 2}
 LAND_RC = {"LANDED AS PLANNED": 0, "NOT AS PLANNED": 1, "UNMEASURED": 2}
+FAULT_RC = 4   # a fault is never a verdict: 0, 1 and 2 each carry a meaning in this CLI
 _IDENT ={"GIT_AUTHOR_NAME": "drain-plan", "GIT_AUTHOR_EMAIL": "drain-plan@localhost",
           "GIT_COMMITTER_NAME": "drain-plan", "GIT_COMMITTER_EMAIL": "drain-plan@localhost"}
 
@@ -731,7 +736,31 @@ def _save_json(doc, path):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    try:
+        return _main(argv)
+    except Exception as e:  # noqa: BLE001 - a crash must not exit 1; SystemExit (a usage error) is not an Exception
+        traceback.print_exc()
+        print("drain FAULT: %s: %s; no verdict was reached, so exit %d is a fault and never a verdict"
+              % (type(e).__name__, e, FAULT_RC), file=sys.stderr)
+        return FAULT_RC
+
+
+class _DrainParser(argparse.ArgumentParser):
+    """A usage error exits FAULT_RC, not argparse's 2: `landed` reads 2 as UNMEASURED, `plan` as a refusal.
+
+    error() is the one hook argparse calls for every usage error and --help never reaches it, so --help
+    still exits 0. add_subparsers builds each sub-parser with the class of its parent: all three are covered.
+    """
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print("drain FAULT: UsageError: %s: %s; no verdict was reached, so exit %d is a fault and never a verdict"
+              % (self.prog, message, FAULT_RC), file=sys.stderr)
+        raise SystemExit(FAULT_RC)
+
+
+def _main(argv):
+    ap = _DrainParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("plan")
     p.add_argument("--repo", required=True)

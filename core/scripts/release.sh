@@ -3,7 +3,8 @@
 # RELEASES.json entry, commit, and create an annotated git tag.
 #
 # This script is the SOLE creator of v* git tags (M2). It NEVER pushes —
-# the human decides when to `git push origin main --tags`.
+# pushing is the fleet's step, not a human reservation (promotion-runbook.md
+# Phase 2; grant-001, grant-014): `git push --atomic origin main vX.Y.Z`, never --tags.
 #
 # Usage:
 #   bash core/scripts/release.sh {major|minor|patch} --summary "text" [flags]
@@ -366,4 +367,4 @@ echo ""
 say "═══ RELEASE v$NEW CUT ═══"
 say "breaking=$BREAKING cross_world=$CW_FINAL date=$DATE"
 [[ -n "$UPGRADE_RECIPE" ]] && say "upgrade_recipe=$UPGRADE_RECIPE  rollback_recipe=$ROLLBACK_RECIPE  min_source=$MIN_SOURCE"
-say "NEXT: review, then push when ready:  git push origin main --tags"
+say "NEXT: review, then push when ready:  git push --atomic origin main v$NEW"

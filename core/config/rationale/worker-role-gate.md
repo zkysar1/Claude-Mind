@@ -304,7 +304,8 @@ walk past it meanwhile. The old order charged that same read to every sibling,
 in parallel, on rows any of them could take. After the release the Body claims
 the NEXT row of the same walk rather than walking again: neither the scorer nor
 select-walk reads `release_negatives`, so a new walk would rank the released
-row first and hand it straight back. A Body that meets the row on a later
+row first and hand it straight back (the hoists now read it; see the last
+section). A Body that meets the row on a later
 cycle claims it again and reads the `role` entry, which names why the last
 Body let go, in the claim response at Phase 2.9. A released row also stays in
 the walk's census, and `supply_gap_refusals` asks a decline for every census
@@ -312,3 +313,41 @@ row, so the supply-gap park text names released rows among those to decline. Red
 affected: the selector never shows them to a worker, and the claim-boundary
 recheck above (g-306-449) still warns on one stamped after it was scored; its
 message now names the same `--reason-kind role` release.
+
+## Why the hoists read a derived role-release signal, not a stamp (g-115-13107)
+
+Three selector surfaces name a lane or owner goal AHEAD of the scorer's own pick
+and attach "claim it without a deviation code" or prescribe a deviation to it:
+`apply_strategic_focus_floor`, `emit_strategic_focus_banner` and
+`apply_owned_redetection_floor`. None of them asked whether the Body reading was
+the reducer. They now pass their nominees through `split_reducer_bound`, which
+keeps out, for any Body that is not a confirmed reducer, (a) a row declaring
+`executable_by_role: reducer` and (b) a row with a `kind: role` entry in its
+`release_negatives` inside the last 24 hours (`score_goal` emits the newest such
+`at` as the sparse row key `role_release_at`). The drain lane's own gate
+(g-115-8865, g-306-514) is unchanged.
+
+**Why derived data and not a stamp written by the release.** A stamp is
+permanent and one Body's judgement can be wrong. This goal's own first two role
+releases (one fleet box, 2026-11-01 07:25 and 2026-11-02 03:59) described the
+tree-encoding work of g-376-239, a closed instance, not this goal's framework
+edit; a stamp written on the first would have hidden a worker-eligible fix from
+every worker walk, because select-walk drops stamped rows. The three specimens
+on the record (g-376-239: four role releases in under 2 h; g-363-238: four in
+4.5 h; g-115-13715: three, then a fourth) were releases of goals the reducer then
+closed itself, so the window is sized to cover those spans and no more. A dated
+read ages out; a stamp does not.
+
+**What it does not do.** The goal stays in the pool at its own score and
+select-walk still lists it as `undetermined`: claim-first, judge-under-the-claim
+(g-375-110) is untouched. What goes is the AMPLIFIER, the hoist that put the same
+declined goal at index 0 for every worker on every select. A reducer keeps both
+classes of row, since a worker's "not worker work" is the reducer's cue.
+
+**Measured 2026-11-02 for g-115-13107 (alpha worker, kernel 6.8.0-142-generic).**
+`goal-selector.py` has no pool-level filter on `executable_by_role`:
+`is_reducer_only_row` is called by the drain lane (g-115-8865), the drain banner,
+the reducer-only floor and the three surfaces above, and select-walk is what
+drops stamped rows. The 2026-09-05 paragraph above attributes the absence of
+stamped goals from the pool to `_skip_reducer_only`, which exists only inside the
+drain lane; this section (g-115-13107) did not re-measure that population.

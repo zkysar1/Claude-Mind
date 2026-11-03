@@ -237,9 +237,10 @@ def test_the_wrappers_worker_block_writes_no_stop_signal_and_parks_first():
 
 def _executed_by(sid):
     """PRODUCTION SHAPE: a claimed goal carries executed_by_sid, and closed goals
-    keep it. The daemon refuses a filter on a key no record carries
-    (`unknown_goal_field`), so a fixture without it measures only the fail-safe
-    hold -- which is what the first draft of these tests did."""
+    keep it. Until g-115-11008 the daemon refused a filter on a key no record
+    carries (`unknown_goal_field`), so a fixture without it measured only the
+    fail-safe hold -- which is what the first draft of these tests did. It now
+    answers `[]`, which the nobody-holds-a-claim test below pins on its own."""
     def edit(goals):
         goals[0]["executed_by_sid"] = sid
     return edit
@@ -368,12 +369,33 @@ def test_recent_goal_activity_by_this_body_resets_the_streak(tmp_path):
 
 
 def test_a_store_that_cannot_answer_holds(tmp_path):
-    """No record carries executed_by_sid, so the daemon refuses the anchor query
-    (unknown_goal_field): the fence holds rather than guess, whatever the count."""
-    proc, root = _worker_turn_end(tmp_path, 50, goals=None)
+    """The world has no aspiration store, so the daemon refuses every query (404
+    no_aspiration_store): the fence holds rather than guess, whatever the count."""
+    def remove_store(src: str) -> str:
+        (tmp_path / "world" / "aspirations.jsonl").unlink()
+        return src
+
+    proc, root = _worker_turn_end(tmp_path, 50, goals=None, edit=remove_store)
     assert _blocked(proc)
     assert "WORKER-STALL" not in _reason(proc)
     assert _body_state(root) == "active"
+
+
+def test_a_queue_where_nobody_holds_a_claim_is_an_answer(tmp_path):
+    """A close REMOVES claimed_by_sid, so such a queue carries neither it nor
+    executed_by_sid. The daemon used to refuse both filters (`unknown_goal_field`)
+    and the fence held until someone claimed; both are names the goal schema
+    knows, so it now answers `[]` (g-115-11008): this Body holds no claim and has
+    touched no goal, every worker-net BLOCK counts, and the stalled Body parks."""
+    def nobody_holds(goals):
+        for goal in goals:
+            goal.pop("claimed_by", None)
+            goal.pop("claimed_by_sid", None)
+
+    proc, root = _worker_turn_end(tmp_path, 50, goals=nobody_holds)
+    assert _blocked(proc)
+    assert "WORKER-STALL PARK" in _reason(proc)
+    assert _body_state(root) == "parked"
 
 
 def test_mutation_removing_the_fence_call_leaves_the_stall_unparked(tmp_path):

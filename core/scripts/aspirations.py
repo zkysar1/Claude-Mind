@@ -527,6 +527,7 @@ def validate_aspiration(asp):
         # goals that already carry schema-invalid checks start failing. This is
         # the ADD-shaped seam, matching where the daemon calls its own copy.
         _assert_no_invalid_checks(goal)
+        _assert_paid_probes_cached(goal)  #  / guard-7798, same ADD-path parity
 
 def validate_verification(verification, goal_id):
     """Validate the unified verification field on a goal."""
@@ -708,6 +709,7 @@ from gates.prose_verification import (  # noqa: E402
     evaluate as _prose_verification_evaluate,
 )
 from gates.check_schema import evaluate as _check_schema_evaluate  # noqa: E402
+from gates.paid_probe import evaluate as _paid_probe_evaluate  # noqa: E402
 from gates.depends_on_consistency import (  # noqa: E402
     evaluate as _depends_on_consistency_evaluate,
 )
@@ -752,6 +754,18 @@ def _assert_no_invalid_checks(goal):
     gates.check_schema is the shared implementation; this is the CLI half.
     """
     result = _check_schema_evaluate(goal)
+    if result["warning"]:
+        print(result["warning"], file=sys.stderr)
+    if result["would_block"]:
+        raise ValueError(result["message"])
+
+
+def _assert_paid_probes_cached(goal):
+    """Refuse a paid or rate-limited selector gate that carries no result cache (guard-7798).
+
+    CLI half of gates.paid_probe; the daemon calls the same evaluate() at its own ADD seams
+    (guard-547). ADD-shaped for the same reason as _assert_no_invalid_checks."""
+    result = _paid_probe_evaluate(goal)
     if result["warning"]:
         print(result["warning"], file=sys.stderr)
     if result["would_block"]:
@@ -2153,6 +2167,7 @@ def cmd_update_goal(args):
                 evaluate as _residual_work_eval,
                 find_existing_successor as _rw_find_existing_successor,
                 build_successor_goal as _rw_build_successor,
+                candidate_carrier_remedy as _rw_candidate_remedy,
             )
             rw_override = getattr(args, "override_residual", None)
             # THE OTHER QUEUE — the one that is NOT the --source target
@@ -2208,6 +2223,13 @@ def cmd_update_goal(args):
                         f"({existing.get('_source')} queue, strategy="
                         f"{existing.get('_match_strategy')}) — idempotent "
                         f"skip; cite it in outcome_note")
+                elif rw_result.get("candidate_carriers"):
+                    # A cited carrier already exists, in status candidate: one
+                    # promote makes it live, so a twin would duplicate it.
+                    rw_filing_status = (
+                        f"no successor filed — cited carrier(s) "
+                        f"{', '.join(rw_result['candidate_carriers'])} in "
+                        f"status candidate; promote one (exit 4)")
                 else:
                     # Target: the original goal's own aspiration (a residual
                     # continues that aspiration's work), else first active.
@@ -2259,6 +2281,9 @@ def cmd_update_goal(args):
                                                 f"{_rw_target.get('id')}")
                         except (ValueError, OSError) as exc:
                             rw_filing_status = f"filing failed: {exc}"
+                _rw_remedy = _rw_candidate_remedy(
+                    rw_result, getattr(args, "source", "world"))
+                _rw_remedy_line = f"  4. {_rw_remedy}\n" if _rw_remedy else ""
                 print(
                     f"BLOCKED: closing {goal_id} as 'completed' but its "
                     f"outcome_note names undone work (markers: "
@@ -2277,7 +2302,8 @@ def cmd_update_goal(args):
                     f"  2. Record an explicit owner decline in outcome_note "
                     f"and retry\n"
                     f"  3. Pass --override-residual \"<justification>\" "
-                    f"(audited to world/residual-work-overrides.jsonl)\n\n"
+                    f"(audited to world/residual-work-overrides.jsonl)\n"
+                    f"{_rw_remedy_line}\n"
                     f"Residual-gate successor routing: {rw_filing_status}",
                     file=sys.stderr,
                 )
@@ -2380,6 +2406,29 @@ def cmd_update_goal(args):
                         **({"progress_note": companion_progress}
                            if companion_progress is not None else {}),
                     },
+                    "ledger": _ct_ledger,
+                }
+
+        # The priority door (): a HIGH priority write on a candidate
+        # takes the §2 candidate -> pending row in this same locked write
+        # (goal-intake-management.md §3a: HIGH is never parked). The decision is
+        # gates.candidate_transition.priority_route. MIRROR of the daemon's
+        # in-lock block in mind_api/src/endpoints/aspirations_write.py
+        # (guard-742/2323). The status and the ledger row land with the
+        # priority, so a refusal further down leaves neither.
+        _pr = None
+        if field == "priority":
+            from gates.candidate_transition import (
+                priority_route as _ct_priority_route,
+                append_ledger as _ct_ledger)
+            _pr = _ct_priority_route(
+                goal.get("status"), goal.get("priority"), field, value)
+            if _pr["promote"]:
+                _ct_row_due = {
+                    "verdict": _pr["verdict"],
+                    "new_status": _pr["status"],
+                    "agent": AGENT_DIR.name if AGENT_DIR else "unknown",
+                    "evidence": _pr["evidence"],
                     "ledger": _ct_ledger,
                 }
 
@@ -2853,6 +2902,15 @@ def cmd_update_goal(args):
         # incoming (possibly already-extended) value.
         _prev_interval_hours = goal.get("interval_hours")
         goal[field] = value
+        if _pr is not None and _pr["promote"]:
+            # The priority door (), the other half of the gate block
+            # above: the status rides the priority write (twin of the daemon).
+            goal["status"] = _pr["status"]
+            print(f"[candidate-transition] {goal_id}: priority {value} on a "
+                  f"candidate also promoted it candidate -> {_pr['status']} "
+                  f"(goal-intake-management.md §3a: HIGH is never parked; ledger "
+                  f"verdict {_pr['verdict']}, promoted_by "
+                  f"{_pr['evidence']['promoted_by']})", file=sys.stderr)
 
         #  (unbounded interval-ratchet fix): persist the cap anchor here,
         # at the single write site EVERY interval_hours path funnels through. The

@@ -162,8 +162,10 @@ esac
 #
 # Exit 0 = no credential-shaped residue. Exit 1 = hits (audit mode, like
 # --scan-head — never a commit gate). Exit 2 = INCONCLUSIVE: the scan could not
-# see the population it exists to see (nothing enumerated, or the store lane was
-# unavailable) and says so; it is never reported as clean.
+# see the population it exists to see (nothing enumerated, the store lane was
+# unavailable or could not read an agent, or the store read an agent's temp as
+# absent while THIS BOX holds entries under it) and says so; it is never reported
+# as clean.
 # ALLOW_SECRETS_IN_COMMIT does not apply.
 if [[ "$MODE" == "untracked" ]]; then
     # Name shapes that indicate a credential. Anchored on word-ish boundaries so
@@ -253,6 +255,8 @@ if [[ "$MODE" == "untracked" ]]; then
     store_rows=""
     store_absent=""
     store_unreadable=""
+    store_blind=""
+    store_read=""
     store_report=""
     store_agents=""
     store_err="$(mktemp 2>/dev/null)" || store_err=""
@@ -265,12 +269,29 @@ if [[ "$MODE" == "untracked" ]]; then
         _sl="${_sl//$'\r'/}"
         return "$_rc"
     }
+    # The stderr twin of the strip above: the first stderr line of the last listing,
+    # CR removed. `read -r` keeps the CR of a Windows lister's CRLF stderr, and it
+    # then rode inside the INCONCLUSIVE text (, B5).
+    _first_err_line() {
+        _err_line=""
+        [[ -n "$store_err" ]] && { IFS= read -r _err_line < "$store_err" || true; }
+        _err_line="${_err_line//$'\r'/}"
+    }
+    # Does THIS BOX hold anything under agents/<a>/temp besides the tracked .gitkeep?
+    # The cross-check for a store listing that read the same agent as absent
+    # (, B4): absent there and populated here means one of the two views is
+    # wrong. Bare agent names only; the store listing also carries stray top-level files.
+    _local_temp_populated() {
+        [[ -n "$1" && "$1" != */* && "$1" != . && "$1" != .. ]] || return 1
+        [[ -d "agents/$1/temp" ]] || return 1
+        [[ -n "$(find "agents/$1/temp" -maxdepth 1 -mindepth 1 ! -name .gitkeep -print -quit 2>/dev/null)" ]]
+    }
     _err_line=""
     if [[ ! -f "$store_lister" ]]; then
         store_state="unavailable"
         store_why="lister not found: ${store_lister}"
     elif ! _store_list agents || [[ -z "$_sl" ]]; then
-        [[ -n "$store_err" ]] && { IFS= read -r _err_line < "$store_err" || true; }
+        _first_err_line
         store_state="unavailable"
         store_why="'backend-cat.sh list agents' failed or returned nothing${_err_line:+ (${_err_line:0:160})}"
     else
@@ -282,9 +303,11 @@ if [[ "$MODE" == "untracked" ]]; then
             if ! _store_list "agents/${_sa}/temp"; then
                 if [[ -n "$store_err" ]] && grep -q "backend-cat: empty or absent" "$store_err" 2>/dev/null; then
                     store_absent+="${store_absent:+, }${_sa}"
+                    # Absent in the store while populated on this box: one of the two views is
+                    # wrong, and which one cannot be told from here (, B4).
+                    if _local_temp_populated "$_sa"; then store_blind+="${store_blind:+, }${_sa}"; fi
                 else
-                    _err_line=""
-                    [[ -n "$store_err" ]] && { IFS= read -r _err_line < "$store_err" || true; }
+                    _first_err_line
                     store_unreadable+="${store_unreadable:+; }${_sa} (${_err_line:0:120}${_err_line:+ }rc!=0, no absence message)"
                 fi
                 continue
@@ -293,6 +316,7 @@ if [[ "$MODE" == "untracked" ]]; then
             _st=$(printf '%s\n' "$_sl" | grep -c . || true)
             _sn=$(printf '%s\n' "$_sd" | grep -c . || true)
             store_dirs=$((store_dirs + 1))
+            store_read+="${store_read:+, }${_sa}"
             store_scanned=$((store_scanned + _sn))
             store_rows+="    ${_sa}: ${_sn} dot-name(s) of ${_st} depth-1 entr$([[ "$_st" -eq 1 ]] && echo y || echo ies)"$'\n'
             while IFS= read -r _dn; do
@@ -334,6 +358,8 @@ if [[ "$MODE" == "untracked" ]]; then
         inconclusive="the store lane was unavailable (${store_why})"
     elif [[ -n "$store_unreadable" ]]; then
         inconclusive="the store lane could not read: ${store_unreadable}"
+    elif [[ -n "$store_blind" ]]; then
+        inconclusive="the store lane read no entries under temp for ${store_blind}, yet this box holds entries there — the store listing is blind to them or behind this box, so the fleet view is incomplete"
     elif [[ "$store_scanned" -eq 0 ]]; then
         inconclusive="the store lane read ${store_dirs} agent temp dir(s) and found no dot-name in any of them — either none exist or the listing is blind to them"
     fi
@@ -353,6 +379,9 @@ if [[ "$MODE" == "untracked" ]]; then
         body+="$store_rows"
         if [[ -n "$store_absent" ]]; then
             body+="    NO ENTRIES UNDER temp IN THE STORE (absent or empty — says NOTHING about their residue): ${store_absent}"$'\n'
+        fi
+        if [[ -n "$store_blind" ]]; then
+            body+="    STORE READ NOTHING BUT THIS BOX HOLDS ENTRIES (blind or behind — their store-side residue was NOT scanned): ${store_blind}"$'\n'
         fi
         if [[ -n "$store_unreadable" ]]; then
             body+="    UNREADABLE (a listing ERROR, not an absence — their residue was NOT scanned): ${store_unreadable}"$'\n'
@@ -384,7 +413,7 @@ if [[ "$MODE" == "untracked" ]]; then
         exit 2
     fi
 
-    echo "[secret-scanner] --scan-untracked CLEAN: ${store_scanned} dot-name(s) in the authoritative store across ${store_dirs} agent temp dir(s) and ${scanned} on THIS BOX's mirror, none credential-shaped by name."
+    echo "[secret-scanner] --scan-untracked CLEAN: ${store_scanned} dot-name(s) in the authoritative store across ${store_dirs} agent temp dir(s) (${store_read}) and ${scanned} on THIS BOX's mirror, none credential-shaped by name."
     printf '%s' "$body"
     exit 0
 fi

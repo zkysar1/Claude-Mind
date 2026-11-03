@@ -113,6 +113,9 @@ from gates.reallocation_exempt import (  # noqa: E402  ( SSOT)
     idle_agents as _realloc_idle_agents,
     confirms_dormant as _realloc_confirms_dormant)
 from gates.body_hold import evaluate as _body_hold_eval  # noqa: E402  ( SSOT)
+from gates.lane_pin import (  # noqa: E402  ( ranking-time lane pin; the claim gate's SSOT)
+    evaluate as _lane_pin_eval, parse_pins as _lane_pin_parse,
+    REGISTRY_RELPATH as _LANE_PIN_REGISTRY)
 from _goal_census import effective_counts  # noqa: E402  (B9-deep census-augmented counts)
 from _iaus_scorer import iaus_score  # noqa: E402  ( flagged utility scorer)
 from _runner_capabilities import (  # noqa: E402  ( per-runner capability filter)
@@ -238,6 +241,66 @@ def _get_runner_capabilities():
     if _RUNNER_CAPABILITIES is None:
         _RUNNER_CAPABILITIES = load_runner_capabilities()
     return _RUNNER_CAPABILITIES
+
+
+#  ranking-time lane pin. The ids of goals collect_candidates dropped
+# for the CALLING agent because the claim-time lane-pin gate would refuse them.
+# Module-level, not a kwarg threaded through the collect_* call sites: the
+# capability filter above makes the same choice ("no call-site threading"), and
+# quiescence-gate calls the collectors without cmd_select. A SET, so the
+# all-blocked re-read (which re-collects the same goals) cannot count one twice.
+# cmd_select clears it before each collection and is the only reader.
+_LANE_PINNED_OUT = set()
+
+
+def _lane_pin_check():
+    """Ranking-time lane-pin predicate for the CALLING agent ().
+
+    Returns a callable `goal -> verdict dict | None` -- the dict exactly when the
+    claim-time gate (gates.lane_pin.evaluate, the SSOT) would REFUSE that goal for
+    AGENT_NAME -- or None when AGENT_NAME holds no pin. Most agents hold none and
+    pay one registry parse per collector call and nothing per goal; a per-goal
+    evaluate() re-parses the registry (measured ~1.3 ms, 1,450 goals = 1.9 s).
+
+    WHY THE RANKING NEEDS IT. A pin is EXCLUSIONARY, and every selector mechanism
+    that honors a user directive is ADDITIVE (directive_boost), so a pinned-out
+    goal used to rank, surface as the top pick, and be refused only at claim time
+    (guard-2912). Dropping it here removes candidates the agent may not claim; it
+    reorders nothing, so scorer sovereignty is untouched and the claim gate stays
+    the backstop.
+
+    SAME PREDICATE AS THE CLAIM, SO NO NEW FALSE REFUSAL. Only `would_block`
+    drops a goal. An `ambiguous` verdict (the goal matches BOTH lanes) is kept,
+    exactly as at claim: a false drop hides a legitimate goal from the one agent
+    that may take it, while a false keep leaves the claim gate where it already
+    was. That residue is real -- a pinned agent still sees goals the gate cannot
+    classify, so only a reading of the verbatim lane list settles those.
+
+    telemetry=False: this asks the gate's question about every candidate in one
+    pass, and a `block` record per goal per run is not a claim attempt.
+
+    Fail-open, loudly where it matters (guard-1977): no registry file means a
+    world with no pins; an unreadable one is said on stderr and ranks unfiltered.
+    """
+    try:
+        text = (Path(WORLD_DIR) / _LANE_PIN_REGISTRY).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except Exception as e:  # noqa: BLE001 -- say what was not read, never raise
+        print(f"[goal-selector] WARN: lane-pin registry unreadable "
+              f"({type(e).__name__}: {e}); ranking is NOT pin-filtered "
+              f"(the claim-time gate still applies)", file=sys.stderr)
+        return None
+    if not any(p.get("agent") == AGENT_NAME.lower() for p in _lane_pin_parse(text)):
+        return None
+
+    def check(goal):
+        verdict = _lane_pin_eval(AGENT_NAME, goal, registry_text=text,
+                                 caller="goal-selector", telemetry=False)
+        return verdict if verdict.get("would_block") else None
+    return check
+
+
 # : the one structured prefix that NEVER auto-clears. collect_eligible
 # and collect_blocked exempt it from the 120h defer fall-through so a genuinely
 # human-gated goal stays suppressed-from-selector + counted-in-blocked[] (enabling
@@ -2953,6 +3016,8 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
     # once per run (mirrors runner_caps); empty set when reallocation is disabled
     # (reallocation_hours is None) or team-state is unavailable.
     idle_agents = _get_idle_agents(reallocation_hours)
+    # Ranking-time lane pin (): None when AGENT_NAME holds no pin.
+    lane_pin_check = _lane_pin_check()
 
     # Build set of skills blocked by infrastructure blockers
     blocked_skills = set()
@@ -3454,6 +3519,18 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             if runner_caps and not goal_is_locally_executable(goal, runner_caps):
                 continue
 
+            # Lane-pin skip (): drop goals the CLAIM-TIME lane-pin gate
+            # would refuse for this agent, so a pinned agent's top-K is in-lane
+            # instead of ranking, surfacing and then being refused at claim. A pin
+            # is exclusionary and no additive selector mechanism can express it
+            # (guard-2912). LAST filter, mirroring collect_blocked branch 8, its
+            # inverse: a dropped goal is classified there as not_my_lane, so it is
+            # visible in exactly one direction (guard-1698) and the dropped ids
+            # are reported (_LANE_PINNED_OUT -> cmd_select's pinned_out_count).
+            if lane_pin_check is not None and lane_pin_check(goal) is not None:
+                _LANE_PINNED_OUT.add(goal.get("id"))
+                continue
+
             results.append({"goal": goal, "aspiration": asp, "source": source})
 
     return results
@@ -3693,7 +3770,9 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                          review_requested yet (g-375-149)
       precondition_unmet — a structured verification.preconditions predicate failed
       routed_to_agent  — intended_agent names another agent and no escape applies
-      not_my_lane      — the lane-pin claim gate excludes this runner (guard-2900)
+      not_my_lane      — this runner cannot take the goal: it lacks a capability the
+                         goal requires, or the lane-pin gate refuses the goal for
+                         this agent (guard-2900, g-115-10973)
 
     The last three were emitted but UNDOCUMENTED until 2026-08-30, and
     routed_to_agent is the DOMINANT reason — measured that day, 842 of 1058
@@ -3730,6 +3809,8 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
     # routed_to_agent branch below to stay the exact complement of the candidate
     # side's idle-reallocation escape. Empty set when reallocation is disabled.
     idle_agents = _get_idle_agents(reallocation_hours)
+    # Same accessor as collect_candidates' lane-pin skip, for branch 8's complement.
+    lane_pin_check = _lane_pin_check()
 
     # Map skill -> blocker info for infrastructure blocks
     blocker_by_skill = {}
@@ -4240,6 +4321,33 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                     }
                 blocked.append(entry)
                 continue
+
+            # 8. Lane-pinned out (): the INVERSE of collect_candidates'
+            #    lane-pin skip -- the same _lane_pin_check predicate in the same
+            #    last position, so a goal is a candidate XOR blocked, never both
+            #    and never neither (guard-1698). It reuses `not_my_lane` because it
+            #    IS a per-RUNNER exclusion (the goal stays executable by the rest
+            #    of the fleet), the class quiescence-gate and the stalled-goal
+            #    ratchet's RUNNER_RELATIVE_REASONS already key on. A synth
+            #    blocker_ref for the same reason as branch 7: quiescence C2/C3
+            #    need a DICT, and a pinned agent with nothing in lane must reach
+            #    the all-blocked handler rather than hot-loop.
+            if lane_pin_check is not None:
+                lane_pin_verdict = lane_pin_check(goal)
+                if lane_pin_verdict is not None:
+                    entry["block_reason"] = "not_my_lane"
+                    entry["block_detail"] = (
+                        "Lane pin {p}: agent '{a}' is pinned by user directive "
+                        "and this goal is out of lane (matched {e}); "
+                        "executable by the rest of the fleet".format(
+                            p=lane_pin_verdict.get("pin_id"), a=AGENT_NAME,
+                            e=", ".join(repr(x) for x in
+                                        lane_pin_verdict.get("evidence", [])[:3])))
+                    if not isinstance(entry.get("blocker_ref"), dict):
+                        entry["blocker_ref"] = _synth_block_ref(
+                            "lane-pin", lane_pin_verdict.get("pin_id"))
+                    blocked.append(entry)
+                    continue
 
             # Recurring cooldown is NOT a block — goal is just "not yet due"
 
@@ -4916,7 +5024,7 @@ def lane_nominee_rank(s):
     return (prio, score)
 
 
-def emit_strategic_focus_banner(scored, agent_name):
+def emit_strategic_focus_banner(scored, agent_name, agent_dir=None):
     """Emit a LOUD stderr STRATEGIC-FOCUS banner when a routine sweep outranks the
     standing directive's own lane (g-115-3251).
 
@@ -4995,6 +5103,11 @@ def emit_strategic_focus_banner(scored, agent_name):
     _lane_nominees = [s for s in mine
                       if s.get("aspiration_id") in lanes
                       and not lane_nominee_exclusion(s)]
+    # The floor's role gate, not a copy of it (): the goal named here
+    # must be the goal the floor would hoist for THIS Body, and a banner that
+    # prescribes "--deviation meta-tiebreaker" over a reducer-bound row would
+    # steer a worker into the claim the floor no longer offers.
+    _lane_nominees, _ = split_reducer_bound(_lane_nominees, agent_dir)
     # Highest PRIORITY first, score breaking ties () -- the same key
     # apply_strategic_focus_floor uses, so the goal this banner tells the agent
     # to prefer is always the goal the floor would actually hoist. Picking the
@@ -5003,7 +5116,7 @@ def emit_strategic_focus_banner(scored, agent_name):
     # lane_nominee_exclusion above exists to prevent.
     lane = max(_lane_nominees, key=lane_nominee_rank, default=None)
     if lane is None:
-        return []  # every lane candidate is excluded by lane_nominee_exclusion
+        return []  # every lane candidate is excluded (lane_nominee_exclusion or the role gate)
     try:
         gap = round(float(top.get("score") or 0.0) - float(lane.get("score") or 0.0), 2)
     except (TypeError, ValueError):
@@ -5901,6 +6014,12 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         total = sum(raw.get(k, 0.0) * WEIGHTS[k] for k in WEIGHTS)
         total += raw["exploration_noise"] * noise_weight
 
+    # : the newest in-window kind=role entry of release_negatives, for
+    # split_reducer_bound. Emitted SPARSE (below): only a goal a Body declined on
+    # role grounds carries the key, so the other ~4,000 rows keep their shape.
+    _role_release_at = reducer_selection_policy.latest_role_release_at(
+        goal.get("release_negatives"), datetime.now())
+
     return {
         "goal_id": goal.get("id"),
         "aspiration_id": asp_id,
@@ -5936,6 +6055,9 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # name this exact shape. Passthrough only -- not a WEIGHTS/scoring field, so
         # guard-760 and the KNOWN_CRITERIA contract do not apply.
         "executable_by_role": goal.get("executable_by_role"),
+        # : where `executable_by_role` is unset, the release record is
+        # the only evidence a Body declined the goal on role grounds. Sparse key.
+        **({"role_release_at": _role_release_at} if _role_release_at else {}),
         "skill": goal.get("skill"),
         "category": category,
         "tags": _ensure_list(goal.get("tags")),
@@ -7068,7 +7190,48 @@ def _strategic_focus_claimable(s, agent_name):
             or not routes_away_from(s.get("intended_agent"), agent_name))
 
 
-def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False):
+def split_reducer_bound(rows, agent_dir):
+    """Partition nominee rows into (kept, counts) for the Body selecting here.
+
+    The ONE role gate behind every row a hoist or banner names that is not the
+    scorer's own pick: apply_strategic_focus_floor, emit_strategic_focus_banner
+    and apply_owned_redetection_floor (g-115-13107). Such a row reaches index 0
+    with "claim it without a deviation code" on it, the claim-permit the drain
+    lane's role gate (g-115-8865) already withholds. A Body that is not a
+    confirmed reducer must not be handed (a) a row that DECLARES itself
+    reducer-only (`executable_by_role`) or (b) a row a Body recently declined on
+    role grounds (`role_release_at`, from release_negatives: the evidence where
+    nobody stamped the goal). A reducer keeps both; they are its work.
+
+    Only a CONFIRMED reducer keeps them, as in the drain lane: a worker, an
+    observer session and an unbound run all exclude. An excluded row still
+    competes on score; an included one costs a claim that is released and
+    re-selected. DATA-keyed: both predicates read the scored row, so this file
+    still never names the worker-side eligibility module
+    (test_selection_stays_role_blind).
+
+    `counts` partitions the rows kept out, reducer-only first (a row that is
+    both counts once), and covers only the rows passed in, so a caller that has
+    applied its other filters reports exclusions that happened, not rows that
+    were merely present.
+    """
+    counts = {"reducer_only": 0, "role_released": 0}
+    role = reducer_selection_policy.role_of(*_reducer_policy_inputs(agent_dir))
+    if role == reducer_selection_policy.ROLE_REDUCER:
+        return list(rows), counts
+    kept = []
+    for s in rows:
+        if reducer_selection_policy.is_reducer_only_row(s):
+            counts["reducer_only"] += 1
+        elif reducer_selection_policy.is_role_released_row(s):
+            counts["role_released"] += 1
+        else:
+            kept.append(s)
+    return kept, counts
+
+
+def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
+                                agent_dir=None):
     """Hard selection-time floor for the standing user directive ().
 
     REORDERS so ONE directive-lane goal takes the top slot whenever that lane
@@ -7122,11 +7285,24 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False):
     chokepoint accept it WITHOUT a deviation code, so an excluded goal promoted
     here meets no friction at all.
 
+    ROLE GATE (g-115-13107). A Body that is not a confirmed reducer is never
+    handed a reducer-only lane row as the pick: nominees pass through
+    split_reducer_bound, which drops rows that declare `executable_by_role:
+    reducer` and rows a Body recently declined on role grounds. Before this the
+    floor read neither: per the goal's record, g-376-239 (reducer-bound, never
+    stamped) was role-released by four worker Bodies in under two hours while
+    the floor kept promoting it, and g-363-238 was released a fourth time 2 h
+    39 min AFTER it was stamped (that offer's cause is not established).
+    `agent_dir` supplies the role signals; left None the Body resolves from the
+    environment alone and, unbound, as UNKNOWN, which excludes. The exclusions
+    are counted in `status`.
+
     Fail-open throughout: never raises, never blocks selection.
     """
     status = {"lanes": [], "pool_lane_rows": 0, "claimable": 0,
               "picked": None, "yielded_to_drain_lane": False,
-              "honored_by_merit": False}
+              "honored_by_merit": False,
+              "role_excluded_reducer_only": 0, "role_excluded_role_released": 0}
     if not agent_name or not scored:
         return None, status
     try:
@@ -7144,6 +7320,12 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False):
     nominees = [s for s in lane_rows
                 if not lane_nominee_exclusion(s)
                 and _strategic_focus_claimable(s, agent_name)]
+    # AFTER the other filters, so the counters report rows the role gate itself
+    # kept out. `mine` below is left as the scorer's own top pick: this floor
+    # does not move it, and the walk judges it.
+    nominees, _role_gated = split_reducer_bound(nominees, agent_dir)
+    status["role_excluded_reducer_only"] = _role_gated["reducer_only"]
+    status["role_excluded_role_released"] = _role_gated["role_released"]
     status["claimable"] = len(nominees)
     if not nominees:
         return None, status  # nothing this agent may take — the inert case
@@ -7180,7 +7362,7 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False):
     return picked, status
 
 
-def apply_owned_redetection_floor(scored, prior_hoist_fired=False):
+def apply_owned_redetection_floor(scored, prior_hoist_fired=False, agent_dir=None):
     """Hard selection-time floor for owned redetection ().
 
     REORDERS so the most strongly re-detected UNCLAIMED owner goal takes the
@@ -7223,10 +7405,21 @@ def apply_owned_redetection_floor(scored, prior_hoist_fired=False):
     reason: without the verdict sidecar recording the hoist, the claim
     chokepoint would REFUSE the promoted goal as unsanctioned divergence.
 
+    ROLE GATE (g-115-13107). Same defect as the strategic-focus floor. A worker
+    relay recorded it on that goal: this floor hoisted g-115-13715 (reducer-only
+    work, `executable_by_role` null) to the top slot of worker walks for about
+    eight hours, with three typed role releases on the record. Lift-eligible
+    rows pass through split_reducer_bound, so a Body that is not a confirmed
+    reducer is not handed a reducer-only or recently role-released owner. The
+    exclusions are counted in `status`. A gated row keeps the
+    `owned_redetection_lift` telemetry set above (the finding really was
+    re-detected); only the pick is withheld.
+
     Fail-open throughout: never raises, never blocks selection.
     """
     status = {"eligible": 0, "picked": None,
-              "yielded_to_prior_hoist": bool(prior_hoist_fired), "reason": None}
+              "yielded_to_prior_hoist": bool(prior_hoist_fired), "reason": None,
+              "role_excluded_reducer_only": 0, "role_excluded_role_released": 0}
     if not OWNED_REDETECTION_CONFIG.get("enabled", True):
         status["reason"] = "disabled"
         return None, status
@@ -7255,9 +7448,16 @@ def apply_owned_redetection_floor(scored, prior_hoist_fired=False):
                 "window_days": window_days,
             }
             eligible.append(s)
+    eligible, _role_gated = split_reducer_bound(eligible, agent_dir)
+    status["role_excluded_reducer_only"] = _role_gated["reducer_only"]
+    status["role_excluded_role_released"] = _role_gated["role_released"]
     status["eligible"] = len(eligible)
     if not eligible:
-        status["reason"] = "no-eligible"
+        # Distinct from "no-eligible": rows WERE lift-eligible and the role gate
+        # kept them all out of this Body's pick (guard-1760 -- do not report
+        # what was declined as what was absent).
+        status["reason"] = ("role-gated" if any(_role_gated.values())
+                            else "no-eligible")
         return None, status
     # MOST distinct re-detecting agents wins (the strength of the "nothing is
     # taking this" signal); score breaks ties. max() returns the FIRST maximal
@@ -7302,6 +7502,30 @@ def emit_owned_redetection_banner(picked, status):
         "selection hoist (a reordering of the pool's top slot), not a score "
         "change; the goal competes normally on other iterations. Claim it if "
         "it is in your lane.")
+    print(text, file=sys.stderr)
+    return [text]
+
+
+def emit_lane_pin_banner(pinned_out_count, agent_name):
+    """stderr-only (stdout JSON is what the orchestrator parses) + recorded on
+    the verdict sidecar's banners dict (the sidecar backstop, g-115-4296).
+    Says that the ranking is NOT the whole queue: `pinned_out_count` goals were
+    left out because the claim-time lane-pin gate would refuse them for this
+    agent (g-115-10973). Without it a thinned or emptied top-K reads as a quiet
+    queue. Silence at zero is deliberate, and it is what keeps every unpinned
+    agent's output byte-identical. RETURNS a one-element list holding the banner
+    text (or an empty list), the shape the other banner emitters return, so the
+    call site records it without re-calling this function (a second call would
+    print the banner twice)."""
+    if not pinned_out_count:
+        return []
+    text = (
+        f"[goal-selector] LANE PIN (g-115-10973): pinned_out_count={pinned_out_count} "
+        f"-- {pinned_out_count} goal(s) are NOT in this ranking because agent "
+        f"{agent_name!r} is lane-pinned and the claim-time gate would refuse them. "
+        "They stay claimable by the rest of the fleet, and `goal-selector.sh "
+        "blocked` lists them (block_reason not_my_lane). The claim-time gate is "
+        "unchanged and remains the backstop.")
     print(text, file=sys.stderr)
     return [text]
 
@@ -7557,14 +7781,26 @@ def emit_strategic_focus_floor_banner(picked, status):
     sidecar does not record makes the goal UNCLAIMABLE)."""
     if picked is None:
         return
+    # : say what the role gate kept out, so a reader who expected
+    # another lane goal can see it was withheld from THIS Body, not overlooked.
+    _a = status.get("role_excluded_reducer_only", 0)
+    _b = status.get("role_excluded_role_released", 0)
+    kept_out = (
+        " {k} other lane row(s) were kept out of the nomination for this Body "
+        "(declared reducer-only: {a}; declined on role grounds in the last "
+        "{h:g} h: {b}).".format(
+            k=_a + _b, a=_a, b=_b,
+            h=reducer_selection_policy.ROLE_RELEASE_WINDOW_HOURS)
+        if (_a or _b) else "")
     print(
         "[goal-selector] STRATEGIC-FOCUS FLOOR: promoted {gid} to top — it is "
         "non-recurring work in directive lane {asp}, {n} lane row(s) were "
-        "claimable here, and the scorer's top eligible pick was not lane work. "
-        "Scores are UNCHANGED; only ordering moved, for this one slot. This IS "
-        "the sanctioned top pick — claim it without a deviation code.".format(
+        "claimable here, and the scorer's top eligible pick was not lane work."
+        "{kept_out} Scores are UNCHANGED; only ordering moved, for this one "
+        "slot. This IS the sanctioned top pick — claim it without a deviation "
+        "code.".format(
             gid=picked.get("goal_id"), asp=picked.get("aspiration_id"),
-            n=status.get("claimable", 0)),
+            n=status.get("claimable", 0), kept_out=kept_out),
         file=sys.stderr,
     )
 
@@ -7894,6 +8130,7 @@ def cmd_select(args):
         pass
 
     # Collect candidates from both queues
+    _LANE_PINNED_OUT.clear()  # : this run's lane-pin drops only
     candidates = collect_candidates(
         world_aspirations, known_blockers=known_blockers, source="world",
         global_done_ids=global_done_ids, claim_timeout_hours=claim_timeout_hours,
@@ -7963,6 +8200,7 @@ def cmd_select(args):
         # differently from the pass it is retrying.
         global_done_ids_retry = expand_done_ids_via_supersession(
             all_aspirations_retry, global_done_ids_retry)
+        _LANE_PINNED_OUT.clear()  # the re-read re-collects the same goals: count this pass only
         retry_candidates = collect_candidates(
             world_retry, known_blockers=known_blockers, source="world",
             global_done_ids=global_done_ids_retry, claim_timeout_hours=claim_timeout_hours,
@@ -8017,6 +8255,13 @@ def cmd_select(args):
                                       reallocation_hours=reallocation_hours,
                                       global_live_ids=global_live_ids_retry)
             if blocked:
+                # : an EMPTIED pool must say how much of the emptiness is
+                # the agent's own lane pin. On stderr, not as a key of the object
+                # below: stdout is the schema aspirations-select parses and
+                # test_pace_forecast pins its keys, and an unpinned agent's output
+                # stays byte-identical. ABOVE the marker write on purpose:
+                # test_dry_spin_guard looks 500 chars back from the emission for it.
+                emit_lane_pin_banner(len(_LANE_PINNED_OUT), AGENT_NAME)
                 # : record the route BEFORE emitting the verdict, so the
                 # marker exists whenever a consumer can have seen all_blocked.
                 _write_allblocked_marker()
@@ -8044,6 +8289,8 @@ def cmd_select(args):
     # not_my_lane blocks -> aspirations-select routes to quiescence sleep instead
     # of hot-looping. No post-collection candidate filter is needed here; the
     # mixed-queue case already has the unexecutable goals skipped from `candidates`.
+    # The lane-pin skip () is collected and classified the same way:
+    # its inverse is collect_blocked branch 8, which also emits not_my_lane.
     epsilon, noise_scale = load_exploration_params()
     # Precompute completion ratios for cross_aspiration_support criterion.
     # Origin: LifingPolls plan item 2 (2026-05-08). Builds a dict of
@@ -8161,7 +8408,8 @@ def cmd_select(args):
     _sf_inert_warnings = []
     try:
         _sf_pick, _sf_floor_status = apply_strategic_focus_floor(
-            scored, AGENT_NAME, drain_lane_fired=(_lane_pick is not None))
+            scored, AGENT_NAME, drain_lane_fired=(_lane_pick is not None),
+            agent_dir=AGENT_DIR)
         emit_strategic_focus_floor_banner(_sf_pick, _sf_floor_status)
         _sf_inert_warnings = emit_strategic_focus_inert_banner(_sf_floor_status) or []
     except Exception as e:  # pragma: no cover - defensive; floor must never block
@@ -8188,7 +8436,8 @@ def cmd_select(args):
     try:
         _od_pick, _od_status = apply_owned_redetection_floor(
             scored,
-            prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None))
+            prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None),
+            agent_dir=AGENT_DIR)
         _od_banner = emit_owned_redetection_banner(_od_pick, _od_status) or []
     except Exception as e:  # pragma: no cover - defensive; floor must never block
         _od_pick = None
@@ -8275,7 +8524,7 @@ def cmd_select(args):
     # also reports only to stderr, so without it an exception would be
     # indistinguishable from "ran and had nothing to say".
     banners = {"directive_honor": [], "strategic_focus": [],
-               "owned_redetection": [], "errors": []}
+               "owned_redetection": [], "lane_pin": [], "errors": []}
 
     try:
         banners["directive_honor"] = emit_directive_honor_banner(scored, AGENT_NAME) or []
@@ -8284,12 +8533,23 @@ def cmd_select(args):
         print(f"[goal-selector] directive-honor banner error "
               f"({type(e).__name__}: {e})", file=sys.stderr)
 
+    # LANE-PIN banner (): how many goals the pin left out of THIS
+    # ranking, so a thinned top-K is not read as the whole queue (guard-3211).
+    # Separately wrapped, after the pinned directive-honor call site ().
+    try:
+        banners["lane_pin"] = emit_lane_pin_banner(len(_LANE_PINNED_OUT), AGENT_NAME) or []
+    except Exception as e:  # pragma: no cover - defensive; banner must never block
+        banners["errors"].append(f"lane_pin: {type(e).__name__}: {e}")
+        print(f"[goal-selector] lane-pin banner error "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
+
     # STRATEGIC-FOCUS banner (): the pairwise half of the standing user
     # directive, which the per-goal strategic_focus_boost scalar structurally
     # cannot express. Separately wrapped so it can never disturb the pinned
     # emit_directive_honor_banner call site above ().
     try:
-        banners["strategic_focus"] = emit_strategic_focus_banner(scored, AGENT_NAME) or []
+        banners["strategic_focus"] = emit_strategic_focus_banner(scored, AGENT_NAME,
+                                                                  agent_dir=AGENT_DIR) or []
     except Exception as e:  # pragma: no cover - defensive; banner must never block
         banners["errors"].append(f"strategic_focus: {type(e).__name__}: {e}")
         print(f"[goal-selector] strategic-focus banner error "

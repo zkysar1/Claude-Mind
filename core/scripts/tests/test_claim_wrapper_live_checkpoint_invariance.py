@@ -189,6 +189,36 @@ def test_invisible_suite_runner_strips_body_identity_vars():
     assert dispatch_at != -1 and unset_at < dispatch_at, (
         "the identity-var unset must come BEFORE the file dispatch loop"
     )
+    #  follow-up: the scrub must ALSO strip the harness session
+    # markers. The write guard (subagent-write-guard.py) keys harness context
+    # on ZAKCODE_SESSION / CLAUDECODE as well as on MIND_SID; a worker-Body
+    # shell carries ZAKCODE_SESSION, so with only the body-identity vars
+    # scrubbed the guard read "harness context + no MIND_SID" = unmarked
+    # harness writer and REFUSED the guarded writer wrapper (exit 3) BEFORE the
+    # argv parser ran — the exact rc=3 the argv-strictness reds were hitting.
+    # The delegation path loads no conftest, so the runner must scrub its own
+    # launch env for BOTH the pytest half and the shell half.
+    marker_unsets = (
+        "unset ZAKCODE_SESSION CLAUDECODE",
+        "unset ZAKCODE_SESSION",
+        "unset CLAUDECODE",
+    )
+    marker_at = text.find("unset ZAKCODE_SESSION CLAUDECODE")
+    assert marker_at != -1, (
+        "run-invisible-suites.sh no longer unsets the harness session markers "
+        "(ZAKCODE_SESSION / CLAUDECODE) before dispatch — a worker-Body shell "
+        "carrying the harness marker tripped the subagent write guard into "
+        "exit 3 before the argv parser ran (g-115-11509 follow-up)"
+    )
+    assert marker_at > unset_at, (
+        "the harness-marker unset must come AFTER the identity-var unset "
+        "(the identity strip is the g-115-11509 fix; the marker strip the "
+        "follow-up) — order is not load-bearing, but the pair must both exist"
+    )
+    dispatch_at = text.find("for f in \"${INVISIBLE[@]}\"")
+    assert marker_at < dispatch_at, (
+        "the harness-marker unset must come BEFORE the file dispatch loop"
+    )
 
 
 # ---------------------------------------------------------------------------

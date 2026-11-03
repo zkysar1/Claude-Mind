@@ -470,6 +470,88 @@ def test_a_refused_delete_raises_and_the_receipt_says_so(s3, tmp_path, gc_on):
     assert _exists(s3, receipt["objects"][w.orphans[0]]["archive_key"])
 
 
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_in_the_delete_loop_does_not_leave_the_receipt_at_done(s3, tmp_path, gc_on, stop):
+    """ (3): `except Exception` let a KeyboardInterrupt or SystemExit through with the status still 'done', so the final
+    receipt claimed a complete pass over a loop that was cut off. One object goes, the next delete is interrupted."""
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 50)))
+    assert len(w.orphans) >= 2  # the control: there is a second object for the interrupt to land on
+    seen = []
+
+    def second_delete(kw):
+        seen.append(kw["Key"])
+        return len(seen) == 2
+
+    def interrupt(kw):
+        raise stop()
+
+    w.tap.rule("delete_object", second_delete, interrupt, when="before")
+    with pytest.raises(stop):
+        _apply(w)
+    assert len(seen) == 2  # the control: the loop ran, deleted once, and was cut off at the second call
+    keys = [k for op, k in w.tap.calls if op == "put_object" and k and k.endswith("/RECEIPT.json")]
+    assert len(keys) == 2  # before the first delete, and again at the end: the final write still ran
+    receipt = json.loads(_body(s3, keys[-1]))
+    assert receipt["status"] == "stopped: " + stop.__name__
+    (gone,) = receipt["deleted"]  # what the stop left behind: exactly the one object that went before it
+    assert not _exists(s3, _seg(w, gone))
+    assert all(_exists(s3, _seg(w, n)) for n in w.orphans if n != gone)
+
+
+def test_an_exception_out_of_the_delete_loop_carries_what_the_pass_had_done(s3, tmp_path, gc_on):
+    """ (1), the backend half: the runner can only report a failed pass's deletes if the exception brings them."""
+    from owncloud_backend import OwnCloudPermissionError  # noqa: PLC0415
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 50)))
+    seen = []
+
+    def second_delete(kw):
+        seen.append(kw["Key"])
+        return len(seen) == 2
+
+    def deny(kw):
+        raise _client_error("AccessDenied", "DeleteObject")
+
+    w.tap.rule("delete_object", second_delete, deny, when="before")
+    with pytest.raises(OwnCloudPermissionError) as caught:
+        _apply(w)
+    keys = [k for op, k in w.tap.calls if op == "put_object" and k and k.endswith("/RECEIPT.json")]
+    receipt = json.loads(_body(s3, keys[-1]))
+    progress = caught.value.gc_progress
+    assert len(seen) == 2 and len(receipt["deleted"]) == 1
+    assert progress["run_id"] == receipt["run_id"] and progress["deleted"] == receipt["deleted"]  # the report equals the receipt
+
+
+def test_an_exception_out_of_the_delete_loop_carries_what_it_skipped(s3, tmp_path, gc_on):
+    """ (1): the skipped list rides the exception too, or the runner's report would drop an object the pass kept on purpose.
+    The first object the delete loop looks at is gone by then (kept, reason recorded), and the delete of the next is refused."""
+    from owncloud_backend import OwnCloudPermissionError  # noqa: PLC0415
+    w = _world(tmp_path, s3, changes=((2, 100), (3, 50)))
+    by_key = {_seg(w, n): n for n in w.orphans}
+    vanished = []
+
+    def loop_looks_at_an_orphan(kw):
+        receipt_written = any(op == "put_object" and k and k.endswith("/RECEIPT.json") for op, k in w.tap.calls)
+        return receipt_written and kw.get("Key") in by_key  # the delete loop's own look, not the archive phase's
+
+    def vanish(kw):
+        vanished.append(by_key[kw["Key"]])
+        raise _client_error("NoSuchKey", "HeadObject")
+
+    def deny(kw):
+        raise _client_error("AccessDenied", "DeleteObject")
+
+    w.tap.rule("head_object", loop_looks_at_an_orphan, vanish, when="instead")
+    w.tap.rule("delete_object", lambda kw: True, deny, when="before")
+    with pytest.raises(OwnCloudPermissionError) as caught:
+        _apply(w)
+    keys = [k for op, k in w.tap.calls if op == "put_object" and k and k.endswith("/RECEIPT.json")]
+    receipt = json.loads(_body(s3, keys[-1]))
+    progress = caught.value.gc_progress
+    assert len(vanished) == 1  # the control: the first object the loop looked at was reported gone
+    assert receipt["skipped"] == {vanished[0]: "gone-since-archive"}  # the control: the receipt records that skip
+    assert progress["skipped"] == receipt["skipped"] and progress["deleted"] == receipt["deleted"] == []
+
+
 def test_a_delete_that_does_not_take_effect_is_not_counted_as_deleted(s3, tmp_path, gc_on):
     w = _world(tmp_path, s3)
     w.tap.rule("delete_object", lambda kw: True, lambda kw: {}, when="instead")
@@ -598,6 +680,24 @@ def test_restore_refuses_a_receipt_that_describes_another_store(s3, tmp_path, gc
     with pytest.raises(comp.CompositeError):
         w.be.composite_gc_restore(w.p, out.run_id)
     assert not _exists(s3, _seg(w, w.orphans[0]))
+
+
+def test_restore_with_the_archive_copy_gone_is_not_the_no_receipt_error(s3, tmp_path, gc_on):
+    """ (2): the receipt exists and lists the object, a head now names it, the store lacks it, and the archive copy that
+    would repair it is gone. That NoSuchKey used to escape as a ClientError, the same answer a missing receipt gives, which the
+    scheduled pass reads as 'this run deleted nothing' (the next test pins that answer as it stays)."""
+    w = _world(tmp_path, s3)
+    out = _apply(w)
+    assert out.deleted == w.orphans  # the control: the run deleted, so its receipt exists
+    copy = _archive_key(out, w.orphans[0])
+    s3.delete_object(Bucket=BUCKET, Key=copy)
+    assert not _exists(s3, copy)  # the control: the copy is gone
+    _commit_head_of(w, w.raw0)  # a late head names the deleted object
+    with pytest.raises(comp.CompositeError) as caught:
+        w.be.composite_gc_restore(w.p, out.run_id)
+    assert not isinstance(caught.value, ClientError)  # so no caller can read a NoSuchKey code off it
+    assert copy in str(caught.value) and out.run_id in str(caught.value) and w.orphans[0] in str(caught.value)
+    assert not _exists(s3, _seg(w, w.orphans[0]))  # nothing was put back
 
 
 def test_restore_of_a_run_with_no_receipt_is_an_error_not_an_empty_answer(s3, tmp_path):

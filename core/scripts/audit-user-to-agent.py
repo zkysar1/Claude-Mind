@@ -77,6 +77,8 @@ from gates.user_leg_scope import VALID_USER_LEG_SCOPES  # noqa: E402
 # SSOT for "is this goal an owner question": the reader, the closer, the digest and the
 # defer join all recognise one through this predicate ().
 import _pending_question_goal as pqg  # noqa: E402
+# Receipt ledger for actions taken under a standing grant (--record-drop writes it).
+import grant_use  # noqa: E402
 
 
 def _world_dir_for(agent: str) -> Path:
@@ -445,6 +447,74 @@ def _record_refusal(world_dir, record: dict) -> tuple:
     return True, str(world_dir / _REFUSAL_LEDGER)
 
 
+def _find_goal(world_dir, goal_id: str) -> tuple:
+    """(source label, goal) for `goal_id` in the world queue, then every agent
+    queue, whatever its status; (None, None) when absent. Reads the same local
+    queue files the audit reads, so it shares their staleness."""
+    sources = []
+    if world_dir is not None:
+        sources.append(("world", world_dir / "aspirations.jsonl"))
+    for a in _discover_agents():
+        sources.append((a, _agent_dir(a) / "aspirations.jsonl"))
+    for label, path in sources:
+        for asp in _load_jsonl(path):
+            for g in (asp.get("goals") or []):
+                if g.get("id") == goal_id:
+                    return label, g
+    return None, None
+
+
+def _record_drop(goal_id: str, world_dir, agent: str) -> int:
+    """Receipt a user-leg drop that has ALREADY happened (--record-drop).
+
+    The row is a receipt, so it may only describe an action that took place: the
+    goal is read back and 'user' must be gone from its participants, else the
+    receipt is refused. The covering grants come from the goal's declared
+    user_leg_scope joined to the Standing User Grants table, the join the drop
+    lane reports, so the row cites the grant the verdict named and not one typed
+    from memory. A QUALIFIED grant is receipted with its carve-out in `note`.
+    The drop lane itself still never mutates (see main).
+    """
+    label, goal = _find_goal(world_dir, goal_id)
+    if goal is None:
+        print(f"[audit-user-to-agent] --record-drop: {goal_id} is in neither the world "
+              "queue nor any agent queue.", file=sys.stderr)
+        return 2
+    parts = [str(p).strip().lower() for p in (goal.get("participants") or [])]
+    if "user" in parts:
+        print(f"[audit-user-to-agent] --record-drop refused: {goal_id} still lists 'user' "
+              f"in participants {parts}. Apply the drop first (a receipt describes an "
+              "action that happened); if the drop is done, this queue file may lag the "
+              "store, so re-run once it has synced.", file=sys.stderr)
+        return 2
+    scope = (goal.get("user_leg_scope") or "").strip()
+    grants = _parse_standing_grants(world_dir)
+    covering = grants["by_scope"].get(scope, []) if scope else []
+    if not covering:
+        why = grants.get("error") or (
+            f"no standing grant keys to user_leg_scope={scope!r}" if scope
+            else "the goal declares no user_leg_scope")
+        print(f"[audit-user-to-agent] --record-drop: nothing to receipt, {why}. If a grant "
+              "licensed the drop anyway, cite it with grant-use.sh record.", file=sys.stderr)
+        return 2
+    qualified = grants.get("qualified") or {}
+    rows = []
+    for gid in covering:
+        try:
+            rows.append(grant_use.record(
+                gid, f"dropped the user leg (user_leg_scope={scope})",
+                f"{goal_id}: {(goal.get('title') or '')[:80]}", goal_id=goal_id,
+                writer="audit-user-to-agent-drop", agent=agent, world_dir=world_dir,
+                note=(f"qualifier: {qualified[gid]}" if gid in qualified else None)))
+        except Exception as e:
+            print(f"[audit-user-to-agent] --record-drop: receipt for {gid} NOT written: {e}",
+                  file=sys.stderr)
+            return 1
+    for row in rows:
+        print(json.dumps(row, ensure_ascii=True))
+    return 0
+
+
 # Verdicts that ASK THE READER to act. Only these are suppressible: a `keep`
 # needs no memory (it already says "leave it alone"), and suppressing an
 # `undeclared` would hide a backfill that is still owed.
@@ -614,6 +684,12 @@ def main(argv=None):
                          "WRONG reason is worse than none.")
     ap.add_argument("--refusal-verdict", default="keep",
                     help="Determination recorded (default: keep).")
+    ap.add_argument("--record-drop", metavar="GOAL_ID", default=None,
+                    help="Receipt a user-leg drop ALREADY APPLIED under a standing grant: "
+                         "writes one grant-use row per covering grant (grant_use.py) and "
+                         "exits without running the audit. Refused while 'user' is still "
+                         "in the goal's participants, so a row only describes a drop that "
+                         "happened. The drop lane itself still never mutates.")
     args = ap.parse_args(argv)
 
     _discovered = _discover_agents()
@@ -653,6 +729,11 @@ def main(argv=None):
             return 1
         print(f"[audit-user-to-agent] refusal recorded for {args.record_refusal} -> {msg}")
         return 0
+
+    # --record-drop is a WRITE mode for the same reason: it receipts a drop that
+    # was applied elsewhere and exits before the audit runs.
+    if args.record_drop:
+        return _record_drop(args.record_drop, world_dir, agent_for_gate)
 
     # Build the candidate list from world/aspirations.jsonl + every agent's file.
     all_user_goals = []
@@ -883,6 +964,8 @@ def main(argv=None):
               "determination:")
         print("  py -3 core/scripts/audit-user-to-agent.py --record-refusal <goal-id> \\")
         print("      --refusal-reason \"<why the user leg is still real>\"")
+        print("\nOnce the user leg of a grant-covered goal has been dropped, receipt the grant use:")
+        print("  py -3 core/scripts/audit-user-to-agent.py --record-drop <goal-id>")
 
     if grants.get("unkeyed"):
         print(f"\nGrants no goal can key to: {len(grants['unkeyed'])}")

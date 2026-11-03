@@ -64,6 +64,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -76,13 +77,15 @@ CORE_SCRIPTS = SCRIPT_DIR.parent
 if str(CORE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(CORE_SCRIPTS))
 import _rt  # canonical Python -> daemon client
+import pull_signal_producer  # the one liveness predicate the selector also uses
 
 
 # ── Seed helpers ─────────────────────────────────────────────────────────────
 
 def _seed_world(tmp: Path, *, recurring: bool,
                 last_achieved_at: str | None = None,
-                achieved: int = 0) -> Path:
+                achieved: int = 0,
+                pull_signal: dict | None = None) -> Path:
     """Seed a minimal world with one goal in status=in-progress + claimed.
 
     The goal starts claimed (claimed_by/claimed_at set) so the test can also
@@ -118,6 +121,8 @@ def _seed_world(tmp: Path, *, recurring: bool,
         })
     else:
         goal["recurring"] = False
+    if pull_signal is not None:
+        goal["pull_signal"] = pull_signal
     asp = {
         "id": "asp-900",
         "title": "Test asp",
@@ -218,6 +223,58 @@ def test_non_recurring_complete_by_completes_not_pending():
         assert g["status"] != "pending", "non-recurring must NOT cycle to pending"
         assert g.get("completed_date"), "completed_date must be stamped"
         assert "claimed_by" not in g, "complete_by must pop claimed_by"
+
+
+# ── : the dependency pull is retired by the write that stamps the cycle ──
+
+def _live_pull() -> dict:
+    """A pull_signal as pull-signal-set.sh writes it, set 90 minutes ago."""
+    set_at = (datetime.now() - timedelta(minutes=90)).strftime("%Y-%m-%dT%H:%M:%S")
+    return {"set_at": set_at, "by": "bravo/cc-13", "reason": "owner wants the run now"}
+
+
+def test_recurring_complete_by_retires_a_pull_signal_in_the_same_write():
+    """THE 2026-09-23 INCIDENT (). The closer's own log shows verify
+    stamping lastAchievedAt with the pull_signal still set, and the signal cleared
+    only by the counter block four phases later (4m19s). For that whole window the
+    goal read "just achieved" AND "still pulled", and a live signal admits a goal
+    regardless of its schedule: a second run was one selection away.
+
+    The cycle complete_by records IS the run the pull asked for, so ONE call must
+    leave the signal retired: no later phase, no second writer. Null, not key
+    removal (g-115-6590: a removal is resurrected by the cross-box merge)."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _seed_world(Path(tmpd), recurring=True, achieved=3,
+                            pull_signal=_live_pull())
+        before = _read_goal(world, "g-900-01")
+        # Positive control: the seeded signal is live by the selector's own
+        # predicate, or the last assertion below proves nothing.
+        assert pull_signal_producer.live_age_hours(
+            before["pull_signal"], datetime.now(), 24.0) is not None
+        with DaemonFixture(world):
+            _complete_by("g-900-01")
+        g = _read_goal(world, "g-900-01")
+
+    assert g["achievedCount"] == 4 and g.get("lastAchievedAt"), "the stamp landed"
+    assert "pull_signal" in g and g["pull_signal"] is None, (
+        "the signal must read null in the same write as the stamp, not be removed")
+    assert pull_signal_producer.live_age_hours(
+        g["pull_signal"], datetime.now(), 24.0) is None, (
+        "the selector's one liveness predicate must read the goal as not pulled")
+
+
+def test_recurring_complete_by_adds_no_signal_key_to_a_goal_without_one():
+    """The retire is GATED. Recurring goals close constantly, and an unconditional
+    null would stamp pull_signal onto every record in the store, ending the
+    property the selector's no-regression argument rests on: a goal with no signal
+    carries no key (recurring-close.sh's own comment, g-115-6590)."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _seed_world(Path(tmpd), recurring=True, achieved=3)
+        with DaemonFixture(world):
+            _complete_by("g-900-01")
+        g = _read_goal(world, "g-900-01")
+    assert g["achievedCount"] == 4
+    assert "pull_signal" not in g, "complete_by must not add a pull_signal key"
 
 
 if __name__ == "__main__":

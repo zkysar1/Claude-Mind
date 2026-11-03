@@ -1214,6 +1214,66 @@ publishes the day's first measurement. A day on which no box publishes one (pres
 no loop box ticking) has no row: the report shows the gap and calls the newest row stale
 past 36 h.
 
+### Decision: the six `world/readings/*.md` dated-entry ledgers — class (a), base-less tail-append union (g-115-13304, 2026-11-02, alpha, `uname -r` 6.8.0-142-generic)
+
+Recorded per guard-1816 step 4. `completion-report-coverage-readings`, `felt-sense-readings`,
+`fresh-eyes-shard-readings`, `replay-instrument-readings`, `run-full-suite-baselines` and
+`strategic-scan-readings` are evidence ledgers every agent appends to. g-115-10047 moved them
+from `core/config` to `world/readings` on 2026-10-22 and the git `merge=ayoai-append-ledger`
+routing went with them, so under own-cloud they were class (b) with no handler: four
+specimens in seven days (10-25 alpha+echo, 10-28 echo+bravo, 10-29 zeta+foxtrot, 10-31
+alpha+echo), the first one 65 sweeps and about 2 h of stale reads on one box.
+
+**Writers enumerated (read 2026-11-02).** Each is a skill telling an agent to append an entry:
+`aspirations-strategic-scan`, `felt-sense-checkin`, `fresh-eyes-review`, `replay`,
+`agent-completion-report` and the `run-full-suite-after-deep-code` rule. No script writes any
+of the six (the only other mentions of their names are the old `core/config/...` paths in the
+promotion and seed exclusion lists), and `core/config/store-hygiene.yaml` names no path under
+`world/readings`. So no writer removes an entry, which is what lets a base-less union stand
+(guard-1816). An agent can still edit an entry in place (a `[CORRECTED ...]` note, a finalised stamp): that is the shape
+the handler refuses.
+
+**Why a handler and not the fence.** The writers are agent Edits with no `locked_*` cycle to
+compose, so the class (b) cure has nothing to attach to. The handler is the equivalent of what
+git did: `git-merge-append-ledger.py` stands the longest shared LINE prefix in for the base on
+add/add, and `merge_readings_ledger` (`core/scripts/_readings_ledger_merge.py`) does the
+same.
+
+**Why not the `###`-keyed section union the goal proposed.** The six do not share a shape
+(measured 2026-11-02): fresh-eyes-shard and replay-instrument open entries at `## ` with `### `
+sub-sections (401 of fresh-eyes' 428 `### ` lines are undated sub-headings repeated in every
+entry), felt-sense mixes `## ` and `### ` openers, strategic-scan mixes dated `### ` and `## `,
+run-full-suite-baselines uses `### `, and completion-report-coverage has no heading (dated
+top-level bullets). An entry opens at a heading or top-level bullet carrying an ISO date.
+
+**What it does and refuses.** Both tails are whole new entries: the prefix, then the union of
+the entries oldest opener first (date and ten-minute bucket, then text), every entry followed by
+one blank line. Byte-identical entries collapse, so a second sweep over an already-merged store
+converges. It returns None (safe-freeze, the status quo) for: an undecodable side; a tail that
+does not open at an entry (an existing entry was extended); the same opener with a different
+body; and two entries sharing at least half their long body lines and at least two (one entry in
+two versions, which is zeta's 2026-10-29 shape: the heading's time fields changed, so a
+heading-keyed union would emit the section twice). The 50% line sits clear of the data:
+distinct neighbouring entries top out at 24% over 1,000+ pairs, and a flat "any shared long
+line" rule refused 34% and 46% of real pairs in two ledgers before it was changed.
+
+**Evidence.** All 1,068 adjacent entry pairs of the six live ledgers on this box merge to the
+expected bytes (the shared prefix plus the two entries in stamp order), byte-commutatively and
+stable on re-merge; a pair
+appended to a scratch copy of each real ledger converges through the sweep's real merge lane in
+one merge and two no-op sweeps with no conflict path (52 ms for the 4.4 MB strategic-scan
+ledger). `core/scripts/tests/test_readings_ledger_merge.py` pins it, with a control that
+removes the registration and reproduces the wedge; twelve mutations of the handler and its
+registration each turn a named test red.
+
+**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952), like every registration.
+Without a base, an entry deleted on one side comes back from the other, and an entry rewritten
+from heading to last line, sharing no long line with its old copy, is kept beside it
+(`test_readings_ledger_merge_a_full_rewrite_is_kept_beside_the_old_copy` pins that as a
+decision). In-place finalisation of an entry (zeta) still freezes the file: the handler refuses
+it rather than guess which version is newer, and the reconcile skill's class (b) procedure
+applies.
+
 ## Cross-references
 
 - `core/scripts/coordination_merge.py` — `merge_handler_for` + `_HANDLERS`, the
@@ -1244,5 +1304,7 @@ past 36 h.
   merge+writer suite for the class-(a) handler-conservation defect above
 - `core/scripts/tests/test_coordination_merge_cost_snapshot.py` — the suite for
   the whole-file newest-wins handler decided above
+- `core/scripts/_readings_ledger_merge.py` + `core/scripts/tests/test_readings_ledger_merge.py`
+  — the tail-append union for the six readings ledgers decided above
 - `g-115-3177` (the meta_yaml cure), `g-115-3295` (this classification),
   `g-115-1899-b` (the correct-but-non-transferable aspirations conclusion)

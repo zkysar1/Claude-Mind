@@ -31,6 +31,8 @@
 #                                                           #   WORKER_REF_MAX_DEPTH /
 #                                                           #   WORKER_REF_MAX_AGE_H)
 #   bash core/scripts/worker-ref-consume.sh --merge <ref>   # merge ONE ref
+#   bash core/scripts/worker-ref-consume.sh --merge <ref> --hold  # merge ONE ref, queue ledgers held at HEAD
+#       [--tip <sha>] [--hold-path <p>]... [--dry-run]            #   the audited tip; more held files; build only
 #   bash core/scripts/worker-ref-consume.sh --retire <ref>  # delete a CONSUMED ref
 #                                                           #   (with tip-SHA receipt)
 #       [--force-retire-live "<justification>"]             #   override the liveness
@@ -42,8 +44,12 @@
 #   bash core/scripts/worker-ref-consume.sh --drain [--json]  # PLAN the carrier drain, READ-ONLY
 #                                                           #   (: order, verdicts, stops)
 #       [--tested-tree <oid>] [--save <file>]               #   is the planned tree the verified one; keep the plan
+#   bash core/scripts/worker-ref-consume.sh --drain --verify --plan <file> [--json]
+#                                                           #   before the merges: test that saved plan's tree
 #   bash core/scripts/worker-ref-consume.sh --drain --landed --plan <file> [--tested-tree <oid>] [--json]
 #                                                           #   after the merges: did HEAD land that saved plan
+#   bash core/scripts/worker-ref-consume.sh --drain --post --plan <file> [--json]
+#                                                           #   after the merge commits: the post-merge checks
 #
 # --retire refuses unless the ref is fully reachable from refs/remotes/origin/main
 # — reachable from local HEAD is NOT enough: a merged-but-unpushed main would make
@@ -118,12 +124,42 @@
 # with --drain --save, and after the merges it says whether HEAD holds what that plan cleared
 # (LANDED AS PLANNED / NOT AS PLANNED / UNMEASURED; exit 0 / 1 / 2). It reads only that file
 # and this repo, so it never fetches.
+# --drain --verify --plan <file> is the PRE-MERGE TEST ( unit a), read-only on the live
+# tree: it snapshots that saved plan's planned tree OUTSIDE the repo, runs the tests that reach
+# what the merge changes in one hermetic pytest process, and only when that run is red runs the
+# same list on a snapshot of the plan's pre-merge commit, so a red the merge did not cause is
+# not charged to it (CLEAN / STOP / UNMEASURED; exit 0 / 1 / 2; a refusal or an internal fault
+# exits 4, never 1). It never fetches. WORKER_REF_VERIFY_MAX_FILES and WORKER_REF_VERIFY_TIMEOUT_S
+# bound it; worker_ref_drain_verify.py owns the semantics.
 # Rationale (WHY a chained read-only plan): core/config/rationale/worker-ref-drain-plan.md
+# Rationale (WHY a snapshot run with one control): core/config/rationale/worker-ref-drain-verify.md
+#
+# --merge <ref> --hold is the HOLD ROUTE of the drain ( unit (b)): it lands ONE tip with
+# every agents/*/aspirations.jsonl (plus any --hold-path) kept at HEAD's blob. A carrier's copy of a
+# queue ledger is a snapshot from the day its Body forked, and a clean merge can apply it as a stale
+# rewrite of live queue state. The held tree is built with git plumbing and committed with parents
+# HEAD and the tip, then HEAD is fast-forwarded onto it, so the tip stays reachable and --retire works
+# later; a held path is never touched in the work tree. --tip <sha> asserts the tip you audited,
+# --dry-run builds the tree and reports without moving HEAD. worker_ref_drain_hold.py owns the semantics.
+# Rationale (WHY plumbing, why queue ledgers, what is not handled): core/config/rationale/worker-ref-drain-hold-route.md
+#
+# --drain --post --plan <file> runs the POST-MERGE CHECKS over the plan's HEAD..HEAD: the record
+# audit, the scoped suite, the test files the merges touched, the leak check and the daemon's
+# served head. It runs ALL of them and lists every reason (CLEAN / STOP / UNMEASURED; exit 0 / 1 / 2).
+# It writes no repository file; the tools it runs keep their own side effects. worker_ref_drain_post.py
+# owns the semantics. Exit 0 is the only code that lets the drain go on.
+# Rationale (WHY every tool is read with coverage evidence): core/config/rationale/worker-ref-drain-post-merge.md
 #
 # Exit: 0 = ran (whether or not refs were found; --check is advisory and exits 0
 # even on breach). 1 = a merge/retire/carry/drain was requested and failed or was refused,
-# or the repo/remote is unusable. Reporting zero refs is exit 0 — an empty fleet
-# of workers is a normal state, not an error.
+# or the repo/remote is unusable. 4 = --merge --hold landed but a post-merge assertion failed
+# (HEAD moved: read the message before pushing). Reporting zero refs is exit 0 — an empty fleet
+# of workers is a normal state, not an error. --drain --verify has its own exit table (above).
+# --landed exits with its verdict (0 / 1 / 2, above), so there 1 means NOT AS PLANNED and never a
+# refusal. Exit 4 is a fault, never a verdict: --landed without --plan, or worker_ref_drain.py
+# missing or crashed (--landed and --drain both).
+# --post is the exception: its exit IS the verdict (0 CLEAN / 1 STOP / 2 UNMEASURED) and every
+# refusal is 4, a code outside that range, so a wrapper fault never reads as a verdict.
 
 set -uo pipefail
 
@@ -142,7 +178,10 @@ RETIRE_REF=""
 DO_CHECK=0
 DO_DRAIN=0
 DO_LANDED=0
+DO_VERIFY=0
+DO_POST=0
 PLAN_FILE=""; TESTED_TREE=""; SAVE_FILE=""
+DO_HOLD=0; DRY_RUN=0; HOLD_PATHS=()
 MAX_DEPTH="${WORKER_REF_MAX_DEPTH:-30}"
 MAX_AGE_H="${WORKER_REF_MAX_AGE_H:-24}"
 SELF_SID="${MIND_SID:-}"
@@ -150,6 +189,11 @@ FORCE_RETIRE_LIVE_JUST=""
 CARRY_REF=""; UNCARRY_REF=""; CARRY_TIP=""; CARRY_OWNER=""; CARRY_REASON=""; CARRY_TTL_H=""
 CARRY_PY="$SCRIPT_DIR/worker_ref_carries.py"
 DRAIN_PY="$SCRIPT_DIR/worker_ref_drain.py"
+VERIFY_PY="$SCRIPT_DIR/worker_ref_drain_verify.py"
+HOLD_PY="$SCRIPT_DIR/worker_ref_drain_hold.py"
+# TEST-ONLY seam, same contract as the ones below: the --post module ( unit (c)).
+# Production NEVER sets the env; a test pins that the default is the real sibling.
+POST_PY="${WORKER_REF_POST_PY:-$SCRIPT_DIR/worker_ref_drain_post.py}"
 # TEST-ONLY hermeticity seam (MIND_AGENTS_ROOT precedent): the retire liveness
 # gate reads in_flight_bodies through this reader. Production NEVER sets the
 # env — the default is the real sibling, and a test pins that default.
@@ -170,12 +214,17 @@ while [ $# -gt 0 ]; do
     --check)      DO_CHECK=1; shift;;
     --drain)      DO_DRAIN=1; shift;;
     --landed)     DO_LANDED=1; DO_FETCH=0; shift;;
+    --verify)     DO_VERIFY=1; DO_FETCH=0; shift;;
+    --post)       DO_POST=1; shift;;
     --plan)       PLAN_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --tested-tree) TESTED_TREE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --save)       SAVE_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --max-depth)  MAX_DEPTH="${2:-30}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --max-age-h)  MAX_AGE_H="${2:-24}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --merge)      MERGE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --hold)       DO_HOLD=1; shift;;
+    --hold-path)  HOLD_PATHS+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 ));;
+    --dry-run)    DRY_RUN=1; shift;;
     --retire)     RETIRE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --force-retire-live) FORCE_RETIRE_LIVE_JUST="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --carry)      CARRY_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
@@ -190,7 +239,30 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# --post: the POST-MERGE CHECKS of the one-invocation  drain (header;  unit (c)).
+# It sits BEFORE the repo check and the fetch on purpose: that check exits 1, which is a STOP
+# verdict here, so a bad repo is reported by the module itself (UNMEASURED), and it never fetches.
+# EVERY refusal exits 4, a code outside the verdict range, so a wrapper that could not even find its
+# module cannot read as a verdict (guard-5093). worker_ref_drain_post.py owns the exit code of a run.
+if [ "$DO_POST" = 1 ]; then
+  [ "$DO_LANDED" = 0 ] || { log "REFUSED: --post and --landed are separate checks; run them one at a time" >&2; exit 4; }
+  [ -n "$PLAN_FILE" ] || { log "REFUSED: --post needs --plan <file>, a plan saved with: --drain --save <file>" >&2; exit 4; }
+  [ -f "$POST_PY" ] || { log "REFUSED: the post-merge module $POST_PY does not exist; nothing was checked" >&2; exit 4; }
+  post_args=(); [ "$AS_JSON" = 1 ] && post_args+=(--json)
+  $PYLAUNCH "$POST_PY" --repo "$REPO" --plan "$PLAN_FILE" ${post_args[@]+"${post_args[@]}"}
+  exit $?
+fi
+
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { log "not a git repo: $REPO" >&2; exit 1; }
+
+# --hold is a mode of --merge, and its companions mean nothing without it. Refused before the
+# fetch, so a misspelt call costs no network and no state.
+if [ "$DO_HOLD" = 1 ] && [ -z "$MERGE_REF" ]; then
+  log "REFUSED: --hold is a mode of --merge <ref>" >&2; exit 1
+fi
+if [ "$DO_HOLD" = 0 ] && { [ "$DRY_RUN" = 1 ] || [ "${#HOLD_PATHS[@]}" -gt 0 ]; }; then
+  log "REFUSED: --dry-run and --hold-path only apply to --merge <ref> --hold" >&2; exit 1
+fi
 
 # Fetch every worker ref into the SAME namespace locally, so `refs/workers/...`
 # means the same thing on both sides. --prune removes refs whose body has been
@@ -234,6 +306,20 @@ fi
 if [ -n "$MERGE_REF" ]; then
   git -C "$REPO" rev-parse --verify "$MERGE_REF" >/dev/null 2>&1 || {
     log "no such ref locally: $MERGE_REF (run without --merge first to fetch+list)" >&2; exit 1; }
+  if [ "$DO_HOLD" = 1 ]; then
+    # The hold route (header; worker_ref_drain_hold.py owns it). --tip is the audited tip, the same
+    # meaning it has for --carry. Exit 3 from the helper = refused with nothing changed = this
+    # script's 1; 0 and 4 pass through.
+    hold_args=(--repo "$REPO" --ref "$MERGE_REF")
+    [ -n "$CARRY_TIP" ] && hold_args+=(--audited-tip "$CARRY_TIP")
+    for hp in ${HOLD_PATHS[@]+"${HOLD_PATHS[@]}"}; do hold_args+=(--hold-path "$hp"); done
+    [ "$DRY_RUN" = 1 ] && hold_args+=(--dry-run)
+    [ "$AS_JSON" = 1 ] && hold_args+=(--json)
+    $PYLAUNCH "$HOLD_PY" hold "${hold_args[@]}"
+    hold_rc=$?
+    [ "$hold_rc" = 3 ] && hold_rc=1
+    exit "$hold_rc"
+  fi
   log "merging $MERGE_REF into $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
   if git -C "$REPO" merge --no-edit "$MERGE_REF"; then
     log "merged $MERGE_REF"; exit 0
@@ -480,13 +566,33 @@ print("")' 2>/dev/null)"
   exit 1
 fi
 
+# --verify: the PRE-MERGE TEST of the one-invocation  drain (header;  unit a).
+# It reads the saved plan and this repo, never fetches, and builds its snapshots outside the
+# repo, so the live tree is untouched. worker_ref_drain_verify.py owns the semantics and the exit
+# code (0 CLEAN, 1 STOP, 2 UNMEASURED, 4 refused or faulted). A refusal here is 4, never 1: exit 1
+# is the verdict "do not merge", and a missing flag must not read as a measured red. It sits
+# before --landed so that a combined call is refused instead of answering only one question.
+if [ "$DO_VERIFY" = 1 ]; then
+  [ "$DO_LANDED" = 1 ] && { log "REFUSED: --verify and --landed are different questions (before the merges, after them); run one at a time; nothing was run" >&2; exit 4; }
+  [ -n "$PLAN_FILE" ] || { log "REFUSED: --verify needs --plan <file>, a plan saved with: --drain --save <file>; nothing was run" >&2; exit 4; }
+  verify_args=(); [ "$AS_JSON" = 1 ] && verify_args+=(--json)
+  $PYLAUNCH "$VERIFY_PY" --repo "$REPO" --plan "$PLAN_FILE" ${verify_args[@]+"${verify_args[@]}"}
+  exit $?
+fi
+
+# Both helper modes below hand the helper's exit code straight through, and a python that cannot
+# open its script also exits 2, which --landed reads as UNMEASURED. Exit 4 is a fault, never a verdict.
+if [ "$DO_LANDED" = 1 ] || [ "$DO_DRAIN" = 1 ]; then
+  [ -f "$DRAIN_PY" ] || { log "FAULT: $DRAIN_PY is missing; no verdict was reached" >&2; exit 4; }
+fi
+
 # --landed: the LANDING CHECK of the one-invocation  drain (header; ).
 # READ-ONLY by construction, and it reads only the saved plan and this repo, so it never
 # fetches. worker_ref_drain.py owns the semantics and the exit code (0 landed as planned,
-# 1 not as planned, 2 unmeasured). It sits before the plan branch so that
+# 1 not as planned, 2 unmeasured, 4 a fault). It sits before the plan branch so that
 # `--drain --landed` and `--landed` alone both land here.
 if [ "$DO_LANDED" = 1 ]; then
-  [ -n "$PLAN_FILE" ] || { log "REFUSED: --landed needs --plan <file>, a plan saved with: --drain --save <file>" >&2; exit 1; }
+  [ -n "$PLAN_FILE" ] || { log "REFUSED: --landed needs --plan <file>, a plan saved with: --drain --save <file>" >&2; exit 4; }
   landed_args=(); [ "$AS_JSON" = 1 ] && landed_args+=(--json)
   [ -n "$TESTED_TREE" ] && landed_args+=(--tested-tree "$TESTED_TREE")
   $PYLAUNCH "$DRAIN_PY" landed --repo "$REPO" --plan "$PLAN_FILE" ${landed_args[@]+"${landed_args[@]}"}

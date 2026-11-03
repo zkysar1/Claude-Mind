@@ -142,8 +142,55 @@ things, and no writer can repair that in place:
 | The new predicate counts | What to do |
 |---|---|
 | LOWER | Land the measuring code on every box before any box records (guard-6633). The first box to record sinks the shared floor and pins every un-upgraded peer at `regressed`. |
-| HIGHER | Start a NEW metric key in the same change, named for the predicate generation. It seeds on its first run and is MIN-merged only against readings of the same predicate; the old key stays as history. Re-seeding the SAME key holds only while no peer still carries the old entry; a peer that does merges it back to the lower baseline (`experience_orphan_traces` was re-seeded on 2026-09-15, its entry now starting at a `seeded` row of 422, and has held). A new key has no old entry to merge against. It has been used once on this file: `goal_field_distinct_keys` became `goal_field_undeclared_names` in g-115-8691 (commit 4784d47465, 2026-10-03). The new key seeded at 3 on 2026-10-03T10:11:25 and its 15 rows through 19:07:22 are one `seeded` and 14 `stable`; the old key stays in the file, its last row at 10:54:55. |
+| HIGHER | Start a NEW metric key in the same change, named for the predicate generation. It seeds on its first run and is MIN-merged only against readings of the same predicate; the old key stays as history. Re-seeding the SAME key holds only while no peer still carries the old entry; a peer that does merges it back to the lower baseline (`experience_orphan_traces` was re-seeded on 2026-09-15, its entry now starting at a `seeded` row of 422, and has held). A new key has no old entry to merge against. It has been used once on this file: `goal_field_distinct_keys` became `goal_field_undeclared_names` in g-115-8691 (commit 4784d47465, 2026-10-03). The new key seeded at 3 on 2026-10-03T10:11:25 and its 15 rows through 19:07:22 are one `seeded` and 14 `stable`; the old key stayed in the file, its last row at 10:54:55, until a reset dropped it in October; it is archived and was not restored, because nothing reads or writes it. |
 | DIFFERENT PER BOX for a reason other than drift (each box's checkout, an uncommitted edit) | Measure something every box computes identically (rb-6062). Otherwise the floor is the lowest reading any box ever took, from whatever tree it had. |
+
+## Restoring keys a reset dropped
+
+A key can leave the file with no person or ratchet removing it: a test that copies the live file, overwrites it and
+restores the copy later, or a plain write of a stale copy over keys another writer added meanwhile. Nothing reports
+it. An absent key makes its ratchet read `seeded` at the current count, which forgives the floor on the next run,
+and a presence check on that key is false. Repair it in this order:
+
+1. **Enumerate every copy and archive it before deciding anything.** The live file, any `*.race-test-backup.*` or
+   other stranded copy, `.history`, any lost-keys snapshot. Copy (never move) the stranded ones outside `meta/` with
+   a `RECEIPT.*` listing count, bytes and sha256, then read the archive back from the store (`backend-cat.sh head`
+   must say `[match]`): a shell `cp` is pushed by a sweep, not at once (`owncloud-flush.sh` forces it).
+2. **Decide each absent key from its recorder, not from its name.** Search the producers' key constants AND their key
+   formats: a key built as `prefix_{role}` is invisible to an exact-name grep, and `context_diet_iters_per_compaction_worker`
+   was nearly retired as producer-less on that search. RESTORE when a script records the key or a check reads it.
+   RETIRE when neither does; the block stays in the archive.
+3. **Take the newest block per key, whole and verbatim** (`baseline`, `history`, every other field) from the
+   archive copy, after a sha256 check. Do not blend copies. An older, lower baseline can belong to an earlier
+   predicate generation (the table above), and a blend is a state no ratchet ever wrote. Note the lower figures in the
+   receipt; a ratchet's owner can re-seed deliberately.
+4. **Insert only, through `_fileops.locked_modify_yaml`**, which refreshes from the store inside the lock, so another
+   box's rows land first. A key that is already present is left alone. The modifier can be re-run by the retry wrapper,
+   so reset its outcome container whole at entry (rb-2162). Run it as a dry run first that prints each block.
+
+   ```python
+   def modifier(data):
+       outcome.clear(); outcome.update(inserted=[], kept=[])      # whole reset at entry
+       data = dict(data or {})
+       for key, block in wanted.items():
+           outcome["kept" if key in data else "inserted"].append(key)
+           data.setdefault(key, copy.deepcopy(block))
+       return data
+   locked_modify_yaml(BASELINES, modifier, initial={})
+   ```
+5. **Read it back in a separate process.** Every restored key is a dict carrying `baseline` and a non-empty `history`;
+   no key that was there is gone; the store's md5 equals the local file's. Do not compare the other keys against a copy
+   taken minutes earlier: lanes on other boxes add rows in between, and the write refreshes first.
+6. **The proof of repair is the recorder's next run.** It must read `stable`, `ratcheted` or `regressed`. `seeded` again
+   means the key is still absent or was re-seeded (rb-7390).
+7. **Remove stranded copies with `backend.delete(path)`, one exact name at a time, never `rm`.** A plain delete of a
+   mirrored file leaves the store object, and read-through brings the file back. Re-list the store afterwards. The
+   removal holds on this box only: a peer that still has a copy re-creates the store object when its sweep next HEADs
+   the path (guard-7748), and the deletion record `world_delete.py` writes covers the world root alone, so a `meta/`
+   removal has none. Re-count a day later (`ls "$META_PATH" | grep -c race-test-backup`); a non-zero count is a
+   returned copy, and the archive already holds it.
+
+Never copy an archived file over the live one, and never copy it back into `meta/` under its stranded name.
 
 ## Change since the last reading
 

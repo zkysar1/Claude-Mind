@@ -46,6 +46,14 @@ import sys
 BUDGET_TOKENS = 40_000
 ID_DENSE_BYTES_PER_TOKEN = 2.5
 
+# --critical-only closes its payload with this pointer, so a reader who sees only
+# the core knows the rest of the corpus exists and where to expand it.
+CRITICAL_ONLY_FOOTER = (
+    "(CRITICAL core only. Every other rule is in the full id index: "
+    "bash core/scripts/guardrail-manifest.sh. Expand one rule: "
+    "bash core/scripts/guardrails-read.sh --id <id>.)\n"
+)
+
 # `guard-001: [category] rule text`  — the colon is optional so the parser does
 # not hinge on a punctuation detail of the emitter it does not own.
 LINE_RE = re.compile(r"^(\S+?):?\s+\[([^\]]+)\]\s*(.*)$")
@@ -156,6 +164,15 @@ def main():
         help="JSON array of full CRITICAL records; rendered whole ABOVE the id "
              "manifest (additive — failures degrade to no section, never refuse)",
     )
+    ap.add_argument(
+        "--critical-only",
+        action="store_true",
+        help="emit ONLY the CRITICAL always-load core, without the id manifest: "
+             "for a call site that needs the always-on rules and not the "
+             "whole-corpus index, so its cost does not grow with the corpus "
+             "(the post-compaction re-prime of an observer session, g-115-6125). "
+             "REFUSES when the core is empty or unavailable",
+    )
     args = ap.parse_args()
 
     text, count, ncats, bad, continuations = build(sys.stdin)
@@ -186,6 +203,20 @@ def main():
     crit_text, crit_n = ("", 0)
     if args.critical_json_file:
         crit_text, crit_n = render_critical(args.critical_json_file)
+    if args.critical_only:
+        # The asymmetry with the default path is deliberate: there the section is
+        # additive and its absence is yesterday's manifest; here it IS the whole
+        # payload, and an empty payload reads as "no CRITICAL rules" ().
+        # The coverage checks above still ran, so this mode cannot hide a thin corpus.
+        if not crit_text:
+            sys.stderr.write(
+                "[guardrail-manifest] REFUSING --critical-only: there is no CRITICAL "
+                "section to emit (the fetch failed or returned no records; see any "
+                "warning above). Nothing was emitted.\n"
+            )
+            return 2
+        text = crit_text + CRITICAL_ONLY_FOOTER
+    else:
         text = crit_text + text
 
     # Budget accounting covers the WHOLE emitted payload, critical section

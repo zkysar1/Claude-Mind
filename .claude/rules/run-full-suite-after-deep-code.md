@@ -159,8 +159,8 @@ a transient `LocalBackend`, and leave local-only write residue (split-brain).
      `export`s it at the top). The conftest autouse pin (g-115-1875) protects
      ONLY pytest-collected tests. See guard-955 and rb-2983.
    - **Pin the test runner's own process only, never a loop close or a script that
-     reaches git or a wrapper**: `mind-api-start.sh` hands the caller's env to the
-     SHARED daemon (g-115-13498, guard-5783; rationale: "Why the pin stops at the
+     reaches git or a wrapper**: a pin reaches every child; the launcher now scrubs
+     its shared-daemon spawn (g-115-13498; rationale: "Why the pin stops at the
      runner's own process").
 2. Defer ONLY the `daemon_integration` subset to a quiescent window (agents
    stopped) or a separate clone / CI:

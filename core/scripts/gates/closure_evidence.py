@@ -95,8 +95,8 @@ AGENT_LEG_RE = re.compile(r"\bagent-leg-complete\b", re.IGNORECASE)
 CORRECTED_RE = re.compile(r"\(\s*corrected\b", re.IGNORECASE)
 # A carrier id as a lookup needs it, lettered child kept: -b is a
 # different goal from , and a narrower pattern silently looks up the
-# parent (guard-2414). aspirations.py GOAL_ID_RE admits the child; the
-# residual-work gate's own pattern still drops it ().
+# parent (guard-2414). aspirations.py GOAL_ID_RE admits the child, and the
+# residual-work gate imports this pattern as its own GOAL_ID_RE ().
 CARRIER_ID_RE = re.compile(r"\bg-\d{1,4}-\d+\b(?:-[a-z]\b)?")
 
 EVIDENCE_RE = re.compile(

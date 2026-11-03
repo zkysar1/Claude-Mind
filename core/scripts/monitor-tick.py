@@ -157,6 +157,17 @@ def _subprocess_runner(script_abs, args, timeout=DEFAULT_PROBE_TIMEOUT, project_
     guarantees MIND_AGENT (via _probe_env), so gh/aws probes behave identically
     to a hand-run of the same script from the loop.
     """
+    # : a registry path to a script this deployment lacks is NOT a trip.
+    # bash and python both launch fine on a missing file and exit 127 / 2, which the
+    # tick read as the probe tripping: a deployment without the script filed an
+    # Unblock for a detector it never had on every due tick, under the aspiration id
+    # the shipped registry names (a refused add-goal wherever that id is absent).
+    # Same rule as the launch-failure branch below: rc=None, so run_tick skips conversion.
+    try:
+        if script_abs is not None and not Path(script_abs).exists():
+            return None, "probe launch failed: script not found: %s" % script_abs
+    except Exception:
+        pass  # fail-open: an unreadable path keeps the old behaviour
     cmd = [str(script_abs)] + list(args or [])
     if str(script_abs).endswith(".sh"):
         from _runtime_bash import BASH  # rb-1472: not bare "bash"

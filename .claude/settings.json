@@ -59,137 +59,12 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Read",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-gate.sh",
-            "timeout": 20
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/task-output-read-advisory.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Skill",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-skill-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/utilization-gate.sh",
-            "timeout": 20
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-agent-inject.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-path-resolution-hook.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bare-bash-authoring-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/gradle-tests-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/xtrace-credential-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/full-suite-imperative-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/batch-offload-bypass-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/trailing-echo-exit-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/silent-zero-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/leading-wildcard-grep-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/git-hook-bypass-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/git-restore-uncommitted-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-store-write-guard.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/embedded-block-extraction-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/mutation-proof-hand-roll-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/backgrounded-assignment-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/merge-hold-advisory-gate.sh",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "ScheduleWakeup",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/schedule-wakeup-gate.sh",
-            "timeout": 10
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre",
+            "timeout": 330
           }
         ]
       },
@@ -198,41 +73,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/path-resolution-hook.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-yaml-validate-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/session-manifest-write-gate-hook.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/rule-vs-convention-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/marker-placement-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/post-recovery-edit-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/evolution-prepare.sh",
             "timeout": 30
           },
@@ -240,26 +80,6 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/settings-structural-validator.sh",
             "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/retrieval-floor-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-growth-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
-            "timeout": 15
           }
         ]
       },
@@ -268,41 +88,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/path-resolution-hook.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-yaml-validate-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/session-manifest-write-gate-hook.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/rule-vs-convention-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/marker-placement-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/post-recovery-edit-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/evolution-prepare.sh",
             "timeout": 30
           },
@@ -310,31 +95,6 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/settings-structural-validator.sh",
             "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/pre-edit-context-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/retrieval-floor-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-growth-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
-            "timeout": 15
           }
         ]
       },
@@ -343,41 +103,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/path-resolution-hook.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-yaml-validate-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/session-manifest-write-gate-hook.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/rule-vs-convention-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/marker-placement-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/post-recovery-edit-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/evolution-prepare.sh",
             "timeout": 30
           },
@@ -385,88 +110,18 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/settings-structural-validator.sh",
             "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/pre-edit-context-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/retrieval-floor-gate.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-growth-gate.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/ground-truth-citation-gate.sh",
-            "timeout": 15
-          }
-        ]
-      },
-      {
-        "matcher": "Agent",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/agent-spawn-check.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Task",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/agent-spawn-check.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "task",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/agent-spawn-check.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh",
-            "timeout": 5
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Read",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-record.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh record",
-            "timeout": 10
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh post",
+            "timeout": 610
           }
         ]
       },
@@ -475,38 +130,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-invalidate.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-sync-check.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/skill-stdin-json-lint.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/lock-symmetry-lint.sh --quiet --force",
-            "timeout": 10
-          },
-          {
-            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/evolution-record.sh",
             "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh record",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/owncloud-push-on-write.sh",
-            "timeout": 30
           }
         ]
       },
@@ -515,38 +140,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-invalidate.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-sync-check.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/skill-stdin-json-lint.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/lock-symmetry-lint.sh --quiet --force",
-            "timeout": 10
-          },
-          {
-            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/evolution-record.sh",
             "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh record",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/owncloud-push-on-write.sh",
-            "timeout": 30
           }
         ]
       },
@@ -555,112 +150,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-invalidate.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-sync-check.sh",
-            "timeout": 30
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/skill-stdin-json-lint.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/lock-symmetry-lint.sh --quiet --force",
-            "timeout": 10
-          },
-          {
-            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/evolution-record.sh",
             "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh record",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/owncloud-push-on-write.sh",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/iteration-close-reminder.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-edit-record.sh",
-            "timeout": 15
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/deploy-detect-hook.sh",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-record-bash-fetch.sh",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "WebFetch",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-record-fetch.sh",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "WebSearch",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-record-fetch.sh",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "ExitPlanMode",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/plan-completion-reminder.sh",
-            "timeout": 30
-          }
-        ]
-      },
-      {
-        "matcher": "*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stop-signal-relay.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/retrieval-pulse-hook.sh"
           }
         ]
       }

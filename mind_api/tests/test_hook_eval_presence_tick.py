@@ -343,7 +343,8 @@ LAUNCHER = CORE_SCRIPTS / "presence-tick.sh"
 def test_the_marker_still_names_the_file_to_the_bucket_classifier_and_says_what_changed():
     marker = LAUNCHER.read_text(encoding="utf-8").splitlines()[1]
     assert "IRREDUCIBLY LOCAL" in marker, "daemon-migration-classify.py keys on this substring"
-    for needle in ("_hook_eval.sh", "g-115-12620", "c142", "never spawns the daemon"):
+    # no goal id among the needles: the plant strips goal ids from comments, so the shipped marker does not carry one
+    for needle in ("_hook_eval.sh", "c142", "never spawns the daemon"):
         assert needle in marker, f"the marker must say the exception is bounded: {needle!r}"
 
 

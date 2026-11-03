@@ -85,3 +85,321 @@ def test_query_reads_a_real_refusal_as_an_empty_set(monkeypatch):
     assert arl._query("always-run") == []
     _stub_run(monkeypatch, stdout=json.dumps({"error": "unknown_goal_field"}))
     assert arl._query("always-run") == []
+
+
+# --- yield rule () ---------------------------------------------------
+K = arl.YIELD_AFTER_PINS
+CEILING = arl.YIELD_OVERDUE_CEILING
+ROOT = os.path.abspath(os.path.join(_HERE, "..", "..", ".."))
+
+
+def lane_result(x=1.26, pin="g-900-01"):
+    return {"pin": pin, "source": "world", "overdue_x": x, "due": [pin], "scanned": 1}
+
+
+def select_n(n, qualifies=True, x=1.26, top="g-900-99", state=None, pin="g-900-01"):
+    """Feed n back-to-back selections through apply_yield -> (decisions, state)."""
+    decisions, state = [], state or {}
+    for _ in range(n):
+        out, state = arl.apply_yield(lane_result(x, pin), top, qualifies, state)
+        decisions.append(out)
+    return decisions, state
+
+
+def test_no_protected_top_never_yields():
+    decisions, state = select_n(3 * K, qualifies=False)
+    assert all(d["pin"] == "g-900-01" and d["yield"] is False for d in decisions)
+    assert state["consecutive"] == 0
+
+
+def test_fewer_than_k_consecutive_pins_do_not_yield():
+    decisions, state = select_n(K)
+    assert [d["pin"] for d in decisions] == ["g-900-01"] * K
+    assert [d["consecutive"] for d in decisions] == list(range(K))
+    assert state["consecutive"] == K
+
+
+def test_yields_after_exactly_k_consecutive_pins():
+    decisions, state = select_n(K + 1)
+    last = decisions[-1]
+    assert last["yield"] is True and last["pin"] is None and last["source"] is None
+    assert last["yield_to"] == "g-900-99" and last["yielded_pin"] == "g-900-01"
+    assert last["yielded_overdue_x"] == 1.26 and last["consecutive"] == K
+    assert state == {"consecutive": 0, "last": "yield", "last_top": "g-900-99"}
+
+
+def test_pin_at_or_past_the_ceiling_never_yields():
+    for x in (CEILING, CEILING + 0.5, "never"):
+        decisions, state = select_n(3 * K, x=x)
+        assert all(d["yield"] is False and d["pin"] == "g-900-01" for d in decisions), x
+        assert state["consecutive"] == 3 * K, x
+
+
+def test_yield_lands_on_the_first_selection_under_the_ceiling():
+    _, state = select_n(K, x=CEILING + 0.5)
+    out, state = arl.apply_yield(lane_result(CEILING + 0.5), "g-900-99", True, state)
+    assert out["yield"] is False and out["pin"] == "g-900-01"
+    out, state = arl.apply_yield(lane_result(CEILING - 0.01), "g-900-99", True, state)
+    assert out["yield"] is True and out["consecutive"] == K + 1
+
+
+def test_streak_restarts_after_a_yield():
+    decisions, _ = select_n(2 * (K + 1))
+    assert [d["yield"] for d in decisions] == ([False] * K + [True]) * 2
+
+
+def test_a_selection_that_displaced_nothing_breaks_the_streak():
+    _, state = select_n(K - 1)
+    _, state = select_n(1, qualifies=False, state=state)
+    assert state["consecutive"] == 0
+    decisions, _ = select_n(K, state=state)
+    assert not any(d["yield"] for d in decisions)
+
+
+def test_a_rotating_top_does_not_reset_the_streak():
+    state, yields = {}, []
+    for i in range(K + 1):
+        out, state = arl.apply_yield(lane_result(), f"g-900-{10 + i}", True, state)
+        yields.append(out["yield"])
+    assert yields == [False] * K + [True]
+
+
+def test_no_pin_or_a_pin_equal_to_the_top_displaces_nothing():
+    _, state = select_n(K)
+    nothing_due = {"pin": None, "source": None, "overdue_x": None, "due": []}
+    out, state = arl.apply_yield(nothing_due, "g-900-99", True, state)
+    assert out["yield"] is False and state["consecutive"] == 0
+    _, state = select_n(K)
+    out, state = arl.apply_yield(lane_result(), "g-900-01", True, state)
+    assert out["pin"] == "g-900-01" and out["yield"] is False and state["consecutive"] == 0
+
+
+def test_unreadable_state_counts_from_zero():
+    for bad in (None, [], {"consecutive": "3"}, {"consecutive": -2}, {"consecutive": True}):
+        out, _ = arl.apply_yield(lane_result(), "g-900-99", True, bad)
+        assert out["consecutive"] == 0 and out["yield"] is False, bad
+
+
+def test_apply_yield_does_not_mutate_its_inputs():
+    r, s = lane_result(), {"consecutive": K}
+    arl.apply_yield(r, "g-900-99", True, s)
+    assert r == lane_result() and s == {"consecutive": K}
+
+
+def test_reconstructed_release_cut_sequence_is_claimed_at_selection_k_plus_one():
+    """A RECONSTRUCTION, not a replay.  asked for a replay of the ten
+    selections it424-it433, and those rows no longer exist: the earliest row of the
+    authoritative bravo diary read on 2026-11-01 was 2026-11-01T12:41:22, its journal
+    for 2026-10-19..21 holds fresh-eyes decisions and no selections, and the reducer
+    diaries rotate. What the goal recorded survives: at every one of those selections
+    the scorer's index 0 was the same HIGH reducer-only release-cut goal and the pin
+    was a recurring lane goal; the one overdue multiple it recorded is 1.26x (it434).
+    Feed that sequence through the rule: the top is claimed at the K+1th selection,
+    where today it is never claimed."""
+    state, claimed_at = {}, None
+    for n in range(1, 11):
+        out, state = arl.apply_yield(lane_result(1.26), "g-115-12793", True, state)
+        if out["yield"]:
+            claimed_at = n
+            break
+    assert claimed_at == K + 1
+
+
+def reducer_goal(**kw):
+    base = {"id": "g-900-99", "priority": "HIGH", "executable_by_role": "reducer",
+            "intended_agent": "either"}
+    base.update(kw)
+    return base
+
+
+def never_routed(intended, agent):
+    return False
+
+
+def test_protected_top_needs_high_reducer_only_and_claimable():
+    def prot(rec, away=never_routed):
+        return arl.protected_top(rec, "alpha", routes_away=away)
+    assert prot(reducer_goal()) and prot(reducer_goal(priority="high"))
+    assert not prot(reducer_goal(priority="MEDIUM"))
+    assert not prot(reducer_goal(executable_by_role=None))
+    assert not prot(reducer_goal(executable_by_role="worker"))
+    assert not prot(reducer_goal(), away=lambda intended, agent: True)
+    assert not prot(None) and not prot("g-900-99") and not prot({})
+
+
+def test_protected_top_hands_the_routing_test_the_goal_and_the_agent():
+    seen = []
+    arl.protected_top(reducer_goal(intended_agent="bravo"), "alpha",
+                      routes_away=lambda intended, agent: seen.append((intended, agent)) or False)
+    assert seen == [("bravo", "alpha")]
+
+
+def test_protected_top_fails_open_to_no_yield(capsys):
+    def boom(intended, agent):
+        raise RuntimeError("roster unreadable")
+    assert arl.protected_top(reducer_goal(), "alpha", routes_away=boom) is False
+    assert "protected_top unreadable" in capsys.readouterr().err
+
+
+def test_state_round_trip_and_resident_guard(tmp_path, capsys):
+    agent_root = tmp_path / "alpha"
+    path = agent_root / "session" / arl.STATE_FILE
+    arl.write_state(path, {"consecutive": 2})
+    assert not path.exists() and "SUPPRESSED" in capsys.readouterr().err
+    agent_root.mkdir(parents=True)
+    (agent_root / "local-paths.conf").write_text("x\n", encoding="utf-8")
+    arl.write_state(path, {"consecutive": 2, "last": "pin"})
+    assert arl.read_state(path) == {"consecutive": 2, "last": "pin"}
+    assert [p.name for p in path.parent.iterdir()] == [arl.STATE_FILE]
+    path.write_text("{not json", encoding="utf-8")
+    assert arl.read_state(path) == {}
+    assert arl.read_state(tmp_path / "absent" / arl.STATE_FILE) == {}
+
+
+LANE_GOAL = goal(interval_hours=100, lastAchievedAt="2026-09-21T06:00:00")  # 126 h = 1.26x
+
+
+def wire_main(monkeypatch, tmp_path, top_record, lane_goals=(LANE_GOAL,)):
+    """Stub the queue reads and point the streak at a resident tmp agent dir."""
+    agent_root = tmp_path / "alpha"
+    (agent_root / "session").mkdir(parents=True)
+    (agent_root / "local-paths.conf").write_text("x\n", encoding="utf-8")
+    state = agent_root / "session" / arl.STATE_FILE
+
+    def fake_query(value, field="dispatch_lane"):
+        if field == "id":
+            if isinstance(top_record, Exception):
+                raise top_record
+            return [top_record] if top_record else []
+        return list(lane_goals) if value == "always-run" else []
+
+    monkeypatch.setattr(arl, "_query", fake_query)
+    monkeypatch.setattr(arl, "_state_path", lambda agent: state)
+    return state
+
+
+def run_main_with_err(capsys, *extra):
+    assert arl.main(["--agent", "alpha", "--now", "2026-09-26T12:00:00", *extra]) == 0
+    cap = capsys.readouterr()
+    return json.loads(cap.out), cap.err
+
+
+def run_main(capsys, *extra):
+    return run_main_with_err(capsys, *extra)[0]
+
+
+def capture_diary(monkeypatch):
+    """Stand in for the one subprocess call a committed yield makes."""
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append((argv, kw.get("input")))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(arl.subprocess, "run", fake_run)
+    return calls
+
+
+def test_main_yields_after_k_advanced_selections(monkeypatch, tmp_path, capsys):
+    state = wire_main(monkeypatch, tmp_path, reducer_goal())
+    outs = [run_main(capsys, "--top", "g-900-99", "--advance") for _ in range(K + 1)]
+    assert [o["pin"] for o in outs] == ["g-900-01"] * K + [None]
+    assert outs[-1]["yield"] is True and outs[-1]["yield_to"] == "g-900-99"
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert (saved["consecutive"], saved["last"], saved["ts"]) == (0, "yield", "2026-09-26T12:00:00")
+
+
+def test_main_ordinary_top_never_yields(monkeypatch, tmp_path, capsys):
+    wire_main(monkeypatch, tmp_path, reducer_goal(executable_by_role=None))
+    outs = [run_main(capsys, "--top", "g-900-99", "--advance") for _ in range(3 * K)]
+    assert all(o["pin"] == "g-900-01" and o["top_qualifies"] is False for o in outs)
+
+
+def test_main_without_advance_is_a_pure_read(monkeypatch, tmp_path, capsys):
+    state = wire_main(monkeypatch, tmp_path, reducer_goal())
+    for _ in range(3 * K):
+        out = run_main(capsys, "--top", "g-900-99")
+        assert out["pin"] == "g-900-01" and out["yield"] is False and out["consecutive"] == 0
+    assert not state.exists()
+
+
+def test_main_without_top_keeps_the_original_output_shape(monkeypatch, tmp_path, capsys):
+    state = wire_main(monkeypatch, tmp_path, reducer_goal())
+    out = run_main(capsys, "--advance")
+    assert set(out) == {"pin", "source", "overdue_x", "due", "scanned"}
+    assert not state.exists()
+
+
+def test_main_leaves_the_pin_standing_when_the_yield_step_fails(monkeypatch, tmp_path, capsys):
+    state = wire_main(monkeypatch, tmp_path, RuntimeError("queue unreadable"))
+    out = run_main(capsys, "--top", "g-900-99", "--advance")
+    assert out["pin"] == "g-900-01" and out["yield_error"] == "queue unreadable"
+    assert not state.exists()
+
+
+def test_a_committed_yield_logs_one_diary_row_and_a_banner(monkeypatch, tmp_path, capsys):
+    wire_main(monkeypatch, tmp_path, reducer_goal())
+    calls = capture_diary(monkeypatch)
+    for _ in range(K):
+        run_main(capsys, "--top", "g-900-99", "--advance")
+    assert calls == []
+    out, err = run_main_with_err(capsys, "--top", "g-900-99", "--advance")
+    assert out["yield"] is True and len(calls) == 1
+    argv, payload = calls[0]
+    assert argv[-2].endswith("execution-diary.sh") and argv[-1] == "append"
+    row = json.loads(payload)
+    assert (row["entry_type"], row["goal_id"]) == ("decision", "g-900-99")
+    assert f"displaced {K} selections" in row["content"] and "g-900-01 stays due" in row["content"]
+    assert "always-run lane yield" in err and "g-900-99" in err
+
+
+def test_a_plain_call_never_logs_or_writes_even_when_a_yield_is_due(monkeypatch, tmp_path,
+                                                                   capsys):
+    state = wire_main(monkeypatch, tmp_path, reducer_goal())
+    state.write_text(json.dumps({"consecutive": K}), encoding="utf-8")
+    calls = capture_diary(monkeypatch)
+    out, err = run_main_with_err(capsys, "--top", "g-900-99")
+    assert out["yield"] is True and out["pin"] is None
+    assert calls == [] and "yield" not in err
+    assert json.loads(state.read_text(encoding="utf-8")) == {"consecutive": K}
+
+
+def test_a_failed_diary_append_does_not_stop_the_yield(monkeypatch, tmp_path, capsys):
+    state = wire_main(monkeypatch, tmp_path, reducer_goal())
+    state.write_text(json.dumps({"consecutive": K}), encoding="utf-8")
+
+    def boom(*a, **kw):
+        raise OSError("diary unreachable")
+
+    monkeypatch.setattr(arl.subprocess, "run", boom)
+    out, err = run_main_with_err(capsys, "--top", "g-900-99", "--advance")
+    assert out["yield"] is True and out["pin"] is None
+    assert "yield diary append skipped" in err
+    assert json.loads(state.read_text(encoding="utf-8"))["last"] == "yield"
+
+
+def test_wiring_phase_2_03_passes_the_top_and_advances():
+    """Source-text pin: the script's flags and the pseudocode that calls them must
+    agree, or the rule ships inert (the lane is invoked only from this Phase)."""
+    with open(os.path.join(ROOT, ".claude", "skills", "aspirations-select", "SKILL.md"),
+              encoding="utf-8") as fh:
+        text = fh.read()
+    assert "always-run-lane.sh --top <ranked_goals[0].goal_id> --advance" in text
+
+
+def test_state_file_is_registered_machine_local_in_the_session_manifest():
+    """An unregistered session/*.json syncs and can wedge both-diverged (rb-12767)."""
+    import yaml
+    with open(os.path.join(ROOT, "core", "config", "session-manifest.yaml"),
+              encoding="utf-8") as fh:
+        manifest = yaml.safe_load(fh)
+    rows = [r for r in manifest["files"] if r.get("file") == arl.STATE_FILE]
+    assert len(rows) == 1
+    assert rows[0]["sync_tier"] == "machine_local" and rows[0]["recovery_action"] == "clear"
+
+
+def test_constants_are_the_measured_ones():
+    """Every other test derives from the constants, so this is the one pin on their
+    VALUES. Changing either needs a new measurement: update the module docstring and
+    aspirations-select Phase 2.03 with it."""
+    assert (K, CEILING) == (3, 2.0)

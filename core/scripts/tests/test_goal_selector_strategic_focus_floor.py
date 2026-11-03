@@ -24,11 +24,14 @@ restore MIND_AGENT around the module-level import.
 
 from __future__ import annotations
 
+import argparse
 import importlib
 import io
+import json
 import os
 import sys
 from contextlib import redirect_stderr
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -502,3 +505,441 @@ def test_lane_nominee_rank_is_total_and_fail_open():
     assert gs.lane_nominee_rank({"raw": None, "score": None}) == (2.0, 0.0)
     assert gs.lane_nominee_rank({"raw": {"priority": "nope"}, "score": "x"}) == (2.0, 0.0)
     assert gs.lane_nominee_rank({}) == (2.0, 0.0)
+
+
+# --------------------------------------------------------------------------
+# Role gate ()
+# --------------------------------------------------------------------------
+#
+# THE DEFECT. The floor's nominee list filtered on the directive's exclusion
+# classes and on claimability and nothing else, so a lane goal only the reducer
+# can do reached index 0 for a WORKER under a banner reading "claim it without a
+# deviation code". Per the goal's own record,  (reducer-bound,
+# executable_by_role never stamped) was role-released by four worker Bodies in
+# under two hours while the floor kept promoting it;  was released a
+# fourth time 2 h 39 min after it was stamped.
+#
+# The role signals go through gs._reducer_policy_inputs, the seam
+# test_reducer_selection_policy.py stubs, so no env var or running-session-id
+# file is touched. `_as` returns the list of agent dirs each call handed the
+# seam: a call site that forgets `agent_dir=` hands it None and a reducer then
+# reads as UNKNOWN, which would silently re-open this defect for the reducer.
+
+WORKER = ("worker", "sid-w", "sid-r")
+REDUCER = (None, "sid-r", "sid-r")
+OBSERVER = (None, "sid-o", "sid-r")    # reader/assistant session: has neither signal
+UNBOUND = (None, "", "")               # ad-hoc CLI run
+
+
+def _as(monkeypatch, signals):
+    seen = []
+
+    def _inputs(agent_dir):
+        seen.append(agent_dir)
+        return signals
+
+    monkeypatch.setattr(gs, "_reducer_policy_inputs", _inputs)
+    return seen
+
+
+def _reducer_only(gid, asp, score, **kw):
+    r = _row(gid, asp, score, **kw)
+    r["executable_by_role"] = "reducer"
+    return r
+
+
+def _role_released(gid, asp, score, **kw):
+    r = _row(gid, asp, score, **kw)
+    r["role_release_at"] = "2026-11-02T03:59:04"
+    return r
+
+
+def test_worker_is_never_handed_a_reducer_only_lane_row(monkeypatch):
+    """The defect, pinned. A worker Body must not have a reducer-only lane row
+    promoted as the directive pick."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, WORKER)
+    scored = [
+        _row("g-115-1", "asp-115", 11.6),
+        _reducer_only("g-368-9", "asp-368", 6.27),
+    ]
+    picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert picked is None, "a worker was handed reducer-only work by the floor"
+    assert scored[0]["goal_id"] == "g-115-1", "index 0 must be untouched for a worker"
+    assert "strategic_focus_pick" not in scored[1]
+    assert status["claimable"] == 0
+    assert status["role_excluded_reducer_only"] == 1
+
+
+def test_reducer_body_still_gets_the_reducer_only_lane_pick(monkeypatch):
+    """The no-regression half, and the reason the gate is role-keyed and not an
+    unconditional exclusion: reducer-only work is the reducer's to do, and the
+    directive's slot is how it reaches it."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, REDUCER)
+    scored = [
+        _row("g-115-1", "asp-115", 11.6),
+        _reducer_only("g-368-9", "asp-368", 6.27),
+    ]
+    picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert picked is not None and picked["goal_id"] == "g-368-9"
+    assert scored[0]["goal_id"] == "g-368-9"
+    assert status["role_excluded_reducer_only"] == 0
+
+
+@pytest.mark.parametrize("signals", [OBSERVER, UNBOUND], ids=["observer", "unbound"])
+def test_a_body_that_is_not_a_confirmed_reducer_excludes(monkeypatch, signals):
+    """UNKNOWN excludes, as in the drain lane. The asymmetry is the argument: an
+    excluded row still competes on score, while an included one costs a claim
+    that must be released and re-selected."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, signals)
+    scored = [
+        _row("g-115-1", "asp-115", 11.6),
+        _reducer_only("g-368-9", "asp-368", 6.27),
+    ]
+    picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert picked is None
+    assert status["role_excluded_reducer_only"] == 1
+
+
+def test_gate_is_narrow_a_clean_lane_row_still_hoists_for_a_worker(monkeypatch):
+    """Excludes ONLY reducer-bound rows. Without this, 'workers get no floor'
+    would pass every test above while silently deleting the directive for the
+    role that runs most of the goals."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, WORKER)
+    clean = _row("g-369-5", "asp-369", 5.0)
+    scored = [
+        _row("g-115-1", "asp-115", 11.6),
+        _reducer_only("g-368-9", "asp-368", 9.0),     # out-scores the clean row
+        clean,
+    ]
+    picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert picked is clean, "the reducer-only row must be skipped, not win"
+    assert scored[0] is clean
+    assert status["claimable"] == 1
+    assert status["role_excluded_reducer_only"] == 1
+
+
+def test_counters_count_rows_kept_out_not_rows_merely_present(monkeypatch):
+    """A reducer-bound row another filter already rejects (a recurring sweep, a
+    row routed to another agent) is not kept out BY the role gate, so counting it
+    would report an exclusion that never happened (guard-1760)."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, WORKER)
+    scored = [
+        _row("g-115-1", "asp-115", 11.6),
+        _reducer_only("g-368-7", "asp-368", 9.0, recurring=True),
+        _reducer_only("g-368-8", "asp-368", 8.0, ia="foxtrot"),
+        _reducer_only("g-368-9", "asp-368", 7.0),
+    ]
+    _, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert status["role_excluded_reducer_only"] == 1, status
+
+
+def test_worker_is_never_handed_a_row_a_peer_role_released(monkeypatch):
+    """The UNSTAMPED half.  carried no executable_by_role, so the field
+    gate could not see it; the typed role release on its record is the only
+    evidence a Body declined it."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, WORKER)
+    scored = [
+        _row("g-115-1", "asp-115", 11.6),
+        _role_released("g-368-9", "asp-368", 6.27),
+    ]
+    picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert picked is None
+    assert scored[0]["goal_id"] == "g-115-1"
+    assert status["role_excluded_role_released"] == 1
+    assert status["role_excluded_reducer_only"] == 0
+
+
+def test_reducer_keeps_a_row_a_worker_role_released(monkeypatch):
+    """A worker's 'this is not worker work' is the reducer's cue to take the
+    goal, not a reason to hide it from the Body that can."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, REDUCER)
+    scored = [
+        _row("g-115-1", "asp-115", 11.6),
+        _role_released("g-368-9", "asp-368", 6.27),
+    ]
+    picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert picked is not None and picked["goal_id"] == "g-368-9"
+    assert status["role_excluded_role_released"] == 0
+
+
+def test_a_row_that_is_both_counts_once_under_reducer_only(monkeypatch):
+    """The two counters PARTITION what was kept out, as the drain lane's do."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, WORKER)
+    both = _reducer_only("g-368-9", "asp-368", 6.27)
+    both["role_release_at"] = "2026-11-02T03:59:04"
+    _, status = gs.apply_strategic_focus_floor(
+        [_row("g-115-1", "asp-115", 11.6), both], "alpha")
+    assert status["role_excluded_reducer_only"] == 1
+    assert status["role_excluded_role_released"] == 0
+
+
+def _emitted(gid, asp, monkeypatch, **extra):
+    """A row from the REAL score_goal rather than a hand-built one (guard-5921: a
+    hand-built row proves the predicate and never the wiring). epsilon=0 turns the
+    exploration noise off so the row is deterministic."""
+    monkeypatch.setattr(gs, "_ACTIVE_DIRECTIVES", [])
+    goal = {"id": gid, "title": f"title for {gid}", "priority": "MEDIUM"}
+    goal.update(extra)
+    cand = {"goal": goal, "aspiration": {"id": asp}, "source": "world"}
+    return gs.score_goal(cand, {}, [], [], epsilon=0.0)
+
+
+def test_real_score_goal_rows_feed_the_role_gate(monkeypatch):
+    """The key the floor reads is the key score_goal writes, and a release record
+    shaped like the daemon's (box / agent / kind / reason / at) produces it. The
+    control is the same goal without the record: the floor DOES promote it, so the
+    exclusion above is the record's doing and not a floor that nominates nothing."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, WORKER)
+    recent = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+    record = [{"box": "zc-11", "agent": "alpha", "kind": "role",
+               "reason": "reducer work", "at": recent}]
+    declined = _emitted("g-368-9", "asp-368", monkeypatch, release_negatives=record)
+    control = _emitted("g-368-9", "asp-368", monkeypatch)
+    assert declined["role_release_at"] == recent
+    assert "role_release_at" not in control, "the key must be sparse"
+
+    picked, status = gs.apply_strategic_focus_floor(
+        [_row("g-115-1", "asp-115", 99.0), declined], "alpha")
+    assert picked is None
+    assert status["role_excluded_role_released"] == 1
+
+    picked, _ = gs.apply_strategic_focus_floor(
+        [_row("g-115-1", "asp-115", 99.0), control], "alpha")
+    assert picked is control
+
+
+def test_floor_banner_says_what_the_role_gate_kept_out():
+    """A reader who expected another lane goal must be able to see it was
+    withheld from THIS Body, not overlooked."""
+    buf = io.StringIO()
+    picked = _row("g-369-5", "asp-369", 5.0)
+    status = {"claimable": 1, "role_excluded_reducer_only": 2,
+              "role_excluded_role_released": 1}
+    with redirect_stderr(buf):
+        gs.emit_strategic_focus_floor_banner(picked, status)
+    out = buf.getvalue()
+    assert "3 other lane row(s) were kept out" in out
+    assert "declared reducer-only: 2" in out
+    assert "role grounds in the last 24 h: 1" in out
+    assert "without a deviation code" in out, "the sanctioned-pick sentence must remain"
+
+
+def test_floor_banner_is_silent_about_the_gate_when_it_kept_nothing_out():
+    buf = io.StringIO()
+    with redirect_stderr(buf):
+        gs.emit_strategic_focus_floor_banner(
+            _row("g-369-5", "asp-369", 5.0),
+            {"claimable": 1, "role_excluded_reducer_only": 0,
+             "role_excluded_role_released": 0})
+    assert "kept out" not in buf.getvalue()
+
+
+# ---- the advisory banner names the goal the floor would hoist ---------------
+
+def _sweep_over_lane(*lane_rows):
+    return [_row("g-001-1", "asp-001", 11.29, recurring=True), *lane_rows]
+
+
+def test_advisory_banner_does_not_name_a_reducer_only_row_to_a_worker(
+        monkeypatch, capsys):
+    """The banner prescribes `--deviation meta-tiebreaker` for the goal it names,
+    so naming a reducer-only row would steer a worker into the very claim the
+    floor no longer offers."""
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, WORKER)
+    scored = _sweep_over_lane(_reducer_only("g-368-9", "asp-368", 10.0))
+    assert gs.emit_strategic_focus_banner(scored, "alpha") == []
+    assert capsys.readouterr().err == ""
+
+
+def test_advisory_banner_still_names_a_reducer_only_row_to_the_reducer(
+        monkeypatch, capsys):
+    _pin_lanes(monkeypatch)
+    _as(monkeypatch, REDUCER)
+    scored = _sweep_over_lane(_reducer_only("g-368-9", "asp-368", 10.0))
+    warns = gs.emit_strategic_focus_banner(scored, "alpha")
+    assert len(warns) == 1 and "g-368-9" in warns[0]
+
+
+def test_advisory_banner_and_floor_name_the_same_goal_for_a_worker(
+        monkeypatch, capsys):
+    """The pair's shared contract (): the goal the banner tells the
+    agent to prefer is the goal the floor would actually hoist. Gating only one of
+    them would make them disagree."""
+    _pin_lanes(monkeypatch)
+    seen = _as(monkeypatch, WORKER)
+    scored = _sweep_over_lane(
+        _reducer_only("g-368-9", "asp-368", 10.5),     # out-scores the clean row
+        _row("g-369-5", "asp-369", 10.0))
+    warns = gs.emit_strategic_focus_banner(scored, "alpha", agent_dir="AGENT-DIR")
+    assert len(warns) == 1
+    assert "g-369-5" in warns[0] and "g-368-9" not in warns[0]
+    picked, _ = gs.apply_strategic_focus_floor(
+        scored, "alpha", agent_dir="AGENT-DIR")
+    assert picked["goal_id"] == "g-369-5"
+    assert seen == ["AGENT-DIR", "AGENT-DIR"], "both gates must receive the agent dir"
+
+
+# ---- the real cmd_select call sites -----------------------------------------
+
+def _select_as(monkeypatch, tmp_path, capsys, signals, specs, *, released=(),
+               real_emission=False):
+    """Drive the REAL cmd_select as a Body with `signals`.
+
+    specs: (goal_id, aspiration_id, score, executable_by_role). Only what sits
+    outside the code under test is stubbed: the stores read_jsonl returns, the
+    scorer (rows are built here with the passthrough keys the hoists read), and
+    the live-state readers. The policy diary stub is not tidiness: a reducer's
+    floor appends to the LIVE agent's append-only diary.
+    `released`: goal ids that carry the record a Body's `--reason-kind role`
+    release leaves (a recent `kind: role` entry in release_negatives).
+    `real_emission`: run the REAL score_goal and overwrite only its score, so the
+    keys the hoists read (executable_by_role, the derived role_release_at) come
+    from the code that emits them in production, and only the order is pinned.
+    Returns (emitted rows, stderr text, agent dirs the role seam was handed,
+    the tmp agent dir).
+    """
+    recent = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+    by_asp = {}
+    for gid, asp, _score, role in specs:
+        g = {"id": gid, "title": f"goal {gid}", "status": "pending",
+             "participants": ["agent"], "category": "test", "priority": "MEDIUM"}
+        if role:
+            g["executable_by_role"] = role
+        if gid in released:
+            g["release_negatives"] = [{"box": "box-a", "agent": "alpha",
+                                       "kind": "role", "reason": "reducer work",
+                                       "at": recent}]
+        by_asp.setdefault(asp, []).append(g)
+    scores = {gid: score for gid, _asp, score, _role in specs}
+    real_score = gs.score_goal      # captured before the patch below
+
+    def _rj(path):
+        if path == gs.WORLD_ASP_PATH:
+            return [{"id": a, "status": "active", "goals": gl}
+                    for a, gl in by_asp.items()]
+        return []
+
+    def _score(c, wm, resolved, sc, **kw):
+        g = c["goal"]
+        if real_emission:
+            row = real_score(c, wm, resolved, sc, **kw)
+            row["score"] = scores[g["id"]]
+            return row
+        return {
+            "goal_id": g["id"], "aspiration_id": c["aspiration"]["id"],
+            "source": c.get("source", "world"), "title": g.get("title", ""),
+            "score": scores[g["id"]], "intended_agent": "either",
+            "executable_by_role": g.get("executable_by_role"),
+            "recurring": False, "recurring_overdue_ratio": 0.0,
+            "recurring_interval_hours": 24.0, "raw": {}, "breakdown": {},
+        }
+
+    agent_dir = tmp_path / "agent"
+    agent_dir.mkdir()
+    # The sidecar writers no-op without a local-paths.conf in AGENT_DIR.
+    (agent_dir / "local-paths.conf").write_text("placeholder\n")
+    seen = _as(monkeypatch, signals)
+    monkeypatch.setattr(gs, "AGENT_DIR", agent_dir)
+    monkeypatch.setattr(gs, "read_jsonl", _rj)
+    monkeypatch.setattr(gs, "read_wm", lambda: {"slots": {}})
+    monkeypatch.setattr(gs, "load_recent_class_completions", lambda window_size=20: [])
+    monkeypatch.setattr(gs, "load_exploration_params", lambda: (0.0, 0.0))
+    monkeypatch.setattr(gs, "score_goal", _score)
+    monkeypatch.setattr(gs, "_record_strategy_application", lambda *a, **k: None)
+    monkeypatch.setattr(gs, "_get_runner_capabilities", lambda: {"git-push"})
+    monkeypatch.setattr(gs, "_load_team_state_cached", lambda: {})
+    monkeypatch.setattr(gs, "_append_policy_diary", lambda entry, agent_dir: None)
+    monkeypatch.setattr(gs, "emit_directive_honor_banner", lambda *a, **k: [])
+    if real_emission:
+        monkeypatch.setattr(gs, "_ACTIVE_DIRECTIVES", [])
+    gs.cmd_select(argparse.Namespace())
+    captured = capsys.readouterr()
+    return json.loads(captured.out), captured.err, seen, agent_dir
+
+
+def test_select_as_a_worker_does_not_promote_a_reducer_only_lane_goal(
+        monkeypatch, tmp_path, capsys):
+    """THE SELECTOR RUN on a worker Body, through the real call sites: nothing in
+    the emitted head or on stderr promotes the reducer-only lane goal, and the
+    verdict sidecar (what the claim chokepoint reads) keeps the scorer's top."""
+    _pin_lanes(monkeypatch)
+    emitted, err, seen, agent_dir = _select_as(
+        monkeypatch, tmp_path, capsys, WORKER,
+        [("g-115-1", "asp-115", 9.0, None),
+         ("g-368-9", "asp-368", 4.0, "reducer")])
+    assert [g["goal_id"] for g in emitted] == ["g-115-1", "g-368-9"]
+    assert "STRATEGIC-FOCUS FLOOR" not in err
+    assert "strategic_focus_pick" not in emitted[1]
+    assert seen and all(d == agent_dir for d in seen), (
+        f"a call site did not hand the Body's agent dir to the role seam: {seen}")
+    verdict = json.loads((agent_dir / "session" / "scorer-verdict.json")
+                         .read_text(encoding="utf-8"))
+    assert verdict["top_goal_id"] == "g-115-1"
+
+
+def test_select_as_the_reducer_still_promotes_the_reducer_only_lane_goal(
+        monkeypatch, tmp_path, capsys):
+    """Positive control for the test above, and the no-regression half: the same
+    queue as the reducer hoists the goal, so the worker run's silence is the
+    gate's doing and not a harness in which the floor can never fire."""
+    _pin_lanes(monkeypatch)
+    emitted, err, _, _ = _select_as(
+        monkeypatch, tmp_path, capsys, REDUCER,
+        [("g-115-1", "asp-115", 9.0, None),
+         ("g-368-9", "asp-368", 4.0, "reducer")])
+    assert [g["goal_id"] for g in emitted] == ["g-368-9", "g-115-1"]
+    assert emitted[0]["strategic_focus_pick"] is True
+    assert err.count("STRATEGIC-FOCUS FLOOR") == 1
+
+
+def test_select_as_a_worker_promotes_the_clean_lane_goal_and_says_what_it_skipped(
+        monkeypatch, tmp_path, capsys):
+    _pin_lanes(monkeypatch)
+    emitted, err, _, _ = _select_as(
+        monkeypatch, tmp_path, capsys, WORKER,
+        [("g-115-1", "asp-115", 9.0, None),
+         ("g-368-9", "asp-368", 4.0, "reducer"),
+         ("g-369-5", "asp-369", 3.0, None)])
+    assert emitted[0]["goal_id"] == "g-369-5"
+    assert emitted[0]["strategic_focus_pick"] is True
+    assert "1 other lane row(s) were kept out" in err
+
+
+@pytest.mark.parametrize("signals,released,promoted", [
+    (WORKER, {"g-368-9"}, False),
+    (WORKER, set(), True),
+    (REDUCER, {"g-368-9"}, True),
+], ids=["worker-after-a-role-release", "worker-no-release-control",
+        "reducer-after-a-role-release"])
+def test_select_after_a_recorded_role_release_through_the_real_scorer(
+        monkeypatch, tmp_path, capsys, signals, released, promoted):
+    """Outcome 2 of , as a selector run: the lane goal carries NO
+    executable_by_role, only the record a `--reason-kind role` release leaves.
+    That record goes through the REAL score_goal (which derives the row key the
+    gate reads) and the REAL cmd_select. On a worker Body the next select after
+    the release promotes nothing; the no-record control shows the floor DOES fire
+    for a worker in this harness, and the reducer case shows a reducer keeps the
+    goal."""
+    _pin_lanes(monkeypatch)
+    emitted, err, _, _ = _select_as(
+        monkeypatch, tmp_path, capsys, signals,
+        [("g-115-1", "asp-115", 9.0, None), ("g-368-9", "asp-368", 4.0, None)],
+        released=released, real_emission=True)
+    if promoted:
+        assert [g["goal_id"] for g in emitted] == ["g-368-9", "g-115-1"]
+        assert emitted[0]["strategic_focus_pick"] is True
+        assert err.count("STRATEGIC-FOCUS FLOOR") == 1
+    else:
+        assert [g["goal_id"] for g in emitted] == ["g-115-1", "g-368-9"]
+        assert "STRATEGIC-FOCUS FLOOR" not in err
+        assert "strategic_focus_pick" not in emitted[1]

@@ -206,6 +206,9 @@ def _from_env_base(monkeypatch, tmp_path):
     monkeypatch.setenv("MIND_AWS_ACCESS_KEY_ID", "AKLIVE")
     monkeypatch.setenv("MIND_AWS_SECRET_ACCESS_KEY", "live-secret")
     monkeypatch.setenv("MACHINE_ID", "test-box")
+    # from_env refuses an unset ENVIRONMENT_ID (); a box that exports
+    # none would otherwise fail these tests for a reason they are not about.
+    monkeypatch.setenv("ENVIRONMENT_ID", "example-env")
     monkeypatch.setenv("MIND_WORLD", str(tmp_path / "world"))
     monkeypatch.delenv("MIND_META", raising=False)
     monkeypatch.delenv("META_PATH", raising=False)

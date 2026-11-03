@@ -482,6 +482,93 @@ def test_floor_wired_before_verdict_write_in_cmd_select_source():
         "claim gate can read it (guard-2331)")
 
 
+# ── role gate () ─────────────────────────────────────────────────
+#
+# The same defect as the strategic-focus floor, recorded on that goal by a worker
+# relay: this floor hoisted  (reducer-only work, executable_by_role
+# null) to the top slot of worker walks for about eight hours, with three typed
+# role releases on its record. The role signals go through gs._reducer_policy_
+# inputs, the seam test_reducer_selection_policy.py stubs; `_role` returns the
+# agent dirs each call handed it, so a call site that forgets `agent_dir=` shows.
+
+WORKER = ("worker", "sid-w", "sid-r")
+REDUCER = (None, "sid-r", "sid-r")
+
+
+def _role(monkeypatch, signals):
+    seen = []
+
+    def _inputs(agent_dir):
+        seen.append(agent_dir)
+        return signals
+
+    monkeypatch.setattr(gs, "_reducer_policy_inputs", _inputs)
+    return seen
+
+
+def _owner(gid, score, **extra):
+    """An owner that two distinct agents re-detected inside the window."""
+    return _row(gid, score, note=_note(("alpha", D0), ("bravo", D1)), **extra)
+
+
+def test_floor_does_not_hand_a_worker_a_reducer_only_owner(monkeypatch):
+    monkeypatch.setattr(gs, "OWNED_REDETECTION_CONFIG", _cfg())
+    _role(monkeypatch, WORKER)
+    owner = _owner("g-owner", 4.0, executable_by_role="reducer")
+    scored = [_row("g-115-1", 11.6), owner]
+    picked, status = gs.apply_owned_redetection_floor(scored)
+    assert picked is None, "a worker was handed reducer-only work by the floor"
+    assert scored[0]["goal_id"] == "g-115-1"
+    assert "owned_redetection_pick" not in owner
+    assert status["role_excluded_reducer_only"] == 1
+    assert status["eligible"] == 0
+    # Distinct from "no-eligible": the rows WERE lift-eligible (guard-1760).
+    assert status["reason"] == "role-gated"
+
+
+def test_floor_still_hoists_a_reducer_only_owner_for_the_reducer(monkeypatch):
+    monkeypatch.setattr(gs, "OWNED_REDETECTION_CONFIG", _cfg())
+    _role(monkeypatch, REDUCER)
+    scored = [_row("g-115-1", 11.6),
+              _owner("g-owner", 4.0, executable_by_role="reducer")]
+    picked, status = gs.apply_owned_redetection_floor(scored)
+    assert picked is not None and picked["goal_id"] == "g-owner"
+    assert status["role_excluded_reducer_only"] == 0
+    assert status["reason"] == "fired"
+
+
+def test_floor_does_not_hand_a_worker_an_owner_a_peer_role_released(monkeypatch):
+    """The unstamped half: no executable_by_role on the row, only the typed role
+    release on its record."""
+    monkeypatch.setattr(gs, "OWNED_REDETECTION_CONFIG", _cfg())
+    _role(monkeypatch, WORKER)
+    scored = [_row("g-115-1", 11.6),
+              _owner("g-owner", 4.0, role_release_at="2026-11-02T03:59:04")]
+    picked, status = gs.apply_owned_redetection_floor(scored)
+    assert picked is None
+    assert status["role_excluded_role_released"] == 1
+    assert status["role_excluded_reducer_only"] == 0
+    assert status["reason"] == "role-gated"
+
+
+def test_role_gate_is_narrow_a_clean_owner_still_hoists_for_a_worker(monkeypatch):
+    """Excludes ONLY reducer-bound owners. A gate that ended the floor for workers
+    would pass the tests above while deleting it for the role that runs most
+    goals."""
+    monkeypatch.setattr(gs, "OWNED_REDETECTION_CONFIG", _cfg())
+    _role(monkeypatch, WORKER)
+    scored = [
+        _row("g-115-1", 11.6),
+        _owner("g-reducer-owner", 9.0, executable_by_role="reducer"),
+        _owner("g-clean-owner", 4.0),
+    ]
+    picked, status = gs.apply_owned_redetection_floor(scored)
+    assert picked is not None and picked["goal_id"] == "g-clean-owner"
+    assert status["eligible"] == 1
+    assert status["role_excluded_reducer_only"] == 1
+    assert status["reason"] == "fired"
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 3. Banner — stderr-only + list-of-text shape for the sidecar
 # ═══════════════════════════════════════════════════════════════════════════
@@ -566,13 +653,15 @@ def test_score_goal_projects_progress_note():
 #    emitted schema byte-identical (no progress_note in stdout)
 # ═══════════════════════════════════════════════════════════════════════════
 
-def _goal(gid, note=None):
+def _goal(gid, note=None, role=None):
     g = {
         "id": gid, "title": "goal %s" % gid, "status": "pending",
         "participants": ["agent"], "category": "test", "priority": "MEDIUM",
     }
     if note is not None:
         g["progress_note"] = note
+    if role is not None:
+        g["executable_by_role"] = role
     return g
 
 
@@ -613,6 +702,8 @@ def _run_select(monkeypatch, tmp_path, world_goals, scores):
         }
         if g.get("progress_note") is not None:
             row["progress_note"] = g["progress_note"]
+        if g.get("executable_by_role") is not None:
+            row["executable_by_role"] = g["executable_by_role"]
         return row
 
     agent_dir = tmp_path / "agent"
@@ -745,3 +836,47 @@ def test_select_progress_note_strip_happens_even_without_markers(monkeypatch, tm
                              scores={"g-test-hot": 9.0})
     assert emitted[0]["goal_id"] == "g-test-hot"
     assert "progress_note" not in emitted[0]
+
+
+# ── role gate through the real call site () ──────────────────────
+
+def _select_owned_as(monkeypatch, tmp_path, capsys, signals):
+    """The E2E harness as a Body with `signals`. The queue holds a hot goal and a
+    REDUCER-ONLY owner that two agents re-detected. Team-state is stubbed empty
+    (the reducer-only floor reads it live and stays below its threshold) and the
+    policy diary is stubbed (a reducer's floor appends to the LIVE agent's
+    append-only store)."""
+    seen = _role(monkeypatch, signals)
+    monkeypatch.setattr(gs, "_load_team_state_cached", lambda: {})
+    monkeypatch.setattr(gs, "_append_policy_diary", lambda entry, agent_dir: None)
+    note = _note(("alpha", D0), ("bravo", D1))
+    emitted, agent_dir = _run_select(
+        monkeypatch, tmp_path,
+        [_goal("g-test-hot"), _goal("g-test-owner", note=note, role="reducer")],
+        scores={"g-test-hot": 9.0, "g-test-owner": 4.0})
+    return emitted, capsys.readouterr().err, seen, agent_dir
+
+
+def test_select_as_a_worker_does_not_hoist_a_reducer_only_owner(
+        monkeypatch, tmp_path, capsys):
+    """THE SELECTOR RUN on a worker Body, through the real call site: the head of
+    the emitted list is the scorer's, nothing on stderr promotes the owner, and
+    every role-seam call received the Body's own agent dir."""
+    emitted, err, seen, agent_dir = _select_owned_as(
+        monkeypatch, tmp_path, capsys, WORKER)
+    assert [g["goal_id"] for g in emitted] == ["g-test-hot", "g-test-owner"]
+    assert "OWNED-REDETECTION FLOOR" not in err
+    assert "owned_redetection_pick" not in emitted[1]
+    assert seen and all(d == agent_dir for d in seen), (
+        f"a call site did not hand the Body's agent dir to the role seam: {seen}")
+
+
+def test_select_as_the_reducer_still_hoists_a_reducer_only_owner(
+        monkeypatch, tmp_path, capsys):
+    """Positive control for the test above: the same queue as the reducer hoists
+    the owner, so the worker run's silence is the gate's doing and not a harness
+    in which the floor can never fire."""
+    emitted, err, _, _ = _select_owned_as(monkeypatch, tmp_path, capsys, REDUCER)
+    assert [g["goal_id"] for g in emitted] == ["g-test-owner", "g-test-hot"]
+    assert emitted[0]["owned_redetection_pick"] is True
+    assert err.count("OWNED-REDETECTION FLOOR") == 1

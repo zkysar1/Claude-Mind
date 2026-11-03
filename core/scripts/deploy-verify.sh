@@ -21,13 +21,37 @@
 #   --dir defaults to CWD; --repo/--sha inferred from it when omitted.
 #
 # Output: single-line JSON on stdout:
-#   {"status":"ok|failed|unverified|no_ci","repo":...,"sha":...,
+#   {"status":"ok|failed|unverified|deploy_skipped|no_ci","repo":...,"sha":...,
 #    "runs":[{"name":...,"conclusion":...,"url":...}],"detail":...}
 # Exit: 0 = ok or no_ci (nothing to verify: repo has no active workflows)
 #       1 = failed (>=1 run concluded failure/cancelled/timed_out)
 #       2 = unverified (timeout before conclusion, no runs appeared for the
 #           SHA within grace, or API error) — verify manually before claiming
+#           ALSO deploy_skipped: CI is GREEN but a push run did not deploy (see
+#           below). "Did my push break CI" (status failed, exit 1) and "is my
+#           push deployed" (status ok) are different questions, so the status
+#           string tells a skipped deploy apart from an unreadable one.
 #       3 = usage error
+#
+# DEPLOY_SKIPPED (). A run's CONCLUSION is not a deploy verdict: a run
+# whose deploy step was skipped concludes success, identically to one that
+# deployed (guard-4038). Before a green PUSH run becomes `ok`, its jobs are read
+# (one call per run) and the sha is reported `deploy_skipped` (exit 2, plus a
+# stderr warning) when a push run did not deploy. Each finding in
+# `skipped_deploys[]` names the signal that fired:
+#   annotation    a deploy-related job emitted a "Deploy SKIPPED" notice — the
+#                 producer's own EXPLICIT statement, and it carries the cause
+#   job-skipped   a job named *deploy* concluded skipped        (default branch)
+#   step-skipped  a step named Deploy* concluded skipped        (default branch)
+#   run-skipped   the whole run concluded skipped and it is a deploy workflow
+#                 (default branch)
+# The structural signals are restricted to the DEFAULT branch because a deploy
+# gated on the default branch is skipped BY DESIGN on every other branch; the
+# annotation is explicit, so it is not. Only `push` runs are examined. A jobs
+# listing that cannot be read is "cannot tell" (retried, then unverified), never
+# a quiet ok. The platform hook is not consulted for deploy_skipped.
+# world/scripts/gh-actions-fleet-audit.sh carries the SAME rule (its
+# deploy_skipped[] bucket) as a self-contained copy — change them together.
 set -uo pipefail
 # py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
 source "$(dirname "${BASH_SOURCE[0]}")/_python_launcher.sh"
@@ -506,7 +530,14 @@ if not deploy_out:
 if any(r.get('status') != 'completed' for r in deploy_out):
     print(json.dumps({'state': 'pending', 'runs': out})); raise SystemExit
 bad = [r for r in deploy_out if r.get('conclusion') not in ('success', 'skipped', 'neutral')]
-print(json.dumps({'state': 'failed' if bad else 'ok', 'runs': out, 'bad': bad}))
+# Green PUSH runs are the candidates for the deploy-skipped read in the ok branch
+# below (). The public runs payload carries neither the run id nor the
+# branch, so they ride in this internal field, which is never echoed to the caller.
+cand = [{'id': r.get('id'), 'name': r.get('name'), 'url': r.get('html_url'),
+         'head_branch': r.get('head_branch'), 'conclusion': r.get('conclusion')}
+        for r in runs if r.get('event') == 'push' and r.get('status') == 'completed'
+        and r.get('conclusion') in ('success', 'skipped')]
+print(json.dumps({'state': 'failed' if bad else 'ok', 'runs': out, 'bad': bad, 'cand': cand}))
 " 2>/dev/null) || verdict='{"state":"error"}'
 
     state=$(printf '%s' "$verdict" | $PYLAUNCH -c "import json,sys; print(json.load(sys.stdin).get('state','error'))" 2>/dev/null || echo error)
@@ -514,17 +545,111 @@ print(json.dumps({'state': 'failed' if bad else 'ok', 'runs': out, 'bad': bad}))
 
     case "$state" in
         ok)
-            # Captured into a var rather than printed directly, so the platform
-            # hook can override a CI-green verdict. Values reach python through
-            # the environment (guard-165) — the previous form interpolated
-            # $REPO/$SHA into the source text, and this site had to be rewritten
-            # to route through the emitter regardless.
-            ci_ok_json=$(printf '%s' "$verdict" | REPO="$REPO" SHA="$SHA" $PYLAUNCH -c '
+            # A green run is not a deploy verdict (guard-4038, ): read
+            # the jobs of every green PUSH run BEFORE this becomes `ok`. The rule
+            # is the header's DEPLOY_SKIPPED paragraph; the fleet audit carries a
+            # copy of it. Values reach python through the environment (guard-165)
+            # and the source is single-quoted, so it holds no shell-quoting hazard.
+            skip_json=$(printf '%s' "$verdict" | REPO="$REPO" GH_BIN="$GH" BASH_BIN="${BASH_BIN:-$BASH}" $PYLAUNCH -c '
+import json, os, re, subprocess, sys
+
+repo = os.environ["REPO"]
+DEPLOY = re.compile(r"deploy", re.I)
+DEPLOY_STEP = re.compile(r"^\s*deploy\b", re.I)
+NOTICE = re.compile(r"\bdeploy(?:ment)?\b[^\n]{0,24}?\bskipped\b", re.I)
+
+
+def gh_json(path):
+    argv = [os.environ.get("GH_BIN") or "gh", "api", path]
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True)
+    except OSError:
+        # GH_BIN names a shell script (not directly executable on Windows).
+        p = subprocess.run([os.environ.get("BASH_BIN") or "bash"] + argv,
+                           capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or "gh api error").strip()[:160])
+    return json.loads(p.stdout)
+
+
+def deploy_skip(run, default):
+    jobs = gh_json("repos/%s/actions/runs/%s/jobs?per_page=100" % (repo, run["id"])).get("jobs") or []
+    base = {"run_id": run["id"], "workflow": run.get("name"), "url": run.get("url"),
+            "branch": run.get("head_branch")}
+    on_default = bool(default) and run.get("head_branch") == default
+    for j in jobs:
+        jname = j.get("name") or ""
+        steps = j.get("steps") or []
+        if DEPLOY.search(jname) or any(DEPLOY_STEP.match(s.get("name") or "") for s in steps):
+            notes = gh_json("repos/%s/check-runs/%s/annotations?per_page=100" % (repo, j["id"]))
+            for a in (notes if isinstance(notes, list) else []):
+                if NOTICE.search(a.get("message") or ""):
+                    return dict(base, signal="annotation", job=jname,
+                                detail=(a.get("message") or "")[:200])
+        if not on_default:
+            continue
+        if DEPLOY.search(jname) and j.get("conclusion") == "skipped":
+            return dict(base, signal="job-skipped", job=jname,
+                        detail="job %s concluded skipped" % jname)
+        for s in steps:
+            if DEPLOY_STEP.match(s.get("name") or "") and s.get("conclusion") == "skipped":
+                return dict(base, signal="step-skipped", job=jname, step=s.get("name"),
+                            detail="step %s concluded skipped" % s.get("name"))
+    if on_default and run.get("conclusion") == "skipped" and DEPLOY.search(run.get("name") or ""):
+        return dict(base, signal="run-skipped", detail="the whole run concluded skipped")
+    return None
+
+
+cand = (json.load(sys.stdin).get("cand") or [])
+found, err = [], None
+try:
+    default = gh_json("repos/%s" % repo).get("default_branch") if cand else None
+    for run in cand:
+        hit = deploy_skip(run, default)
+        if hit:
+            found.append(hit)
+except Exception as e:
+    err = str(e)[:160] or "deploy-skip read failed"
+print(json.dumps({"skipped": found, "error": err}))
+' 2>/dev/null) || skip_json='{"skipped":[],"error":"deploy-skip read crashed"}'
+            skip_err=$(printf '%s' "$skip_json" | $PYLAUNCH -c 'import json,sys; print(json.load(sys.stdin).get("error") or "")' 2>/dev/null) || skip_err="deploy-skip result unparseable"
+            skip_n=$(printf '%s' "$skip_json" | $PYLAUNCH -c 'import json,sys; print(len(json.load(sys.stdin).get("skipped") or []))' 2>/dev/null) || skip_n="?"
+            if [ -n "$skip_err" ] || ! [[ "$skip_n" =~ ^[0-9]+$ ]]; then
+                # CI is green but whether the deploy RAN cannot be read: cannot tell
+                # (rb-611). Retry like any API error, then end unverified - never a
+                # quiet ok, which is the defect this branch exists to remove.
+                state="deploy-read-error"
+                if [ "$now" -ge "$deadline" ]; then
+                    SERR="${skip_err:-deploy-skip result unparseable}" REPO="$REPO" SHA="$SHA" $PYLAUNCH -c '
+import json, os
+print(json.dumps({"status": "unverified", "repo": os.environ["REPO"], "sha": os.environ["SHA"],
+                  "detail": "CI is green but whether the deploy RAN could not be read ("
+                            + os.environ["SERR"] + ") - verify the deploy step manually before claiming success"}))'
+                    exit 2
+                fi
+            elif [ "$skip_n" != "0" ]; then
+                VERDICT="$verdict" SKIP="$skip_json" REPO="$REPO" SHA="$SHA" $PYLAUNCH -c '
+import json, os
+v = json.loads(os.environ["VERDICT"])
+s = json.loads(os.environ["SKIP"])
+print(json.dumps({"status": "deploy_skipped", "repo": os.environ["REPO"], "sha": os.environ["SHA"],
+                  "runs": v["runs"], "skipped_deploys": s["skipped"],
+                  "detail": "CI is green but the deploy did NOT run for this sha (see skipped_deploys): the latest code is NOT deployed. This is not a CI failure - fix the cause of the skip, or deploy out of band, then re-verify."}))'
+                echo "[deploy-verify] WARN: $REPO@${SHA:0:7}: CI green but the deploy was SKIPPED - the code is NOT deployed (status deploy_skipped, exit 2)" >&2
+                exit 2
+            else
+                # Captured into a var rather than printed directly, so the platform
+                # hook can override a CI-green verdict. Values reach python through
+                # the environment (guard-165) — the previous form interpolated
+                # $REPO/$SHA into the source text, and this site had to be rewritten
+                # to route through the emitter regardless.
+                ci_ok_json=$(printf '%s' "$verdict" | REPO="$REPO" SHA="$SHA" $PYLAUNCH -c '
 import json, os, sys
 v = json.load(sys.stdin)
 print(json.dumps({"status": "ok", "repo": os.environ["REPO"],
                   "sha": os.environ["SHA"], "runs": v["runs"]}))')
-            emit_with_platform "$ci_ok_json"
+                emit_with_platform "$ci_ok_json"
+            fi
             ;;
         failed)
             printf '%s' "$verdict" | $PYLAUNCH -c "

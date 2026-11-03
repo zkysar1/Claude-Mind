@@ -143,7 +143,9 @@ def test_settings_referenced_scripts_answers_the_same_on_an_installed_pair(tmp_p
 
 
 def test_settings_referenced_scripts_answers_the_same_on_the_live_settings_as_a_pair(tmp_path, monkeypatch):
-    live = hook_registry.load_json(Path(__file__).resolve().parents[3] / ".claude" / "settings.json")
+    # the tree's own list as separate slots: the file while it is per-slot, the accessor's view once the pair is installed
+    live = hook_registry.effective_settings(
+        hook_registry.load_json(Path(__file__).resolve().parents[3] / ".claude" / "settings.json"))
     before = _install_pair(tmp_path, monkeypatch, live)
     assert len(before) > 20  # a population, so equality is not two empty sets agreeing
     assert GATE._settings_referenced_scripts() == before

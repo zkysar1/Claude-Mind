@@ -442,6 +442,101 @@ def test_live_git_merge_brand_new_meta_index_does_not_wedge(tmp_path):
         f"both boxes' edits must survive the merge, got {scores}")
 
 
+# ── : agent-namespace counters that two loops rewrite ─────────────
+#
+# agents/*/aspirations-meta.json and agents/*/health/.last-check had no merge
+# driver, so a reducer handover (3c3c921bac) aborted the integrate on exactly
+# those two paths. These tests merge on the repo's OWN .gitattributes instead of
+# a literal copy of the two lines, so deleting a line from it turns them red
+# (guard-1290: a handler unit test cannot see a missing routing line).
+
+_REAL_ATTRIBUTES = Path(_SCRIPTS).parents[1] / ".gitattributes"
+_AGENT_COUNTER_LINES = ("agents/*/aspirations-meta.json merge=ayoai-ledger",
+                        "agents/*/health/.last-check merge=ayoai-ledger")
+
+
+def _meta_doc(goal_count, last_updated):
+    return (json.dumps({"last_updated": last_updated, "last_evolution": "2026-04-06",
+                        "session_count": 0, "readiness_gates": {},
+                        "goal_count": goal_count}, indent=2) + "\n").encode("utf-8")
+
+
+def _agent_counter_files(repo):
+    """The 3c3c921bac shape as base/ours/theirs: aspirations-meta.json goal_count
+    27/32/30 and health/.last-check 123/135/134, both rewritten in one window."""
+    agent = repo / "agents" / "alpha"
+    return {
+        agent / "aspirations-meta.json": (_meta_doc(27, "2026-09-20"),
+                                          _meta_doc(32, "2026-09-23"),
+                                          _meta_doc(30, "2026-09-22")),
+        agent / "health" / ".last-check": (b"123", b"135", b"134"),
+    }
+
+
+def _diverge_files(repo, files):
+    """_diverge for several paths in ONE merge: files maps path -> (base, ours,
+    theirs). Returns the CompletedProcess of merging theirs into ours."""
+    for path, (base, _ours, _theirs) in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(base)
+    _git(repo, "add", "-A"); _git(repo, "commit", "-qm", "base")
+    trunk = "master" if _git(repo, "rev-parse", "--verify",
+                             "master").returncode == 0 else "main"
+    for column, branch in ((1, "ours"), (2, "theirs")):
+        _git(repo, "checkout", "-q", trunk)
+        _git(repo, "checkout", "-qb", branch)
+        for path, versions in files.items():
+            path.write_bytes(versions[column])
+        _git(repo, "commit", "-qam", branch)
+    _git(repo, "checkout", "-q", "ours")
+    return _git(repo, "merge", "theirs", "-m", "merge")
+
+
+@pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
+                    reason="git not available")
+def test_live_git_merge_agent_counters_selfheal(tmp_path):
+    """ outcome 1, as a REAL merge on the repo's own .gitattributes."""
+    repo = _init_ledger_repo(tmp_path, _REAL_ATTRIBUTES.read_text())
+    res = _diverge_files(repo, _agent_counter_files(repo))
+
+    assert res.returncode == 0, (
+        f"merge aborted — a routing line is missing from .gitattributes or the "
+        f"driver was never registered in this temp repo: {res.stdout}{res.stderr}")
+    # A wedged path stays in unmerged INDEX state beside a clean-looking
+    # working-tree copy, so assert on the index and never on the content.
+    unmerged = _git(repo, "diff", "--name-only", "--diff-filter=U").stdout.strip()
+    assert unmerged == "", f"path left in unmerged index state: {unmerged}"
+
+    agent = repo / "agents" / "alpha"
+    # goal_count is not a MAX field: the newer last_updated snapshot (ours) wins
+    # whole, in the writer's exact bytes (rb-12974) and with no conflict markers
+    assert (agent / "aspirations-meta.json").read_bytes() == _meta_doc(32, "2026-09-23")
+    # numeric MAX, in the writer's exact bytes: no trailing newline
+    assert (agent / "health" / ".last-check").read_bytes() == b"135"
+
+
+@pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
+                    reason="git not available")
+def test_live_git_merge_agent_counters_conflict_without_the_routing(tmp_path):
+    """Control for the test above: strip exactly the two routing lines and the SAME
+    merge aborts with both paths unmerged. Without it a green above could mean git
+    resolved the shape unaided, and the test would say nothing about the lines."""
+    attrs = _REAL_ATTRIBUTES.read_text()
+    stripped = "".join(line for line in attrs.splitlines(keepends=True)
+                       if line.strip() not in _AGENT_COUNTER_LINES)
+    assert stripped != attrs, (
+        "fixture is void: the routing lines are not in .gitattributes, so there is "
+        "nothing to strip (the live-merge test above is the one that reports it)")
+    repo = _init_ledger_repo(tmp_path, stripped)
+    res = _diverge_files(repo, _agent_counter_files(repo))
+
+    assert res.returncode != 0, (
+        "the shape merged with the routing lines stripped — the live test is vacuous")
+    unmerged = set(_git(repo, "diff", "--name-only", "--diff-filter=U").stdout.split())
+    assert unmerged == {"agents/alpha/aspirations-meta.json",
+                        "agents/alpha/health/.last-check"}
+
+
 # ── : the id-union RESURRECTED removals; %O now decides ────────────
 #
 # The .gitattributes rationale that routed these three basenames here claimed a

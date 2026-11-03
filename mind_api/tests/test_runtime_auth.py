@@ -368,3 +368,31 @@ def test_runner_claims_tolerates_a_row_predating_the_fingerprint(monkeypatch):
     assert resp.status == 200
     (claim,) = json.loads(resp.body)["claims"]
     assert claim["runner_token_fp"] is None
+
+
+def test_runner_claims_reports_the_stores_own_env_id_never_a_default(monkeypatch):
+    """: `environment_id` is what the listed claims are scoped to, so it
+    comes from the store that answered. A store that cannot say reports null
+    (UNKNOWN, the same getattr-None idiom as runner_stale_seconds), and the process
+    env var is NOT consulted: with it unset the old code reported a real world id
+    that no component had resolved."""
+    import storage_backend
+    from mind_api.src.endpoints.admin import runner_claims
+
+    ctx = _fp_ctx(monkeypatch, [])
+    monkeypatch.delenv("ENVIRONMENT_ID", raising=False)
+
+    # a store that cannot tell: null, not a default and not the env var
+    resp = runner_claims(ctx)
+    assert resp.status == 200
+    assert json.loads(resp.body)["environment_id"] is None
+
+    class _Known:
+        env_id = "example-env"
+        runner_stale_seconds = 3900
+
+        def list_runner_claims(self):
+            return []
+
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: _Known())
+    assert json.loads(runner_claims(ctx).body)["environment_id"] == "example-env"

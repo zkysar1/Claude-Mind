@@ -10,7 +10,9 @@
 #   - Idempotent: if daemon is alive and responsive, exit 0 immediately.
 #   - Crash recovery: stale PID file (PID dead) → clean up and respawn.
 #   - Unresponsive recovery: PID alive but not responding to health probe
-#     → SIGTERM → 5s wait → SIGKILL if still alive → clean up → respawn.
+#     → SIGTERM → wait for it to stop answering, then for the requests it is
+#     still serving to drain (MIND_API_DRAIN_SECONDS, default 10; see
+#     _daemon_drain_wait.sh) → SIGKILL if still alive → clean up → respawn.
 #   - Spawn: launch daemon detached, wait up to 10s for socket readiness.
 #   - Exit 0 on success, exit 1 on spawn failure.
 #
@@ -35,9 +37,19 @@ source "$SCRIPT_DIR/_paths.sh"
 # on an own-cloud box, and every daemon-mediated world write from that box
 # stayed on the local mirror for six hours (00:34:27Z -> 06:52:47Z). guard-2617:
 # the DAEMON resolves the backend, so the only environment that matters is the
-# one it is handed. A genuine operator launch (no PYTEST_CURRENT_TEST) is
-# deliberately left UNSCRUBBED — hand-set env still shapes the daemon, the half
-# of the old "deliberate operator" claim that was always true.
+# one it is handed.
+# : THE SCRUB IS KEYED TO THE SHARED DAEMON, NOT ONLY TO A TEST PARENT.
+# The callers that start the shared daemon through this launcher are not operators
+# either: the git post-merge and post-commit hooks, rt_try_autospawn, the endpoint
+# flip, the SessionStart hook and framework_pull run with whatever environment
+# THEIR parent carried. A loop close launched with STORAGE_BACKEND=local pinned
+# reached the shared daemon through post-merge on 2026-10-28 and the box served a
+# LocalBackend daemon for twelve minutes. So a spawn into the SHARED runtime dir is
+# scrubbed whoever the caller is (RT_IS_SHARED below), and .env.local plus the
+# environment registry decide the daemon's identity (rb-3703). The one way to hand
+# the shared daemon a hand-set identity is an explicit --keep-env. A spawn into an
+# ISOLATED RUNTIME_DIR from a non-test parent stays unscrubbed: hand-set env
+# shaping a private daemon is what the isolation is for.
 # The key list lives in _daemon_env_scrub.sh: ONE definition, TWO spawn sites.
 # Sourced at top level here (this launcher is not on a hot path); rt_spawn
 # sources it lazily INSIDE its subshell on purpose — _runtime.sh is declared
@@ -48,6 +60,10 @@ source "$SCRIPT_DIR/_daemon_env_scrub.sh"
 # two callers (this file and _runtime.sh rt_spawn): the _daemon_host_hold.sh header.
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_daemon_host_hold.sh"
+# : wait for a stopping daemon to finish its in-flight requests before the
+# force-kill. One definition, two callers (this file and _runtime.sh rt_daemon_kill).
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/_daemon_drain_wait.sh"
 
 # B16: RUNTIME_DIR override isolates the daemon's runtime files so a
 # daemon-integration test can spawn a daemon without hijacking the live one's
@@ -65,11 +81,16 @@ SPAWN_LOG="$RT_DIR/spawn.log"
 # daemon exits 0 without restart) — guard-559 warns callers NOT to rely on it
 # to clear a stale-but-200 daemon, which is exactly why the post-commit hook
 # passes --restart after a daemon-code commit.
+# --keep-env is an OPERATOR's explicit choice to hand the SHARED daemon the calling
+# shell's environment as it stands (the spawn's scrub is skipped, ).
+# Automated callers never pass it, and a pytest parent is scrubbed regardless.
 FORCE_RESTART=0
+KEEP_ENV=0
 for arg in "$@"; do
     case "$arg" in
         --restart) FORCE_RESTART=1 ;;
-        *) echo "[daemon-start] unknown arg: $arg (accepts: --restart)" >&2; exit 2 ;;
+        --keep-env) KEEP_ENV=1 ;;
+        *) echo "[daemon-start] unknown arg: $arg (accepts: --restart, --keep-env)" >&2; exit 2 ;;
     esac
 done
 
@@ -251,6 +272,13 @@ _release_spawn_lock() {
 # exited inside 1.5s it isn't going to, and the unconditional Windows
 # tree-kill that follows (in the caller) is the authoritative reap. Long
 # SIGTERM windows just delay the spawn and prolong the wrapper-side lock.
+#
+# What the 1.5s bounds is the time to STOP ANSWERING, not the time to exit
+# (). A daemon that has stopped answering may still be finishing the
+# requests it was serving: it closes its socket first and exits when they are done,
+# so the probe below reads "gone" while the process lives on. daemon_drain_wait then
+# waits for the PROCESS, bounded by MIND_API_DRAIN_SECONDS (_daemon_drain_wait.sh),
+# before the caller's force-kill cuts whatever is left.
 _kill_escalate() {
     local pid="$1"
     local port="${2:-}"
@@ -278,6 +306,7 @@ _kill_escalate() {
                 "http://127.0.0.1:${port}/v1/admin/health" 2>/dev/null)"
             if [ -z "$_kill_code" ] || [ "$_kill_code" = "000" ]; then
                 _log "PID $pid no longer responding on port $port (graceful exit detected in iter $((waited + 1)))"
+                daemon_drain_wait "$pid" _log || true
                 return 0
             fi
         else
@@ -543,8 +572,16 @@ fi
 # sibling gate in _runtime.sh must accept RT_DIR (what _daemon_fixture.py sets)
 # as well as RUNTIME_DIR, and comparing the resolved path also catches
 # RUNTIME_DIR pointed explicitly AT the shared dir. Keep both conditions in sync.
+# RT_IS_SHARED also feeds SCRUB_SPAWN_ENV below ().
+RT_IS_SHARED=0
+[ "$(canon_dir "$RT_DIR")" = "$(canon_dir "$PROJECT_ROOT/mind_api/state")" ] && RT_IS_SHARED=1
+# Whether the spawn below scrubs the caller's env: a pytest parent, or any spawn of the
+# SHARED daemon unless --keep-env. Decided here, not inside the spawn subshell, because
+# test_spawn_log_rotation.py keeps cap_log_file within 20 lines of that redirect.
+SCRUB_SPAWN_ENV=0
+if [ -n "${PYTEST_CURRENT_TEST:-}" ] || { [ "$RT_IS_SHARED" = "1" ] && [ "$KEEP_ENV" != "1" ]; }; then SCRUB_SPAWN_ENV=1; fi
 if [ -n "${PYTEST_CURRENT_TEST:-}" ] \
-   && [ "$(canon_dir "$RT_DIR")" = "$(canon_dir "$PROJECT_ROOT/mind_api/state")" ] \
+   && [ "$RT_IS_SHARED" = "1" ] \
    && [ "${MIND_ALLOW_SHARED_DAEMON_FROM_TEST:-}" != "1" ]; then
     _log "REFUSED shared-runtime claim from pytest (${PYTEST_CURRENT_TEST})"
     {
@@ -568,7 +605,9 @@ fi
 # window). This mutex prevents the multi-daemon-launched state.
 if ! _acquire_spawn_lock; then
     _log "another spawn holds the wrapper-side mutex; waiting for daemon to publish"
-    waited=0; max_wait=100
+    # The holder may be draining the old daemon (): wait out that window
+    # on top of the 10s a plain spawn needs, or this caller exits 1 mid-drain.
+    waited=0; max_wait=$(( 100 + $(daemon_drain_window_seconds) * 10 ))
     while [ "$waited" -lt "$max_wait" ]; do
         new_pid="$(_read_pid || echo "")"
         new_port="$(_read_port || echo "")"
@@ -580,7 +619,7 @@ if ! _acquire_spawn_lock; then
         sleep 0.1
         waited=$((waited + 1))
     done
-    echo "[daemon-start] ERROR: concurrent spawn did not publish a healthy daemon within 10s" >&2
+    echo "[daemon-start] ERROR: concurrent spawn did not publish a healthy daemon within $((max_wait / 10))s" >&2
     exit 1
 fi
 trap '_release_spawn_lock' EXIT
@@ -872,8 +911,9 @@ cap_log_file "$SPAWN_LOG"
     # : fill the committed settings env this shell lacks, before the
     # scrub (why: the _daemon_env_scrub.sh header).
     daemon_overlay_settings_env "$py_cmd" >> "$SPAWN_LOG" 2>&1
-    #  scrub (rationale at the source line near the file head).
-    if [ -n "${PYTEST_CURRENT_TEST:-}" ]; then daemon_scrub_inherited_env; fi
+    #  /  scrub (rationale at the source line near the file head).
+    if [ "$SCRUB_SPAWN_ENV" = "1" ]; then daemon_scrub_inherited_env; fi
+    daemon_scrub_inherited_env credentials  # , every launch (why: the _daemon_env_scrub.sh header)
     cd "$PROJECT_ROOT" || exit 1
     $py_cmd -m mind_api.src </dev/null >> "$SPAWN_LOG" 2>&1 &
     disown $! 2>/dev/null || true

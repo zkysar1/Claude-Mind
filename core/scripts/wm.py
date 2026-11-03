@@ -616,7 +616,7 @@ def _unflagged_floor(limit: int) -> int:
     return min(limit - 1, max(1, int(limit * UNFLAGGED_FLOOR_RATIO)))
 
 
-def enforce_slot_limit(arr, limit, item=None, may_evict=None) -> int:
+def enforce_slot_limit(arr, limit, item=None, may_evict=None, protect=None) -> int:
     """Evict from `arr` IN PLACE until it fits `limit`; return how many were
     dropped. Zero when `limit` is falsy or the list already fits.
 
@@ -626,6 +626,15 @@ def enforce_slot_limit(arr, limit, item=None, may_evict=None) -> int:
     over-limit condition, so skipping would ask about the same victim forever.
     The append path uses it to archive a capture victim before it is destroyed;
     the merge path passes nothing and is unchanged.
+
+    `protect`, when given, names entries that must NOT be the victim (g-115-12905).
+    When the policy's victim is protected, the next-oldest UNPROTECTED peer of the
+    same flag class goes instead; when the whole class is protected the loop stops
+    with the lane over its cap, exactly as a refusing `may_evict` does. The
+    predicate owns its own bound: it must return False once the lane has grown
+    past the ceiling, or the protection becomes the bypass of the cap it sits on.
+    Like the floor below, it is a property of the LANE and so holds across calls
+    (guard-4236), not only for the call that happens to be running.
 
     `item`, when given, is the entry the CALLER just added and must survive
     this call (g-306-308 / g-115-6541): an unflagged newcomer sorts to index 0
@@ -690,6 +699,16 @@ def enforce_slot_limit(arr, limit, item=None, may_evict=None) -> int:
         _victim = n_unflagged if (len(arr) - n_unflagged) > limit - floor else 0
         if item is not None and arr[_victim] is item and len(arr) > 1:
             _victim = _victim + 1 if _victim + 1 < len(arr) else _victim - 1
+        if protect is not None and protect(arr[_victim]):
+            # Stay inside the class the floor chose (unflagged prefix or flagged
+            # suffix): crossing it would hand the lane's reserved unflagged share
+            # to flagged peers, the inversion the floor exists to prevent.
+            _span = range(n_unflagged) if _victim < n_unflagged else range(n_unflagged, len(arr))
+            _alt = next((_i for _i in _span
+                         if arr[_i] is not item and not protect(arr[_i])), None)
+            if _alt is None:
+                break
+            _victim = _alt
         if may_evict is not None and not may_evict(arr[_victim]):
             break
         if _victim < n_unflagged:
@@ -1677,6 +1696,8 @@ def cmd_append(args):
         # TWIN of the daemon loop in wm_write.py::append_slot, the LIVE path.
         _archived = None
         _may_evict = None
+        _protect = None
+        _archive_kept = False
         if limit and len(arr) > limit and root_slot in CAPTURE_SLOTS:
             try:
                 import body_capture_carrier as _bcc
@@ -1686,18 +1707,51 @@ def cmd_append(args):
             if _is_body_wm:
                 _archived = 0
                 _archive_file = wm_path().parent / CAPTURE_EVICTION_ARCHIVE
+                # : the archive above has no reader (nothing replays
+                # it; the reducer's merge reads only the Body WM), so a victim it
+                # holds is on file, NOT delivered. An UNFLAGGED entry of a goal
+                # this Body completed is the reducer's to read at close and
+                # exists nowhere else (the carrier mirrors flagged entries only,
+                # guard-6181): it is protected from eviction while the lane is
+                # under EVICTION_ARCHIVE_CEILING x its cap, then the bound wins.
+                # Per-WINDOW, not per-call (guard-4236): membership is a property
+                # of the entry and of `goals_completed_this_session`, so it holds
+                # on every later append. TWIN of the daemon loop in
+                # wm_write.py::append_slot, the LIVE path.
+                _done = set()
+                _rows = data.get("goals_completed_this_session")
+                for _r in (_rows if isinstance(_rows, list) else []):
+                    _g = _r.get("goal_id") if isinstance(_r, dict) else _r
+                    if isinstance(_g, str):
+                        _done.add(_g)
+
+                def _protect(entry):
+                    if len(arr) > limit * EVICTION_ARCHIVE_CEILING:
+                        return False
+                    if not isinstance(entry, dict) or entry.get("load_bearing"):
+                        return False
+                    _g = entry.get("goal_id")
+                    return isinstance(_g, str) and _g in _done
 
                 def _may_evict(victim):
-                    nonlocal _archived
+                    nonlocal _archived, _archive_kept
                     if archive_evicted_capture_local(_archive_file, root_slot,
                                                      victim, "append_array_limit"):
                         _archived += 1
                         return True
                     # Keep an unarchivable victim, until the ceiling says the
                     # lane has grown far enough that the bound must win.
-                    return len(arr) > limit * EVICTION_ARCHIVE_CEILING
-        _evicted = enforce_slot_limit(arr, limit, item=item, may_evict=_may_evict)
+                    if len(arr) > limit * EVICTION_ARCHIVE_CEILING:
+                        return True
+                    _archive_kept = True
+                    return False
+        _evicted = enforce_slot_limit(arr, limit, item=item, may_evict=_may_evict,
+                                      protect=_protect)
         _deferred = len(arr) - limit if limit and len(arr) > limit else 0
+        # Why the lane is over cap: the archive write failed, else every candidate
+        # was protected. One reason per call: the loop stops at the first deferral.
+        _deferred_reason = (None if not _deferred else
+                            "archive_failed" if _archive_kept else "readable_protected")
         if _evicted:
             # : mirror of the daemon counter in wm_write.py::append_slot.
             # The DAEMON copy is the live one (wrappers are daemon-only), so this
@@ -1738,7 +1792,8 @@ def cmd_append(args):
                 _carrier_path = None
         if _evicted or _deferred:
             _out = {"ok": True, "slot": args.slot, "evicted": _evicted,
-                    "evicted_archived": _archived, "eviction_deferred": _deferred}
+                    "evicted_archived": _archived, "eviction_deferred": _deferred,
+                    "eviction_deferred_reason": _deferred_reason}
             if _healed_int is not None:
                 _out["healed_from"] = f"{type(_healed_int).__name__}:{_healed_int}"
             print(json.dumps(_out),

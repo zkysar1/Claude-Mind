@@ -64,7 +64,8 @@ pytestmark = [pytest.mark.skipif(os.name == "nt", reason="the python shim and th
 
 HOOK = "bash-edit-record.sh"
 BODY = "bash-edit-record.py"
-STAGED = ("_paths.sh", "_bash_inflight.py", "_edit_record_skip.py", BODY)
+ENGINE = "_bash_edit_record.py"     # what the body calls (u29): the same function the daemon's hook endpoint calls
+STAGED = ("_paths.sh", "_bash_inflight.py", "_edit_record_skip.py", ENGINE, BODY)
 AGENT = "alpha"
 SID_A = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 SID_B = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
@@ -724,6 +725,8 @@ def run_body_in_process(st: Stage, base: int) -> list:
             modes.append(mode)
         return real_open(file, mode, *a, **k)
 
+    # the body imports the engine by name from the staged directory: a copy cached by an earlier import (the live one, or another stage's) must not answer
+    saved_engine = sys.modules.pop(ENGINE[:-3], None)
     os.environ.update(env)
     builtins.open = spy
     try:
@@ -731,6 +734,9 @@ def run_body_in_process(st: Stage, base: int) -> list:
     finally:
         builtins.open = real_open
         sys.path[:] = saved_path
+        sys.modules.pop(ENGINE[:-3], None)
+        if saved_engine is not None:
+            sys.modules[ENGINE[:-3]] = saved_engine
         for k, v in saved_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -783,13 +789,16 @@ MUTANTS = {
     "the window key is not handed to the body": {HOOK: [('KEYSRC="$keysrc"', 'KEYSRC=""')]},
     "the payload is not given to the body": {HOOK: [('<<<"$input" 2>/dev/null || true', "</dev/null 2>/dev/null || true")]},
     "the interpreter loads site": {HOOK: [('python3 -S "$SCRIPT_DIR/bash-edit-record.py"', 'python3 "$SCRIPT_DIR/bash-edit-record.py"')]},
-    # the body
-    "the window key is hashed from nothing": {BODY: [('return command_key((d.get("tool_input") or {}).get("command") or "")', 'return command_key("")')]},
-    "a session id outside the charset is used": {BODY: [("if not all(c in _SID_CHARS for c in sid):", "if False:")]},
-    "the log tail is read before any candidate": {BODY: [("seen = None\nnow_iso", "seen = _logged_rows()\nnow_iso")]},
-    "the log tail is read once per candidate": {BODY: [("            if seen is None:\n                seen = _logged_rows()", "            seen = _logged_rows()")]},
-    "the whole log is read, not its tail": {BODY: [("f.seek(max(0, f.tell() - TAIL_BYTES))", "f.seek(0)")]},
-    "rows already logged are recorded again": {BODY: [("if (rel, m) in seen:\n                continue", "if False:\n                continue")]},
+    # the body: what it hands the engine
+    "the body derives no window key": {BODY: [('key = _stdin_key() if os.environ.get("KEYSRC") == "stdin" else os.environ.get("KEY", "")', 'key = ""')]},
+    "the body passes no session": {BODY: [('sid=os.environ.get("SID", "")', 'sid=""')]},
+    # the engine
+    "the window key is hashed from nothing": {ENGINE: [('return command_key((doc.get("tool_input") or {}).get("command") or "")', 'return command_key("")')]},
+    "a session id outside the charset is used": {ENGINE: [('return sid if all(c in _SID_CHARS for c in sid) else ""', "return sid")]},
+    "the log tail is read before any candidate": {ENGINE: [("    seen = None\n    now_iso", "    seen = _logged_rows(logp)\n    now_iso")]},
+    "the log tail is read once per candidate": {ENGINE: [("                if seen is None:\n                    seen = _logged_rows(logp)", "                seen = _logged_rows(logp)")]},
+    "the whole log is read, not its tail": {ENGINE: [("f.seek(max(0, f.tell() - TAIL_BYTES))", "f.seek(0)")]},
+    "rows already logged are recorded again": {ENGINE: [("if (rel, m) in seen:\n                    continue", "if False:\n                    continue")]},
 }
 
 

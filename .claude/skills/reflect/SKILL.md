@@ -745,9 +745,10 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
 
          # Create investigation goals for HIGH-severity active weaknesses
          FOR EACH weakness WHERE severity == "HIGH" AND status == "active" AND remediation.goal_id is null:
-             # Check dedup against existing goals
-             Bash: load-aspirations-compact.sh → IF path returned: Read it
-             IF no existing "Investigate: {weakness.description}" goal:
+             # Dedup: live store, any status; not the bounded compact summary (g-115-6720)
+             Bash: aspirations-query.sh --title-contains "<2-3 tokens of weakness.description>"
+             Bash: the same query with --description-contains "<differently worded tokens>"
+             IF neither returns a goal covering "Investigate: {weakness.description}":
                  goal_json = {
                      title: "Investigate: {weakness.description (60 chars)}",
                      status: "pending", priority: "MEDIUM",

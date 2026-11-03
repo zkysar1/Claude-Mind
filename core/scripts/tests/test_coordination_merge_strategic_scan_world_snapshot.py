@@ -51,10 +51,15 @@ def test_registered_in_every_path_form():
 def test_neighbour_basenames_stay_unregistered():
     """Dispatch is by exact basename: the ledger beside it, a backup, or a
     lookalike is NOT swept into last-writer-wins."""
-    for name in ("strategic-scan-readings.md", "strategic-scan-world-snapshot.json.bak",
+    for name in ("strategic-scan-world-snapshot.json.bak",
                  "old-strategic-scan-world-snapshot.json", "strategic-scan-world-snapshot.yaml",
                  "strategic-scan-world-snapshot-2.json"):
         assert cm.merge_handler_for(f"world/readings/{name}") is None, name
+    # The ledger beside it is registered since , with its OWN union
+    # handler. What must still hold is that it is never swept into this
+    # newest-wins one: that would keep one box's whole ledger and drop the other's.
+    ledger = cm.merge_handler_for("world/readings/strategic-scan-readings.md")
+    assert ledger is cm.merge_readings_ledger and ledger is not HANDLER
 
 
 def test_newer_computed_at_wins_in_both_argument_orders():

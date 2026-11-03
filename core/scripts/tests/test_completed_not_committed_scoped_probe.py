@@ -134,6 +134,17 @@ def _a_local_completed_goal_id():
     sweep against the real repo set, so full hermeticity is a larger change
     touching every test in this file. That broader environment coupling is
     real and remains — this fixes only the deployment-specific ID pin.
+
+    g-115-13847: the same flaw one level up. The pin had moved from an ID to an
+    ASPIRATION (asp-001 / asp-009), and the sweep reads goals from ACTIVE
+    aspirations only (`_read_goals` passes active=True). A completed goal in an
+    aspiration that is no longer active is outside its population, so `--goal`
+    correctly narrows it to zero: measured `scanned == 0` for a goal completed
+    2026-03-27 in asp-009, identically on the unmodified sweep. The helper now
+    draws from that same active population (g-115-6350 tracked the red), and
+    takes only an id that occurs ONCE across both queues: a rehomed goal leaves
+    a superseded twin under the same id, which would make a correct filter
+    report 2. The assertion below is unchanged.
     """
     import subprocess as _sp
     # BASH, not a bare "bash" argv[0]: on Windows the bare name resolves via
@@ -143,20 +154,24 @@ def _a_local_completed_goal_id():
     # exact line on first write; the helper is the canonical fix ().
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from _bash_helpers import BASH
-    for source, asp in (("agent", "asp-001"), ("world", "asp-009")):
+    seen, completed = {}, []
+    for source in ("agent", "world"):
         try:
             out = _sp.run(
                 [BASH, str(PROJECT_ROOT / "core/scripts/aspirations-read.sh"),
-                 "--source", source, "--id", asp],
+                 "--source", source, "--active"],
                 capture_output=True, text=True, timeout=60).stdout
             data = json.loads(out)
-            record = data if isinstance(data, dict) else data[0]
-            for g in (record.get("goals") or []):
-                if g.get("status") == "completed" and g.get("id"):
-                    return g["id"]
         except Exception:
             continue
-    return None
+        for asp in (data.get("aspirations") if isinstance(data, dict) else data) or []:
+            for g in (asp.get("goals") or []):
+                if not g.get("id"):
+                    continue
+                seen[g["id"]] = seen.get(g["id"], 0) + 1
+                if g.get("status") == "completed":
+                    completed.append(g["id"])
+    return next((gid for gid in completed if seen[gid] == 1), None)
 
 
 def test_goal_scoping_narrows_the_population_to_one():

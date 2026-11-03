@@ -17,6 +17,11 @@ Pipeline (in order; each step is skippable only by an explicit, recorded flag):
                           before anything is ledgered or re-routed (g-306-571,
                           guard-4061, guard-4525). exit 7. --override-data-class
                           '<why it is a false positive>' (recorded).
+  0c. recipient gate   -- outbound_recipient_gate.check_payload(): a payload that names
+                          a RecipientEmail outside the owner/fleet set and the owner's
+                          approved list -> refuse before routing or the ledger sees it
+                          (g-306-572, guard-3834). exit 8. No override flag: the owner's
+                          yes is recorded in the world's approved-recipients registry.
   1. routing gate      -- notification_routing_gate.decide(): "is the fleet
                           telling him something it can handle itself?"
                           SUPPRESS -> re-route to the findings board, never
@@ -24,7 +29,9 @@ Pipeline (in order; each step is skippable only by an explicit, recorded flag):
   2. prior-outreach    -- notification_outreach.find_prior(): "has ANY agent in
                           ANY world already told him this?" (rb-7986 ledger).
                           duplicate -> record the suppression, exit 4, unless
-                          --allow-duplicate '<what is new>' (recorded).
+                          --allow-duplicate '<what is new>' (recorded). A payload
+                          may state its own match key and repeat window in the
+                          XOutreach field (g-115-13510); see OUTREACH_FIELD.
   3. payload           -- notify-build-payload.py (identity line, empty-body
                           guard, finding-disproof gate) unless --payload-stdin
                           carries an already-built, provenance-stamped payload.
@@ -39,7 +46,7 @@ Pipeline (in order; each step is skippable only by an explicit, recorded flag):
 
 Exit codes: 0 sent | 2 usage/build error | 3 suppressed by routing (re-routed)
 | 4 duplicate | 5 no transport configured | 6 transport failed
-| 7 refused by the data-class gate.
+| 7 refused by the data-class gate | 8 refused by the recipient gate.
 """
 from __future__ import annotations
 
@@ -62,6 +69,7 @@ TRANSPORT_SLOT = "scripts/notify-transport.sh"
 
 RC_SENT, RC_USAGE, RC_ROUTED, RC_DUP, RC_NO_TRANSPORT, RC_TRANSPORT_FAIL = 0, 2, 3, 4, 5, 6
 RC_DATA_CLASS = 7   # : the text carries the owner's personal address or a credential
+RC_RECIPIENT = 8    # : the payload names a recipient the owner has not approved (guard-3834)
 
 # . `reply` is an ALWAYS_SEND category, so it is the one shape that
 # can walk past the 2026-08-10 suppression directive. The citation is what keeps
@@ -113,6 +121,34 @@ def _subject_body_from_payload(d: dict) -> tuple:
     if not isinstance(body, str):
         body = json.dumps(body)
     return str(subj)[:300].replace("\n", " "), body
+
+
+# . A producer that knows the exact identity of its notice, and how soon the same
+# notice may recur, states both in this local-contract payload field (the sibling of
+# XPayloadProvenance): {"key": "<any string>", "window_hours": <number>}. The duplicate check
+# then compares keys instead of guessing from the text, and the ledger row carries the key's
+# digest. The dispatcher reads the field and REMOVES it, so no transport ever sees it. Absent,
+# or unreadable, means the old fuzzy matching -- a bad declaration never stops a send.
+OUTREACH_FIELD = "XOutreach"
+
+
+def _outreach_identity(payload) -> tuple:
+    """(match-key digest, declared window hours) a payload states; ("", None) for what it does not."""
+    raw = payload.get(OUTREACH_FIELD) if isinstance(payload, dict) else None
+    if raw is None:
+        return "", None
+    if not isinstance(raw, dict):
+        _log(f"WARN: {OUTREACH_FIELD} is not an object -- ignored, fuzzy matching applies")
+        return "", None
+    try:
+        hours = float(raw["window_hours"])
+    except (KeyError, TypeError, ValueError):
+        hours = None
+    if hours is not None and not (0 < hours < float("inf")):
+        hours = None
+    if "window_hours" in raw and hours is None:
+        _log(f"WARN: {OUTREACH_FIELD}.window_hours is not a positive number -- the category window applies")
+    return outreach.key_digest(raw.get("key")), hours
 
 
 def conversation_ref() -> str:
@@ -275,6 +311,7 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
             body = Path(message_file).read_text(encoding="utf-8", errors="replace") if Path(message_file).exists() else ""
         else:
             body = message or ""
+    match_key, window_hours = _outreach_identity(payload)
 
     # 0. reply citation (). One rule covers BOTH entry paths: a reply
     # either supplies --in-reply-to (composed here) or already carries the
@@ -321,6 +358,25 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
             print(verdict.message, file=sys.stderr)
             return RC_DATA_CLASS
 
+    # 0c. recipient gate (, guard-3834). Before the routing gate on purpose: a refusal
+    # there must leave a firing row for the ATTEMPT, and the routing gate would otherwise answer a
+    # customer-addressed payload with "re-routed to the board". Only a pre-built payload can name a
+    # recipient (the builder has no recipient field), so there is one call site. The import is lazy
+    # and a crash fails OPEN and LOUD (guard-142, guard-5430): a missing or broken module must not
+    # take notification down, and must never read as a refusal.
+    if payload is not None:
+        try:
+            import outbound_recipient_gate as recipient_gate  # noqa: WPS433
+            rverdict = recipient_gate.check_payload("notify-user", payload, record=not dry_run)
+        except Exception as exc:
+            _log(f"WARN: outbound recipient gate could not run ({type(exc).__name__}: {exc}) -- sending UNCHECKED.")
+        else:
+            for note in rverdict.notes:
+                print(note, file=sys.stderr)
+            if rverdict.decision == "refuse":
+                print(rverdict.message, file=sys.stderr)
+                return RC_RECIPIENT
+
     # 1. routing gate
     suppress, reason, destination = route_check(category, subject, body)
     if not dry_run:
@@ -332,12 +388,13 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
         return RC_ROUTED
 
     # 2. prior outreach
-    hits = outreach.find_prior(subject, body, category, world=world)
+    hits = outreach.find_prior(subject, body, category, world=world, match_key=match_key,
+                               window_hours=window_hours)
     if not dry_run:
         gate_log("notify-user-outreach-gate", "block" if (hits and not allow_duplicate) else "pass", category, subject)
     if hits and not allow_duplicate:
         _log(f"DUPLICATE: the user was already contacted about this topic ({len(hits)} prior within "
-             f"{int(outreach.window_for(category).total_seconds() // 3600)}h):")
+             f"{int(outreach.window_for(category, window_hours).total_seconds() // 3600)}h):")
         for h in hits[:8]:
             _log(f"  - {h['ts']}  {h.get('env') or '-'}/{h.get('agent') or '-'}  [{h.get('category') or '-'}]  "
                  f"{(h.get('subject') or '')[:90]}  ({h['why']}; {h.get('source') or 'ledger'} {h.get('id')})")
@@ -346,7 +403,8 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
         if not dry_run:
             rec = outreach.build_record(agent=agent, category=category, subject=subject, body=body, goal_id=goal_id,
                                         transport="none", rc=RC_DUP, to=to_shape_src,
-                                        suppressed_duplicate_of=str(hits[0].get("id") or "unknown"))
+                                        suppressed_duplicate_of=str(hits[0].get("id") or "unknown"),
+                                        match_key=match_key)
             outreach._append(outreach.ledger_path(world), rec)
         return RC_DUP
     if hits and allow_duplicate:
@@ -362,6 +420,7 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
     # 3b. email subject -- after every gate, so none of them sees the per-send ref
     ref = conversation_ref()
     payload = compose_email_subject(payload, category, ref)
+    payload.pop(OUTREACH_FIELD, None)   # read above (a copy: the caller's dict is untouched); no transport sees it
 
     if dry_run:
         print(json.dumps({"would_send": True, "category": category, "subject": subject,
@@ -387,7 +446,8 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
         try:
             rec = outreach.build_record(agent=agent, category=category, subject=subject, body=body,
                                         goal_id=goal_id, transport=transport_path(world).name, rc=rc,
-                                        to=to_shape_src, override_reason=allow_duplicate)
+                                        to=to_shape_src, override_reason=allow_duplicate,
+                                        match_key=match_key)
             rec["delivery_failed"] = True
             rec["transport_note"] = note
             rec["conversation_ref"] = ref
@@ -400,7 +460,7 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
     try:
         rec = outreach.build_record(agent=agent, category=category, subject=subject, body=body, goal_id=goal_id,
                                     transport=transport_path(world).name, rc=0, to=to_shape_src,
-                                    override_reason=allow_duplicate)
+                                    override_reason=allow_duplicate, match_key=match_key)
         rec["conversation_ref"] = ref
         outreach._append(outreach.ledger_path(world), rec)
         if mirror_peers:

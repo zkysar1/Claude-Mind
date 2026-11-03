@@ -374,8 +374,24 @@ print(gid)
         return 0
     fi
 
-    _payload="$(GID="$GOAL_ID" OUT="$OUTCOME" SRC="$SOURCE" SUM="$SUMMARY" EXP="$_exp" SETAT="$_set" $PYLAUNCH -c "
-import json, os
+    # occurrence_started_at () is this occurrence's CLAIM time, the floor
+    # spark-fire-dedup.py uses in place of its bounded lookback: a claim rewrites
+    # claimed_at fresh and the close pops it only AFTER this write, whereas
+    # started is stale or date-only on a recurring goal. Anything unreadable, or
+    # not a full timestamp, leaves it empty and the consumer keeps the old window.
+    _payload="$(GID="$GOAL_ID" OUT="$OUTCOME" SRC="$SOURCE" SUM="$SUMMARY" EXP="$_exp" SETAT="$_set" SF="$SRC_FILE" SD="$SCRIPT_DIR" $PYLAUNCH -c "
+import json, os, sys
+from datetime import datetime
+started = ''
+try:
+    sys.path.insert(0, os.environ['SD'])
+    import recurring_tally
+    claimed = (recurring_tally.read_goal(os.environ['SF'], os.environ['GID']) or {}).get('claimed_at')
+    if isinstance(claimed, str) and 'T' in claimed:
+        datetime.fromisoformat(claimed)
+        started = claimed
+except Exception:
+    started = ''
 print(json.dumps({
     'goal_id':    os.environ['GID'],
     'outcome':    os.environ['OUT'],
@@ -383,6 +399,7 @@ print(json.dumps({
     'summary':    os.environ.get('SUM',''),
     'expires_at': os.environ['EXP'],
     'set_at':     os.environ.get('SETAT',''),
+    'occurrence_started_at': started,
 }))
 " 2>/dev/null || true)"
     if [[ -n "$_payload" ]]; then
@@ -522,7 +539,7 @@ run_phase() {
 }
 
 # ─── : post-phase counter-block safety net ───
-# finalize_counters (defined below, after the phase dispatch) is the ONLY writer
+# finalize_counters (defined below, BEFORE the phase dispatch) is the ONLY writer
 # of the seven  counter fields. A SIGTERM landing after verify committed
 # the close but before the script reached that block dropped all seven silently:
 # the goal's achievedCount had advanced while consecutive_routine /
@@ -568,81 +585,17 @@ trap _recurring_close_on_exit EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-# Build verify-specific arg array — only this phase consumes
-# --override-uncommitted (per iteration-close.sh do_verify gating in b13325b:
-# the flag is only forwarded to aspirations-update-goal.sh when status=completed).
-# Empty OVERRIDE_UNCOMMITTED preserves normal gate enforcement.
-VERIFY_EXTRA=()
-[[ -n "$OVERRIDE_UNCOMMITTED" ]] && VERIFY_EXTRA+=(--override-uncommitted "$OVERRIDE_UNCOMMITTED")
-[[ -n "$OVERRIDE_DOMAIN_SUITE" ]] && VERIFY_EXTRA+=(--override-domain-suite "$OVERRIDE_DOMAIN_SUITE")
-
-# Build state-update-specific arg array — only this phase consumes the four
-# § STATE-UPDATE quality flags (). Each is appended only when the
-# caller supplied it, so an omitted flag leaves iteration-close.sh at exactly
-# its argparse default and the pre-existing behavior is byte-identical.
-# Deliberately NOT added to COMMON: verify and learning-gate reject unknown
-# flags, so a COMMON-level add would break every recurring close.
-# The Phase 4.26 override () rides here too: do_state_update hands it
-# to phase-4-26-gate.sh, which runs BEFORE journal-append and iteration-commit,
-# so a pass fires them once. iteration-close's parser knows it on every phase but
-# only state-update consumes it, so COMMON would hand it to phases that ignore it.
-STATE_EXTRA=()
-[[ "$TREE_UPDATED" == "true" ]]          && STATE_EXTRA+=(--tree-updated)
-[[ "$TREE_UPDATED_OVERRIDE" == "true" ]] && STATE_EXTRA+=(--tree-updated-override)
-[[ -n "$ARTIFACTS_COUNT" ]]              && STATE_EXTRA+=(--artifacts-count "$ARTIFACTS_COUNT")
-[[ -n "$ENCODING_SCORE" ]]               && STATE_EXTRA+=(--encoding-score "$ENCODING_SCORE")
-[[ -n "$FINDINGS_COUNT" ]]               && STATE_EXTRA+=(--findings-count "$FINDINGS_COUNT")
-[[ -n "$NO_RETRIEVAL_APPLICABLE" ]]      && STATE_EXTRA+=(--no-retrieval-applicable "$NO_RETRIEVAL_APPLICABLE")
-
-run_phase verify           --phase verify           "${COMMON[@]}" --status completed --outcome "$OUTCOME" "${VERIFY_EXTRA[@]}"
-run_phase state-update     --phase state-update     "${COMMON[@]}" --outcome "$OUTCOME" "${STATE_EXTRA[@]}"
-
-# ─── force_tree_encoding bypass-consumer (, follow-up rb-911 / ) ───
-# tree-encoding-drift-gate.py fires inside iteration-close state-update and writes
-# force_tree_encoding="true" when goals_since_last_tree_update crosses threshold.
-# Its only consumer is aspirations-state-update SKILL.md Step 8 (LLM-side) — which
-# this recurring-close shortcut BYPASSES by design. Without this hook, the sentinel
-# accumulates "true" on recurring-only sessions and the per-goal encoding-quality
-# override never fires for them. We log + clear so the next non-recurring deep
-# goal doesn't inherit a stale signal (or worse, treat it as a fresh trigger).
-# force_tree_maintain (paired sentinel) is consumed independently by precheck
-# Phase 0-pre; only force_tree_encoding needs this bypass-consumer.
-FTE_VAL="$(bash "$SCRIPT_DIR/wm-read.sh" force_tree_encoding 2>/dev/null || echo null)"
-# wm-read returns the JSON-encoded value; "true" string vs JSON true. Match both.
-if [[ "$FTE_VAL" == '"true"' || "$FTE_VAL" == 'true' ]]; then
-    NOW_ISO="$(date +%Y-%m-%dT%H:%M:%S)"
-    # Journal a short observation so the bypass is auditable. journal-add.sh
-    # takes JSON on stdin (the argv form was silently failing).
-    printf '{"date":"%s","entry_type":"observation","goal_id":"%s","content":"recurring-close force_tree_encoding bypass-consume: sentinel was set by tree-encoding-drift-gate during state-update but Step 8 was skipped (recurring-close shortcut). force_tree_maintain backstops global tree maintenance; per-goal encoding override is logged here and sentinel cleared so non-recurring goals do not inherit stale signal."}' \
-        "$NOW_ISO" "$GOAL_ID" \
-        | bash "$SCRIPT_DIR/journal-add.sh" >/dev/null 2>&1 \
-        || echo "[recurring-close] WARN: force_tree_encoding bypass-journal-append failed (non-fatal)" >&2
-    # Clear sentinel — same semantics as aspirations-state-update SKILL.md Step 8.
-    echo '"false"' | bash "$SCRIPT_DIR/wm-set.sh" force_tree_encoding >/dev/null 2>&1 \
-        || echo "[recurring-close] WARN: force_tree_encoding clear failed (non-fatal — next iteration will re-clear)" >&2
-    echo "[recurring-close] force_tree_encoding bypass-consumed for recurring goal $GOAL_ID (cleared; per-goal encoding override n/a on recurring path)" >&2
-fi
-# ─── end force_tree_encoding bypass-consumer ───
-
-run_phase learning-gate    --phase learning-gate    "${COMMON[@]}" --outcome "$OUTCOME"
-run_phase productivity     --phase productivity-check
-
-echo "[recurring-close] phases: $PHASE_RESULTS" >&2
-
-# Source (b): the dispatch finished. Before  the counter block ran
-# unconditionally from here regardless of any phase's rc, so this assignment is
-# what keeps a verify-FAILED close advancing its counters exactly as it always
-# did. Without it, gating on source (a) alone would have been a silent behaviour
-# change on a path this goal never set out to touch.
-COUNTERS_OWED=1
-
 # ─── : the block below is now a guarded, idempotent function ───
-# Called once on the normal path (immediately after its definition) and once
-# from the EXIT trap installed above. COUNTERS_FINALIZED makes it one-shot per
-# process (guard-1185's double-count hazard); COUNTERS_OWED keeps it from
-# firing on a run that died before the close committed. Body is unchanged --
-# it still reads post-phase state, which is exactly why the write cannot simply
-# be moved earlier the way  moved the sentinel.
+# Called once on the normal path (after the dispatch) and once from the EXIT
+# trap installed above. COUNTERS_FINALIZED makes it one-shot per process
+# (guard-1185's double-count hazard); COUNTERS_OWED keeps it from firing on a
+# run that died before the close committed. Body is unchanged -- it still reads
+# post-phase state, which is exactly why the WRITE cannot simply be moved earlier
+# the way  moved the sentinel. The DEFINITION is a different matter and
+# must sit above the first run_phase (, ): the trap's
+# `declare -F` guard is false until this statement has run, so a definition after
+# the dispatch left the rescue dead for every kill DURING a phase (no ABORT-PATH
+# FINALIZE line, counters unmoved, pull_signal left set). The tests pin the order.
 finalize_counters() {
     [[ "$COUNTERS_FINALIZED" == "1" ]] && return 0
     [[ "$COUNTERS_OWED" == "1" ]] || return 0
@@ -1050,6 +1003,74 @@ if [[ -n "$_cff" ]]; then
     rm -f "$_cff"
 fi
 }
+
+# Build verify-specific arg array — only this phase consumes
+# --override-uncommitted (per iteration-close.sh do_verify gating in b13325b:
+# the flag is only forwarded to aspirations-update-goal.sh when status=completed).
+# Empty OVERRIDE_UNCOMMITTED preserves normal gate enforcement.
+VERIFY_EXTRA=()
+[[ -n "$OVERRIDE_UNCOMMITTED" ]] && VERIFY_EXTRA+=(--override-uncommitted "$OVERRIDE_UNCOMMITTED")
+[[ -n "$OVERRIDE_DOMAIN_SUITE" ]] && VERIFY_EXTRA+=(--override-domain-suite "$OVERRIDE_DOMAIN_SUITE")
+
+# Build state-update-specific arg array — only this phase consumes the four
+# § STATE-UPDATE quality flags (). Each is appended only when the
+# caller supplied it, so an omitted flag leaves iteration-close.sh at exactly
+# its argparse default and the pre-existing behavior is byte-identical.
+# Deliberately NOT added to COMMON: verify and learning-gate reject unknown
+# flags, so a COMMON-level add would break every recurring close.
+# The Phase 4.26 override () rides here too: do_state_update hands it
+# to phase-4-26-gate.sh, which runs BEFORE journal-append and iteration-commit,
+# so a pass fires them once. iteration-close's parser knows it on every phase but
+# only state-update consumes it, so COMMON would hand it to phases that ignore it.
+STATE_EXTRA=()
+[[ "$TREE_UPDATED" == "true" ]]          && STATE_EXTRA+=(--tree-updated)
+[[ "$TREE_UPDATED_OVERRIDE" == "true" ]] && STATE_EXTRA+=(--tree-updated-override)
+[[ -n "$ARTIFACTS_COUNT" ]]              && STATE_EXTRA+=(--artifacts-count "$ARTIFACTS_COUNT")
+[[ -n "$ENCODING_SCORE" ]]               && STATE_EXTRA+=(--encoding-score "$ENCODING_SCORE")
+[[ -n "$FINDINGS_COUNT" ]]               && STATE_EXTRA+=(--findings-count "$FINDINGS_COUNT")
+[[ -n "$NO_RETRIEVAL_APPLICABLE" ]]      && STATE_EXTRA+=(--no-retrieval-applicable "$NO_RETRIEVAL_APPLICABLE")
+
+run_phase verify           --phase verify           "${COMMON[@]}" --status completed --outcome "$OUTCOME" "${VERIFY_EXTRA[@]}"
+run_phase state-update     --phase state-update     "${COMMON[@]}" --outcome "$OUTCOME" "${STATE_EXTRA[@]}"
+
+# ─── force_tree_encoding bypass-consumer (, follow-up rb-911 / ) ───
+# tree-encoding-drift-gate.py fires inside iteration-close state-update and writes
+# force_tree_encoding="true" when goals_since_last_tree_update crosses threshold.
+# Its only consumer is aspirations-state-update SKILL.md Step 8 (LLM-side) — which
+# this recurring-close shortcut BYPASSES by design. Without this hook, the sentinel
+# accumulates "true" on recurring-only sessions and the per-goal encoding-quality
+# override never fires for them. We log + clear so the next non-recurring deep
+# goal doesn't inherit a stale signal (or worse, treat it as a fresh trigger).
+# force_tree_maintain (paired sentinel) is consumed independently by precheck
+# Phase 0-pre; only force_tree_encoding needs this bypass-consumer.
+FTE_VAL="$(bash "$SCRIPT_DIR/wm-read.sh" force_tree_encoding 2>/dev/null || echo null)"
+# wm-read returns the JSON-encoded value; "true" string vs JSON true. Match both.
+if [[ "$FTE_VAL" == '"true"' || "$FTE_VAL" == 'true' ]]; then
+    NOW_ISO="$(date +%Y-%m-%dT%H:%M:%S)"
+    # Journal a short observation so the bypass is auditable. journal-add.sh
+    # takes JSON on stdin (the argv form was silently failing).
+    printf '{"date":"%s","entry_type":"observation","goal_id":"%s","content":"recurring-close force_tree_encoding bypass-consume: sentinel was set by tree-encoding-drift-gate during state-update but Step 8 was skipped (recurring-close shortcut). force_tree_maintain backstops global tree maintenance; per-goal encoding override is logged here and sentinel cleared so non-recurring goals do not inherit stale signal."}' \
+        "$NOW_ISO" "$GOAL_ID" \
+        | bash "$SCRIPT_DIR/journal-add.sh" >/dev/null 2>&1 \
+        || echo "[recurring-close] WARN: force_tree_encoding bypass-journal-append failed (non-fatal)" >&2
+    # Clear sentinel — same semantics as aspirations-state-update SKILL.md Step 8.
+    echo '"false"' | bash "$SCRIPT_DIR/wm-set.sh" force_tree_encoding >/dev/null 2>&1 \
+        || echo "[recurring-close] WARN: force_tree_encoding clear failed (non-fatal — next iteration will re-clear)" >&2
+    echo "[recurring-close] force_tree_encoding bypass-consumed for recurring goal $GOAL_ID (cleared; per-goal encoding override n/a on recurring path)" >&2
+fi
+# ─── end force_tree_encoding bypass-consumer ───
+
+run_phase learning-gate    --phase learning-gate    "${COMMON[@]}" --outcome "$OUTCOME"
+run_phase productivity     --phase productivity-check
+
+echo "[recurring-close] phases: $PHASE_RESULTS" >&2
+
+# Source (b): the dispatch finished. Before  the counter block ran
+# unconditionally from here regardless of any phase's rc, so this assignment is
+# what keeps a verify-FAILED close advancing its counters exactly as it always
+# did. Without it, gating on source (a) alone would have been a silent behaviour
+# change on a path this goal never set out to touch.
+COUNTERS_OWED=1
 
 # Normal path: run it here, exactly where it always ran. The EXIT trap's call is
 # a no-op after this (COUNTERS_FINALIZED), so a completed run advances each

@@ -455,6 +455,53 @@ def test_a_pass_that_raises_still_releases_the_lease_and_advances_the_stamp(s3, 
     assert runner.run_pass(w.be, w.p, now=t0 + 60)["verdict"] == "not-due"
 
 
+def test_a_pass_that_raises_after_deleting_reports_what_it_deleted(writer_on):
+    """ (1): an exception out of composite_gc_apply after the deletes began read 'deleted 0 / run_id null' although the
+    run's receipt names what went. The backend now hangs the pass's progress on the exception; the runner must say it."""
+    gone = ["a/0." + "1" * 32 + ".jsonl", "b/0." + "2" * 32 + ".jsonl"]
+    boom = RuntimeError("the store went away")
+    boom.gc_progress = {"run_id": "R1", "deleted": gone, "skipped": {"c/0." + "3" * 32 + ".jsonl": "re-referenced"}}
+    be = _FakeBe(apply_result=boom, enum_results=[_enum()])
+    res = runner.run_pass(be, PATH, apply=True, now=NOW_I)
+    assert be.apply_calls == 1 and res["verdict"] == "error: RuntimeError"  # the control: the apply ran and raised
+    assert res["run_id"] == "R1" and res["deleted"] == gone and list(res["skipped"].values()) == ["re-referenced"]
+    assert any("pass failed: RuntimeError" in a and "it had deleted 2 object(s) in run R1" in a for a in res["anomalies"])
+    assert "deleted 2 orphan segment object(s) in run R1" in res["post"]["body"] and res["post"]["severity"] == "anomaly"
+    assert runner.summary(res)["deleted"] == 2
+
+
+def test_a_pass_that_raises_before_any_delete_keeps_the_old_wording_and_an_empty_result(writer_on):
+    plain = RuntimeError("the store went away")  # no gc_progress: the apply raised before the run's receipt existed
+    be = _FakeBe(apply_result=plain, enum_results=[_enum()])
+    res = runner.run_pass(be, PATH, apply=True, now=NOW_I)
+    assert res["verdict"] == "error: RuntimeError" and res["run_id"] is None and res["deleted"] == []
+    assert res["anomalies"] == ["pass failed: RuntimeError; any run archive it began is swept by the late restore"]
+
+
+def test_a_pass_that_fails_mid_delete_reports_what_it_deleted_end_to_end(s3, tmp_path, writer_on, gc_on):
+    w = _world(tmp_path, s3)
+    _publish(w.s3, w.key, _state((2, 100), (3, 50)), old_head=w.head2)  # a third commit: a second orphan
+    t0 = time.time()
+    assert runner.run_pass(w.be, w.p, now=t0)["would_delete"] == 0  # first sightings recorded, nothing aged yet
+    seen = []
+
+    def second_delete(kw):
+        seen.append(kw["Key"])
+        return len(seen) == 2
+
+    def boom(kw):
+        raise _client_error("InternalError", "DeleteObject")
+
+    w.tap.rule("delete_object", second_delete, boom, when="before")
+    res = runner.run_pass(w.be, w.p, apply=True, now=t0 + GRACE + 10)
+    assert len(seen) == 2 and res["verdict"] == "error: ClientError"  # the control: the second delete is the one that failed
+    assert len(res["deleted"]) == 1 and res["run_id"]  # not 'deleted 0 / run_id null'
+    receipt = json.loads(w.s3.get_object(Bucket=BUCKET, Key=comp.gc_receipt_key(ENV_ROOT, res["run_id"]))["Body"].read())
+    assert receipt["deleted"] == res["deleted"] and receipt["status"] == "stopped: ClientError"  # the report equals the receipt
+    assert not _present(w, res["deleted"][0])
+    assert "deleted 1 orphan segment object(s) in run %s" % res["run_id"] in res["post"]["body"]
+
+
 def test_an_unavailable_lease_table_is_an_anomaly_and_no_pass(monkeypatch, writer_on):
     be = _FakeBe(enum_results=[_enum()])
 
@@ -642,6 +689,31 @@ def test_a_run_with_no_receipt_is_skipped_and_one_failing_run_does_not_hide_the_
     assert [x for x in res["anomalies"] if a in x] == []  # no receipt: nothing was deleted, nothing to say
     assert [x for x in res["anomalies"] if "late-restore-failed" in x and b in x]
     assert res["post"]["severity"] == "anomaly"
+
+
+def test_a_late_restore_whose_archive_copy_is_gone_is_reported_not_skipped_as_no_receipt(s3, tmp_path, writer_on, gc_on):
+    """ (2): the run HAS a receipt, a late head names the deleted object, and the archive copy that would repair it has
+    vanished. The backend's NoSuchKey for that copy used to escape as the same ClientError a missing receipt raises, which the
+    runner skips as 'this run deleted nothing': the one case where an object is lost for good was reported as nothing."""
+    w = _world(tmp_path, s3)
+    t0 = time.time()
+    runner.run_pass(w.be, w.p, now=t0)
+    t1 = t0 + GRACE + 10
+    first = runner.run_pass(w.be, w.p, apply=True, now=t1)
+    assert first["deleted"] == [w.orphan] and first["run_id"]  # the control: the run deleted, so it has a receipt
+    run_id = first["run_id"]
+    archive_copy = comp.gc_archive_key(ENV_ROOT, run_id, REL, w.orphan)
+    w.s3.delete_object(Bucket=BUCKET, Key=archive_copy)
+    with pytest.raises(ClientError):
+        w.s3.get_object(Bucket=BUCKET, Key=archive_copy)  # the control: the copy is gone
+    late = comp.plan_write(w.head2, w.raw1)  # a head that commits late and names the deleted object
+    w.s3.put_object(Bucket=BUCKET, Key=w.key, Body=late.head, Metadata={codec.META_PLAIN_MD5: hashlib.md5(w.raw1).hexdigest()})
+    assert not _present(w, w.orphan)
+    res = runner.run_pass(w.be, w.p, now=t1 + runner.INTERVAL_S + 1)
+    assert res["late_restored"] == {} and not _present(w, w.orphan)  # nothing could be put back
+    failed = [a for a in res["anomalies"] if "late-restore-failed" in a and run_id in a]
+    assert failed and "archive copy" in failed[0] and w.orphan in failed[0]  # reported, with the object it cannot restore
+    assert res["post"]["severity"] == "anomaly" and run_id in res["post"]["body"]
 
 
 def test_an_archive_that_cannot_be_listed_is_an_anomaly_not_a_stop(writer_on):

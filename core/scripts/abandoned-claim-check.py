@@ -19,10 +19,12 @@ Because that second failure is the dangerous one, the wrapper passes
 `--authoritative` explicitly, and its ABSENCE zeroes every release. Report-only
 is always safe; releasing on a mirror read is not.
 
-The one read made here is keep-safe condition 5 (g-115-12932): the body-heartbeat
-carrier of each would-be-released claim's holder, read in-process through
-stranded-claim-sweep's own reader (`_carrier_reader`). It is a storage-backend
-read, not a subprocess, so the paragraph above still holds.
+The reads made here are holder carriers, for keep-safe condition 5 (g-115-12932)
+and for the dead-holder report (g-115-10920): the body-heartbeat carrier of each
+would-be-released claim's holder, and of each holder whose in-flight row still names
+its claim, read in-process through stranded-claim-sweep's own reader
+(`_carrier_reader`). It is a storage-backend read, not a subprocess, so the
+paragraph above still holds.
 
 Exit status is 0 on every path including findings — this is a report lane, and a
 non-zero would make the precheck battery treat a healthy detection as a stage
@@ -43,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _abandoned_claim import (  # noqa: E402
     DEFAULT_THRESHOLD_MINUTES,
     find_abandoned,
+    find_dead_holders,
 )
 
 
@@ -189,14 +192,22 @@ def main() -> int:
     # still prints but nothing can be released.
     authoritative = bool(args.authoritative and isinstance(team_state, dict))
 
+    now, reader = datetime.now(), _carrier_reader()
     report = find_abandoned(
         goals,
         team_state,
-        datetime.now(),
+        now,
         threshold_minutes=args.threshold_minutes,
         authoritative=authoritative,
-        carrier_reader=_carrier_reader(),
+        carrier_reader=reader,
     )
+    # The class find_abandoned cannot see (): a row still names a claim
+    # whose holder's carrier says it is gone. Report-only; nothing below acts on it.
+    report.update(find_dead_holders(
+        goals, team_state, now,
+        threshold_minutes=args.threshold_minutes,
+        carrier_reader=reader,
+    ))
     report["team_state_readable"] = isinstance(team_state, dict)
     report["goals_readable"] = bool(goals)
 
@@ -221,7 +232,10 @@ def main() -> int:
         f"releasable={report['releasable_count']} "
         f"carrier_held={report['carrier_held']} "
         f"threshold={report['threshold_minutes']:.0f}m "
-        f"authoritative={report['authoritative']}"
+        f"authoritative={report['authoritative']} "
+        f"dead_holder={report['dead_holder_count']} "
+        f"dead_holder_examined={report['dead_holder_examined']} "
+        f"dead_holder_unread={report['dead_holder_unread']}"
     )
 
     if not report["team_state_readable"]:
@@ -247,6 +261,26 @@ def main() -> int:
             print(f"             holder carrier: {_carrier_text(row['carrier'])}")
         if row["hold_reasons"]:
             print(f"             held because: {'; '.join(row['hold_reasons'])}")
+
+    # Never RELEASABLE and never in the marker: a release there must also clear the
+    # row, and a stale carrier is also what a live Body with a broken heartbeat
+    # writer reads (_abandoned_claim.py, THE SECOND CLASS).
+    for row in report["dead_holders"]:
+        age = "unknown" if row["age_minutes"] is None else f"{row['age_minutes']:.0f}m"
+        print(
+            f"  DEAD-HOLDER {row['goal_id']} claimed_by={row['claimed_by']} "
+            f"age={age} | {row['title']}"
+        )
+        print(
+            f"             holder carrier: {_carrier_text(row['carrier'])}; its "
+            f"in_flight_bodies row {row['claimed_by_sid'][:8]} still names the goal"
+        )
+        print(
+            "             a lead, not a finding: corroborate (diary rows after the "
+            "claim, board posts and the ref tip of that sid; rb-12958 steps 1-3, "
+            "rb-100338 legs) before `py -3 core/scripts/body-claims-release.py "
+            f"--agent {row['claimed_by']} --sid {row['claimed_by_sid']} --dry-run`"
+        )
 
     _emit_releasable(report)
     return 0

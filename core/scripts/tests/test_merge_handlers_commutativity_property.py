@@ -255,6 +255,22 @@ def _build_generic_yaml():
             _yaml_doc(order_doc), _yaml_doc(order_doc, reverse=True))
 
 
+def _build_readings_ledger():
+    """Dated-entry markdown ledger (): sides = one new entry each on a
+    shared base; orders = the same two entries appended in opposite orders. The
+    generic YAML fallback shape is refused by this handler on both sides, which
+    would leave the settle test calling it with None."""
+    base = ("# Ledger\n\nPreamble line.\n\n### 2026-07-01T00:00 (base)\n\n"
+            "a base body line long enough to count as the entry's own text\n")
+    ent_a = "### 2026-07-01T10:00 (a-side)\n\nbody of the a-side entry\n"
+    ent_b = "### 2026-07-02T10:00 (b-side)\n\nbody of the b-side entry\n"
+    side_a = f"{base}\n{ent_a}".encode()
+    side_b = f"{base}\n{ent_b}".encode()
+    order_a = f"{base}\n{ent_a}\n{ent_b}".encode()
+    order_b = f"{base}\n{ent_b}\n{ent_a}".encode()
+    return side_a, side_b, order_a, order_b
+
+
 # fn.__name__ -> builder. Unknown future handlers fall back by extension —
 # the property assertions are shape-independent, so generic inputs still
 # exercise commutativity on whatever fallback path the handler takes.
@@ -276,6 +292,7 @@ _BUILDERS_BY_FN = {
     "merge_aspirations_meta": _build_meta_json,
     "merge_pipeline_meta": _build_meta_json,
     "merge_append_only_jsonl": _build_generic_jsonl,
+    "merge_readings_ledger": _build_readings_ledger,
 }
 
 

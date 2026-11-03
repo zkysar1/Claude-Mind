@@ -127,6 +127,24 @@ os.environ.pop("TREE_RETRIEVAL_SPOOLED", None)
 # setting must not decide what a hermetic test observes.
 os.environ.pop("RETRIEVAL_TRACE_SEGMENTED", None)
 
+# The own-cloud lock lease () is a PER-BOX flag too: its kill switch,
+# MIND_LOCK_LEASE_RENEW, is read on every acquire, and a lock taken on an own-cloud
+# backend starts a renewal thread that lives until release, the owner thread's end or a
+# 240 s cap. Existing tests take a lock on a moto-backed backend and walk away from it
+# (test_owncloud_backend, test_lock_stale_break_g115_8536), so the renewer outlived its
+# test and renewed, or spoke into the stderr of, a LATER test's row at the same key:
+# measured, a "[lock-lease] lost" line inside
+# test_a_slow_call_inside_its_timeout_holds_the_lock_to_completion in a combined run.
+# Pin it OFF for the session so a hermetic test sees the pre-lease behaviour its
+# assertions were written against (rb-6010); the lease tests opt in with
+# monkeypatch.setenv(lock_lease.ENV_ENABLE, "1") (test_owncloud_lock_lease_g115_11695).
+# Same shape as the pins above: the box's live setting must not decide what a hermetic
+# test observes. A literal, not lock_lease.ENV_ENABLE: conftest keeps product imports
+# out of collection, so test_lock_lease_g115_11695 pins this name to the constant.
+# REACH: pytest-collected files only; run-invisible-suites.sh carries the mirror export
+# (guard-4269).
+os.environ["MIND_LOCK_LEASE_RENEW"] = "0"
+
 # Hermetic embedding index (). Sibling of the STORAGE_BACKEND pin
 # above and for the same reason: a test can redirect the STORE to a tmp path,
 # but retrieve.py's `_embedding_blend` calls `cosine_scores(query)` with no

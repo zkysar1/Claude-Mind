@@ -5242,11 +5242,15 @@ do_productivity_check() {
     # per-agent WM slot, and not a synced world/ file (a read-through cache with
     # merge semantics is the defect, not the fix).
     #
-    # Returns immediately: it decides, claims, and spawns the actual snapshot
-    # DETACHED, so a multi-minute walk+compress+upload never becomes the loop's
-    # iteration time. Fail-open like its neighbours. On any non-ok verdict the
-    # run files an Investigate — 's verification required exactly that,
-    # and retiring the goal moves the obligation rather than dropping it.
+    # Returns immediately in the normal case: it decides, claims, and spawns the
+    # actual snapshot DETACHED, so a multi-minute walk+compress+upload never
+    # becomes the loop's iteration time. The object-store calls it makes can
+    # stall, so it carries its own wall-clock ceiling (TICK_DEADLINE_S in the
+    # script, ): past it the tick is skipped with one line in
+    # iteration-close-stderr.log and the close moves on. Fail-open like its
+    # neighbours. On any non-ok verdict the run files an Investigate —
+    # 's verification required exactly that, and retiring the goal
+    # moves the obligation rather than dropping it.
     python3 "$(_winpath "$SCRIPT_DIR/cold-snapshot-tick.py")" --tick \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 

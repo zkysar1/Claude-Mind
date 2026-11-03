@@ -64,9 +64,10 @@ class _Prover:
         return self.verdicts.get(base, {"proven": True, "commit": base[:9]})
 
 
-def _eval(rows, *, meta=COMPLETE, prover=None, closed=CLOSED):
+def _eval(rows, *, meta=COMPLETE, prover=None, closed=CLOSED, retired=None):
     prover = prover or _Prover()
-    return scc.evaluate_bodies(rows, meta, NOW, prover, closed), prover
+    return scc.evaluate_bodies(rows, meta, NOW, prover, closed,
+                               retired_hosts=retired), prover
 
 
 # --- the verdict -------------------------------------------------------------
@@ -239,12 +240,13 @@ def test_main_base_is_judged_by_the_roster_predicate_at_its_own_commit(monkeypat
 
 
 # --- the wiring --------------------------------------------------------------
-def _wire(monkeypatch, *, carriers, local_ok=True, base_proven=True):
+def _wire(monkeypatch, *, carriers, local_ok=True, base_proven=True, team_extra=None):
     monkeypatch.setattr(scc, "_fetch_origin_main", lambda: True)
     monkeypatch.setattr(scc, "_fetch_worker_refs", lambda: True)
     monkeypatch.setattr(scc, "_head_commit", lambda: "deadbee")
     monkeypatch.setattr(scc, "_read_team_state", lambda: (
-        {"agent_status": {"alpha": {"last_active": "2026-10-04T17:00:00"}}}, None))
+        {"agent_status": {"alpha": {"last_active": "2026-10-04T17:00:00"}},
+         **(team_extra or {})}, None))
     monkeypatch.setattr(scc, "derive_proof", lambda *a, **k: {
         "proven": True, "commit": "abc", "committed_at": "2026-10-04T00:00:00", "age_days": 0.1})
     monkeypatch.setattr(scc, "_local_report", lambda *a, **k: {
@@ -312,6 +314,197 @@ def test_the_lane_never_masks_a_broader_failure(monkeypatch, capsys):
     assert rc == 2 and out["verdict"] == "UNSAFE"
     assert out["reason"] == "local_box_not_reader_capable"       # not relabelled
     assert out["per_body"]["all_proven"] is False                # but still reported
+
+
+# --- a host with no live Body is not an absent host () -------------------
+STALE = 7 * 60          # minutes: just past the 6 h window
+
+
+def test_a_dormant_host_with_no_main_base_blocks_and_is_named():
+    """The defect: the window skipped every carrier older than it, so a host that
+    went quiet added no live Body and no unproven row, and the lane read all_proven
+    while that box held a checkout nobody had proved."""
+    rows = [_row("s1" * 4, host="box-1"),
+            _row("d0d0d0d0", agent="zeta", host="box-dormant", minutes_ago=STALE, base=None)]
+    out, _ = _eval(rows)
+    assert out["all_proven"] is False
+    assert out["reason"] == "dormant_host_unproven"
+    assert (out["bodies_live"], out["bodies_proven"], out["stale_skipped"]) == (1, 1, 1)
+    assert (out["dormant_hosts"], out["dormant_proven"]) == (1, 0)
+    (who,) = out["unproven"]
+    assert (who["agent"], who["host"], who["sid"]) == ("zeta", "box-dormant", "d0d0d0d0")
+    assert who["dormant"] is True and who["reason"] == "no_main_base"
+    assert who["age_min"] == STALE
+
+
+def test_a_dormant_host_whose_newest_base_proves_stays_proven_through_the_predicate():
+    rows = [_row("s1" * 4), _row("d1d1d1d1", host="box-2", minutes_ago=STALE, base=BASE_B)]
+    out, prover = _eval(rows)
+    assert out["all_proven"] is True and out["reason"] is None
+    assert out["unproven"] == []
+    assert (out["dormant_hosts"], out["dormant_proven"]) == (1, 1)
+    assert sorted(prover.calls) == [BASE_A, BASE_B]     # judged by the predicate, not waved through
+
+
+def test_a_dormant_host_whose_base_fails_the_predicate_carries_its_reason():
+    prover = _Prover({BASE_B: {"proven": False, "reason": "iteration_commit_stale",
+                               "commit": BASE_B[:9]}})
+    rows = [_row("s1" * 4), _row("d2d2d2d2", host="box-2", minutes_ago=STALE, base=BASE_B)]
+    out, _ = _eval(rows, prover=prover)
+    assert out["reason"] == "dormant_host_unproven"
+    (who,) = out["unproven"]
+    assert (who["host"], who["reason"], who["main_base"]) == (
+        "box-2", "iteration_commit_stale", BASE_B[:9])
+    assert who["dormant"] is True
+
+
+def test_a_dormant_host_is_judged_by_its_newest_carrier_whatever_the_row_order():
+    older_empty = _row("o1o1o1o1", host="box-2", minutes_ago=30 * 60, base=None)
+    newer_proven = _row("n1n1n1n1", host="box-2", minutes_ago=STALE, base=BASE_B)
+    for tail in ([older_empty, newer_proven], [newer_proven, older_empty]):
+        out, prover = _eval([_row("s1" * 4)] + tail)
+        assert out["all_proven"] is True, tail
+        assert (out["dormant_hosts"], out["dormant_proven"]) == (1, 1)
+        assert BASE_B in prover.calls
+    # The other way round, the newest is the empty one and it decides.
+    older_ok = _row("o2o2o2o2", host="box-2", minutes_ago=30 * 60, base=BASE_B)
+    newer_empty = _row("n2n2n2n2", host="box-2", minutes_ago=STALE, base=None)
+    out, _ = _eval([_row("s1" * 4), older_ok, newer_empty])
+    assert out["reason"] == "dormant_host_unproven"
+    assert [u["sid"] for u in out["unproven"]] == ["n2n2n2n2"]
+
+
+def test_a_host_with_a_live_body_is_spoken_for_by_it():
+    """Its stale and closed carriers are residue of earlier sessions on the same
+    checkout, so they are not judged (the stale-carrier pin above, host-wise). The
+    closed one is NEWER than the live Body's carrier, so the host's newest carrier
+    is the closed one and only the live-host skip keeps it out of the judgement."""
+    rows = [_row("s1" * 4, host="box-1", minutes_ago=5),
+            _row("o0o0o0o0", host="box-1", minutes_ago=STALE, base=None),
+            _row("c0c0c0c0", host="box-1", state="merged", minutes_ago=1, base=None)]
+    out, _ = _eval(rows)
+    assert out["all_proven"] is True
+    assert (out["dormant_hosts"], out["stale_skipped"], out["closed_skipped"]) == (0, 1, 1)
+
+
+def test_a_host_whose_only_carrier_is_closed_is_judged_whatever_its_age():
+    """A host's verdict must not flip because its last carrier crossed the window."""
+    for minutes_ago in (10, STALE, 30 * 60):
+        rows = [_row("s1" * 4), _row("cl0cl0cl", host="box-2", state="merged",
+                                     minutes_ago=minutes_ago, base=None)]
+        out, _ = _eval(rows)
+        assert out["reason"] == "dormant_host_unproven", minutes_ago
+        assert out["unproven"][0]["body_state"] == "merged", minutes_ago
+
+
+def test_a_carrier_that_names_no_host_is_its_own_host_and_cannot_be_retired():
+    never = {"unknown": NOW + timedelta(days=1), "": NOW + timedelta(days=1)}
+    for label, host in (("none", None), ("blank", "  "), ("unknown", "unknown"),
+                        ("padded caps", " UNKNOWN ")):
+        rows = [_row("s1" * 4),
+                _row("u1u1u1u1", host=host, minutes_ago=STALE, base=None),
+                _row("u2u2u2u2", host=host, minutes_ago=STALE + 60, base=None)]
+        out, _ = _eval(rows, retired=never)
+        assert out["dormant_hosts"] == 2, label       # two nameless carriers are two hosts, not a pool
+        assert [u["sid"] for u in out["unproven"]] == ["u1u1u1u1", "u2u2u2u2"], label
+        assert out["retired_hosts_skipped"] == [], label
+
+
+def test_a_live_unproven_body_outranks_a_dormant_host_in_the_reason_and_both_are_named():
+    rows = [_row("s1" * 4), _row("s2" * 4, host="box-9", base=None),
+            _row("d5d5d5d5", host="box-2", minutes_ago=STALE, base=None)]
+    out, _ = _eval(rows)
+    assert out["reason"] == "per_body_reader_unproven"
+    assert [u.get("dormant", False) for u in out["unproven"]] == [False, True]
+
+
+def test_no_live_body_keeps_its_own_reason_but_still_names_a_dormant_host():
+    out, _ = _eval([_row("d6d6d6d6", host="box-2", minutes_ago=STALE, base=None)])
+    assert out["all_proven"] is False and out["reason"] == "no_live_bodies"
+    assert out["unproven"][0]["host"] == "box-2"
+
+
+# --- the retired-host path -------------------------------------------------------------
+def test_a_retired_host_stays_proven_and_its_base_is_never_asked_about():
+    rows = [_row("s1" * 4), _row("d3d3d3d3", host="box-gone", minutes_ago=STALE, base=BASE_B)]
+    prover = _Prover({BASE_B: {"proven": False, "reason": "seam_not_ancestor",
+                               "commit": BASE_B[:9]}})
+    blocked, _ = _eval(rows, prover=prover)            # positive control: no marker, it blocks
+    assert blocked["reason"] == "dormant_host_unproven"
+    prover = _Prover({BASE_B: {"proven": False, "reason": "seam_not_ancestor",
+                               "commit": BASE_B[:9]}})
+    out, prover = _eval(rows, prover=prover,
+                        retired={"box-gone": NOW - timedelta(minutes=STALE - 60)})
+    assert out["all_proven"] is True and out["unproven"] == []
+    assert out["retired_hosts_skipped"] == ["box-gone"] and out["dormant_hosts"] == 0
+    assert BASE_B not in prover.calls
+
+
+def test_a_host_that_published_after_it_was_marked_retired_is_judged_again():
+    rows = [_row("s1" * 4), _row("d4d4d4d4", host="box-back", minutes_ago=STALE, base=None)]
+    out, _ = _eval(rows, retired={"box-back": NOW - timedelta(minutes=STALE + 60)})
+    assert out["reason"] == "dormant_host_unproven"
+    assert out["unproven"][0]["retired_marker_voided"] is True
+    assert out["retired_hosts_skipped"] == []
+
+
+def test_a_live_body_on_a_retired_host_is_always_judged():
+    out, _ = _eval([_row("s1" * 4, host="box-gone", base=None)],
+                   retired={"box-gone": NOW + timedelta(days=1)})
+    assert out["reason"] == "per_body_reader_unproven"
+    assert out["retired_hosts_skipped"] == []
+
+
+def test_retired_hosts_reads_only_well_formed_records_and_the_newest_wins():
+    ts = {"retired_hosts": [
+        {"host": " box-a ", "retired_at": "2026-10-01T00:00:00", "reason": "x"},
+        {"host": "box-a", "retired_at": "2026-10-03T00:00:00"},        # newer wins
+        {"host": "box-b"},                                              # no retired_at
+        {"host": "box-c", "retired_at": "yesterday"},                   # unparseable
+        {"retired_at": "2026-10-01T00:00:00"},                          # no host
+        {"host": "", "retired_at": "2026-10-01T00:00:00"},
+        {"host": 7, "retired_at": "2026-10-01T00:00:00"},
+        "box-d", None, 3]}
+    assert scc._retired_hosts(ts) == {"box-a": datetime(2026, 10, 3)}
+    for bad in ({}, {"retired_hosts": None}, {"retired_hosts": "box-a"},
+                {"retired_hosts": {"host": "box-a", "retired_at": "2026-10-01T00:00:00"}},
+                None, []):
+        assert scc._retired_hosts(bad) == {}, bad
+
+
+# --- the wiring: the verdict follows the dormant host and the team-state list ----------
+def _dormant_carriers():
+    return [_fresh("s1" * 4), _row("d7d7d7d7", host="box-dormant", minutes_ago=STALE, base=None)]
+
+
+def test_cmd_check_is_unsafe_when_a_host_with_no_live_body_has_not_published_a_base(
+        monkeypatch, capsys):
+    """Fails if the dormant judgement or its call site is removed, with every pure
+    test above still green."""
+    _wire(monkeypatch, carriers=_dormant_carriers())
+    rc, out = _run(capsys, dict(scc.STORES["composite"]))
+    assert rc == 2 and out["verdict"] == "UNSAFE" and out["reason"] == "dormant_host_unproven"
+    (who,) = out["per_body"]["unproven"]
+    assert who["host"] == "box-dormant" and who["dormant"] is True
+    assert "retired_hosts" in out["guidance"]        # the way out is named where an operator reads it
+
+
+def test_cmd_check_reads_the_retired_hosts_list_from_the_team_state_it_already_read(
+        monkeypatch, capsys):
+    record = {"host": "box-dormant", "retired_at": "2026-10-05T00:00:00", "reason": "decommissioned"}
+    _wire(monkeypatch, carriers=_dormant_carriers(), team_extra={"retired_hosts": [record]})
+    rc, out = _run(capsys, dict(scc.STORES["composite"]))
+    assert rc == 0 and out["verdict"] == "SAFE"
+    assert out["per_body"]["retired_hosts_skipped"] == ["box-dormant"]
+
+
+def test_cmd_check_a_malformed_retired_hosts_field_exempts_nothing(monkeypatch, capsys):
+    for bad in ("box-dormant",
+                {"host": "box-dormant", "retired_at": "2026-10-05T00:00:00"},
+                [{"host": "box-dormant"}], [None, 3]):
+        _wire(monkeypatch, carriers=_dormant_carriers(), team_extra={"retired_hosts": bad})
+        rc, out = _run(capsys, dict(scc.STORES["composite"]))
+        assert rc == 2 and out["reason"] == "dormant_host_unproven", bad
 
 
 def test_only_the_entries_that_chose_the_lane_opt_in():

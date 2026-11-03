@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import __version__
 from . import lifecycle
-from .server import Server
+from .server import Server, drain_seconds
 
 # Stale spawn-lock TTL. If a crashed previous spawn left the lock file behind,
 # any spawn attempt older than this is treated as dead and the file is reused.
@@ -1073,7 +1073,10 @@ def main(argv=None) -> int:
                   f"shutting down", file=sys.stderr)
             break
     server.stop()
-    server_thread.join(timeout=5.0)
+    # The server thread's finally drains requests still being served (up to
+    # drain_seconds(), ) before it clears the files; the 5 s is the
+    # unchanged allowance for the rest of that finally.
+    server_thread.join(timeout=drain_seconds() + 5.0)
     return 0
 
 

@@ -1927,12 +1927,52 @@ def test_handler_registry_field_merge_basenames():
     assert cm.merge_handler_for("world/aspirations-meta.json") is cm.merge_aspirations_meta
     # basename resolution ignores directory + agent-store path
     assert cm.merge_handler_for("agents/alpha/aspirations-meta.json") is cm.merge_aspirations_meta
+    # the per-session cadence marker (); the daily ledgers beside it keep
+    # their own handler and the one-time .calibrated marker stays unregistered
+    assert cm.merge_handler_for("agents/alpha/health/.last-check") is cm.merge_last_check_marker
+    assert cm.merge_handler_for("agents/alpha/health/2026-01-01.jsonl") is cm.merge_append_only_jsonl
+    assert cm.merge_handler_for("agents/alpha/health/.calibrated") is None
     # _tree.yaml is NOW registered — -c wired merge_tree (node reconcile
     # a/b + top-level assembly c). Lock the binding so an accidental removal
     # re-opens the ~1140-node tree's both-diverged freeze, and so a future edit
     # can't silently swap it for the wrong (flat) handler.
     assert cm.merge_handler_for("world/knowledge/tree/_tree.yaml") is cm.merge_tree
     assert cm.merge_handler_for("_tree.yaml") is cm.merge_tree  # basename resolution
+
+
+# --- agents/<agent>/health/.last-check cadence marker () ---------
+def test_merge_last_check_marker_takes_numeric_max_with_writer_exact_bytes():
+    # the incident's shape (3c3c921bac): base 123, sides 134 and 135
+    assert cm.merge_last_check_marker(b"135", b"134") == b"135"
+    assert cm.merge_last_check_marker(b"134", b"135") == b"135"
+    # numeric, not lexicographic: b"9" > b"10" as bytes
+    assert cm.merge_last_check_marker(b"9", b"10") == b"10"
+    assert cm.merge_last_check_marker(b"10", b"9") == b"10"
+    # the writer stores str(iteration) with no newline (rb-12974): a hand-edited
+    # side carrying whitespace or a leading zero must not leak into the merge
+    assert cm.merge_last_check_marker(b"7\n", b"6") == b"7"
+    assert cm.merge_last_check_marker(b"6", b" 7\r\n") == b"7"
+    assert cm.merge_last_check_marker(b"007", b"7") == b"7"
+
+
+def test_merge_last_check_marker_garbage_side_yields_to_the_integer():
+    assert cm.merge_last_check_marker(b"", b"42") == b"42"
+    assert cm.merge_last_check_marker(b"not-a-number", b"42") == b"42"
+    assert cm.merge_last_check_marker(b"\xff\xfe", b"42") == b"42"
+    # neither side parses: the larger bytes win, in either argument order
+    assert cm.merge_last_check_marker(b"aaa", b"bbb") == b"bbb"
+    assert cm.merge_last_check_marker(b"bbb", b"aaa") == b"bbb"
+
+
+def test_merge_last_check_marker_is_commutative_and_idempotent():
+    samples = [b"0", b"9", b"10", b"123", b"135", b"007", b"", b"x", b"1.5", b"\xff\xfe"]
+    for a in samples:
+        for b in samples:
+            m = cm.merge_last_check_marker(a, b)
+            assert m == cm.merge_last_check_marker(b, a), (a, b)
+            # re-merging the result with either input changes nothing
+            assert cm.merge_last_check_marker(m, a) == m, (a, b)
+            assert cm.merge_last_check_marker(m, b) == m, (a, b)
 
 
 # --- _tree.yaml per-node field reconcile (-a) ----------------------

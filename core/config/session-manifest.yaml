@@ -1129,6 +1129,14 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  - file: always-run-lane-state.json
+    purpose: per-BOX always-run-lane yield streak (consecutive, last, last_top, ts) — how many selections in a row a lane pin displaced a HIGH reducer-only top (g-115-12962). machine_local for drain-lane-state.json's reason — two boxes' selection counters have no merged meaning, and never being pushed means it cannot diverge into a both-diverged wedge (rb-12767).
+    writer: always-run-lane.py (--advance, passed only by aspirations-select Phase 2.03)
+    recovery_action: clear
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
   - file: pending-deploys.yaml
     purpose: in-flight deploy tracking consumed across sessions by the stop-hook pending-deploys gate. Product-delivery state — a permanent wedge here silently freezes deploy tracking with no healing path, which is why it is continuity rather than ephemeral.
     writer: iteration-close.sh / deploy-detect-hook.sh / deploy-verify.sh

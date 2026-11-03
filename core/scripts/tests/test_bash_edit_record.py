@@ -95,7 +95,7 @@ def _setup_repo(tmp: Path, agents=("alpha", "zeta")) -> Path:
     core_scripts = repo / "core" / "scripts"
     core_scripts.mkdir(parents=True)
     (repo / ".claude").mkdir()
-    for fname in ("bash-edit-record.sh", "bash-edit-record.py", "_paths.sh", "_bash_inflight.py", "_edit_record_skip.py"):
+    for fname in ("bash-edit-record.sh", "bash-edit-record.py", "_bash_edit_record.py", "_paths.sh", "_bash_inflight.py", "_edit_record_skip.py"):
         dst = core_scripts / fname
         dst.write_bytes((CORE_SCRIPTS / fname).read_bytes())
         dst.chmod(0o755)

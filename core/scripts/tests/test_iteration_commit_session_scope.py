@@ -432,7 +432,7 @@ def test_end_to_end_recorder_then_commit_in_the_incident_shape():
         repo = _setup_repo(tmp)
         shim = _shim_iteration_commit(tmp)
         core_scripts = repo / "core" / "scripts"
-        for fname in ("bash-edit-record.sh", "bash-edit-record.py", "_paths.sh", "_bash_inflight.py"):
+        for fname in ("bash-edit-record.sh", "bash-edit-record.py", "_bash_edit_record.py", "_paths.sh", "_bash_inflight.py"):
             (core_scripts / fname).write_bytes((CORE_SCRIPTS / fname).read_bytes())
             (core_scripts / fname).chmod(0o755)
         shim_dir = core_scripts / ".python-shim"
@@ -564,7 +564,7 @@ def _setup_recorder_repo(tmp: Path) -> Path:
     core_scripts = repo / "core" / "scripts"
     core_scripts.mkdir(parents=True)
     (repo / ".claude").mkdir()
-    for fname in ("uncommitted-edits-record.sh", "bash-edit-record.sh", "bash-edit-record.py", "_paths.sh",
+    for fname in ("uncommitted-edits-record.sh", "bash-edit-record.sh", "bash-edit-record.py", "_bash_edit_record.py", "_paths.sh",
                   "_python_launcher.sh", "_hook_stdin.sh", "_bash_inflight.py"):
         dst = core_scripts / fname
         dst.write_bytes((CORE_SCRIPTS / fname).read_bytes())

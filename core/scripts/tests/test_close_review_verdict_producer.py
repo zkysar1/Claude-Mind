@@ -307,11 +307,12 @@ def test_route_command_calls_the_shared_writer_with_the_findings():
 
     `goal-field-append.sh` owns the CAS read-modify-write for goal text fields;
     a hand-rolled append here would be a copy that drifts silently when that
-    writer changes. So what is pinned is the CALL.
+    writer changes. So what is pinned is the CALL, with the note in a value
+    file and never in argv (g-115-13071).
     """
     m = _producer_module()
-    cmd = m.route_command("g-1-1", "world", "peer-bravo",
-                          ["source-fidelity: asp-4401 absent"])
+    findings = ["source-fidelity: asp-4401 absent"]
+    cmd = m.route_command("g-1-1", "world", findings, "C:/tmp/note.txt")
     from _runtime_bash import BASH
     assert cmd[0] == BASH and Path(cmd[0]).is_absolute(), (
         "bash must be the canonical absolute binary, never a bare argv[0] nor "
@@ -320,8 +321,10 @@ def test_route_command_calls_the_shared_writer_with_the_findings():
     assert cmd[2:5] == ["--source", "world", "g-1-1"]
     assert cmd[5] == "progress_note"
     assert cmd[6].startswith("close-review-reject:")
-    assert "asp-4401" in cmd[7] and "peer-bravo" in cmd[7]
-    assert "blocked until" in cmd[7], "the note must say the close is blocked"
+    assert cmd[7:] == ["--value-file", "C:/tmp/note.txt"]
+    text = m.route_text("peer-bravo", findings)
+    assert "asp-4401" in text and "peer-bravo" in text
+    assert "blocked until" in text, "the note must say the close is blocked"
 
 
 def test_routed_note_never_opens_with_a_JSON_opener():
@@ -331,8 +334,50 @@ def test_routed_note_never_opens_with_a_JSON_opener():
     (measured on g-115-10935, 2026-09-26: pre_len 0, rc=5, verdict unrouted)."""
     m = _producer_module()
     for verdict in ("REJECT", "APPROVE_WITH_NOTES"):
-        text = m.route_command("g-1-1", "world", "peer-bravo", ["x"], verdict)[7]
+        text = m.route_text("peer-bravo", ["x"], verdict)
         assert text[:1] not in ("{", "["), (verdict, text[:40])
+
+
+def test_a_long_note_with_backslash_pairs_reaches_the_writer_whole(tmp_path, monkeypatch):
+    """ F11. The note used to ride as the last argv element. On
+    Windows an argument holding whitespace is cut to 8,186 characters on its way
+    into bash, and a backslash pair in it collapses to one, both with rc 0.
+    Measured 2026-11-01: a 13,298-character REJECT reached its goal as its first
+    8,186 characters while 'findings routed' printed.
+
+    The writer is a stand-in that records the note it received, run through the
+    real bash, so the hop is the one production crosses. It reads the note
+    wherever it arrives, so a note moved back into argv is compared too."""
+    m = _producer_module()
+    out = tmp_path / "received.txt"
+    (tmp_path / "goal-field-append.sh").write_text(
+        "# Stand-in for the writer: record the note this call carried, nothing else.\n"
+        "while [ $# -gt 0 ]; do\n"
+        '  if [ "$1" = --value-file ]; then cat "$2" > "$OUT"; exit 0; fi\n'
+        '  last="$1"; shift\n'
+        "done\n"
+        'printf %s "$last" > "$OUT"\n', encoding="utf-8", newline="\n")
+    monkeypatch.setattr(m, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setenv("OUT", out.as_posix())
+    findings = [rf"F{i}: \\srv\share\notes — not C:\Users\peer " + "x" * 120
+                for i in range(80)]
+    text = m.route_text("peer", findings)
+    assert len(text) > 8186 and "\\\\" in text, "the note must carry both conditions"
+    assert m.route_findings("g-9-9", "world", "peer", findings) is True
+    assert out.read_text(encoding="utf-8") == text
+
+
+def test_the_writer_path_reaches_bash_in_posix_form(monkeypatch):
+    """ T7. bash strips the backslashes of a str(WindowsPath)
+    (guard-581), so the writer's path must reach it with forward slashes. A
+    SCRIPT_DIR shaped like a Windows checkout makes a backslash path fail here on
+    every platform; on Linux the tests above only ever see a POSIX path."""
+    from pathlib import PureWindowsPath
+    m = _producer_module()
+    monkeypatch.setattr(m, "SCRIPT_DIR",
+                        PureWindowsPath(r"C:\Users\peer\mind-repo\core\scripts"))
+    cmd = m.route_command("g-1-1", "world", ["x"], "C:/tmp/note.txt")
+    assert cmd[1] == "C:/Users/peer/mind-repo/core/scripts/goal-field-append.sh"
 
 
 def test_the_marker_lets_a_RE_review_through_but_not_a_repeat():
@@ -442,7 +487,9 @@ def _fake_append(notes: dict, calls: list, fail_first: int):
         calls.append(cmd)
         if len(calls) <= fail_first:
             return subprocess.CompletedProcess(cmd, 6, "", LOCK_STDERR)
-        goal, marker, text = cmd[4], cmd[6], cmd[7]
+        goal, marker = cmd[4], cmd[6]
+        assert cmd[7] == "--value-file", cmd[7:]
+        text = Path(cmd[8]).read_text(encoding="utf-8")
         if marker not in notes.get(goal, ""):
             notes[goal] = notes.get(goal, "") + f"\n[{marker}]\n{text}"
         return subprocess.CompletedProcess(cmd, 0, "{}", "")

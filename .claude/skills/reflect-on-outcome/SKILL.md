@@ -1223,10 +1223,9 @@ If YES:
   Bash: bash core/scripts/forge-gate-check.sh {gap.id}
   IF exit code == 0:
 
-    # Check no pending forge goal already exists for this gap
-    Bash: load-aspirations-compact.sh → IF path returned: Read it
-    (compact data has IDs, titles, args — no descriptions/verification)
-    Search all goals for args containing this gap's ID → if found, skip
+    # Check no forge goal exists for this gap (live store, not the bounded compact summary, g-115-6720)
+    Bash: aspirations-query.sh --goal-field origin_signal "idea:forge-ready-{gap.id}" --goal-status pending,in-progress,blocked,candidate
+    IF it returns a goal → skip
 
     Determine target_aspiration_id as sq-013 step 2: current aspiration if it accepts
       new goals → an active one with matching category → /create-aspiration from-self
@@ -1592,17 +1591,13 @@ IF execution revealed a technique, shortcut, or optimization that could benefit
 
 # ── Create goals with dedup guard ─────────────────────────────────
 IF len(goals_to_create) > 0:
-    # Dedup: scan goal titles to avoid duplicates (same pattern as Step 8.5)
-    Bash: load-aspirations-compact.sh → IF path returned: Read it
-    (compact data has IDs, titles, statuses — no descriptions/verification)
-    active_titles = extract goal titles with status pending/in-progress from ALL aspirations
-    # Also check completed siblings — a finished goal in the same aspiration may have already addressed this
     parent_asp = goal's parent aspiration
-    sibling_completed_titles = extract goal titles with status completed from parent_asp ONLY
-    dedup_titles = active_titles + sibling_completed_titles
 
     FOR EACH new_goal in goals_to_create:
-        IF similar title already exists in dedup_titles:
+        # Dedup: live store, any status; not the bounded compact summary (g-115-6720)
+        Bash: aspirations-query.sh --title-contains "<2-3 tokens of new_goal.title>"
+        Bash: the same query with --description-contains "<differently worded tokens>"
+        IF either returns a goal covering the same work:
             Output: "▸ Exec reflection: {new_goal.type} goal already exists — skipped"
             continue
 

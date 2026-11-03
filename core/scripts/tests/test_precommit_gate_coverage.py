@@ -65,6 +65,8 @@ EXPECTED = {
     # and test_framework_origin_policy.py respectively.
     "check-repo-root-entries":         '$PY "$REPO/core/scripts/check-repo-root-entries.py" "$REPO"',
     "check-framework-origin-writes":   '$PY "$REPO/core/scripts/check-framework-origin-writes.py" "$REPO"',
+    # Gate 17 (): covered by test_check_tree_index_parses.py.
+    "check-tree-index-parses":         '$PY "$REPO/core/scripts/check-tree-index-parses.py" --staged --repo "$REPO"',
 }
 
 # Gates with NO test that exercises them. Measured 2026-08-29 with the corrected

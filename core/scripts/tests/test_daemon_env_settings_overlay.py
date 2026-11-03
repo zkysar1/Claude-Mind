@@ -67,7 +67,7 @@ SCRUBBED_EXACT = {
     "STORAGE_S3_BUCKET", "STORAGE_S3_ENDPOINT_URL", "STORAGE_DDB_SESSIONS_TABLE",
     "STORAGE_DDB_LOCK_TABLE", "ENVIRONMENT_ID", "MACHINE_ID", "MACHINE_MULTI",
     "OWNCLOUD_SYNC_INTERVAL", "OWNCLOUD_CACHE_TTL", "MIND_API_TOKEN",
-    "MIND_API_BIND", "MIND_API_PORT",
+    "MIND_API_BIND", "MIND_API_PORT", "AYO_OPERATOR_KEY",
 }
 
 
@@ -85,7 +85,8 @@ def _helper_path() -> Path:
 
 
 def _is_scrubbed(key: str) -> bool:
-    return key.startswith(("PYTEST_", "MOTO_")) or key in SCRUBBED_EXACT
+    return (key.startswith(("PYTEST_", "MOTO_")) or key.endswith("_OPERATOR_KEY")
+            or key in SCRUBBED_EXACT)
 
 
 def _base_env(drop=()) -> dict:
@@ -264,7 +265,12 @@ def test_scrubbed_set_matches_helper():
     key, in both directions — otherwise a drift silently weakens the tests."""
     probe = sorted(SCRUBBED_EXACT) + ["PYTEST_X", "MOTO_Y", "FEATURE_ALPHA",
                                       "BOARD_SEGMENTED_CHANNELS", "WORLD_PATH",
-                                      "RUNTIME_DIR", "TZ"]
+                                      "RUNTIME_DIR", "TZ",
+                                      # the credential suffix glob: any prefix is
+                                      # scrubbed, a lookalike is not
+                                      "ZZZ_OPERATOR_KEY", "_OPERATOR_KEY",
+                                      "OPERATOR_KEY", "AYO_OPERATOR_KEYS",
+                                      "AYO_OPERATOR_KEY_FILE", "ayo_operator_key"]
     script = (
         f'source "{_to_bash_path(_helper_path())}"\n'
         'for k in "$@"; do if daemon_env_key_is_scrubbed "$k"; then echo "$k"; fi; done\n'

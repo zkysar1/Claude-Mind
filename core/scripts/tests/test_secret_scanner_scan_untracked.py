@@ -96,7 +96,9 @@ class Box:
         return log.read_text().splitlines() if log.exists() else []
 
     # -- run ----------------------------------------------------------------
-    def scan(self, *, cwd=None, script=None, backend="own-cloud", env_extra=None):
+    def scan(self, *, cwd=None, script=None, backend="own-cloud", env_extra=None, raw=False):
+        # raw=True returns BYTES: text=True runs universal-newline translation, which
+        # turns a CRLF into LF before an assertion can see it (, B5).
         env = os.environ.copy()
         env.pop("ALLOW_SECRETS_IN_COMMIT", None)
         env["TMPDIR"] = str(self.tmpdir)
@@ -107,7 +109,7 @@ class Box:
         env.update(env_extra or {})
         return subprocess.run(
             [BASH, script or str(self.scanner), "--scan-untracked"],
-            cwd=str(cwd or self.repo), capture_output=True, text=True, check=False, env=env,
+            cwd=str(cwd or self.repo), capture_output=True, text=not raw, check=False, env=env,
         )
 
 
@@ -367,6 +369,108 @@ def test_the_report_names_the_backend_without_assuming_one(box, backend, expect)
     assert expect in r.stdout
 
 
+# ──  B4: a store lane that reads ABSENT where this box holds entries is blind ──
+#
+# CLEAN used to need only `store_scanned > 0`. An agent whose store temp read "empty or
+# absent" was NAMED but never weighed, so N-1 blind agents still read CLEAN "across 1
+# agent temp dir(s)" -- a fleet sentence that names no agent (guard-4093: a zero with ANY
+# blind lane is unreachable, not empty). The cross-check is this box's own view of the
+# same agent: absent in the store while populated here means one of the two is wrong.
+
+def _b4_fixture(box, local_shape):
+    """The goal's falsifier: store agents alpha + bravo; alpha's temp reads absent (the
+    stub's default for an unlisted path: rc 1 plus the absence marker); bravo's is a
+    valid benign listing. `local_shape` is what THIS box holds under agents/alpha/temp."""
+    box.store_listing("agents", ["alpha", "bravo"])
+    box.store_listing("agents/bravo/temp", [".gitkeep", ".cadence-ts"])
+    if local_shape == "populated":
+        box.local("alpha", ".gitkeep", ".cadence-ts", "notes.md")
+    elif local_shape == "gitkeep-only":
+        box.local("alpha", ".gitkeep")
+    # "absent": no local agents/alpha/temp at all
+
+
+@pytest.mark.parametrize(
+    "local_shape, rc, clean",
+    [
+        ("populated", 2, False),       # the falsifier: the store says nothing, this box holds entries
+        ("gitkeep-only", 0, True),     # control: the normal shape of an agent with no residue
+        ("absent", 0, True),           # control: no local temp dir at all (a peer's agent dir)
+    ],
+)
+def test_store_absent_while_local_temp_is_populated_is_inconclusive_not_clean(box, local_shape, rc, clean):
+    _b4_fixture(box, local_shape)
+    r = box.scan()
+    assert r.returncode == rc, (local_shape, r.stdout, r.stderr)
+    assert ("CLEAN" in r.stdout) is clean, (local_shape, r.stdout, r.stderr)
+    if not clean:
+        assert "INCONCLUSIVE" in r.stderr and "NOT a clean result" in r.stderr
+        reason = r.stderr.splitlines()[0]
+        assert "alpha" in reason and "bravo" not in reason, reason        # names the blind agent, and only it
+        blind = [ln for ln in r.stdout.splitlines() if "STORE READ NOTHING BUT THIS BOX HOLDS ENTRIES" in ln]
+        assert len(blind) == 1 and blind[0].rstrip().endswith("alpha"), r.stdout
+
+
+def test_n_minus_one_blind_agents_no_longer_read_as_a_one_agent_clean(box):
+    box.store_listing("agents", ["alpha", "bravo", "echo"])
+    box.store_listing("agents/echo/temp", [".gitkeep", ".cadence-ts"])
+    box.local("alpha", ".gitkeep", "a.md")
+    box.local("bravo", ".gitkeep", "b.md")
+    r = box.scan()
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    reason = r.stderr.splitlines()[0]
+    assert "alpha, bravo" in reason and "echo" not in reason, reason
+    assert "CLEAN" not in r.stdout + r.stderr
+
+
+def test_a_hit_outranks_the_blind_lane_and_the_report_still_names_it(box):
+    box.store_listing("agents", ["alpha", "bravo", "echo"])
+    box.store_listing("agents/echo/temp", [".gitkeep", ".tok"])           # a real hit on the one agent the store did read
+    box.local("alpha", ".gitkeep", "a.md")
+    box.local("bravo", "b.md")
+    r = box.scan()
+    assert r.returncode == 1, (r.stdout, r.stderr)                         # hits outrank INCONCLUSIVE, as for an unreadable lane
+    blind = [ln for ln in r.stdout.splitlines() if "STORE READ NOTHING BUT THIS BOX HOLDS ENTRIES" in ln]
+    assert len(blind) == 1 and blind[0].rstrip().endswith("alpha, bravo"), r.stdout
+    assert {m["path"] for m in HIT.finditer(r.stdout)} == {"agents/echo/temp/.tok"}
+
+
+def test_the_clean_line_names_the_agents_whose_temp_dirs_were_read(box):
+    box.store_listing("agents", ["alpha", "bravo", "charlie"])
+    box.store_listing("agents/alpha/temp", [".gitkeep", ".cadence-ts"])
+    box.store_listing("agents/bravo/temp", [".gitkeep"])
+    box.local("alpha", ".gitkeep")                  # charlie: absent in the store AND here, a normal absence
+    r = box.scan()
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    clean = r.stdout.splitlines()[0]
+    expected = ("CLEAN: 3 dot-name(s) in the authoritative store across 2 agent temp dir(s) "
+                "(alpha, bravo) and 1 on THIS BOX's mirror")
+    assert expected in clean, clean
+    assert "charlie" not in clean                   # control: an agent the store reads as absent is not claimed as read
+
+
+# ──  B5: a Windows stderr must not leave its CR in the INCONCLUSIVE text ──
+
+@pytest.mark.parametrize("site", ["agents", "agents/bravo/temp"])
+def test_a_windows_stderr_leaves_no_carriage_return_in_the_inconclusive_text(box, site):
+    """The CR strip covered stdout only; the two stderr reads kept the CR of a CRLF
+    stderr inside the text. Bytes in, bytes out: text=True would normalise the very
+    character under test, which is how the first contract test missed it."""
+    err = b"botocore.exceptions.ClientError: AccessDenied\r\n"
+    if site == "agents":
+        (box.store / "agents.err").write_bytes(err)
+    else:
+        box.store_listing("agents", ["alpha", "bravo"])
+        box.store_listing("agents/alpha/temp", [".cadence-ts"])
+        (box.store / "agents__bravo__temp.err").write_bytes(err)
+    box.local("alpha", ".gitkeep")
+    assert b"\r" in err                             # control: the fixture really carries a CR
+    r = box.scan(raw=True)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert b"AccessDenied" in r.stdout + r.stderr   # the error text itself still arrives
+    assert b"\r" not in r.stdout + r.stderr, (r.stdout, r.stderr)
+
+
 # ── mechanics ──
 
 def test_a_relative_invocation_from_another_directory_still_finds_the_lister(box):
@@ -409,3 +513,54 @@ def test_real_lister_prints_one_name_per_line_and_the_absence_marker_the_scanner
     assert marker in gone.stderr
     # Both ends of the contract name the same string: the lister emits it, the scanner reads it.
     assert marker in REAL_LISTER.read_text() and marker in SCANNER_SRC.read_text()
+
+
+# A Windows interpreter writes "\r\n" for every print(). This emulates that on any OS: a
+# sitecustomize, active only for the lister's own `python3 -` (stdin program) so the
+# bash preamble's `python3 -c` probes are untouched, rewraps stdout and stderr with
+# newline="\r\n" before the lister's code runs (, B5 producer half).
+_CRLF_SITECUSTOMIZE = (
+    "import io, sys\n"
+    "if sys.argv[:1] == ['-']:\n"
+    "    for _n in ('stdout', 'stderr'):\n"
+    "        setattr(sys, _n, io.TextIOWrapper(getattr(sys, _n).detach(), encoding='utf-8',\n"
+    "                                          newline='\\r\\n', write_through=True))\n"
+)
+
+
+def _crlf_env(tmp_path):
+    shim = tmp_path / "crlf-shim"
+    shim.mkdir()
+    (shim / "sitecustomize.py").write_text(_CRLF_SITECUSTOMIZE)
+    return {**os.environ, "STORAGE_BACKEND": "local",             # guard-955: never the box's own-cloud
+            "PYTHONPATH": str(shim) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+
+
+def test_real_lister_emits_lf_where_the_platform_text_mode_would_emit_crlf(tmp_path):
+    """Outcome 3. The consumer-side strip covers stdout only and a bare shell consumer
+    keeps the CR, so the producer is pinned: bytes are read WITHOUT text=True, because the
+    universal-newline translation of text=True is exactly what hid this the first time."""
+    env = _crlf_env(tmp_path)
+    present = tmp_path / "present"
+    present.mkdir()
+    for n in (".b", ".a", "c.md"):
+        (present / n).write_bytes(b"x")
+
+    # Positive control: the emulation really produces a CR on this interpreter, so a clean
+    # result below is the lister overriding it and not the emulation being inert.
+    ctrl = subprocess.run(["python3", "-"], input=b"print('x')\n", capture_output=True, env=env)
+    assert ctrl.returncode == 0 and ctrl.stdout == b"x\r\n", (ctrl.stdout, ctrl.stderr)
+    plain = subprocess.run(["python3", "-c", "print('x')"], capture_output=True, env=env)
+    assert plain.stdout == b"x\n"          # control: the shim stays out of every other interpreter
+
+    ok = subprocess.run([BASH, str(REAL_LISTER), "list", str(present)], capture_output=True, env=env)
+    assert ok.returncode == 0, ok.stderr
+    assert b"\r" not in ok.stdout, ok.stdout
+    assert ok.stdout == b"".join(n.encode() + b"\n" for n in sorted(os.listdir(present)))
+
+    gone = subprocess.run([BASH, str(REAL_LISTER), "list", str(tmp_path / "absent")],
+                          capture_output=True, env=env)
+    assert gone.returncode == 1
+    assert b"backend-cat: empty or absent" in gone.stderr             # the marker the scanner reads
+    assert b"\r" not in gone.stderr, gone.stderr
+    assert b"\r" not in gone.stdout

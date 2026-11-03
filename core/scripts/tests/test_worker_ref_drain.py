@@ -14,6 +14,7 @@ world store (--drain never runs --check, whose producer gate writes one).
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -1027,7 +1028,7 @@ def test_a_plan_that_cannot_be_saved_still_prints_and_exits_2(fx, tmp_path):
 
 def test_landed_without_a_plan_file_is_refused(fx):
     r = fx.consume("--landed")
-    assert r.returncode == 1 and "needs --plan" in r.stdout + r.stderr
+    assert r.returncode == 4 and "needs --plan" in r.stdout + r.stderr   # 1 is NOT AS PLANNED in this mode
 
 
 def test_help_mentions_the_landing_check_and_the_save_flag():
@@ -1083,3 +1084,94 @@ def test_a_comparison_that_could_not_run_is_unmeasured_and_rendered_as_not_compa
     res = wrd.landed(str(fx.work), doc)
     assert res["verdict"] == "UNMEASURED" and [x["code"] for x in res["reasons"]] == ["code-unmeasured"]
     assert "differing from the tested tree: not compared" in wrd.render_landed(res)[-1]
+
+
+# ======================= a fault is never a verdict (, unit f)
+#
+# `landed` reads exit 1 as NOT AS PLANNED and exit 2 as UNMEASURED, and python itself exits 1 on an
+# uncaught exception and 2 on a script it cannot open. A crash that kept either code would read as a
+# finding about the landing, so every fault exits FAULT_RC (4): traceback on stderr, nothing on stdout.
+
+def test_a_crash_while_planning_exits_4_not_1(fx, tmp_path):
+    def plan_cli(refs_text):
+        refs = tmp_path / "refs.json"
+        refs.write_text(refs_text)
+        return _run([sys.executable, str(DRAIN_PY), "plan", "--repo", str(fx.work), "--refs-json", str(refs),
+                     "--audit-py", str(AUDIT_PY)])
+
+    assert plan_cli('{"refs": []}').returncode == 0                 # the control: this invocation shape works
+    r = plan_cli('{"refs": [1]}')                                   # a list whose rows are not objects
+    assert r.returncode == 4 and r.stdout == ""
+    assert "Traceback (most recent call last)" in r.stderr           # the location survives, not only the message
+    assert "AttributeError" in r.stderr and "drain FAULT" in r.stderr and "never a verdict" in r.stderr
+
+
+def test_a_crash_while_checking_the_landing_exits_4_not_1(tmp_path, monkeypatch, capsys):
+    # No input was found that crashes `landed` (its reads are wrapped into UNMEASURED), so the fault is injected.
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(wrd, "landed", boom)
+    rc = wrd.main(["landed", "--repo", str(tmp_path), "--plan", str(plan)])
+    out, err = capsys.readouterr()
+    assert rc == wrd.FAULT_RC == 4 and rc not in wrd.LAND_RC.values()
+    assert out == "" and "RuntimeError" in err and "drain FAULT" in err
+
+
+# A usage error is a fault too (unit f4): argparse's own exit 2 is UNMEASURED in `landed`, so a mistyped flag
+# would read as an answer. --help is not an error and keeps exit 0.
+
+USAGE_ERRORS = (
+    [],                                                            # no sub-command (the top-level parser)
+    ["frobnicate"],                                                # not a sub-command
+    ["landed"],                                                    # required flags missing (a sub-parser)
+    ["plan", "--repo", "r"],                                       # some required flags missing
+    ["landed", "--repo", "r", "--plan", "p", "--bogus"],           # an unknown flag (the top-level parser reports it)
+)
+
+
+@pytest.mark.parametrize("argv", USAGE_ERRORS, ids=lambda a: " ".join(a) or "(none)")
+def test_a_usage_error_exits_4_not_argparses_2(argv, capsys):
+    with pytest.raises(SystemExit) as ei:
+        wrd.main(argv)
+    assert ei.value.code == wrd.FAULT_RC == 4 and isinstance(ei.value.code, int)   # an int: SystemExit("text") exits 1
+    out, err = capsys.readouterr()
+    assert out == "" and "usage:" in err and "drain FAULT: UsageError" in err and "never a verdict" in err
+
+
+@pytest.mark.parametrize("argv", (["--help"], ["plan", "--help"], ["landed", "--help"]))
+def test_help_is_not_an_error_and_still_exits_0(argv, capsys):
+    with pytest.raises(SystemExit) as ei:
+        wrd.main(argv)
+    assert ei.value.code == 0 and "usage:" in capsys.readouterr().out
+
+
+def test_a_usage_error_and_an_unmeasured_landing_no_longer_share_an_exit_code(tmp_path):
+    # Through the real process, because the exit code is the contract. The control first: a well-formed
+    # `landed` over a plan file that does not parse is UNMEASURED, exit 2 with a REFUSED line.
+    bad_plan = tmp_path / "plan.json"
+    bad_plan.write_text("not json")
+    ok = _run([sys.executable, str(DRAIN_PY), "landed", "--repo", str(tmp_path), "--plan", str(bad_plan)])
+    assert ok.returncode == wrd.LAND_RC["UNMEASURED"] == 2 and "REFUSED" in ok.stderr
+    typo = _run([sys.executable, str(DRAIN_PY), "landed", "--repo", str(tmp_path), "--plan", str(bad_plan), "--pln"])
+    assert typo.returncode == 4 and typo.stdout == "" and "drain FAULT: UsageError" in typo.stderr
+
+
+def test_a_missing_helper_is_a_fault_in_both_modes_not_pythons_exit_2(fx, tmp_path):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    for name in ("worker-ref-consume.sh", "_python_launcher.sh"):
+        shutil.copy(SCRIPTS / name, stage / name)
+    consume = (stage / "worker-ref-consume.sh").as_posix()
+    plan = str(tmp_path / "no-such-plan.json")
+    # the premise: python reads a script it cannot open as exit 2, the code --landed gives UNMEASURED
+    assert _run([sys.executable, str(stage / "worker_ref_drain.py")]).returncode == 2
+    for mode in (("--landed", "--plan", plan), ("--drain",)):
+        r = _run([BASH, consume, "--repo", str(fx.work), *mode])
+        assert r.returncode == 4 and "worker_ref_drain.py is missing" in r.stdout + r.stderr, mode
+    shutil.copy(DRAIN_PY, stage / "worker_ref_drain.py")            # the control: with the helper beside it, it is reached
+    r = _run([BASH, consume, "--repo", str(fx.work), "--landed", "--plan", plan])
+    assert r.returncode == 2 and "REFUSED" in r.stderr

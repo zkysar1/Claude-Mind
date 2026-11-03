@@ -310,21 +310,20 @@ every sink through a single source of truth).
 **READ THE PATTERN FROM THE SCANNER AT RENDER TIME — do not trust the copy below:**
 
 ```bash
-grep -oP "(?<=^patterns=')[^']+" core/scripts/check-no-hardcoded-secrets.sh
+LC_ALL=C.UTF-8 grep -oP "(?<=^patterns=')[^']+" core/scripts/check-no-hardcoded-secrets.sh
 ```
 
-That one command is the whole instruction. The block below is a **dated snapshot
-(2026-08-12), not the source of truth** — a verbatim quote of an amendable
-upstream field protects against mis-transcription at write time and against
-nothing afterward (guard-2494 / guard-388). If the grep disagrees with the
-snapshot, the grep wins and this snapshot is stale; update it in passing.
+That one command is the whole instruction, and `LC_ALL=C.UTF-8` is part of it: under
+a non-UTF-8 locale (Windows Git Bash, g-115-11860) `grep -P` returns an EMPTY pattern,
+which `re.sub` matches between every character. REFUSE to render, before any write, if
+the pattern is empty, matches the empty string, or fails to redact a synthetic key id
+built at run time. The block below is a **dated snapshot (2026-08-12), not the source of
+truth** (guard-2494 / guard-388): the grep wins; update it in passing.
 
-When you do transcribe it, quote it VERBATIM — do not re-factor it into a tidier
-form. The prefixes do not share one character class (`github_pat_` allows `_`,
-the five `gh*_` prefixes do not), so the obvious factoring
-`(ghp_|github_pat_|…)[A-Za-z0-9_]{20,}` silently widens the pattern. That exact
-mistake shipped in this step's first draft and was caught only by comparing the
-two strings as data, never by re-reading them — a paraphrase looks right.
+If you transcribe it, quote it VERBATIM: the prefixes do not share one character
+class (`github_pat_` allows `_`, the five `gh*_` prefixes do not), so the obvious
+factoring `(ghp_|github_pat_|…)[A-Za-z0-9_]{20,}` silently widens the pattern. It
+shipped in this step's first draft and only a data comparison caught it.
 
 Snapshot of `patterns=` at `check-no-hardcoded-secrets.sh:99`:
 

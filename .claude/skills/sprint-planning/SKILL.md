@@ -179,9 +179,9 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
      `experience-read.sh --goal <id>` settled one on 2026-10-25.
      NOTE: a groom verdict (move-on-touch) can rehome a goal to asp-378
      under the SAME id and leave a superseded stub (outcome_note starts
-     "REHOMED"), so `--goal-field id <id> --full` returns TWO rows, stub
-     first: pick the live row by status and outcome_note, never rows[0]
-     (rb-13077; the 2026-10-25 apply logged 5 false FAILs on it).
+     "REHOMED"), so `--goal-field id <id> --full` returns TWO rows, live copy
+     first since g-115-13308 (older daemons: stub first). Pick by status,
+     never rows[0] (rb-13077; 5 false FAILs).
   2. Closure guards: refuse skip/expire when target is in-progress, is
      terminal, is absent from the live set, or is referenced by any live
      goal's blocked_by (guard-1690). Recurring retire = recurring=false +

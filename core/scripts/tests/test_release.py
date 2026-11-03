@@ -1034,5 +1034,21 @@ def test_invariant_pass_frontier_ahead(tmp_path):
     assert "frontier-invariant OK" in r.stdout
 
 
+# ===========================================================================
+# 12. The push form release.sh hands the cutter ()
+# ===========================================================================
+def test_release_sh_hands_the_cutter_the_atomic_by_name_push():
+    """release.sh never pushes, so what it PRINTS is the push form the next cutter
+    copies. `git push origin main --tags` is two independent ref updates that also
+    uploads every local tag; a non-fast-forward main is rejected while the tag lands
+    (guard-7670). The real write path is never run from tests (module docstring), so
+    this reads the script source: the one NEXT code line (not a comment that quotes
+    it, guard-1099) names --atomic and the ONE tag, and no line carries --tags."""
+    src = RELEASE_SH.read_text(encoding="utf-8")
+    nxt = [ln for ln in src.splitlines() if ln.lstrip().startswith('say "NEXT:')]
+    assert len(nxt) == 1 and "git push --atomic origin main v$NEW" in nxt[0]
+    assert "push origin main --tags" not in src
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

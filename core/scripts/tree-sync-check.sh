@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here. The one exception is the single loopback hop to the already-running daemon that core/scripts/_hook_eval.sh tries before the body below (, owner decision c142, hook-tax plan section 8): it never spawns the daemon, and any failure runs this file's original body unchanged.
 # PostToolUse[Write,Edit] hook — tree consistency check + Layer A front-matter sync.
 #
 # When a tree node .md file is written or edited:
@@ -27,7 +28,24 @@
 # last_updated stale relative to .md front matter (observed across multiple
 # nodes during Phase 3.6 / 2026-05-20). If you add work to the chain,
 # re-measure and bump the timeout — `5` is no longer safe.
+#
+# DAEMON HOP ( u32) — the hook runs after every Write, Edit and MultiEdit, and for all but a knowledge-tree node its whole job is
+# the chained uncommitted-edits-record.sh: two interpreter starts for the payload, a binding lookup and a team-state read, 82-173 ms of every
+# edit by the class of file. The first thing it does is one loopback call to the daemon (core/scripts/_hook_eval.sh), which appends the row
+# that record script appends and answers 200 exactly then, so a served call starts no interpreter here at all. A knowledge-tree node is
+# declined before anything is written (Layer A and the index advisory are this body's), and so is every payload the daemon does not read
+# the way this body does. The hop is bounded (stdin 8 s, the call 2 s), well inside the 30 s above. Pinned by
+# mind_api/tests/test_hook_eval_tree_sync_check.py, which drives this file and the endpoint through the same calls.
 set -u
+
+# Daemon fast path ( u32): one loopback call BEFORE anything else. The daemon appends the row uncommitted-edits-record.sh
+# appends and answers 200 only when it did that and this body would print nothing. It stands aside when MIND_SID is set: the chained record
+# then has a worker's goal-id fallback the daemon does not read (a hook's own environment has no MIND_*). On any other outcome (daemon
+# down, timeout, a tree node, a payload it cannot read, a token configured, flag off) the body below runs exactly as it always did, on the
+# same stdin. HOOKS_DAEMON_ENABLED=0 turns the hop off. Contract: core/scripts/_hook_eval.sh.
+if [ "${HOOKS_DAEMON_ENABLED:-1}" != 0 ] && [ -z "${MIND_SID:-}" ]; then
+    source "${BASH_SOURCE[0]%/*}/_hook_eval.sh" 2>/dev/null && hook_eval_try tree-sync-check PostToolUse && exit 0
+fi
 
 # CRITICAL — `_paths.sh` MUST be sourced before any python3 call below.
 # It puts core/scripts/.python-shim/python3 on PATH. Without that, Windows

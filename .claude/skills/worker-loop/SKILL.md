@@ -240,22 +240,22 @@ Bash: bash core/scripts/iteration-push.sh --no-push
 # DEFER on a dirty shared file (g-115-6934). Detection is bash-owned (guard-399)
 # and prints ONCE per streak; this branch owns the RESPONSE, same for both.
 IF stdout contains "— ESCALATION REQUIRED (g-":
-    # Do BOTH, then CONTINUE the cycle — the escalation IS the fix path; local
-    # code stays runnable, and hand-resolving a shared-store wedge mid-goal is
-    # exactly the improvised git the no-transcription contract forbids.
-    1. Post the directive's one-line summary (the blocking path(s) it names,
-       behind=N, this box's hostname) to the coordination board:
-       board-post.sh --channel coordination --type escalation --tags
-       "merge-wedge,<the g-NNN in the headline>". The board survives the
-       partition the blocked merge IS (guard-997), so peers see the wedge even
-       though this box's store writes cannot reach them.
-    2. Append an sq-013 observation to the spark_capture WM slot (the sanctioned
-       worker relay, Phase 3.5 shape) naming those path(s), behind count, box,
-       and streak since-stamp — the reducer's spark replay files the Unblock so
-       the wedge gets an OWNER, not just visibility.
-    Do NOT stop the loop, do NOT git-merge or clear files by hand, and do NOT
-    re-escalate on later cycles — the directive prints once per streak by
-    design; its absence means either no repeat or already escalated.
+    IF headline "g-306-315" (content CONFLICT):
+        Bash: bash core/scripts/worker-own-merge.sh start
+        # rc=0 CLEAN → continue. rc=2 RESOLVE → follow script's output
+        # (merge-base diffs, guards 3739/6512/2457/4273), git add, then
+        # worker-own-merge.sh continue (rc=0 DONE; rc=3 fix+retry once;
+        # rc=1 resolve+retry; else abort+escalate below).
+        # rc=1 from start → REFUSED. Non-zero final → abort FIRST:
+        IF own-merge not fully resolved:
+            Bash: bash core/scripts/worker-own-merge.sh abort
+    # BOTH lanes — conflict after abort AND defer "g-115-6934" — escalate:
+    IF not resolved by own-merge above:
+        board-post.sh … escalation merge-wedge,<g-id>
+          body=paths,behind=N,host (guard-997)
+        sq-013 → spark_capture WM; reducer Unblock.
+    Never git-merge or clear files by hand outside own-merge.
+    Do NOT stop the loop or re-escalate; once per streak.
 
 # Phase -0.25 — PULL LATEST PRODUCT REPOS (g-306-370). A scoped CALL to the
 # SAME estate pull the reducer path already mandates in the domain's
@@ -287,9 +287,8 @@ Bash: py -3 core/scripts/product-repo-freshness.py --pull
 # this loop skips, so no watchdog probe had ever run on a worker box.
 #
 # WHAT IT COVERS, stated plainly because partial coverage read as total is the
-# failure this goal was filed about. The tick runs the six BOX-LEVEL probes in
-# WORKER_SAFE_PROBES (its banner prints the live set): daemon-health,
-# mirror-wedge, freshness, clock-skew, memory-headroom, git-drift.
+# failure this goal was filed about. The tick runs the BOX-LEVEL probes in
+# WORKER_SAFE_PROBES; its banner prints the live set (no count here to go stale).
 #
 # WHAT IT DOES NOT COVER — do not let this line be mistaken for stall detection:
 #   - The five reducer-shaped probes are FILTERED OUT: on an IDLE-by-design

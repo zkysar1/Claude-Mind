@@ -459,7 +459,21 @@ for _ASR in "$(_agents_root)"/*; do
         # into its own dir still presents only binding.yaml and stays invisible.
         # Closing that needs a session-side cadence touch (the goal's second
         # suggested shape) and is deliberately NOT built here.
-        [ -n "$(find "$_SD" -type f -mmin -1440 2>/dev/null)" ] && continue
+        # : find's EXIT STATUS is part of the verdict. A find that fails
+        # (a spawn failure under load, a signal, an unreadable dir) can print nothing,
+        # exactly as an idle dir does, and here that empty output released the move
+        # of a LIVE session dir (2026-10-29: 5,240 files, the newest 12 s old). Output
+        # is activity whatever the status. EMPTY output means idle only when find
+        # exited 0; with any other status the dir is kept and the log says so
+        # (guard-7170: a probe whose zero authorizes an irreversible step fails
+        # closed).
+        _ACT_RC=0
+        _ACT_OUT=$(find "$_SD" -type f -mmin -1440 2>/dev/null) || _ACT_RC=$?
+        [ -n "$_ACT_OUT" ] && continue
+        if [ "$_ACT_RC" -ne 0 ]; then
+            _stale_log "kept $_SD: its activity probe (find) exited $_ACT_RC, so idle is not proven"
+            continue
+        fi
         _BIND_SID="${_SD##*/}"
         if _should_delete_binding "$_BA" "$_BIND_SID"; then
             _preserve_unmerged_body_wm "$_BA" "$_SD" "$_BIND_SID"

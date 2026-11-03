@@ -3,8 +3,10 @@
 The fast tier used to accept only a PASS, so one standing red in a commonly
 selected file denied it to every later change (rb-11248). --triage labels each
 red pre-existing / owned / outside the change, and the tier accepts a FAIL only
-when every red carries all three. What matters most here is that every label
-FAILS CLOSED: a red the triage cannot clear must never read as cleared.
+when every red carries all three. What matters most here is that a label the
+triage cannot establish FAILS CLOSED: a red it cannot clear must never read as
+cleared. Whether a label it DID establish is right is a separate question; the
+reach check's blind spots are listed in _scoped_triage.py.
 
 Both modules load by file location: run-scoped-suite.py is hyphenated, and
 loading _scoped_triage.py the same way pins the copy beside this test.

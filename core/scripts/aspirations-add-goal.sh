@@ -51,7 +51,8 @@ Files a single goal under <asp_id>. The goal body comes from STDIN as JSON,
 NOT as CLI flags.
 
 Required:
-  <asp_id>                     The aspiration to file under (e.g. asp-115).
+  <asp_id>                     The aspiration to file under: an id THIS world holds
+                               (list them: aspirations-read.sh --source world --summary).
                                Or pass via --aspiration <id>.
   <JSON body via stdin>        Goal object with at least: title, priority,
                                participants. Optional: description, category,
@@ -90,7 +91,7 @@ Example:
     "description": "...",
     "origin_signal": "idea:g-NNN-NN",
     "category": "framework-architecture"
-  }' | bash core/scripts/aspirations-add-goal.sh asp-115
+  }' | bash core/scripts/aspirations-add-goal.sh <asp_id>
 
 origin_signal is REQUIRED on agent-sourced goals (the origin-signal gate
 refuses without it). Match the title prefix (investigate:/idea:/unblock:/

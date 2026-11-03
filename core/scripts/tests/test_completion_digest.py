@@ -1231,3 +1231,149 @@ def test_a_stale_meter_says_how_old_its_newest_row_is(world):
     assert "the trend needs two days of rows" in line
     html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
     assert 'color:#b26a00">' + _h.escape(line) + "</p>" in html, "a stale meter is not in the quiet colour"
+
+
+# ---------------------------------------------------------------------------
+# Grant uses: the standing-grant receipt ledger in both twins (grant_use.py,
+#  landed the ledger and the on-disk report;  puts it in the
+# email the owner reads)
+# ---------------------------------------------------------------------------
+
+SINCE_ISO = SINCE.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _grant_row(t, gid, action="merge a PR", target="PR 7", **over):
+    row = {"ts": t.strftime("%Y-%m-%dT%H:%M:%S"), "grant_id": gid, "action": action, "target": target,
+           "goal_id": None, "writer": "manual", "agent": "alpha", "session_id": None, "grant_resolved": True}
+    row.update(over)
+    return row
+
+
+def _ledger(world, *rows):
+    (world / "grant-use.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _grant_table(world):
+    conv = world / "conventions"
+    conv.mkdir(parents=True, exist_ok=True)
+    (conv / "capability-routing.md").write_text(
+        "## Standing User Grants\n\n| id | scope | note |\n|---|---|---|\n"
+        "| grant-001 | **Merge product PRs** | x |\n| grant-002 | **Run billed verification** | y |\n",
+        encoding="utf-8")
+
+
+def _one_lane(world):
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+
+
+def _both(world, data=None, max_items=10):
+    data = data if data is not None else cd.gather(world, "alpha", SINCE, NOW, max_items)
+    return (cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=max_items),
+            cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=max_items))
+
+
+def test_grant_uses_reach_both_twins_grouped_by_grant_and_newest_first(world):
+    import html as _h
+    _one_lane(world)
+    _grant_table(world)
+    gone = _grant_row(NOW - timedelta(hours=5), "grant-001", target="PR 8")
+    _ledger(world,
+            _grant_row(NOW - timedelta(days=4), "grant-002", target="before the window"),
+            _grant_row(NOW - timedelta(hours=30), "grant-001", target="PR 6", goal_id="g-9-9"),
+            _grant_row(NOW - timedelta(hours=2), "grant-001", action="merge <PR> & deploy", target="PR 7"),
+            gone,
+            {"ts": NOW.strftime("%Y-%m-%dT%H:%M:%S"), "op": "retire", "retires_grant": "grant-001",
+             "retires_ts": gone["ts"], "retired_rows": 1, "reason": "wrong row"},
+            _grant_row(NOW - timedelta(hours=1), "grant-002", action="start a run", target="batch 3",
+                       writer="audit-user-to-agent-drop", agent="bravo"))
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data["grants_read_ok"] is True and len(data["grants"]["rows"]) == 3
+    md, html = _both(world, data)
+    assert "## Grant uses this window (3 use(s), 2 grant(s))" in md
+    g1, g2 = md.index("**grant-001** — Merge product PRs (2)"), md.index("**grant-002** — Run billed verification (1)")
+    assert g1 < g2, "groups are in grant-id order, like the on-disk report"
+    assert md.index("merge <PR> & deploy → PR 7") < md.index("merge a PR → PR 6 [g-9-9]"), "newest first inside a group"
+    assert "before the window" not in md and "PR 8" not in md, "outside the window and retired rows are not live"
+    assert "(audit-user-to-agent-drop, bravo)" in md
+    assert "_Recorded only by: grant-use.sh record" in md and "never a census._" in md
+    assert md.index("## Done this window") < md.index("## Grant uses") < md.index("## In progress")
+    assert ">Grant uses this window (3 use(s), 2 grant(s))<" in html
+    assert _h.escape("merge <PR> & deploy") in html and "merge <PR>" not in html
+    assert html.index(">Done this window") < html.index(">Grant uses this window") < html.index(">In progress<")
+    assert "never a census." in html and _unbalanced(html) == []
+
+
+def test_a_window_with_no_grant_use_says_none_recorded_in_the_reports_own_words(world):
+    import grant_use
+    _one_lane(world)
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data["grants_read_ok"] is True and data["grants"]["rows"] == []
+    sentence = f"none recorded (since {SINCE_ISO})."
+    assert sentence in grant_use.format_report([], since=SINCE_ISO), "the pin: the report prints this exact sentence"
+    md, html = _both(world, data)
+    assert "## Grant uses this window (0)" in md and sentence in md
+    assert "never a census._" in md, "an empty window still says the ledger is a floor"
+    assert sentence in html and "Grant uses this window (0)" in html and _unbalanced(html) == []
+    assert "UNKNOWN" not in md.split("## Grant uses")[1].split("## In progress")[0]
+
+
+def test_an_unreadable_ledger_is_unknown_in_both_twins_not_none_recorded(world, monkeypatch):
+    import grant_use
+
+    def boom(world_dir=None, since=None):
+        raise OSError("store unreachable")
+    monkeypatch.setattr(grant_use, "read_uses", boom)
+    _one_lane(world)
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert (data["grants_read_ok"], data["grants"]) == (False, {"problem": "the read raised OSError"})
+    md, html = _both(world, data)
+    assert "## Grant uses this window (?)" in md
+    assert ('⚠ Unknown — the grant-use ledger read FAILED (the read raised OSError). '
+            'This is NOT "no grant was used".') in md
+    assert "none recorded" not in md
+    assert "the grant-use ledger read FAILED" in html and "none recorded" not in html and _unbalanced(html) == []
+
+
+def test_an_absent_grants_flag_reads_as_a_failed_read(world):
+    """guard-1718: the flag that suppresses an unsupportable all-clear must fail CLOSED."""
+    _one_lane(world)
+    _ledger(world, _grant_row(NOW - timedelta(hours=2), "grant-001"))
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data.pop("grants_read_ok") is True, "positive control: the live read IS ok"
+    md, html = _both(world, data)
+    assert "Unknown — the grant-use ledger read FAILED" in md and "grant-001" not in md.split("## Grant uses")[1].split("## In progress")[0]
+    assert "the grant-use ledger read FAILED" in html
+
+
+def test_the_grant_section_is_bounded_and_every_cut_is_announced_in_both_twins(world):
+    _one_lane(world)
+    _grant_table(world)
+    rows = [_grant_row(NOW - timedelta(hours=h), "grant-001", target=f"PR {h}") for h in range(1, 6)]
+    rows += [_grant_row(NOW - timedelta(hours=1, minutes=n), f"grant-1{n:02d}") for n in range(11)]
+    _ledger(world, *rows)
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    md, html = _both(world, data)
+    rest = f"grant-use.sh report --since {SINCE_ISO}"
+    assert "## Grant uses this window (16 use(s), 12 grant(s))" in md
+    assert "**grant-001** — Merge product PRs (5)" in md
+    assert all(f"→ PR {h}" in md for h in (1, 2, 3)) and not any(f"→ PR {h}" in md for h in (4, 5)), "the 3 newest show"
+    assert f"  - … +2 more ({rest})" in md, "the 2 rows past the per-grant cap are announced and located"
+    assert f"… and 2 more grant(s) ({rest})" in md, "the 2 grants past max_items are announced and located"
+    assert "**grant-108**" in md and "**grant-109**" not in md and "**grant-110**" not in md
+    assert f"… +2 more ({rest})" in html and f"… and 2 more grant(s) ({rest})" in html
+    assert ">grant-108<" in html and ">grant-109<" not in html
+    assert _unbalanced(html) == []
+
+
+def test_a_grant_off_the_table_is_labelled_and_an_unreadable_table_is_said(world):
+    _one_lane(world)
+    _ledger(world, _grant_row(NOW - timedelta(hours=2), "grant-099", target="PR 1"))
+    # No capability-routing.md at all: the table could not be read, which is not "grant-099 is dangling".
+    md, html = _both(world)
+    assert "NOT IN THE STANDING-GRANT TABLE" not in md and "NOT IN THE STANDING-GRANT TABLE" not in html
+    assert "The standing-grant table could not be read, so scope labels are omitted." in md
+    assert "scope labels are omitted" in html
+    _grant_table(world)
+    md, html = _both(world)
+    assert "**grant-099** — NOT IN THE STANDING-GRANT TABLE (1)" in md
+    assert "NOT IN THE STANDING-GRANT TABLE</span>" in html and "scope labels are omitted" not in md

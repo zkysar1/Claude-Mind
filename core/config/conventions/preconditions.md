@@ -109,6 +109,41 @@ holding the goal at selection time; it is answered from the memo.
 - A negative, boolean, non-numeric or non-finite (`inf`) value makes the
   predicate unevaluable (fail closed, fix the field); `0` means no cache.
 
+#### Paid-probe registry (guard-7798)
+
+`cache_ttl_minutes` is opt-in, and nothing used to check that a gate reaching a
+paid or rate-limited service had opted in. The world now declares which commands
+those are, and core enforces a floor from that one list.
+
+- **Registry:** `world/config/paid-probe-patterns.yaml`, read through
+  `_world_config`; absent, empty or malformed means inert, and core ships no
+  entries. `patterns:` is a list of `{id, regex, min_ttl_minutes, reason,
+  evidence}`. `id` and `regex` are required and `min_ttl_minutes` defaults to 1.
+  The regex is searched in the COMMAND string, because what is billed cannot be
+  read off a script: a billed call can sit three hops behind a wrapper. A broken
+  entry is skipped and named in the filing warning.
+- **Filing and editing** (`core/scripts/gates/paid_probe.py`): a
+  `command_succeeds` entry in `verification.preconditions` or `fire_when` whose
+  command matches a pattern is refused unless `cache_ttl_minutes` is a number at
+  or above the pattern's floor. A registered command in a `metric_threshold`
+  gate is refused outright, since that type has no cache. Enforced at the
+  goal-add seams (CLI `validate_aspiration`, daemon `add_goal`, the bulk
+  aspiration add) and on the daemon's `update-goal` of `verification` and
+  `fire_when`. An edit is refused only for a violation the stored goal did not
+  already carry, so a defer or release write over a legacy goal still lands.
+  `verification.checks` are out of scope. There is no override flag; the TTL is
+  the fix.
+- **Evaluation** (`predicate.py`): a registered command is never re-run inside
+  its floor, whatever the stored value says. A smaller value is raised to the
+  floor (`0` and an omitted field included) and a larger one is kept. The cached
+  reason then reads `... (cached from <time>, ttl <N>m, paid-probe registry
+  floor)`. This bounds a goal that never passed the filing gate, such as one
+  rewritten through the aspiration-level update; it does not reach a
+  `metric_threshold` gate.
+- **Sizing:** paid calls a day = agent-checkouts x (1440 / TTL) x calls per run,
+  because every agent's selector evaluates every goal's gates on its own
+  checkout. Size the floor for how often the answer can change.
+
 ### `goal_completed_after`
 
 Another goal must have completed (or — for recurring goals — most recently

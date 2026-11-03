@@ -38,14 +38,24 @@ hook_not_served, which the wrapper treats as "run the original body".
 A served pair may still DECLINE one call: its handler returns None and the answer is
 409 needs_local_body. Same fall-through as a 404, scoped to one call instead of the
 pair. A handler declines when answering would mean re-implementing the script's real
-work: evolution-record serves only a call with no sidecar to finalize (a no-op), and
-presence-tick only a call it can record the way the script does.
+work: evolution-record serves only a call with no sidecar to finalize (a no-op),
+presence-tick only a call it can record the way the script does, and context-reads-record
+only a call whose file_path, session and ranged-read flag it reads the way the wrapper does.
 
-presence-tick on PostToolUse is the one served pair that WRITES. presence-tick.sh forces
+context-reads-record on PostToolUse WRITES the session's tracker file, with the engine the
+script ends in (core/scripts/context_reads.py), so there is no second implementation of what
+it records. presence-tick on PostToolUse is the other served pair that writes. presence-tick.sh forces
 STORAGE_BACKEND=local for its append (g-115-8533) because the presence store and the
 changelog are machine-local, while this daemon inherits the box's backend. The handler
 therefore does the script's writes with LocalBackend's lock and append, never through
 get_backend(), and declines (409) any call whose locks are not free within a quarter second.
+
+bash-edit-record on PostToolUse[Bash] writes the agent's edit log and the cursor beside it, with the engine the script's body calls
+(core/scripts/_bash_edit_record.py). The handler settles what the wrapper settles in bash (the cursor window) and declines a call
+whose payload does not name the envelope's session.
+
+tree-sync-check on PostToolUse[Write|Edit|MultiEdit] appends to that same log the row uncommitted-edits-record.sh appends, byte for byte, for
+every call that is not a knowledge-tree node. A tree node is declined before anything is written: its Layer A front-matter sync stays in the script.
 """
 from __future__ import annotations
 
@@ -53,13 +63,14 @@ import contextlib
 import datetime
 import hashlib
 import json
+import os
 import re
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
-from ..agent_paths import assert_not_cruft
+from ..agent_paths import AGENTS_PARENT_DIR, assert_not_cruft
 
 MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
 ENVELOPE_VERSION = 1
@@ -368,11 +379,249 @@ def _evolution_record_post_tool(ctx, env: dict) -> Optional[Result]:
         return None
 
 
+# --- context-reads-record on PostToolUse[Read] ( u22) -------------------------------------------
+#
+# context-reads-record.sh ends in `context-reads.py record`, and since the u21 engine split that CLI only parses its
+# arguments and calls core/scripts/context_reads.py. This handler calls the SAME engine function (run_record), so
+# what a call does to the tracker is the script's by construction. What is left to keep in step is the seam: the
+# Scope (the CLI builds it from _paths at import, here it is built per request from ctx.paths, because this process
+# serves many agents) and the three arguments the wrapper extracts from the payload. Both are pinned against the CLI
+# in test_hook_eval_context_reads.py, which drives the same call sequences through the CLI and through this endpoint
+# and compares every tracker byte.
+#
+# Only the recorder is served, because it is the one family member with no early exit of its own: every Read pays its
+# interpreter. context-reads-gate.sh and context-reads-invalidate.sh already leave in bash for a path out of their
+# scope (plan section 16: a script path costs 5.2 and 4.0 ms), and a hop placed ahead of that hint would turn those
+# few ms into a round trip. They can be served only AFTER the hint, which needs the bash payload reader to hand the
+# payload on.
+
+
+def _context_reads_scope(ctx):
+    """The engine's path context for the request's agent, built the way the CLI builds its own.
+
+    The CLI reads AGENT_WRITE_PATH once at import; a CLI process lives for one call, so reading the agent's
+    local-paths.conf on every request is the same behaviour.
+    """
+    import context_reads
+    from _path_roots import compute_allowed_roots, read_paths_conf
+    paths = ctx.paths
+    write_roots = tuple(root for label, root in compute_allowed_roots(
+        "", read_paths_conf(paths.agent / "local-paths.conf")) if label == "AGENT_WRITE_PATH")
+    return context_reads.Scope.from_paths(
+        project_root=paths.project_root, world=paths.world, meta=paths.meta, agent=paths.agent,
+        agent_name=paths.agent_name, agent_write_roots=write_roots)
+
+
+def _context_reads_args(env: dict):
+    """The (file_path, session_id, partial) the wrapper hands context-reads.py, or None to decline.
+
+    "" for file_path is the wrapper's "nothing to record" exit. Declined, so the wrapper's own parse and the
+    script take the call: a payload whose tool_input or file_path is not what the wrapper's python line expects
+    (it would fail or stringify it), a payload naming no session (the script then falls back to an environment the
+    daemon does not have), a session id the wrapper's `sid|path` split cannot carry, a path that is not absolute
+    (the script resolves it against the hook's cwd, which is not this process's) and a path with a control
+    character (the wrapper passes it through a shell variable and an argv).
+    """
+    payload = env["payload"]
+    tool_input = payload.get("tool_input", {})
+    if not isinstance(tool_input, dict):
+        return None
+    file_path = tool_input.get("file_path", "")
+    if not isinstance(file_path, str):
+        return None
+    sid = payload.get("session_id")
+    if not (isinstance(sid, str) and sid == env["sid"]) or "|" in sid:
+        return None
+    if file_path and (not file_path.startswith("/") or any(ord(c) < 32 or ord(c) == 127 for c in file_path)):
+        return None
+    partial = any(tool_input.get(key) is not None for key in ("offset", "limit", "pages"))
+    return file_path, sid, partial
+
+
+def _context_reads_record_post_tool(ctx, env: dict) -> Optional[Result]:
+    """context-reads-record.sh for a PostToolUse[Read] payload: record the read in the session's tracker."""
+    args = _context_reads_args(env)
+    if args is None:
+        return None
+    file_path, sid, partial = args
+    if not file_path:
+        return PASS
+    import context_reads
+    return context_reads.run_record(_context_reads_scope(ctx), file_path, session_id=sid, partial=partial)
+
+
+# --- bash-edit-record on PostToolUse[Bash] ( u29) -----------------------------------------------
+#
+# bash-edit-record.sh settles three things in bash (the agent's session dir, the cursor window, the session id) and then starts
+# bash-edit-record.py once, which calls record() in core/scripts/_bash_edit_record.py. This handler settles the same three from the
+# envelope (the session dir needs no check of its own: see the first run below) and calls the SAME function, so what a call appends
+# to uncommitted-edits.jsonl is the script's by construction. What is left to keep in step is the seam, the wrapper's cursor protocol
+# below (a first run records nothing, a corrupt cursor is a two-minute window, the cursor moves BEFORE the scan).
+# test_hook_eval_bash_edit_record.py drives the wrapper and this endpoint through the same sequences and compares the log, the
+# cursor and the windows byte for byte.
+#
+# The agent is the envelope's (the client found it the wrapper's way: $MIND_AGENT, then the session binding); the project root and the
+# sessions/ directory come from ctx.paths, which is the wrapper's PROJECT_ROOT whenever the daemon and the hook run from one checkout.
+# Declined (409, the wrapper then runs): a payload that names no session, or another one than the envelope (the wrapper reads the id
+# from the payload itself), and a cursor file holding a NUL byte (bash drops it from $(<file); not worth reproducing).
+
+_BASH_EDIT_CURSOR = ".bash-edit-cursor"
+_CURSOR_DIGITS = re.compile(r"[0-9]+")
+
+
+def _write_bash_edit_cursor(path: Path, epoch: int) -> None:
+    """The wrapper's `printf '%s\\n' "$now_epoch" > "$cursor_path" 2>/dev/null || true`."""
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"{epoch}\n")
+    except OSError:
+        pass
+
+
+def _bash_edit_record_post_tool(ctx, env: dict) -> Optional[Result]:
+    """bash-edit-record.sh for a PostToolUse[Bash] payload: record the framework files changed since the agent's cursor."""
+    payload = env["payload"]
+    sid = payload.get("session_id")
+    if not (isinstance(sid, str) and sid == env["sid"]):
+        return None
+    import _bash_edit_record                         # before any write: an import that fails is a 500 and the wrapper runs whole
+    paths = ctx.paths
+    state_dir = paths.state_dir
+    cursor_path = state_dir / _BASH_EDIT_CURSOR
+    now = int(time.time())
+    if not cursor_path.is_file():                    # first run: set the cursor and record nothing. Where the session dir
+        _write_bash_edit_cursor(cursor_path, now)    # is missing (the wrapper's `[ -d ] || exit 0`) the write fails and nothing is made
+        return PASS
+    try:
+        raw = cursor_path.read_bytes()
+    except OSError:
+        raw = b""
+    if b"\0" in raw:
+        return None
+    text = raw.decode("utf-8", "replace").rstrip("\n")                   # $(<file) drops every trailing newline
+    cur = int(text) if _CURSOR_DIGITS.fullmatch(text) else now - 120     # a corrupt cursor is a small window
+    _write_bash_edit_cursor(cursor_path, now)                            # advanced BEFORE the scan, as in the wrapper
+    try:
+        _bash_edit_record.record(
+            proot=str(paths.project_root), logp=str(state_dir / "uncommitted-edits.jsonl"), cur=cur, nowe=now, sid=sid,
+            sroot=str(paths.sessions_root), key=_bash_edit_record.payload_key(payload))
+    except Exception:
+        pass                                         # the wrapper's `|| true`: a row that cannot be made is lost, the command is not
+    return PASS
+
+
+# --- lock-symmetry-lint on PostToolUse[Write|Edit|MultiEdit] ( u31) -----------------------------------
+#
+# lock-symmetry-lint.sh --quiet --force reads no stdin, always exits 0, and prints nothing unless an ACQUIRE site of the scripts under
+# core/scripts and world/scripts has no RELEASE. This handler answers that silent case from core/scripts/_lock_symmetry_lint.py, the
+# engine the CLI runs, with the verdict kept per corpus of (path, mtime_ns, ctime_ns, size): an unchanged corpus costs one stat per script, a
+# changed one is scanned again. Declined (409, the launcher then runs the script and it prints what it always printed): a corpus with an
+# orphan, and any error reading the corpus. The root is ctx.paths.project_root, the launcher's PROJECT_ROOT whenever the daemon and the
+# hook run from one checkout.
+
+def _lock_symmetry_lint_post_tool(ctx, env: dict) -> Optional[Result]:
+    import _lock_symmetry_lint                       # an import that fails is a 500 and the launcher runs whole
+    try:
+        clean = _lock_symmetry_lint.corpus_is_clean(ctx.paths.project_root)
+    except Exception:
+        return None
+    return PASS if clean else None
+
+
+# --- tree-sync-check on PostToolUse[Write|Edit|MultiEdit] ( u32) ----------------------------------------
+#
+# tree-sync-check.sh does two things for a written file. For EVERY file it chains uncommitted-edits-record.sh, which appends one row to the
+# agent's uncommitted-edits.jsonl when the file is a neutral path: under the project root, outside agents/, world/ and meta/, and existing.
+# For a knowledge-tree node only, it then runs Layer A, the front-matter sync under a file lock, and the index advisory. Of the Write, Edit
+# and MultiEdit calls of six sessions on this fleet, 2 of 2,755 were tree nodes.
+#
+# This handler serves every call that is not a tree node: it appends the row the script appends, with the script's bytes, and answers the
+# silent pass. A tree node is declined (409) before anything is written, so the script does BOTH halves of that call, as it always did. So is
+# any call the handler cannot read the way the script does: a tool_input or file_path that is not a plain string, a path that is not absolute
+# or carries a backslash or a control character, a session with no binding under the envelope's agent, a goal id that is not a string, and
+# a path outside the daemon's project root that resolves into it (a project reached through a link: the script's PROJECT_ROOT is the link's
+# name, this process's the target's).
+#
+# The script reads MIND_SID, for a worker's goal id, when the hook is given one; the harness gives a hook none, and the launcher does not
+# hop when it is set. test_hook_eval_tree_sync_check.py drives the REAL script (hop off, the environment a hook gets) and this handler through
+# the same calls over one staged project and compares the log byte for byte.
+
+_TREE_NODE = re.compile(r".*knowledge/tree/.*\.md", re.S)       # the script's `case "$file_path" in *knowledge/tree/*.md)`
+_ROW_SID = re.compile(r"[A-Za-z0-9_-]*")                         # the script writes no session id with any other character in it
+_EDIT_LOG = "uncommitted-edits.jsonl"
+
+
+def _edit_row(rel: str, mtime: int, edit_ts: str, goal_id: str, sid: str) -> bytes:
+    """The line uncommitted-edits-record.sh printf's: its format, its escaping of a quote (a path with a backslash never gets here), and nothing else."""
+    esc = rel.replace('"', '\\"')
+    row = '{"file":"%s","mtime":%d,"edit_ts":"%s","goal_id":"%s","sid":"%s"}\n' % (esc, mtime, edit_ts, goal_id, sid)
+    return row.encode("utf-8")
+
+
+def _tree_sync_check_post_tool(ctx, env: dict) -> Optional[Result]:
+    payload, sid = env["payload"], env["sid"]
+    tool_input = payload.get("tool_input", {})
+    if not isinstance(tool_input, dict) or payload.get("session_id") != sid:
+        return None
+    file_path = tool_input.get("file_path", "")
+    if not isinstance(file_path, str):
+        return None
+    if not file_path:
+        return PASS                                  # the script's `[ -z "$file_path" ] && exit 0`
+    if not file_path.startswith("/") or "\\" in file_path or any(ord(c) < 32 or ord(c) == 127 for c in file_path):
+        return None
+    if _TREE_NODE.fullmatch(file_path):
+        return None                                  # Layer A is the script's
+    paths = ctx.paths
+    if not AGENTS_PARENT_DIR or not (paths.session_dir(sid) / "binding.yaml").is_file():
+        return None                                  # no binding: the script's agent would be another one, or none
+    root = str(paths.project_root)
+    if not file_path.startswith(root + "/"):         # the script's `/*) exit 0` for a path outside its PROJECT_ROOT
+        return None if os.path.realpath(file_path).startswith(os.path.realpath(root) + "/") else PASS
+    rel = file_path[len(root) + 1:]
+    if not rel:
+        return None
+    if rel.startswith("/") or rel.split("/", 1)[0] == AGENTS_PARENT_DIR or rel.startswith(("world/", "meta/")):
+        return PASS                                  # not a neutral path
+    try:
+        mtime = int(os.path.getmtime(file_path))
+    except Exception:
+        return PASS                                  # a path with no file (a broken link too) has no mtime: the script's `except Exception: print(0)`
+    if mtime == 0:
+        return PASS
+    goal_id = _presence_goal_id(paths.world, env["agent"])
+    if not isinstance(goal_id, str):
+        return None
+    goal_text = json.dumps(goal_id, ensure_ascii=False).replace('"', "")      # team-state-read.sh --json | tr -d '"'
+    if goal_text == "null":
+        goal_text = ""
+    try:
+        row = _edit_row(rel, mtime, datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), goal_text,
+                        sid if _ROW_SID.fullmatch(sid) else "")
+    except UnicodeEncodeError:
+        return None
+    try:
+        assert_not_cruft(paths.state_dir, "mkdir (hooks_eval edit log)")
+        paths.state_dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(paths.state_dir / _EDIT_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+        try:
+            os.write(fd, row)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass                                         # the script's `>> "$log_path" 2>/dev/null || true`: a row that cannot be made is lost
+    return PASS
+
+
 # (hook_id, event) -> handler(ctx, envelope) -> Result, or None to decline this call
 HOOKS: Dict[Tuple[str, str], Callable] = {
     ("presence-tick", "PreToolUse"): _presence_tick_pre_tool,
     ("presence-tick", "PostToolUse"): _presence_tick_post_tool,
     ("evolution-record", "PostToolUse"): _evolution_record_post_tool,
+    ("context-reads-record", "PostToolUse"): _context_reads_record_post_tool,
+    ("bash-edit-record", "PostToolUse"): _bash_edit_record_post_tool,
+    ("lock-symmetry-lint", "PostToolUse"): _lock_symmetry_lint_post_tool,
+    ("tree-sync-check", "PostToolUse"): _tree_sync_check_post_tool,
 }
 
 

@@ -360,3 +360,131 @@ def test_wrapper_degrades_to_plain_manifest_when_severity_fetch_fails(tmp_path):
     assert "guard-001" in r.stdout and "guard-002" in r.stdout
     assert "=== CRITICAL" not in r.stdout
     assert "without the CRITICAL-full section" in r.stderr
+
+
+# ── : --critical-only ──────────────────────────────────────────────
+# A caller that needs the always-on rules and not the whole-corpus index (the
+# post-compaction re-prime of an observer session) must pay a cost that does not
+# grow with the corpus. The mode lives INSIDE this component, not in a copy of
+# its steps (guard-2676). These pin: the payload is the core and nothing else;
+# the default output is untouched by the flag's existence; an empty core is a
+# REFUSAL here (it is the whole payload, and empty reads as "no CRITICAL rules");
+# the coverage checks still run; and the budget is counted on what is emitted.
+
+_CRIT_TWO = [
+    {"id": "guard-002", "category": "beta", "rule": "FULL RULE TEXT TWO"},
+    {"id": "guard-001", "category": "alpha", "rule": "FULL RULE TEXT ONE"},
+]
+_SRC_THREE = "guard-001: [alpha] a\nguard-002: [beta] b\nguard-003: [alpha] c\n"
+
+
+def _crit_file(tmp_path, payload):
+    path = tmp_path / "crit.json"
+    path.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+    return str(path)
+
+
+def test_critical_only_emits_the_core_and_not_the_id_manifest(monkeypatch, capsys, tmp_path):
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    rc, out, err = _run_main(
+        monkeypatch, capsys, _SRC_THREE, argv=["--critical-json-file", crit, "--critical-only"],
+    )
+    assert rc == 0, err
+    assert "=== CRITICAL guardrails (2)" in out
+    assert out.index("FULL RULE TEXT ONE") < out.index("FULL RULE TEXT TWO")
+    # None of the id rollup: no category line, and the non-critical id is absent.
+    assert "[alpha] (" not in out and "guard-003" not in out
+    # The reader is told the rest of the corpus exists and where to expand it.
+    assert out.endswith(gm.CRITICAL_ONLY_FOOTER)
+    assert "guardrails-read.sh --id" in gm.CRITICAL_ONLY_FOOTER
+
+
+def test_default_output_is_byte_identical_without_the_flag(monkeypatch, capsys, tmp_path):
+    """The mode must not move the output every other caller (prime, worker-loop)
+    reads: with the flag absent the payload is still the CRITICAL core, then the
+    id manifest, assembled from the two public pieces."""
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    rc, out, err = _run_main(
+        monkeypatch, capsys, _SRC_THREE, argv=["--critical-json-file", crit],
+    )
+    manifest_text = gm.build(io.StringIO(_SRC_THREE))[0]
+    core_text = gm.render_critical(crit)[0]
+    assert rc == 0 and out == core_text + manifest_text
+    assert gm.CRITICAL_ONLY_FOOTER not in out
+
+
+@pytest.mark.parametrize("payload", [None, "[]", "NOT JSON {{{"], ids=["no-file", "empty-list", "malformed"])
+def test_critical_only_refuses_when_there_is_no_core_to_emit(monkeypatch, capsys, tmp_path, payload):
+    """Both ways the core can be missing. The default path degrades to yesterday's
+    manifest; here the core is the whole payload, so degrading would hand the
+    caller an empty stdout that reads as a corpus with no CRITICAL rules."""
+    argv = ["--critical-only"]
+    if payload is not None:
+        argv += ["--critical-json-file", _crit_file(tmp_path, payload)]
+    rc, out, err = _run_main(monkeypatch, capsys, _SRC_THREE, argv=argv)
+    assert rc == 2
+    assert out == "", "a refusal must leave stdout empty, never a partial payload"
+    assert "REFUSING --critical-only" in err
+
+
+def test_critical_only_still_enforces_the_coverage_assertion(monkeypatch, capsys, tmp_path):
+    """The id manifest is not emitted, but the corpus is still parsed and counted:
+    the mode cannot hide a thin or mis-parsed corpus behind a healthy-looking core."""
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    rc, out, err = _run_main(
+        monkeypatch, capsys, _SRC_THREE,
+        argv=["--critical-json-file", crit, "--critical-only", "--assert-total", "99"],
+    )
+    assert rc == 2 and out == "" and "COVERAGE MISMATCH" in err
+
+
+def test_critical_only_cost_does_not_grow_with_the_corpus(monkeypatch, capsys, tmp_path):
+    """The reason the mode exists. A 9,000-id corpus breaches the budget in the
+    default shape (pinned above); the same corpus under --critical-only emits the
+    core alone, so it neither breaches nor grows."""
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    big = "\n".join("guard-{:05d}: [cat-{}] rule text".format(i, i % 5) for i in range(1, 9001))
+    rc_full, out_full, err_full = _run_main(
+        monkeypatch, capsys, big, argv=["--critical-json-file", crit],
+    )
+    rc_only, out_only, err_only = _run_main(
+        monkeypatch, capsys, big, argv=["--critical-json-file", crit, "--critical-only"],
+    )
+    assert rc_full == 0 and "BUDGET BREACH" in err_full
+    assert rc_only == 0 and "BUDGET BREACH" not in err_only
+    assert len(out_only.encode("utf-8")) < 1_000 < len(out_full.encode("utf-8"))
+
+
+def _run_with(script, tmp_path, *args):
+    # Same call shape as _run (guard-580 / guard-581 / guard-955) plus argv.
+    env = dict(os.environ, STORAGE_BACKEND="local")
+    return subprocess.run(
+        [BASH, pathlib.Path(script).as_posix(), *args], cwd=str(tmp_path), env=env,
+        capture_output=True, text=True, timeout=60,
+    )
+
+
+@pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")
+def test_wrapper_passes_critical_only_through_and_emits_just_the_core(tmp_path):
+    script = _branching_reader_env(
+        tmp_path,
+        ["guard-001: [alpha] truncated summary text", "guard-002: [beta] b"],
+        crit_json_text=json.dumps(
+            [{"id": "guard-001", "category": "alpha", "rule": "THE FULL UNTRUNCATED RULE"}]
+        ),
+    )
+    r = _run_with(script, tmp_path, "--critical-only")
+    assert r.returncode == 0, r.stderr
+    assert "THE FULL UNTRUNCATED RULE" in r.stdout
+    assert "guard-002" not in r.stdout and "[beta]" not in r.stdout, "the id rollup leaked in"
+
+
+@pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")
+def test_wrapper_critical_only_refuses_when_the_severity_fetch_fails(tmp_path):
+    script = _branching_reader_env(
+        tmp_path, ["guard-001: [alpha] a", "guard-002: [beta] b"], crit_rc=1,
+    )
+    r = _run_with(script, tmp_path, "--critical-only")
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert r.stdout == "", "the default path's plain manifest must NOT stand in for the core"
+    assert "REFUSING --critical-only" in r.stderr

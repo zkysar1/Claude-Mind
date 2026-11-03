@@ -53,13 +53,15 @@ schema that drifts silently the first time a field is added (the same drift
 surface the VALID_GOAL_STATUSES invariant at the bottom of this docstring warns
 about). The refusal keys on the field's EXISTENCE, not on the result size — see
 the comment at the check for why the result-size shape misses the over-broad
-half.
+half. EXCEPT a name the goal schema knows (`_goal_fields.is_known`, the writer
+gate's own SSOT): a field nobody has written yet, such as `claimed_by` on a fleet
+with no outstanding claim, is answered `[]` (g-115-11008).
 
 Response: application/json — `json.dumps(results, indent=2, ensure_ascii=True)`,
 byte-for-byte matching `cmd_query`'s stdout. Always reads BOTH world and agent
 queues: `--source` is ACCEPTED BUT DOES NOT FILTER, so `--source agent` returns
 world goals too. That is by design, not a bug — every row carries its own
-`source` key, so a caller filters client-side on that. Measured on a fleet box: the two
+`source` key, so a caller filters client-side on that. Measured on a fleet box (g-115-4842): the two
 invocations are byte-identical, 3982 rows, {'world': 3933, 'agent': 49}.
 (The previous citation here pointed at `aspirations.py:879`, which is now
 unrelated `streak-breaks.jsonl` code — the line number drifted, so a reader
@@ -100,6 +102,19 @@ found record, the 404 no-store refusal, the 400 unknown-field refusal — is
 byte-identical to before. Only the id-lookup empty path changes, and only in
 the direction from ambiguous-empty to explicit-disposition.
 
+AN ID LOOKUP LISTS A LIVE COPY BEFORE A SUPERSEDED ONE (g-115-13308).
+A goal re-homed under its SAME id (the rehome-goal write, groom move-on-touch)
+is in the store twice: the live copy in its new aspiration and a `superseded`
+stub (outcome_note "REHOMED ...") in the old one, which comes first in file
+order — so every reader that took rows[0] read the dead record. An identity
+lookup that matches several rows now returns every non-superseded row before
+every superseded one. It is a stable partition: all rows are still returned,
+none is marked or altered, and within each group the rows keep file order.
+Status/title/description sweeps keep file order exactly. This is the read-side
+twin of the write endpoints, which already treat `status != superseded` as the
+live copy. A daemon older than this change still lists the stub first, so a
+reader that must be right against one selects by status (rb-13077).
+
 What this endpoint does NOT do (Phase B scope-cut, same as aspirations/read):
   - Call `_log_goal_read` for each returned goal. The CLI logged reads to power
     the stale-read gate, which was retired g-115-2107 — so this logging is not
@@ -135,6 +150,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from _goal_census import census_evicted_ids as _census_evicted_ids  # noqa: E402
+from _goal_fields import is_known as _goal_field_is_known  # noqa: E402
 
 
 # ⚠ DO NOT INLINE. Must match core/scripts/aspirations.py::VALID_GOAL_STATUSES
@@ -483,6 +499,17 @@ def query(ctx) -> "Response":  # type: ignore[name-defined]
                         row["read_from"] = UNVERIFIED
                     results.append(row)
 
+    # LIVE COPY FIRST ON AN IDENTITY LOOKUP (). A goal re-homed under
+    # its same id is in the store twice, and the superseded stub sits in the OLD
+    # aspiration, which the loop above reaches first — so rows[0] was the stub
+    # for every re-homed goal (32 of 32 measured 2026-10-27) and each reader that
+    # took the first row read a dead record. A stable sort on "is superseded"
+    # moves the live copies ahead and leaves every row, and the file order
+    # inside each group, as it was. Gated on identity_lookup so a sweep keeps
+    # file order exactly (guard-1562); a lone row has nothing to reorder.
+    if identity_lookup and len(results) > 1:
+        results.sort(key=lambda row: row.get("status") == "superseded")
+
     # A FIELD NAME NO RECORD CARRIES IS A VACUOUS FILTER, NOT A CLEAN RESULT
     # (). Before this, `--goal-field goal_id ` returned `[]`
     # with HTTP 200 for a goal that exists, because matching reads the raw
@@ -517,6 +544,23 @@ def query(ctx) -> "Response":  # type: ignore[name-defined]
         # Tested against `known` rather than a counter tracked in the main loop:
         # same predicate, and it keeps the whole cost on the refusal path.
         if not known:
+            return Response.text(
+                json.dumps(results, indent=2, ensure_ascii=True),
+                content_type="application/json",
+            )
+        # A FIELD THE SCHEMA KNOWS IS NOT A TYPO (). `known` is a census
+        # of what records CARRY, and a field nobody has written yet is absent from
+        # it by construction: a fleet with zero outstanding claims carries no
+        # `claimed_by`, so /stop consolidation's claim-release query and a
+        # production resident's own access log (7 of 278 requests on one graded
+        # run: claimed_by 4, completed_by 1, dispatch_lane 2) took a 400 for a
+        # field the writer accepts. `_goal_fields.is_known` is the SSOT the writer
+        # gate uses, so this is not a second copy of the schema. No record carries
+        # the field, so a real value matches nothing and the array is empty, as in
+        # the goalless-store branch above (the literal `None` still matches every
+        # goal, as the comment above describes); a name the schema does not know
+        # (a typo, a known stray) is still refused below.
+        if _goal_field_is_known(field_key):
             return Response.text(
                 json.dumps(results, indent=2, ensure_ascii=True),
                 content_type="application/json",

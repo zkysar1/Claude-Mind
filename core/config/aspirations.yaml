@@ -340,6 +340,7 @@ stale_sentinel:
 # ) and files an Investigate. Read by core/scripts/cadence-stale-canary.py.
 stale_cadence:
   threshold_iterations: 3   # consecutive canary runs with a cadence still FIRING (dispatch skipped) before filing Investigate
+  birth_grace_goals: 6      # FIREs are not counted until loop_state.goals_completed reaches this (g-374-149); a newborn mind has run no cadence, so all FIRE from iteration 1. 0 disables
 
 # Signal-liveness canary () — the THIRD member of the canary family, and
 # the one asking a different question. stale_sentinel and stale_cadence ask whether

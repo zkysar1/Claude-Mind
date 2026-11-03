@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
 
+import notification_outreach as no  # noqa: E402
 import notify_dispatch as nd  # noqa: E402
 
 # Fixture-owned identity names. Deliberately NOT names from any deployment's
@@ -555,3 +557,100 @@ def test_a_crash_in_the_checker_fails_open_and_loud(world, monkeypatch, capsys):
                      builder_args=["--project-root", str(world)])
     assert rc != nd.RC_DATA_CLASS, "a checker crash must never read as a refusal"
     assert "could not run" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# A payload may state the identity of its own notice ()
+# --------------------------------------------------------------------------- #
+# Measured 2026-10-30: a producer's second alert of the day named a different set of tripped
+# checks and was refused as a copy of the first, 160 s inside the category's 24 h window. The
+# text matcher cannot tell such a pair apart, so the producer states what the notice IS
+# (XOutreach: a key and a repeat window) and the dispatcher compares that instead.
+
+STATED_TITLE = "Widget-service: 1 CHECK(S) tripped -- unexplained change"
+STATED_BODY = ("The widget-service reported a change nothing explains. This is not a rate error. "
+               "Read the items named below before touching any setting.")
+
+
+def _stated(key=None, hours=None, raw=None):
+    """A pre-built payload, as a producer hands it over, optionally stating its identity."""
+    p = {"InfoType": "Decision Needed", "Title": STATED_TITLE, "Body": STATED_BODY, "XPayloadProvenance": "test/v1"}
+    ident = raw if raw is not None else {k: v for k, v in (("key", key), ("window_hours", hours)) if v is not None}
+    if ident != {}:
+        p["XOutreach"] = ident
+    return json.dumps(p)
+
+
+def _send_stated(world, payload):
+    # decision-needed: an ALWAYS_SEND category with a 6 h window, so the routing gate is out of the way
+    return _run(world, "--payload-stdin", "--category", "decision-needed", stdin=payload)
+
+
+def _seed(world, key, age):
+    """A keyed row `age` old on the tmp world's ledger, as an earlier send would have left it."""
+    rec = no.build_record(agent=AGENT_B, category="decision-needed", subject=STATED_TITLE, body=STATED_BODY, rc=0,
+                          transport="notify-transport.sh", now=no._now() - age, match_key=no.key_digest(key))
+    no._append(no.ledger_path(world), rec)
+    return rec
+
+
+def test_a_stated_identity_is_consumed_ledgered_as_a_digest_and_never_reaches_the_transport(world):
+    p = _send_stated(world, _stated("widget|item-a", 2))
+    assert p.returncode == nd.RC_SENT, p.stderr
+    [sent] = _sent(world)
+    assert "XOutreach" not in json.loads(sent.read_text()), "the transport must never see the local-contract field"
+    [row] = _ledger(world)
+    assert row["match_key"] == no.key_digest("widget|item-a")
+    assert "widget|item-a" not in (world / "notifications-sent.jsonl").read_text(), "the ledger keeps the digest, not the key"
+
+
+def test_a_different_key_is_sent_and_the_same_key_inside_the_window_is_refused(world):
+    first = _send_stated(world, _stated("widget|item-a"))
+    second = _send_stated(world, _stated("widget|item-a,item-b"))   # byte-identical text, other items
+    assert first.returncode == second.returncode == nd.RC_SENT, (first.stderr, second.stderr)
+    third = _send_stated(world, _stated("widget|item-a,item-b"))    # a true repeat of the second
+    assert third.returncode == nd.RC_DUP, third.stderr
+    assert "same match key" in third.stderr and len(_sent(world)) == 2
+    rows = _ledger(world)
+    assert rows[-1]["suppressed_duplicate_of"] == rows[1]["id"] and rows[-1]["match_key"] == rows[1]["match_key"]
+
+
+def test_the_same_text_without_a_stated_identity_is_refused(world):
+    """CONTROL: the text alone cannot tell the pair above apart, which is what the key changes."""
+    assert _send_stated(world, _stated()).returncode == nd.RC_SENT
+    assert _send_stated(world, _stated()).returncode == nd.RC_DUP
+
+
+def test_a_declared_window_shorter_than_the_category_lets_the_next_cycle_through(world):
+    _seed(world, "widget|item-a", timedelta(hours=3))               # 3 h old: outside 2 h, inside the category's 6 h
+    p = _send_stated(world, _stated("widget|item-a", 2))
+    assert p.returncode == nd.RC_SENT, p.stderr
+    p = _send_stated(world, _stated("widget|item-a", 2))            # the send just made is inside the 2 h window
+    assert p.returncode == nd.RC_DUP and "within 2h" in p.stderr, p.stderr
+
+
+def test_without_a_declared_window_the_category_window_still_applies(world):
+    """CONTROL for the test above: the same 3 h old row, no declaration."""
+    _seed(world, "widget|item-a", timedelta(hours=3))
+    p = _send_stated(world, _stated("widget|item-a"))
+    assert p.returncode == nd.RC_DUP and "within 6h" in p.stderr, p.stderr
+
+
+def test_a_declared_window_cannot_lengthen_the_category_window(world):
+    _seed(world, "widget|item-a", timedelta(hours=7))               # outside the category's 6 h
+    p = _send_stated(world, _stated("widget|item-a", 48))
+    assert p.returncode == nd.RC_SENT, p.stderr
+
+
+@pytest.mark.parametrize("identity,warning", [
+    ("oops", "XOutreach is not an object"),
+    ({"key": "widget|item-a", "window_hours": "soon"}, "window_hours is not a positive number"),
+    ({"key": "widget|item-a", "window_hours": -3}, "window_hours is not a positive number"),
+    ({"key": "widget|item-a", "window_hours": 0}, "window_hours is not a positive number"),
+])
+def test_a_malformed_declaration_never_stops_a_send(world, identity, warning):
+    p = _send_stated(world, _stated(raw=identity))
+    assert p.returncode == nd.RC_SENT, p.stderr
+    assert warning in p.stderr
+    [row] = _ledger(world)
+    assert row.get("match_key") == (no.key_digest("widget|item-a") if isinstance(identity, dict) else None)

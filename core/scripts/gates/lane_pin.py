@@ -619,7 +619,8 @@ def _read_registry(world_dir) -> Optional[str]:
 
 def evaluate(agent, goal, *, registry_text=None, world_dir=None,
              override_lane_pin: Optional[str] = None,
-             meta_dir=None, caller: str = "aspirations-claim") -> dict:
+             meta_dir=None, caller: str = "aspirations-claim",
+             telemetry: bool = True) -> dict:
     """Run the gate. See module docstring for the contract.
 
     `registry_text` short-circuits the file read (tests, and any caller that
@@ -629,10 +630,19 @@ def evaluate(agent, goal, *, registry_text=None, world_dir=None,
     `caller` labels this call's gate-firing telemetry. It defaults to the claim
     site; a caller that is not a claim passes its own label so its evaluations
     are not counted as claim attempts (g-115-13281).
+
+    `telemetry=False` writes no firing record at all. A caller that asks this
+    gate's question about MANY goals in one pass (the selector's ranking-time
+    filter, g-115-10973) would otherwise log one `block` or ambiguous `noop` per
+    goal per run -- 976 on a measured 1,450-goal pool -- and those records are
+    the retirement evaluator's input (_gate_log: the FP signal is override /
+    (block + override)), so a flood of non-claim blocks reads as a gate that is
+    firing and being obeyed. The verdict returned is identical either way.
     """
     allow = {"would_block": False, "fired": False, "reason": "no-pin",
              "pin_id": None, "verdict": "no-pin", "evidence": [],
              "override": None}
+    _log = _gate_log if telemetry else (lambda *args, **kwargs: None)
     try:
         agent_name = _norm(agent)
         if not agent_name:
@@ -703,31 +713,31 @@ def evaluate(agent, goal, *, registry_text=None, world_dir=None,
                 # Both columns match — the pin does not settle this goal.
                 # ALLOW: a false refusal wedges a claim, a false allow only
                 # leaves the Layer-A honor system where it already was.
-                _gate_log(GATE_ID, "noop", caller=caller,
-                          payload={"pin_id": pin["id"], "agent": agent_name,
-                                   "verdict": "ambiguous",
-                                   "in": in_hits[:3], "out": out_hits[:3]},
-                          meta_dir=meta_dir, agent_name=agent_name)
+                _log(GATE_ID, "noop", caller=caller,
+                     payload={"pin_id": pin["id"], "agent": agent_name,
+                              "verdict": "ambiguous",
+                              "in": in_hits[:3], "out": out_hits[:3]},
+                     meta_dir=meta_dir, agent_name=agent_name)
                 return {"would_block": False, "fired": True,
                         "reason": "ambiguous — matched both lanes; allowing",
                         "pin_id": pin["id"], "verdict": "ambiguous",
                         "evidence": out_hits[:4] + in_hits[:4], "override": None}
 
             if override_lane_pin:
-                _gate_log(GATE_ID, "override", caller=caller,
-                          payload={"pin_id": pin["id"], "agent": agent_name,
-                                   "out": out_hits[:3]},
-                          override_reason=override_lane_pin,
-                          meta_dir=meta_dir, agent_name=agent_name)
+                _log(GATE_ID, "override", caller=caller,
+                     payload={"pin_id": pin["id"], "agent": agent_name,
+                              "out": out_hits[:3]},
+                     override_reason=override_lane_pin,
+                     meta_dir=meta_dir, agent_name=agent_name)
                 return {"would_block": False, "fired": True,
                         "reason": "override", "pin_id": pin["id"],
                         "verdict": "out-of-lane", "evidence": out_hits[:4],
                         "override": override_lane_pin}
 
-            _gate_log(GATE_ID, "block", caller=caller,
-                      payload={"pin_id": pin["id"], "agent": agent_name,
-                               "out": out_hits[:3]},
-                      meta_dir=meta_dir, agent_name=agent_name)
+            _log(GATE_ID, "block", caller=caller,
+                 payload={"pin_id": pin["id"], "agent": agent_name,
+                          "out": out_hits[:3]},
+                 meta_dir=meta_dir, agent_name=agent_name)
             return {"would_block": True, "fired": True,
                     "reason": _block_message(pin, out_hits),
                     "pin_id": pin["id"], "verdict": "out-of-lane",

@@ -339,7 +339,7 @@ def make_revision_id(file_kind, commit_ts_iso, agent, sha, file_path=None):
 
     Still DETERMINISTIC, which is what idempotency rests on (L33): the same
     (commit, file) always yields the same id. Re-runs continue to skip.
-    file_path=None preserves the pre-fix id for any caller that has no path.
+    file_path=None preserves the pre-fix id for any caller that has no path (g-115-4429).
     """
     # Parse 2026-04-22T13:30:22+00:00 → 20260422T133022
     ts_compact = re.sub(r"[-:]", "", commit_ts_iso.split("+")[0].replace("Z", ""))[:15]
@@ -369,28 +369,75 @@ _STREAM_FILENAME = {
 }
 
 
+def _sink_path(stream_path):
+    """The rotation sink of a stream: where store-hygiene moves its oldest rows.
+
+    Imported, not retyped, so the `<stem>-archive<suffix>` rule has one home.
+    Every swept stream rotates by that default; a test pins that no registry
+    entry for one of them overrides it with `archive_path`.
+    """
+    from jsonl_hygiene import _default_archive
+    return _default_archive(Path(stream_path))
+
+
+def _stream_rows(world_dir, fname):
+    """Yield the rows of one evolution stream as dicts: rotation sink first, live last.
+
+    A row the rotation moved out of the live file is still recorded history
+    (g-115-13766). A reader of the live file alone reports every rotated commit
+    as `new`, and --apply re-appends it. Sink first and live last, so a key held
+    by both resolves to the newer live row.
+
+    The sink is read through the storage backend (read_text_for_membership), not
+    a local open(): under own-cloud the eager pull skips *-archive.jsonl and
+    never refreshes a copy once it is materialized, so a box with no copy, or an
+    old one, reads nothing and nothing errors (guard-6878, guard-980). The live
+    stream keeps its local read. An absent sink is the normal case (a stream
+    that never rotated); a failed read is reported on stderr and its rows are
+    not counted.
+    """
+    def rows(lines):
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(e, dict):
+                yield e
+
+    live = Path(world_dir) / fname
+    sink = _sink_path(live)
+    try:
+        from _fresh_read import read_text_for_membership
+        sink_text = read_text_for_membership(sink, label="evolution-git-sweep")
+    except FileNotFoundError:
+        sink_text = ""
+    except Exception as e:  # noqa: BLE001 - a sink that cannot be read must not stop the sweep
+        print(f"[evolution-git-sweep] (rotation sink read failed for {sink.name}: "
+              f"{e}; its rows are NOT counted)", file=sys.stderr)
+        sink_text = ""
+    # split("\n"), not splitlines(): a raw U+2028 inside a JSON string would split a row
+    yield from rows(sink_text.split("\n"))
+    if live.exists():
+        try:
+            with open(live, encoding="utf-8") as f:
+                yield from rows(f)
+        except Exception:
+            return
+
+
 def load_existing_revision_ids(world_dir):
-    """Return dict[file_kind] -> set of revision_ids already in that stream."""
+    """Return dict[file_kind] -> set of revision_ids already in that stream
+    (its rotation sink included; see _stream_rows)."""
     out = {kind: set() for kind in _STREAM_FILENAME}
     for kind, fname in _STREAM_FILENAME.items():
-        path = Path(world_dir) / fname
-        if not path.exists():
-            continue
-        try:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        e = json.loads(line)
-                        rid = e.get("revision_id")
-                        if rid:
-                            out[kind].add(rid)
-                    except json.JSONDecodeError:
-                        continue
-        except Exception:
-            continue
+        for e in _stream_rows(world_dir, fname):
+            rid = e.get("revision_id")
+            if rid:
+                out[kind].add(rid)
     return out
 
 
@@ -411,29 +458,18 @@ def load_existing_after_hashes(world_dir):
     the live-dedup question is "is this content-state for this file already
     recorded in the stream?", not "who recorded it?". Last-seen entry wins so
     a skip chains previous_revision_id to the most recent matching record.
-    Entries with a null after_hash are excluded (never matchable).
+    Entries with a null after_hash are excluded (never matchable). The rotation
+    sink is read first (see _stream_rows), so a content-state recorded in both
+    resolves to the live row, and an archived row whose id predates the
+    file-path suffix of make_revision_id still matches by its content-state.
     """
     out = {kind: {} for kind in _STREAM_FILENAME}
     for kind, fname in _STREAM_FILENAME.items():
-        path = Path(world_dir) / fname
-        if not path.exists():
-            continue
-        try:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        e = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    ah = e.get("after_hash")
-                    rid = e.get("revision_id")
-                    if ah and rid:
-                        out[kind][(_norm_path(e.get("file_path")), ah)] = rid
-        except Exception:
-            continue
+        for e in _stream_rows(world_dir, fname):
+            ah = e.get("after_hash")
+            rid = e.get("revision_id")
+            if ah and rid:
+                out[kind][(_norm_path(e.get("file_path")), ah)] = rid
     return out
 
 
@@ -646,6 +682,7 @@ def sweep_file_kind(file_kind, path_glob, since, until, world_dir, dry_run, verb
 def sweep_program(world_dir, dry_run, verbose):
     """Special case: program.md is NOT git-tracked. Emit ONE bootstrap-retroactive
     entry from current file state if no entry yet exists in program-evolution.jsonl.
+    (program.md untracked: .gitignore /.mind-data/, re-checked under g-115-13766)
     """
     program_path = Path(world_dir) / "program.md"
     if not program_path.exists():

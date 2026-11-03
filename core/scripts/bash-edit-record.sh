@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
+# IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here. The one exception is the single loopback hop to the already-running daemon that core/scripts/_hook_eval.sh tries before the body below (, owner decision c142, hook-tax plan section 8): it never spawns the daemon, and any failure runs this file's original body unchanged.
 # bash-edit-record.sh — PostToolUse[Bash] companion to uncommitted-edits-record.sh.
 #
 # Closes the rb-1761 Bash-blind gap. uncommitted-edits-record.sh fires only on
@@ -59,10 +59,23 @@
 # and the session id; a call with nothing to do (no cursor yet, a session bound to no agent) starts none. The edit log is opened only
 # when a file changed. Pinned by tests/test_bash_edit_record_fast_path.py; measurements: hook-tax plan, section 18.
 #
+# DAEMON HOP ( u29) — the first thing the hook does is one loopback call to the daemon (core/scripts/_hook_eval.sh). The
+# daemon settles the same agent, cursor and session id from the envelope and calls the function bash-edit-record.py calls
+# (core/scripts/_bash_edit_record.py), so a served call starts no interpreter here at all. Pinned by
+# mind_api/tests/test_hook_eval_bash_edit_record.py, which drives this file and the endpoint through the same sequences.
+#
 # Fail-open EVERYWHERE (guard-141): a record failure must NEVER block the LLM's
 # command. No `set -e`. No `set -o pipefail`. Every probe guarded.
 
 set -u
+
+# Daemon fast path ( u29): one loopback call BEFORE anything else. The daemon records with the same function
+# bash-edit-record.py calls, and answers 200 only when it did. On any other outcome (daemon down, timeout, a call it declines, a token
+# configured, flag off) the body below runs exactly as it always did, on the same stdin. HOOKS_DAEMON_ENABLED=0 turns the hop off.
+# Contract and the one-hop limit: core/scripts/_hook_eval.sh.
+if [ "${HOOKS_DAEMON_ENABLED:-1}" != 0 ]; then
+    source "${BASH_SOURCE[0]%/*}/_hook_eval.sh" 2>/dev/null && hook_eval_try bash-edit-record PostToolUse && exit 0
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || exit 0
 # _paths.sh MUST precede any python3 call (puts core/scripts/.python-shim on

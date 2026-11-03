@@ -63,7 +63,8 @@ def _run(tmp_path, *, vault_body, agent="alpha", extra_args=(), mock_state=None,
     # Control the vault-key derivation (). The script does not take
     # VAULT_KEY above as an input — it DERIVES
     # ${VAULT_KEY_PREFIX}_FLEET_GH_DEPLOYKEY_ADMIN_TOKEN, where VAULT_KEY_PREFIX
-    # is the uppercased first segment of ENVIRONMENT_ID (default "ayoai-mind").
+    # is the uppercased first segment of ENVIRONMENT_ID (it defaulted to "ayoai-mind"
+    # until  removed the default).
     # Since `env` starts as dict(os.environ), both inputs leaked ambiently, so
     # the fixture and the script agreed only by COINCIDENCE of that default.
     # Under any other env-id the script looks for a key the fixture never wrote,

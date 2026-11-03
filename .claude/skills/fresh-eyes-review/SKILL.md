@@ -59,7 +59,8 @@ ELSE (user-invoked, no --cadence flag):
 ```
 
 The cadence script enforces the 25-goal threshold. User invocation
-bypasses it.
+bypasses it. Never read it after the briefing is staged: that re-stamps
+the slot (WHY: core/config/rationale/fresh-eyes-cadence-gate-single-read.md).
 
 ## Phase 2: Briefing Assembly (read-only)
 
@@ -977,13 +978,11 @@ the skill does NOT end with text output.
 | `/priority-review` | Portfolio ranking | User pull | Yes, but pull-only |
 | `/fresh-eyes-review` | **Portfolio direction** | **Goal-cadence (25 goals)** | **No — local audit** |
 
-Fresh-eyes is the periodic portfolio-direction self-audit. It does NOT
-replace any of the above — sq-012 keeps catching narrow per-goal purpose
-drift (and updates Self autonomously per guard-380), strategic-scan keeps
-watching category concentration autonomously, evolution keeps running gap
-analysis, priority-review stays the user's anytime portfolio pull.
-Fresh-eyes produces a local briefing artifact and board post — the user
-reviews via git log and tracked signals at their own pace.
+Fresh-eyes is the periodic portfolio-direction self-audit and replaces none of
+the above: sq-012 still catches per-goal purpose drift (updating Self per
+guard-380), strategic-scan watches category concentration, evolution runs gap
+analysis, priority-review stays the user's pull. It produces a local briefing
+artifact and board post; the user reviews via git log and tracked signals.
 
 ## Restricted Operations
 

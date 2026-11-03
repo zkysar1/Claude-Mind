@@ -33,6 +33,7 @@ Source: g-115-3936 spark, sq-018 step 2.1 routing. Related: g-115-3790 (defect
 (b), closed by the same commit), rb-5977, guard-1802.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -373,3 +374,123 @@ def test_route_region_is_non_vacuous_and_bounded():
     region = _route_region(body)
     assert len(region) > 400, f"route region suspiciously small ({len(region)} chars)"
     assert GATE_MARKER not in region, "route region leaked downstream into step 2.5"
+
+
+# --------------------------------------------------------------------------
+#  — the lane aspiration is resolved per world, never a literal id
+# --------------------------------------------------------------------------
+#
+# Both the lane read (step 2.5) and the filing (step 3) once named one deployment's
+# aspiration id. A world without that aspiration answered 404 on the read -- the
+# `2>/dev/null` hid it -- and on the add, so the lane went unmeasured and the check
+# was never filed (191 refused reads over 62 fleet runs). The id now comes from
+# escalation-target.sh, the resolver the framework canaries file through; the dev
+# world resolves to the same aspiration, so its behaviour is unchanged.
+
+FILING_END_MARKER = "4. Log:"
+
+# The two halves of escalation-target.sh's documented caller pattern
+# (`_et="$(bash core/scripts/escalation-target.sh)"`, then split on the space). A call
+# that merely COMPUTES the answer but builds its argument from something else passes a
+# bare "escalation-target.sh in the line" check, so the argument itself is pinned.
+RESOLVED_SOURCE = '--source "${_et##* }"'
+RESOLVED_ID = '"${_et%% *}"'
+
+
+def _filing_region(body: str) -> str:
+    """Step 3, the filing call."""
+    return _slice(body, FILE_STEP_MARKER, FILING_END_MARKER)
+
+
+def lane_read_resolves_its_aspiration(region: str) -> bool:
+    """Every `aspirations-read.sh ... --id` call takes its id from the
+    escalation-target.sh answer on the SAME line, names no literal aspiration id, and
+    does not discard its stderr (a refusal must show)."""
+    reads = [ln for ln in region.splitlines()
+             if "aspirations-read.sh" in ln and "--id" in ln]
+    return bool(reads) and all(
+        "escalation-target.sh" in ln
+        and f"--id {RESOLVED_ID}" in ln
+        and not re.search(r"--id\s+\"?asp-\d+", ln)
+        and "2>/dev/null" not in ln
+        for ln in reads)
+
+
+def filing_target_is_resolved(region: str) -> bool:
+    """The filing CALL (the line that invokes aspirations-add-goal.sh with a --source,
+    not a comment that names it) takes its source and its aspiration from the
+    escalation-target.sh answer and names no literal aspiration id; the region computes
+    that answer."""
+    calls = [ln for ln in region.splitlines()
+             if "aspirations-add-goal.sh" in ln and "--source" in ln
+             and not ln.lstrip().startswith("#")]
+    return (bool(calls)
+            and "escalation-target.sh" in region
+            and all(RESOLVED_SOURCE in ln and RESOLVED_ID in ln
+                    and not re.search(r"\basp-\d+\b", ln) for ln in calls))
+
+
+# Inline fixtures (not read from git history, so the guarantee survives a shallow clone).
+RESOLVED_READ = (
+    '   Bash: _et="$(bash core/scripts/escalation-target.sh)"; '
+    'bash core/scripts/aspirations-read.sh --source "${_et##* }" --id "${_et%% *}" '
+    '| py -3 -c "\n'
+)
+RESOLVED_BUT_SILENT_READ = RESOLVED_READ.replace(" | py -3", " 2>/dev/null | py -3")
+UNRESOLVED_READ = RESOLVED_READ.replace('--id "${_et%% *}"', '--id "$ASP"')
+
+PRE_FIX_FILING = """
+3. FILE the check as a Maintain-style goal under asp-115 (framework hygiene).
+   echo '{"title":"Maintain: add verify-learning check for <file>"}' \\
+     | bash core/scripts/aspirations-add-goal.sh --source world asp-115
+"""
+RESOLVED_FILING = """
+3. FILE the check as a Maintain-style goal under this world's aspiration.
+   _et="$(bash core/scripts/escalation-target.sh)"
+   echo '{"title":"Maintain: add verify-learning check for <file>"}' \\
+     | bash core/scripts/aspirations-add-goal.sh --source "${_et##* }" "${_et%% *}"
+"""
+UNRESOLVED_FILING = RESOLVED_FILING.replace('"${_et%% *}"', '"$ASP"')
+COMMENT_ONLY_FILING = """
+3. FILE the check as a Maintain-style goal under the aspiration step 2.5 resolved.
+   # aspirations-add-goal.sh reads JSON from STDIN; positional JSON args are discarded.
+   _et="$(bash core/scripts/escalation-target.sh)"
+"""
+
+
+def test_lane_read_resolves_its_aspiration_in_live_skill_md():
+    assert lane_read_resolves_its_aspiration(_gate_region(_skill_body())), (
+        f"the sq-018 lane read in {SPARK_SKILL_MD} names a literal aspiration id, discards "
+        "its stderr, or no longer resolves through escalation-target.sh. A world without "
+        "that aspiration answers 404 and the lane goes unmeasured (g-374-600)."
+    )
+
+
+def test_filing_target_is_resolved_in_live_skill_md():
+    assert filing_target_is_resolved(_filing_region(_skill_body())), (
+        f"the sq-018 filing call in {SPARK_SKILL_MD} names a literal aspiration id or no "
+        "longer resolves the target through escalation-target.sh (g-374-600)."
+    )
+
+
+def test_lane_read_predicate_accepts_the_resolved_form_and_rejects_the_defective_ones():
+    assert lane_read_resolves_its_aspiration(RESOLVED_READ)
+    assert not lane_read_resolves_its_aspiration(PRE_FIX_REGION)            # literal id
+    assert not lane_read_resolves_its_aspiration(RESOLVED_BUT_SILENT_READ)  # hidden refusal
+    assert not lane_read_resolves_its_aspiration(UNRESOLVED_READ)           # id not from the resolver
+    assert not lane_read_resolves_its_aspiration("no read call here")       # vacuous region
+
+
+def test_filing_predicate_accepts_the_resolved_form_and_rejects_the_literal_id():
+    assert filing_target_is_resolved(RESOLVED_FILING)
+    assert not filing_target_is_resolved(PRE_FIX_FILING)
+    assert not filing_target_is_resolved(UNRESOLVED_FILING)                 # target not from the resolver
+    assert not filing_target_is_resolved(COMMENT_ONLY_FILING)               # a comment is not the call
+    assert not filing_target_is_resolved("no add call here")
+
+
+def test_filing_region_is_non_vacuous_and_bounded():
+    region = _filing_region(_skill_body())
+    assert len(region) > 600, f"filing region suspiciously small ({len(region)} chars)"
+    assert "aspirations-add-goal.sh --source" in region
+    assert GATE_MARKER not in region, "filing region leaked upstream into step 2.5"

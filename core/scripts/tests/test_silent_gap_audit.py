@@ -351,6 +351,77 @@ def test_written_never_read_skips_date_segmented_stores():
             sga.WORLD_DIR, sga.META_DIR = orig_w, orig_m
 
 
+# ---- open_goal_corpus counts EVERY non-terminal status, candidate included () ----
+#
+# The defect: the corpus kept only pending/in-progress, so a covering goal at status
+# `candidate` (where every new framework filing lands) never suppressed its gap, and
+# every strategic-scan cadence filed the same gap again. The tests below read the
+# status vocabulary at RUNTIME and assert the RELATION to it (rb-9405): a literal list
+# would pass forever and encode the same stale belief the code once did.
+
+def _status_vocabulary():
+    import aspirations as asp  # the status SSOT silent-gap-audit derives OPEN_GOAL_STATUSES from
+    return asp.VALID_GOAL_STATUSES, asp.TERMINAL_GOAL_STATUSES
+
+
+def test_open_goal_corpus_admits_every_non_terminal_status_and_no_terminal_one():
+    valid, terminal = _status_vocabulary()
+    goals = [{"id": f"g-{st}", "status": st, "title": f"t {st}"} for st in sorted(valid)]
+    admitted = {gid for gid, _ in sga.open_goal_corpus(goals)}
+    assert admitted == {f"g-{st}" for st in valid if st not in terminal}
+    # positive controls: the relation cannot pass by narrowing to nothing or widening to everything
+    assert {"g-pending", "g-in-progress", "g-blocked", "g-candidate"} <= admitted
+    assert not {"g-completed", "g-skipped", "g-superseded"} & admitted
+
+
+def test_open_goal_statuses_agree_with_the_other_open_vocabularies():
+    # Three modules say what "open" means; pin them to each other so one cannot drift alone.
+    import pointer_freshness as pf
+    probe_spec = importlib.util.spec_from_file_location(
+        "sq013_dedup_probe_for_sga", CORE_SCRIPTS / "sq013-dedup-probe.py")
+    probe = importlib.util.module_from_spec(probe_spec)
+    probe_spec.loader.exec_module(probe)
+    assert set(sga.OPEN_GOAL_STATUSES) == set(pf.OPEN_STATUSES) == set(probe.OPEN_STATUSES)
+
+
+def test_candidate_goal_suppresses_its_gap():
+    goals = [{"id": "g-cand", "status": "candidate",
+              "title": "Investigate: silent gap -- store 'zz-probe-store.yaml' has no readers",
+              "description": "",
+              "origin_signal": "investigate:silent-gap-written-never-read-zz-probe-store-yaml"}]
+    gap = _gap(target="zz-probe-store.yaml", tokens=["zz-probe-store"])
+    new, supp_rb, supp_dd = sga.run_pipeline([gap], sga.open_goal_corpus(goals))
+    assert new == [] and supp_rb == []
+    assert supp_dd == [{"detector": "written-never-read", "target": "zz-probe-store.yaml",
+                        "covering_goal_id": "g-cand"}]
+
+
+def test_dedup_stays_token_specific_and_terminal_bounded():
+    # Controls for the widening: an unrelated candidate and a terminal twin must NOT suppress.
+    goals = [{"id": "g-other", "status": "candidate", "title": "something else entirely"},
+             {"id": "g-twin", "status": "skipped", "title": "Investigate: zz-probe-store.yaml"}]
+    gap = _gap(target="zz-probe-store.yaml", tokens=["zz-probe-store"])
+    new, _, supp_dd = sga.run_pipeline([gap], sga.open_goal_corpus(goals))
+    assert len(new) == 1 and supp_dd == []
+
+
+def test_two_consecutive_cadences_file_a_gap_once():
+    # The mechanism the module docstring promises: a gap filed last cadence is now an open goal
+    # whose text holds the gap's token. A new filing lands as `candidate`, so only a corpus that
+    # counts candidate keeps the second cadence from filing the same gap again.
+    goals, filed = [], []
+    for _cadence in range(2):
+        gap = _gap(target="zz-probe-store.yaml", tokens=["zz-probe-store"])
+        new, _, _ = sga.run_pipeline([gap], sga.open_goal_corpus(goals))
+        for n in new:
+            s = n["suggested"]
+            rec = {"id": f"g-filed-{len(filed) + 1}", "status": "candidate", "title": s["title"],
+                   "description": s["description"], "origin_signal": s["origin_signal"]}
+            filed.append(rec)
+            goals.append(rec)
+    assert len(filed) == 1
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items())
              if k.startswith("test_") and callable(v)]

@@ -333,6 +333,24 @@ def test_cold_target_honours_an_explicit_second_store():
     assert t["mode"] == "pinned" and t["endpoint"] == "http://offsite:9000"
 
 
+def test_cold_target_refuses_the_same_bucket_when_both_endpoints_are_empty():
+    """: both endpoints unset both resolve to aws-regional, the case
+    where they are MOST equal. The old `live_endpoint and ...` guard skipped it,
+    so a same-bucket DR archive was reported pinned and ok."""
+    fam = dict(_FAMILY, COLD_SNAPSHOT_S3_BUCKET="live-bkt")
+    t = cs.resolve_cold_target(_env(**fam))
+    assert t["mode"] == "refused" and t["verdict"] == "refused-colocated"
+    assert "live bucket" in t["reason"]
+
+
+def test_cold_target_keeps_a_different_bucket_pinned_when_both_endpoints_are_empty():
+    """The guard must not over-fire: a dedicated bucket on regional AWS stays
+    pinned (the family's default bucket is dr-bkt, the live one live-bkt)."""
+    t = cs.resolve_cold_target(_env(**_FAMILY))
+    assert t["mode"] == "pinned" and t["bucket"] == "dr-bkt"
+    assert t["endpoint"] == cs.AWS_REGIONAL
+
+
 def test_cold_target_refuses_the_live_endpoint_whatever_the_bucket():
     t = cs.resolve_cold_target(_env(STORAGE_S3_ENDPOINT_URL="http://basement:9000",
                                     COLD_SNAPSHOT_S3_ENDPOINT_URL="http://basement:9000",

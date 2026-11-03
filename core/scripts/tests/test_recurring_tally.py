@@ -187,6 +187,42 @@ def test_cli_emits_tab_separated_pairs_for_a_real_goal(tmp_path):
     assert got["last_substantive_at"] == NOW
 
 
+def test_cli_clears_a_pull_signal_the_goal_carries(tmp_path):
+    """. A worker Body closes a recurring goal through do_verify and this
+    module, never through recurring-close.sh, so the clear that script writes with its
+    counters never ran: a pulled goal stayed admitted to the pool on its signal for up
+    to max_age_hours. The pair is `null` (aspirations-update-goal.sh encodes the literal
+    as JSON null), never a key removal."""
+    sig = {"set_at": "2026-08-29T01:00:00", "reason": "pulled forward"}
+    r = _run(_fixture(tmp_path, _goal(pull_signal=sig)), "g-test-01", "deep")
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.strip().splitlines()
+    assert lines.count("pull_signal\tnull") == 1, lines
+    assert "substantive_runs\t11" in lines, "the counter pairs must be unchanged"
+
+
+def test_cli_stamps_nothing_for_a_goal_without_a_pull_signal(tmp_path):
+    """The clear is gated on the signal being SET. A close runs on every recurring goal,
+    so an unconditional null would stamp the field onto every record (g-115-6590, the
+    gate recurring-close.sh keeps). Absent and already-null both emit nothing."""
+    (tmp_path / "n").mkdir()
+    for store in (_fixture(tmp_path, _goal()), _fixture(tmp_path / "n", _goal(pull_signal=None))):
+        r = _run(store, "g-test-01", "deep")
+        assert r.returncode == 0, r.stderr
+        assert "pull_signal" not in r.stdout, r.stdout
+
+
+def test_do_verify_writes_every_pair_the_tally_module_emits():
+    """The pull_signal pair rides the same loop as the counters, so a whitelist between
+    the read and the write would drop the clear and nothing would go red."""
+    src = (SCRIPTS / "iteration-close.sh").read_text(encoding="utf-8")
+    start = src.index("while IFS=$'\\t' read -r _tf _tv; do")
+    loop = src[start:src.index("done < <(", start)]
+    assert 'aspirations-update-goal.sh" --source "$SOURCE" "$GOAL_ID" "$_tf" "$_tv"' in loop
+    for filt in ('case "$_tf"', "TALLY_FIELDS", "substantive_runs"):
+        assert filt not in loop, f"the worker tally loop filters its pairs ({filt!r})"
+
+
 def test_cli_refuses_a_non_recurring_goal_and_emits_nothing(tmp_path):
     r = _run(_fixture(tmp_path, _goal(recurring=False)), "g-test-01", "deep")
     assert r.returncode == 1

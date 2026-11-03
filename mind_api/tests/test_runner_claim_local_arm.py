@@ -107,6 +107,27 @@ class LocalArmTestCase(unittest.TestCase):
         os.makedirs(plain)
         self.assertIsNone(admin._local_claim_store(_ctx(plain)))
 
+    def test_store_refuses_an_unset_environment_id(self):
+        # : the claim namespace is keyed on ENVIRONMENT_ID and the old
+        # default named a REAL world's namespace. Unset or blank must raise (the
+        # daemon turns it into a 500 naming the variable) — neither degrade to the
+        # no-op nor borrow a default.
+        repo = _mk_repo(self.tmp, "noenvid")
+        for blank in (None, "", "   "):
+            if blank is None:
+                os.environ.pop("ENVIRONMENT_ID", None)
+            else:
+                os.environ["ENVIRONMENT_ID"] = blank
+            with self.assertRaisesRegex(RuntimeError, "ENVIRONMENT_ID is not set"):
+                admin._local_claim_store(_ctx(repo))
+
+    def test_unset_environment_id_keeps_the_no_remote_noop(self):
+        # The refusal fires only where a store would be BUILT: a box with no usable
+        # remote keeps the historical no-op, with or without the variable.
+        os.environ.pop("ENVIRONMENT_ID", None)
+        repo = _mk_repo(self.tmp, "noenvid-noremote", with_remote=False)
+        self.assertIsNone(admin._local_claim_store(_ctx(repo)))
+
     # ------------------------------------------------------------- preamble
 
     def test_preamble_routes_to_store_when_available(self):

@@ -32,6 +32,18 @@
 #     that is deleted seconds later, and every git call it makes afterwards
 #     runs against a MISSING index (observed 2026-09-02: the uncommitted-work
 #     gate called every tracked file dirty while `git status` was clean).
+#   - credentials the daemon never reads (daemon_env_key_is_credential). Unlike
+#     every group above, this subset is applied to EVERY spawn, an operator
+#     launch of mind-api-start.sh included: a hand-set env shapes the daemon on
+#     purpose, a credential never does, and a respawn from a key-holding shell
+#     otherwise re-creates a holder each time (: mind_api/src has
+#     0 references to it; every script that reads it loads it from .env.local
+#     itself). mind-api-start.sh applies it in a statement of
+#     its own and leaves the pytest-only scrub line above it as it was:
+#     daemon-backend-parity.py keys its OPEN claim (the storage keys are still
+#     unscrubbed on an operator launch) on that line's text, and
+#     test_spawn_log_rotation.py allows 20 lines between the log cap and the
+#     spawn redirect, which that statement must stay inside.
 #
 # WHAT IS DELIBERATELY KEPT:
 #   - RUNTIME_DIR — the sanctioned per-test daemon-isolation override
@@ -63,10 +75,23 @@
 #   - fail-open: a missing or malformed settings file fills nothing.
 # `test_daemon_env_settings_overlay.py` pins it at both call sites.
 
+# daemon_env_key_is_credential <name> — exit 0 when <name> is a credential the
+# daemon must never inherit. The subset of the scrubbed set that
+# `daemon_scrub_inherited_env credentials` applies on every spawn.
+daemon_env_key_is_credential() {
+    # By suffix: this seed-shipped file must not carry a deployment's own
+    # credential variable name (the domain-leak scan blocklists it).
+    case "$1" in
+        *_OPERATOR_KEY) return 0 ;;
+    esac
+    return 1
+}
+
 # daemon_env_key_is_scrubbed <name> — exit 0 when the scrub removes <name>.
 # The ONE statement of the scrubbed set: the scrub unsets it and the overlay
 # never fills it.
 daemon_env_key_is_scrubbed() {
+    daemon_env_key_is_credential "$1" && return 0
     case "$1" in
         PYTEST_*|MOTO_*) return 0 ;;
         GIT_INDEX_FILE|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_PREFIX|GIT_NAMESPACE) return 0 ;;
@@ -75,13 +100,15 @@ daemon_env_key_is_scrubbed() {
     return 1
 }
 
-# daemon_scrub_inherited_env — unset every key the spawned daemon must resolve
-# for itself. Intended to be called INSIDE the caller's spawn subshell, so the
+# daemon_scrub_inherited_env [credentials] — unset every key the spawned daemon
+# must resolve for itself, or with `credentials` only the credentials it must
+# never hold. Intended to be called INSIDE the caller's spawn subshell, so the
 # unsets scope to the child and never disturb the calling shell.
 daemon_scrub_inherited_env() {
-    local _v
+    local _v _pred=daemon_env_key_is_scrubbed
+    if [ "${1:-}" = "credentials" ]; then _pred=daemon_env_key_is_credential; fi
     for _v in $(compgen -e); do
-        if daemon_env_key_is_scrubbed "$_v"; then unset "$_v"; fi
+        if "$_pred" "$_v"; then unset "$_v"; fi
     done
 }
 

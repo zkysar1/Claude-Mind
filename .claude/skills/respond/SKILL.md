@@ -296,9 +296,9 @@ IF the returned JSON array is non-empty (a `type: fresh-eyes-review`, `status: p
 
 ### User Goal Reminders
 
-- Run `load-aspirations-compact.sh` → IF path returned: Read it (IDs, titles, statuses,
-  priorities, participants)
-  Filter for goals with `participants` containing `user`, except a question's `carrier_goal`
+- Run `open-user-goals.sh` (open goals with `user` in `participants`, from the LIVE store;
+  the compact summary is bounded and hides most of them, g-115-13848)
+  Drop a question's `carrier_goal` from its list
 - Mention relevant ones in context
 - Occasionally: "There are {N} items waiting for your input — ask me about them anytime."
 
@@ -736,10 +736,9 @@ User-reported observations are already handled by Step 5's directive table.
    - Did this interaction spark an improvement idea?
    - If NEITHER: skip. Most responses produce no agent discoveries.
 
-2. Dedup: `Bash: load-aspirations-compact.sh` → IF path returned: Read it
-   (compact data has IDs, titles, statuses — no descriptions/verification)
-   Check goal titles for semantic overlap with proposed discovery.
-   IF a similar goal already exists: skip creation.
+2. Dedup (live store, any status; not the bounded compact summary, g-115-6720):
+   `Bash: aspirations-query.sh --title-contains "<2-3 tokens>"`, then `--description-contains "<differently worded tokens>"`.
+   IF either returns a goal covering it: skip creation.
 
 3. Create goal(s) — max 2 per response, in best-fit aspiration:
    `echo '<JSON>' | bash core/scripts/aspirations-add-goal.sh <aspiration_id>`

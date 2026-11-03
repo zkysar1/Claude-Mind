@@ -41,10 +41,12 @@ owned (an open goal names the test, through run-full-suite.py's ownership join)
 and outside the change (nothing the test reaches names a changed file). The
 verdict and the exit code stay FAIL, because the tests did fail; the triage
 block says whether run-full-suite-after-deep-code.md criterion (a) accepts the
-FAIL anyway. Every label fails closed: what the triage cannot establish reads
-as not met. A FAIL that qualifies has first run the selection's main()-style
-files through run-invisible-suites.sh, as a PASS does; one that is red or did
-not run denies the fast tier.
+FAIL anyway. What the triage cannot establish reads as not met (it fails
+closed); a label it did establish can still be wrong where its reach check is
+blind, and criteria (b) to (d) stay the caller's (the blind spots are listed in
+_scoped_triage.py). A FAIL that qualifies has first run the selection's
+main()-style files through run-invisible-suites.sh, as a PASS does; one that is
+red or did not run denies the fast tier.
 
 ── SELECTION IS A PATH-REFERENCE MAP, NOT AN IMPORT GRAPH ─────────────────────
 This repo's tests mostly do NOT import the code under test — they invoke wrappers

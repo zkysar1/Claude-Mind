@@ -1600,6 +1600,30 @@ def _find_matches(keywords: set, entries: list, text: str = "") -> list:
 
 # --- Main entry point --------------------------------------------------------
 
+def _receipt_grant_citations(justification, failure_reason, for_goal_id,
+                             agent_name, caller_context, world_dir) -> None:
+    """Receipt every standing grant an override justification names (grant_use.py).
+
+    Fail-open by contract (guard-142): a ledger error never changes the gate's
+    verdict, so the whole body is guarded. Runs inside evaluate() and not in the
+    CLI wrapper because daemon writer endpoints import evaluate() directly.
+    world_dir=None writes nothing: evaluate() defines None as "no world-backed
+    effects", and grant_use would otherwise fall back to the process-global world.
+    """
+    if world_dir is None:
+        return
+    try:
+        import grant_use  # type: ignore
+        grant_use.record_citations(
+            justification,
+            action=f"capability-gate override (ctx={caller_context})",
+            target=failure_reason or "(no failure reason)",
+            goal_id=for_goal_id, writer="capability-gate",
+            agent=agent_name or None, world_dir=world_dir)
+    except Exception:
+        return
+
+
 def evaluate(failure_reason: str, *,
              diagnostic_text: str = "",
              intended_participants: str = "user",
@@ -2188,6 +2212,12 @@ def evaluate(failure_reason: str, *,
         # "the cure was disproved" — and the second is the population whose
         # size tells us whether the conditional form is carrying its weight.
         gate_extra["cure_disproved_by"] = cure_disproved_by
+
+    # Only the "override" decision qualifies: it is the one branch where a
+    # justification naming a standing grant actually took effect.
+    if decision == "override":
+        _receipt_grant_citations(override_agent_match, failure_reason,
+                                 for_goal_id, agent_name, caller_context, world_dir)
 
     # caller= (g-115-3094) -- see the sibling call site in the evidence-error
     # branch above for the full rationale and the label shape. This is the MAIN

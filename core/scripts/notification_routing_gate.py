@@ -25,6 +25,21 @@ handleable. Every unknown category, every unparseable input, every match
 against a human-only pattern SENDS. "He asked not to be told about things we
 can handle; he did not ask to be unreachable."
 
+WORLD OVERLAY (g-115-11003). `world/config/notification-routing-overlay.yaml` may add
+human-only classes of its own under `human_only_patterns:`, each `{label, regex}`
+(case-insensitive, like the core tuple). They are tried AFTER the core tuple, and the
+matched label is named in the reason: "... (world overlay)". The overlay is additive only:
+it can turn a SUPPRESS into a SEND and never the reverse, so it moves the gate in the
+direction this module already prefers.
+
+Why an overlay and not a core "security exposure" class: a core class has to name the alarm
+vocabulary of one deployment (scanner and product names, finding formats), which `core/`
+does not carry, and every world would inherit a class it did not choose. The overlay is one
+config file and one small loader, and the vocabulary stays with the world that owns the
+alarms. An absent, empty, malformed or unreadable overlay is the core tuple alone, exactly
+as before; a bad ENTRY is skipped and the CLI reports it on stderr. Nothing in the loader
+may raise: the shell wrapper reads a Python crash (rc 1) as SUPPRESS (rb-11694).
+
 Exit codes (CLI): 0 = send, 1 = suppress.
 """
 
@@ -89,7 +104,18 @@ FLEET_HANDLEABLE_CATEGORIES = frozenset({"info", "update", "completion", "blocke
 # ANY of these overrides the category and SENDS, because these name things no
 # script in this deployment can do.
 HUMAN_ONLY_PATTERNS = (
-    (r"\bcredential\b|\bapi[ -]?key\b|\bsecret\b|\btoken\b|\bpassword\b|\brotate\b",
+    # `keys?` added : the singular-only `key\b` missed 'API keys' and
+    # 'api-keys', so a human-only revoke request went out as a suppressed status
+    # report. Bare `key` stays out: it would un-suppress fleet-handleable reports.
+    # FP measured over 102,956 board messages (every board file, archives included),
+    # every flip READ: the plural moves 36 (0.035%) from no-class to this class. One
+    # is the message that motivated it, two report a notification path missing its
+    # keys (arguably human-only), and 33 name "API keys" as a noun, a UI label or a
+    # path ("the API keys page", "lib/apiKeys.ts", "tests pass with the API keys
+    # unset"). Accepted on this module's asymmetry (see the docstring): the singular
+    # alternative already moves 411 (0.40%) the same way (a 14-hit sample read as the
+    # same prose), so the plural adds about an eleventh.
+    (r"\bcredential\b|\bapi[ -]?keys?\b|\bsecret\b|\btoken\b|\bpassword\b|\brotate\b",
      "credential grant"),
     (r"\bbilling\b|\bspend\b|\binvoice\b|\bpayment\b|\bquota increase\b|\bnew (?:paid )?account\b",
      "billing / spend"),
@@ -216,12 +242,64 @@ HUMAN_ONLY_PATTERNS = (
 )
 
 
-def _human_only_match(text):
-    """Return the human-only class name matched by `text`, else None."""
+OVERLAY_CONFIG = "notification-routing-overlay"
+CORE_SOURCE = "capability-routing.md"
+OVERLAY_SOURCE = "world overlay"
+
+
+def _load_overlay():
+    """Return (patterns, problems) for the world's extra human-only classes. NEVER raises.
+
+    patterns: ((compiled regex, label), ...) in file order. problems: one line per entry
+    that was skipped. An absent or empty file, and one whose top level is not a mapping,
+    read as ((), []), the core tuple alone: _world_config returns its default for all three
+    without a word, and reports only a file it cannot parse, on stderr. A skipped entry
+    does not take its neighbours down with it.
+    """
+    try:
+        from _world_config import load_world_config  # noqa: PLC0415
+        entries = load_world_config(OVERLAY_CONFIG, default={}).get("human_only_patterns")
+    except Exception:  # noqa: BLE001 - a broken overlay must not stop an alarm (rb-11694)
+        return (), []
+    if entries is None:
+        return (), []
+    if not isinstance(entries, list):
+        return (), ["human_only_patterns is a %s, not a list" % type(entries).__name__]
+    patterns, problems = [], []
+    for i, entry in enumerate(entries):
+        try:
+            if not isinstance(entry, dict):
+                raise ValueError("not a mapping")
+            label = " ".join(str(entry.get("label") or "").split())[:80]
+            regex = entry.get("regex")
+            if not label:
+                raise ValueError("no label")
+            if not isinstance(regex, str) or not regex.strip():
+                raise ValueError("no regex")
+            patterns.append((re.compile(regex, re.IGNORECASE), label))
+        except Exception as exc:  # noqa: BLE001 - skip the entry, keep the rest
+            problems.append("entry %d skipped: %s" % (i, exc))
+    return tuple(patterns), problems
+
+
+def _human_only_classify(text):
+    """Return (class label, source) for the first human-only class `text` matches, else None.
+
+    The core tuple is tried first and the overlay after it, so a core class keeps its label.
+    """
     for pattern, label in HUMAN_ONLY_PATTERNS:
         if re.search(pattern, text, re.IGNORECASE):
-            return label
+            return label, CORE_SOURCE
+    for compiled, label in _load_overlay()[0]:
+        if compiled.search(text):
+            return label, OVERLAY_SOURCE
     return None
+
+
+def _human_only_match(text):
+    """Return the human-only class name matched by `text`, else None."""
+    hit = _human_only_classify(text)
+    return hit[0] if hit else None
 
 
 def decide(category, subject="", body=""):
@@ -239,11 +317,9 @@ def decide(category, subject="", body=""):
     if cat in ALWAYS_SEND_CATEGORIES:
         return (SEND, "category '%s' is the human channel by definition" % cat, None)
 
-    human_class = _human_only_match(combined)
-    if human_class is not None:
-        return (SEND,
-                "matched human-only class '%s' (capability-routing.md)" % human_class,
-                None)
+    human_hit = _human_only_classify(combined)
+    if human_hit is not None:
+        return (SEND, "matched human-only class '%s' (%s)" % human_hit, None)
 
     if cat in FLEET_HANDLEABLE_CATEGORIES:
         return (SUPPRESS,
@@ -393,6 +469,12 @@ def main(argv=None):
     ap.add_argument("--tags", default="",
                     help="comma-separated extra tags for the breadcrumb")
     args = ap.parse_args(argv)
+
+    # A skipped overlay entry is a human-only class that will NOT match; say so on every
+    # call, on stderr so --quiet callers and the exit code are unaffected.
+    for problem in _load_overlay()[1]:
+        print("[notification-routing-gate] WARN: %s: %s" % (OVERLAY_CONFIG, problem),
+              file=sys.stderr)
 
     label, reason, destination = decide_and_log(
         args.category, args.subject, args.body, caller=args.caller)

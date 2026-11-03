@@ -103,6 +103,10 @@ def row_path(world_dir, agent: str) -> Path:
 # composing multiple tmp worlds in one process never cross-contaminate.
 _BACKEND_ROWS_TTL_S = 120
 _backend_rows_cache: dict = {}  # {rows_dir_str: (monotonic_at, rows_dict)}
+# One own-cloud backend per process for load_rows_authoritative_with_provenance
+# (). {"memo": (from_env function, backend instance)}; one key so a
+# concurrent reader never pairs a function with another function's instance.
+_authoritative_be_memo: dict = {}
 
 
 def _backend_rows(world_dir) -> dict:
@@ -268,7 +272,23 @@ def load_rows_authoritative_with_provenance(world_dir):
         if here not in sys.path:
             sys.path.insert(0, here)
         from owncloud_backend import OwnCloudBackend
-        be = OwnCloudBackend.from_env()
+        #  (rb-8291: warm the skip path that exists, build no layer).
+        # A fresh instance starts with an empty in-process ETag fence, so every
+        # shard read missed _refresh's "unchanged since our last download" early
+        # return, took the byte-identical branch and re-stamped the ~6 MB sync
+        # manifest (~150 ms x 18 shards = 2.8 s of every add-goal duplication
+        # gate pass, measured). One instance per process keeps the fence warm: an
+        # unchanged shard costs a HEAD. The memo is keyed on from_env's function,
+        # so a test that stubs from_env gets a fresh instance. A read still
+        # returns exactly what it returned; only the request count falls.
+        _fe = getattr(OwnCloudBackend.from_env, "__func__", None)
+        _memo = _authoritative_be_memo.get("memo")
+        if _fe is not None and _memo is not None and _memo[0] is _fe:
+            be = _memo[1]
+        else:
+            be = OwnCloudBackend.from_env()
+            if _fe is not None:
+                _authoritative_be_memo["memo"] = (_fe, be)
     except Exception as e:  # noqa: BLE001 — fail-open to the local mirror
         # Print str(e), not just the type. The type alone is uninformative:
         # every distinct cause here (no mappable world root, missing S3 env,

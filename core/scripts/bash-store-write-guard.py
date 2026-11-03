@@ -515,6 +515,40 @@ def _log(kind: str, cmd: str, hits) -> None:
         pass
 
 
+def _destructive_check(payload, cmd) -> None:
+    """guard-939: refuse a recursive delete of governed data with no verified archive.
+
+    The module is imported lazily and every step is fail-open: a missing or broken
+    destructive_op_gate must never refuse, or stall, an unrelated Bash call (guard-5430:
+    a test that stages this script into a tmp tree has no gate file beside it)."""
+    try:
+        import destructive_op_gate as dog
+
+        if not dog.prefilter(cmd):
+            return
+        root = Path(os.environ.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
+        agent = os.environ.get("MIND_AGENT") or ""
+        sid = payload.get("session_id") or ""
+        if not agent and sid:
+            try:
+                from _resolve_agent_from_sid import resolve
+
+                agent = resolve(sid, root) or ""
+            except Exception:
+                agent = ""
+        ctx = dog.build_context(str(root), agent=agent, cwd=payload.get("cwd") or "", env=dict(os.environ))
+        verdict = dog.evaluate(cmd, ctx)
+    except Exception:
+        return
+    if verdict.refuse:
+        _log("deny-destructive", cmd, verdict.log_hits())
+        emit_deny(verdict.text())
+    for note in verdict.notes:
+        if note.startswith("fail_open"):
+            _log("fail-open-destructive", cmd, [[note]])
+            break
+
+
 def main() -> None:
     try:
         payload = stdin_json_or_approve()
@@ -528,6 +562,7 @@ def main() -> None:
         if not hits:
             parses = direct_store_parses(cmd)
             if not parses:
+                _destructive_check(payload, cmd)
                 approve_no_mutation()
             # No override for a parse: the reader wrapper always exists for a
             # governed store, so there is no snapshot-restore case to carve out.
@@ -539,6 +574,7 @@ def main() -> None:
             if running:
                 _log("override-refused", cmd, hits)
                 emit_deny(build_override_refusal(hits, running))
+            _destructive_check(payload, cmd)  # the override waives the store-write refusal only
             _log("override", cmd, hits)
             approve_no_mutation()
         _log("deny", cmd, hits)

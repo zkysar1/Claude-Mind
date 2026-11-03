@@ -85,6 +85,25 @@ agents/*/changelog.jsonl merge=ayoai-ledger
 agents/*/journal.jsonl merge=ayoai-ledger
 agents/*/aspirations.jsonl merge=ayoai-ledger
 
+# Agent-namespace counters that two loops rewrite (g-115-10746). A reducer handover
+# (cc-04 to cc-07, 2026-09-23) found both paths unrouted: cc-07's integrate aborted
+# twice on them and stranded 3 commits until a hand merge (3c3c921bac).
+#   aspirations-meta.json: the handler already existed (merge_aspirations_meta, the
+#     registry the own-cloud path uses); only this line was missing.
+#   health/.last-check: a bare integer with no trailing newline, merged by a numeric-MAX
+#     handler (merge_last_check_marker). The basename MUST also be in
+#     coordination_merge._HANDLERS: a basename routed here and absent there write-freezes
+#     the own-cloud object (guard-1055). Choice recorded: ROUTED, NOT UNTRACKED. A
+#     deletion is a modify/delete conflict for any box holding a committed edit of the
+#     file (measured), and no merge driver is consulted for that shape. MAX is safe
+#     because the marker is per-session and health-regression-check treats a marker
+#     above the live counter as a reset and re-anchors it (health-ledger.md section 8),
+#     so a resurrected higher value costs one extra check when it sits above the live
+#     counter, and otherwise delays the next check by the gap between the two merged
+#     values.
+agents/*/aspirations-meta.json merge=ayoai-ledger
+agents/*/health/.last-check merge=ayoai-ledger
+
 # Section-level cross-machine merge for the NARRATIVE daily journal. The rule
 # above covers journal.jsonl (the INDEX); nothing covered the daily .md the
 # index points AT, so it had no merge routing at all. journal-append.sh creates

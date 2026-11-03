@@ -22,10 +22,34 @@ when goal-selector.sh ALSO lists the goal as a candidate, so a blocked, deferred
 or precondition-gated goal stays gated. The lane replaces the SCORE, never the
 gates.
 
+IT YIELDS TO HIGH REDUCER-ONLY WORK (g-115-12962). The lane sorts by overdue
+multiple alone, so enough opted-in goals take every reducer slot and a HIGH goal
+only the reducer can run waits behind them. Measured by three agents: 10
+consecutive recurring closes (1.65-3.18 h apart) while a HIGH reducer-only release
+cut was 72 h overdue; 4 of 7 selections in an 8.03 h window; a HIGH Investigate
+hoisted by the reducer-only floor in 3 of 6 selector runs and never claimed. When
+the caller names the scorer's index 0 (`--top`), the lane returns pin=null once
+YIELD_AFTER_PINS consecutive selections were each displaced by a pin over a HIGH,
+reducer-only top this agent can claim, so the next selection claims that top.
+K=3 because the wait it allows is K x one iteration: 2.6 h at 0.88 h/close, 4.0 h
+at 1.34 h, 7.4 h at 2.47 h (the three measured rates), against the 72 h seen and the
+24 h at which a release gap becomes a finding. The cost to the lane is one slot per
+HIGH goal, not per K: that goal leaves the top once claimed. A pin at or past
+YIELD_OVERDUE_CEILING (2.0x) never yields, because the stopped-firing alarm sits at
+3x, and a never-achieved pin counts as infinitely overdue. The streak counts
+displaced selections whichever goal was on top (the harm is to the class of
+reducer-only work, so a rotating top must not reset it) and lives in
+session/always-run-lane-state.json, machine_local. ONLY `--advance` writes it and
+logs a yield (stderr plus one execution-diary row): a plain call is a pure read, so a
+diagnostic probe cannot consume the yield (guard-2331).
+
 Exit 0 always (fail-open). Stdout is one JSON object:
     {"pin": <goal_id|null>, "source": ..., "overdue_x": ..., "scanned": N,
      "due": [...], "error": <str, only on failure>}
-A lane failure must never block selection -- the scorer path is the fallback.
+With `--top` it also carries "yield", "consecutive", "yield_after", "top_qualifies"
+and, on a yield, "yield_to", "yielded_pin", "yielded_overdue_x" (pin is then null).
+A lane failure must never block selection -- the scorer path is the fallback, and a
+failure of the yield step alone leaves the pin standing, as before it existed.
 """
 from __future__ import annotations
 
@@ -35,9 +59,17 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 LANE = "always-run"
 TS_FMT = "%Y-%m-%dT%H:%M:%S"
+YIELD_AFTER_PINS = 3
+YIELD_OVERDUE_CEILING = 2.0
+STATE_FILE = "always-run-lane-state.json"
 
 
 def lane_owner(value) -> tuple[bool, str | None]:
@@ -99,12 +131,112 @@ def decide(goals: list[dict], now: _dt.datetime, agent: str) -> dict:
     }
 
 
-def _query(value: str) -> list[dict]:
-    """Goals whose dispatch_lane equals `value`, both queues (union endpoint)."""
+def apply_yield(result: dict, top_id, top_qualifies: bool, state,
+                k: int = YIELD_AFTER_PINS,
+                ceiling: float = YIELD_OVERDUE_CEILING) -> tuple[dict, dict]:
+    """Pure: fold the yield rule into decide()'s result -> (result, next_state).
+
+    state["consecutive"] counts selections IN A ROW at which a pin displaced a
+    qualifying top. A selection that displaced nothing (no pin, a top that does
+    not qualify, or the pin IS the top) breaks the streak. Once the streak holds
+    `k`, the next qualifying selection yields -- pin=null, the scorer's top
+    stands -- unless the pin is `ceiling` or more overdue: then it pins and the
+    streak keeps growing, so the yield lands on the first selection under it.
+    """
+    prev = state.get("consecutive") if isinstance(state, dict) else 0
+    prev = prev if isinstance(prev, int) and not isinstance(prev, bool) and prev > 0 else 0
+    out = dict(result)
+    out.update({"yield": False, "consecutive": prev, "yield_after": k,
+                "top_qualifies": bool(top_qualifies)})
+    pin = result.get("pin")
+    if not pin or not top_qualifies or top_id == pin:
+        return out, {"consecutive": 0, "last": "reset", "last_top": top_id}
+    shown = result.get("overdue_x")
+    try:
+        x = float("inf") if shown in (None, "never") else float(shown)
+    except (TypeError, ValueError):
+        x = float("inf")
+    if prev >= k and x < ceiling:
+        out.update({"pin": None, "source": None, "overdue_x": None, "yield": True,
+                    "yield_to": top_id, "yielded_pin": pin, "yielded_overdue_x": shown})
+        return out, {"consecutive": 0, "last": "yield", "last_top": top_id}
+    return out, {"consecutive": prev + 1, "last": "pin", "last_top": top_id}
+
+
+def protected_top(record, agent: str, routes_away=None) -> bool:
+    """Is `record` a top the lane must not keep displacing: priority HIGH, work only
+    the reducer can do (reducer_selection_policy's own predicate, so there is one
+    definition of it) and claimable by `agent` (the claim path's own routing test,
+    so a top routed to a peer never costs a slot). Unreadable is False, which is
+    the pre-yield behavior: no yield."""
+    try:
+        if not isinstance(record, dict):
+            return False
+        if str(record.get("priority") or "").strip().upper() != "HIGH":
+            return False
+        from reducer_selection_policy import is_reducer_only_row
+        if not is_reducer_only_row(record):
+            return False
+        if routes_away is None:
+            from aspirations import routes_away_from as routes_away
+        return not routes_away(record.get("intended_agent"), agent)
+    except Exception as exc:  # fail-open: no yield is the pre-yield behavior
+        print(f"[always-run-lane] protected_top unreadable ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return False
+
+
+def _state_path(agent: str):
+    from _paths import agent_state_dir
+    return agent_state_dir(agent) / STATE_FILE
+
+
+def read_state(path) -> dict:
+    """The persisted streak, or {} when absent or unreadable (a fresh streak)."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            v = json.load(fh)
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_state(path, state: dict) -> None:
+    """Atomic (tempfile + os.replace) and fail-open: a failed write leaves the streak
+    where it was, which defers a yield and never fabricates one. Refuses an agent not
+    configured on this box (no local-paths.conf): a cross-agent probe must not write
+    a partner's streak (g-115-5850)."""
+    agent_root = path.parent.parent
+    if not (agent_root / "local-paths.conf").exists():
+        print(f"[always-run-lane] state write SUPPRESSED -- {agent_root.name!r} is not "
+              f"resident on this box (no local-paths.conf)", file=sys.stderr)
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".always-run-lane-",
+                                   suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception as exc:
+        print(f"[always-run-lane] state write failed ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+
+
+def _query(value: str, field: str = "dispatch_lane") -> list[dict]:
+    """Goals whose `field` (default dispatch_lane) equals `value`, both queues
+    (union endpoint)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from _runtime_bash import BASH
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aspirations-query.sh")
-    p = subprocess.run([BASH, script, "--goal-field", "dispatch_lane", value, "--full"],
+    p = subprocess.run([BASH, script, "--goal-field", field, value, "--full"],
                        capture_output=True, text=True, timeout=120)
     out = (p.stdout or "").strip()
     # The endpoint refuses a field NO goal carries yet (400 unknown_goal_field,
@@ -125,10 +257,57 @@ def _query(value: str) -> list[dict]:
     return [g for g in data if isinstance(g, dict)]
 
 
+def _goal_record(goal_id: str):
+    """The stored record of `goal_id` (either queue), or None."""
+    rows = [g for g in _query(goal_id, "id") if g.get("id") == goal_id]
+    return rows[0] if rows else None
+
+
+def _announce_yield(out: dict) -> None:
+    """A committed yield is told on stderr and logged as ONE execution-diary row. The
+    claim gate's scorer_override rows record the lane's pins; nothing else records a
+    yield, and the diary is the only history a later replay can read (the selector
+    logs its own floor the same way). Fail-open: it never blocks the selection."""
+    top = out.get("yield_to")
+    note = (f"always-run lane yield: {top} (HIGH, reducer-only) was displaced "
+            f"{out.get('consecutive')} selections in a row; {out.get('yielded_pin')} "
+            f"stays due")
+    print(f"[always-run-lane] {note} -- scorer order stands; claim {top} with no "
+          f"deviation code", file=sys.stderr)
+    try:
+        from _runtime_bash import bash_cmd
+        subprocess.run(bash_cmd(os.path.join(_HERE, "execution-diary.sh"), "append"),
+                       input=json.dumps({"entry_type": "decision", "goal_id": top,
+                                         "content": note}),
+                       capture_output=True, text=True, timeout=20)
+    except Exception as exc:
+        print(f"[always-run-lane] yield diary append skipped "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
+def _yield_step(result: dict, top_id: str, agent: str, now: _dt.datetime,
+                advance: bool) -> dict:
+    """Apply the yield rule to `result`. Only `advance` persists the streak and logs a
+    yield: a plain call returns what the next selection WOULD do and changes nothing."""
+    path = _state_path(agent)
+    out, nxt = apply_yield(result, top_id, protected_top(_goal_record(top_id), agent),
+                           read_state(path))
+    if advance:
+        write_state(path, dict(nxt, ts=now.strftime(TS_FMT)))
+        if out["yield"]:
+            _announce_yield(out)
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--agent", default=os.environ.get("MIND_AGENT", ""))
     ap.add_argument("--now", default=None, help="ISO timestamp (tests)")
+    ap.add_argument("--top", default=None,
+                    help="goal_id at ranked_goals[0]: enables the yield rule")
+    ap.add_argument("--advance", action="store_true",
+                    help="persist the yield streak (aspirations-select only; a plain "
+                         "call is a pure read)")
     args = ap.parse_args(argv)
     now = (_dt.datetime.strptime(args.now[:19], TS_FMT) if args.now
            else _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None, microsecond=0))
@@ -144,6 +323,12 @@ def main(argv=None) -> int:
                 uniq.append(g)
         result = decide(uniq, now, args.agent)
         result["scanned"] = len(uniq)
+        if args.top:
+            try:
+                result = _yield_step(result, args.top, args.agent, now, args.advance)
+            except Exception as exc:  # the pin stands, as before the yield existed
+                print(f"[always-run-lane] yield step skipped: {exc}", file=sys.stderr)
+                result["yield_error"] = str(exc)[:300]
     except Exception as exc:  # fail-open: the scorer path is the fallback
         print(f"[always-run-lane] {exc}", file=sys.stderr)
         result = {"pin": None, "source": None, "overdue_x": None, "due": [],

@@ -54,9 +54,20 @@ roster lanes (`_prove_commit`: ancestry, consumer routing, recency) to the
 main_base of every live Body. All must prove. It fails closed: an incomplete or
 non-authoritative carrier read, no live Body enumerated, a carrier with no
 main_base (a Body whose tick predates the field) and an unreadable carrier are
-each UNSAFE with their own reason, and the report names the Bodies. It is a
-FLOOR, not a census: a Body whose carrier is stale or frozen in the store, and a
-box that runs a daemon with no Body, are invisible to it.
+each UNSAFE with their own reason, and the report names the Bodies.
+
+A HOST WITH NO LIVE BODY IS NOT ABSENT (g-115-13066). The window decides which
+Bodies are live; it must not decide which HOSTS are judged, or a box that went
+quiet reads as no box at all and the gate says SAFE while it holds a checkout
+nobody proved. Such a host is judged by its NEWEST carrier, stale or closed, with
+the same predicate (`dormant_host_unproven`): a checkout only moves forward by
+pulling, so a base that proves still proves while the host sleeps. A host listed
+in team-state `retired_hosts` ({host, retired_at, reason}) is exempt, so a
+decommissioned box cannot hold the gate UNSAFE forever, but only while its newest
+carrier is not newer than retired_at, and a live Body is always judged. The list
+only RELAXES the lane, so a record without a host or a parseable retired_at
+exempts nothing. Still a FLOOR, not a census: a box that runs a daemon but never
+published a carrier is invisible to it.
 
 FAIL-CLOSED BY CONSTRUCTION, same as the template: unreadable roster, missing
 proof AND missing stamp, unparseable timestamps, git errors — all report
@@ -339,8 +350,8 @@ STORES = {
     # per_body_carriers: the hazard is per BOX (a Body on pre-seam code pushes the file
     # back), as with the composite entry. With no live Body anywhere this reads UNSAFE
     # (no_live_bodies), so --apply waits for a running fleet: the conservative direction
-    # for a delete. A box that runs a daemon but no Body is invisible to every lane here
-    # (the U23 floor), so SAFE does not cover it.
+    # for a delete. A box that runs a daemon but never published a carrier is invisible to
+    # every lane here (the U23 floor), so SAFE does not cover it.
     "deletion_record": {
         "seam_commit": "4113607360b7ef1ec8bae15fb177fdb09263801e",
         "field": "deletion_record_seam",
@@ -812,14 +823,30 @@ def _prove_main_base(base: str, seam_commit: str, consumers: list[str],
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
+def _host_key(doc: dict, sid: str) -> str:
+    """The identity a carrier's host is grouped under. The writer publishes
+    `hostname || echo unknown`, so a missing, blank or "unknown" host names no
+    machine: that carrier is its OWN host, judged alone and never retirable,
+    rather than pooled with every other nameless carrier (a pool would let its
+    newest member speak for machines it never measured)."""
+    host = doc.get("host")
+    name = host.strip() if isinstance(host, str) else ""
+    if not name or name.lower() == "unknown":
+        return f"<unnamed:{sid}>"
+    return name
+
+
 def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
                     closed_states=frozenset(),
-                    window_hours: float = BODY_LIVENESS_MAX_AGE_HOURS) -> dict:
-    """Pure decision core of the per-Body lane: does EVERY live Body prove?
+                    window_hours: float = BODY_LIVENESS_MAX_AGE_HOURS,
+                    retired_hosts=None) -> dict:
+    """Pure decision core of the per-Body lane: does EVERY live Body prove, and
+    does every host with no live Body prove by its newest carrier?
 
     rows: worker_stall.enumerate_carriers() rows ({agent, sid, doc}). meta: that
     call's completeness. prove(main_base) -> a _prove_commit-shaped dict, called
-    once per DISTINCT base (a box's Bodies share a checkout).
+    once per DISTINCT base (a box's Bodies share a checkout). retired_hosts:
+    {host: retired_at} from `_retired_hosts`, or None.
 
     A Body is live when its carrier is within `window_hours` and its body_state is
     not closed. Every uncertain case is counted as live and UNPROVEN, never
@@ -827,10 +854,18 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
     freshness, and unknown is not absent (the discipline reducer_promotion's D3
     scan keeps). A FUTURE ts passes as live, as in _live_body_sids: negative age
     is clock skew, and skew is not staleness.
+
+    A host with no live Body is judged too (g-115-13066), by its newest carrier,
+    stale or closed: the window picks the live Bodies, not the hosts that count.
+    A host with a live Body is spoken for by it, and its older carriers are
+    residue. A retired host is skipped only while its newest carrier is not newer
+    than retired_at, so a host that published after being marked retired is judged.
     """
     unproven: list[dict] = []
     cache: dict[str, dict] = {}
     live = proven = stale = closed = 0
+    live_hosts: set[str] = set()
+    newest: dict[str, tuple] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -847,6 +882,9 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
             live += 1
             unproven.append({**who, "reason": "unparseable_ts"})
             continue
+        host_key = _host_key(doc, sid)
+        if host_key not in newest or ts > newest[host_key][0]:
+            newest[host_key] = (ts, row.get("agent"), sid, doc)
         age_h = (now - ts).total_seconds() / 3600.0
         if age_h > window_hours:
             stale += 1
@@ -855,6 +893,7 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
             closed += 1
             continue
         live += 1
+        live_hosts.add(host_key)
         who["age_min"] = round(max(age_h, 0.0) * 60)
         base = doc.get("main_base")
         if not isinstance(base, str) or not _SHA_RE.match(base):
@@ -869,6 +908,36 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
             unproven.append({**who, "main_base": base[:9],
                              "reason": proof.get("reason")})
 
+    # Hosts with no live Body, each judged by its newest carrier ().
+    retired = retired_hosts or {}
+    dormant_rows: list[dict] = []
+    dormant = 0
+    retired_skipped: list[str] = []
+    for host_key, (ts, agent, sid, doc) in sorted(newest.items()):
+        if host_key in live_hosts:
+            continue
+        retired_at = retired.get(host_key)
+        if retired_at is not None and ts <= retired_at:
+            retired_skipped.append(host_key)
+            continue
+        dormant += 1
+        age_h = (now - ts).total_seconds() / 3600.0
+        who = {"agent": agent, "sid": sid[:8], "host": doc.get("host"),
+               "dormant": True, "age_min": round(max(age_h, 0.0) * 60),
+               "body_state": str(doc.get("body_state") or "")}
+        if retired_at is not None:
+            who["retired_marker_voided"] = True
+        base = doc.get("main_base")
+        if not isinstance(base, str) or not _SHA_RE.match(base):
+            dormant_rows.append({**who, "reason": "no_main_base"})
+            continue
+        if base not in cache:
+            cache[base] = prove(base)
+        proof = cache[base]
+        if not proof.get("proven"):
+            dormant_rows.append({**who, "main_base": base[:9],
+                                 "reason": proof.get("reason")})
+
     complete = bool(meta.get("complete")) and meta.get("read_via") == "authoritative"
     if not complete:
         reason = "carrier_enumeration_incomplete"
@@ -876,8 +945,11 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
         reason = "no_live_bodies"
     elif unproven:
         reason = "per_body_reader_unproven"
+    elif dormant_rows:
+        reason = "dormant_host_unproven"
     else:
         reason = None
+    unproven.extend(dormant_rows)
     return {"lane": "per_body_main_base", "all_proven": reason is None,
             "reason": reason, "read_via": meta.get("read_via"),
             "enumeration_complete": bool(meta.get("complete")),
@@ -885,10 +957,34 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
             "window_hours": window_hours, "carriers_scanned": len(rows),
             "bodies_live": live, "bodies_proven": proven,
             "stale_skipped": stale, "closed_skipped": closed,
+            "dormant_hosts": dormant, "dormant_proven": dormant - len(dormant_rows),
+            "retired_hosts_skipped": retired_skipped,
             "distinct_bases": len(cache), "unproven": unproven}
 
 
-def _per_body_report(cfg: dict, now: datetime) -> dict:
+def _retired_hosts(ts: dict) -> dict:
+    """{host: retired_at} from the `retired_hosts` list of the team-state this
+    check already read (no second read to escape a fixture or fail on its own).
+
+    The list can only RELAX the per-Body lane, so every doubt resolves to "not
+    retired": a record without a host name or a parseable retired_at exempts
+    nothing, and the NEWEST retired_at wins for a host recorded twice.
+    """
+    out: dict[str, datetime] = {}
+    records = ts.get("retired_hosts") if isinstance(ts, dict) else None
+    if not isinstance(records, list):
+        return out
+    for rec in records:
+        if not isinstance(rec, dict) or not isinstance(rec.get("host"), str):
+            continue
+        host = rec["host"].strip()
+        when = _parse_ts(str(rec.get("retired_at") or ""))
+        if host and when is not None and (host not in out or when > out[host]):
+            out[host] = when
+    return out
+
+
+def _per_body_report(cfg: dict, now: datetime, retired_hosts=None) -> dict:
     rows, meta, closed = _enumerate_body_carriers()
 
     def prove(base: str) -> dict:
@@ -899,7 +995,8 @@ def _per_body_report(cfg: dict, now: datetime) -> dict:
             return {"proven": False, "reason": f"git_error: {exc}",
                     "commit": base[:9]}
 
-    return evaluate_bodies(rows, meta, now, prove, closed)
+    return evaluate_bodies(rows, meta, now, prove, closed,
+                           retired_hosts=retired_hosts)
 
 
 def _read_team_state() -> tuple[dict, str | None]:
@@ -1314,7 +1411,7 @@ def cmd_check(cfg: dict) -> int:
     # SAFE and never rescues an UNSAFE, and it names itself as the reason only
     # when nothing broader already failed.
     if cfg.get("per_body_carriers"):
-        per_body = _per_body_report(cfg, datetime.now())
+        per_body = _per_body_report(cfg, datetime.now(), _retired_hosts(ts))
         result["per_body"] = per_body
         if not per_body["all_proven"] and result["verdict"] == "SAFE":
             result["verdict"] = "UNSAFE"
@@ -1338,7 +1435,14 @@ def cmd_check(cfg: dict) -> int:
             "bash core/scripts/store-cutover-check.sh --store <name> --attest. "
             "per_body (stores that opt in): every live Body's heartbeat carrier "
             "must publish a main_base that proves; reason=per_body_reader_unproven "
-            "names the Bodies, and a Body proves itself by pulling and ticking once."
+            "names the Bodies, and a Body proves itself by pulling and ticking once. "
+            "reason=dormant_host_unproven names a host with no live Body whose "
+            "newest carrier does not prove: it proves the same way, or, if the "
+            "host is decommissioned, record it with bash "
+            "core/scripts/team-state-update.sh --field retired_hosts --operation "
+            "append --value '{\"host\": \"<host>\", \"retired_at\": \"<UTC ISO>\", "
+            "\"reason\": \"<why>\"}' (a host that publishes after retired_at is "
+            "judged again)."
         ),
     })
     print(json.dumps(result, indent=2))

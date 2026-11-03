@@ -770,3 +770,44 @@ def test_residual_refusal_does_not_persist_refused_companion(
         == "completed"
     assert _read_goal_field(project_root, "g-001-50", "outcome_note") \
         == revised_note
+
+
+def test_residual_candidate_carrier_names_promote_and_files_no_twin(
+        running_daemon, aspirations_write_module, monkeypatch):
+    """ outcome 3, end to end against the REAL gate: the only cited
+    carrier is a CANDIDATE (not live), so the close stays refused, the refusal
+    detail names the groom promote exit, and Layer D files NO twin of the
+    candidate. The control is the test above: the same note citing nothing
+    still files its successor."""
+    project_root, port = running_daemon
+    _seed_goal(port)
+    _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
+    code, _ = _add_goal(port, {"id": "g-001-60", "title": "Idea: carrier",
+                               "status": "candidate",
+                               "origin_signal": "idea:g-001-50"},
+                        agent="alpha")
+    assert code == 200
+    assert _read_goal_field(project_root, "g-001-60", "status") == "candidate"
+    code, _ = _update_goal(
+        port, "g-001-50", "outcome_note",
+        "Premises validated; verification criteria written. No product code "
+        "was written this pass. Residual carried by g-001-60.")
+    assert code == 200
+
+    code, body = _update_goal(port, "g-001-50", "status", "completed")
+    assert code == 400, body
+    err = json.loads(body)
+    assert err["error"] == "residual_work_blocked"
+    assert err["gate_output"]["candidate_carriers"] == ["g-001-60"]
+    assert err["filed_successor_id"] is None
+    assert err["successor_filing_status"].startswith("no successor filed"), err
+    assert ("groom-verdict.sh --goal g-001-60 --verdict promote --source world"
+            in err["detail"]), err["detail"]
+
+    live = project_root / "world" / "aspirations.jsonl"
+    twins = [g["id"]
+             for asp in (json.loads(l) for l in live.read_text(
+                 encoding="utf-8").splitlines() if l.strip())
+             for g in asp.get("goals", [])
+             if g.get("origin_signal") == "residual:g-001-50"]
+    assert twins == [], f"a twin of the candidate carrier was filed: {twins}"

@@ -378,3 +378,48 @@ def test_a_stub_the_guard_cannot_repair_stays_out_of_the_self_heal_commit(tmp_pa
     assert set(_must(a, "show", "--name-only", "--format=", heal[0]).split()) == {NOTES}
     assert (a / store).read_bytes() == before  # still the stub, uncommitted, untouched
     assert new[0] not in _must(a, "show", f"HEAD:{store}")
+
+
+# The same two shapes with the stub already STAGED. A commit takes the working-tree copy
+# of each path it is given, so the staged-entries arm () owes the same guard.
+
+@KINDS
+def test_a_staged_stub_is_repaired_before_the_staged_self_commit(tmp_path, kind):
+    store = _heal_store(kind)
+    a, head, from_b = _heal_setup(tmp_path, store)
+    new = _rows(1, start=10_000, tag="new")
+    _write(a, store, new)  # this box's stub ...
+    _must(a, "add", store)  # ... STAGED: the shape the guard-741 gate deferred on for ever
+
+    r = _run_heal(tmp_path, a, "--strict")
+
+    assert r.returncode == 0, r.stderr
+    assert f"REPAIRED {store}" in r.stderr, r.stderr
+    heal = _heal_commits(a)
+    assert len(heal) == 1, _must(a, "log", "--format=%s", "-8")
+    assert _rows_of(_must(a, "show", f"{heal[0]}:{store}")) == _canon(head + new)
+    assert _rows_of(_must(a, "show", f"HEAD:{store}")) == _canon(head + new + from_b)
+    _must(a, "fetch", "-q", "origin", "main")
+    assert _must(a, "rev-list", "--left-right", "--count", "origin/main...main").split() == ["0", "0"]
+
+
+@KINDS
+def test_a_staged_stub_the_guard_cannot_repair_stays_staged_and_out_of_the_commit(tmp_path, kind):
+    store = _heal_store(kind)
+    a, head, from_b = _heal_setup(tmp_path, store)
+    new = _rows(1, start=10_000, tag="new")
+    _write(a, store, new)  # the stub
+    (a / NOTES).write_text("n2\n", encoding="utf-8", newline="\n")  # other self churn, committable
+    _must(a, "add", store, NOTES)  # both STAGED
+    (a / (store + ".stub-guard.tmp")).mkdir()  # the repair's write target cannot be written
+    before = (a / store).read_bytes()
+
+    r = _run_heal(tmp_path, a)
+
+    assert f"REFUSED {store}" in r.stderr, r.stderr
+    heal = _heal_commits(a)
+    assert len(heal) == 1, _must(a, "log", "--format=%s", "-8")
+    assert set(_must(a, "show", "--name-only", "--format=", heal[0]).split()) == {NOTES}
+    assert (a / store).read_bytes() == before  # still the stub, untouched
+    assert _must(a, "diff", "--cached", "--name-only") == store  # still STAGED, never committed
+    assert new[0] not in _must(a, "show", f"HEAD:{store}")

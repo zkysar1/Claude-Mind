@@ -45,6 +45,10 @@ and yield spurious diffs):
 
 Registration is by store BASENAME (see ``merge_handler_for``). Adding a new
 coordination store = write a commutative handler + add one line to _HANDLERS.
+A rotate or compact entry in core/config/store-hygiene.yaml creates a sink
+(<stem>-archive) that is a new store of its own: register it in the same commit,
+or name why not in tests/test_store_hygiene_sink_merge_registration.py, which
+refuses an entry that does neither.
 """
 from __future__ import annotations
 
@@ -74,6 +78,9 @@ from _goal_census import CENSUS_ID_SET_KEYS as _CENSUS_ID_SET_KEYS
 from knowledge_projection import FORGOTTEN_FIELD as _FORGOTTEN_FIELD
 from knowledge_projection import RESTORED_FIELD as _RESTORED_FIELD
 from knowledge_projection import item_text_fields as _item_text_fields
+# The six readings-ledger handler lives in its own module (): see its
+# docstring for why it is not defined in this file. Stdlib-only, so safe here.
+from _readings_ledger_merge import merge_readings_ledger
 
 # Ring-buffer ceiling for team-state.recent_completions. Kept in sync with
 # core/scripts/team-state.py MAX_RECENT_COMPLETIONS (not imported — that module
@@ -2858,6 +2865,33 @@ def merge_aspirations_meta(local: bytes, remote: bytes) -> bytes:
     return (json.dumps(out, indent=2, ensure_ascii=True) + "\n").encode("utf-8")
 
 
+def merge_last_check_marker(local: bytes, remote: bytes) -> bytes:
+    """Reconcile two copies of a bare-integer cadence marker
+    (agents/<agent>/health/.last-check, g-115-10746).
+
+    The writer stores str(iteration) with NO trailing newline
+    (health-regression-check._write_interval_marker), so the merged form is
+    str(int) with none either: a driver must emit the writer's exact bytes
+    (rb-12974). Numeric MAX is commutative, idempotent and byte-identical for
+    equal inputs. The marker is per-session and not monotonic, but its reader
+    treats a value above the live counter as a counter reset and re-anchors it,
+    so a higher value surviving a merge costs one extra check when it sits above
+    the live counter, and otherwise delays the next check by at most the gap
+    between the two merged values. A side that is not an integer yields to the
+    side that is; when neither parses the larger bytes win, so merge(a, b) ==
+    merge(b, a) holds for every input."""
+    def _as_int(raw: bytes):
+        try:
+            return int(raw.decode("utf-8").strip())
+        except (UnicodeDecodeError, ValueError):
+            return None
+
+    nums = [n for n in (_as_int(local), _as_int(remote)) if n is not None]
+    if not nums:
+        return local if local >= remote else remote
+    return str(max(nums)).encode("utf-8")
+
+
 def merge_pipeline_meta(local: bytes, remote: bytes) -> bytes:
     """Field-level reconcile of two pipeline-meta.json documents ( —
     frozen in the same flow: every pipeline add/move/update recomputes
@@ -5057,6 +5091,11 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # append-only logs -> LINE-UNION (records immutable; verified append-only
     # per-store by reading each writer, rb-245 / ):
     "evolution-log.jsonl": merge_append_only_jsonl,
+    # evolution-log-archive.jsonl (): the rotation sink of the line above.
+    #  rotates meta/evolution-log.jsonl at 10,000 lines and the sink is
+    # written only by that rotation (an append of the moved front slice), so it takes
+    # the live stream's handler, as changelog-archive.jsonl does below.
+    "evolution-log-archive.jsonl": merge_append_only_jsonl,
     "productivity-snapshots.jsonl": merge_append_only_jsonl,
     "gate-firings.jsonl": merge_append_only_jsonl,
     "trigger-firings.jsonl": merge_append_only_jsonl,
@@ -5171,6 +5210,10 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # to the plain union -- merge_handler_for branch 10 swaps in
     # merge_rotated_board_jsonl, which removes the rotated-out slice instead of
     # accepting it back. The entries stay because branch 10 keys on them.
+    # Their ROTATION SINKS (<channel>-archive.jsonl) have NO handler, by name: guard-6883
+    # holds that a handler for a rotation destination is an open design, not a copy of
+    # the one above (INTENTIONALLY_UNREGISTERED in
+    # tests/test_store_hygiene_sink_merge_registration.py).
     "reasoning.jsonl": merge_append_only_jsonl,
     "directives.jsonl": merge_append_only_jsonl,
     "events.jsonl": merge_append_only_jsonl,
@@ -5182,6 +5225,16 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     "parent-supersession-sweep-metrics.jsonl": merge_append_only_jsonl,
     "unblock-parent-status-sweep-metrics.jsonl": merge_append_only_jsonl,
     "routing-audit-target-status-sweep-metrics.jsonl": merge_append_only_jsonl,
+    # rotation sinks of the six streams above ().  rotates each
+    # at 2,000 lines and the sink is written only by that rotation, which appends the
+    # moved front slice (jsonl_hygiene._append_new_tail: arch + oldest[overlap:]), so
+    # each takes its live stream's handler -- the changelog / changelog-archive pairing.
+    "defer-recheck-metrics-archive.jsonl": merge_append_only_jsonl,
+    "credential-defer-recheck-metrics-archive.jsonl": merge_append_only_jsonl,
+    "precondition-defer-recheck-metrics-archive.jsonl": merge_append_only_jsonl,
+    "parent-supersession-sweep-metrics-archive.jsonl": merge_append_only_jsonl,
+    "unblock-parent-status-sweep-metrics-archive.jsonl": merge_append_only_jsonl,
+    "routing-audit-target-status-sweep-metrics-archive.jsonl": merge_append_only_jsonl,
     # world/npc-composition-sweep-metrics.jsonl (): the cross-run
     # population ledger the composition sweep writes once per run via
     # _fileops.locked_append_jsonl. Strictly append-only by construction — each
@@ -5201,6 +5254,10 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # world store where concurrent overrides from two boxes can both-diverge and
     # wedge without a handler; strictly append-only (immutable audit records).
     "override-bypass-ledger.jsonl": merge_append_only_jsonl,
+    # Grant-use receipts (): one row per action taken under a standing
+    # grant, written only by grant_use.record via locked_append_jsonl. Verified
+    # strictly append-only by reading the writer (rb-3153): no prune/rewrite path.
+    "grant-use.jsonl": merge_append_only_jsonl,
     #  ( remainder): the lower-churn shared append-only
     # stores that could still wedge on both-diverged. EACH verified strictly
     # append-only by reading its writer (rb-245 / rb-3153): merge_append_only_jsonl
@@ -5295,6 +5352,12 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # deadline by ~27x. That invariant is the entry's, not this handler's: this
     # handler is correct even if it stops holding.
     "script-evolution-archive.jsonl": merge_evolution_stream,
+    # skill-evolution-archive.jsonl (): the omission  closed for the
+    # script archive, left open for the skill stream.  bounded
+    # world/skill-evolution.jsonl at 5,000 lines and registered no sink; the first
+    # rotation created it while merge_handler_for returned None for it. Same handler
+    # and same reason as the script archive above.
+    "skill-evolution-archive.jsonl": merge_evolution_stream,
     # meta/l1-pick-log.jsonl (): NOW writer-verified append-only —
     # _l1_pick.py open('a') + l1-domain-rename.py (self-documented "append");
     # leaves the DEFERRED list below.
@@ -5509,6 +5572,9 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     #     bytes -- 6.3% of the 295KB file in a single line -- and grows unbounded, one
     #     entry per close forever. A LINE-bounding sweep cannot see an array growing
     #     INSIDE a record.
+    #     ITS SINK agents/<name>/journal-archive.jsonl is unregistered for now too: no
+    #     rotation has created one (; INTENTIONALLY_UNREGISTERED in
+    #     tests/test_store_hygiene_sink_merge_registration.py).
     #   --- the four per-agent stores REFUSED by  (2026-08-09, alpha
     #   worker Body, uname -r 6.8.0-136-generic). The goal proposed
     #   registering FIVE of them as "a small, low-risk change"; reading every
@@ -5591,6 +5657,9 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # reconcile; verified per-store by reading each writer, rb-245 / ):
     "module-health.yaml": merge_module_health,
     "aspirations-meta.json": merge_aspirations_meta,
+    # per-session cadence marker, a bare integer: numeric MAX, writer-exact bytes
+    # (also routed in .gitattributes, so the git driver and own-cloud agree)
+    ".last-check": merge_last_check_marker,
     # pipeline meta: derived counters (LWW, self-correcting via recompute) +
     # micro_hypothesis_stats per-key union — rewritten by every pipeline
     # mutation, so it must reconcile for the  flow to stay unfrozen.
@@ -5605,6 +5674,16 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # so a mixed-fleet activation window cannot corrupt worse than the status quo. A
     # key an older daemon unioned back stays until it is removed again.
     "_tree.yaml": merge_tree,
+    # the six dated-entry readings ledgers under world/readings ():
+    #  moved them out of core/config and the git append driver went with
+    # them. The basenames are static, so they register here; a core/config twin
+    # still resolves to None through the exclusion in merge_handler_for.
+    "completion-report-coverage-readings.md": merge_readings_ledger,
+    "felt-sense-readings.md": merge_readings_ledger,
+    "fresh-eyes-shard-readings.md": merge_readings_ledger,
+    "replay-instrument-readings.md": merge_readings_ledger,
+    "run-full-suite-baselines.md": merge_readings_ledger,
+    "strategic-scan-readings.md": merge_readings_ledger,
 }
 
 

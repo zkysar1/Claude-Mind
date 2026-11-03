@@ -18,8 +18,8 @@ Measured 2026-08-02 (alpha, hostname cc-04, uname -r 6.8.0-136-generic):
 1,841 reported vs 375 real. --apply would have appended 1,466 index rows for
 traces that were already indexed -- and the daemon write path's
 _check_no_duplicate_id already spans BOTH stores and returns 409 duplicate_id
-for exactly those appends, but --apply calls locked_append_jsonl directly and
-routes around it.
+for exactly those appends, but --apply calls locked_append_jsonl_many directly
+(locked_append_jsonl until g-115-11292 batched it) and routes around it.
 
 WHAT IS PINNED HERE, and why each half is needed:
   1. An archive-only stem is not an orphan and is not backfilled (the fix).
@@ -118,12 +118,12 @@ def test_archive_only_stem_is_reported_as_archived_indexed(tmp_path, monkeypatch
 def test_apply_does_not_append_a_row_for_an_archived_stem(tmp_path, monkeypatch):
     """The actual hazard: --apply appending a duplicate id into the live index.
 
-    locked_append_jsonl is stubbed rather than exercised so the assertion is
+    locked_append_jsonl_many is stubbed rather than exercised so the assertion is
     about WHAT would be written, independent of history/changelog side effects.
     """
     appended = []
-    monkeypatch.setattr(reconcile, "locked_append_jsonl",
-                        lambda path, rec: appended.append((Path(path).name, rec)))
+    monkeypatch.setattr(reconcile, "locked_append_jsonl_many",
+                        lambda path, recs: appended.extend((Path(path).name, r) for r in recs))
     _mk_agent(tmp_path, monkeypatch, live="", archive=_archive_row())
     reconcile.reconcile_agent("testagent", apply=True)
     assert [a for a in appended if a[0] == "experience.jsonl"] == []
@@ -152,8 +152,8 @@ def test_apply_does_append_a_row_for_a_genuine_orphan(tmp_path, monkeypatch):
     this proves the stub fires on the case that should write.
     """
     appended = []
-    monkeypatch.setattr(reconcile, "locked_append_jsonl",
-                        lambda path, rec: appended.append((Path(path).name, rec)))
+    monkeypatch.setattr(reconcile, "locked_append_jsonl_many",
+                        lambda path, recs: appended.extend((Path(path).name, r) for r in recs))
     _mk_agent(tmp_path, monkeypatch, live="", archive="")
     reconcile.reconcile_agent("testagent", apply=True)
     live_appends = [a for a in appended if a[0] == "experience.jsonl"]

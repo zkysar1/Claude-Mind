@@ -70,6 +70,13 @@ WHAT IT DOES, in order (each step is cheap until the last):
      turns a block into a pass and appends one row to
      world/domain-suite-overrides.jsonl — the ledger is the audit, and a
      collection error is never a legitimate override (the message says so).
+  4b. Before the ratchet, a failed unit whose WHOLE output is its interpreter
+     failing to open the unit's own file is a unit the pull sweep cleared after
+     the runner planned it (g-115-13808). When world/deletions.jsonl's newest row
+     for its path is a delete it is VANISHED: named on a stderr line and in the
+     verdict's `vanished` field, counted like a self-skip, not a red; with nothing
+     else red the close passes. A file that is gone and NOT recorded stays a red,
+     and the refusal says the file was gone. gone_units documents what "gone" is.
 
 Every branch is reported to _gate_log so the pass/block/override split is
 measurable (gate-stats.sh --gate domain-suite-gate); the gate itself fails
@@ -94,6 +101,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -537,11 +545,13 @@ def _retain_log(log_path: str, goal_id: str) -> str | None:
 
 
 def run_suite(scripts_dir: Path, timeout: int,
-              goal_id: str) -> tuple[int | None, list[str], set[str], str | None]:
-    """(rc, last lines, failing ids, retained log path). rc None = exceeded `timeout`.
+              goal_id: str) -> tuple[int | None, list[str], set[str], str | None, list[str]]:
+    """(rc, last lines, failing ids, retained log path, every non-blank line).
+    rc None = exceeded `timeout`.
 
     The fourth element is the path a NON-CLEAN run's full output was preserved at,
-    or None (clean run, or the copy failed). See `_retain_log`.
+    or None (clean run, or the copy failed). See `_retain_log`. The fifth is the
+    whole run, for the readers below that need a unit's header AND its own lines.
     """
     cmd, _ = runner_command(scripts_dir)
     env = dict(os.environ)
@@ -669,8 +679,8 @@ def run_suite(scripts_dir: Path, timeout: int,
         shutil.rmtree(rt_dir, ignore_errors=True)
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if timed_out:
-        return None, lines[-TAIL_LINES:], set(), retained
-    return rc, lines[-TAIL_LINES:], failing_ids(lines), retained
+        return None, lines[-TAIL_LINES:], set(), retained, lines
+    return rc, lines[-TAIL_LINES:], failing_ids(lines), retained, lines
 
 
 _PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)")
@@ -703,6 +713,106 @@ def failing_ids(lines: list[str]) -> set[str]:
         if m:
             ids.add(m.group(1).strip())
     return ids
+
+
+# ─── units whose file was GONE when the runner reached them () ───
+#
+# The pull sweep clears this box's copy of every world file the deletion record
+# (world/deletions.jsonl) holds as deleted (_deletion_record.CLEARS_COPIES), and it can
+# do so WHILE the suite runs. The runner plans its units once, at its start, so a
+# recorded file cleared after that is reached as `bash <path>`, which prints one line and
+# exits 127. That FAIL is not in the baseline, so the close was refused as a NEW red, in
+# text that says the red is "NOT pre-existing" and never that the file was simply gone
+# (measured on : four of four units of one recorded deletion).
+#
+# WHAT SEPARATES GONE FROM FAILED IS THE UNIT'S WHOLE OUTPUT, NOT ITS RC. Any unit can
+# exit 127 on a missing command of its own, and that is a real red. The runner prefixes
+# every line of a failed unit's output (), so a header is followed by exactly
+# that unit's lines: a unit counts as gone only when they are ONE line, from the
+# interpreter that could not open the unit's OWN file (same basename, in a `tests` dir).
+# The check runs after the suite, on the run's output, so it also covers the sliver
+# between any re-stat the runner could do and the moment its interpreter opens the file.
+_UNIT_HEADER = re.compile(r"^\[\d+/\d+\]\s+FAIL\s+(\S+)\s+\((?:main\(\)-style,\s+)?rc=(\d+)\)\s*$")
+_UNIT_OUTPUT_PREFIX = "      | "
+# What each interpreter prints when it cannot open the file it was handed, keyed by the
+# unit's rc: bash for a shell unit (127), python3 for a main()-style one (2).
+_CANNOT_OPEN = {
+    "127": re.compile(r"^bash: (.+): No such file or directory$"),
+    "2": re.compile(r"^python3?: can't open file '(.+)': \[Errno 2\] No such file or directory$"),
+}
+_RUNNER_RED_LIST = re.compile(r"^Failed \(NOT quarantined\W+real reds\):\s*$")
+
+
+def gone_units(lines: list[str]) -> list[tuple[str, str]]:
+    """[(failing id, unit file name)] for each failed unit whose WHOLE output is one line
+    saying its interpreter could not open the unit's own file."""
+    out: list[tuple[str, str]] = []
+    i = 0
+    while i < len(lines):
+        header = lines[i]
+        i += 1
+        m = _UNIT_HEADER.match(header)
+        if not m:
+            continue
+        body: list[str] = []
+        while i < len(lines) and lines[i].startswith(_UNIT_OUTPUT_PREFIX):
+            body.append(lines[i][len(_UNIT_OUTPUT_PREFIX):])
+            i += 1
+        pat = _CANNOT_OPEN.get(m.group(2))
+        hit = pat.match(body[0]) if pat and len(body) == 1 else None
+        if not hit:
+            continue
+        where, name = posixpath.split(hit.group(1).replace("\\", "/"))
+        if name == m.group(1) and posixpath.basename(where) == "tests":
+            out.extend((uid, name) for uid in failing_ids([header]))
+    return out
+
+
+def runner_red_list(lines: list[str]) -> list[str] | None:
+    """The names under the runner's closing `Failed (NOT quarantined — real reds):`
+    header, or None when the run printed none (a runner without it cannot be
+    cross-checked)."""
+    for idx in range(len(lines) - 1, -1, -1):
+        if _RUNNER_RED_LIST.match(lines[idx]):
+            return [ln.strip() for ln in lines[idx + 1:] if re.match(r"^  \S", ln)]
+    return None
+
+
+def classify_gone(gone: list[tuple[str, str]], world_dir: Path,
+                  scripts_dir: Path) -> tuple[list[tuple[str, str, dict]], list[tuple[str, str, str]]]:
+    """Split `gone` into (vanished, still red).
+
+    VANISHED needs both halves: the file is absent NOW, and the deletion record's newest
+    row for its world-relative path is a delete. rows_at() decides which row is newest (a
+    later restore row lifts a delete): one reader for the record, not a second parser. A
+    record that cannot be read proves nothing, so it leaves the unit red."""
+    try:
+        import _deletion_record
+        rows, err = _deletion_record.rows_at(world_dir)
+    except Exception as e:  # noqa: BLE001 - an unreadable record is "not proven", never a pass
+        rows, err = {}, e
+    vanished: list[tuple[str, str, dict]] = []
+    red: list[tuple[str, str, str]] = []
+    for uid, name in gone:
+        f = scripts_dir / "tests" / name
+        row = rows.get(f.relative_to(world_dir).as_posix())
+        if f.exists():
+            red.append((uid, name, "its file is back on disk"))
+        elif err is not None:
+            red.append((uid, name, f"the deletion record could not be read: {err}"))
+        elif isinstance(row, dict) and row.get("op") == "delete":
+            vanished.append((uid, name, row))
+        else:
+            red.append((uid, name, "world/deletions.jsonl does not hold it as deleted"))
+    return vanished, red
+
+
+def _vanished_line(name: str, row: dict) -> str:
+    goal = f", goal {row['goal']}" if row.get("goal") else ""
+    return (f"[domain-suite-gate] VANISHED scripts/tests/{name}: planned, then gone when the runner "
+            f"reached it (its interpreter could not open the file), and world/deletions.jsonl holds "
+            f"it as deleted ({row.get('id')}, {row.get('ts')}{goal}). Counted like a self-skip, "
+            "not as a red.")
 
 
 # ─── the baseline (ratchet) ───────────────────────────────────────────────
@@ -879,7 +989,7 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
           f"{len(touched)} domain script(s) changed since the claim ({names}){scope_note}{drained_note}. "
           f"Expect {expect}. It is not hung: let it finish.", file=sys.stderr, flush=True)
     started = time.monotonic()
-    rc, tail, failing, log = run_suite(scripts_dir, timeout, goal_id)
+    rc, tail, failing, log, lines = run_suite(scripts_dir, timeout, goal_id)
     seconds = round(time.monotonic() - started)
     _FIRING_EXTRA["seconds"] = seconds
     changes = classify_private_changes(before, private_files(roots))
@@ -943,6 +1053,42 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
             print(f"  Full run log (retained): {log}", file=sys.stderr)
         return 0
 
+    # Units the deletion record cleared between the runner's plan and the moment it
+    # reached them are not failing tests (; why, and how "gone" is told from
+    # "failed": see gone_units). A collection error is never lifted by this.
+    vanished: list[tuple[str, str, dict]] = []
+    still_gone: list[tuple[str, str, str]] = []
+    vx: dict = {}
+    if rc != 2:
+        vanished, still_gone = classify_gone(gone_units(lines), world_dir, scripts_dir)
+    if vanished:
+        names = {n for _, n, _ in vanished}
+        real = failing - {uid for uid, _, _ in vanished}
+        listed = runner_red_list(lines)
+        if not real and (not listed or set(listed) - names):
+            # Nothing else is NAMED red, but the runner's own list of reds is missing or holds
+            # more than these units (an accounting mismatch, a unit this reader cannot
+            # attribute), so the gate cannot show the run was clean apart from them: they
+            # count as before, with the reason on the refusal.
+            still_gone += [(uid, n, "the run's own list of reds is missing or holds more than these units")
+                           for uid, n, _ in vanished]
+            vanished = []
+        else:
+            vx = {"vanished": sorted(f"scripts/tests/{n}" for n in names)}
+            _FIRING_EXTRA["vanished"] = len(names)
+            for _, n, row in vanished[:8]:
+                print(_vanished_line(n, row), file=sys.stderr)
+            if len(vanished) > 8:
+                print(f"[domain-suite-gate] ... and {len(vanished) - 8} more VANISHED", file=sys.stderr)
+            if not real:
+                save_baseline(world_dir, set(), rc, runner_label, seconds)
+                _emit("pass", goal_id, override, reason=f"domain suite green except {len(names)} planned unit(s) "
+                      "VANISHED (cleared by the deletion record after the runner planned them): "
+                      + ", ".join(sorted(names)[:6]) + (" ..." if len(names) > 6 else ""),
+                      runner=runner_label, rc=rc, touched=touched, **vx)
+                return 0
+            failing = real
+
     baseline = load_baseline(world_dir)
     # The units this block is actually about, recorded verbatim in the override
     # ledger below. Without them the ledger holds only `why` (truncated at 6
@@ -971,7 +1117,7 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
             save_baseline(world_dir, failing, rc, runner_label, seconds)
             _emit("pass", goal_id, override, reason=f"seeded baseline: {len(failing)} pre-existing red(s) recorded, "
                   "later closes block only on NEW reds", runner=runner_label, rc=rc, touched=touched,
-                  failing=sorted(failing))
+                  failing=sorted(failing), **vx)
             return 0
         blocking_units = own
         why = (f"no baseline yet, and {len(own)} red(s) sit in files THIS unit touched, so they cannot be "
@@ -983,7 +1129,7 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
             save_baseline(world_dir, failing, rc, runner_label, seconds)  # ratchet: only what still fails
             _emit("pass", goal_id, override, reason=f"{len(failing)} pre-existing red(s), none new since "
                   f"{baseline.get('recorded_at', '?')} (baseline ratcheted)", runner=runner_label, rc=rc,
-                  touched=touched, failing=sorted(failing))
+                  touched=touched, failing=sorted(failing), **vx)
             return 0
         blocking_units = new_reds
         why = (f"domain suite has {len(new_reds)} NEW red(s) not in the baseline of "
@@ -1002,10 +1148,16 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
             "baseline_recorded_at": (baseline or {}).get("recorded_at"),
         })
         _emit("override", goal_id, override, reason=why + " — overridden: " + override,
-              runner=runner_label, rc=rc, touched=touched, tail=tail, log=log)
+              runner=runner_label, rc=rc, touched=touched, tail=tail, log=log, **vx)
         return 0
 
-    _emit("block", goal_id, override, reason=why, runner=runner_label, rc=rc, touched=touched, tail=tail, log=log)
+    # Blocking units whose file was already gone when the runner reached them ():
+    # the refusal below says so, because "NOT pre-existing" alone sent a reader to a
+    # 20-minute re-run or an override when the file was simply absent.
+    gone_blocking = [(n, why_gone) for uid, n, why_gone in still_gone if uid in blocking_units]
+    gx = {"gone": [f"scripts/tests/{n}" for n, _ in gone_blocking]} if gone_blocking else {}
+    _emit("block", goal_id, override, reason=why, runner=runner_label, rc=rc, touched=touched, tail=tail, log=log,
+          **gx, **vx)
     print("", file=sys.stderr)
     print(f"[domain-suite-gate] ✖ REFUSED status=completed for {goal_id}: {why}, and "
           f"{len(touched)} domain script(s) changed since this goal's claim "
@@ -1025,6 +1177,15 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
         print(f"  FULL RUN LOG (retained): {log}", file=sys.stderr)
     else:
         print("  Full run log could NOT be retained — the tail above is all there is.", file=sys.stderr)
+    if gone_blocking:
+        print("  FILE GONE, NOT A FAILED TEST: the runner reached these planned units and their interpreter", file=sys.stderr)
+        print("  could not open the unit's own file (that was the unit's only output), so no test of it ran:", file=sys.stderr)
+        for n, why_gone in gone_blocking[:8]:
+            print(f"    scripts/tests/{n}  ({why_gone})", file=sys.stderr)
+        if len(gone_blocking) > 8:
+            print(f"    ... and {len(gone_blocking) - 8} more", file=sys.stderr)
+        print("  A run plans from the files on disk, so the next run leaves out a file that is still gone;", file=sys.stderr)
+        print("  if the file should exist, restore it.", file=sys.stderr)
     print("  Fix the suite, then close again. A collection error is almost always an import that", file=sys.stderr)
     print("  no longer resolves: restore the symbol in the module, or update the test if the rename", file=sys.stderr)
     print("  was deliberate and every importer moved. Re-run it yourself first:", file=sys.stderr)

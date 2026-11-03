@@ -116,13 +116,26 @@ def _ctx(role, agent_dir):
 # disk, and pushes its own refs/workers/<agent>/<sid> carrier, so this is not
 # merely a probe a worker CAN run — it is the role where the condition it detects
 # accumulates. Excluding it would have left the measured incident undetected.
+#
+# FOURTH earning (): SleepChildProbe reddened the same three and was
+# classified WORKER-SAFE, for git-drift's reason and on measurement: the shell it
+# reports is ANOTHER pane's (a wedged pane cannot tick its own watchdog), and /proc
+# is box-level, so the reader has to be any Body on the box, workers included. It
+# writes nothing and keeps no fleet lease, so no exclusion bucket's reason is true
+# of it.
+#
+# FIFTH earning (): LockStaleBreakProbe reddened the same three and was
+# classified WORKER-SAFE, on mirror-wedge's reasoning. It reads the BOX-local
+# spawn.log and keeps a box-scoped goal lease, and the lost lock it counts is
+# suffered by whichever Body held it.
 ALL_REDUCER_PROBES = {
     "worker-stall", "running-sid", "heartbeat", "stalled", "background-job",
     "stop-hook-block", "daemon-health", "clock-skew", "freshness",
-    "mirror-wedge", "memory-headroom", "claim-heartbeat", "git-drift",
-    "infra-component", "dependency-funnel", "retrieval-index",
+    "mirror-wedge", "lock-stale-break", "memory-headroom", "claim-heartbeat",
+    "git-drift", "sleep-child", "infra-component", "dependency-funnel", "retrieval-index",
     "peer-liveness", "store-overcap", "release-train", "body-hold-cap",
     "capability-alert",
+    "evolution-collision", "cold-snapshot",
 }
 
 # Excluded from workers because they read REDUCER-SHAPED STATE a worker
@@ -169,7 +182,25 @@ EXCLUDED_PEER_SIDE = {"worker-stall", "peer-liveness", "body-hold-cap"}
 # to be noticed. PUBLISHING must be everywhere; REPORTING must be one place.
 # Reading this exclusion as "the retrieval-index feature is reducer-only" would
 # invert that and is the misreading to guard against.
-EXCLUDED_DUPLICATE_SUPPRESSED = {"infra-component", "retrieval-index"}
+#
+# evolution-collision () joins for the same reason, and the match is
+# exact (guard-6875): it censuses a FLEET store -- the merge-registered evolution
+# streams every box shares -- so N Bodies ticking it would report one collision N
+# times. It reads no reducer-shaped state (not bucket 1), watches rows rather than
+# peer Bodies (not bucket 2), and the goal it files is deduped by an open goal, with
+# no retire lease to race (not bucket 4), nor a per-box state log (not bucket 5).
+#
+# cold-snapshot () joins for the same reason, and the match is exact
+# (guard-6875): it reads ONE marker object the whole fleet shares, so N Bodies
+# polling it on one cadence would report one late backup N times. It reads no
+# reducer-shaped state (not bucket 1), watches an object rather than peer Bodies
+# (not bucket 2), and files through a dedup keyed on origin_signal with no retire
+# lease to race (not bucket 4) and no single-writer per-box state to corrupt (not
+# bucket 5). Its call site is the reducer's watchdog tick, so the cost is the same
+# stated one: a worker-only box takes no reading, and any reducer's poll reads the
+# same marker.
+EXCLUDED_DUPLICATE_SUPPRESSED = {"infra-component", "retrieval-index", "evolution-collision",
+                                 "cold-snapshot"}
 
 # The FOURTH bucket. dependency-funnel reads the shared QUEUES (world + agent
 # aspirations), which a worker holds a copy of, so it is not reducer-shaped
@@ -271,8 +302,9 @@ def test_worker_registers_exactly_the_box_level_probes(tmp_path):
     assert names == set(wd.WORKER_SAFE_PROBES)
     # Literal, never len(WORKER_SAFE_PROBES) — the equality above already pins the
     # set, so a self-derived count would assert nothing. This number is the second
-    # signature required when a probe joins the worker roster (git-drift, 2026-08-14).
-    assert len(names) == 6
+    # signature required when a probe joins the worker roster (git-drift, 2026-08-14;
+    # sleep-child, ; lock-stale-break, 2026-11-01).
+    assert len(names) == 8
 
 
 def test_reducer_still_registers_every_probe(tmp_path):

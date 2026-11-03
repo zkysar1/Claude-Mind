@@ -247,10 +247,7 @@ IF len(outstanding_findings) == 0 AND goals_added_to_completing_asp == 0:
 ### Steps 7.5.4-7.5.5: Dedup and Route Findings
 
 ```
-Bash: load-aspirations-compact.sh → Read
-existing_titles = all pending/in-progress/completed goal titles
-
-deduplicated = [f for f in outstanding_findings if not similar_title_exists(f)]
+deduplicated = [f for f in outstanding_findings if no live-store hit, any status (aspirations-query.sh --title-contains / --description-contains, g-115-6720) covers f]
 
 IF deduplicated:
     FOR EACH finding:

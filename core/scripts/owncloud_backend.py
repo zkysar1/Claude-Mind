@@ -64,6 +64,8 @@ from storage_backend import (
     # backend; re-exported here so callers already importing owncloud_backend
     # (tests, CLI) reach them unchanged.
     _DEFAULT_CUSTOMER, current_customer, set_customer, reset_customer,
+    # The loud ENVIRONMENT_ID read (no default) for the key-building call site.
+    require_environment_id,
 )
 # g-358-11: transport codec (gzip at rest, decoded into the local mirror). The
 # READ side is always on and magic-byte authoritative — a plain object decodes
@@ -84,6 +86,8 @@ from _owncloud_codec import (
 # always on for the allowlisted store (a head is joined with its segments, a plain object is
 # untouched), like the codec's decode; the writer is behind its own default-OFF flag (U2d: _store_put).
 import _owncloud_composite as _composite
+# g-115-11695: keeps a held lock alive while its holder is still inside the critical section.
+import lock_lease
 
 # g-328-21: module logger for CAS (If-Match compare-and-swap) conflict telemetry.
 # Emits the running 409/412 conflict rate when a coordination-store merge-reconcile
@@ -626,6 +630,8 @@ class OwnCloudBackend:
         # token (fix #3). Per-process; the DDB lock serializes RMW on a key, so
         # read-then-write within a held lock is sequential and this is race-free.
         self._etags: dict = {}
+        # g-115-11695: the lock leases the CURRENT thread holds, by lock key (_thread_leases).
+        self._lease_tls = threading.local()
         # g-358-202 U2d: S3 key -> (ETag, bytes) of the composite HEAD this process last read or
         # wrote. _store_put plans a write against it only while that ETag is still the fence, so a
         # write PUTs just the segments the head does not already name. _composite_warned holds the
@@ -747,7 +753,7 @@ class OwnCloudBackend:
         except ValueError:
             runner_stale = DEFAULT_RUNNER_STALE_SECONDS
         return cls(
-            env_id=env.get("ENVIRONMENT_ID", "ayoai-mind"),
+            env_id=require_environment_id(env),
             bucket=env["STORAGE_S3_BUCKET"],
             lock_table=env["STORAGE_DDB_LOCK_TABLE"],
             sessions_table=env["STORAGE_DDB_SESSIONS_TABLE"],
@@ -1553,8 +1559,11 @@ class OwnCloudBackend:
                         skipped[name] = "delete-not-effective"
                     else:
                         deleted.append(name)
-        except Exception as exc:
+        except BaseException as exc:  # not Exception: a KeyboardInterrupt or SystemExit must not leave the receipt at 'done'
             status = "stopped: " + type(exc).__name__
+            # what the pass had done when it stopped, for a caller that must say so: these are the lists the final
+            # receipt below is written from, so a report built from them and the receipt agree
+            exc.gc_progress = {"run_id": run_id, "deleted": deleted, "skipped": skipped}
             raise
         finally:
             try:
@@ -1595,7 +1604,16 @@ class OwnCloudBackend:
                 raise _composite.CompositeError("receipt %s describes another store" % run_id)
             if name not in named or self._gc_present(rec["source_key"]):
                 continue
-            raw = self.s3.get_object(Bucket=self.bucket, Key=rec["archive_key"])["Body"].read()
+            try:
+                raw = self.s3.get_object(Bucket=self.bucket, Key=rec["archive_key"])["Body"].read()
+            except ClientError as e:
+                if e.response["Error"]["Code"] in _NOT_FOUND:
+                    # NOT the no-receipt answer: the receipt above was read, so a NotFound escaping here would be taken by a
+                    # caller for 'this run deleted nothing' (the receipt GET's own NotFound means that, and only that one)
+                    raise _composite.CompositeError(
+                        "archive copy %s of run %s is not in the store (GetObject answered %s), while the head names %s "
+                        "and the live store lacks it" % (rec["archive_key"], run_id, e.response["Error"]["Code"], name)) from e
+                raise
             if hashlib.md5(raw).hexdigest() != rec["md5"]:
                 raise _composite.CompositeError("archive object %s no longer matches its receipt" % rec["archive_key"])
             kw = dict(Bucket=self.bucket, Key=rec["source_key"], Body=raw)
@@ -3148,8 +3166,11 @@ class OwnCloudBackend:
         ``expected_version`` is the ETag from a prior ``stat()`` of the SAME key:
         the PUT is fenced on it (If-Match), so a concurrent backend write that
         moved the object underneath raises ``ConflictError`` and the caller skips
-        (the next sweep reconciles). ``None`` => unconditional PUT (the object is
-        absent on S3 / brand new).
+        (the next sweep reconciles). ``None`` => no version observed, and the PUT
+        is still not unconditional: ``_put`` resolves the key against S3 first
+        (g-115-2370) — absent: conditional create (If-None-Match); present:
+        merge-reconcile for a registered store, else the current ETag becomes
+        the fence.
 
         ``local_is_source=True`` says ``content`` was just READ from the local
         file, so the local file is left alone and only S3 is written (g-115-7257).
@@ -3285,6 +3306,7 @@ class OwnCloudBackend:
                     ConditionExpression="attribute_not_exists(lock_key) OR #t < :now",
                     ExpressionAttributeNames={"#t": "ttl"},
                     ExpressionAttributeValues={":now": {"N": str(now)}})
+                self._start_lease(lock_key, holder, stale_seconds, now)
                 return
             except ClientError as e:
                 if e.response["Error"]["Code"] != _COND_FAILED:
@@ -3295,6 +3317,10 @@ class OwnCloudBackend:
 
     def release_lock(self, lock_path: PathLike) -> None:
         lock_key = self._lock_key(lock_path)
+        # Stop the lease BEFORE the delete: a renewal must not follow the release.
+        lease = self._thread_leases().pop(lock_key, None)
+        if lease is not None:
+            lease.stop()
         try:
             self.ddb.delete_item(
                 TableName=self.lock_table,
@@ -3304,19 +3330,110 @@ class OwnCloudBackend:
         except ClientError as e:
             if e.response["Error"]["Code"] != _COND_FAILED:
                 raise
-            # Someone else holds it now (we were stale-broken mid-work). No-op —
+            # The row is not ours any more (we were stale-broken mid-work). No-op —
             # same forgiving semantics as LocalBackend.release_lock(missing).
-            # Stale-break instrumentation (g-115-8536), VICTIM side: this
-            # cond-fail is positive proof a peer stole the lock while we were
-            # inside the critical section — our just-completed write may have
-            # been overwritten (lost update). Silent until 2026-09-01. One
-            # stderr line; never raises past the except.
+            # Stale-break instrumentation (g-115-8536), VICTIM side: the condition
+            # `holder = :me` is also false on an ABSENT row, so this proves the lock
+            # lapsed under us, not that a peer took it, and whether a write was lost
+            # depends on its fence (g-115-11695): a fenced If-Match write re-ran or
+            # merged on its 412, a raw local or cold-fence write-all may have been
+            # overwritten. lease= names what the lease did: none (no lease ran),
+            # lost / capped / gave_up / orphaned (its own flag), running (it had
+            # reported nothing wrong). Silent until 2026-09-01. One stderr line;
+            # never raises past the except.
+            try:
+                import sys
+                state = ("none" if lease is None else
+                         next((n for n in ("lost", "capped", "gave_up", "orphaned")
+                               if getattr(lease, n, False)), "running"))
+                sys.stderr.write(
+                    f"[lock-stale-break] victim=self lock_key={lock_key} "
+                    f"holder={self._holder()} lease={state} — the lock row was no "
+                    f"longer ours at release (lapsed; a peer may have taken it). "
+                    f"A fenced write (If-Match) re-ran or merged on its 412; an "
+                    f"unfenced write (raw local, write-all on a cold fence) may "
+                    f"have been a lost update (g-115-8536, g-115-11695)\n")
+            except Exception:
+                pass
+
+    # --- lock lease (g-115-11695) -----------------------------------------
+    # A lock row lives as long as its ttl, so a holder whose critical section outlasts
+    # stale_seconds is robbed while it is still working: 82 victim=self lines on three
+    # boxes, the 30 s default being shorter than the 120 s one S3 call may take inside
+    # its own timeouts. The lease extends the ttl while the holder is alive and inside
+    # the section; a dead holder stops extending and the row expires as it always did.
+    # The loop and its failure modes: lock_lease.py.
+    # WHAT CHANGES FOR A WAITER: it no longer takes a slow but live holder's lock once the
+    # ttl lapses; it waits here and, past its own timeout, gets TimeoutError. Behind
+    # _fileops the in-process write queue still hands a waiter the TURN once the holder has
+    # held past hold_stale, but that waiter then waits at this lock like any other, and a
+    # timed-out acquire gives the turn back, so the path is not wedged. Both endings are
+    # pinned in test_owncloud_lock_lease_g115_11695.py ("what a waiter sees").
+    def _thread_leases(self) -> dict:
+        """This thread's live leases by lock key. Per thread because the holder id ends in
+        the thread id: only the thread that took a lock can release it, so only that
+        thread may stop its lease."""
+        leases = getattr(self._lease_tls, "leases", None)
+        if leases is None:
+            leases = self._lease_tls.leases = {}
+        return leases
+
+    def _renew_lock_item(self, lock_key: str, holder: str, stale_seconds,
+                         acquired_at=None) -> bool:
+        """One renewal: push the row's ttl out to now + stale_seconds, but only while the
+        row is still OURS. True = extended; False = the row is another holder's or gone (an
+        old holder never extends a thief's lock and never re-creates a released one); any
+        other failure raises, for the lease to retry.
+
+        A CONDITIONAL PutItem, NOT AN UpdateItem. Measured 2026-11-01 for the principal a
+        fleet box uses: the lock table's access policy allows the actions acquire and release
+        use (put, delete) and DENIES update. The first version of this renewal was an update:
+        every real renewal was refused (AccessDeniedException, then "giving up"), so the lease
+        protected nothing there, while every test against the local fake, which allows every
+        action, passed (found by the lease counters, g-115-11695). The put rewrites the row's
+        four attributes, so it carries the ``acquired_at`` the acquire wrote and must grow
+        with acquire's row (pinned by a test)."""
+        now = int(time.time())
+        try:
+            self.ddb.put_item(
+                TableName=self.lock_table,
+                Item={"lock_key": {"S": lock_key},
+                      "holder": {"S": holder},
+                      "acquired_at": {"N": str(now if acquired_at is None else acquired_at)},
+                      "ttl": {"N": str(now + stale_seconds)}},
+                ConditionExpression="holder = :me",
+                ExpressionAttributeValues={":me": {"S": holder}})
+            return True
+        except ClientError as e:
+            if e.response["Error"]["Code"] != _COND_FAILED:
+                raise
+            return False
+
+    def _start_lease(self, lock_key: str, holder: str, stale_seconds,
+                     acquired_at=None) -> None:
+        """Called right after a successful acquire. Never fails the acquire: a lease that
+        cannot start leaves the lock with its plain ttl, as before leases existed, and
+        says so."""
+        try:
+            if not lock_lease.worth_leasing(stale_seconds):
+                return
+            leases = self._thread_leases()
+            leaked = leases.pop(lock_key, None)
+            if leaked is not None:
+                leaked.stop()      # this thread took the lock again without releasing it
+            leases[lock_key] = lock_lease.LockLease(
+                label=lock_key, stale_seconds=stale_seconds,
+                renew_fn=lambda: self._renew_lock_item(lock_key, holder, stale_seconds,
+                                                       acquired_at),
+                owner=threading.current_thread()).start()
+        except Exception as exc:  # noqa: BLE001 — the lock is held; do not fail the acquire
             try:
                 import sys
                 sys.stderr.write(
-                    f"[lock-stale-break] victim=self lock_key={lock_key} "
-                    f"holder={self._holder()} — peer stole the lock mid-work; "
-                    f"our RMW may be a lost update (g-115-8536)\n")
+                    f"[lock-lease] could not start ({type(exc).__name__}: "
+                    f"{str(exc)[:160]}); lock={lock_key} keeps its plain "
+                    f"{stale_seconds}s ttl\n")
+                lock_lease.note_start_failure()
             except Exception:
                 pass
 

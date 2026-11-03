@@ -49,6 +49,15 @@ def _default_machine_id(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _default_environment_id(monkeypatch):
+    """from_env() refuses an unset ENVIRONMENT_ID (: it used to default
+    to a real world id and so addressed that world's keys). Default the id these
+    tests assert against so they pass whatever the box exports; the guard's own
+    test unsets it explicitly."""
+    monkeypatch.setenv("ENVIRONMENT_ID", ENV_ID)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_sync_manifest(monkeypatch, tmp_path):
     """: _refresh's no-clobber guard lazily reads owncloud_sync's
     persistent sync-manifest (located via RUNTIME_DIR). Point RUNTIME_DIR at a

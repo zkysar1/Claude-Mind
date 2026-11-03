@@ -491,6 +491,18 @@ def _eval_file_exists_after(p: dict) -> PredicateResult:
 COMMAND_CACHE_FILE = "command-result-cache.json"
 
 
+def _paid_probe_floor_seconds(command: str) -> float:
+    """The world registry's cache floor for a paid command, in seconds (guard-7798, ).
+
+    0.0 when the command is not registered, and on ANY error: a registry fault must never
+    stop a precondition from being evaluated, only from being bounded."""
+    try:
+        from gates.paid_probe import floor_minutes  # noqa: PLC0415
+        return floor_minutes(command) * 60
+    except Exception:
+        return 0.0
+
+
 def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResult:
     pid = p.get("id")
     command = p.get("command", "")
@@ -514,6 +526,17 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
             return _unevaluable("command_succeeds", pid,
                                    reason=f"invalid cache_ttl_minutes: {raw_ttl!r} (need a finite number >= 0)")
 
+    # A command the world registered as paid is never re-run inside its registry floor,
+    # whatever cache_ttl_minutes says or omits (guard-7798, ). This is the one
+    # seam every selector gate passes, so it also bounds a goal that never went through
+    # the filing gate. It applies to the STORE as well as the read: a live re-check that
+    # stored nothing is the stale-memo hole described above.
+    ttl_note = f"ttl {raw_ttl}m"
+    floor_s = _paid_probe_floor_seconds(command)
+    if floor_s > ttl_s:
+        ttl_s = floor_s
+        ttl_note = f"ttl {floor_s / 60:g}m, paid-probe registry floor"
+
     # Keyed on command AND timeout: a timeout verdict depends on both. Goals that
     # share one command share one entry, which is the point.
     cache_key = f"{timeout_s}s|{command}"
@@ -534,7 +557,7 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
             return PredicateResult(
                 passed=(rc == 0), type="command_succeeds", predicate_id=pid,
                 observed_value=rc,
-                reason=f"{entry['reason']} (cached from {entry['checked_at']}, ttl {raw_ttl}m)",
+                reason=f"{entry['reason']} (cached from {entry['checked_at']}, {ttl_note})",
                 evaluated_at=str(entry["checked_at"]),
             )
 

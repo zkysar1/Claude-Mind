@@ -493,23 +493,22 @@ IF signal is not null:
         # between the in-turn fire and this check exceeded 5min (g-115-1404 /
         # rb-1674). Older sentinels without set_at pass empty → fall back to the
         # (now 60-min, TTL-aligned) window in spark-fire-dedup.py.
-        # Pass `producer` too (g-115-3351). On the NON-recurring path the
-        # sentinel is normally NOT WRITTEN AT ALL when an in-turn spark already
-        # fired — iteration-close.sh do_state_update now checks
-        # spark_fired_session before writing — so this consumer usually sees no
-        # sentinel for that path. This flag is the defense-in-depth backstop for
-        # the degraded case where that write-side probe failed open: for
-        # producer="nonrecurring-state-update" the consumption window's LOWER
-        # bound is DROPPED, because that gap is the LLM's unbounded Phase-6 span
-        # and a non-recurring goal closes exactly once (no prior close to
-        # mis-match). A sentinel with no producer field (recurring-close.sh, or
-        # any pre-g-115-3351 sentinel) keeps the bounded behavior, which is
-        # correct for it — there the lookback models a bounded script runtime.
+        # Pass `producer` too (g-115-3351). The NON-recurring path normally
+        # writes no sentinel when an in-turn spark already fired
+        # (iteration-close.sh do_state_update probes spark_fired_session first);
+        # this flag backstops that probe failing open: for
+        # producer="nonrecurring-state-update" the window's LOWER bound is
+        # DROPPED, since that gap is the LLM's unbounded Phase-6 span and a
+        # non-recurring goal closes exactly once.
+        # And `occurrence_started_at` (g-115-9998): recurring-close.sh writes no
+        # producer, and its spark can precede the close by an unbounded LLM span
+        # (23-49 min measured), so the floor is this occurrence's CLAIM time, not
+        # set_at - 15 min. Empty (an older sentinel) keeps the bounded window.
         # --diary-file (g-115-4201): set_at/producer decide WHICH close a fire
         # belongs to; neither helps when there is NO RECORD, and a fire that was
         # never recorded returns "fire" forever. Rationale + incident: that
         # script's `check --help`.
-        Bash: dedup=$(bash core/scripts/wm-read.sh spark_fired_session --json | py -3 core/scripts/spark-fire-dedup.py check {signal.goal_id} --sentinel-set-at "{signal.set_at}" --producer "{signal.producer}" --diary-file "agents/$MIND_AGENT/session/execution-diary.jsonl")
+        Bash: dedup=$(bash core/scripts/wm-read.sh spark_fired_session --json | py -3 core/scripts/spark-fire-dedup.py check {signal.goal_id} --sentinel-set-at "{signal.set_at}" --producer "{signal.producer}" --occurrence-start "{signal.occurrence_started_at}" --diary-file "agents/$MIND_AGENT/session/execution-diary.jsonl")
         IF dedup == "skip":
             Output: "▸ PENDING-PHASE-6-SPARK: dedup-skip for {signal.goal_id} — spark already fired in-turn (fast-stdout path) at/after this sentinel's set_at; clearing sentinel without re-firing (g-115-1203 / g-115-1404)"
             Bash: `echo 'null' | verified-wm-set.sh pending_phase_6_spark`

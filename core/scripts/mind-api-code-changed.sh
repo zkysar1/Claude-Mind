@@ -26,6 +26,7 @@
 #                                            core/scripts/peer_surface.py
 #                                            core/scripts/git_ref_claim.py
 #                                            core/scripts/liveness_check.py
+#                                            core/scripts/grant_use.py
 #                                            core/scripts/body_diary_carrier.py
 #                                            core/scripts/knowledge_projection.py
 #                                            core/scripts/peer_board_post.py
@@ -33,6 +34,24 @@
 #                                            core/scripts/env.py
 #                                            core/scripts/goal_id_patterns.py
 #                                            core/scripts/intake_pressure.py
+#                                            core/scripts/context_reads.py
+#                                            core/scripts/lock_lease.py
+#
+#      lock_lease.py added 2026-10-31 (, worker Body alpha). The own-cloud lock
+#      lease: owncloud_backend.py imports it at module top, so the daemon holds it in-process
+#      while its own path was not in the pathspec. A commit touching ONLY lock_lease.py would
+#      have diffed clean, post-commit skipped the restart, and the daemon kept serving the OLD
+#      renewal rules (cap, owner check, error handling) under every lock it takes. Caught by
+#      test_daemon_import_surface.py in the scoped run that landed the wiring. The tenth
+#      instance of guard-7548's shape.
+#
+#      context_reads.py added 2026-10-30 ( u22). The context-read engine the CLI
+#      context-reads.py delegates to since u21; mind_api/src/endpoints/hooks_eval.py imports it inside
+#      the context-reads-record handler, so the daemon holds it in-process while its own path was not
+#      in the pathspec. A commit touching ONLY context_reads.py would have diffed clean, post-commit
+#      would have skipped the restart, and the daemon would have kept recording reads with the OLD
+#      scope rules. Caught by test_daemon_import_surface.py in the scoped run that landed the import.
+#      The ninth instance of guard-7548's shape.
 #
 #      intake_pressure.py added 2026-10-30 (, fixed inside the  release
 #      cut). mind_api/src/endpoints/aspirations_write.py:110 imports gates.intake_route at module
@@ -54,6 +73,15 @@
 #      copy of the SEQUENCE fragment is where a bound comes back). Caught by
 #      test_daemon_import_surface.py in the scoped run that landed the wiring. The
 #      seventh instance of guard-7548's shape.
+#
+#      grant_use.py added 2026-10-31 (, worker Body alpha). The grant-use
+#      receipt ledger: core/scripts/gates/capability.py, which is in the pathspec,
+#      imports it inside _receipt_grant_citations, so the daemon holds it in-process
+#      while its own path was not in the pathspec. A commit touching ONLY grant_use.py
+#      would have diffed clean, post-commit skipped the restart, and the daemon kept
+#      writing receipts with the old row shape. Caught by test_daemon_import_surface.py
+#      in the full run that closed the goal, not by the goal's own tests or the scoped
+#      run. Another instance of guard-7548's shape.
 #
 #      peer_surface.py added 2026-08-14 (): board_write.py's post
 #      handler now imports suspected_routing_tags from it for the routing-tag
@@ -251,6 +279,7 @@ DAEMON_PATHSPEC=(
     core/scripts/peer_surface.py
     core/scripts/git_ref_claim.py
     core/scripts/liveness_check.py
+    core/scripts/grant_use.py
     core/scripts/body_diary_carrier.py
     core/scripts/knowledge_projection.py
     core/scripts/peer_board_post.py
@@ -258,6 +287,8 @@ DAEMON_PATHSPEC=(
     core/scripts/env.py
     core/scripts/goal_id_patterns.py
     core/scripts/intake_pressure.py
+    core/scripts/context_reads.py
+    core/scripts/lock_lease.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

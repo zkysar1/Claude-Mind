@@ -1245,5 +1245,202 @@ def test_phase_0_5c_2_passes_diary_file_to_the_check():
         "the --diary-file argument must name the execution diary"
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  — the recurring lookback is bounded by the OCCURRENCE, not a clock.
+#
+# MAX_BG_CLOSE_DURATION_MIN models how long a BACKGROUNDED recurring-close.sh
+# takes to write set_at. It does not model the order the loop digest prescribes
+# (Phase 6 spark, then the state-update residue, THEN the close), where the gap
+# from spark stamp to set_at is the LLM's unbounded residue span plus any
+# compaction. Seven closes in 44 days returned a false `fire` at gaps of 23m to
+# 49m. The fix floors the window at the occurrence's own claim time, which the
+# close writes into the sentinel as `occurrence_started_at`.
+#
+# The (stamp, set_at) pairs are INCIDENT DATA from the goal's own notes. The
+# floor is not recorded there, so each fixture uses a claim five minutes before
+# the stamp: any real claim precedes the spark it produced.
+# ══════════════════════════════════════════════════════════════════════════
+
+OCCURRENCE_FALSE_FIRES = [
+    ("g-001-08",  "2026-09-15T05:06:43", "2026-09-15T05:29:54", "23m11s (echo)"),
+    ("g-306-284", "2026-09-24T05:06:23", "2026-09-24T05:55:58", "49m35s (alpha)"),
+    ("g-001-05",  "2026-10-03T15:09:38", "2026-10-03T15:33:12", "23m34s (bravo)"),
+    ("g-306-284", "2026-10-10T19:15:37", "2026-10-10T19:40:58", "25m21s (alpha)"),
+    ("g-353-180", "2026-10-26T23:37:31", "2026-10-27T00:08:55", "31m24s (zeta)"),
+    ("g-001-02",  "2026-10-29T08:59:40", "2026-10-29T09:25:23", "25m43s (bravo)"),
+    ("g-370-58",  "2026-10-29T10:19:13", "2026-10-29T10:58:31", "39m18s (bravo)"),
+]
+
+
+def _floor_before(stamp_iso, minutes=5):
+    return (datetime.fromisoformat(stamp_iso) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def test_every_measured_false_fire_is_skipped_once_the_occurrence_floor_is_passed():
+    """Each real incident returned `fire` for a spark that had already run. The
+    same stdin and flags WITHOUT the new flag must still return `fire` (the
+    positive control: the flag, not the fixture, is what changes the verdict)."""
+    for gid, stamp, set_at, label in OCCURRENCE_FALSE_FIRES:
+        stdin = json.dumps({gid: stamp})
+        base = ["check", gid, "--sentinel-set-at", set_at, "--producer", ""]
+        _, before = _run_dedup_cli(base, stdin)
+        rc, after = _run_dedup_cli(base + ["--occurrence-start", _floor_before(stamp)], stdin)
+        assert before == "fire", f"{label}: the control must reproduce the false fire"
+        assert (after, rc) == ("skip", 1), f"{label}: a stamp inside the occurrence must skip"
+
+
+def test_a_stamp_from_the_previous_occurrence_still_fires():
+    """The other half of the contract: an earlier occurrence's spark must not
+    suppress this one's. Recurring intervals are hours, so a stamp from before
+    this occurrence was claimed is the previous occurrence's."""
+    claimed = datetime(2026, 10, 10, 15, 2, 11)
+    set_at = datetime(2026, 10, 10, 19, 40, 58)
+    stdin = json.dumps({"g-306-284": (claimed - timedelta(minutes=90)).isoformat(timespec="seconds")})
+    rc, out = _run_dedup_cli(
+        ["check", "g-306-284", "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
+         "--occurrence-start", claimed.isoformat(timespec="seconds")], stdin)
+    assert (out, rc) == ("fire", 0)
+
+
+def test_a_previous_stamp_that_post_dates_its_own_close_is_not_this_occurrences():
+    """Why the floor is the CLAIM and not the previous lastAchievedAt. When the
+    spark runs AFTER the close (the order recurring-close.sh's own imperative
+    prescribes), occurrence N-1's stamp lands later than N-1's lastAchievedAt.
+    A floor at lastAchievedAt would count it as occurrence N's and suppress a
+    spark that is owed, which is the unsafe direction (lost learning)."""
+    prev_close = datetime(2026, 10, 10, 6, 0, 0)
+    prev_stamp = prev_close + timedelta(minutes=20)
+    claimed = prev_close + timedelta(hours=3)
+    set_at = claimed + timedelta(hours=1)
+    stdin = json.dumps({"g-306-284": prev_stamp.isoformat(timespec="seconds")})
+    assert prev_stamp > prev_close, "fixture: the stamp post-dates the previous close"
+    rc, out = _run_dedup_cli(
+        ["check", "g-306-284", "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
+         "--occurrence-start", claimed.isoformat(timespec="seconds")], stdin)
+    assert (out, rc) == ("fire", 0)
+
+
+def test_the_occurrence_floor_keeps_the_upper_bound():
+    """A stamp beyond set_at plus the sentinel TTL is not this close's, floor or not."""
+    set_at = datetime(2026, 10, 10, 19, 40, 58)
+    far = set_at + timedelta(minutes=spark_fire_dedup.DEFAULT_WINDOW_MIN + 1)
+    rc, out = _run_dedup_cli(
+        ["check", "g-306-284", "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
+         "--occurrence-start", (set_at - timedelta(hours=4)).isoformat(timespec="seconds")],
+        json.dumps({"g-306-284": far.isoformat(timespec="seconds")}))
+    assert (out, rc) == ("fire", 0)
+
+
+def test_an_absent_or_unparseable_occurrence_floor_keeps_the_bounded_window():
+    """Sentinels written before this change render the flag as an empty string,
+    and a garbled, date-only or tz-aware value (not comparable with the naive
+    stamps) must never raise or suppress: each falls back to the
+    MAX_BG_CLOSE_DURATION_MIN window exactly as before."""
+    set_at = datetime(2026, 10, 10, 19, 40, 58)
+    for floor in ("", "not-a-timestamp", "2026-10-06", "2026-10-10T15:00:00+00:00"):
+        for minutes_early, want in ((20, "fire"), (6, "skip")):
+            stamp = (set_at - timedelta(minutes=minutes_early)).isoformat(timespec="seconds")
+            _, out = _run_dedup_cli(
+                ["check", "g-306-284", "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
+                 "--occurrence-start", floor], json.dumps({"g-306-284": stamp}))
+            assert out == want, f"floor={floor!r}, {minutes_early}m early: expected {want}"
+
+
+def test_the_nonrecurring_producer_keeps_its_unbounded_lookback_when_a_floor_is_passed():
+    """ precedence: the non-recurring path drops the lower bound
+    entirely, so a floor later than the stamp must not re-introduce one."""
+    set_at = datetime(2026, 7, 28, 3, 17, 45)
+    stamp = datetime(2026, 7, 28, 2, 53, 45)
+    rc, out = _run_dedup_cli(
+        ["check", "g-115-3597", "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
+         "--producer", spark_fire_dedup.NONRECURRING_PRODUCER,
+         "--occurrence-start", (stamp + timedelta(minutes=10)).isoformat(timespec="seconds")],
+        json.dumps({"g-115-3597": stamp.isoformat(timespec="seconds")}))
+    assert (out, rc) == ("skip", 1)
+
+
+def test_fired_in_consumption_window_occurrence_start_replaces_the_wall_clock_floor():
+    """Unit level: the floor is inclusive, replaces the lookback, and None keeps it."""
+    set_at = datetime(2026, 10, 10, 19, 40, 58)
+    floor = datetime(2026, 10, 10, 15, 0, 0)
+    f = spark_fire_dedup.fired_in_consumption_window
+    inside = {"g": (set_at - timedelta(minutes=49)).isoformat(timespec="seconds")}
+    assert f(inside, "g", set_at) is False, "control: the wall-clock window misses a 49m gap"
+    assert f(inside, "g", set_at, occurrence_start=floor) is True
+    assert f({"g": floor.isoformat(timespec="seconds")}, "g", set_at, occurrence_start=floor) is True
+    assert f({"g": (floor - timedelta(seconds=1)).isoformat(timespec="seconds")},
+             "g", set_at, occurrence_start=floor) is False
+
+
+def _payload_builder_statement():
+    """The `_payload="$(...)"` statement the sentinel writer runs, read from
+    recurring-close.sh itself. The python sits inside a double-quoted shell
+    string, so executing the whole statement in bash (not just the extracted
+    python) is what catches a quoting defect."""
+    src = RECURRING_CLOSE_SH.read_text(encoding="utf-8")
+    m = re.search(r'(_payload="\$\(GID="\$GOAL_ID".*?\|\| true\)")', src, re.S)
+    assert m, "recurring-close.sh no longer builds the sentinel payload with an inline python block"
+    return m.group(1)
+
+
+def _run_payload_builder(queue, gid):
+    """Run the real statement with the shell variables write_phase6_sentinel
+    has in scope, passed through the environment, and parse what it built."""
+    env = dict(os.environ, GOAL_ID=gid, OUTCOME="deep", SOURCE="world", SUMMARY="s",
+               _exp="2026-10-10T20:40:58", _set="2026-10-10T19:40:58",
+               SRC_FILE=str(queue), SCRIPT_DIR=str(CORE_SCRIPTS), PYLAUNCH=sys.executable)
+    r = subprocess.run([BASH_PATH, "-c", _payload_builder_statement() + '\nprintf "%s" "$_payload"'],
+                       capture_output=True, text=True, env=env, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout, "the writer built no payload (its python died inside the shell string)"
+    return json.loads(r.stdout)
+
+
+def _build_payload_from_writer(tmp_path, goal_record, gid=None):
+    queue = tmp_path / "aspirations.jsonl"
+    queue.write_text(json.dumps({"id": "asp-9", "goals": [goal_record]}) + "\n", encoding="utf-8")
+    return _run_payload_builder(queue, gid or goal_record["id"])
+
+
+def test_the_writer_stamps_the_claim_time_as_occurrence_started_at(tmp_path):
+    payload = _build_payload_from_writer(
+        tmp_path, {"id": "g-306-284", "claimed_at": "2026-10-10T15:02:11", "started": "2026-10-06"})
+    assert payload["occurrence_started_at"] == "2026-10-10T15:02:11"
+    assert payload["set_at"] == "2026-10-10T19:40:58", "the existing fields are untouched"
+
+
+def test_the_writer_never_substitutes_started_for_a_missing_claim(tmp_path):
+    """`started` is a stale date-only value on a recurring goal (measured:
+    2026-10-06 beside a claim on 2026-10-29), so using it would floor the
+    window days early and suppress a spark that is owed."""
+    payload = _build_payload_from_writer(tmp_path, {"id": "g-306-284", "started": "2026-10-06"})
+    assert payload["occurrence_started_at"] == ""
+
+
+def test_the_writer_leaves_the_floor_empty_when_the_claim_time_is_unparseable(tmp_path):
+    for bad in ("", None, "yesterday"):
+        payload = _build_payload_from_writer(tmp_path, {"id": "g-306-284", "claimed_at": bad})
+        assert payload["occurrence_started_at"] == "", bad
+
+
+def test_the_writer_survives_a_missing_goal_or_queue(tmp_path):
+    payload = _build_payload_from_writer(tmp_path, {"id": "g-other-1"}, gid="g-306-284")
+    no_queue = _run_payload_builder(tmp_path / "no-such-queue.jsonl", "g-306-284")
+    assert no_queue["occurrence_started_at"] == ""
+    assert payload["occurrence_started_at"] == ""
+
+
+def test_phase_0_5c_2_passes_the_occurrence_floor_to_the_check():
+    """WIRING (guard-3448): the floor is inert unless the one live consumer
+    forwards the sentinel's field to the check."""
+    body = (Path(__file__).resolve().parents[3]
+            / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
+    idx = body.find("spark-fire-dedup.py check")
+    assert idx != -1, "Phase -0.5c.2 must call spark-fire-dedup.py check"
+    invocation = body[idx:idx + 500]
+    assert "--occurrence-start" in invocation and "occurrence_started_at" in invocation, \
+        "Phase -0.5c.2 must forward the sentinel's occurrence_started_at (g-115-9998)"
+
+
 if __name__ == "__main__":
     sys.exit(0 if not subprocess.call([sys.executable, "-m", "pytest", __file__, "-v"]) else 1)

@@ -593,6 +593,11 @@ All data comes from framework scripts — no direct JSONL reads.
     # (--dry-run suppresses the Idea-goal filing side effect).
     # Fail-open: a read error for any goal defaults that goal to runs=0 (graceful
     # omit in Phase 3) -- never error the report on missing substantive data.
+
+14. Grant uses since last report
+    Bash: bash core/scripts/grant-use.sh report --since {since}   # omit --since when null
+    # Print verbatim in Phase 3. "none recorded" is a floor, not a census. Fail-open:
+    # on a script error, say so in the section.
 ```
 
 ## Phase 3: Display Console Summary
@@ -706,6 +711,9 @@ Since: {since_timestamp} ({hours}h {min}m ago)
     Overall: ATTENTION NEEDED — {list specific concerns}
   {ELSE:}
     Overall: HEALTHY
+
+## Grant uses since last report
+  {step 14's output, verbatim}
 
 ## Needs Attention
   {pending questions count, user goals count — or "None"}

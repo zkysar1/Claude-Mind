@@ -895,3 +895,236 @@ def test_a_suite_that_only_touches_a_credential_file_no_longer_blocks(tmp_path):
     assert "clobbered" not in doc
     assert "TOUCHED" in err and "sha256 UNCHANGED" in err
     assert secret.read_text(encoding="utf-8") == "TOKEN=real\n"
+
+
+# ─── : a planned unit the deletion record cleared mid-run ──────
+#
+# The pull sweep clears a recorded-deleted copy while the suite runs, and the runner planned
+# the unit at its start, so it reaches `bash <missing file>` (rc=127). Measured on :
+# the gate refused the close for four such units as NEW reds, in text that never said the
+# files were gone. The fixtures run the gate against a runner that does what
+# run-domain-tests.sh does for a shell unit (plan once, run each unit through `bash`, print a
+# failed unit whole behind a six-space prefix, close with the list of reds); the `rm` stands in
+# for the sweep, and the "No such file" line is bash's own, not typed here.
+
+_SWEEPING_RUNNER = r"""#!/usr/bin/env bash
+cd "$(dirname "$0")/tests" || exit 9
+shopt -s nullglob
+FILES=("$PWD"/test-*.sh)
+N=${#FILES[@]}; i=0; FAILS=()
+rm -f "$PWD/test-cleared.sh"
+for f in "${FILES[@]}"; do
+  i=$((i + 1)); base=$(basename "$f")
+  out=$(bash "$f" 2>&1); rc=$?
+  if [ $rc -eq 0 ]; then echo "[$i/$N] PASS $base"
+  else FAILS+=("$base"); echo "[$i/$N] FAIL $base (rc=$rc)"; printf '%s\n' "$out" | sed 's/^/      | /'; fi
+done
+[ -n "${RESTORE_AFTER:-}" ] && printf 'exit 0\n' > "$PWD/test-cleared.sh"
+if [ ${#FAILS[@]} -gt 0 ]; then echo "Failed (NOT quarantined — real reds):"; for b in "${FAILS[@]}"; do echo "  $b"; done; exit 1; fi
+exit 0
+"""
+CLEARED = "scripts/tests/test-cleared.sh"
+
+
+def _sweep_world(tmp_path: Path, extra: dict[str, str] | None = None, hook: str = _SWEEPING_RUNNER) -> Path:
+    """A world whose runner clears test-cleared.sh after planning, with an EMPTY baseline so that
+    a unit counted as failing is a NEW red (a first run would seed it and pass)."""
+    world = _world(tmp_path, {"test-ok.sh": "exit 0\n", "test-cleared.sh": "exit 0\n", **(extra or {})}, hook=hook)
+    (world / "domain-suite-baseline.json").write_text(
+        json.dumps({"recorded_at": "2026-10-01T00:00:00", "failing": []}), encoding="utf-8")
+    return world
+
+
+def _record(world: Path, *rows: dict) -> None:
+    (world / "deletions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _row(rel: str, ts: str = "2026-10-28T13:08:49", op: str = "delete") -> dict:
+    return {"id": f"del-{op}-{ts}", "ts": ts, "op": op, "path": rel, "goal": "g-999-02", "by": "t@box"}
+
+
+def _plant(world: Path) -> None:
+    """The runner's `rm` is permanent, so a second run of one fixture needs the unit back."""
+    (world / "scripts" / "tests" / "test-cleared.sh").write_text("exit 0\n", encoding="utf-8")
+
+
+def _canned_runner(tmp_path: Path, lines: list[str], rc: int = 1) -> str:
+    """A runner that prints fixed lines. `@TESTS@` stands for the fixture's tests dir."""
+    import shlex
+    tests = (tmp_path / "world" / "scripts" / "tests").as_posix()
+    body = "".join(f"printf '%s\\n' {shlex.quote(ln.replace('@TESTS@', tests))}\n" for ln in lines)
+    return "#!/usr/bin/env bash\n" + body + f"exit {rc}\n"
+
+
+def test_a_unit_cleared_after_planning_is_vanished_only_when_the_record_holds_it(tmp_path):
+    world = _sweep_world(tmp_path)
+    # The control: gone when reached, and the record does not hold it. A red, as before, but
+    # the refusal now says the file was gone.
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["decision"] == "block", doc
+    assert "1 NEW red(s)" in doc["reason"] and "test-cleared.sh" in doc["reason"]
+    assert doc["gone"] == [CLEARED] and "vanished" not in doc
+    assert "FILE GONE, NOT A FAILED TEST" in err and CLEARED in err
+    assert "world/deletions.jsonl does not hold it as deleted" in err
+    assert "VANISHED" not in err
+    # The same fixture with the delete recorded: green, and the gate names the file.
+    _plant(world)
+    _record(world, _row(CLEARED))
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 0 and doc["decision"] == "pass", doc
+    assert doc["vanished"] == [CLEARED] and "VANISHED (cleared by the deletion record" in doc["reason"]
+    assert f"VANISHED {CLEARED}" in err and "del-delete-2026-10-28T13:08:49" in err and "goal g-999-02" in err
+    assert "FILE GONE" not in err
+    assert _baseline(world)["failing"] == []
+
+
+def test_the_newest_row_of_the_record_decides_whether_the_unit_vanished(tmp_path):
+    world = _sweep_world(tmp_path)
+    # delete, then a later restore: the record no longer holds it as deleted.
+    _record(world, _row(CLEARED), _row(CLEARED, ts="2026-10-29T09:00:00", op="restore"))
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["decision"] == "block" and "vanished" not in doc, doc
+    assert "does not hold it as deleted" in err
+    # restore, then a later delete: held as deleted again.
+    _plant(world)
+    _record(world, _row(CLEARED, ts="2026-10-27T09:00:00", op="restore"), _row(CLEARED))
+    rc, doc, _ = _run(tmp_path, world, "--since", OLD)
+    assert rc == 0 and doc["vanished"] == [CLEARED], doc
+
+
+def test_a_recorded_unit_whose_file_is_back_on_disk_stays_a_red(tmp_path, monkeypatch):
+    world = _sweep_world(tmp_path)
+    _record(world, _row(CLEARED))
+    monkeypatch.setenv("RESTORE_AFTER", "1")        # the runner writes the file back after the run
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["decision"] == "block" and "vanished" not in doc, doc
+    assert "its file is back on disk" in err
+
+
+def test_an_unreadable_record_proves_nothing_and_leaves_the_unit_red(tmp_path):
+    world = _sweep_world(tmp_path)
+    (world / "deletions.jsonl").mkdir()     # reading it raises, whoever runs the test
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["decision"] == "block" and "vanished" not in doc, doc
+    assert "the deletion record could not be read" in err
+
+
+def test_a_gone_unit_the_baseline_already_holds_is_not_named_in_the_refusal(tmp_path):
+    world = _sweep_world(tmp_path, {"test-red.sh": "exit 1\n"})
+    (world / "domain-suite-baseline.json").write_text(
+        json.dumps({"recorded_at": "2026-10-01T00:00:00", "failing": ["test-cleared.sh"]}), encoding="utf-8")
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and "1 NEW red(s)" in doc["reason"] and "test-red.sh" in doc["reason"], doc
+    assert "gone" not in doc and "FILE GONE" not in err
+
+
+def test_a_real_red_beside_a_vanished_unit_still_refuses_and_is_not_taken_for_a_gone_file(tmp_path):
+    # test-inner.sh RAN and exited 127 on a missing command of its own: bash prints the same
+    # "No such file or directory" line, naming another path. It is a real red.
+    world = _sweep_world(tmp_path, {"test-inner.sh": "bash /nonexistent/helper.sh\n"})
+    _record(world, _row(CLEARED))
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["decision"] == "block", doc
+    assert "1 NEW red(s)" in doc["reason"] and "test-inner.sh" in doc["reason"]
+    assert "test-cleared.sh" not in doc["reason"]
+    assert doc["vanished"] == [CLEARED] and "gone" not in doc
+    assert f"VANISHED {CLEARED}" in err and "FILE GONE" not in err
+    # The control: without the real red the same fixture passes.
+    _plant(world)
+    (world / "scripts" / "tests" / "test-inner.sh").write_text("exit 0\n", encoding="utf-8")
+    rc, doc, _ = _run(tmp_path, world, "--since", OLD)
+    assert rc == 0 and doc["vanished"] == [CLEARED], doc
+
+
+_GONE_LINE = "      | bash: @TESTS@/test-cleared.sh: No such file or directory"
+
+
+@pytest.mark.parametrize("trailer", [
+    [],                                                                    # no list of reds at all
+    ["Failed (NOT quarantined — real reds):", "  test-cleared.sh", "  accounting-mismatch"],   # more than the unit
+])
+def test_without_a_runner_list_that_matches_the_vanished_units_they_still_count(tmp_path, trailer):
+    # Nothing else is NAMED red, but the gate cannot show the run was clean apart from the unit
+    # (a runner that prints no list, or one that lists an accounting mismatch): as before.
+    lines = ["[1/1] FAIL test-cleared.sh (rc=127)", _GONE_LINE, *trailer]
+    world = _sweep_world(tmp_path, hook=_canned_runner(tmp_path, lines))
+    (world / "scripts" / "tests" / "test-cleared.sh").unlink()
+    _record(world, _row(CLEARED))
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["decision"] == "block" and "vanished" not in doc, doc
+    assert "the run's own list of reds is missing or holds more than these units" in err
+
+
+def test_a_main_style_python_unit_is_read_the_same_way(tmp_path):
+    # The two lines are what the world's runner printed for a main()-style unit cleared after planning.
+    lines = ["[1/1] FAIL test_cleared.py (main()-style, rc=2)",
+             "      | python3: can't open file '@TESTS@/test_cleared.py': [Errno 2] No such file or directory",
+             "Failed (NOT quarantined — real reds):", "  test_cleared.py"]
+    world = _sweep_world(tmp_path, hook=_canned_runner(tmp_path, lines))
+    rc, doc, _ = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["gone"] == ["scripts/tests/test_cleared.py"], doc
+    _record(world, _row("scripts/tests/test_cleared.py"))
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 0 and doc["vanished"] == ["scripts/tests/test_cleared.py"], doc
+    assert "VANISHED scripts/tests/test_cleared.py" in err
+
+
+def test_a_collection_error_is_not_lifted_by_a_vanished_unit(tmp_path):
+    lines = ["[1/1] FAIL test-cleared.sh (rc=127)", _GONE_LINE, "Failed (NOT quarantined — real reds):", "  test-cleared.sh"]
+    world = _sweep_world(tmp_path, hook=_canned_runner(tmp_path, lines, rc=2))
+    (world / "scripts" / "tests" / "test-cleared.sh").unlink()
+    _record(world, _row(CLEARED))
+    rc, doc, err = _run(tmp_path, world, "--since", OLD)
+    assert rc == 1 and doc["decision"] == "block" and doc["rc"] == 2 and "vanished" not in doc, doc
+    assert "VANISHED" not in err
+
+
+# The world runner's own output for a fixture whose first unit deletes the second (the paths
+# are shortened to /w). test-d-inner-missing.sh exits 127 on a helper of its own; test-e-real-red.sh
+# fails an assertion.
+_REAL_RUN = [
+    "domain-tests: PLAN 4 unit(s) — 0 python file(s) (main()-style run individually, collectable ones batched as ONE unit) + 4 shell file(s), dir /w/scripts/tests",
+    "[1/4] PASS test-a-sweeper.sh",
+    "[2/4] FAIL test-b-vanishes.sh (rc=127)",
+    "      | bash: /w/scripts/tests/test-b-vanishes.sh: No such file or directory",
+    "[3/4] FAIL test-d-inner-missing.sh (rc=127)",
+    "      | bash: /nonexistent/inner-helper.sh: No such file or directory",
+    "[4/4] FAIL test-e-real-red.sh (rc=1)",
+    "      | FAIL a real assertion",
+    "domain-tests: 1/4 unit(s) passed, 0 skipped (quarantined or self-skipped)",
+    "Failed (NOT quarantined — real reds):",
+    "  test-b-vanishes.sh",
+    "  test-d-inner-missing.sh",
+    "  test-e-real-red.sh",
+]
+
+
+def test_only_a_unit_whose_whole_output_is_its_own_missing_file_reads_as_gone():
+    mod = _gate_mod("dsg_gone_1")
+    assert mod.gone_units(_REAL_RUN) == [("test-b-vanishes.sh", "test-b-vanishes.sh")]
+    assert mod.runner_red_list(_REAL_RUN) == ["test-b-vanishes.sh", "test-d-inner-missing.sh", "test-e-real-red.sh"]
+    assert mod.runner_red_list(_REAL_RUN[:9]) is None
+    own = "      | bash: /w/scripts/tests/test-x.sh: No such file or directory"
+    header = "[1/1] FAIL test-x.sh (rc=127)"
+    assert mod.gone_units([header, own]) == [("test-x.sh", "test-x.sh")]
+    # Each way the line can fail to be the unit's own file, one at a time.
+    assert mod.gone_units([header, own, "      | and then it said more"]) == []          # not the only line
+    assert mod.gone_units([header, "      | bash: /w/scripts/tests/other.sh: No such file or directory"]) == []   # another file
+    assert mod.gone_units([header, "      | bash: /elsewhere/test-x.sh: No such file or directory"]) == []        # not under tests/
+    assert mod.gone_units(["[1/1] FAIL test-x.sh (rc=1)", own]) == []                    # not the interpreter's rc
+    assert mod.gone_units([header, own.replace("      | ", "")]) == []                    # not behind the unit-output prefix
+    assert mod.gone_units([header]) == []                                                # no output at all
+
+
+def test_a_vanished_unit_is_counted_on_the_gate_firing(tmp_path, monkeypatch):
+    from datetime import datetime
+    world = _sweep_world(tmp_path)
+    _record(world, _row(CLEARED))
+    monkeypatch.setenv("DOMAIN_SUITE_LOG_DIR", str(tmp_path / "retained"))
+    monkeypatch.setenv("MIND_AGENT", "testagent")
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    mod = _gate_mod("dsg_gone_2")
+    seen: list[dict] = []
+    monkeypatch.setattr(mod, "_gate_log", lambda *a, **k: seen.append(k))
+    assert mod.evaluate("g-999-01", "world", datetime(2000, 1, 1), None, 300, world) == 0
+    assert seen and seen[-1]["extra"]["vanished"] == 1, seen

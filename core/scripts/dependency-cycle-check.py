@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
-"""Dependency-Cycle Check — walk the `blocked_by` GRAPH and report rings.
+"""Dependency-Cycle Check — walk the dependency GRAPH and report rings.
+
+Walks TWO edge kinds:
+  1. `blocked_by` edges (the original graph, built by `_dependency_graph.build_graph`)
+  2. `verification.preconditions` edges — specifically `goal_completed_after`
+     entries whose `goal_id` names another non-terminal goal
+
+A ring that mixes both kinds is just as frozen as a pure `blocked_by` ring:
+goal A waits for B (blocked_by), B waits for A (precondition) — neither can
+advance. The founding mixed-edge incident (2026-11-02): g-326-1074 had
+blocked_by=["g-374-1133"], while g-374-1133 had a `goal_completed_after`
+precondition on g-326-1074 plus a matching `precondition_unmet:` defer. Each
+edge was individually correct; together they formed a deadlock invisible to the
+blocked_by-only walk.
+
+Each edge in the output is labeled with its `kind` ("blocked_by" or
+"precondition") so a reader knows which edge to break.
 
 THE GAP THIS FILLS. Every existing check inspects a single EDGE, and a
 dependency cycle is a property of the GRAPH, so a two-goal ring passes all of
@@ -51,7 +67,8 @@ aggregator), guard-614 (structured JSON output), guard-365 (bash wrapper),
 guard-547 (`norm_blocked_by` lives in the shared `_dependency_graph` module,
 not hand-mirrored here).
 
-Reference: g-115-3875. ZDS-side knowledge: guard-218, rb-725.
+Reference: g-115-3875, g-326-1074/g-374-1133. ZDS-side knowledge: guard-218,
+rb-725.
 """
 
 import argparse
@@ -129,9 +146,118 @@ def _read_archived(source):
     return [] if data is None else list(_iter_goals(data, source, True))
 
 
+# --- precondition edge extraction ------------------------------------------
+
+# Precondition types whose `goal_id` field creates a dependency edge.
+# Currently only `goal_completed_after` (see core/config/conventions/
+# preconditions.md). Other types (file_exists_after, command_succeeds,
+# file_check, metric_threshold, after_time) do not reference goals.
+_GOAL_PRECONDITION_TYPES = frozenset(("goal_completed_after",))
+
+
+def _precondition_edges(goal_index, terminal_statuses=TERMINAL_STATUSES):
+    """Extract edges from verification.preconditions that reference goals.
+
+    For every non-terminal goal A, if A has a precondition of a type in
+    _GOAL_PRECONDITION_TYPES whose `goal_id` names a non-terminal goal B
+    present in the index, add edge A -> B.
+
+    Terminal sources are excluded (same logic as build_graph: finished work
+    cannot be waiting).  Terminal TARGETS are also excluded — unlike
+    build_graph's blocked_by semantics, where a terminal target is kept
+    because a stale blocked_by is a signal worth reporting.  A
+    `goal_completed_after` precondition on a completed goal is already
+    SATISFIED; there is no dependency to track, and adding the edge would be
+    noise.  This difference is intentional and does not affect cycle
+    detection (a terminal target has no outgoing edges, so it can never
+    participate in a ring).
+
+    A target ABSENT from the index is skipped, not reported as dangling.
+    Measured 2026-11-02 on the live queues: 20 of 20 such targets were
+    archived goals held in a store this sweep does not load, so a dangling
+    report here was pure noise, and a goal outside the index cannot sit on a
+    ring of indexed goals anyway.
+
+    Returns (edges, dangling) in the same shape as build_graph:
+      edges   = {goal_id: [target_id, ...]}
+      dangling = []  (always empty; kept so callers unpack one shape)
+    """
+    edges = {}
+    dangling = []
+    for gid, goal in goal_index.items():
+        if (goal.get("status") or "") in terminal_statuses:
+            continue
+        verification = goal.get("verification")
+        if not isinstance(verification, dict):
+            continue
+        preconditions = verification.get("preconditions")
+        if not isinstance(preconditions, list):
+            continue
+        targets = []
+        for pc in preconditions:
+            if not isinstance(pc, dict):
+                continue
+            if pc.get("type") not in _GOAL_PRECONDITION_TYPES:
+                continue
+            target = pc.get("goal_id")
+            if not isinstance(target, str) or not target.strip():
+                continue
+            target = target.strip()
+            if target not in goal_index:
+                # Outside the index (usually archived): see docstring.
+                continue
+            elif (goal_index[target].get("status") or "") in terminal_statuses:
+                # Target is terminal — precondition already satisfied, no edge.
+                continue
+            else:
+                targets.append(target)
+        if targets:
+            edges[gid] = targets
+    return edges, dangling
+
+
+def _union_edges(blocked_edges, precon_edges):
+    """Merge two edge dicts into one, deduplicating targets per source."""
+    union = {}
+    for src, targets in blocked_edges.items():
+        union[src] = list(targets)
+    for src, targets in precon_edges.items():
+        if src in union:
+            existing = set(union[src])
+            for t in targets:
+                if t not in existing:
+                    union[src].append(t)
+                    existing.add(t)
+        else:
+            union[src] = list(targets)
+    return union
+
+
+def _build_edge_kinds(blocked_edges, precon_edges):
+    """Build a (source, target) -> kind map for edge labeling.
+
+    When both a blocked_by and a precondition edge exist for the same pair,
+    both kinds are recorded (a list).
+    """
+    kinds = {}
+    for src, targets in blocked_edges.items():
+        for tgt in targets:
+            kinds[(src, tgt)] = ["blocked_by"]
+    for src, targets in precon_edges.items():
+        for tgt in targets:
+            key = (src, tgt)
+            if key in kinds:
+                if "precondition" not in kinds[key]:
+                    kinds[key].append("precondition")
+            else:
+                kinds[key] = ["precondition"]
+    return kinds
+
+
 def main():
     ap = argparse.ArgumentParser(
-        description="Detect dependency cycles in the blocked_by graph across "
+        description="Detect dependency cycles in the dependency graph "
+                    "(blocked_by + precondition edges) across "
                     "the world and agent queues (detective only).")
     ap.add_argument("--output", choices=["json", "human"], default="json")
     ap.add_argument("--exit-on-cycles", action="store_true",
@@ -156,11 +282,26 @@ def main():
             if g.get("id") and g["id"] not in goal_index:
                 goal_index[g["id"]] = g
 
-    edges, dangling = build_graph(goal_index)
+    blocked_edges, blocked_dangling = build_graph(goal_index)
+    precon_edges, precon_dangling = _precondition_edges(goal_index)
+    edges = _union_edges(blocked_edges, precon_edges)
+    edge_kinds = _build_edge_kinds(blocked_edges, precon_edges)
+    all_dangling = ([(u, v, "blocked_by") for u, v in blocked_dangling]
+                    + [(u, v, "precondition") for u, v in precon_dangling])
     cycles = find_cycles(edges)
 
     detail = []
     for cyc in cycles:
+        # Build edge list: cyc[0]->cyc[1], ..., cyc[-1]->cyc[0]
+        cycle_edges = []
+        for i in range(len(cyc)):
+            src = cyc[i]
+            tgt = cyc[(i + 1) % len(cyc)]
+            k = edge_kinds.get((src, tgt), ["blocked_by"])
+            cycle_edges.append({
+                "from": src, "to": tgt,
+                "kind": k[0] if len(k) == 1 else k,
+            })
         detail.append({
             "length": len(cyc),
             "self_loop": len(cyc) == 1,
@@ -172,6 +313,7 @@ def main():
                 "title": ((goal_index.get(gid) or {}).get("title") or "")[:90],
                 "blocked_by": (goal_index.get(gid) or {}).get("blocked_by"),
             } for gid in cyc],
+            "edges": cycle_edges,
         })
 
     payload = {
@@ -184,9 +326,9 @@ def main():
         "archive_degraded": archive_degraded,
         "cycles_found": len(cycles),
         "cycles": detail,
-        "dangling_edges": [{"goal_id": u, "missing_target": v}
-                           for u, v in dangling],
-        "dangling_count": len(dangling),
+        "dangling_edges": [{"goal_id": u, "missing_target": v, "kind": k}
+                           for u, v, k in all_dangling],
+        "dangling_count": len(all_dangling),
         "verdict": ("cycles-detected" if cycles else
                     "clean" if goal_index else "skipped-empty-population"),
     }
@@ -201,13 +343,25 @@ def main():
               f"{payload['dangling_count']} dangling"
               + (" [ARCHIVE DEGRADED]" if archive_degraded else ""))
         for d in detail:
-            kind = "SELF-LOOP" if d["self_loop"] else f"{d['length']}-goal ring"
-            print(f"  {kind}: " + " -> ".join(
+            ring_kind = "SELF-LOOP" if d["self_loop"] else f"{d['length']}-goal ring"
+            edge_kinds_in_ring = set()
+            for e in d.get("edges", []):
+                k = e["kind"]
+                if isinstance(k, list):
+                    edge_kinds_in_ring.update(k)
+                else:
+                    edge_kinds_in_ring.add(k)
+            mixed = " [MIXED]" if len(edge_kinds_in_ring) > 1 else ""
+            print(f"  {ring_kind}{mixed}: " + " -> ".join(
                 g["goal_id"] for g in d["goals"]) + f" -> {d['goals'][0]['goal_id']}")
+            for e in d.get("edges", []):
+                k = e["kind"] if isinstance(e["kind"], str) else "+".join(e["kind"])
+                print(f"      {e['from']} -[{k}]-> {e['to']}")
             for g in d["goals"]:
                 print(f"      {g['goal_id']} [{g['status']}] {g['title']}")
         for d in payload["dangling_edges"]:
-            print(f"  DANGLING: {d['goal_id']} -> {d['missing_target']} "
+            print(f"  DANGLING ({d.get('kind', 'blocked_by')}): "
+                  f"{d['goal_id']} -> {d['missing_target']} "
                   f"(absent from live AND archived queues)")
 
     return 1 if (cycles and args.exit_on_cycles) else 0

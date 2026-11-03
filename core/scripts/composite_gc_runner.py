@@ -32,7 +32,8 @@ nothing. The late restore needs neither, because recovery must not depend on the
 THE LATE RESTORE. The runs it visits are listed from the archive, not remembered: a pass that died before it could write
 its own record still gets its sweep. A run is visited while its age is under TRUST_WINDOW_S plus one interval, so the
 last visit falls after the window closes. A run directory with no receipt deleted nothing (the receipt is written
-before the first delete) and is skipped without complaint.
+before the first delete) and is skipped without complaint. A receipt whose archive copy has gone is not that case: the backend
+raises CompositeError for it, and it is reported.
 
 WHAT THE RESULT CARRIES. One dict; `post` is None unless a delete or an anomaly needs a human-visible line. The runner
 never posts: a caller that posts owns the channel and the de-duplication.
@@ -254,7 +255,12 @@ def _collect(be, path, res: dict, ledger: dict, stored: bool, *, apply, now, gra
             break
     except Exception as exc:
         res["verdict"] = "error: %s" % type(exc).__name__
-        res["anomalies"].append("pass failed: %s; any run archive it began is swept by the late restore" % _why(exc))
+        note = "any run archive it began is swept by the late restore"
+        done = getattr(exc, "gc_progress", None)  # set by composite_gc_apply once the run's receipt exists: what it had deleted
+        if isinstance(done, dict) and done.get("run_id"):
+            res.update(run_id=done["run_id"], deleted=list(done.get("deleted") or []), skipped=dict(done.get("skipped") or {}))
+            note = "it had deleted %d object(s) in run %s, whose receipt names them; %s" % (len(res["deleted"]), res["run_id"], note)
+        res["anomalies"].append("pass failed: %s; %s" % (_why(exc), note))
         return
     if plan is None:
         res["verdict"] = "error: no plan"
@@ -305,7 +311,8 @@ def _late_restore(be, path, res: dict, now: float, interval_s: float) -> None:
         except Exception as exc:
             if _code(exc) in _NOT_FOUND:
                 continue  # no receipt: the receipt is written before the first delete, so this run deleted nothing
-            res["anomalies"].append("late-restore-failed: %s: %s" % (run_id, _why(exc)))
+            detail = "%s - %s" % (_why(exc), exc) if isinstance(exc, comp.CompositeError) else _why(exc)  # its message is written for a reader
+            res["anomalies"].append("late-restore-failed: %s: %s" % (run_id, detail))
             continue
         if put_back:
             res["late_restored"][run_id] = list(put_back)

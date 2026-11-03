@@ -30,6 +30,13 @@ first wired run integrated 205 origin commits this box lacked).
   RUNNING (an autonomous loop owns this agent), the loop's own
   iteration-push already keeps the tree current — do not race it
   (guard-135 / guard-340 observer discipline).
+- COMPACT / RESUME: this sync runs on the first read of this file, so a session
+  whose context continues across an autocompact or a `--resume` does not repeat
+  it. The SessionStart hook covers that gap (`core/scripts/assistant-resume.sh`,
+  g-115-11265): when its staleness check reports the clone BEHIND, an IDLE
+  assistant session is shown a "RE-SYNC REQUIRED BEFORE YOUR NEXT EDIT" block.
+  Act on it: run the same command above before your next Edit/Write, and do not
+  wait for the session-close sync.
 
 ## Available Skills
 
