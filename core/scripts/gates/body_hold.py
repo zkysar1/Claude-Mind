@@ -20,7 +20,9 @@ while ALL of these hold, and loses it the moment any fails:
 
   row_names_goal      its per-SID row names THIS goal;
   claimed_at_readable that row's ``claimed_at`` parses, so the hold age is known;
-  carrier_fresh       its carrier's ``ts`` is at most CARRIER_FRESH_MINUTES old;
+  carrier_fresh       its carrier's ``ts`` is at most CARRIER_FRESH_MINUTES old, or, when the
+                      Body recorded a provider usage-limit block after that tick, the reset it
+                      recorded is at most that far behind now (g-115-12841);
   carrier_is_its_own  the carrier's embedded ``sid`` is the holder's (guard-358: a
                       carrier cannot vouch for a Body that did not write it);
   carrier_not_closed  its ``body_state`` is not in CLOSED_BODY_STATES.
@@ -48,6 +50,22 @@ WHY 100 MINUTES. The carrier's write cadence IS the worker cycle cadence, measur
 for the same reason, as ``stranded-claim-sweep.py``'s DEFAULT_CARRIER_FRESH_MINUTES
 (g-115-6936, pinned there by test_carrier_window_brackets_the_worker_cycle_cadence).
 
+A BODY BLOCKED ON A PROVIDER USAGE LIMIT TICKS NOTHING (g-115-12841). Every writer of the
+carrier runs on a tool call, and a Body whose provider refuses its requests makes none: 14
+of 14 releases measured on 2026-10-17/18 read a carrier 108-195 min stale, on silences of
+171-211 min, and the Body was alive and resumed at the window's reset. The provider's
+rejection is the one moment the Body can say how long it will be silent, so
+stop-failure-hook.sh writes ``blocked_until`` (the reset the provider names), ``blocked_at``
+and ``blocked_kind`` onto the carrier and leaves ``ts`` alone; the next tick rewrites the
+carrier without them. ``evaluate_carrier`` then measures the window from the later of ``ts``
+and ``blocked_until``, so a Body has the usual CARRIER_FRESH_MINUTES to tick once the reset
+has passed. A record is refused, and the verdict is what it was before, when it is
+unparseable, names a reset not after the moment it was recorded, was recorded before the
+carrier's last tick, or reaches further than MAX_BLOCK_HOURS. The cost: a Body that dies
+while blocked keeps its claim until the reset it recorded plus CARRIER_FRESH_MINUTES, where
+it used to lose it at the foreign-session grace; the 48-hour alert above still fires on such
+a hold. Why, and the options rejected: core/config/rationale/body-provider-limit-block.md.
+
 FAILS TOWARD PERMITTING. A missing row, an unparseable stamp, an absent or unreadable
 carrier: each fails its conjunct, and a failed conjunct lets the claim expire as it
 did before. The cap is not among them. This can only keep a claim whose holder is
@@ -67,7 +85,7 @@ Public API:
     evaluate(row, carrier, *, goal_id, sid, now)
         -> {"holds", "failed", "reason", "past_cap", "hold_hours"}
     evaluate_carrier(carrier, *, sid, now, fresh_minutes=CARRIER_FRESH_MINUTES)
-        -> {"live", "failed", "reason", "age_minutes"}
+        -> {"live", "failed", "reason", "age_minutes", "blocked_until"}
     hold_age_hours(claimed_at, *, now) -> float | None
     is_past_cap(hold_hours) -> bool
 
@@ -82,6 +100,16 @@ from typing import Any
 # The age past which a LIVE Body's hold raises an alert. It releases nothing (module docstring).
 MAX_BODY_HOLD_HOURS = 48
 CARRIER_FRESH_MINUTES = 100
+
+# Carrier fields stop-failure-hook.sh writes when a Body's provider refuses its requests
+# (module docstring, ). The writer imports these names; a spelling kept in two
+# places would drift.
+BLOCKED_UNTIL = "blocked_until"
+BLOCKED_AT = "blocked_at"
+BLOCKED_KIND = "blocked_kind"
+# The longest provider window is the weekly one, so a record reaching further than a week
+# and a day is refused rather than pinning a claim on a corrupt stamp.
+MAX_BLOCK_HOURS = 24 * 8
 
 # MIRRORED from body-manifest.py CLOSED_STATES, the SSOT, which a hyphenated file
 # name keeps from being imported. Partition site SEVEN, pinned against that SSOT by
@@ -98,6 +126,21 @@ def _stamp(value: Any) -> datetime | None:
         return None
 
 
+def _recorded_block(carrier: dict, beat: datetime) -> datetime | None:
+    """The provider reset a Body recorded on its carrier, or None when there is no usable
+    record. Usable: both stamps parse, the reset is after the moment it was recorded and
+    no further out than MAX_BLOCK_HOURS, and the record is not older than the carrier's
+    last tick (``beat``), because a Body that ticked after recording was no longer blocked.
+    Every refusal leaves the verdict what it was before the record existed (g-115-12841)."""
+    until = _stamp(carrier.get(BLOCKED_UNTIL))
+    at = _stamp(carrier.get(BLOCKED_AT))
+    if until is None or at is None or until <= at or at < beat:
+        return None
+    if (until - at).total_seconds() > MAX_BLOCK_HOURS * 3600:
+        return None
+    return until
+
+
 def evaluate_carrier(carrier: Any, *, sid: str, now: datetime,
                      fresh_minutes: float = CARRIER_FRESH_MINUTES) -> dict:
     """Is ``carrier`` a live Body's own heartbeat? The three carrier conjuncts, shared
@@ -105,22 +148,30 @@ def evaluate_carrier(carrier: Any, *, sid: str, now: datetime,
     document, or None when the caller could not read it. ``fresh_minutes`` exists for
     a caller whose window an operator set explicitly (the sweep's
     ``--carrier-fresh-minutes``); every default is CARRIER_FRESH_MINUTES.
-    ``age_minutes`` is None when ``ts`` is absent or unparseable."""
+    ``age_minutes`` is None when ``ts`` is absent or unparseable, and is always the age
+    of ``ts`` itself. ``blocked_until`` is the recorded provider reset, as a stamp, only
+    when that record is what keeps ``carrier_fresh`` from failing; otherwise None."""
     carrier = carrier if isinstance(carrier, dict) else {}
     failed = []
     beat = _stamp(carrier.get("ts"))
     age = None if beat is None else (now - beat).total_seconds() / 60.0
-    if age is None or age > fresh_minutes:
+    # A recorded provider block moves the clock the window is measured from to its reset:
+    # no tick can come before then, and from then the Body has the usual window to tick.
+    block = None if beat is None else _recorded_block(carrier, beat)
+    judged = age if block is None else (now - block).total_seconds() / 60.0
+    if judged is None or judged > fresh_minutes:
         failed.append("carrier_fresh")
     if not sid or str(carrier.get("sid") or "") != str(sid):
         failed.append("carrier_is_its_own")
     if str(carrier.get("body_state") or "") in CLOSED_BODY_STATES:
         failed.append("carrier_not_closed")
+    held = block is not None and age > fresh_minutes and judged <= fresh_minutes
     return {
         "live": not failed,
         "failed": failed,
         "reason": "live" if not failed else "not live: " + ", ".join(failed),
         "age_minutes": age,
+        "blocked_until": block.strftime("%Y-%m-%dT%H:%M:%S") if held else None,
     }
 
 

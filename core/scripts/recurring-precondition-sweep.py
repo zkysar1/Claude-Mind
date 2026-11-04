@@ -21,6 +21,13 @@ that pairs with the cargo_cult auto-extend feature (both land 2026-04-21).
 Does NOT increment consecutive_routine: the goal was never actually closed,
 only shelved by the precondition filter.
 
+Box-local gates (g-115-11190): the world queue is SHARED, so a sweep running
+on a box that can never satisfy a gate (a hostname test, a local daemon, a
+local file tree) used to shelve the goal anyway and restart the clock for the
+one box that can run it. A predicate that declares `box_local: true` says its
+verdict depends on WHICH box evaluates it; when one fails here the goal is
+left untouched. Predicates without the marker keep the shelve behavior.
+
 Usage:
     py core/scripts/recurring-precondition-sweep.py [--dry-run]
 
@@ -178,6 +185,7 @@ def main() -> int:
 
     advanced = 0
     skipped = 0
+    ineligible = 0
     now_iso = datetime.now().replace(microsecond=0).isoformat()
 
     for source, path in _source_paths():
@@ -199,6 +207,35 @@ def main() -> int:
                 pcs.append(fw)
             if not pcs:
                 continue  # no gates; nothing to short-circuit on
+            # BOX-LOCAL GATES FIRST (). A failing `box_local`
+            # predicate means THIS box cannot run the goal; the shelve below
+            # writes the SHARED record, so it would restart the clock for the
+            # box that can (measured: a hostname-gated goal shelved every
+            # interval by boxes that were never eligible, hiding that no
+            # eligible box was running it). These are evaluated before every
+            # other gate, whatever their list position: under fail_fast a state
+            # gate listed first would otherwise fail first and be shelved from
+            # the wrong box. The selector needs no matching change — it
+            # evaluates the same gates and already keeps the goal out of this
+            # box's candidates. Strict `is True`, not truthiness: a stray
+            # "false" string must not switch the safety shelve off.
+            box_pcs = [p for p in pcs if p.get("box_local") is True]
+            if box_pcs:
+                pcs = [p for p in pcs if p.get("box_local") is not True]
+                box_failed = [r for r in evaluate_all(box_pcs, mode="fail_fast",
+                                                      include_skippable=False)
+                              if not r.passed]
+                if box_failed:
+                    ineligible += 1
+                    print(
+                        f"[precondition-sweep] {('DRY-RUN ' if args.dry_run else '')}"
+                        f"ineligible {g.get('id', '<unknown>')} ({source}): box-local "
+                        f"precondition {box_failed[0].predicate_id or box_failed[0].type} "
+                        f"fails on this box; shelve skipped, shared clock untouched"
+                    )
+                    continue
+                if not pcs:
+                    continue  # only box-local gates, all pass here; goal fires normally
             results = evaluate_all(pcs, mode="fail_fast", include_skippable=False)
             failed = [r for r in results if not r.passed]
             if not failed:
@@ -270,10 +307,11 @@ def main() -> int:
             else:
                 skipped += 1
 
-    if advanced == 0 and skipped == 0:
+    if advanced == 0 and skipped == 0 and ineligible == 0:
         print("[precondition-sweep] no recurring goals with failing preconditions past their time gate")
     else:
-        print(f"[precondition-sweep] advanced={advanced} skipped_on_error={skipped}")
+        extra = f" ineligible={ineligible}" if ineligible else ""
+        print(f"[precondition-sweep] advanced={advanced} skipped_on_error={skipped}{extra}")
     return 0
 
 

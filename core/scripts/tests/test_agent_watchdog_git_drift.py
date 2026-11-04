@@ -990,3 +990,79 @@ def test_filed_priority_round_trips_and_tolerates_garbage(tmp_path):
     for junk in (None, "LOW", 3, ["HIGH"]):
         q.from_dict({"filed_priority": junk})
         assert q.filed_priority is None
+
+
+# ── 11. the box pin () ────────────────────────────────────────────
+# `intended_agent` names the AGENT and one agent runs Bodies on many boxes, so a
+# goal only the filing box can act on was claimed and held for hours elsewhere
+# (4 cross-box holds on 2026-11-02, the longest 7.8 h). The pin is a structured
+# `host_is` precondition: the selector drops the goal from every other box.
+
+def _filed_body(monkeypatch, tmp_path) -> dict:
+    p, runs, _ = _real_filer(monkeypatch, tmp_path, open_goals=[])
+    assert p._file_drift_goal(dict(_PAYLOAD))["filed"] is True
+    return json.loads(runs[-1]["input"])
+
+
+def test_the_filed_goal_is_pinned_to_the_box_that_filed_it(monkeypatch, tmp_path):
+    body = _filed_body(monkeypatch, tmp_path)
+    assert body["verification"] == {"preconditions": [
+        {"id": "pc-host-cc-test", "type": "host_is", "host": "cc-test",
+         "box_local": True}]}
+
+
+def test_the_filed_pin_passes_on_its_own_box_and_fails_on_every_other(monkeypatch, tmp_path):
+    """The filer's own output, through the real evaluator the selector calls."""
+    import _session_telemetry
+    import predicate
+    pin = _filed_body(monkeypatch, tmp_path)["verification"]["preconditions"][0]
+    for here, want in (("cc-test", True), ("CC-TEST", True), ("zc-05", False),
+                       ("cc-tes", False), ("unknown", False)):
+        monkeypatch.setattr(_session_telemetry, "_machine_id", lambda h=here: h)
+        r = predicate.evaluate(dict(pin))
+        assert r.passed is want and r.evaluable is True, (here, r)
+
+
+def test_a_box_with_no_identity_files_unpinned(monkeypatch, tmp_path):
+    """"unknown" names no box. A pin to it would hide the goal from every box that
+    CAN resolve a name, so it files as it did before the pin existed."""
+    p, runs, _ = _real_filer(monkeypatch, tmp_path, open_goals=[])
+    monkeypatch.setattr(WD, "_box_id", lambda: "unknown")
+    assert p._file_drift_goal(dict(_PAYLOAD))["filed"] is True
+    assert "verification" not in json.loads(runs[-1]["input"])
+
+
+def test_the_pinned_body_passes_the_stores_own_validator(monkeypatch, tmp_path):
+    import aspirations
+    body = _filed_body(monkeypatch, tmp_path)
+    aspirations.validate_verification(body["verification"], "g-pin-01")
+
+
+def test_the_probe_still_retires_a_pinned_goal_once_its_box_is_clean(monkeypatch, tmp_path):
+    """The pin changes who is OFFERED the goal, not who may CLOSE it. The stored
+    record is the filer's own output (pending, unclaimed), and the REAL close path
+    (pf.open_goal_records + pf.is_retirable) finds it and retires it as `skipped`."""
+    with monkeypatch.context() as m:
+        filed = _filed_body(m, tmp_path)
+    assert filed["verification"]["preconditions"][0]["type"] == "host_is"
+    world = tmp_path / "world"
+    world.mkdir()
+    goal = dict(filed, id="g-pinned-01", status="pending")
+    (world / "aspirations.jsonl").write_text(
+        json.dumps({"id": "asp-115", "goals": [goal]}) + "\n", encoding="utf-8")
+
+    monkeypatch.setitem(sys.modules, "_paths", types.SimpleNamespace(WORLD_DIR=str(world)))
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    calls: list[list] = []
+
+    def runner(argv, **kw):
+        calls.append(argv)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(WD.subprocess, "run", runner)
+
+    out = WD.GitDriftProbe(_Ctx(tmp_path))._close_drift_goal()
+    assert out["closed"] == ["g-pinned-01"] and out["held"] == [], out
+    assert [(c[2], c[3]) for c in calls] == [("g-pinned-01", "outcome_note"),
+                                              ("g-pinned-01", "status")]
+    assert calls[1][4] == "skipped"

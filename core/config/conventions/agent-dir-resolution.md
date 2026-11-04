@@ -54,7 +54,7 @@ bridge that calls the helper via `py -3 -c "from <module> import ..."`:
 | `core/scripts/session-mode-get.sh` | `AGENTS_PARENT_DIR` (`_APD`), `SESSIONS_DIRNAME` (`_SDN`) | IRREDUCIBLY LOCAL — session-state critical path |
 | `core/scripts/session-signal-exists.sh` | `AGENTS_PARENT_DIR` (`_APD`) | IRREDUCIBLY LOCAL — hook hot path |
 | `core/scripts/session-state-get.sh` | `AGENTS_PARENT_DIR` (`_APD`) | IRREDUCIBLY LOCAL — every loop iteration |
-| `core/scripts/stop-signal-relay.sh` | `AGENTS_PARENT_DIR` (`_APD`) | IRREDUCIBLY LOCAL — hook hot path: its bash fast path globs `<agents>/*/session/stop-requested` in place of the python launch every tool call paid to learn that no stop was pending (g-115-12620 u11) |
+| `core/scripts/stop-signal-relay.sh` | `AGENTS_PARENT_DIR` (`_APD`) | IRREDUCIBLY LOCAL — hook hot path: its bash fast path globs `<agents>/*/session/stop-requested` and `<agents>/*/session/loop-stall-notice` in place of the python launch every tool call paid to learn that neither was pending (g-115-12620 u11, g-115-11090) |
 | `core/scripts/_wake_signals.py` | `AGENTS_PARENT_DIR` (`_AGENTS_PARENT_DIR`) | imported via `py -3 -c "from _wake_signals import ..."` from shell — must stay self-contained |
 | `core/scripts/_bash_inject_fast.py` | `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, `SESSION_DIRNAME` (`_AGENTS_PARENT_DIR`, `_SESSIONS_DIRNAME`, `_SESSION_DIRNAME`) | IRREDUCIBLY LOCAL — hook hot path: it runs under `python3 -S` with four C modules and imports nothing of ours, in place of the interpreter that imported `_session_binding`, `yaml`, `json`, `re`, `pathlib` and `datetime` before every Bash call (g-115-12620 u13). It scans `agents/` with `os.scandir`, which the cross-agent glob audit below does not derive |
 

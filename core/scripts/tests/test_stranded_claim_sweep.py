@@ -1666,13 +1666,15 @@ def test_announce_uses_the_daemon_endpoint_not_a_subprocess(
 
 def _write_carrier(agent_dir: Path, sid: str, age_minutes: float,
                    *, embedded_sid: Optional[str] = None,
-                   host: str = "peer-box") -> Path:
+                   host: str = "peer-box",
+                   extra: Optional[dict] = None) -> Path:
     """Write a body-heartbeat carrier for `sid`, aged `age_minutes`.
 
     `embedded_sid` defaults to `sid`; pass a different value to build the
     guard-358 fresh-but-wrong-writer case. Freshness lives in the CONTENT ts,
     never in mtime — object mtime does not survive the sync, which is the whole
     reason the same-box signal's pure-mtime shape could not be reused here.
+    `extra` adds fields, e.g. the provider-limit record (`_provider_block`).
     """
     ts = (dt.datetime.now() - dt.timedelta(minutes=age_minutes)).replace(microsecond=0)
     path = agent_dir / "session" / f"body-heartbeat-{sid}.json"
@@ -1682,10 +1684,23 @@ def _write_carrier(agent_dir: Path, sid: str, age_minutes: float,
             "agent": "stranded-test-agent",
             "host": host,
             "ts": ts.isoformat(),
+            **(extra or {}),
         }) + "\n",
         encoding="utf-8",
     )
     return path
+
+
+def _provider_block(age_minutes: float, *, reset_in: float, kind: str = "five_hour") -> dict:
+    """The fields a Body records on its carrier when its provider refuses it ():
+    last ticked `age_minutes` ago, recorded a minute after that, the reset `reset_in`
+    minutes from now (negative: already passed)."""
+    now = dt.datetime.now().replace(microsecond=0)
+    return {
+        "blocked_at": (now - dt.timedelta(minutes=age_minutes - 1)).isoformat(),
+        "blocked_until": (now + dt.timedelta(minutes=reset_in)).isoformat(),
+        "blocked_kind": kind,
+    }
 
 
 def _past_grace_foreign(mod, fake, monkeypatch, goal_id, sid="2222-peer-session"):
@@ -1755,6 +1770,116 @@ def test_stale_carrier_still_releases_past_grace(tmp_agent, monkeypatch, capsys)
     record = summary["stranded"][0]
     assert record["foreign_sid_grace_expired"] is True
     assert record["body_carrier"]["verdict"] == "stale"
+
+
+# ---------------------------------------------------------------------------
+#  — a Body whose provider refused it ticks nothing for the whole wait.
+#
+# 14 of 14 releases measured on 2026-10-17/18 read a carrier 108-195 min stale
+# against the 100 min window, on silences of 171-211 min, and each Body was
+# alive. The Body now records the reset the provider named on its carrier, and
+# the verdict measures the window from it. These run at the DEFAULT window (no
+# --carrier-fresh-minutes), so "older than DEFAULT_CARRIER_FRESH_MINUTES" is the
+# real number and not a test-sized one. Both directions again: a record that
+# keeps, and the same carrier without one, released as before.
+# ---------------------------------------------------------------------------
+
+_DEFAULT_WINDOW_ARGV = ["--apply", "--stale-minutes", "5", "--foreign-sid-grace-minutes", "120"]
+_PEER = "2222-peer-session"
+
+
+def test_a_carrier_older_than_the_window_with_a_recorded_reset_ahead_is_not_released(
+        tmp_agent, monkeypatch, capsys):
+    """OUTCOME 1, the keep half: read from the sweep's own verdict output."""
+    agent_name, agent_dir, diary = tmp_agent
+    mod, fake = _import_and_patch_rt(monkeypatch)
+    _patch_agent_dir(monkeypatch, mod, agent_dir)
+    _patch_no_bg(monkeypatch, mod)
+    _stub_subprocess(monkeypatch, mod)
+    _past_grace_foreign(mod, fake, monkeypatch, "g-test-blocked-kept")
+    silent = mod.DEFAULT_CARRIER_FRESH_MINUTES + 80          # 180 min: inside 171-211
+    _write_carrier(agent_dir, _PEER, age_minutes=silent,
+                   extra=_provider_block(silent, reset_in=90))
+
+    summary = _run_main(mod, _DEFAULT_WINDOW_ARGV, capsys)
+
+    assert summary["released"] == 0, "a Body waiting on its provider was released"
+    assert summary["kept"] == 1
+    assert summary["kept_live_carrier"] == 1 and summary["kept_recorded_block"] == 1
+    record = summary["stranded"][0]
+    assert record["verdict"] == "kept"
+    carrier = record["body_carrier"]
+    assert carrier["verdict"] == "fresh-correct" and carrier["held_by_block"] is True
+    assert carrier["carrier_age_minutes"] > mod.DEFAULT_CARRIER_FRESH_MINUTES
+    assert carrier["carrier_blocked_kind"] == "five_hour"
+    assert "usage-limit block until" in record["reason"]
+    assert [c for c in fake.calls if c["path"] == "/v1/aspirations/release"] == []
+
+
+def test_the_same_carrier_without_a_recorded_reset_is_released_as_before(
+        tmp_agent, monkeypatch, capsys):
+    """OUTCOME 1, the release half. Without it the keep above is equally consistent with a
+    sweep that stopped releasing anything."""
+    agent_name, agent_dir, diary = tmp_agent
+    mod, fake = _import_and_patch_rt(monkeypatch)
+    _patch_agent_dir(monkeypatch, mod, agent_dir)
+    _patch_no_bg(monkeypatch, mod)
+    _stub_subprocess(monkeypatch, mod)
+    _past_grace_foreign(mod, fake, monkeypatch, "g-test-blocked-control")
+    silent = mod.DEFAULT_CARRIER_FRESH_MINUTES + 80
+    _write_carrier(agent_dir, _PEER, age_minutes=silent)
+
+    summary = _run_main(mod, _DEFAULT_WINDOW_ARGV, capsys)
+
+    assert summary["released"] == 1
+    assert summary["kept_live_carrier"] == 0 and summary["kept_recorded_block"] == 0
+    carrier = summary["stranded"][0]["body_carrier"]
+    assert carrier["verdict"] == "stale"
+    assert "held_by_block" not in carrier and "carrier_blocked_until" not in carrier
+
+
+@pytest.mark.parametrize("reset_in,kept", [
+    (90, True),        # the reset is still ahead
+    (-30, True),       # passed, and the Body has the usual window to tick again
+    (-130, False),     # passed longer ago than that window: nothing came back
+])
+def test_the_window_is_measured_from_the_recorded_reset(
+        tmp_agent, monkeypatch, capsys, reset_in, kept):
+    agent_name, agent_dir, diary = tmp_agent
+    mod, fake = _import_and_patch_rt(monkeypatch)
+    _patch_agent_dir(monkeypatch, mod, agent_dir)
+    _patch_no_bg(monkeypatch, mod)
+    _stub_subprocess(monkeypatch, mod)
+    _past_grace_foreign(mod, fake, monkeypatch, "g-test-blocked-window")
+    _write_carrier(agent_dir, _PEER, age_minutes=190,
+                   extra=_provider_block(190, reset_in=reset_in))
+
+    summary = _run_main(mod, _DEFAULT_WINDOW_ARGV, capsys)
+
+    assert (summary["released"], summary["kept_recorded_block"]) == ((0, 1) if kept else (1, 0))
+
+
+def test_a_release_despite_a_recorded_reset_says_so_on_the_board(
+        tmp_agent, monkeypatch, capsys):
+    """Outcome 3 reads release posts. A release that went ahead with a record on the carrier
+    must name it, or a false release and a correct one cannot be told apart afterwards."""
+    agent_name, agent_dir, diary = tmp_agent
+    mod, fake = _import_and_patch_rt(monkeypatch)
+    _patch_agent_dir(monkeypatch, mod, agent_dir)
+    _patch_no_bg(monkeypatch, mod)
+    _stub_subprocess(monkeypatch, mod)
+    _past_grace_foreign(mod, fake, monkeypatch, "g-test-blocked-post")
+    _write_carrier(agent_dir, _PEER, age_minutes=190,
+                   extra=_provider_block(190, reset_in=-130, kind="seven_day"))
+
+    summary = _run_main(mod, _DEFAULT_WINDOW_ARGV, capsys)
+
+    assert summary["released"] == 1
+    carrier = summary["stranded"][0]["body_carrier"]
+    assert carrier["verdict"] == "stale" and "held_by_block" not in carrier
+    body = _release_post_body(fake)
+    assert (f"it recorded a seven_day usage-limit reset of "
+            f"{carrier['carrier_blocked_until']}") in body
 
 
 def test_absent_carrier_reproduces_pre_fix_behavior(tmp_agent, monkeypatch,

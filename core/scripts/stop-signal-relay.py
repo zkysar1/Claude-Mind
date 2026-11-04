@@ -43,6 +43,14 @@ property — a capped vessel run that ends WITH handoff.yaml and
 session-summary.yaml and WITHOUT the overrun line — is only provable on a live
 capped run.
 
+SECOND SIGNAL (g-115-11090). The same boundary carries the loop-exhaustion
+fence's PAUSE warning: stop-hook Gate 2.6 ALLOWs a turn-end on a registered
+sleep without a payload, so the warning that the stop rung is coming used to be
+computed and discarded. The fence now leaves it as `session/loop-stall-notice`
+(loop_stall_notice.py owns the schema) and this relay hands it to the model
+once, at the next tool call. A pending stop-requested outranks it. Rationale:
+core/config/rationale/loop-stall-notice-relay.md.
+
 SAFETY: fail-silent on ALL paths (returns 0 everywhere). Emitting nothing is
 the correct degraded behaviour for a PostToolUse hook (guard-141) and is also
 the safe direction here: a spurious imperative would push an observer session
@@ -137,6 +145,35 @@ def _imperative(agent, age_s):
     )
 
 
+def _emit(text) -> None:
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": text,
+        }
+    }))
+
+
+def _relay_loop_stall_notice(sess, session_id) -> int:
+    """Hand the model the fence's pending PAUSE notice, once. Reached only with no stop-requested on disk."""
+    try:
+        import loop_stall_notice
+        if not (sess / loop_stall_notice.NOTICE_FILENAME).exists():
+            return 0
+        if (sess / "stop-loop").exists():
+            return 0  # /stop reached D2: the stop sequence is running and a stall warning would be noise
+        state = (sess / "agent-state").read_text(encoding="utf-8", errors="replace").strip()
+        if state != "RUNNING":
+            loop_stall_notice.clear(sess)  # the loop it described is not running; nothing else consumes the file
+            return 0
+        message = loop_stall_notice.take(sess, session_id)
+    except Exception:
+        return 0
+    if message:
+        _emit(message)
+    return 0
+
+
 def main() -> int:
     raw = _read_stdin_with_timeout()
     if not raw:
@@ -162,7 +199,7 @@ def main() -> int:
     stop_requested = sess / "stop-requested"
     try:
         if not stop_requested.exists():
-            return 0
+            return _relay_loop_stall_notice(sess, session_id)
         # stop-loop present => /stop reached D2; the stop sequence is already
         # running and the relay would be pure noise.
         if (sess / "stop-loop").exists():
@@ -189,12 +226,7 @@ def main() -> int:
     except OSError:
         age_s = None
 
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "hookEventName": "PostToolUse",
-            "additionalContext": _imperative(agent, age_s),
-        }
-    }))
+    _emit(_imperative(agent, age_s))
     return 0
 
 

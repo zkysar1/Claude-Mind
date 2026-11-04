@@ -372,7 +372,10 @@ product insight with true evidence.
    tier-2 list in the announcement artifact for the next cycle.
 6. Read-back verification: `aspirations-query.sh --goal-field id <gid>
    --full` on a sample (the plain query is a truncated projection — always
-   `--full` for content checks).
+   `--full` for content checks). It shows the goals landed, not that they
+   survive (a stale whole-body write can revert an add minutes later,
+   g-378-13859): the Verification section below repeats it after the
+   Phase 6 announcement (guard-7724).
 
 ## Phase 6: Announce + Refresh the Brief
 
@@ -394,8 +397,9 @@ product insight with true evidence.
 
 ## Verification (for the recurring goal's verify phase)
 
-- Filed goal IDs exist via `--full` read-back (or the supply-governor
-  skip decision is recorded in the board tick).
+- Filed goal IDs exist via `--full` read-back, and the same sample still
+  returns them after the Phase 6 announcement, minutes later (or the
+  supply-governor skip decision is recorded in the board tick).
 - Board post ID captured.
 - Run package written to the agent temp store.
 

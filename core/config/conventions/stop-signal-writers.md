@@ -80,8 +80,11 @@ input to — N consecutive stop-hook turn-ends for one sid, BLOCK or ALLOW
 throughout — so "out of context" is structurally
 distinguishable from "feels done" and rule 5 is intact. It deliberately does
 NOT decide on `context-budget-status.py`'s zone. Two rungs: `pause` at 4
-turn-ends writes NOTHING and only directs the turn to end on a REGISTERED
-external-wait sleep; `stop` at 10 writes the signal. Every unreadable input
+turn-ends writes NO STOP SIGNAL and only directs the turn to end on a REGISTERED
+external-wait sleep (on the Gate 2.6 ALLOW exit, which has no payload to carry
+that text, it leaves a `loop-stall-notice` file instead, which `stop-signal-relay`
+hands the model at its next tool call: `loop_stall_notice.py`, g-115-11090);
+`stop` at 10 writes the signal. Every unreadable input
 HOLDS — stopping a healthy loop is worse than the disease (guard-1562).
 
 ### 4. The vessel sidecar (2026-09-12, g-373-16)

@@ -805,7 +805,9 @@ where the ledger lives, the lock; the late restore). The pruning bullet stands.
   since a bogus zero would date a long-lived object as old on the day it first became an orphan.
 - *Dry by default (guard-1301, guard-3925).* A pass observes: it enumerates, records sightings and reports `would_delete`. Deleting
   needs `--apply` AND the backend's own flag (`OWNCLOUD_COMPOSITE_GC`); either alone deletes nothing. The runner computes no licence: it
-  asks `composite_gc_apply` and reads `gc-not-enabled` or `grace-below-floor` as "observe instead". Its own flag test (either flag names
+  asks `composite_gc_apply` and reads `gc-not-enabled` or `grace-below-floor` as "observe instead", and says so: an `apply refused:` anomaly
+  (g-374-1197). The tick asks every pass and the observe pass it falls back to stamps the fleet's cadence, so a box that is not licensed
+  would otherwise cost every box a delete pass in silence. Its own flag test (either flag names
   the environment) only decides whether to touch the store, so it can cause fewer calls and never a delete.
 - *Late restore, stateless.* The runs to visit are listed from the archive, not remembered, so a pass that died before recording its own
   run still gets its sweep. A run is visited while its age is under `TRUST_WINDOW_S` (24 h, choice: the gap a late head commit can land
@@ -896,7 +898,7 @@ The docstring says so now.
 | Trace | Written by | Proves | Does not prove |
 |---|---|---|---|
 | `core/logs/composite-gc-tick.log`, on the reducer's box | the tick: a header (time, rc, agent, seconds the pass took), the last 5 lines the runner printed and, since U16, one `composite-gc route:` line per posting decision | the tick fired, and the runner's JSON line: `verdict`, `counts`, `would_delete`, `attempts`, `elapsed_s`, `anomalies` | that the two documents reached the store: the runner exits 1 on any anomaly (`state-write-failed` and `ledger-write-failed` among them), so rc 0 with a verdict is the claim |
-| `state.json` | `_locked_pass`, after every pass that gets past the cadence check, whatever its verdict | `last_pass`, `last_verdict` and `last_counts` of the newest pass | anything for `inactive`, `lease-held`, `lease-unavailable`, `not-due`, `state-unreadable` and `not-own-cloud`: none of them writes it, so its absence means no pass completed, not that one failed |
+| `state.json` | `_locked_pass`, after every pass that gets past the cadence check, whatever its verdict | `last_pass`, `last_verdict` and `last_counts` of the newest pass, and since g-374-1197 `last_mode` (what the pass was ASKED for) and `last_apply_refused` (the refusal that turned an apply into an observe, else null) | anything for `inactive`, `lease-held`, `lease-unavailable`, `not-due`, `state-unreadable` and `not-own-cloud`: none of them writes it, so its absence means no pass completed, not that one failed |
 | `ledger.json` | `_collect`, only when the ledger changed, was repaired or was never stored | the standing orphan set, one first sighting per unlisted name: after a pass that was not refused, `entries` equals `counts.orphans` | the time of the last pass: `updated` is the last CHANGE |
 | `_composite-gc-archive/<run>/` | an apply pass only | what a delete pass removed, with its receipt | nothing in observe: expect no run directory (U2e's probe residue sits there as noncurrent versions) |
 
@@ -932,7 +934,7 @@ for doc in ("state", "ledger"):
     if d is None:
         print(doc, "absent (never written)")
     elif doc == "state":
-        print("state present:", json.dumps({k: d.get(k) for k in ("last_pass", "last_verdict", "last_counts")}, sort_keys=True))
+        print("state present:", json.dumps({k: d.get(k) for k in ("last_pass", "last_verdict", "last_counts", "last_mode", "last_apply_refused")}, sort_keys=True))
     else:
         led = d.get("ledger")
         if not isinstance(led, dict):

@@ -28,6 +28,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if SCRIPTS not in sys.path:
@@ -89,6 +90,17 @@ class TestDependentUnblockDeliveryGate(unittest.TestCase):
         self.fx = _StoreFixture(_blocked_pair()).bind(self.mod)
         self.mod._update = self.fx.update
         self.addCleanup(self.fx.close)
+        # main() loads delivery-recheck.py afresh on every call, and that module
+        # binds its queues from _paths, so without this its sweep walks the LIVE
+        # queues and the recording _update logs a write for any live dependent held
+        # on a terminal blocker: a red that comes and goes with live data
+        # (). The deferred import resolves through sys.modules at call
+        # time, the same object the sweep's own import will read (guard-1415).
+        import _paths
+        for name, value in (("WORLD_DIR", self.fx.root), ("AGENT_DIR", None)):
+            patcher = mock.patch.object(_paths, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def _run(self, verdict, extra=()):
         stub = _StubProber(verdict)

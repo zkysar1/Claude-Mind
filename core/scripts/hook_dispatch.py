@@ -543,7 +543,7 @@ def _note(environ, event_key, anomalies):
             with open(os.path.join(logs, "hook-dispatcher.jsonl"), "a", encoding="utf-8") as fh:
                 for a in anomalies:
                     fh.write(json.dumps(dict(a, ts=time.strftime("%Y-%m-%dT%H:%M:%S"), event=event_key,
-                                             sid=environ.get("MIND_SID"))) + "\n")
+                                             sid=environ.get("MIND_SID"), pid=os.getpid())) + "\n")
     except Exception:  # noqa: BLE001
         pass
 

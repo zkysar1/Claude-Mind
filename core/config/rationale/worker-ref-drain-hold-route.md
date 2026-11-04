@@ -93,11 +93,54 @@ its existing 1 so a caller that already tests `--merge` for "refused, nothing ch
 hold the same way. `--tip` is reused as the audited tip, with the meaning it has for `--carry`:
 the tip the caller audited, so a ref that moved after the audit is refused as `tip-moved`.
 
+## Why an allowlist of wanted files, and why it reads the tree to commit
+
+Holding the queue ledgers answers one hazard (a stale snapshot applied silently). The hand
+landings that preceded the route (g-306-284 occurrence 363) carried a second precondition the
+route did not check: the new tree differs from the previous HEAD in exactly the files the
+operator wanted, and nowhere else. `--wanted <path>` (repeatable, exact files) states that
+claim, and the route refuses with `outside-wanted` when it fails, before any commit.
+
+The comparison is HEAD's tree against the HELD tree (the tree that would be committed), not
+against the plain merge result. The merge result still holds the stale ledger line, so
+comparing it would refuse every payload tip that also carries a stale ledger, which is the very
+case the route exists for; comparing the held tree makes the pin part of what is checked. With
+the pin taken out, the same landing is refused and names the ledger
+(`test_without_the_pin_the_same_landing_is_refused_and_names_the_ledger`), so the allowlist and
+the pin test each other.
+
+Two shapes are deliberately not refusals. A wanted path the landing leaves alone is reported
+as unchanged: the dangerous direction is a change nobody asked for, and a mistyped wanted path
+can only fail to cover a change, which the first check then catches. A wanted path whose result
+is a blend of the tip's edits and HEAD's own (HEAD moved the same file since the tip forked) is
+reported as a blend: the hand landings recorded a byte-for-byte copy of the tip's file as their
+precondition, and the operator reads the line and decides, as the by-record report already asks
+them to. A path both held and wanted is refused (`wanted-is-held`), because the pin wins and the
+operator would believe the tip's copy had landed.
+
+`--wanted` takes exact file paths. A directory is not expanded: a tip that adds thirty files
+needs thirty names, and the refusal lists the ones missing. The unit that picks the route from
+a drain plan can generate the list; this module does not guess it.
+
+## Why the report prints before the commit
+
+The by-record report is the evidence for the decision to land, so it reaches the terminal while
+HEAD has not moved. `run_hold` takes an optional `emit(line)` and calls it as soon as the report
+is built (held rows first, then the wanted rows once the allowlist has passed), before
+`commit-tree`. The result carries `emitted: true`, and `render` leaves those lines out of its
+own output so a line is never printed twice. A refusal after the report (including
+`outside-wanted`) keeps the flag, so the operator still sees what the pin would have held back.
+`--json` hands out nothing: its output is one document, and the rows ride inside it.
+`test_the_by_record_report_is_handed_out_before_head_moves` reads HEAD at every emitted line.
+
 ## What pins it
 
-94 tests on real git repos (a bare origin and a clone), 85 single-site mutations of the module
-and the shell script each killed by the named test. Two of the first run's results are worth
-carrying. The git tail of an `ff-refused` message was never pinned: the word the test looked for
+124 test cases on real git repos (a bare origin and a clone). The first 85 single-site mutations
+of the module and the shell script were each killed by the named test. The `--wanted` and
+print-before-commit additions (g-115-13759) were proved by 33 more, all killed with the test
+command run under `unshare -n`, among them the one the goal names, the pin removed (nine cases
+go red, each of them a landing the allowlist then refuses). Two of the first run's results are
+worth carrying. The git tail of an `ff-refused` message was never pinned: the word the test looked for
 ("overwritten") is in the fixed text, so dropping git's own lines survived until the assertion
 moved to the file name git prints. And a missing `-z` on `update-index --index-info` survived the
 single-ledger hold test (the lone entry is still applied) and was killed only by the test that
@@ -105,9 +148,16 @@ holds two ledgers (`test_every_tracked_queue_ledger_is_held`).
 
 ## Not in this module
 
-The `--drain` plan does not yet name the hold route per tip, and nothing picks the route from a
-plan's changed paths; the unit that turns the plan into a terminating loop makes that choice.
-The route only lands a tip the caller already selected.
+The `--drain` plan does not yet name the hold route per tip, and nothing picks the route or
+the `--hold-path` and `--wanted` lists from a plan's changed paths; the unit that turns the plan
+into a terminating loop makes that choice. The route only lands a tip the caller already
+selected.
+
+Nor is the PATH carry here: taking named files from a LIVE ref onto HEAD without merging the
+ref (g-306-284 occurrence 294). It needs checks this route does not have, and it lives in its
+own module: `worker_ref_port.py`, reached as `worker-ref-consume.sh --port <ref> --wanted
+<file>...`. Why it is separate, what its simulation can and cannot prove, and why `--carry` was
+not the flag name: `worker-ref-port.md`.
 
 ## Cross-references
 
@@ -116,5 +166,6 @@ The route only lands a tip the caller already selected.
 - guard-6539, rb-12157 — a clean merge applies a stale queue line; diff per record first
 - `worker-ref-drain-plan.md` — the read-only plan and the landing check this route sits beside
 - `worker-ref-retire-gate.md` — why the tip stays reachable for `--retire`
+- `worker-ref-port.md` — the path carry from a live ref (g-115-13759), the sibling route
 - `core/scripts/worker_ref_drain_hold.py`, `core/scripts/worker-ref-consume.sh`,
   `core/scripts/tests/test_worker_ref_drain_hold.py`

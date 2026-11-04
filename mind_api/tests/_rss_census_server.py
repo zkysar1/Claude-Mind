@@ -3,6 +3,7 @@ calibrate daemon-rss-census.py against by hand (a live daemon is the wrong place
 
     RUNTIME_DIR=<dir> python _rss_census_server.py <project root>
         [--leak-bytes N [--leak-pair HOOK/EVENT]] [--cold-bytes N]
+        [--leak-per-key N [--leak-key session|path] [--leak-pair HOOK/EVENT]] [--stage-sessions]
 
 Server(...).start() is the daemon's: the same routes, the same handler class, the same pid and port files, written to
 RUNTIME_DIR (lifecycle.runtime_dir honors it) so the live daemon's state is never touched. What it leaves out is
@@ -11,6 +12,11 @@ positive control: a census that cannot see this cannot see a leak. With --leak-p
 and then keeps the bytes, so the control sits on the branch the production mix drives. --cold-bytes N is the other
 control: the FIRST call of each served pair keeps N bytes and no later one does, the shape of an import or a cache built
 on first use, which a census that charged it to the load would read as a leak.
+--leak-per-key N keeps N bytes the first time the pair's real handler (default context-reads-record) is called with a
+session (--leak-key session, the default) or a file path (--leak-key path) it has not seen. A census that sends one session and
+one path sees it once, as a cold start; the census that varies them sees N a cycle (daemon-rss-census.py --vary). --stage-sessions
+binds each session a call names the first time it is named, with the carrier the liveness tick wants, as the fixture binds its one:
+without it the handlers that need a bound session decline a fresh one (409) and a varied run is not served.
 
 The handlers write state under <project root>, so give it a root of its own (the test fixture's, or a copy). For --mix
 production that root needs the agent staged as _stage in test_daemon_rss_census.py stages it: the agent's own
@@ -55,6 +61,10 @@ def main() -> None:
     ap.add_argument("--leak-bytes", type=int, default=0)
     ap.add_argument("--leak-pair", help="HOOK/EVENT of the pair whose real handler keeps --leak-bytes after it runs")
     ap.add_argument("--cold-bytes", type=int, default=0, help="bytes each served pair keeps on its first call only")
+    ap.add_argument("--leak-per-key", type=int, default=0,
+                    help="bytes --leak-pair's real handler (default context-reads-record) keeps the first time it sees a key")
+    ap.add_argument("--leak-key", choices=("session", "path"), default="session", help="what --leak-per-key counts distinct")
+    ap.add_argument("--stage-sessions", action="store_true", help="bind each session a call names the first time it is named")
     args = ap.parse_args()
     spawn_log = lifecycle.runtime_dir(args.root) / "spawn-calls.jsonl"
 
@@ -89,6 +99,31 @@ def main() -> None:
             return wrapped
         for pair, real in list(he.HOOKS.items()):
             he.HOOKS[pair] = cold_first(real)
+    if args.leak_per_key:
+        per_key_pair = tuple((args.leak_pair or "context-reads-record/PostToolUse").split("/"))
+        per_key_real, seen = he.HOOKS[per_key_pair], set()
+
+        def leaky_per_key(ctx, env):
+            result = per_key_real(ctx, env)
+            key = env["sid"] if args.leak_key == "session" else env["payload"]["tool_input"].get("file_path", "")
+            if key not in seen:
+                seen.add(key)
+                keep(args.leak_per_key)
+            return result
+        he.HOOKS[per_key_pair] = leaky_per_key
+    if args.stage_sessions:
+        def staged(real):
+            def wrapped(ctx, env):
+                sid, binding = env["sid"], ctx.paths.session_dir(env["sid"]) / "binding.yaml"
+                if not binding.exists():
+                    binding.parent.mkdir(parents=True, exist_ok=True)
+                    ctx.paths.state_dir.mkdir(parents=True, exist_ok=True)
+                    binding.write_text(f"agent: {env['agent']}\n", encoding="utf-8")
+                    (ctx.paths.state_dir / f"body-heartbeat-{sid}.json").write_text(json.dumps({"sid": sid}), encoding="utf-8")
+                return real(ctx, env)
+            return wrapped
+        for pair, real in list(he.HOOKS.items()):          # last, so that it is outermost: the session is bound before any handler runs
+            he.HOOKS[pair] = staged(real)
     Server(args.root, 0).start()
 
 

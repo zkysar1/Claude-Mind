@@ -1085,7 +1085,13 @@ _GOAL_MAX_FIELDS = (
 )
 # Monotonic timestamps — only advance -> strictly-newer wins (independent of base
 # so a stale-base LWW write can never roll back a real achievement).
-_GOAL_NEWER_FIELDS = ("lastAchievedAt", "last_substantive_at")
+# completed_at () is the close stamp. A path that stamps it without
+# advancing last_modified leaves a stale copy's explicit null TIED with the
+# stamped one on last_modified, where the content tiebreak lands on the null
+# (null sorts after a quoted timestamp) in BOTH argument orders. A deliberate
+# clear stays distinguishable: it advances last_modified past the stamp, and the
+# clear rule in _merge_goal lets it hold.
+_GOAL_NEWER_FIELDS = ("lastAchievedAt", "last_substantive_at", "completed_at")
 _TERMINAL_STATUSES = ("completed", "skipped", "expired")
 # Goal-level keys that get their own both-sides-aware merge inside _merge_goal;
 # the one-sided-key preservation there must not pre-empt them. Goal-level twin of
@@ -1120,9 +1126,10 @@ def _merge_goal(a: dict, b: dict) -> dict:
         decides their survival). Excludes _GOAL_EXPLICIT_MERGE, whose members
         already read from BOTH sides. Mirrors the loop _merge_aspiration_record
         has carried since g-115-4163, one level down.
-      - lastAchievedAt / last_substantive_at : strictly-newer wins (only advance),
-        EXCEPT that a CLEARED value (key present, None) on the base-pick winner
-        holds when that record's last_modified postdates the other side's value
+      - lastAchievedAt / last_substantive_at / completed_at : strictly-newer wins
+        (only advance), EXCEPT that a CLEARED value (key present, None) on the
+        base-pick winner holds when that record's last_modified postdates the
+        other side's value
         (g-115-11591: the recurring=false cascade clears lastAchievedAt, and an
         older peer copy must not bring it back)
       - achievedCount / longest* / substantive_* : numeric MAX (only grow)
@@ -2265,6 +2272,21 @@ def _log_ts(rec) -> str:
     return ""
 
 
+def _order_ts(rec) -> str:
+    """The merge's SORT stamp: ``_log_ts``, else a sidecar receipt's ``read_at``.
+
+    It orders and never dates. ``read_at`` must stay out of _LOG_TS_FIELDS: a
+    DATED record is eligible for _front_evicted_lines' cut (g-358-119, guard-7566)
+    and the -reads sidecars keep the plain union. Left to _canon alone they sorted
+    with every ``"kind": "handled"`` row ahead of every shown row (sort_keys puts
+    ``kind`` before ``msg_id``), so a keep-newest rotation archived the NEWEST
+    receipts first and the posts they answered re-surfaced (g-115-14054)."""
+    stamp = _log_ts(rec)
+    if not stamp and isinstance(rec, dict) and rec.get("read_at"):
+        return str(rec["read_at"])
+    return stamp
+
+
 def _parse_jsonl_lossy(data: bytes) -> Tuple[List[dict], List[str]]:
     """Torn-line-tolerant parse for APPEND-ONLY logs ONLY ().
 
@@ -2356,7 +2378,7 @@ def merge_append_only_jsonl(local: bytes, remote: bytes) -> bytes:
     by_line: Dict[str, dict] = {}   # serialized line -> record (identical collapse)
     for rec in combined:
         by_line[json.dumps(rec, ensure_ascii=True)] = rec
-    ordered = sorted(by_line.values(), key=lambda r: (_log_ts(r), _canon(r)))
+    ordered = sorted(by_line.values(), key=lambda r: (_order_ts(r), _canon(r)))
     return _dump_jsonl(ordered)
 
 
@@ -2392,7 +2414,8 @@ def _front_evicted_lines(stale: List[str], rotated: List[str]) -> set:
     # and an undated line sorts FIRST whatever its age, so a fresh undated line
     # the other side has not received yet sits exactly where a rotated-out slice
     # sits -- and it was never archived. Every -reads sidecar record is undated
-    # (`read_at` is not a _LOG_TS_FIELDS member), so those stores keep the plain
+    # HERE (`read_at` is not a _LOG_TS_FIELDS member; _order_ts gives it a sort
+    # position and nothing else, ), so those stores keep the plain
     # union: a resurrected read receipt is a duplicate, an evicted one is a loss.
     if any(not _log_ts(json.loads(line)) for line in block):
         return set()
@@ -2457,7 +2480,7 @@ def merge_rotated_board_jsonl(local: bytes, remote: bytes) -> bytes:
     for line, rec in zip(local_lines + remote_lines, local_recs + remote_recs):
         if line not in evicted:
             by_line[line] = rec
-    ordered = sorted(by_line.values(), key=lambda r: (_log_ts(r), _canon(r)))
+    ordered = sorted(by_line.values(), key=lambda r: (_order_ts(r), _canon(r)))
     return _dump_jsonl(ordered)
 
 

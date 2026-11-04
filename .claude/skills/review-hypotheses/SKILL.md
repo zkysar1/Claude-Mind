@@ -233,7 +233,11 @@ For each active hypothesis:
    d. Resolution timestamp:
       If resolves_no_earlier_than has passed and the hypothesis has a
       known binary outcome trigger (e.g., scheduled event), check if
-      the triggering event has occurred
+      the triggering event has occurred. Scan for it from the record's
+      formed_at, never from resolves_no_earlier_than: that field dates
+      when the record may be RESOLVED, and the event can fall between
+      formation and it (rb-100718). Before writing "no qualifying event
+      yet", read the resolve goal's progress_note too.
 
 2.9. Subject-liveness gate for zero-event windows (rb-3721, g-115-2403):
    IF the hypothesis predicts an EVENT COUNT over a time window AND the

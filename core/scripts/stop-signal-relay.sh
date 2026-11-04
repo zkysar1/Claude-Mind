@@ -10,6 +10,9 @@
 # 350 s grace expired with the signal 0 B unconsumed and the mind demonstrably
 # alive. This hook makes the signal reachable one tool call after it is raised.
 # Full rationale, and the delivery-vs-compliance limit, in stop-signal-relay.py.
+# It carries a second signal at the same boundary (): the loop-exhaustion fence's
+# pause warning, which stop-hook Gate 2.6 leaves as session/loop-stall-notice because its
+# ALLOW exits without a payload. Rationale: core/config/rationale/loop-stall-notice-relay.md.
 #
 # Thin bash wrapper. The Python body runs as a FILE, never a heredoc on
 # `python -`, so sys.stdin carries the hook payload rather than the script body
@@ -21,8 +24,9 @@
 set -uo pipefail
 exec 2>/dev/null  # a per-tool-call hook must never produce terminal noise
 
-# Fast path ( u11). The body acts on ONE thing: an unconsumed agents/<agent>/session/stop-requested of the agent this session
-# is bound to. With no such file under any agent it returns at once, whoever is calling (an unparseable payload, an unbound session and
+# Fast path ( u11). The body acts on TWO things: an unconsumed agents/<agent>/session/stop-requested of the agent this session
+# is bound to, and that agent's session/loop-stall-notice (; it lives in the singular session dir BECAUSE this glob must see it).
+# With neither file under any agent it returns at once, whoever is calling (an unparseable payload, an unbound session and
 # a missing file all end in `return 0` there), so one glob over the agent dirs decides the common case in about 2 ms where the interpreter
 # took 37. A file anywhere sends the call down the unchanged path below: the body resolves the agent and judges. The directory is the
 # body's own (PROJECT_ROOT/agents, dot-named directories included as its iterdir does; a $0 with no slash is the current directory) and
@@ -41,7 +45,7 @@ case $_ssr_dir in */*) _ssr_dir=${_ssr_dir%/*} ;; *) _ssr_dir=. ;; esac
 _ssr_base=$_ssr_dir/../..
 [ -n "$_APD" ] && _ssr_base=$_ssr_base/$_APD
 _ssr_pending=0
-for _ssr_f in "$_ssr_base"/*/session/stop-requested; do
+for _ssr_f in "$_ssr_base"/*/session/stop-requested "$_ssr_base"/*/session/loop-stall-notice; do
     if [ -e "$_ssr_f" ]; then _ssr_pending=1; break; fi
 done
 shopt -u dotglob

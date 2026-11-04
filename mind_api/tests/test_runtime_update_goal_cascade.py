@@ -977,6 +977,94 @@ def test_e9_does_not_fire_on_completed_status(running_daemon):
     assert post_text == pre_text
 
 
+# : the E9 observation is routed by the CALLER's X-Mind-Sid, never by
+# the daemon's own environment. The daemon belongs to whichever session spawned
+# it, so before this routing a worker's observation went to the agent-wide
+# mirror (which then left its sync baseline: the three-way state /start CW1a
+# halts on) or, when the spawner held a fork, into that one Body's fork.
+
+def _fork_wm(project_root, sid):
+    """A Body's forked working memory beside the agent-wide one, as FORK-BODY leaves it."""
+    agent = project_root / "agents" / "alpha"
+    fork = agent / "sessions" / sid / "working-memory.yaml"
+    fork.parent.mkdir(parents=True, exist_ok=True)
+    fork.write_text((agent / "session" / "working-memory.yaml").read_text(encoding="utf-8"),
+                    encoding="utf-8")
+    return fork
+
+
+def _e9_goal(port):
+    return _seed_goal(
+        port,
+        title="A substantive title that clears the 30-char trivial cutoff",
+        description=("Description long enough to clear the 40-char cutoff "
+                     "for the trivial filter."),
+    )
+
+
+def _skip_with_sid(port, goal_id, sid=None):
+    headers = {"X-Mind-Sid": sid} if sid else None
+    code, _ = _update(port, goal_id, "status", "skipped", headers=headers)
+    assert code == 200
+    return goal_id
+
+
+def _fresh_sid(tag):
+    import uuid
+    return f"e9-{tag}-{uuid.uuid4().hex[:8]}"
+
+
+def test_e9_lands_in_the_callers_fork_and_leaves_the_agent_wide_wm_alone(running_daemon):
+    project_root, port = running_daemon
+    fork = _fork_wm(project_root, _fresh_sid("caller"))
+    agent_wm = project_root / "agents" / "alpha" / "session" / "working-memory.yaml"
+    sid = fork.parent.name
+    g = _e9_goal(port)
+    # Positive control: the marker we search for is new to both files.
+    assert g["id"] not in fork.read_text(encoding="utf-8")
+    assert g["id"] not in agent_wm.read_text(encoding="utf-8")
+
+    _skip_with_sid(port, g["id"], sid)
+
+    assert g["id"] in fork.read_text(encoding="utf-8"), (
+        "the E9 observation did not reach the calling Body's fork")
+    assert g["id"] not in agent_wm.read_text(encoding="utf-8"), (
+        "the E9 observation leaked into the agent-wide WM: a worker box's mirror "
+        "leaves its sync baseline and goes three-way (g-375-226)")
+
+
+def test_e9_ignores_the_fork_the_daemon_inherited_from_its_spawner(running_daemon, monkeypatch):
+    project_root, port = running_daemon
+    caller = _fork_wm(project_root, _fresh_sid("caller"))
+    spawner = _fork_wm(project_root, _fresh_sid("spawner"))
+    agent_wm = project_root / "agents" / "alpha" / "session" / "working-memory.yaml"
+    # The daemon holds the environment of the session that spawned it.
+    monkeypatch.setenv("BODY_WM_PATH", str(spawner))
+    g = _e9_goal(port)
+
+    _skip_with_sid(port, g["id"], caller.parent.name)
+
+    assert g["id"] in caller.read_text(encoding="utf-8")
+    assert g["id"] not in spawner.read_text(encoding="utf-8"), (
+        "the observation of one Body landed in the fork of the Body that spawned the daemon")
+    assert g["id"] not in agent_wm.read_text(encoding="utf-8")
+
+
+def test_e9_from_a_caller_with_no_fork_goes_agent_wide_not_to_the_spawners_fork(
+        running_daemon, monkeypatch):
+    project_root, port = running_daemon
+    spawner = _fork_wm(project_root, _fresh_sid("spawner"))
+    agent_wm = project_root / "agents" / "alpha" / "session" / "working-memory.yaml"
+    monkeypatch.setenv("BODY_WM_PATH", str(spawner))
+    g = _e9_goal(port)
+
+    _skip_with_sid(port, g["id"], sid=None)     # the reducer: no fork, no SID needed
+
+    assert g["id"] in agent_wm.read_text(encoding="utf-8")
+    assert g["id"] not in spawner.read_text(encoding="utf-8"), (
+        "the reducer's observation landed in a worker Body's fork")
+
+
 # ---------------------------------------------------------------------------
 # PR 7j — daemon-side Layer-D auto-Unblock filing
 # ---------------------------------------------------------------------------

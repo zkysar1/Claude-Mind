@@ -15,6 +15,16 @@ transcription of its steps.
 
 ## Phase -0 — why the closure gate tests the CLOSED SET, never 'not active'
 
+CLOSURE GATE (2026-08-09, 04:39->04:49): role alone is NOT enough — the
+fork file SURVIVES a genuine close, and the body-closing sentinel is CONSUMED
+by the stop-hook at close, so neither can tell an open worker from a closed
+one. The DURABLE record is the manifest's body_state. A closed Body that runs
+another work unit diverges AFTER its WM snapshot was staged, and
+close-body-on-genuine re-marks nothing on a second close ('not-active' noop)
+— the new work would be SILENTLY LOST at generalize-down. (Moved here verbatim
+from worker-loop Phase -0 on 2026-11-03, g-375-238, to keep the skill from
+growing past its HEAD size.)
+
 TEST THE CLOSED SET, NEVER 'not active'. The old predicate here was
 "anything other than active", correct while every non-active state was
 terminal — so introducing `parked` would have made this gate refuse every

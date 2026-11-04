@@ -34,16 +34,20 @@ def _shim(root: Path, rc, out=None):
     """A `find` that exits `rc` for the activity probe only, with empty stdout unless `out` is given
     (then it prints that one path first); rc None = pass-through.
 
-    Every other call drops the shim's own dir from PATH and runs `find` again, so it resolves exactly
-    as the script's own `find` would without the shim, on any platform. Written as bytes: a CRLF
-    shebang does not run under Windows bash.
+    Every other call execs the real `find`, at the path bash itself resolved when the shim was
+    written, so it runs exactly the find the script would without the shim, on any platform. Never
+    look `find` up on PATH again inside the shim: a BASH_ENV hook that prepends a dir runs before the
+    shim's first line, so "drop the first PATH entry" dropped that dir instead of the shim's own and
+    the shim re-ran itself until killed (2026-11-03: one orphaned copy held a CPU core for 8 h).
+    Written as bytes: a CRLF shebang does not run under Windows bash.
     """
     d = root / "findshim"
     d.mkdir()
+    real = subprocess.run([BASH, "-c", "type -P find"], capture_output=True, text=True, check=True).stdout.strip()
     say = f"echo {out}; " if out else ""
     fail = "" if rc is None else f'case " $* " in *" -type f -mmin -1440 "*) {say}exit {rc};; esac\n'
     f = d / "find"
-    f.write_bytes(f'#!/usr/bin/env bash\n{fail}PATH="${{PATH#*:}}"\nexec find "$@"\n'.encode("utf-8"))
+    f.write_bytes(f'#!/usr/bin/env bash\n{fail}exec "{real}" "$@"\n'.encode("utf-8"))
     f.chmod(f.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return d
 

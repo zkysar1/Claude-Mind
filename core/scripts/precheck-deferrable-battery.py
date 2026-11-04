@@ -32,14 +32,25 @@ silent omission (guard-1760) -- and both degrade `completeness`, so a slow box r
 on WSL2 came from an unbounded wrapper): the new stage cannot extend a run past its
 own budget plus kill latency.
 
-WHO STARTS FIRST, AND WHAT IS NOT STARTED (g-115-13278, g-115-13877). Slowest-first alone
-starved the same tail every run: on a 4-slot box the slow lanes held three slots to the
+WHO STARTS FIRST, AND WHAT IS NOT STARTED (g-115-13278, g-115-13877, g-115-14112). Slowest-first
+alone starved the same tail every run: on a 4-slot box the slow lanes held three slots to the
 deadline and the ~28 quick lanes behind them were never started (control: those 28 lanes
 alone finished in 25 s). Two rules now decide the start. (1) ROTATION: a lane dropped over
-budget in the runs just before leads group B, most runs in a row first, then the slowest
-first among the rest (slowest by what each NEEDS, rule 2). A lane not reached in one run is
-first in line in the next, and a run where a lane got a slot (executed, or started and went
-BLIND) ends its streak. (2) A lane is NOT STARTED when what it needs exceeds the time left:
+budget in the runs just before leads group B, most runs in a row first, then the CHEAPEST
+first among the rest (cheapest by what each NEEDS, rule 2). A lane not reached in one run is
+first in line in the next, whatever it needs, and a run where a lane got a slot (executed, or
+started and went BLIND) ends its streak. That lead is the guarantee a heavy lane keeps: it is
+ahead of every lane with no streak, so the order behind it cannot be what keeps it dark, only
+the time group B is left (rule 2). Cheapest replaced slowest behind the lead (g-115-14112)
+because 20 of the 83 budget-bound rows written under `measured-need-1` executed fewer than 30
+of 47 lanes, and the plausible mechanism is the old order: the four slots went to the heaviest
+lanes that still fit and the cheap lanes queued behind them to the deadline. Shortest-first is
+the order that finishes the most lanes by a deadline on one worker, and the greedy choice on
+four; a heavy lane that no longer fits when its turn comes is dropped (a counted row that leads
+the next run) and not started to be killed. A replay of those rows gives the direction, not a
+size (it holds lane durations fixed and does not model the next run's lead), so the census
+(`battery-lane-census.py`) reads the effect from the rows written under `measured-need-2`.
+(2) A lane is NOT STARTED when what it needs exceeds the time left:
 it would be killed at the deadline and read BLIND, which a crash cannot be told from. It is
 dropped instead, the cause named. The need is the larger of the registry `est_s` and what
 THIS box measured, read from the same last `_ROTATION_ROWS` end rows the rotation reads: the
@@ -192,8 +203,11 @@ _ROTATION_ROWS = 24
 # (): with it the lane finished in the window on 9 of its 10 recent runs.
 _NEED_QUANTILE = 0.9
 # Stamped into every end row, so the rows this start rule decided can be told from the rows
-# the `est_s`-only rule decided (the census splits its before/after on this field).
-_START_RULE = "measured-need-1"
+# an earlier one decided (the census splits its before/after on this field). Bump it when the
+# order or the test changes: `measured-need-1` ordered group B heaviest need first behind the
+# streak lead, `measured-need-2` cheapest need first (); a row with no value
+# predates the field and is from the `est_s`-only rule.
+_START_RULE = "measured-need-2"
 # Bytes of one lane's stdout the battery will PARSE. hardcoded-scope-audit's body measured
 # 398 KB here (144 KB in the digest's day, 300 KB overflowed a hand-runner's capture), so
 # the cap sits well above the largest measured lane; a lane over it is BLIND with the cause
@@ -212,7 +226,7 @@ _IDS_SHOWN = 8
 #
 #   group      "A" sequential in protocol order (state-changing lanes), "B" parallel
 #              read-only audits: lanes dropped in the runs just before lead, then
-#              slowest-first by `est_s`
+#              cheapest-first by need (`est_s` at least)
 #   args       the invocation WITHOUT any apply flag
 #   apply_args appended only in --apply mode (a lane with none runs identically in both)
 #   dry_args   appended only OUTSIDE --apply: the lane's own non-recording flag. A
@@ -224,7 +238,7 @@ _IDS_SHOWN = 8
 #   est_s      measured wall seconds with four lanes running together, on one box (name its
 #              hostname and `uname -r` beside the figure). It is the FLOOR of the time a lane
 #              needs left to be STARTED at all: `_lane_needs` raises it to what the box's own
-#              recent runs measured (). The need orders group B (slowest first,
+#              recent runs measured (). The need orders group B (cheapest first,
 #              after the rotation)
 #   hold       the lane is registered and named but NOT run; the reason is printed
 #   covers     tier-table rows this lane accounts for when it is not 1:1 (cadence)
@@ -1167,11 +1181,11 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
 
     group_a = [l for l in to_run if l["group"] == "A"]
     # Lanes dropped over budget in the runs just before lead (most runs in a row first), then
-    # the slowest first -- slowest by what each needs left to start (`_start_need`), the same
+    # the cheapest first -- cheapest by what each needs left to start (`_start_need`), the same
     # number the start test reads: a lane not reached in one run is first in line in the next.
     group_b = sorted((l for l in to_run if l["group"] == "B"),
                      key=lambda l: (-streaks.get(l["name"], 0),
-                                    -_start_need(l, needs.get(l["name"]))[0]))
+                                    _start_need(l, needs.get(l["name"]))[0]))
 
     def _record(lane, res):
         row = {"name": lane["name"], "state": res["state"]}

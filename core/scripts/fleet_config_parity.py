@@ -1223,8 +1223,11 @@ def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
     a subset, and comparing that subset against the whole box set would report
     every unselected box as unmeasured.
     """
+    # excluded / stopped (): the boxes outside the manifest that are INFO, not
+    # drift. The BOX and totals lines have to account for them, or they read as clean.
     out = {"checked": False, "reason": None, "drift": [], "info": [],
-           "manifest_hosts": [], "boxes": [], "read_via": "none"}
+           "manifest_hosts": [], "boxes": [], "read_via": "none",
+           "excluded": [], "stopped": []}
     if not fleet_complete:
         out["reason"] = "node-filtered run — box parity needs the whole fleet"
         return out
@@ -1249,10 +1252,12 @@ def _box_parity(manifest, *, fleet_complete, agents_root_dir=None, now=None):
             out["info"].append(
                 "INFO box %s ran a Mind but its last body-heartbeat is %.0fh old — "
                 "a box that has stopped, not an unmeasured live node" % (host, age_h))
+            out["stopped"].append(host)
         elif host in excluded:
             out["info"].append(
                 "INFO box %s is live and UNMEASURED by classification — the manifest "
                 "excludes it (excluded_boxes): %s" % (host, excluded[host]))
+            out["excluded"].append(host)
         else:
             out["drift"].append(
                 "LIVE-BOX-NOT-IN-MANIFEST: %s wrote a body-heartbeat %s but has no "
@@ -1546,7 +1551,17 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
                 print("  [DRIFT] %s" % d)
             for i in bp["info"]:
                 print("  [ INFO] %s" % i)
-            if not bp["drift"]:
+            if not bp["drift"] and bp.get("excluded"):
+                # : an exclusion is INFO, never drift, so this line used to
+                # read "every live box" while the excluded ones were never measured.
+                # The three counts add up to the box total; a stopped box is neither.
+                print("  [  BOX] %d of %d boxes have a manifest node; %d are live and "
+                      "UNMEASURED by classification (excluded_boxes); %d stopped "
+                      "(read %s)"
+                      % (len(bp["boxes"]) - len(bp["excluded"]) - len(bp["stopped"]),
+                         len(bp["boxes"]), len(bp["excluded"]), len(bp["stopped"]),
+                         bp["read_via"]))
+            elif not bp["drift"]:
                 print("  [  BOX] every live box has a manifest node (%d boxes, read %s)"
                       % (len(bp["boxes"]), bp["read_via"]))
         # : identity uniqueness sits beside box parity for the same
@@ -1577,6 +1592,9 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
                  # being fixed everywhere above it.
                  "" if (rp["checked"] and not rp["drift"]
                         and bp["checked"] and not bp["drift"]
+                        # : an excluded live box is INFO, not drift, so the
+                        # drift test above reads it as covered; it is a gap all the same.
+                        and not bp.get("excluded")
                         and mu["checked"] and not mu["drift"])
                  else "; see [ROSTER]/[BOX]/[MACHID]/[DRIFT] above — this is NOT a whole-fleet verdict"))
         if roster_drift:

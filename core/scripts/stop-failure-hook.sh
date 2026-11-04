@@ -9,6 +9,8 @@
 # Cannot block the stop — but can save state for the next session to detect.
 #
 # Writes <agent>/session/crash-marker so /boot can report the abnormal shutdown.
+# When the error is a provider usage-limit rejection it also records the reset on the
+# Body's liveness carrier (body_block_stamp.py, ).
 
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
@@ -66,6 +68,14 @@ if [ -n "$HOOK_AGENT" ]; then
     if [ -d "$AGENT_SESSION_DIR" ]; then
         echo "$(date +%Y-%m-%dT%H:%M:%S) $ERR_TYPE sid=$HOOK_SID" > "$AGENT_SESSION_DIR/crash-marker"
     fi
+    # A Body whose provider refused it makes no tool call, so nothing ticks its liveness
+    # carrier and the stranded-claim sweep reads it as dead (). The rejected
+    # request names the window's reset in the transcript: record it on the carrier and
+    # publish it, so the claim survives the wait. Ahead of the insight capture below because
+    # the grant is 5 s and this is the half that matters. Fail-open: nothing recorded means
+    # today's verdict.
+    printf '%s' "$STDIN_JSON" | python3 "$CORE_ROOT/scripts/body_block_stamp.py" \
+        --agent "$HOOK_AGENT" --sid "$HOOK_SID" >&2 || true
     # Best-effort insight capture
     printf '%s' "$STDIN_JSON" | MIND_AGENT="$HOOK_AGENT" python3 "$CORE_ROOT/scripts/capture-insights.py" 2>/dev/null || true
 fi

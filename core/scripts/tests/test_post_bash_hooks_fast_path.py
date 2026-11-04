@@ -4,9 +4,11 @@ Both hooks are PostToolUse hooks on the Bash call (83.6% of this box's tool call
 Each used to source _paths.sh and start a python body to learn, almost always, that there was nothing to do: 36.9 and 39.1 ms on the
 live tree (plan section 17). Now:
 
-  * stop-signal-relay.sh tests one filesystem fact first: does ANY agents/*/session/stop-requested exist? The body acts only on an
-    unconsumed stop-requested of the agent the session is bound to, so with no such file anywhere it returns at once whichever agent
-    or session is calling. It then reads nothing and exits 0 (stdin is drained so a large payload never meets a closed pipe).
+  * stop-signal-relay.sh tests one filesystem fact first: does ANY agents/*/session/stop-requested, or loop-stall-notice (the fence's
+    pause warning, g-115-11090), exist? The body acts only on an unconsumed stop-requested or a pending notice of the agent the
+    session is bound to, so with neither file anywhere it returns at once whichever agent or session is calling. It then reads
+    nothing and exits 0 (stdin is drained so a large payload never meets a closed pipe). The body CONSUMES a notice it delivers or
+    drops, so a notice scenario is re-armed between the body run (the oracle) and the hook run (Scn.rearm).
   * iteration-close-reminder.sh reads its payload and hands it to the body only when the text names iteration-close.sh or
     recurring-close.sh, or holds a JSON \\u escape (the only way a string can spell those names without writing them). The body's first
     gate is that the Bash command invokes one of those two scripts, so a payload without the names cannot pass it.
@@ -56,11 +58,15 @@ pytestmark = [pytest.mark.skipif(os.name == "nt", reason="the python shim and th
               pytest.mark.skipif(REAL_TIMEOUT is None, reason="the fast paths bound their stdin read with coreutils `timeout`")]
 
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent
+if str(CORE_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(CORE_SCRIPTS))
+import loop_stall_notice  # noqa: E402  (writes the notice the relay scenarios leave on disk)
+
 RELAY = "stop-signal-relay.sh"
 REMINDER = "iteration-close-reminder.sh"
 BODY = {RELAY: "stop-signal-relay.py", REMINDER: "iteration-close-reminder.py"}
 STAGED = ("_paths.sh", "_platform.sh", "_python_launcher.sh", "session-binding-read.sh", "_session_binding.py", "_paths.py",
-          "_path_helpers.py", "_stdio.py", "stop-signal-relay.py", "iteration-close-reminder.py")
+          "_path_helpers.py", "_stdio.py", "stop-signal-relay.py", "loop_stall_notice.py", "iteration-close-reminder.py")
 SID_A = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 SID_B = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
 SID_DOT = "dddddddd-4444-4444-8444-dddddddddddd"
@@ -181,8 +187,9 @@ class Stage:
         return self.root / rel
 
     def reset(self) -> None:
-        for p in list(self.root.glob("agents/*/session/stop-requested")) + list(self.root.glob("agents/*/session/stop-loop")):
-            p.unlink(missing_ok=True)
+        for name in ("stop-requested", "stop-loop", "loop-stall-notice", "execution-diary.jsonl"):
+            for p in self.root.glob(f"agents/*/session/{name}"):
+                p.unlink(missing_ok=True)
         shutil.rmtree(self.root / "agents" / ".hid", ignore_errors=True)
         (self.root / "agents" / "auto" / "session" / "agent-state").write_text("RUNNING")
         (self.root / "agents" / "auto" / "session" / "running-session-id").write_text(SID_A)
@@ -223,6 +230,7 @@ class Scn:
     quiet: bool = False                 # the new hook must start no interpreter
     must_launch: bool = False           # the body has to be the one to judge this one
     cwd_relative: bool = False          # run as `bash <hook>` from core/scripts
+    rearm: bool = False                 # the body consumes or drops the state it judges: set it up again before the hook run
     extra: dict = field(default_factory=dict)
 
 
@@ -261,6 +269,28 @@ def _dangling(st: Stage) -> None:
     link.symlink_to(st.root / "nowhere")
 
 
+def _dangling_notice(st: Stage) -> None:
+    st.path("agents/auto/session/loop-stall-notice").symlink_to(st.root / "nowhere")
+
+
+_PAUSE = {"verdict": "pause", "streak": 4, "stalled_seconds": 2400.0, "pause_threshold": 4, "stop_threshold": 10,
+          "budget_zone": "normal"}
+
+
+def _notice(sid=SID_A, agent="auto", age=0.0, diary=None):
+    """A pending loop-stall notice for `sid`, written `age` seconds ago. `diary` is the age in seconds of the agent's execution
+    diary (None: there is no diary). Written by the module's own writer, so the scenarios cannot drift from its schema."""
+    def go(st: Stage) -> None:
+        sess = st.path(f"agents/{agent}/session")
+        now = time.time()
+        loop_stall_notice.write(sess, sid, _PAUSE, "CTX: raw 25% | zone normal", now=now - age)
+        if diary is not None:
+            d = sess / "execution-diary.jsonl"
+            d.write_text("{}\n")
+            os.utime(d, (now - diary, now - diary))
+    return go
+
+
 P = lambda **kw: (lambda st: dump(envelope(**kw)))
 RAW = lambda b: (lambda st: b)
 
@@ -287,6 +317,24 @@ SCENARIOS = [
     Scn("relay quiet, run by relative path", RELAY, P(sid=SID_A), quiet=True, cwd_relative=True),
     Scn("relay dangling symlink is no stop", RELAY, P(sid=SID_A), _dangling, quiet=True),
     Scn("relay quiet, 300 KB payload", RELAY, P(sid=SID_A, command="x" * 300_000), quiet=True),
+    # ---- the fence's pause notice (): the body consumes or drops it, so each scenario is re-armed for the hook ----
+    Scn("relay notice for the caller emits", RELAY, P(sid=SID_A), _notice(), must_emit=True, must_launch=True, rearm=True),
+    Scn("relay notice, run by relative path emits", RELAY, P(sid=SID_A), _notice(), must_emit=True, must_launch=True,
+        cwd_relative=True, rearm=True),
+    Scn("relay notice owned by another session", RELAY, P(sid=SID_A), _notice(sid=SID_B), must_launch=True, rearm=True),
+    Scn("relay notice, caller is the other agent", RELAY, P(sid=SID_B), _notice(), must_launch=True, rearm=True),
+    Scn("relay notice, agent IDLE", RELAY, P(sid=SID_A), _compose(_notice(), _write("agents/auto/session/agent-state", "IDLE")),
+        must_launch=True, rearm=True),
+    Scn("relay notice, stop-loop set", RELAY, P(sid=SID_A), _compose(_notice(), _write("agents/auto/session/stop-loop", "1")),
+        must_launch=True, rearm=True),
+    Scn("relay notice, too old", RELAY, P(sid=SID_A), _notice(age=loop_stall_notice.MAX_AGE_S + 60), must_launch=True, rearm=True),
+    Scn("relay notice, the diary advanced after it", RELAY, P(sid=SID_A), _notice(age=100, diary=50), must_launch=True, rearm=True),
+    Scn("relay notice, unreadable", RELAY, P(sid=SID_A), _write("agents/auto/session/loop-stall-notice", "{not json"),
+        must_launch=True, rearm=True),
+    Scn("relay notice, empty stdin", RELAY, RAW(b""), _notice(), must_launch=True, rearm=True),
+    Scn("relay stop pending outranks the notice", RELAY, P(sid=SID_A), _compose(_stop(), _notice()), must_emit=True,
+        must_launch=True, rearm=True),
+    Scn("relay dangling symlink is no notice", RELAY, P(sid=SID_A), _dangling_notice, quiet=True),
     # ---- iteration-close-reminder ----
     Scn("reminder quiet, plain command", REMINDER, P(sid=SID_A, command="ls -la", stdout="total 0\n"), quiet=True),
     Scn("reminder quiet, empty stdin", REMINDER, RAW(b""), quiet=True),
@@ -334,6 +382,9 @@ def check(st: Stage, s: Scn) -> list:
     payload = s.payload(st)
     problems = []
     oracle = st.run_body(s.hook, payload)
+    if s.rearm:
+        st.reset()
+        s.setup(st)
     if s.cwd_relative:
         got = st.run_hook(s.hook, payload, cwd=st.root / "core" / "scripts")
     else:
@@ -533,6 +584,9 @@ MUTANTS = {
     "relay never drains stdin": {RELAY: [('timeout "$_ssr_tmo" cat >/dev/null', ":")]},
     "relay always quiet": {RELAY: [("_ssr_pending=1", "_ssr_pending=0")]},
     "relay tests -f instead of -e": {RELAY: [('[ -e "$_ssr_f" ]', '[ -f "$_ssr_f" ] && [ -s "$_ssr_f" ]')]},
+    # the second file the fast path must see (): without it a pending notice is never judged, so never delivered
+    "relay's fast path ignores the loop-stall notice": {RELAY: [(' "$_ssr_base"/*/session/loop-stall-notice', "")]},
+    "relay looks for the notice in sessions/": {RELAY: [("/*/session/loop-stall-notice", "/*/sessions/loop-stall-notice")]},
     "reminder drops the iteration-close name": {REMINDER: [("*iteration-close.sh*|", "")]},
     "reminder drops the recurring-close name": {REMINDER: [("*recurring-close.sh*|", "")]},
     "reminder drops the escape branch": {REMINDER: [("*'\\u'*", "*'\\uXXXXXXXX'*")]},

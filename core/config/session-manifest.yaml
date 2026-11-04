@@ -118,6 +118,20 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  # . The loop-exhaustion fence's PAUSE warning: stop-hook Gate 2.6's ALLOW exits without a
+  # payload, so the fence LEAVES the warning here and the PostToolUse stop-signal relay hands it to the
+  # model once, at its next tool call. JSON, one object (loop_stall_notice.py owns the schema).
+  # recovery_action: clear because a notice surviving a crash describes a stall that has ended.
+  # sync_tier: machine_local because the turn-ends it counts are this machine's session's.
+  # It sits in the singular session/ dir, not sessions/<SID>/, so the relay wrapper's one-glob fast path sees it.
+  - file: loop-stall-notice
+    purpose: the fence's pause warning awaiting delivery to the model at its next tool call (absent = nothing pending)
+    writer: loop-exhaustion-fence.sh (FENCE_ALLOW_PATH=1, via loop_stall_notice.py); consumed by stop-signal-relay.py
+    recovery_action: clear
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
   #  (user directive 2026-08-15: "the loop goes into quiet mode and
   # stays quiet unnoticed"). Four framework paths stop the loop ON PURPOSE —
   # productivity-stop-gate, recovery-gate's zombie RUNNING->IDLE, recovery-gate's
@@ -792,8 +806,8 @@ files:
   # that should have been released. Cheap to lose, dangerous to keep.
   - file: 'body-heartbeat-*.json'
     glob: true
-    purpose: cross-box Body liveness carrier — {sid, agent, host, ts, body_state, role, last_progress_at, last_progress_kind} plus machine_id, main_base and harness; consulted by stranded-claim-sweep's foreign-SID grace and by worker_stall's peer-side stall probe. body_state (g-306-319) mirrors body-manifest.yaml, which a peer CANNOT read (it lives under sessions/, an owncloud_sync._EXCLUDE_DIRS walk-prune); without it a Body that closed and a Body that died between units are byte-identical to the probe. Empty string when the manifest is unreadable — the reader renders that as stale_state_unknown, which never alerts. role and last_progress_at (g-115-11084) let the probe tell a Body that is ticking from one that is working. last_progress_at is the later of the Body's last claim, release, close or resume (sessions/<SID>/body-progress, written by body_progress.py) and its manifest started_at, and last_progress_kind says which. A fresh, active, claimless worker whose progress is older than worker_stall.DEFAULT_PROGRESS_STALE_MINUTES reads idle_no_progress. Empty when unreadable, and the reader leaves that Body unjudged.
-    writer: heartbeat-tick.sh (per-SID, above the IDLE state gate); body_state ALSO mirrored on transition by body-manifest.py set_state / park_body / resume_body, because a Body's last tick precedes its close; resume_body also mirrors last_progress_at in the same write
+    purpose: cross-box Body liveness carrier — {sid, agent, host, ts, body_state, role, last_progress_at, last_progress_kind} plus machine_id, main_base and harness; consulted by stranded-claim-sweep's foreign-SID grace and by worker_stall's peer-side stall probe. body_state (g-306-319) mirrors body-manifest.yaml, which a peer CANNOT read (it lives under sessions/, an owncloud_sync._EXCLUDE_DIRS walk-prune); without it a Body that closed and a Body that died between units are byte-identical to the probe. Empty string when the manifest is unreadable — the reader renders that as stale_state_unknown, which never alerts. role and last_progress_at (g-115-11084) let the probe tell a Body that is ticking from one that is working. last_progress_at is the later of the Body's last claim, release, close or resume (sessions/<SID>/body-progress, written by body_progress.py) and its manifest started_at, and last_progress_kind says which. A fresh, active, claimless worker whose progress is older than worker_stall.DEFAULT_PROGRESS_STALE_MINUTES reads idle_no_progress. Empty when unreadable, and the reader leaves that Body unjudged. blocked_until, blocked_at and blocked_kind (g-115-12841) are present ONLY while the Body's provider is refusing it, and blocked_until is the reset the provider named, blocked_at when it was recorded, blocked_kind the window (five_hour, seven_day, ...). A Body blocked on a usage limit makes no tool call, so nothing ticks ts; gates.body_hold.evaluate_carrier measures the freshness window from blocked_until instead (a record older than the last tick, unparseable, or reaching further than MAX_BLOCK_HOURS is refused). The next tick rewrites the carrier without them, which is how a Body that is working again clears the record.
+    writer: heartbeat-tick.sh (per-SID, above the IDLE state gate); body_state ALSO mirrored on transition by body-manifest.py set_state / park_body / resume_body, because a Body's last tick precedes its close; resume_body also mirrors last_progress_at in the same write; blocked_until / blocked_at / blocked_kind written by stop-failure-hook.sh through body_block_stamp.py when a turn ends on a provider usage-limit rejection (ts untouched)
     recovery_action: clear
     sync_tier: continuity
     required_when_idle: false

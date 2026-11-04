@@ -22,8 +22,9 @@ THE DECISIONS (the record, with the numbers: core/config/rationale/aspirations-s
   cannot be read is NOT an empty one: the pass stops, because a caller that read it as empty would overwrite 14 days of
   first sightings with a fresh start.
   WHAT IT MAY DELETE. Only what `composite_gc_apply` licenses. This file computes no licence of its own (guard-3925): it
-  asks the backend, and reads `gc-not-enabled` as "observe instead". Its own flag check only decides whether to touch
-  the store at all, and can only cause fewer calls, never a delete.
+  asks the backend, reads `gc-not-enabled` as "observe instead" and reports the refusal as an anomaly (the tick asks every
+  pass, and the observe pass it falls back to stamps the fleet's cadence). Its own flag check only decides whether to
+  touch the store at all, and can only cause fewer calls, never a delete.
 
 DRY BY DEFAULT (guard-1301). A pass OBSERVES: it enumerates, records first sightings and reports what would go. Deletion
 needs BOTH `apply=True` (`--apply`) AND the backend's own delete flag (OWNCLOUD_COMPOSITE_GC); either one alone deletes
@@ -48,6 +49,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import socket
 import sys
 import time
 from collections import Counter
@@ -70,7 +72,8 @@ STATE_FORMAT = 1
 
 _BACKEND_METHODS = ("composite_gc_enumerate", "composite_gc_apply", "composite_gc_restore", "composite_gc_runs",
                     "composite_gc_state_get", "composite_gc_state_put", "acquire_lock", "release_lock")
-_NOT_LICENSED = ("gc-not-enabled", "grace-below-floor")
+_NOT_LICENSED = {"gc-not-enabled": "OWNCLOUD_COMPOSITE_GC does not name this environment on this box",
+                 "grace-below-floor": "the grace window is below the floor a delete pass may use"}
 _ROUTINE_REFUSALS = {"head-moved-during-enumeration": "busy", "not-a-head": "not-yet-composite"}
 _ROUTINE_SKIPS = frozenset({"re-referenced", "gone-since-listing", "gone-since-archive", "rewritten-since-listing"})
 _NOT_FOUND = frozenset({"404", "NoSuchKey", "NotFound"})
@@ -227,7 +230,8 @@ def _locked_pass(be, path, res: dict, *, apply, now, interval_s, force, grace_s,
     try:
         be.composite_gc_state_put(path, "state", {"format": STATE_FORMAT, "store": STORE_REL, "last_pass_at": now,
                                                   "last_pass": _iso(now), "last_verdict": res["verdict"],
-                                                  "last_counts": res["counts"]})
+                                                  "last_counts": res["counts"], "last_mode": res["mode"],
+                                                  "last_apply_refused": res.get("apply_refused")})
     except Exception as exc:
         res["anomalies"].append("state-write-failed: %s" % _why(exc))
 
@@ -281,6 +285,10 @@ def _collect(be, path, res: dict, ledger: dict, stored: bool, *, apply, now, gra
     else:
         res["verdict"] = "refused: %s" % reason
         res["anomalies"].append("pass refused: %s" % reason)
+    if "apply_refused" in res:  # the tick asks every pass, so a refusal is a box that is not licensed to delete while the wiring says it should be
+        res["anomalies"].append("apply refused: %s (%s; host %s); this pass only observed, and it stamped the fleet's cadence, so no box "
+                                "deletes until the next interval" % (res["apply_refused"], _NOT_LICENSED[res["apply_refused"]],
+                                                                    socket.gethostname()))
     if res["restored"]:
         res["anomalies"].append("the pass put back %d object(s) the head named after it deleted them "
                                 "(the 412 window was met)" % len(res["restored"]))

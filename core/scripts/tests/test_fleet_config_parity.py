@@ -1231,6 +1231,77 @@ def test_healthy_fleet_with_matching_boxes_still_exits_0(monkeypatch):
     assert filed == []
 
 
+# : the two lines a reader quotes (the BOX line and the totals line) must not
+# read as a whole-fleet verdict while excluded_boxes leaves live boxes unmeasured.
+
+def _box_and_totals_lines(out):
+    lines = out.splitlines()
+    box = [l for l in lines if l.startswith("  [  BOX]")]
+    totals = [l for l in lines if l.startswith("  -> ") and " PASS / " in l]
+    assert len(box) == 1 and len(totals) == 1, (
+        "the run must print exactly one BOX line and one totals line: %r" % (out,))
+    return box[0], totals[0]
+
+
+def _run_and_read_box_lines(monkeypatch, capsys, extra, excluded=None):
+    boxes = {"self-box": _FRESH}
+    boxes.update({"peer%d-box" % i: _FRESH for i in range(4)})
+    boxes.update(extra)
+    capsys.readouterr()
+    rc, filed = _run_with_fleet(monkeypatch, set(), boxes=boxes, excluded=excluded)
+    return rc, filed, _box_and_totals_lines(capsys.readouterr().out)
+
+
+def test_excluded_and_stopped_boxes_are_recorded_apart(monkeypatch):
+    """The BOX line's arithmetic is built from these two lists. A stopped box that is
+    also excluded is the stopped one (the INFO branch order), never counted twice."""
+    bp = _bparity(monkeypatch,
+                  _fleet_plus(desk_box=_FRESH, old_box=_STALE, gone_desk=_STALE),
+                  manifest=_excluding({"desk-box": "owner workstation",
+                                       "gone-desk": "retired workstation"}))
+    assert bp["drift"] == []
+    assert bp["excluded"] == ["desk-box"], bp["excluded"]
+    assert bp["stopped"] == ["gone-desk", "old-box"], bp["stopped"]
+    ctrl = _bparity(monkeypatch, _fleet_plus())
+    assert ctrl["excluded"] == [] and ctrl["stopped"] == [], (
+        "a fleet with nothing outside the manifest must record neither: %r" % (ctrl,))
+
+
+def test_box_line_counts_the_unmeasured_boxes_when_a_live_box_is_excluded(
+        monkeypatch, capsys):
+    rc, filed, (box, _totals) = _run_and_read_box_lines(
+        monkeypatch, capsys, {"desk-box": _FRESH, "old-box": _STALE},
+        excluded={"desk-box": "owner workstation"})
+    m = re.fullmatch(
+        r"  \[  BOX\] (\d+) of (\d+) boxes have a manifest node; (\d+) are live and "
+        r"UNMEASURED by classification \(excluded_boxes\); (\d+) stopped \(read \w+\)", box)
+    assert m, "the BOX line must state the unmeasured count: %r" % (box,)
+    have, total, unmeasured, stopped = (int(g) for g in m.groups())
+    assert (have, total, unmeasured, stopped) == (5, 7, 1, 1), box
+    assert have + unmeasured + stopped == total
+    assert "every live box" not in box
+    assert rc == 0 and filed == [], "an exclusion stays rc 0 and files nothing"
+
+
+def test_totals_line_carries_the_qualifier_when_a_live_box_is_excluded(
+        monkeypatch, capsys):
+    """Positive and control run the SAME fleet, so the exclusion alone decides the
+    qualifier: the control must REACH both lines and print them unchanged, or the
+    qualifier above it could come from anything else in the run."""
+    rc, filed, (_box, totals) = _run_and_read_box_lines(
+        monkeypatch, capsys, {"desk-box": _FRESH, "old-box": _STALE},
+        excluded={"desk-box": "owner workstation"})
+    assert "NOT a whole-fleet verdict" in totals, totals
+    assert "5 PASS / 0 DRIFT / 0 UNREACHABLE" in totals, (
+        "the counts must not move: %r" % (totals,))
+    assert rc == 0 and filed == []
+    rc_c, filed_c, (box_c, totals_c) = _run_and_read_box_lines(
+        monkeypatch, capsys, {"old-box": _STALE})
+    assert box_c == "  [  BOX] every live box has a manifest node (6 boxes, read authoritative)"
+    assert totals_c == "  -> 5 PASS / 0 DRIFT / 0 UNREACHABLE  (of 5 manifest nodes)"
+    assert rc_c == 0 and filed_c == []
+
+
 def test_age_hours_returns_None_for_garbage_not_a_number():
     """The helper's own contract, unstubbed — every classification test above
     depends on it, so without this it is never executed directly."""

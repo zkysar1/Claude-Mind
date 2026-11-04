@@ -363,7 +363,7 @@
         ]
       },
       {
-        "matcher": "*",
+        "matcher": "^(?!(Bash|bash)$)",
         "hooks": [
           {
             "type": "command",

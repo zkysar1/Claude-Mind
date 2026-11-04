@@ -119,11 +119,19 @@ def select_children(hooks_obj, event, tool_name, aliases=False):
 
 def command_argv(command, project_dir):
     """The argv a child command runs as: ``$CLAUDE_PROJECT_DIR`` filled in, then split like a shell
-    would split a simple command. The same two steps the sequential harness takes."""
+    would split a simple command. The same two steps the sequential harness takes, plus the one its
+    shell takes unasked: a bare ``bash`` becomes the bash a shell would find."""
     import shlex
 
     text = command.replace("${CLAUDE_PROJECT_DIR}", project_dir).replace("$CLAUDE_PROJECT_DIR", project_dir)
-    return shlex.split(text, posix=os.name != "nt")
+    argv = shlex.split(text, posix=os.name != "nt")
+    if os.name == "nt" and argv and argv[0] == "bash":
+        # Popen(["bash", ...]) lets CreateProcess search System32 before PATH and start the WSL
+        # launcher, which can block forever (guard-580). Every registry command starts this way.
+        from _runtime_bash import BASH
+
+        argv[0] = BASH
+    return argv
 
 
 # --------------------------------------------------------------------------- builder

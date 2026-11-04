@@ -244,3 +244,129 @@ def test_retire_endpoint_upserts_a_resurrected_copy(running_daemon):
     assert rows[0]["status"] == "retired"
     assert rows[0]["goals"][0]["status"] == "skipped", "open goal auto-dispositioned on retire (g-115-2860)"
     assert _read_jsonl(world / "aspirations.jsonl") == []
+
+
+# ---------------------------------------------------------------------------
+# : the two stale-lane shapes the reconcile used to leave live.
+
+def test_a_terminal_goal_the_archive_row_lost_does_not_keep_the_lane_live(running_daemon):
+    """ORDER defect: eviction took  out of the archive row, the stale live copy
+    still carries it, and it used to read as post-archive work, so the lane stayed live
+    with a resurrected duplicate inside it."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _write_jsonl(world / "aspirations-archive.jsonl", [
+        _asp("asp-901", "completed", [_goal("g-901-18", "completed", outcome_note="done")],
+             completed_at="2026-10-25"),
+    ])
+    _write_jsonl(world / "aspirations.jsonl", [
+        _asp("asp-901", "active", [
+            _goal("g-901-17", "completed", last_modified="2026-10-17T14:51:11"),
+            _goal("g-901-18", "pending"),
+        ]),
+        _asp("asp-002", "active", [_goal("g-002-01", "pending")]),
+    ])
+
+    resp = _sweep(port)
+    assert resp["resurrected_reconciled"] == ["g-901-18"]
+    assert resp["archived_count"] == 1
+    assert [a["id"] for a in _read_jsonl(world / "aspirations.jsonl")] == ["asp-002"]
+    rows = [a for a in _read_jsonl(world / "aspirations-archive.jsonl") if a["id"] == "asp-901"]
+    assert len(rows) == 1
+    by_id = {g["id"]: g for g in rows[0]["goals"]}
+    assert set(by_id) == {"g-901-17", "g-901-18"}, "the history the live copy kept is unioned, not lost"
+    assert by_id["g-901-18"]["status"] == "completed" and by_id["g-901-18"]["outcome_note"] == "done"
+
+
+def test_a_stale_recurring_copy_adopts_its_archived_twin_and_the_live_monitor_is_untouched(running_daemon):
+    """RECURRING defect: a stale snapshot of a re-homed monitor sat live (paused) beside
+    the real monitor, because the predicate skipped every recurring copy. The sweep hands
+    the archived twin back (superseded, recurring false), archives the lane, and leaves the
+    monitor of the same goal id in the other aspiration alone. The twin is the LATER state
+    of the record, so it must survive the replace-by-id intact: nothing rolls back to the
+    stale snapshot's counters, and the re-home pointer is not lost."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    twin = _goal("g-902-18", "superseded", recurring=False, rehomed_to="asp-903",
+                 rehomed_at="2026-10-24T19:07:34", achievedCount=15,
+                 lastAchievedAt="2026-10-22T04:48:36", last_modified="2026-10-22T04:48:46",
+                 outcome_note="re-homed with its lane",
+                 disposition_reason="lane archived; monitor re-homed")
+    stale = _goal("g-902-18", "pending", recurring=True, interval_hours=64, achievedCount=14,
+                  lastAchievedAt="2026-10-19T02:53:12", last_modified="2026-10-19T02:53:21")
+    monitor = _goal("g-902-18", "pending", recurring=True, interval_hours=64, achievedCount=17,
+                    lastAchievedAt="2026-11-01T05:10:00", last_modified="2026-11-01T05:10:09")
+    _write_jsonl(world / "aspirations-archive.jsonl", [
+        _asp("asp-902", "completed", [twin, _goal("g-902-202", "completed")],
+             completed_at="2026-10-24"),
+    ])
+    _write_jsonl(world / "aspirations.jsonl", [
+        _asp("asp-902", "paused", [stale]),
+        _asp("asp-903", "active", [monitor]),
+    ])
+    monitor_before = [a for a in _read_jsonl(world / "aspirations.jsonl")
+                      if a["id"] == "asp-903"][0]
+
+    resp = _sweep(port)
+    assert resp["resurrected_reconciled"] == ["g-902-18"]
+    assert resp["archived_count"] == 1
+    live = _read_jsonl(world / "aspirations.jsonl")
+    assert [a["id"] for a in live] == ["asp-903"], "the stale lane is gone from live"
+    assert live[0] == monitor_before, "the live monitor of the same goal id is not touched"
+
+    rows = [a for a in _read_jsonl(world / "aspirations-archive.jsonl") if a["id"] == "asp-902"]
+    assert len(rows) == 1
+    by_id = {g["id"]: g for g in rows[0]["goals"]}
+    g = by_id["g-902-18"]
+    assert g["status"] == "superseded" and g["recurring"] is False
+    assert g["resurrection_reconciled_at"]
+    for key in ("rehomed_to", "rehomed_at", "achievedCount", "lastAchievedAt",
+                "last_modified", "outcome_note", "disposition_reason"):
+        assert g[key] == twin[key], f"{key}: the archived twin is the later state and must survive"
+    assert "g-902-202" in by_id, "archive-only goals survive the replace"
+
+
+def test_a_specimen_of_three_stale_lanes_sweeps_clean_and_a_real_reopen_stays(running_daemon):
+    """The shapes of the 2026-10-27 specimen in one sweep: a lane whose evicted terminal goal
+    read as post-archive work, a lane holding only a stale recurring copy, and a pristine lane.
+    A real reopen in the same file stays live, and the detector (same predicate) then reads
+    the swept store as clean."""
+    from mind_api.src.endpoints import aspirations_write as aw
+
+    project_root, port = running_daemon
+    world = project_root / "world"
+    twin = _goal("g-912-18", "superseded", recurring=False, rehomed_to="asp-913",
+                 outcome_note="re-homed")
+    _write_jsonl(world / "aspirations-archive.jsonl", [
+        _asp("asp-911", "completed", [_goal("g-911-18", "completed")], completed_at="2026-10-25"),
+        _asp("asp-912", "completed", [twin, _goal("g-912-202", "completed")],
+             completed_at="2026-10-24"),
+        _asp("asp-914", "completed", [_goal("g-914-25", "superseded")], completed_at="2026-10-20"),
+        _asp("asp-915", "completed", [_goal("g-915-01", "completed"),
+                                      _goal("g-915-02", "skipped", outcome_note="dropped")],
+             completed_at="2026-07-12"),
+    ])
+    _write_jsonl(world / "aspirations.jsonl", [
+        _asp("asp-911", "active", [_goal("g-911-17", "completed"), _goal("g-911-18", "pending")]),
+        _asp("asp-912", "paused", [_goal("g-912-18", "pending", recurring=True,
+                                         last_modified="2026-10-19T02:53:21")]),
+        _asp("asp-913", "active", [_goal("g-912-18", "pending", recurring=True,
+                                         last_modified="2026-11-01T05:10:09")]),
+        _asp("asp-914", "active", [_goal("g-914-25", "pending")]),
+        _asp("asp-915", "active", [_goal("g-915-02", "pending"),
+                                   _goal("g-915-36", "pending", created_at="2026-07-15T23:00:57")]),
+    ])
+    assert len(aw._resurrection.find_resurrected(
+        _read_jsonl(world / "aspirations.jsonl"),
+        _read_jsonl(world / "aspirations-archive.jsonl"))) == 4, "the specimen is detected before the sweep"
+
+    resp = _sweep(port)
+    assert sorted(resp["resurrected_reconciled"]) == ["g-911-18", "g-912-18", "g-914-25", "g-915-02"]
+    assert resp["archived_count"] == 3
+
+    live = _read_jsonl(world / "aspirations.jsonl")
+    assert sorted(a["id"] for a in live) == ["asp-913", "asp-915"], "no stale lane is left live"
+    archive = _read_jsonl(world / "aspirations-archive.jsonl")
+    for aid in ("asp-911", "asp-912", "asp-914", "asp-915"):
+        assert len([a for a in archive if a["id"] == aid]) == 1, f"one archive row for {aid}"
+    assert aw._resurrection.find_resurrected(live, archive) == [], "the detector reads the swept store clean"

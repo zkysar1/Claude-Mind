@@ -242,6 +242,72 @@ def test_digest_survives_disproof_gate_when_a_quoted_description_has_a_marker(tm
         "swallowed the gate itself, not just the quotation")
 
 
+@pytest.mark.parametrize("kind, text", [
+    ("title", "Fix: the delete screen says 'Permanently deletes your sample data'"),
+    ("title", "Fix: the delete screen says\n'Permanently deletes your sample data'"),
+    ("scope", "approve the plan to permanently retire the legacy export"),
+    ("detector", "Detector: fleet-wide scan stalled"),
+], ids=["title", "title-over-two-lines", "needs-line", "detector-title"])
+def test_digest_survives_disproof_gate_when_goal_derived_text_has_a_marker(kind, text):
+    """A goal TITLE, NEEDS line or detector-finding title carrying a marker must ship.
+
+    g-353-278: only the description and the human_blocked defer text carried the
+    `> ` prefix that finding-disproof-gate strips under --fenced-quotes, so a
+    marker in any goal title (or in the user_leg_scope line, or a detector
+    finding's title) was read as the agent's own assertion and the gate refused
+    the WHOLE digest. Delivery is one digest per batch and no schedule marker is
+    written on failure, so one such title wedged the owner's fixed-schedule
+    channel and retried identically every sweep (rb-6388: the same mechanism one
+    slice further out than g-115-4594).
+
+    The two-line title is the quiet case: a newline inside a title would end the
+    quoted line and leave the rest of it unquoted, so the renderer folds
+    whitespace the way it already does for the description.
+
+    Pinned end-to-end against the REAL gate, with a mutation control: the same
+    body with the quote prefixes stripped MUST be refused, otherwise a pass here
+    could mean the gate stopped gating (guard-355, rb-462).
+    """
+    mod = _load_module()
+    goal = _goal("g-marked", 100)
+    detector = []
+    if kind == "title":
+        goal["title"] = text
+    elif kind == "scope":
+        goal["user_leg_scope"] = text
+    else:
+        detector = [{"finding_id": "g-found", "title": text, "open_hours": 50.0,
+                     "subject_found": False, "subject_id": "g-subject"}]
+    body = mod._compose_digest_body(
+        [({"aspiration_id": "asp-1"}, goal, 100.0, "blocked_since")], 48.0)
+    if detector:
+        body += "\n" + "\n".join(mod._compose_detector_section(detector))
+
+    # The owner still reads the text as written: nothing dropped, clipped or
+    # paraphrased (whitespace is folded, exactly as the description's is).
+    assert "1. [g-marked]" in body
+    assert " ".join(text.split()) in body, \
+        "the %s text must reach the owner verbatim: %s" % (kind, body)
+
+    gate = SCRIPT_DIR / "finding-disproof-gate.py"
+    run = subprocess.run([sys.executable, str(gate), "--claim", body,
+                          "--fenced-quotes", "--json"],
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, (
+        "digest was REFUSED by finding-disproof-gate on goal-derived %s text — "
+        "one marked line wedges the escalation lane for every goal (g-353-278): %s"
+        % (kind, run.stderr))
+
+    unfenced = "\n".join(ln.replace("> ", "", 1) if ln.lstrip().startswith(">") else ln
+                         for ln in body.splitlines())
+    mutated = subprocess.run(
+        [sys.executable, str(gate), "--claim", unfenced, "--json"],
+        capture_output=True, text=True, timeout=60)
+    assert mutated.returncode == 1, (
+        "the %s text passes even with its quote prefix stripped, so it never "
+        "carried the marker and this case proves nothing" % kind)
+
+
 # ═══ skip lanes ═══
 
 
@@ -1129,8 +1195,9 @@ def test_withheld_text_notice_names_a_retrieval_the_reader_can_perform(tmp_path)
     The notice used to read "read the full goal by id above" — an instruction
     to query a JSONL store the owner has no access to and no reason to learn.
     For its actual reader that reported a loss and offered no way to undo it.
-    The footer's reply-to-close contract already makes this email the
-    interface, so the recoverable route is the one the reader is holding.
+    The footer already invites a reply to the agent, so this email is an
+    interface to the fleet and the recoverable route is the one the reader
+    is holding.
 
     This does NOT assert the budget — outcome 4 of g-115-9895 forbids raising
     it as the remedy, and a test that pinned a number would invite exactly
@@ -1147,3 +1214,110 @@ def test_withheld_text_notice_names_a_retrieval_the_reader_can_perform(tmp_path)
         "the notice does not name a retrieval the email's reader can perform"
     assert "read the full goal by id" not in body, \
         "still instructing the owner to query the goal store"
+
+
+# ═══ reply-to-close is retired (, guard-5063) ═══
+#
+# The owner rejected reply-to-close permanently on 2026-08-25: inbound mail may
+# FILE a goal and must never CLOSE one. The footer kept advertising the opposite
+# after that decision, because a "do not build" guardrail never reached code that
+# was already live. These tests pin the ABSENCE of the offer in every body this
+# script composes. The pre-retirement footer is carried below as a positive
+# control: an absence check that has never been shown to fire on the text it
+# forbids proves nothing (a footer that vanished would pass it too).
+
+_PRE_RETIREMENT_FOOTER = (
+    "TO CLOSE AN ITEM FROM THIS EMAIL, just reply to it. One item per reply:\n"
+    "\n"
+    "   Reply  done         — it is finished. The item closes and stops\n"
+    "                         appearing on this list.\n"
+    "   Reply  not needed   — you are not needed on it. Your leg is dropped and\n"
+    "                         the agent carries on; if the item was yours alone,\n"
+    "                         it closes instead.\n"
+    "\n"
+    "Say which item by typing its goal id (the [g-...] shown above), or by\n"
+    "quoting just that one line of this email. If you quote the whole email we\n"
+    "cannot tell which item you mean, so nothing happens and you get a one-line\n"
+    "reply saying so. Anything we do not recognise is answered, never guessed at.\n"
+    "\n"
+    "Replies are acted on only from your own address, and replying twice to the\n"
+    "same message changes nothing the second time. A `done` is taken at your\n"
+    "word — we do not re-check the work behind it.\n"
+)
+
+_REPLY_WORD = re.compile(r"\brepl(?:y|ies|ying|ied)\b", re.I)
+_BARE_VERB = re.compile(r"\b(?:done|not needed)\b", re.I)
+_STATE_CHANGE = re.compile(r"\b(?:clos\w*|complet\w*|unassign\w*)\b", re.I)
+
+
+def _reply_to_close_offers(text):
+    """Sentences of `text` that offer a reply as a way to close, complete or drop.
+
+    A sentence offers it when it names a reply AND either a bare verb ("done",
+    "not needed") or a state change (close, complete, unassign). Quoted goal text
+    (`> ` lines) is exempt for the reason the disproof gate exempts it: it is the
+    goal's own prose, and a goal may legitimately be ABOUT this very retirement.
+    Paragraphs are flattened first because the footer wraps one sentence over
+    several lines.
+    """
+    authored = "\n".join(ln for ln in text.splitlines()
+                         if not ln.lstrip().startswith(">"))
+    hits = []
+    for para in re.split(r"\n\s*\n", authored):
+        flat = " ".join(para.split())
+        for sentence in re.split(r"(?<=[.!?:])\s+", flat):
+            if _REPLY_WORD.search(sentence) and (
+                    _BARE_VERB.search(sentence) or _STATE_CHANGE.search(sentence)):
+                hits.append(sentence)
+    return hits
+
+
+def test_offer_detector_fires_on_the_pre_retirement_footer():
+    """Positive control: the detector must flag the text this goal removed."""
+    hits = _reply_to_close_offers(_PRE_RETIREMENT_FOOTER)
+    assert len(hits) >= 2, "detector missed the pre-retirement footer: %r" % hits
+    assert any("just reply to it" in h for h in hits), hits
+    assert any(h.startswith("Reply done") for h in hits), hits
+
+
+def test_offer_detector_skips_quoted_goal_text():
+    quoted = "   > Retire the footer that says: reply done to close this item."
+    assert _reply_to_close_offers(quoted) == []
+
+
+def test_digest_footer_makes_no_reply_to_close_offer(tmp_path):
+    """No body this script composes asks for 'done' / 'not needed' or says a reply closes.
+
+    Covers every branch that renders reply wording: a joint goal with a recorded
+    scope, a user-only goal without one, a human_blocked defer past the clip
+    budget (its own withheld-text notice), and a description past the budget.
+    The all-clear is checked as well, since it is the other body this script sends.
+    """
+    mod = _load_module()
+    scoped = _goal("g-scoped", 120)
+    scoped["user_leg_scope"] = "credential-grant"
+    bare = _goal("g-bare", 100, participants=("user",))
+    deferred = _goal("g-deferred", 90)
+    deferred["defer_reason"] = "human_blocked: " + "y" * 600
+    long_desc = _goal("g-long-desc", 80)
+    long_desc["description"] = "x" * 5000
+    batch = [({"aspiration_id": "asp-1"}, g, age, "blocked_since")
+             for g, age in ((scoped, 120.0), (bare, 100.0),
+                            (deferred, 90.0), (long_desc, 80.0))]
+
+    digest = mod._compose_digest_body(batch, 72.0)
+    all_clear = mod._compose_all_clear_body(72.0)
+
+    for label, body in (("digest", digest), ("all-clear", all_clear)):
+        assert _reply_to_close_offers(body) == [], (
+            "the %s still offers reply-to-close, which the owner rejected "
+            "permanently on 2026-08-25 (guard-5063):\n%s"
+            % (label, "\n".join(_reply_to_close_offers(body))))
+        for retired in ("TO CLOSE AN ITEM", "Reply  done", "Reply  not needed"):
+            assert retired not in body, "%s carries retired wording %r" % (label, retired)
+
+    # The absence check must not pass on an empty footer: the replacement text is
+    # present, and the withheld-text notices that remain still offer a reply.
+    assert "TELL THE AGENT" in digest, "the replacement footer is missing"
+    assert "Reply asking for the full text of g-long-desc" in digest
+    assert "Reply asking for the full text of g-deferred" in digest

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
 import sys
 import time
 import types
@@ -350,9 +351,13 @@ def test_apply_without_the_backends_flag_observes_instead(s3, tmp_path, writer_o
     runner.run_pass(w.be, w.p, now=t0)
     res = runner.run_pass(w.be, w.p, apply=True, now=t0 + GRACE + 10)
     assert res["mode"] == "apply" and res["apply_refused"] == "gc-not-enabled" and res["verdict"] == "observed"
-    assert res["deleted"] == [] and res["would_delete"] == 1 and res["anomalies"] == []
+    assert res["deleted"] == [] and res["would_delete"] == 1
+    assert len(res["anomalies"]) == 1 and res["anomalies"][0].startswith("apply refused: gc-not-enabled (")  # : this was silent
+    assert res["post"]["severity"] == "anomaly" and res["anomalies"][0] in res["post"]["body"]
     assert [c for c in w.tap.calls if c[0] == "delete_object"] == [] and _present(w, w.orphan)
     assert _doc(w, "ledger")["ledger"][w.orphan] == pytest.approx(t0)  # the sighting was still recorded
+    state = _doc(w, "state")  # the shared document says apply was asked for and declined, not only 'observed'
+    assert (state["last_verdict"], state["last_mode"], state["last_apply_refused"]) == ("observed", "apply", "gc-not-enabled")
 
 
 # ---- 3. apply with both licences --------------------------------------------------------------------
@@ -811,7 +816,47 @@ def test_apply_refused_by_the_backend_falls_back_to_one_observe(writer_on):
     be = _FakeBe(apply_result=_applied("gc-not-enabled"), enum_results=[_enum(_plan(delete=["a"]))])
     res = runner.run_pass(be, PATH, apply=True, now=NOW_I)
     assert (be.apply_calls, be.enum_calls) == (1, 1) and res["apply_refused"] == "gc-not-enabled"
-    assert res["verdict"] == "observed" and res["would_delete"] == 1 and res["anomalies"] == []
+    assert res["verdict"] == "observed" and res["would_delete"] == 1 and len(res["anomalies"]) == 1
+
+
+@pytest.mark.parametrize("reason", sorted(runner._NOT_LICENSED))
+def test_a_declined_apply_is_an_anomaly_that_names_the_reason_and_the_box_and_the_post_carries_it(writer_on, reason):
+    """ (zeta's item 5): the fall-back to observe left `anomalies` empty, so build_post said nothing and a box without
+    the delete flag spent the fleet's cadence stamp in silence. Measured in the four reducer boxes' tick logs, 2026-10-04 to
+    2026-11-03: one such pass in 608 apply passes (a box right after the tick began asking), its log line carrying `post: null`."""
+    be = _FakeBe(apply_result=_applied(reason), enum_results=[_enum()])
+    res = runner.run_pass(be, PATH, apply=True, now=NOW_I)
+    line = "apply refused: %s (%s; host %s); " % (reason, runner._NOT_LICENSED[reason], socket.gethostname())
+    assert len(res["anomalies"]) == 1 and res["anomalies"][0].startswith(line)
+    assert res["verdict"] == "observed" and res["post"]["severity"] == "anomaly" and res["anomalies"][0] in res["post"]["body"]
+
+
+def test_a_licensed_apply_and_a_plain_observe_report_no_refusal(writer_on):
+    """The control for the pin above: the anomaly belongs to the refusal and to nothing else."""
+    res = runner.run_pass(_FakeBe(apply_result=_applied(None, plan=_plan(), run_id="R", deleted=["a"])), PATH, apply=True, now=NOW_I)
+    assert res["verdict"] == "applied" and "apply_refused" not in res and res["anomalies"] == []
+    res = runner.run_pass(_FakeBe(enum_results=[_enum()]), PATH, now=NOW_I)
+    assert res["verdict"] == "observed" and "apply_refused" not in res and res["anomalies"] == [] and res["post"] is None
+
+
+def test_a_refusal_repeated_across_head_moved_retries_is_reported_once(writer_on):
+    moved = _plan(refused=["head-moved-during-enumeration"])
+    be = _FakeBe(apply_result=_applied("gc-not-enabled"), enum_results=[_enum(moved), _enum(moved), _enum()])
+    res = runner.run_pass(be, PATH, apply=True, now=NOW_I, sleep=lambda s: None)
+    assert (be.apply_calls, res["attempts"], res["verdict"]) == (3, 3, "observed")
+    assert len(res["anomalies"]) == 1 and res["anomalies"][0].startswith("apply refused: gc-not-enabled (")
+
+
+def test_the_state_document_records_the_requested_mode_and_the_refusal(writer_on):
+    runs = [(_FakeBe(apply_result=_applied("gc-not-enabled"), enum_results=[_enum()]), True),
+            (_FakeBe(apply_result=_applied(None, plan=_plan(), run_id="R", deleted=["a"])), True),
+            (_FakeBe(enum_results=[_enum()]), False)]
+    got = []
+    for be, apply in runs:
+        runner.run_pass(be, PATH, apply=apply, now=NOW_I)
+        st = dict(be.puts)["state"]
+        got.append((st["last_verdict"], st["last_mode"], st["last_apply_refused"]))
+    assert got == [("observed", "apply", "gc-not-enabled"), ("applied", "apply", None), ("observed", "observe", None)]
 
 
 def test_an_exception_in_the_pass_is_an_anomaly_that_still_stamps_and_releases(writer_on):
@@ -887,6 +932,20 @@ def test_main_exits_one_on_an_anomaly_and_two_on_a_setup_failure(s3, tmp_path, m
     monkeypatch.setattr(storage_backend, "get_backend", broken)
     assert runner.main([]) == 2
     assert json.loads(capsys.readouterr().out)["verdict"] == "setup-failed"
+
+
+def test_main_exits_one_and_names_the_refusal_when_apply_is_declined(s3, tmp_path, monkeypatch, capsys, writer_on):
+    import _paths  # noqa: PLC0415
+    import storage_backend  # noqa: PLC0415
+    w = _world(tmp_path, s3)
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: w.be)
+    monkeypatch.setattr(_paths, "WORLD_DIR", tmp_path / "world")
+    assert runner.main(["--apply"]) == 1  # the delete flag does not name this environment: declined, observed, reported
+    out = json.loads(capsys.readouterr().out)
+    assert out["verdict"] == "observed" and out["apply_refused"] == "gc-not-enabled" and out["post"]["severity"] == "anomaly"
+    monkeypatch.setenv(comp.GC_FLAG_ENV, ENV_ID)  # the control: the same call with the licence is clean
+    assert runner.main(["--apply", "--force"]) == 0
+    assert "apply_refused" not in json.loads(capsys.readouterr().out)
 
 
 def test_main_apply_flag_reaches_run_pass(monkeypatch, capsys, writer_on):

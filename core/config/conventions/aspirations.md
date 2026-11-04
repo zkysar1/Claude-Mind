@@ -347,9 +347,11 @@ Finding 5: decentralized teams mitigate stragglers via dynamic work reallocation
 **A worker Body that is still working its goal keeps it past the timeout (g-375-42).** A
 sibling Body's claim does not expire while ALL of these hold: its per-SID
 `in_flight_bodies` row names the goal and has a readable `claimed_at`, and its own
-body-heartbeat carrier (`session/body-heartbeat-<SID>.json`) is at most 100 min old and
-not in a closed state. The selector skips such a goal and the claim endpoint refuses its
-take-over, on ONE predicate: `core/scripts/gates/body_hold.py`. Any failed condition (no
+body-heartbeat carrier (`session/body-heartbeat-<SID>.json`) is at most 100 min old (or, for
+a Body its provider is refusing, whose carrier records the reset it named, that reset is at
+most 100 min behind now: g-115-12841) and not in a closed state. The selector skips such a
+goal and the claim endpoint refuses its take-over, on ONE predicate:
+`core/scripts/gates/body_hold.py`. Any failed condition (no
 row, no carrier, a stale or closed carrier) lets the claim expire exactly as above. The
 expiry is aimed at dead sessions; a live Body on a 6-17 h goal is not a straggler.
 
@@ -449,7 +451,7 @@ When `goal-selector.sh` selects a goal, its output includes `"source": "world"` 
   - These guards prevent post-autocompact narrative fabrication from archiving aspirations before their goals are actually done.
 - **Resurrection reconcile (data layer enforced, 2026-08-16 — rb-8064 / guard-4066):**
   - The live store's own-cloud merge (`coordination_merge.merge_aspirations`) is a UNION by aspiration id, so a record removed from the live file by complete/retire/sweep comes back PRISTINE from any box still holding it (goals `pending`, no `outcome_note`, no `last_modified`). Measured 9 of 29 live aspirations also present in the archive; 8 were resurrected retirements (7 cross-world `asp-xw-*` stubs).
-  - `aspirations-archive.sh` (sweep) runs the reconcile FIRST: a live goal the archive already holds terminal, while the live copy is non-terminal, unclaimed and not modified after the archive's `retired_at`/`completed_at`, gets the archive's disposition back (status + outcome fields, stamped `resurrection_reconciled_at`); when nothing post-dates the archive the aspiration is re-archived by the same sweep. A live goal the archive never saw, a claim, or a newer `last_modified` is post-archive work and keeps the aspiration live untouched. Predicate SSOT: `core/scripts/_aspirations_resurrection.py`; read-only detector: `core/scripts/aspirations-resurrection-scan.py` (verify-learning `no-resurrected-aspiration-live`).
+  - `aspirations-archive.sh` (sweep) runs the reconcile FIRST: a live goal the archive already holds terminal, while the live copy is non-terminal, unclaimed and not modified after the archive's `retired_at`/`completed_at`, gets the archive's disposition back (status + outcome fields, stamped `resurrection_reconciled_at`); when nothing post-dates the archive the aspiration is re-archived by the same sweep. A recurring stale copy is judged by the same test but applied differently: it is not pristine (its streak and schedule fields went stale on their own), so it adopts the archived twin whole with `recurring` forced false, because a copy left recurring would trip the sweep's recurring-goal recovery (above) and un-archive the lane (g-115-13424). A live goal that is already terminal is settled history and never counts as post-archive work, even when eviction removed it from the archive row. A live non-terminal goal the archive never saw, a claim, or a newer `last_modified` is post-archive work and keeps the aspiration live untouched. Predicate SSOT: `core/scripts/_aspirations_resurrection.py`; read-only detector: `core/scripts/aspirations-resurrection-scan.py` (verify-learning `no-resurrected-aspiration-live`).
   - "Append-only" above means records are never DROPPED from the archive; a row IS replaced by id when its aspiration is archived again, and that replace UNIONS goals (`_archive_replace_row`) — the archive is the last home of a terminal goal record (eviction re-homes nothing), and a resurrected snapshot can carry fewer goals than the row it supersedes. `complete`, `complete-intent` and `retire` upsert (never append a second row for an id).
 
 ## Intent-Satisfied Closure

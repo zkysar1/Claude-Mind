@@ -54,7 +54,7 @@ SOURCE=$(printf '%s' "$STDIN_JSON" | python3 -c "import sys,json; print(json.loa
 # The 3-signal delete predicate lives in cleanup-stale-bindings.sh, shared
 # with stop-hook.sh. See that script for the full predicate + the
 # 2026-05-12 spurious-delete trace that motivated the 3-signal design.
-bash "$(dirname "$0")/cleanup-stale-bindings.sh" 2>/dev/null || true
+CLEANUP_STALE_CALLER=session-save-id.sh CLEANUP_STALE_CALLER_SID="$SID" bash "$(dirname "$0")/cleanup-stale-bindings.sh" 2>/dev/null || true
 
 # --- Stale compact-pending cleanup ---
 # Mirrors the .active-agent stale-cleanup above. Closes the fail-open residual

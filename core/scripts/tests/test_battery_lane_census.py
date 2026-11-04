@@ -9,6 +9,7 @@ the way the battery counts it (a count can be present and wrong).
 import importlib.util
 import itertools
 import json
+import platform
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,8 +44,10 @@ def _drop(name, n=1):
     return {"name": name, "phase": "0.5k", "reason": reason, "consecutive": n}
 
 
-def _row(drops=(), kills=(), meter=(), other_blind=(), lane_ms=True, mode="apply", executed=None):
-    """One end row. `drops` is names or (name, consecutive); every lane not named ran clean."""
+def _row(drops=(), kills=(), meter=(), other_blind=(), lane_ms=True, mode="apply", executed=None,
+         rule=None, box=None):
+    """One end row. `drops` is names or (name, consecutive); every lane not named ran clean.
+    `rule` is the row's `start_rule`, `box` its (host, kernel); both absent is a row from the older code."""
     drops = [(d, 1) if isinstance(d, str) else d for d in drops]
     gone = {n for n, _ in drops} | set(kills) | set(meter) | set(other_blind)
     ran = [n for n in EST if n not in gone] if executed is None else list(executed)
@@ -58,6 +61,10 @@ def _row(drops=(), kills=(), meter=(), other_blind=(), lane_ms=True, mode="apply
     if lane_ms:
         row["lane_ms"] = {x: 1000 for x in ran}
         row["lane_ms"].update({k: 9000 for k in kills})
+    if rule is not None:
+        row["start_rule"] = rule
+    if box is not None:
+        row["host"], row["kernel"] = box
     return row
 
 
@@ -226,10 +233,42 @@ def test_populations_merge_by_adding_and_the_means_come_from_the_sums():
     b = census.population([_facts(drops=["quick-a"], kills=["slow-a"])])
     m = census.merge_populations([a, b])
     assert m == {"runs": 3, "quick_drop_runs": 2, "quick_dropped": 3, "executed": 26,
-                 "kill_runs": 1, "kill_with_drop_runs": 1}
+                 "kill_runs": 1, "kill_with_drop_runs": 1, "collapsed_runs": 3,
+                 "reclaim_ran:reclaim-defer-audit": 3, "reclaim_ran:reclaim-user-participant-audit": 3,
+                 "reclaim_ran:human-blocked-defer-join": 3}
     line = census._pop_line(m)
     assert "mean quick lanes dropped per dropping run 1.5" in line and "mean lanes executed 8.7" in line
     assert "0 runs" in census._pop_line(census.population([]))
+
+
+# --- the collapsed runs and the reclaim lanes () -------------------------------
+
+def _facts_ran(n, reclaim=RECLAIM, **kw):
+    """One row that executed n lanes: the reclaim lanes named in `reclaim`, then filler names the
+    registry does not hold (the census counts executed names, it does not look them up)."""
+    return _facts(executed=list(reclaim) + ["lane-%d" % i for i in range(n - len(reclaim))], **kw)
+
+
+def test_a_collapsed_run_is_one_that_executed_fewer_than_thirty_lanes():
+    pop = census.population([_facts_ran(n) for n in (29, 30, 31, 12)])
+    assert pop["runs"] == 4 and pop["collapsed_runs"] == 2   # 29 and 12; 30 is not under 30
+
+
+def test_each_reclaim_lane_is_counted_by_the_runs_it_executed_in():
+    pop = census.population([_facts(drops=["reclaim-defer-audit"]),
+                             _facts(meter=["reclaim-defer-audit", "human-blocked-defer-join"]), _facts()])
+    assert pop["reclaim_ran:reclaim-defer-audit"] == 1
+    assert pop["reclaim_ran:reclaim-user-participant-audit"] == 3
+    assert pop["reclaim_ran:human-blocked-defer-join"] == 2
+
+
+def test_the_population_line_gives_the_collapsed_runs_and_the_reclaim_runs_with_their_shares():
+    rows = [_facts_ran(44), _facts_ran(41), _facts_ran(22, reclaim=RECLAIM[1:]), _facts_ran(45)]
+    line = census._pop_line(census.population(rows))
+    assert "collapsed (under 30 lanes executed) in 1 runs (25%)" in line
+    assert "reclaim lanes executed in 3/4/4 of 4 runs (75%/100%/100%)" in line
+    empty = census._pop_line(census.population([]))   # no runs: a share is "-", never a division by zero
+    assert "collapsed (under 30 lanes executed) in 0 runs (-)" in empty and "of 0 runs (-/-/-)" in empty
 
 
 def test_lane_outcomes_keep_finished_killed_and_dropped_apart():
@@ -354,3 +393,169 @@ def test_a_failed_backend_read_is_an_error_never_an_empty_log(monkeypatch):
                         lambda argv, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b"no such key"))
     with pytest.raises(OSError, match="no such key"):
         census.read_agent_log("alpha")
+
+
+# --- the start rule () ---------------------------------------------------------
+# A row written by the measured-need start rule carries `start_rule`, `host` and `kernel`. The census
+# selects those rows, judges their first and last windows against the successor goal's thresholds, and
+# names the box that wrote them.
+
+RULE = "rule-a"
+BOX = ("box-a", "k1")
+FIVE_METER = list(RECLAIM) + ["mid", "slow-b"]   # half the ten lanes dropped by the meter: a meter-bound row
+
+
+def _ruled(rule=RULE, box=BOX, **kw):
+    return _row(rule=rule, box=box, **kw)
+
+
+def _agent(rows, rule=RULE):
+    return census.census_agent("x", _log(rows), EST, 24, rule=rule)
+
+
+def _registry_rows(n, rule=None, box=None):
+    """Rows that account for the REAL registry, so the command line (which reads the battery's own
+    lane table) classes them budget-bound."""
+    names = [lane["name"] for lane in battery.LANES]
+    return [_row(executed=names, rule=rule, box=box) for _ in range(n)]
+
+
+def test_the_start_rule_comes_from_the_battery_module_and_is_not_blank():
+    assert census.load_start_rule() == battery._START_RULE
+    assert battery._START_RULE
+
+
+def test_a_row_the_battery_wrote_itself_is_found_by_the_selector_and_names_its_box(tmp_path, capsys):
+    """The positive control is the PRODUCER (guard-6323): one real run() against a throwaway agent dir,
+    read back by the census, so the keys the census reads cannot drift from the keys the battery writes."""
+    agent = tmp_path / "alpha"
+    (agent / "session").mkdir(parents=True)
+    battery.run(as_json=True, apply=True, runner=lambda argv, timeout: (0, "", None, ""), jobs=1,
+                env={"MIND_AGENT_DIR": str(agent)})
+    capsys.readouterr()
+    text = (agent / "session" / "precheck-drops.jsonl").read_text(encoding="utf-8")
+    est, window = census.load_battery_contract()
+    c = census.census_agent("alpha", text, est, window, 6, rule=census.load_start_rule())
+    assert c["rule"]["rows"] == 1 and c["rule"]["rows_by_class"] == {"budget-bound": 1}
+    assert c["start_rule_values"] == {battery._START_RULE: 1}
+    [box] = c["boxes"]
+    assert (box["host"], box["kernel"]) == (platform.node(), platform.release())
+    assert box["host"] and box["kernel"]
+
+
+def test_rows_are_selected_by_their_start_rule_and_every_other_row_is_counted_not_judged():
+    rows = [_row() for _ in range(3)]   # the older code: lane_ms, no start_rule
+    rows += [_ruled() for _ in range(6)] + [_ruled(meter=FIVE_METER)] + [_ruled(rule="rule-b")]
+    c = _agent(rows)
+    assert c["start_rule_values"] == {"(absent)": 3, RULE: 7, "rule-b": 1}
+    assert c["rule"]["rows"] == 7 and c["rule"]["rows_by_class"] == {"budget-bound": 6, "meter-bound": 1}
+    assert c["rule"]["first"]["decided"] is True and c["rule"]["first"]["rows"] == 6
+    assert c["rule"]["after"]["runs"] == 6
+    assert _agent(rows, "rule-b")["rule"]["rows"] == 1
+    assert _agent(rows, None)["rule"] is None
+
+
+def test_a_short_rule_window_is_undecided_and_never_a_verdict_on_what_is_left():
+    rows = [_ruled() for _ in range(5)] + [_ruled(meter=FIVE_METER) for _ in range(3)]
+    w = _agent(rows)["rule"]["first"]
+    assert w["decided"] is False and census._verdict(w, census.RULE_LABELS) == "UNDECIDED (5 of 6 rows)"
+    assert _agent(rows + [_ruled()])["rule"]["first"]["decided"] is True   # control: a sixth BUDGET-BOUND row decides
+
+
+def test_the_rule_windows_allow_one_kill_beside_a_drop_where_the_older_windows_allow_none():
+    clean = [_ruled() for _ in range(7)]
+    one = _agent(clean + [_ruled(kills=["slow-a"], drops=[("quick-a", 1)])])
+    assert one["rule"]["first"]["kill_with_drop_rows"] == 0 and one["rule"]["first"]["outcome2"] is True
+    assert one["rule"]["last"]["kill_with_drop_rows"] == 1 and one["rule"]["last"]["outcome2"] is True
+    assert (one["rule"]["last"]["kill_rows_allowed"], one["last"]["kill_rows_allowed"]) == (1, 0)
+    assert one["last"]["outcome2"] is False   # the older window over the same rows allows none
+    two = _agent(clean + [_ruled(kills=["slow-a"], drops=[("quick-a", 1)]),
+                          _ruled(kills=["slow-b"], drops=[("quick-b", 1)])])
+    assert two["rule"]["last"]["kill_with_drop_rows"] == 2 and two["rule"]["last"]["outcome2"] is False
+    assert two["rule"]["first"]["outcome2"] is True
+    first_hit = _ruled(kills=["slow-a"], drops=[("quick-a", 1)])   # built before the clean rows: it sorts first by ts
+    early = _agent([first_hit] + [_ruled() for _ in range(7)])
+    assert early["rule"]["first"]["kill_with_drop_rows"] == 1 and early["rule"]["first"]["outcome2"] is True
+    assert early["rule"]["last"]["kill_with_drop_rows"] == 0
+
+
+def test_the_rule_windows_are_labelled_by_what_they_measure_and_the_older_ones_keep_their_numbers():
+    rows = [_facts() for _ in range(6)]
+    allowed_one = census._verdict(census.judge_window(rows, 6, kill_rows_allowed=1), census.RULE_LABELS)
+    assert allowed_one.startswith("quick+reclaim lanes PASS") and "deadline kills+consecutive counts PASS" in allowed_one
+    assert "need <= 1; rows with a consecutive-count defect" in allowed_one
+    older = census._verdict(census.judge_window(rows, 6))
+    assert older.startswith("outcome 1 PASS") and "; outcome 2 PASS" in older
+    assert "need <= 0; rows with a consecutive-count defect" in older
+
+
+def test_the_rule_recompute_covers_the_rules_budget_bound_rows_only():
+    rows = [_row(drops=[("quick-a", 5)]),                         # the older code, a wrong count
+            _ruled(meter=FIVE_METER, drops=[("slow-a", 7)]),      # the rule, meter-bound: counted, not judged
+            _ruled(drops=[("quick-b", 1)]),                       # the rule, budget-bound, right
+            _ruled(drops=[("quick-b", 9)])]                       # the rule, budget-bound, wrong: it is the 2nd in a row
+    c = _agent(rows)
+    assert (c["consecutive_checked"], len(c["consecutive_mismatches"])) == (4, 3)
+    assert (c["rule"]["consecutive_checked"], len(c["rule"]["consecutive_mismatches"])) == (2, 1)
+    [bad] = c["rule"]["consecutive_mismatches"]
+    assert (bad["lane"], bad["recorded"], bad["recomputed"]) == ("quick-b", 9, 2)
+
+
+def test_the_boxes_that_wrote_the_rows_are_counted_beside_the_rows_from_before_the_field():
+    rows = [_row(), _row(), _ruled(), _ruled(), _ruled(box=("box-a", "k2")), _ruled(box=("box-b", "k1"))]
+    c = _agent(rows)
+    assert [(b["host"], b["kernel"], b["rows"]) for b in c["boxes"]] == [
+        (None, None, 2), ("box-a", "k1", 2), ("box-a", "k2", 1), ("box-b", "k1", 1)]
+    assert (c["boxes"][1]["first"], c["boxes"][1]["last"]) == (rows[2]["checked_at"], rows[3]["checked_at"])
+
+
+def test_the_rules_budget_bound_rows_are_counted_per_box_and_the_boxes_add_up_to_the_pool():
+    wide = ["lane-%d" % i for i in range(31)]   # not collapsed
+    narrow = list(EST)                          # collapsed: 10 lanes executed
+    rows = [_ruled(executed=wide) for _ in range(3)] + [_ruled(executed=narrow)]
+    rows += [_ruled(box=("box-b", "k2"), executed=narrow) for _ in range(2)] + [_ruled(box=None, executed=narrow)]
+    rows += [_ruled(meter=FIVE_METER, box=("box-b", "k2"))]   # meter-bound: in no box's population
+    r = _agent(rows)["rule"]
+    assert [(b["host"], b["kernel"], b["after"]["runs"], b["after"]["collapsed_runs"]) for b in r["after_by_box"]] == [
+        ("box-a", "k1", 4, 1), ("box-b", "k2", 2, 2), (None, None, 1, 1)]
+    assert census.merge_populations([b["after"] for b in r["after_by_box"]]) == r["after"]
+    out = census.render_rule(r)
+    assert any(l.startswith("   BOX box-a k1: 4 runs;") and "collapsed (under 30 lanes executed) in 1 runs (25%)" in l for l in out)
+    assert any(l.startswith("   BOX box-b k2: 2 runs;") for l in out)
+    assert any(l.startswith("   BOX no host recorded -: 1 runs;") for l in out)
+
+
+def test_main_judges_the_batterys_own_start_rule_by_default_and_prints_the_box_beside_the_rows(tmp_path, capsys):
+    one, two = tmp_path / "one.jsonl", tmp_path / "two.jsonl"
+    one.write_text(_log(_registry_rows(2) + _registry_rows(7, battery._START_RULE, ("box-a", "k1"))), encoding="utf-8")
+    two.write_text(_log(_registry_rows(7, battery._START_RULE, ("box-b", "k2"))), encoding="utf-8")
+    assert census.main(["--file", str(one), "--file", str(two)]) == 0
+    out = capsys.readouterr().out
+    assert "start rule judged: %r" % battery._START_RULE in out
+    assert "START RULE %r: 7 apply rows carry it" % battery._START_RULE in out
+    assert "end rows by box: no host recorded -: 2 rows" in out and "box-a k1: 7 rows" in out
+    assert "[box-b k2]" in out
+    assert "START RULE %r, budget-bound runs of every log pooled: 14 runs" % battery._START_RULE in out
+    assert "collapsed (under 30 lanes executed) in 0 runs (0%)" in out   # the registry's own lanes all ran
+    assert "reclaim lanes executed in 14/14/14 of 14 runs (100%/100%/100%)" in out
+    assert "   BOX box-a k1: 7 runs;" in out and "   BOX box-b k2: 7 runs;" in out
+    assert ("quick+reclaim lanes passes on 2 of 2 decided logs, deadline kills+consecutive counts on 2 of 2 "
+            "(0 undecided)") in out
+    assert "consecutive counts recomputed over that rule's budget-bound rows, all logs: 0 checked, 0 differ" in out
+    assert "consecutive counts recomputed over this rule's budget-bound rows: 0 checked, 0 differ" in out
+    assert census.main(["--file", str(one), "--start-rule", "no-such-rule"]) == 0
+    other = capsys.readouterr().out
+    assert "START RULE 'no-such-rule': 0 apply rows carry it" in other and "UNDECIDED (0 of 6 rows)" in other
+
+
+def test_main_json_carries_the_start_rule_and_its_block(tmp_path, capsys):
+    one = tmp_path / "one.jsonl"
+    one.write_text(_log(_registry_rows(7, battery._START_RULE, ("box-a", "k1"))), encoding="utf-8")
+    assert census.main(["--file", str(one), "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["start_rule"] == battery._START_RULE
+    block = doc["census"][0]["rule"]
+    assert block["rows"] == 7 and block["first"]["decided"] is True
+    assert doc["census"][0]["boxes"][0]["host"] == "box-a"
+    assert block["after"]["collapsed_runs"] == 0 and block["after"]["reclaim_ran:reclaim-defer-audit"] == 7
+    assert [(b["host"], b["after"]["runs"]) for b in block["after_by_box"]] == [("box-a", 7)]

@@ -277,6 +277,15 @@ Measured shapes:
 - 2026-09-17 box A: local 5.8 MB != baseline != store 13.5 MB, with the store moving under a live reducer.
 - 2026-09-28 box B: local 2,023,198 B (md5 8c8e57c1) != baseline 08ae6a83 (the poisoned baseline box A and box C also carry) != store 12,417,711 B (292fecee). The old command printed rc=0 there; the new one prints 3.
 
+**Run `bash core/scripts/wm-mirror-adopt.sh --agent <agent>` (g-375-226).** One call does the
+classify, archive, adopt and read-back below, and HALTs with a named reason (`stale-pull`,
+`local-ahead`, `reducer-files-present`, ...) when the evidence does not allow it. It also
+adopts a mirror whose bytes equal a RETAINED non-latest store version (rb-100146), and it
+refuses on a box holding `running-session-id` or `runner-token`, where the local WM is the
+reducer's own file. `--check` classifies and writes nothing: the read-only census mode.
+Why: on 2026-10-30 every grant-029 worker restart stopped here, and each needed the operator
+to type the procedure. The steps below are what the script does, kept for reading a HALT.
+
 `local != baseline` alone does not prove the store is the side to keep (header of
 `owncloud-pull.sh --adopt-store`). So classify first:
 

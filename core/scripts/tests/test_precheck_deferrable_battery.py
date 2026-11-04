@@ -384,12 +384,17 @@ def test_a_lane_dropped_in_one_run_starts_before_the_lanes_that_ran_in_the_last_
     assert first["lane_ms"] == {n: 10000 for n in names[:5]}
 
 
-def test_with_no_history_the_slowest_lane_still_starts_first(capsys):
-    slow, quick = BY_NAME["dropped-field-audit"], BY_NAME["locus-sweep"]
-    assert db.LANES.index(quick) < db.LANES.index(slow), "registry order would start quick first"
+def test_with_no_history_the_cheapest_lane_starts_first(capsys):
+    """: the order behind the rotation is the need, cheapest first. The pair is
+    chosen so the registry would start the HEAVY lane first: a pair whose registry order
+    already puts the cheap lane first would pass for any order at all."""
+    heavy, cheap = BY_NAME["recurring-precondition-sweep"], BY_NAME["check-stderr-json-merge"]
+    assert heavy["group"] == cheap["group"] == "B" and heavy["est_s"] > cheap["est_s"]
+    assert not (heavy["apply_only"] or cheap["apply_only"] or heavy["hold"] or cheap["hold"])
+    assert db.LANES.index(heavy) < db.LANES.index(cheap), "registry order would start heavy first"
     rec = Rec()
-    _run(capsys, runner=rec, only={slow["name"], quick["name"]}, jobs=1)
-    assert list(rec.lane_argvs()) == [slow["script"], quick["script"]]
+    _run(capsys, runner=rec, only={heavy["name"], cheap["name"]}, jobs=1)
+    assert list(rec.lane_argvs()) == [cheap["script"], heavy["script"]]
 
 
 def test_a_dropped_lane_counts_its_runs_in_a_row_and_only_a_start_ends_the_count(
@@ -532,8 +537,11 @@ def test_the_registry_est_s_stays_the_floor_under_a_faster_history(capsys, tmp_p
     assert f"est_s {lane['est_s']}s exceeds the {lane['est_s'] - 1}s left" in drop["reason"]
 
 
-def test_among_lanes_not_dropped_before_the_one_that_needs_the_most_starts_first(
+def test_among_lanes_not_dropped_before_the_one_that_needs_the_least_starts_first(
         capsys, tmp_path):
+    """. Two lanes with the same est_s, the registry-first one measured at 40 s on
+    this box: its need is 40 and the other's stays 3, so the other starts first. The control
+    (no history) is registry order, which is what the measured need then overrides."""
     first, second = BY_NAME["locus-sweep"], BY_NAME["phantom-goal-audit"]
     assert db.LANES.index(first) < db.LANES.index(second) and first["est_s"] == second["est_s"]
     both = {first["name"], second["name"]}
@@ -541,11 +549,53 @@ def test_among_lanes_not_dropped_before_the_one_that_needs_the_most_starts_first
     _run(capsys, apply=True, runner=plain, only=both, jobs=1)
     assert list(plain.lane_argvs()) == [first["script"], second["script"]]  # control
     ag = tmp_path / "alpha"
-    _seed_log(ag, [_end_row(executed=[second["name"]], lane_ms={second["name"]: 40_000})])
+    _seed_log(ag, [_end_row(executed=[first["name"]], lane_ms={first["name"]: 40_000})])
     measured = Rec(agent_dir=ag)
     _run(capsys, apply=True, runner=measured, only=both, jobs=1,
          env={"MIND_AGENT_DIR": str(ag)})
     assert list(measured.lane_argvs()) == [second["script"], first["script"]]
+
+
+def test_in_a_short_budget_every_cheap_lane_starts_and_the_heavy_lane_is_a_counted_drop(
+        capsys, tmp_path):
+    """, the shape the goal names. One heavy lane and the six cheap `_ROT` lanes share
+    a 100 s budget on one worker; a cheap lane takes 10 s on the fake clock, the heavy lane 70 s.
+    Cheapest first, the six cheap lanes run (60 s) and the heavy lane, with 40 s left, is dropped
+    over budget with its count: the row that leads the next run. The control seeds that drop as
+    the last run's. The heavy lane then leads, runs, and only three cheap lanes fit behind it, so
+    the cheap lanes' turn is what the order gives and the heavy lane's is what the lead keeps."""
+    heavy, cheap = BY_NAME["dropped-field-audit"], [BY_NAME[n] for n in _ROT]
+    assert heavy["group"] == "B" and not (heavy["apply_only"] or heavy["hold"])
+    assert 40 < heavy["est_s"] <= 100, "the premise: it does not fit in what six cheap lanes leave"
+    assert all(l["group"] == "B" and l["est_s"] < 10 for l in cheap)
+    names, scripts = [l["name"] for l in cheap], [l["script"] for l in cheap]
+
+    def run(ag):
+        now, rec = [0.0], Rec(agent_dir=ag)
+
+        def runner(argv, timeout):
+            if argv[0] != db._METER:
+                now[0] += 70 if argv[0] == heavy["script"] else 10
+            return rec(argv, timeout)
+
+        rep = _run(capsys, apply=True, runner=runner, only=set(names) | {heavy["name"]}, jobs=1,
+                   clock=lambda: now[0], budget_s=100, env={"MIND_AGENT_DIR": str(ag)})
+        return list(rec.lane_argvs()), rep
+
+    order, rep = run(tmp_path / "no-history")
+    assert order == scripts                                  # every cheap lane, none behind the heavy one
+    assert set(rep["executed"]) == set(names) and rep["blind"] == []
+    [drop] = rep["dropped"]
+    assert drop["name"] == heavy["name"] and drop["consecutive"] == 1
+    assert f"est_s {heavy['est_s']}s exceeds the 40s left" in drop["reason"]
+
+    led = tmp_path / "led"
+    _seed_log(led, [_end_row(dropped=[{"name": heavy["name"], "phase": "x", "consecutive": 1,
+                                       "reason": "over budget (100s) — not started"}])])
+    order, rep = run(led)
+    assert order == [heavy["script"]] + scripts[:3]          # the lead starts it, then cheapest first
+    assert heavy["name"] in rep["executed"] and set(rep["executed"]) == {heavy["name"], *names[:3]}
+    assert {d["name"]: d["consecutive"] for d in rep["dropped"]} == {n: 1 for n in names[3:]}
 
 
 def test_the_end_row_names_its_box_and_the_start_rule_that_decided_the_run(capsys, tmp_path):
@@ -554,7 +604,7 @@ def test_the_end_row_names_its_box_and_the_start_rule_that_decided_the_run(capsy
     row = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
     assert row["host"] == platform.node() and row["kernel"] == platform.release()
     assert row["host"] and row["kernel"], "a blank box name is no provenance"
-    assert row["start_rule"] == db._START_RULE == "measured-need-1"
+    assert row["start_rule"] == db._START_RULE == "measured-need-2"
     assert (rep["host"], rep["kernel"]) == (row["host"], row["kernel"])
 
 

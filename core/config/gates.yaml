@@ -1088,7 +1088,7 @@ gates:
     override_flag: null
     fp_cost: medium
     fn_cost: high
-    fp_description: "A wrong `block` keeps a claim for a Body that stopped working the goal. Bounded by the carrier window (100 min), which expires it as before. The 48 h hold cap no longer expires it (g-115-12671): a Body that heartbeats but never finishes keeps the goal, and the watchdog's BodyHoldCapProbe files an Investigate goal at that age."
+    fp_description: "A wrong `block` keeps a claim for a Body that stopped working the goal. Bounded by the carrier window (100 min from the last tick, or from the provider reset the Body recorded when its usage limit was hit, g-115-12841), which expires it as before. The 48 h hold cap no longer expires it (g-115-12671): a Body that heartbeats but never finishes keeps the goal, and the watchdog's BodyHoldCapProbe files an Investigate goal at that age."
     fn_description: "A wrong `pass` hands a goal a live Body is still working to a sibling: two Bodies build one goal and the displaced Body's hours are lost. The world override-bypass ledger has 76 claim-cross-session-takeover rows from 2026-08-20 to 2026-09-27; a row does not record whether the displaced Body was alive (g-375-42)."
     rb_evidence: []
     tuning_notes: "g-375-42. The predicate is core/scripts/gates/body_hold.py, shared with goal-selector.py so the selector never offers a goal this refuses. Logs every stale-row escalation: block = the long hold kept the claim (trigger_matched=holds-past-cap when it is older than MAX_BODY_HOLD_HOURS, with extra.past_cap and extra.hold_hours); pass = extra.failed names every failed conjunct."

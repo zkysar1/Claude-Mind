@@ -116,13 +116,10 @@ IF `no-stop-or-unreadable`: continue below — but `sid=EMPTY` means the predica
 # forked WM file it is the reducer/observer -> do NOT run the worker loop; the
 # full /aspirations loop is the reducer's path.
 #
-# CLOSURE GATE (2026-08-09, 04:39->04:49): role alone is NOT enough — the
-# fork file SURVIVES a genuine close, and the body-closing sentinel is CONSUMED
-# by the stop-hook at close, so neither can tell an open worker from a closed
-# one. The DURABLE record is the manifest's body_state. A closed Body that runs
-# another work unit diverges AFTER its WM snapshot was staged, and
-# close-body-on-genuine re-marks nothing on a second close ('not-active' noop)
-# — the new work would be SILENTLY LOST at generalize-down.
+# CLOSURE GATE: role alone is NOT enough — the fork file SURVIVES a genuine close
+# and the sentinel is consumed at close, so only the manifest's body_state (the
+# DURABLE record) tells an open worker from a closed one; a closed Body that runs
+# another unit LOSES that work at generalize-down. Why: core/config/rationale/worker-cycle-preamble.md
 Bash: grep "^body_state:" "agents/$MIND_AGENT/sessions/$MIND_SID/body-manifest.yaml"
 IF the value is in the CLOSED SET — 'closed-pending-merge' / 'merged' /
   'closed-stale': this Body already CLOSED. Do NOT run a work unit, do NOT
@@ -133,7 +130,9 @@ IF the value is 'parked': this Body is RESUMABLE and did NOT close (g-306-291).
   Do NOT end the turn here. FIRST ask if the full re-poll is DUE — the park orbit
   backs off on consecutive parks (g-357-51 part 4):
   Bash: py -3 core/scripts/body-manifest.py park-due --sid "$MIND_SID" --agent "$MIND_AGENT"
-  rc=1 (not due; last stdout line = seconds left): re-arm ScheduleWakeup(<the
+  rc=1 (not due; last stdout line = seconds left): a `park-waiter:` line above it
+  is the waiter's start command: run it first (run_in_background, timeout 7200000).
+  Then re-arm ScheduleWakeup(<the
   Phase 0.5 park prompt>, delaySeconds=min(remaining,3600), noop=false, reason="park re-poll") and END the turn on
   a Bash echo — no preamble, no poll, no SELECT. rc=0 (due, or any error — fail
   toward polling): skip the closure exit, continue through the preamble: Phase
@@ -286,21 +285,11 @@ Bash: py -3 core/scripts/product-repo-freshness.py --pull
 # WHY IT EXISTS: agent-watchdog.py --tick ran only from iteration-close.sh, which
 # this loop skips, so no watchdog probe had ever run on a worker box.
 #
-# WHAT IT COVERS, stated plainly because partial coverage read as total is the
-# failure this goal was filed about. The tick runs the BOX-LEVEL probes in
-# WORKER_SAFE_PROBES; its banner prints the live set (no count here to go stale).
-#
-# WHAT IT DOES NOT COVER — do not let this line be mistaken for stall detection:
-#   - The five reducer-shaped probes are FILTERED OUT: on an IDLE-by-design
-#     worker they cannot fire or they false-fire, and an inert probe reads as
-#     coverage.
-#   - THIS WORKER'S OWN STALL: a tick inside the loop dies with the loop. The
-#     observer is WorkerStallProbe on the REDUCER, which reads this Body's
-#     Phase -0.4 heartbeat carrier. Skip that tick and this Body is invisible
-#     to the only thing watching it.
-#   - Do NOT add a diary-staleness threshold here: on a worker, diary staleness
-#     and unit duration are the same quantity, so no threshold separates a
-#     stall from healthy work.
+# COVERAGE IS PARTIAL — never read this tick as stall detection. It runs only the
+# BOX-LEVEL probes in WORKER_SAFE_PROBES (its banner prints the live set); the
+# reducer-shaped probes are FILTERED OUT; this Body's OWN stall is watched by
+# WorkerStallProbe on the REDUCER from the Phase -0.4 heartbeat carrier (skip that
+# tick and this Body is invisible); no diary-staleness threshold can replace it.
 # Rationale (WHY, measured, and the duplicate-phase collision): core/config/rationale/worker-cycle-preamble.md
 Bash: py -3 core/scripts/agent-watchdog.py --tick
 # Fail-open: advisory only. It announces the role filter on stderr every run so a
@@ -335,12 +324,12 @@ Bash: py -3 core/scripts/worker_reducer_liveness.py
 # The JSON on stdout carries {verdict, reason, rc, consecutive_errors} — quote
 # `reason` in the stop message so the wind-down cause is legible.
 # Rationale (WHY park rather than close, why no staging, why the recorder call,
-#   why resume-at-claim, the terminal shapes): core/config/rationale/worker-park.md
+#   why resume-at-claim, why --cause, the terminal shapes): core/config/rationale/worker-park.md
 #
 # THE PARK SEQUENCE (rc=1 here; Phase 1 re-enters it on no eligible goal with its
 # own reason and tags). Post FIRST — the terminal is about to end and this line is
 # the one place a live process holds the fact — then park, record, arm, STOP:
-#   Bash: py -3 core/scripts/body-manifest.py park --sid "$MIND_SID" --agent "$MIND_AGENT"
+#   Bash: py -3 core/scripts/body-manifest.py park --sid "$MIND_SID" --agent "$MIND_AGENT" --cause reducer-gone
 #     `parked` = first park; `already-parked` = idempotent re-park, ORIGINAL
 #     parked_at preserved. POST ON THE FIRST PARK ONLY (`already-parked` is the
 #     tell — an unconditional post buries the signal under ~24 copies a day):
@@ -361,7 +350,8 @@ Bash: py -3 core/scripts/worker_reducer_liveness.py
 #     block on notification failure.) Then `--mark-escalated`. rc=1 (user-stop)
 #     / rc=2 (none): park quietly.
 #   Phase 0.5's FIRST park only (`parked`; never Phase 1's): Bash, run_in_background,
-#     nothing appended (guard-1150), so the reducer's return wakes this Body (g-375-103):
+#     timeout 7200000 (the 30-min default kills it), nothing appended
+#     (guard-1150), so the reducer's return wakes this Body (g-375-103):
 #     py -3 core/scripts/body-manifest.py rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"
 #   Tool (not Bash): ScheduleWakeup(prompt="Parked worker Body: re-enter
 #     /worker-loop at Phase -0 (manifest: parked = RESUMABLE), re-run the
@@ -372,8 +362,8 @@ Bash: py -3 core/scripts/worker_reducer_liveness.py
 # stages, only a real close does). Say PARKED, not "winding down". Fail-open: a
 # failed post must never block the park.
 #
-# ON RE-ENTRY (the wakeup fires, or the waiter exits): Phase -0 owns it — park-due
-# (due once the waiter saw the claim live again), then this poll.
+# ON RE-ENTRY (the wakeup fires, or the waiter exits): Phase -0 owns it — park-due,
+# then this poll.
 #
 # THE PARK IS CAPPED at body-manifest.PARK_MAX_HOURS (60h), whichever trigger
 # parked it: when `py -3 core/scripts/body-manifest.py park-expired --sid ...
@@ -903,6 +893,7 @@ core/config/rationale/worker-deadman-net.md
 | Just finished | Terminal tool call |
 |---|---|
 | A work unit (Phase 4 done, no close condition) | **The deadman PAIR** — run `bash core/scripts/deadman-directive.sh --role worker` and emit exactly the two batched calls it prints: `ScheduleWakeup(<natural-language resurrection prompt>, 600, noop=false, reason="deadman resurrection net")` THEN `Skill(worker-loop)` as the LAST call. `Skill(worker-loop)` is still the primary re-entry (NEVER `Skill(aspirations)` — reducer-only, guard-517/guard-463; and never a bare Bash echo — no driver exists to re-invoke you). The ScheduleWakeup is a NET behind it, not a substitute. |
+| **Mid-unit**, claim held, waiting on a run past the 600s Bash cap | Register the wait (`EXTERNAL_WAIT=1 bash core/scripts/interruptible-sleep.sh <s>`, `run_in_background`) and end the turn on that call: the worker-net ALLOWs it only with a live wait for THIS sid AND your claim (`gate=worker-net-awaiting-runner`); nothing registered is a text-death, still BLOCKed. The wait's exit re-invokes you: resume the unit, NOT Phase -0.3 (`iteration-push.sh` moves HEAD and voids a suite). Detail: core/config/rationale/worker-deadman-net.md |
 | A **PARK** — Phase 0.5 rc=1 (reducer gone, g-306-291) or Phase 1 no eligible goal (supply gone, g-353-73), park not expired | **`ScheduleWakeup(<park-resume prompt>, 3600, noop=false, reason="park re-poll")` ALONE, as the last call, with NO `Skill(worker-loop)` after it.** No Skill: re-entering now would re-run the poll that just said "no reducer" and spin. No 600s net either — **the platform keeps ONE pending wakeup (replace-slot), so the park poll IS the net**. A park turn that forgets to arm is indistinguishable from a close. The stop-hook worker-net stands down on the parked manifest (`gate=worker-net-body-parked`), so this turn-end is ALLOWed rather than BLOCKed into a sentinel ceremony that would durably close the Body. |
-| A close path — an EXPIRED park (the Phase 1 sentinel just touched) or a user stop | Bash echo stating the close reason. **Do NOT arm the net here** — the turn genuinely ends; stop-hook Phase 2B consumes the sentinel and stages the WM. A net armed by the PREVIOUS work unit is still pending and will fire ~600s later; that firing is benign because THREE layers read the DURABLE closure record, `sessions/<SID>/body-manifest.yaml` `body_state` in the CLOSED SET (`closed-pending-merge` / `merged` / `closed-stale`): the resurrection prompt declines to resume, Phase -0's closure gate refuses a work unit, and the stop-hook worker-net stands down (`gate=worker-net-body-closed`). The `body-closing` SENTINEL cannot serve this purpose — it is CONSUMED at every genuine close. |
+| A close path — an EXPIRED park (the Phase 1 sentinel just touched) or a user stop | Bash echo stating the close reason. **Do NOT arm the net here** — the turn genuinely ends; stop-hook Phase 2B consumes the sentinel and stages the WM. A net armed by the PREVIOUS work unit fires ~600s later and is benign: the resurrection prompt, Phase -0's closure gate and the stop-hook worker-net (`gate=worker-net-body-closed`) all read the DURABLE `body_state` in the CLOSED SET (`closed-pending-merge` / `merged` / `closed-stale`) — never the `body-closing` sentinel, which every genuine close CONSUMES. Detail: core/config/rationale/worker-deadman-net.md |
 | Consulted for the phase split only (no work unit ran) | The `worker_execute.py` Bash call whose output answered the question. |

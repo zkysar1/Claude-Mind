@@ -244,15 +244,73 @@ park-due in any case), when the Body leaves the park (not parked, or `parked_at`
 changed), or at the 60h cap. It prints facts only, because a line naming a skill
 in request shape trips a harness's skill-coverage backstop (rb-12040).
 
-Cost per parked hour: 30 claim reads at about 0.1s each (3 runs on one box,
-g-375-103) and one idle process, with no model calls. The hourly park wakeup is
-unchanged.
+Cost per parked hour while a waiter lives: 30 claim reads at about 0.1s each (3
+runs on one box, g-375-103) and one idle process, with no model calls. The
+hourly park wakeup is unchanged.
 
-The limit: one waiter per park episode. If the waiter fires and the re-poll
-finds the reducer gone again, the re-park prints `already-parked`, no second
-waiter starts, and that episode falls back to the orbit. Only a reducer that
-drops again inside one re-poll hits this; the field measurement (g-375-103 O3)
-decides whether it needs a relaunch rule.
+The waiter's lifetime is the harness's, not the park's (g-375-238). Claude Code
+stops a background Bash at its `timeout` (default 30 min, maximum 2 h). The first
+version's launch line named no timeout, so a Body following it got the default,
+and restarting a dead waiter was left to the Body's own judgment. The next
+section is the measured case: the default waiter was killed at 30 min, a hand
+restart with the 2 h maximum was killed at its limit, and the Body then chose not
+to restart it a second time (msg-20261103-120015-alpha-3040).
+
+## A parked Body notices the return without its waiter (g-375-238)
+
+Measured 2026-11-03 (msg-20261103-120015-alpha-3040, corrected by
+msg-20261103-120032-alpha-3041; the waiter rows are from this Body's own
+transcript). The reducer session's transcript holds a seven_day rate-limit
+rejection (HTTP 429) at 03:24:26Z and no further row until 09:10:14Z (g-375-103's
+note); what ended that window is not established (msg-20261103-095534-alpha-266).
+The worker Body parked at 05:12:09Z on a correct STALE reading (heartbeat 6574s
+old at 05:11Z against the 3900s threshold) and started a waiter with the launch
+line's default timeout. That waiter was killed by 05:43Z; the Body restarted it
+with the 2 h maximum at 05:43:28Z, and that one was killed at its limit at
+07:43:56Z. The Body did not restart it a second time, and said so: a return could
+go unnoticed until the next re-poll. From then the hourly not-due wakes only
+re-armed the schedule and ended the turn, and `park-due` answered from the clock
+alone. The claim still read stale at 09:09Z (20789s, msg-20261103-090948-alpha-215)
+and LIVE at 11:45:23Z, when a third, hand-started waiter's first read found it:
+the Body sat parked behind a live reducer for at most about 2.6h, and its own next
+full poll was not due until 12:17:07Z.
+
+Three script-side changes, so that noticing no longer depends on a process
+surviving or on a model remembering a step (rb-9777):
+
+1. **The park records why it waits.** Phase 0.5's park passes
+   `--cause reducer-gone`, which stamps `park_cause: reducer-gone`. Phase 1's
+   park (SELECT found nothing) passes none, and a re-park without the cause drops
+   it: a Body that saw its reducer and then found no work is a supply-gap park,
+   which sits beside a LIVE reducer. This is the discriminator the launch site
+   used to be.
+2. **A not-due wake reads the claim itself.** For a park whose cause is
+   `reducer-gone`, with no armed `stop-requested`, `park-due` runs the waiter's own
+   probe (`_probe_rejoin`, so one verdict function and one signal file) when the
+   clock says not yet. A LIVE claim renewed after the park writes
+   `park-rejoin.json` and answers DUE. A failing read prints one line to stderr and
+   leaves the orbit standing. A park with another cause or none never reads it, for
+   the loop reason above. This is the guaranteed floor: a returned reducer is seen
+   at the next wake, at most 3600s later (ScheduleWakeup clamps there), whether or
+   not any waiter is alive. Cost: one claim read, about 0.1s, per not-due wake.
+3. **A dead waiter is named, with its start command.** The waiter rewrites
+   `sessions/<SID>/park-waiter-beat` (content: the `parked_at` it serves) before
+   every sleep and removes it on every exit. `park-due` prints a `park-waiter:`
+   line above the seconds when a reducer-gone park has no beat younger than
+   `REJOIN_BEAT_STALE_SECONDS` (2 x (poll + probe timeout) = 360s, so a live
+   waiter is never judged dead between two beats), and Phase -0's not-due branch
+   starts it with `timeout 7200000`, the Bash maximum. The line is facts and a
+   command, never a skill request (rb-12040), and it can change neither the
+   verdict, the exit code nor the integer on the last line. A beat left by an
+   earlier park never vouches for a later one; a waiter the harness kills leaves
+   its beat to age out.
+
+What stays true: the waiter is a fast path with the harness's lifetime (at most
+2h on Claude Code), the wake-time read is the floor, and the wake interval stays
+the ScheduleWakeup clamp of 3600s. A park created before this change carries no
+cause and keeps the old behaviour until its next park rewrites the manifest. The
+full-poll orbit (1h, 2h, 4h) is unchanged, and the field measurement (g-375-103
+O3) is still open.
 
 ## Context pressure is not a close condition — the Phase 1 text, measured
 
@@ -312,6 +370,8 @@ IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
   park check; `core/scripts/parked-body-gate.py` holds work until it runs
 - g-375-103 — the rejoin waiter (`body-manifest.py rejoin-wait`,
   `park-rejoin.json`, `park_due`'s early DUE)
+- g-375-238 — the park cause (`park_cause: reducer-gone`), `park_due`'s wake-time
+  claim read, the waiter beat (`park-waiter-beat`) and the `park-waiter:` line
 - `core/scripts/body-manifest.py` (`park`, `resume`, `park-expired`,
   `PARK_MAX_HOURS`), `core/scripts/stop-reason-record.py` (`NO_NOTIFY_PATHS`),
   `core/scripts/deadman-directive.sh` (resumable branch),

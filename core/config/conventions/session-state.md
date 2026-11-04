@@ -30,7 +30,10 @@ deleted where it stands (g-115-12044): it moves to
 listing its files and the `mv` that restores it, and is deleted 7 days later,
 after every `RECEIPT`/`RECEIPT.*` inside it is logged with size and sha256 to
 `core/logs/stale-session-sweep.log`. Both callers discard the script's output,
-so that log is the record.
+so that log is the record. The receipt (`swept by:`) and every log line (a
+trailing `[by <hook>, session <SID>]`) name the caller, which states itself in
+`CLEANUP_STALE_CALLER` and `CLEANUP_STALE_CALLER_SID` and otherwise reads
+`unknown` (g-115-14000).
 
 **Binding resolver and writer** (moved verbatim from CLAUDE.md, g-353-151):
 

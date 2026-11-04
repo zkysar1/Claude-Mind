@@ -214,6 +214,23 @@ _NOT_FOUND = {"404", "NoSuchKey", "NotFound", "ResourceNotFoundException"}
 _PRECONDITION = {"PreconditionFailed", "412"}
 _COND_FAILED = "ConditionalCheckFailedException"
 
+# g-115-13957: store-shrink tripwire. On 2026-11-01T19:20:38Z the core team-state
+# object went from 86,303 B to a 185 B empty seed (strategic focus, cadences and
+# completions gone for every Body for ~45 min). The 185 B version is byte-identical
+# to the seed the pre-fix test_team_state_race.py wrote over the live mirror, and
+# the sync sweep pushed it through mirror_put -> _put, a plain fenced PUT that
+# passes because the fence is current. _put is where every writer meets the store,
+# so a collapse is refused here. A new guarded object is one more entry; the keys
+# are env-scoped logical paths (_rel), not S3 keys.
+_SHRINK_GUARDED_RELS = frozenset({"world/team-state.yaml"})
+# Below this size a collapse costs little and a legitimate small reset must pass.
+_SHRINK_FLOOR_BYTES = 4096
+# A write that keeps less than 1/_SHRINK_KEEP_DIVISOR of the stored bytes (a
+# shrink of more than 90 percent) is refused.
+_SHRINK_KEEP_DIVISOR = 10
+# Set to "1" in the ONE writer process that is deliberately resetting the object.
+_SHRINK_ALLOW_ENV = "MIND_ALLOW_STORE_SHRINK"
+
 # g-328-20: error codes that mean "IAM/permission gap on a governed op" across
 # boto3 surfaces (S3 -> AccessDenied; DDB -> AccessDeniedException; EC2-family ->
 # UnauthorizedOperation). A governed op that hits one of these MUST fail loud
@@ -262,14 +279,17 @@ def _atomic_write_local(local: Path, body: bytes) -> None:
     the same filesystem — readers see the old bytes or the new bytes, never
     the window. Same idiom as owncloud_sync._save_manifest.
 
-    Windows (g-115-7257): os.replace raises PermissionError (WinError 5/32)
-    while another process holds the target open, as any plain open() does, so
-    the publish retries through the one shared backoff
-    (storage_backend.replace_with_retry, guard-472) and raises only when that
-    runs out. There is deliberately no in-place fallback after it: that is the
-    truncate window this function exists to close. `local` is re-spelled with
-    long_path (g-115-11323) so the mkdir and the mkstemp sibling, 13 chars
-    longer than the target, work past MAX_PATH on a box without long paths.
+    Windows (g-115-7257, g-115-13641): os.replace raises PermissionError
+    (WinError 5/32) while another handle holds the target open, even one opened
+    with FILE_SHARE_DELETE. The publish goes through the one shared backoff
+    (storage_backend.replace_with_retry, guard-472), which first rescues such a
+    holder with a POSIX-semantics rename. A holder that cannot share delete, as
+    Python's plain open() cannot, still blocks that too, so the publish retries
+    and raises only when the retries run out. There is deliberately no in-place
+    fallback after it: that is the truncate window this function exists to
+    close. `local` is re-spelled with long_path (g-115-11323) so the mkdir and
+    the mkstemp sibling, 13 chars longer than the target, work past MAX_PATH on
+    a box without long paths.
     """
     local = long_path(local)
     local.parent.mkdir(parents=True, exist_ok=True)
@@ -342,6 +362,14 @@ class ConflictError(Exception):
     """An ``If-Match`` conditional PUT was rejected (the object changed since the
     in-lock read). The caller MUST re-run the whole read-modify-write; the
     ``modifier_fn`` must therefore be safe to re-apply (append-only / idempotent)."""
+
+
+class StoreShrinkRefused(RuntimeError):
+    """A PUT would have shrunk a guarded shared object by more than 90 percent
+    (g-115-13957). Structurally different from ConflictError: re-running the
+    read-modify-write cannot help, because the outgoing bytes are the problem. A
+    RuntimeError like the tempdir tripwire, so a caller that does not know the
+    class still fails loud. The stored object is untouched."""
 
 
 class RunnerHeld(Exception):
@@ -939,6 +967,61 @@ class OwnCloudBackend:
                 "test/runner (see core/scripts/tests/conftest.py), or set "
                 "MIND_ALLOW_TMP_OWNCLOUD_PUT=1 if this is an intentional "
                 "own-cloud test against a mocked S3.")
+
+    def _assert_no_catastrophic_shrink(self, path: PathLike, key: str,
+                                       body: bytes, fence: str,
+                                       head: Optional[dict] = None) -> None:
+        """Refuse a fenced PUT that would shrink a GUARDED shared object by more
+        than 90 percent (g-115-13957; the constants above say why this object).
+
+        Only the overwrite of an EXISTING object that the writer's fence still
+        matches reaches the check: a create has nothing to lose, and a stale fence
+        412s inside _put into _merge_reconcile_put, whose union keeps the remote's
+        content, so refusing there would block a safe write. `head` is the HEAD
+        _put already made when it had no fence; otherwise ONE head_object is made,
+        and only for a guarded key, so every other store pays nothing.
+
+        Fail-open on an unreadable HEAD, but LOUD: this is a net under a write
+        that is otherwise legitimate, and a store outage must not become a second
+        outage here (the posture of the ownership consult in _put). Escape hatch:
+        MIND_ALLOW_STORE_SHRINK=1 in the one process that is deliberately
+        resetting the object."""
+        try:
+            rel = self._rel(path)
+        except ValueError:
+            return
+        if rel not in _SHRINK_GUARDED_RELS:
+            return
+        if os.environ.get(_SHRINK_ALLOW_ENV) == "1":
+            return
+        try:
+            if head is None:
+                head = self.s3.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            if e.response["Error"]["Code"] in _NOT_FOUND:
+                return
+            _LOG.warning("[store-shrink-guard] skipped for %s: HEAD failed: %s", rel, e)
+            return
+        except Exception as e:  # noqa: BLE001 — never block a legitimate write on the net itself
+            _LOG.warning("[store-shrink-guard] skipped for %s: %s: %s",
+                         rel, type(e).__name__, e)
+            return
+        if head.get("ETag") != fence:
+            return
+        old = int(head.get("ContentLength") or 0)
+        new = len(body)
+        if old < _SHRINK_FLOOR_BYTES or new * _SHRINK_KEEP_DIVISOR >= old:
+            return
+        msg = (
+            f"store shrink REFUSED (g-115-13957): {rel} would shrink from {old} B "
+            f"to {new} B ({100.0 * (old - new) / old:.1f}% smaller). The stored "
+            "object is untouched. A shrink this size is a reset, not an edit: on "
+            "2026-11-01 a test's empty seed pushed over the live file erased the "
+            "strategic focus, cadences and completions for every Body for about "
+            "45 minutes. Restore the intended content; if this IS a deliberate "
+            f"reset, set {_SHRINK_ALLOW_ENV}=1 for that one writer process.")
+        _LOG.error("[store-shrink-guard] %s", msg)
+        raise StoreShrinkRefused(msg)
 
     # --- reads -------------------------------------------------------------
     def _range_tail_pull(self, path: PathLike, key: str, head: dict,
@@ -2847,6 +2930,7 @@ class OwnCloudBackend:
         kw = dict(Bucket=self.bucket, Key=key)
         # no body kwargs yet: _store_put encodes the body only when a whole-object PUT goes out (g-358-202 U12)
         fence = self._etags.get(key)
+        known_head = None  # g-115-13957: the HEAD below, when made, is reused by the shrink guard
         if fence is None:
             # W1 fix (g-115-2370, from the g-115-2360 RCA of the 2026-07-16
             # aspirations.jsonl clobber): the in-process fence cache is EMPTY
@@ -2885,8 +2969,14 @@ class OwnCloudBackend:
                     return self._merge_reconcile_put(path, key, local, body,
                                                      handler)
                 fence = head["ETag"]
+                known_head = head
         if fence is not None:
             kw["IfMatch"] = fence  # fix #3: only overwrite the version we read
+            # g-115-13957: past this point a matching fence means the PUT replaces
+            # the stored object as-is (a stale fence 412s into the merge path
+            # below and never reaches here with a loss), so this is the one
+            # place a collapse of a guarded object can be refused.
+            self._assert_no_catastrophic_shrink(path, key, body, fence, known_head)
         # G2 (machine-2 gate): the boto3 client carries
         # retries={"max_attempts": 3, "mode": "standard"} (see __init__), so a
         # transient 5xx / throttle / timeout on put_object is ALREADY retried

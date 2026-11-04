@@ -19,6 +19,9 @@ Contracts pinned:
   7. (outcome 1) A filing logs ONE stderr timing line naming every phase, so the access
      log's single duration_ms can be split into gate / lock / read / snapshot / write /
      changelog / unlock / verify / audit; a request refused before the pipeline logs none.
+     The line ends with cpu (the request thread's CPU seconds) and load1 (the host's
+     1-minute load average, "na" where the platform has none), so a call slow because the
+     box was starved can be told from one that waited on the lock.
   8. The timing line is telemetry: a malformed call to it prints nothing and raises nothing.
 
 Pattern: DaemonFixture + direct HTTP POST, mirroring test_add_goal_id_uniqueness_guard.py.
@@ -26,6 +29,7 @@ Pattern: DaemonFixture + direct HTTP POST, mirroring test_add_goal_id_uniqueness
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -214,7 +218,8 @@ def test_the_replay_expires_with_the_ttl(monkeypatch):
 _PHASES = ("gate", "lock", "read", "snapshot", "write", "changelog", "unlock", "verify", "audit")
 _TIMING = re.compile(
     r"\[daemon add_goal\] timing status=200 asp=asp-100 goal=(?P<goal>\S+) "
-    r"total=(?P<total>[\d.]+)s " + " ".join(rf"{p}=(?P<{p}>[\d.]+)" for p in _PHASES) + r"$")
+    r"total=(?P<total>[\d.]+)s " + " ".join(rf"{p}=(?P<{p}>[\d.]+)" for p in _PHASES)
+    + r" cpu=(?P<cpu>[\d.]+) load1=(?P<load1>[\d.]+|na)$")
 
 
 def _timing_lines(captured_err: str) -> list[str]:
@@ -236,6 +241,49 @@ def test_a_filing_logs_one_timing_line_naming_every_phase(capsys):
     assert all(v >= 0 for v in phases), lines[0]
     # each value is rounded to 0.01 on its own, so the sum may exceed the total by < 10 * 0.005
     assert float(m["total"]) + 0.06 >= sum(phases), lines[0]
+    # one thread cannot burn more CPU than the wall time it ran for (0.05 s of clock slop)
+    assert 0 <= float(m["cpu"]) <= float(m["total"]) + 0.05, lines[0]
+    assert (m["load1"] != "na") == hasattr(os, "getloadavg"), lines[0]
+
+
+@pytest.mark.parametrize("mode,expected", [("value", "3.50"), ("missing", "na"), ("oserror", "na")])
+def test_the_timing_line_carries_the_host_load_or_says_na(monkeypatch, capsys, mode, expected):
+    """load1 is the 1-minute host load, and a platform without one still logs EVERY phase:
+    the line ends "load1=na", so a line without the field can only come from an old build."""
+    def _refuse():
+        raise OSError("no load average here")
+
+    if mode == "value":
+        monkeypatch.setattr(os, "getloadavg", lambda: (3.5, 2.0, 1.0), raising=False)
+    elif mode == "missing":
+        monkeypatch.delattr(os, "getloadavg", raising=False)
+    else:
+        monkeypatch.setattr(os, "getloadavg", _refuse, raising=False)
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world) as df:
+            s, filed = _post(df.port, _body(f"Timing load {mode}"))
+            assert s == 200, filed
+    lines = _timing_lines(capsys.readouterr().err)
+    assert len(lines) == 1, lines
+    m = _TIMING.search(lines[0])
+    assert m and m["load1"] == expected, lines[0]
+
+
+def test_cpu_is_the_threads_cpu_time_and_not_the_wall_time(monkeypatch, capsys):
+    """A call that sat idle for a second must read a total of a second and a cpu far below it:
+    that gap is how a call waiting on the lock or the store is told from one starved of CPU."""
+    _slow_pipeline(monkeypatch, 1.0)
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world) as df:
+            s, filed = _post(df.port, _body("Timing idle second"))
+            assert s == 200, filed
+    lines = _timing_lines(capsys.readouterr().err)
+    assert len(lines) == 1, lines
+    m = _TIMING.search(lines[0])
+    assert m, lines[0]
+    assert float(m["total"]) >= 1.0 and float(m["cpu"]) < float(m["total"]) - 0.5, lines[0]
 
 
 def test_a_request_refused_before_the_pipeline_logs_no_timing_line(capsys):
@@ -257,7 +305,7 @@ def test_the_timing_line_swallows_what_it_cannot_format(capsys):
     class _Ctx:
         query = {"asp_id": "asp-100"}
 
-    aw._log_add_goal_timing(_Ctx(), [("start", 1.0)], _Resp())  # one mark: no phase to report
-    aw._log_add_goal_timing(_Ctx(), [("start", 1.0), ("gate", 2.5)], _Resp())  # 200 body unreadable
-    aw._log_add_goal_timing(None, [("start", 1.0), ("gate", 2.5)], None)  # nothing usable at all
+    aw._log_add_goal_timing(_Ctx(), [("start", 1.0)], _Resp(), 0.0)  # one mark: no phase to report
+    aw._log_add_goal_timing(_Ctx(), [("start", 1.0), ("gate", 2.5)], _Resp(), 0.0)  # 200 body unreadable
+    aw._log_add_goal_timing(None, [("start", 1.0), ("gate", 2.5)], None, 0.0)  # nothing usable at all
     assert _timing_lines(capsys.readouterr().err) == []

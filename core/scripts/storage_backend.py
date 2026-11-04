@@ -47,6 +47,7 @@ import json
 import os
 import random
 import stat
+import struct
 import sys
 import tempfile
 import time
@@ -177,6 +178,118 @@ class ReplaceOutcome(NamedTuple):
     last_err: Optional[BaseException]
 
 
+# ---------------------------------------------------------------------------
+# Windows: rescue a replace that a holder blocks ()
+# ---------------------------------------------------------------------------
+# os.replace is MoveFileExW, which fails with WinError 5 while ANY handle to the
+# target is open, even a handle opened WITH FILE_SHARE_DELETE. A POSIX-semantics
+# rename (SetFileInformationByHandle, class FileRenameInfoEx, flags
+# replace-if-exists | POSIX semantics) unlinks the target's name at once and
+# succeeds whenever every holder opened with FILE_SHARE_DELETE; each holder keeps
+# reading the old bytes. The  probe on a Windows box, 20 trials per
+# cell: with a Git-Bash `tail -f` or a CreateFileW share-all handle on the
+# target, os.replace 0/20 and this rename 20/20. A Python open() holder (no
+# delete sharing) blocks both, so the retry schedule in replace_with_retry stays.
+# The names below keep their Win32 spelling so a grep for them finds this block
+# and no other.
+_FileRenameInfoEx = 22
+_FILE_RENAME_FLAG_REPLACE_IF_EXISTS = 0x1
+_FILE_RENAME_FLAG_POSIX_SEMANTICS = 0x2
+_DELETE = 0x00010000
+_FILE_READ_ATTRIBUTES = 0x0080
+_FILE_SHARE_ALL = 0x7                       # read | write | delete
+_OPEN_EXISTING = 3
+_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000  # rename a link itself, as os.replace does
+_INVALID_HANDLE_VALUE = (1 << (8 * struct.calcsize("P"))) - 1
+_win32_dll = None
+
+
+def _win32():
+    """kernel32 with the three prototypes this module calls, declared once. Lazy:
+    ctypes costs import time in every CLI, and only a held target needs it. The
+    prototypes are load-bearing on a 64-bit process, where ctypes' default int
+    return would truncate a handle."""
+    global _win32_dll
+    if _win32_dll is None:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ptr, dword = ctypes.c_void_p, ctypes.c_uint32
+        k32.CreateFileW.argtypes = [ctypes.c_wchar_p, dword, dword, ptr, dword,
+                                    dword, ptr]
+        k32.CreateFileW.restype = ptr
+        k32.SetFileInformationByHandle.argtypes = [ptr, ctypes.c_int, ptr, dword]
+        k32.SetFileInformationByHandle.restype = ctypes.c_int
+        k32.CloseHandle.argtypes = [ptr]
+        k32.CloseHandle.restype = ctypes.c_int
+        _win32_dll = k32  # published only once every prototype is set
+    return _win32_dll
+
+
+def _rename_info_ex(dst: str) -> bytes:
+    """The FILE_RENAME_INFO buffer for ``FileRenameInfoEx``: Flags, RootDirectory
+    (NULL, so ``dst`` must be absolute), FileNameLength in BYTES with no
+    terminator, then the UTF-16-LE name. Native alignment puts the name at byte
+    20 in a 64-bit process and byte 12 in a 32-bit one, as the C struct does.
+    Four NULs close it: the terminator, plus the two bytes the C struct pads
+    after FileName[1]. The buffer is then exactly ``sizeof(FILE_RENAME_INFO) +
+    FileNameLength``, the size a C caller passes."""
+    name = dst.encode("utf-16-le", "surrogatepass")
+    flags = _FILE_RENAME_FLAG_REPLACE_IF_EXISTS | _FILE_RENAME_FLAG_POSIX_SEMANTICS
+    return struct.pack("@IPI", flags, 0, len(name)) + name + b"\0\0\0\0"
+
+
+def _nt_posix_rename(src: str, dst: str) -> None:
+    """Rename ``src`` over ``dst`` with POSIX semantics. Windows only.
+
+    Returns None when the rename happened. Every failure is an exception, so
+    success can never be read out of a zero error code: OSError (with winerror)
+    when Windows refuses, anything else for a defect in this layer.
+    """
+    import ctypes
+    k32 = _win32()
+    # DELETE is the access a rename needs on the source handle; the share mask
+    # lets other holders of the same file coexist with this handle.
+    handle = k32.CreateFileW(
+        src, _DELETE | _FILE_READ_ATTRIBUTES, _FILE_SHARE_ALL, None,
+        _OPEN_EXISTING,
+        _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT, None)
+    if not handle or handle == _INVALID_HANDLE_VALUE:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        buf = _rename_info_ex(os.path.abspath(dst))
+        if not k32.SetFileInformationByHandle(handle, _FileRenameInfoEx, buf,
+                                              len(buf)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _rescue_held_target(src: str, dst: str) -> bool:
+    """True when a POSIX-semantics rename moved ``src`` over ``dst``. Windows only.
+
+    Never raises. A refusal from Windows is the ordinary "a holder did not share
+    delete" outcome, and os.replace has just reported that same blockage. Any
+    other exception is a defect in this layer: it is printed, and the caller is
+    still left exactly where os.replace left it, so a broken rescue is never
+    worse than no rescue.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        _nt_posix_rename(src, dst)
+    except OSError:
+        return False
+    except Exception as e:
+        try:
+            print(f"_atomic_write posix-rename defect: {type(e).__name__}: {e} "
+                  f"target={Path(dst).name}", file=sys.stderr)
+        except Exception:
+            pass  # a dead stderr must not turn a rescue defect into a raise
+        return False
+    return True
+
+
 def replace_with_retry(src: PathLike, dst: PathLike, *, max_retries: int = 10,
                        retry_on: tuple = (OSError,)) -> ReplaceOutcome:
     """``os.replace(src, dst)`` under the shared contention schedule ():
@@ -189,19 +302,45 @@ def replace_with_retry(src: PathLike, dst: PathLike, *, max_retries: int = 10,
     exhaustion means. LocalBackend falls back to an in-place rewrite. The mirror
     writers raise instead, because a mirror write must stay atomic (g-115-6054).
 
-    Why the mirror writers need it (g-115-7257): Windows refuses to replace a
-    file that another handle holds open without FILE_SHARE_DELETE, and Python's
-    open() never passes that flag, so any concurrent reader turns an atomic
-    replace into PermissionError [WinError 5]. POSIX never fails this way.
+    Why the mirror writers need it (g-115-7257): on Windows os.replace raises
+    PermissionError [WinError 5] while another handle holds the target open, and
+    any concurrent reader is such a handle, so an atomic replace stops being
+    prompt. POSIX never fails this way.
+
+    On Windows a failed attempt gets one rescue before it counts (g-115-13641): a
+    POSIX-semantics rename of src over dst. It succeeds when every holder opened
+    the target with FILE_SHARE_DELETE (a Git-Bash tail, a search process left
+    running after its parent was killed), so such a holder no longer costs the
+    ~17 s of retries. A holder that did not share delete still blocks both calls
+    (Python's open() never passes that flag) and the retries run as before.
 
     An error outside ``retry_on`` propagates at once. An error inside it is
-    never raised: it is returned in ``last_err`` for the caller to act on.
+    never raised: it is returned in ``last_err`` for the caller to act on. That
+    error is always os.replace's own, rescue or not.
     """
     last_err = None
     start_ms = time.monotonic() * 1000.0
     for attempt in range(max_retries):
         try:
-            os.replace(str(src), str(dst))
+            try:
+                os.replace(str(src), str(dst))
+            except PermissionError:
+                # DO-NOT-TOUCH (, rb-720). The rescue runs only AFTER
+                # os.replace failed, never instead of it: the POSIX rename costs
+                # more when nothing holds the target (p50 1.74 vs 1.50 ms, p95
+                # 18.1 vs 14.0 ms, N=200, the goal's measurement) and every write
+                # would pay that, and a defect in it would then break every write
+                # instead of only the ones that were failing anyway. The error a
+                # refused rescue leaves is os.replace's own, so the caller's
+                # retry_on matches exactly as before; no Win32 code is mapped to
+                # an exception here. There is no process-wide "API unsupported"
+                # memo either: the rescue only runs on an attempt that is about to
+                # sleep >= 50 ms, so a volume without the API costs one failed
+                # open and ioctl per attempt, and a memo would also be wrong for
+                # a process that writes to two volumes. ReplaceFileW is no
+                # substitute (rb-806).
+                if not _rescue_held_target(str(src), str(dst)):
+                    raise
             return ReplaceOutcome(True, attempt,
                                   int(time.monotonic() * 1000.0 - start_ms),
                                   last_err)

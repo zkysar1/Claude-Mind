@@ -643,6 +643,18 @@ elif notes > 0:
     print('[aspirations-claim] READ THESE BEFORE ANALYSING (g-115-8461, guard-4576/guard-4499): %s carries progress_note %s, outcome_note %s. Prior work hides there — an empty outcome_note is NOT an untouched goal.'
           % (gid, kb(sizes['progress_note']), kb(sizes['outcome_note'])), file=sys.stderr)
 " || true
+    # ── BOARD-REPLY BANNER () ────────────────────────────────────
+    # A reply to an ask this goal names can land between the main loop's triage
+    # passes, and a worker never reads the board:  was scoped without the
+    # per-batch word posted 96 s before its claim (both of that peer's replies
+    # were receipted 24 min after they were posted). Nothing else joins a board
+    # reply to the goal waiting on it (rb-7940). The engine reads the board only
+    # when the record names an ask of THIS agent's by full id, so a goal that
+    # names none costs one process and no daemon call.
+    # STDERR, for the reason the banner above is. FAIL-OPEN: the claim landed.
+    printf '%s' "$response" \
+        | MIND_AGENT="$agent" bash "$CORE_ROOT/scripts/board-triage.sh" claim-replies --goal-file - \
+            >&2 || true
     # Skip when the response carried no claimed_by. READ THE NEXT SENTENCE BEFORE
     # RELYING ON THIS: the guard no longer separates agent-queue from world-queue
     # claims. It was written when claim() answered agent-queue goals 400 and only

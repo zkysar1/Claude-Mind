@@ -876,7 +876,7 @@ def test_shell_hold_without_merge_is_refused(fx):
     assert r.returncode == 1 and "REFUSED" in out and "--merge" in out and fx.head() == pre
 
 
-@pytest.mark.parametrize("flags", [["--dry-run"], ["--hold-path", "f.txt"]])
+@pytest.mark.parametrize("flags", [["--dry-run"], ["--hold-path", "f.txt"], ["--wanted", "f.txt"]])
 def test_shell_hold_only_flags_need_hold(fx, flags):
     fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
     pre = fx.head()
@@ -890,3 +890,277 @@ def test_shell_plain_merge_without_hold_still_applies_the_queue_line(fx):
     r = fx.consume("--merge", fx.ref("t1"))
     assert r.returncode == 0, r.stdout + r.stderr
     assert "tip-edit" in (Path(fx.work) / ALPHA).read_text()
+
+
+# ---------------------------------------------------------------- --wanted and the report before the commit
+# The occ363 shape: main moved the live queue, and the tip (forked at the base) carries framework
+# files plus a stale rewrite of that same queue ledger, which git merges cleanly.
+
+PAYLOAD = {"core/a.py": "print('a')\n", "core/b.py": "print('b')\n"}
+
+
+def _payload_tip(fx):
+    fx.commit_main({ALPHA: queue(a1="live-edit")}, "live queue edit on main")
+    return fx.tip("t1", dict(PAYLOAD, **{ALPHA: queue(a3="tip-edit")}))
+
+
+def test_wanted_lands_the_payload_byte_identical_to_the_tip_and_the_ledger_at_heads_blob(fx):
+    tip = _payload_tip(fx)
+    pre = fx.head()
+    r = fx.hold("t1", "--wanted", "core/a.py", "--wanted", "core/b.py")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "drain hold: LANDED" in r.stdout
+    for p in PAYLOAD:
+        assert fx.blob("HEAD", p) == fx.blob(tip, p)
+    assert fx.blob("HEAD", ALPHA) == fx.blob(pre, ALPHA)
+    assert _git(fx.work, "diff", "--name-only", pre, "HEAD").splitlines() == sorted(PAYLOAD)
+    assert _git(fx.work, "rev-parse", "HEAD^1") == pre and _git(fx.work, "rev-parse", "HEAD^2") == tip
+    assert _git(fx.work, "status", "--porcelain") == ""
+
+
+def test_the_by_record_report_is_handed_out_before_head_moves(fx):
+    _payload_tip(fx)
+    pre, seen = fx.head(), []
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=list(PAYLOAD), emit=lambda ln: seen.append((ln, fx.head())))
+    assert res["verdict"] == "LANDED" and fx.head() != pre and res["emitted"] is True
+    lines = [ln for ln, _ in seen]
+    assert any(ALPHA in ln and "records +0 -0 ~1" in ln and "goals +0 -0 ~1" in ln for ln in lines)
+    assert any("wanted core/a.py" in ln for ln in lines) and any("wanted core/b.py" in ln for ln in lines)
+    assert seen and all(h == pre for _, h in seen)
+
+
+def test_the_cli_prints_each_report_line_once_and_ahead_of_the_verdict(fx):
+    _payload_tip(fx)
+    r = fx.hold("t1", "--wanted", "core/a.py", "--wanted", "core/b.py")
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = r.stdout.splitlines()
+    held = [i for i, ln in enumerate(out) if ln.startswith("  held " + ALPHA)]
+    verdict = [i for i, ln in enumerate(out) if ln.startswith("drain hold: LANDED")]
+    assert len(held) == 1 and len(verdict) == 1 and held[0] < verdict[0]
+    assert sum(1 for ln in out if ln.startswith("  wanted core/a.py")) == 1
+
+
+def test_main_hands_out_lines_in_text_mode_only_and_passes_wanted_as_given(monkeypatch, capsys):
+    seen = {}
+
+    def fake(repo, ref, **kw):
+        seen.update(kw)
+        if kw["emit"]:
+            kw["emit"]("  held x: y")
+        return {"verdict": "ALREADY MERGED", "text": "t", "held": [], "emitted": bool(kw["emit"])}
+
+    monkeypatch.setattr(wh, "run_hold", fake)
+    wh.main(["hold", "--repo", "r", "--ref", "x"])
+    assert callable(seen["emit"]) and seen["wanted"] is None and "  held x: y" in capsys.readouterr().out
+    wh.main(["hold", "--repo", "r", "--ref", "x", "--json", "--wanted", "a", "--wanted", "b"])
+    assert seen["emit"] is None and seen["wanted"] == ["a", "b"]
+    capsys.readouterr()
+
+
+def test_json_mode_carries_the_wanted_rows_and_prints_nothing_else(fx):
+    _payload_tip(fx)
+    r = fx.hold("t1", "--wanted", "core/a.py", "--wanted", "core/b.py", "--json")
+    doc = json.loads(r.stdout)
+    assert doc["verdict"] == "LANDED" and [w["path"] for w in doc["wanted"]] == sorted(PAYLOAD)
+    assert all(w["changed"] and w["matches_tip"] for w in doc["wanted"])
+
+
+def test_wanted_refuses_and_changes_nothing_when_the_result_differs_outside_it(fx):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["core/a.py"])
+    assert res["verdict"] == "REFUSED" and res["code"] == "outside-wanted"
+    assert "core/b.py" in res["text"] and "core/a.py" not in res["text"]
+    _untouched(fx, pre, refs)
+    assert _git(fx.work, "status", "--porcelain") == "" and not (Path(fx.work) / "core").exists()
+    r = fx.hold("t1", "--wanted", "core/a.py")
+    assert r.returncode == 3 and "REFUSED (outside-wanted)" in r.stdout and "Nothing was changed" in r.stdout
+    _untouched(fx, pre, refs)
+
+
+def test_without_the_pin_the_same_landing_is_refused_and_names_the_ledger(fx, monkeypatch):
+    # The control for the landing test above: take the pin out and the stale ledger rewrite is in
+    # the tree to commit, so the allowlist names the ledger. The landing passes only because of the pin.
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    real = wh.build_held_tree
+    monkeypatch.setattr(wh, "build_held_tree", lambda repo, merged, entries: real(repo, merged, []))
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=list(PAYLOAD))
+    assert res["verdict"] == "REFUSED" and res["code"] == "outside-wanted" and ALPHA in res["text"]
+    _untouched(fx, pre, refs)
+
+
+def test_a_refusal_outside_wanted_still_hands_out_the_report_first(fx):
+    _payload_tip(fx)
+    seen = []
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["core/a.py"], emit=seen.append)
+    assert res["code"] == "outside-wanted" and res["emitted"] is True
+    assert any(ALPHA in ln and "records +0 -0 ~1" in ln for ln in seen)
+    out = wh.render(res)
+    assert not any(ln.startswith("  held ") for ln in out) and any("REFUSED (outside-wanted)" in ln for ln in out)
+
+
+def test_dry_run_applies_the_wanted_check_and_moves_nothing(fx):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    bad = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["core/a.py"], dry_run=True)
+    assert bad["verdict"] == "REFUSED" and bad["code"] == "outside-wanted"
+    ok = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=list(PAYLOAD), dry_run=True)
+    assert ok["verdict"] == "WOULD LAND" and [w["path"] for w in ok["wanted"]] == sorted(PAYLOAD)
+    _untouched(fx, pre, refs)
+
+
+def test_no_wanted_means_no_restriction_and_an_empty_wanted_means_nothing_may_change(fx):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    none = wh.run_hold(str(fx.work), fx.ref("t1"), dry_run=True)
+    assert none["verdict"] == "WOULD LAND" and none["wanted"] == []
+    empty = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=[], dry_run=True)
+    assert empty["code"] == "outside-wanted" and "core/a.py" in empty["text"] and "core/b.py" in empty["text"]
+    _untouched(fx, pre, refs)
+
+
+def test_a_path_that_is_both_held_and_wanted_is_refused(fx):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    queue_case = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=[ALPHA, "core/a.py", "core/b.py"])
+    assert queue_case["code"] == "wanted-is-held" and ALPHA in queue_case["text"]
+    named = wh.run_hold(str(fx.work), fx.ref("t1"), extra_paths=["other.txt"], wanted=["./other.txt"])
+    assert named["code"] == "wanted-is-held" and "other.txt" in named["text"]
+    _untouched(fx, pre, refs)
+
+
+@pytest.mark.parametrize("bad", ["", "/abs/x", "../x", "."])
+def test_a_wanted_path_outside_the_repository_is_refused(fx, bad):
+    fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
+    pre, refs = fx.head(), fx.refs()
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["f.txt", bad])
+    assert res["verdict"] == "REFUSED" and res["code"] == "wanted-invalid"
+    _untouched(fx, pre, refs)
+
+
+def test_a_wanted_path_the_landing_leaves_alone_is_reported_not_refused(fx):
+    fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["f.txt", "other.txt"])
+    assert res["verdict"] == "LANDED"
+    rows = {r["path"]: r for r in res["wanted"]}
+    assert rows["f.txt"]["changed"] is True and rows["f.txt"]["matches_tip"] is True
+    assert rows["other.txt"]["changed"] is False and rows["other.txt"]["matches_tip"] is None
+    assert "  wanted other.txt: unchanged: the landing leaves HEAD's copy as it is" in wh.render(res)
+
+
+def test_a_wanted_path_that_blends_head_and_tip_edits_is_reported_as_a_blend(fx):
+    fx.commit_main({"f.txt": "A\nb\nc\n"}, "main edits line 1")
+    fx.tip("t1", {"f.txt": "a\nb\nC\n"})
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["f.txt"])
+    assert res["verdict"] == "LANDED" and res["wanted"][0]["matches_tip"] is False
+    assert (Path(fx.work) / "f.txt").read_text() == "A\nb\nC\n"
+    assert any("wanted f.txt: the result BLENDS" in ln for ln in wh.render(res))
+
+
+def test_a_deletion_by_the_tip_needs_its_path_to_be_wanted(fx):
+    fx.commit_main({"other.txt": "o2\n"})
+    fx.tip("t1", {}, delete=["f.txt"])
+    pre, refs = fx.head(), fx.refs()
+    refused = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["other.txt"])
+    assert refused["code"] == "outside-wanted" and "f.txt" in refused["text"]
+    _untouched(fx, pre, refs)
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["f.txt"])
+    assert res["verdict"] == "LANDED" and res["wanted"] == [{"path": "f.txt", "changed": True, "matches_tip": True}]
+    assert not (Path(fx.work) / "f.txt").exists()
+
+
+def test_a_tip_that_changes_nothing_but_held_paths_lands_with_nothing_wanted(fx):
+    fx.commit_main({ALPHA: queue(a1="live-edit")}, "live queue edit on main")
+    fx.tip("t1", {ALPHA: queue(a3="tip-edit")})
+    pre = fx.head()
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=[])
+    assert res["verdict"] == "LANDED" and res["wanted"] == []
+    assert _git(fx.work, "diff", "--name-only", pre, "HEAD") == ""
+
+
+def test_render_prints_the_report_lines_only_when_they_were_not_already_handed_out():
+    res = {"verdict": "ALREADY MERGED", "text": "t", "held": [{"path": "p", "report": "r", "differs": True}],
+           "wanted": [{"path": "w", "changed": True, "matches_tip": True}]}
+    out = wh.render(res)
+    assert "  held p: r" in out and "  wanted w: the result is the tip's copy, byte for byte" in out
+    assert wh.render(dict(res, emitted=True)) == ["drain hold: ALREADY MERGED | t"]
+
+
+def test_an_uncomparable_tree_is_refused_as_unverifiable(fx, monkeypatch):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    real = wh.changed_paths
+    monkeypatch.setattr(wh, "changed_paths", lambda repo, a, b: (None, "diff boom") if a == pre else real(repo, a, b))
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=list(PAYLOAD))
+    assert res["code"] == "wanted-unverifiable" and "diff boom" in res["text"]
+    _untouched(fx, pre, refs)
+
+
+@pytest.mark.parametrize("nth", [1, 2])
+def test_an_unreadable_wanted_row_is_refused_as_unverifiable(fx, monkeypatch, nth):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    real, calls = wh.ls_tree, []
+
+    def flaky(repo, commit, *specs, recursive=False):
+        if specs == ("core/a.py", "core/b.py"):
+            calls.append(commit)
+            if len(calls) == nth:
+                return None, "ls boom"
+        return real(repo, commit, *specs, recursive=recursive)
+
+    monkeypatch.setattr(wh, "ls_tree", flaky)
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=list(PAYLOAD), emit=lambda ln: None)
+    assert res["code"] == "wanted-unverifiable" and "ls boom" in res["text"] and len(calls) == nth
+    assert res["emitted"] is True
+    _untouched(fx, pre, refs)
+
+
+@pytest.mark.parametrize("how", ["build-fails", "tree-wrong", "uncomparable"])
+def test_a_refusal_after_the_report_does_not_print_it_twice(fx, monkeypatch, how):
+    _diverge(fx)
+    pre, refs = fx.head(), fx.refs()
+    real_changed, wrong = wh.changed_paths, _git(fx.work, "rev-parse", "HEAD^{tree}")
+    if how == "build-fails":
+        monkeypatch.setattr(wh, "build_held_tree", lambda repo, merged, entries: (None, "read-tree: boom"))
+    elif how == "tree-wrong":
+        monkeypatch.setattr(wh, "build_held_tree", lambda repo, merged, entries: (wrong, ""))
+    else:
+        monkeypatch.setattr(wh, "changed_paths", lambda repo, a, b: (None, "diff boom") if a == pre else real_changed(repo, a, b))
+    seen = []
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["f.txt"], emit=seen.append)
+    assert res["verdict"] == "REFUSED" and res["emitted"] is True
+    assert any(ALPHA in ln for ln in seen)
+    assert not any(ln.startswith("  held ") for ln in wh.render(res))
+    _untouched(fx, pre, refs)
+
+
+def test_a_wanted_path_whose_mode_differs_from_the_tips_is_not_the_tips_copy(fx):
+    # Main made the file executable and the tip edited its text: the result is the tip's blob under HEAD's mode.
+    (Path(fx.work) / "f.txt").chmod(0o755)
+    _git(fx.work, "add", "f.txt")
+    _git(fx.work, "commit", "-q", "-m", "main makes f.txt executable")
+    fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["f.txt"])
+    assert res["verdict"] == "LANDED" and fx.blob("HEAD", "f.txt") == fx.blob(fx.ref("t1"), "f.txt")
+    assert res["wanted"] == [{"path": "f.txt", "changed": True, "matches_tip": False}]
+
+
+def test_shell_passes_wanted_through_and_refuses_outside_it(fx):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    r = fx.consume("--merge", fx.ref("t1"), "--hold", "--wanted", "core/a.py")
+    assert r.returncode == 1 and "REFUSED (outside-wanted)" in r.stdout and "core/b.py" in r.stdout
+    _untouched(fx, pre, refs)
+    r = fx.consume("--merge", fx.ref("t1"), "--hold", "--wanted", "core/a.py", "--wanted", "core/b.py")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert fx.blob("HEAD", ALPHA) == fx.blob(pre, ALPHA) and fx.blob("HEAD", "core/a.py") == fx.blob(fx.ref("t1"), "core/a.py")
+
+
+def test_shell_a_wanted_flag_with_no_value_is_refused(fx):
+    _payload_tip(fx)
+    pre, refs = fx.head(), fx.refs()
+    r = fx.consume("--merge", fx.ref("t1"), "--hold", "--wanted")
+    assert r.returncode == 1 and "REFUSED (wanted-invalid)" in r.stdout
+    _untouched(fx, pre, refs)

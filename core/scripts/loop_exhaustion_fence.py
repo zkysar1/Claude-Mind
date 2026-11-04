@@ -576,6 +576,11 @@ def main(argv=None):
     p.add_argument("--log", default=os.environ.get("HOOK_LOG", ""))
     p.add_argument("--diary", default="")
     p.add_argument("--stop-requested", action="store_true")
+    # stop-hook.sh's worker-net awaiting-runner valve () asks ONE
+    # question of the claim store: does --sid hold a live claim. Exit 0 only on a
+    # positive answer; False, None (unreadable) and a missing --sid all exit 1, so
+    # a store that cannot answer leaves the net's BLOCK standing.
+    p.add_argument("--claim-held", action="store_true")
     p.add_argument("--budget-zone", default=None)
     p.add_argument(
         "--pause-threshold",
@@ -593,6 +598,11 @@ def main(argv=None):
         default=_float_env("LOOP_EXHAUSTION_MIN_STALLED_SECONDS", DEFAULT_MIN_STALLED_SECONDS),
     )
     args = p.parse_args(argv)
+
+    if args.claim_held:
+        held = claim_held(_query_goals("claimed_by_sid", args.sid), args.sid) if args.sid else None
+        print(json.dumps({"claim_held": held}))
+        return 0 if held else 1
 
     if args.role == "worker":
         out = evaluate_worker(

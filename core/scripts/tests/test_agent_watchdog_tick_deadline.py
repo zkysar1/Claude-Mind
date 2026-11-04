@@ -369,6 +369,13 @@ def test_incident_shape_tick_bounded_against_blackhole_s3(tmp_path):
             # pin would pass with no teeth. Pinned explicitly for exactly this
             # reason, not decoration.
             "MACHINE_ID": "ticktest-blackhole",
+            # from_env() also refuses an unset or blank ENVIRONMENT_ID (:
+            # no default where it names a world's key space), and _backend_rows
+            # swallows that refusal exactly as it does the MACHINE_ID one, so the
+            # tick again never reaches S3. Pinned for the same reason: env starts
+            # as dict(os.environ), so without it the test is green only where the
+            # launching shell exports one ().
+            "ENVIRONMENT_ID": "ticktest-env",
             # PRODUCTION per-operation bounds on purpose (no MIND_S3_*
             # overrides): the incident ran with exactly these, and they are
             # the reason the test has TEETH — with fast timeouts an

@@ -3,6 +3,8 @@
 
     py -3 core/scripts/daemon-rss-census.py [--dir <runtime dir>] [--seconds N] [--rps R] [--json]
         [--max-kb-per-1000 K] [--interval S] [--agent A] [--sid S] [--mix empty|production] [--target-file F]
+        [--vary none|session|path|both] [--target-dir D]
+    py -3 core/scripts/daemon-rss-census.py --soak <hook-eval-soak.jsonl> [--ramp-cut-s N] [--max-kb-per-1000 K] [--exclude START END]... [--json]
 
 Plan A5 makes "the RSS slope under census stays under a fixed threshold" the exit criterion that rolls a stage back, and
 never numbers the threshold; the incident behind it grew 0.9 GB in 455 s. This is the instrument and the number.
@@ -23,7 +25,20 @@ Before its first window the production mix sends WARMUP_CYCLES passes over the c
 (the "warmup" figure in the result): the first call of each kind imports what the rest reuse, and a cold start
 charged to the load reads as a leak. The empty mix imports nothing and has no warm-up. It sends ONE staged session
 and ONE target file, so what it can see is retention per call; a handler that kept something per distinct path or
-per session would need a mix that varies them.
+per session needs a run that varies them, --vary.
+--vary session|path|both (production mix only) names a FRESH session (`<--sid>-v<k>`) and/or a fresh file (the k-th of the
+files of --target-dir) in each pass over PRODUCTION_CYCLE, 22 calls, so a handler that keeps B bytes per distinct key grows by
+B a cycle: about 45 B per 1000 calls, and the threshold sees a B above 2.8 kB. That is a stress, not the live rate: one agent's
+presence log shows 1 session in 11,063 post-tool rows over 72 h, about 0.03 fresh sessions per 1000 hook calls, against this
+run's 45. The daemon must bind the fresh sessions (the stand-in's --stage-sessions) or the handlers decline them
+and the run reads INCONCLUSIVE; --target-dir must hold a file for every cycle the load starts, or the run is refused rather
+than repeat a path. The result's "fresh" says how many keys the load named. What a PASS covers: the handlers that read the key
+(presence-tick, bash-edit-record, context-reads-record and tree-sync-check read the session; evolution-record,
+context-reads-record and tree-sync-check the path), at the rate above, and not a retention the run never reached.
+What the band resolves is the window's: a staircase of per-key steps is read as wander, so each quarter of the window needs
+several fresh keys. On the real handlers a 10 s window at 100 calls a second read a band of 148 to 175 kB per 1000 calls and
+30 s read 90, and neither read PASS; the unvaried mix at 10 s reads 103 to 162 too, a growth of the load window's first
+seconds and not retention per key.
 --rps 0 runs three controls: what the instrument says when nothing was done, for checking its band.
 
 THE PRODUCTION MIX WRITES STATE, into the world of the agent it names, so it is refused (exit 3) for anything but an
@@ -68,10 +83,35 @@ Measured at 3 x 60 s and 120 calls a second on the stand-in (u27): a copy of eve
 calls, FAIL, where the four real handlers in the production mix read 5.0 +- 29.7 and 6.0 +- 22.9, PASS twice. It is a
 rollback line for the endpoint's own growth; the daemon's other traffic is what the controls and the band absorb.
 
-EXIT. 0 PASS, 1 FAIL, 2 INCONCLUSIVE, 3 setup error (no pid or port, a pid with no VmRSS, no agent, a refused mix).
+THE SOAK (--soak FILE, u40). This mode reads no daemon: it reads the rows the live daemon wrote about itself
+(hooks_eval.enable_soak, mind_api/state/hook-eval-soak.jsonl), one every SOAK_INTERVAL_S seconds: its own VmRSS and VmHWM and
+the hook calls it had answered, cumulative for the process. A daemon pid on the box this was written for lives a median 1.3
+hours and its RSS ramps from its own loading, so the file is a set of per-process series and is read within each, never as
+one slope over a week. A process is read from the ramp cut (--ramp-cut-s, default SOAK_CUT_S: a stated number, not a fitted
+one; the report prints the verdict at four cuts so a reader sees whether the answer depends on it). Over the intervals past
+the cut the growth of RSS is regressed on the served calls of the interval with a free drift per process, which is the
+dose-response the census gets from its bracketing controls, and the standard error is taken over processes (the slope
+re-fitted with each process left out in turn), so a burst that spans intervals, a step the daemon takes for its own reasons
+and a drift that differs between processes widen the band instead of hiding in it. A window that was not production traffic (a
+census run or a load test pointed at the live daemon) is named with --exclude START END, and every interval that overlaps it is
+set aside whole, counted in the report and left out of the arrival rate as well. BAND times that error per 1000 served calls is the soak's RESOLUTION, the smallest excess it could
+tell from zero, and the report prints it as a multiple of the threshold because it is the figure that says whether the soak
+can adjudicate the threshold at all.
+
+THE SOAK'S VERDICT. PASS needs the whole band under the threshold AND the band itself narrower than the threshold: a band
+wider than the threshold cannot tell the threshold from zero, whatever its centre, so a quiet week cannot buy a PASS. It is
+conservative, because the daemon's other traffic moves with the hook calls and can only have added growth to them. TRIPWIRE
+is the whole band at or over the threshold. It is NOT a rollback: production charges that other traffic to the hook calls,
+so it asks for the isolated census above to be run now, on the code that is live. INCONCLUSIVE otherwise, and also with no
+row, fewer than SOAK_MIN_PIDS processes that reach the cut with SOAK_MIN_INTERVALS intervals, or served calls that do not
+vary within any process.
+
+EXIT. 0 PASS, 1 FAIL (--soak: TRIPWIRE), 2 INCONCLUSIVE, 3 setup error (no pid or port, a pid with no VmRSS, no agent, a
+refused mix; --soak: no such file).
 """
 import argparse
 import collections
+import datetime
 import http.client
 import itertools
 import json
@@ -106,6 +146,15 @@ PRODUCTION_CYCLE = ((("presence-tick", "PreToolUse"),) * 7 + (("presence-tick", 
 # repeat reaches (the session tracker's "already recorded", the goal-id memo's hit), so their first-use allocations are
 # warm too.
 WARMUP_CYCLES = 2
+# THE SOAK (--soak), each constant with what it rests on.
+SOAK_INTERVAL_S = 300.0         # hooks_eval.SOAK_EVERY_S, the sampler's cadence; a test holds the two equal
+SOAK_CUT_S = 4 * 3600.0         # where a process is read from: the one pid followed through its first hours was at 1.82 GB
+                                # at 3.8 h and nothing yet says where its ramp ends, so this is a stated number, not a fit
+SOAK_CUTS_S = (3600.0, 7200.0, 4 * 3600.0, 8 * 3600.0)      # the cuts the report prints a verdict at
+SOAK_MIN_INTERVALS = 3          # a process is centred on its own mean growth, which needs three intervals to leave one spare
+SOAK_MIN_PIDS = 8               # an error over fewer processes is not one; see test_a_week_without_a_leak_rarely_trips_the_wire
+SOAK_START_TOLERANCE_S = 120.0  # a row whose up_s does not rise is a repeat, not a reused pid, when its start (ts - up_s) agrees to this
+SOAK_HORIZON_H = 168.0          # the one-week soak of  outcome 3: the uptime a PASS can be waited for (one daemon process at a time)
 
 
 def read_rss_kb(pid):
@@ -135,26 +184,39 @@ def envelope(agent, sid, cwd, hook_id="context-reads-record", event="PostToolUse
     }).encode("utf-8")
 
 
-def production_bodies(agent, sid, cwd, target):
-    """One cycle of PRODUCTION_CYCLE. Every envelope but bash-edit-record's names `target` as its path; that one carries a
+def production_body(hook_id, event, agent, sid, cwd, target):
+    """The envelope of one call of PRODUCTION_CYCLE. It names `target` as its path, except bash-edit-record's, which carries a
     Bash command, the tool it acts on. A Pre names a tool that is not Bash: the handler returns before it does anything for
     a Bash Pre."""
-    bodies = []
-    for hook_id, event in PRODUCTION_CYCLE:
-        if hook_id == "bash-edit-record":
-            bodies.append(envelope(agent, sid, cwd, hook_id, event, "Bash", command="true"))
-        else:
-            bodies.append(envelope(agent, sid, cwd, hook_id, event,
-                                   "Edit" if hook_id in ("evolution-record", "lock-symmetry-lint", "tree-sync-check") else "Read",
-                                   target))
-    return bodies
+    if hook_id == "bash-edit-record":
+        return envelope(agent, sid, cwd, hook_id, event, "Bash", command="true")
+    return envelope(agent, sid, cwd, hook_id, event,
+                    "Edit" if hook_id in ("evolution-record", "lock-symmetry-lint", "tree-sync-check") else "Read", target)
+
+
+def production_bodies(agent, sid, cwd, target):
+    """One cycle of PRODUCTION_CYCLE."""
+    return [production_body(hook_id, event, agent, sid, cwd, target) for hook_id, event in PRODUCTION_CYCLE]
+
+
+def varied_bodies(agent, sid, cwd, target, session, paths):
+    """turn -> envelope, for a load that names a fresh key in each cycle. Turn t is call t % len(PRODUCTION_CYCLE) of cycle
+    t // len(PRODUCTION_CYCLE) = k, the (hook, event) the unvaried mix sends there, so the proportions do not move. Cycle k names
+    the session `<sid>-v<k>` when `session`, else `sid`, and the file paths[k] when `paths` is given, else `target`."""
+    n = len(PRODUCTION_CYCLE)
+
+    def body_at(turn):
+        k, (hook_id, event) = turn // n, PRODUCTION_CYCLE[turn % n]
+        return production_body(hook_id, event, agent, f"{sid}-v{k}" if session else sid, cwd, paths[k] if paths else target)
+    return body_at
 
 
 class Load:
-    """Posts `bodies` in turn at `rps` calls a second until finish(); counts what came back by outcome."""
+    """Posts `bodies` in turn at `rps` calls a second until finish(); counts what came back by outcome. With `body_at` (turn ->
+    envelope) the envelope of each turn is that function's and `bodies` is not read."""
 
-    def __init__(self, port, agent, bodies, rps):
-        self.port, self.agent, self.bodies, self.rps = port, agent, bodies, rps
+    def __init__(self, port, agent, bodies, rps, body_at=None):
+        self.port, self.agent, self.bodies, self.rps, self.body_at = port, agent, bodies, rps, body_at
         self.workers = max(1, min(16, math.ceil(rps / 50)))
         self.counts = collections.Counter()
         self._lock = threading.Lock()
@@ -163,7 +225,8 @@ class Load:
         self._turn = itertools.count()          # next() on it is one C call: no two workers take the same turn
 
     def _call(self):
-        body = self.bodies[next(self._turn) % len(self.bodies)]
+        turn = next(self._turn)
+        body = self.body_at(turn) if self.body_at else self.bodies[turn % len(self.bodies)]
         try:
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
             try:
@@ -300,6 +363,251 @@ def judge(fits, seconds, served, attempted, threshold, wander=0.0):
                       f"{threshold:g}: a longer window or a higher rate narrows it"}
 
 
+# --- THE SOAK: the rows the daemon wrote about itself under production traffic ------------------------------------------
+
+def _epoch(ts):
+    """Seconds since the epoch of a naive UTC timestamp, as the sampler writes it (the daemon runs with TZ=UTC)."""
+    return datetime.datetime.fromisoformat(ts).replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
+def _iso(epoch):
+    """The naive UTC timestamp, in the form the sampler writes, of `epoch` seconds."""
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def read_soak(path):
+    """([row], skipped): the sampler's rows that carry every field the report reads, in file order. `skipped` counts the
+    lines that are not JSON or lack one (a torn last line, a hand edit); a file the sampler wrote has none."""
+    rows, skipped = [], 0
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+            rows.append({"t": _epoch(r["ts"]), "pid": int(r["pid"]), "up": float(r["up_s"]), "rss": float(r["rss_kb"]),
+                         "hwm": float(r["hwm_kb"]), "calls": int(r["calls"]), "served": int(r["served"])})
+        except (ValueError, KeyError, TypeError):
+            skipped += 1
+    return rows, skipped
+
+
+def soak_segments(rows):
+    """One segment per daemon process, in the order written. A row continues its pid's live segment while its up_s (a monotonic
+    count from the process's start) passes the last one's, whatever the wall clock did meanwhile: ts is the wall clock, so a
+    step of it (a time sync, a paused machine) moves ts - up_s inside one process. A row whose up_s does not pass the last one's
+    is a repeat when its start (ts - up_s) is the segment's to within SOAK_START_TOLERANCE_S, counted and not used, and is
+    otherwise a pid number the OS has handed out again, which starts a new segment."""
+    segs, live = [], {}
+    for r in rows:
+        start = r["t"] - r["up"]
+        seg = live.get(r["pid"])
+        if seg is not None and r["up"] > seg["rows"][-1]["up"]:
+            seg["rows"].append(r)
+            continue
+        if seg is not None and abs(start - seg["start"]) <= SOAK_START_TOLERANCE_S:
+            seg["repeats"] += 1
+            continue
+        seg = {"pid": r["pid"], "start": start, "rows": [r], "repeats": 0}
+        segs.append(seg)
+        live[r["pid"]] = seg
+    return segs
+
+
+def soak_intervals(seg, cut_s, exclude=()):
+    """([(growth kB, served calls)], dropped, [(seconds, served calls)]): one interval per pair of consecutive rows of the
+    segment whose first row is at or past `cut_s` of uptime. A pair that overlaps one of the `exclude` windows ((start, end) in
+    epoch seconds: a census run or a load test that was not production traffic) is set aside whole and returned third. Of the
+    rest a pair is kept when its spacing is the sampler's cadence to within a half (a daemon that stalled, or a row that is
+    missing, spans more) and its served counter did not go back; the others are counted as dropped."""
+    kept, dropped, excluded = [], 0, []
+    for a, b in zip(seg["rows"], seg["rows"][1:]):
+        if a["up"] < cut_s:
+            continue
+        if any(a["t"] < end and b["t"] > start for start, end in exclude):
+            excluded.append((b["up"] - a["up"], max(0, b["served"] - a["served"])))
+            continue
+        if not 0.5 * SOAK_INTERVAL_S <= b["up"] - a["up"] <= 1.5 * SOAK_INTERVAL_S or b["served"] < a["served"]:
+            dropped += 1
+            continue
+        kept.append((b["rss"] - a["rss"], b["served"] - a["served"]))
+    return kept, dropped, excluded
+
+
+def soak_fit(groups):
+    """(kB per served call, its standard error over processes, processes used, intervals used), or None when there is nothing
+    to fit. `groups` is one list of (growth, served) intervals per process. The growth of each interval is regressed on its
+    served calls with an intercept of its own for each process, which removes the drift each process has (what is left of its
+    ramp, the daemon's own growth) as the census's bracketing controls do. That takes only the calls centred on the process's
+    own mean: the growth's mean multiplies a sum of centred calls, which is zero. A process with fewer than SOAK_MIN_INTERVALS
+    cannot be centred and is left out. The error is the delete-one-process jackknife: the slope is re-fitted with each process left out
+    in turn and the error is the spread of those, so a burst that spans intervals counts once and a process that carries the
+    estimate widens the band. It is used in place of the cluster-robust sandwich because a week holds only a handful of
+    processes past the cut and the sandwich under-covers there (test_the_error_over_processes_is_wider_than_the_sandwich_...).
+    None also when one process holds all the variation in served calls: leaving it out leaves nothing to fit."""
+    cent = []
+    for g in groups:
+        if len(g) < SOAK_MIN_INTERVALS:
+            continue
+        cb = sum(c for _, c in g) / len(g)
+        cent.append([(d, c - cb) for d, c in g])
+    k = len(cent)
+    sxx_p = [sum(x * x for _, x in g) for g in cent]
+    sxu_p = [sum(x * u for u, x in g) for g in cent]
+    sxx, sxu = sum(sxx_p), sum(sxu_p)
+    if k < 2 or sxx <= 0 or any(sxx - a <= 0 for a in sxx_p):
+        return None
+    left_out = [(sxu - b) / (sxx - a) for a, b in zip(sxx_p, sxu_p)]
+    mean = sum(left_out) / k
+    return sxu / sxx, math.sqrt((k - 1) / k * sum((b - mean) ** 2 for b in left_out)), k, sum(len(g) for g in cent)
+
+
+def soak_judge(fitted, threshold):
+    """The soak's verdict over a soak_fit result: a dict with verdict, reason and the figures it rests on (kB per 1000 served
+    calls). PASS needs the high end of the band under the threshold and the band narrower than it; TRIPWIRE the low end at or
+    over the threshold, which production cannot tell from the daemon's other traffic and so asks for the isolated census.
+    Under SOAK_MIN_PIDS processes the verdict is INCONCLUSIVE and the band it would have rides under `below_floor`, never as
+    the estimate."""
+    if fitted is None:
+        return {"verdict": "INCONCLUSIVE",
+                "reason": "fewer than two processes reach the cut with enough intervals, or the served calls do not vary "
+                          "within any process, or one process holds all the variation: there is nothing to fit"}
+    beta, se, k, n = fitted
+    ex, bd = beta * 1000, BAND * se * 1000
+    if k < SOAK_MIN_PIDS:
+        # Not a verdict: the floor exists because an error over fewer processes is not one. The band it WOULD have is returned
+        # under its own key so the report can say how far the soak is from a PASS, and no caller reads it as the band.
+        more = (bd / threshold) ** 2           # the band falls with the square root of the data, so this is the data it needs
+        return {"verdict": "INCONCLUSIVE",
+                "reason": f"{k} process(es) reach the cut with at least {SOAK_MIN_INTERVALS} intervals; a band over "
+                          f"processes needs {SOAK_MIN_PIDS}",
+                "below_floor": {"processes": k, "excess_kb_per_1000": round(ex, 1), "band_kb_per_1000": round(bd, 1),
+                                "resolution_x_threshold": round(bd / threshold, 2),
+                                "data_x_for_pass": round(more, 1) if bd >= threshold else None,
+                                "settled_h": round(n * SOAK_INTERVAL_S / 3600, 2)}}
+    out = {"excess_kb_per_1000": round(ex, 1), "band_kb_per_1000": round(bd, 1),
+           "resolution_x_threshold": round(bd / threshold, 2)}
+    if ex - bd >= threshold:
+        return {**out, "verdict": "TRIPWIRE",
+                "reason": f"{ex - bd:,.0f} kB per 1000 served calls, the low end of the band, is at or over the threshold "
+                          f"{threshold:g}. Production charges the daemon's other traffic that moves with the hook calls to "
+                          "them, so this asks for the isolated census to be run now on the live code; it does not roll the "
+                          "stage back"}
+    if ex + bd < threshold and bd < threshold:
+        return {**out, "verdict": "PASS",
+                "reason": f"{ex + bd:,.0f} kB per 1000 served calls, the high end of the band, is under the threshold "
+                          f"{threshold:g} and the band ({bd:,.0f}) is narrower than it; the daemon's other traffic can only "
+                          "have added to the figure"}
+    why = (f"the band {ex - bd:,.0f} to {ex + bd:,.0f} kB per 1000 served calls straddles the threshold {threshold:g}"
+           if ex + bd >= threshold else
+           f"the high end of the band {ex + bd:,.0f} is under the threshold {threshold:g} but the band is not")
+    return {**out, "verdict": "INCONCLUSIVE",
+            "reason": f"{why}: this soak resolves {bd:,.0f} kB per 1000 calls, {bd / threshold:,.1f} times the threshold"
+                      + (", so no estimate it makes can pass or fail the threshold and the isolated census is the "
+                         "instrument that can" if bd >= threshold else "")}
+
+
+def soak_report(path, cut_s=SOAK_CUT_S, threshold=THRESHOLD_KB_PER_1000, exclude=()):
+    """(exit code, result) for the soak file at `path`, read at ramp cut `cut_s`, with the `exclude` windows ((start, end) in
+    epoch seconds) set aside: their intervals, calls and hours are in no figure but the "excluded" entry."""
+    try:
+        rows, skipped = read_soak(path)
+    except OSError as e:
+        return 3, {"error": f"cannot read {path}: {e}"}
+    segs = soak_segments(rows)
+    every = [soak_intervals(s, 0.0, exclude) for s in segs]
+    steps = [iv for kept, _, _ in every for iv in kept]
+    gone = [e for _, _, ex in every for e in ex]
+    covered_h = (sum(s["rows"][-1]["up"] for s in segs) - sum(sec for sec, _ in gone)) / 3600
+    span_h = (rows[-1]["t"] - rows[0]["t"]) / 3600 if rows else 0.0
+    served = sum(s["rows"][-1]["served"] for s in segs) - sum(n for _, n in gone)
+    cuts = sorted(set(SOAK_CUTS_S) | {cut_s})
+    table = []
+    for c in cuts:
+        got = [soak_intervals(s, c, exclude) for s in segs]
+        groups = [kept for kept, _, _ in got]
+        fitted = soak_fit(groups)
+        table.append({"cut_s": c, "processes": fitted[2] if fitted else sum(len(g) >= SOAK_MIN_INTERVALS for g in groups),
+                      "intervals": sum(len(g) for g in groups if len(g) >= SOAK_MIN_INTERVALS),
+                      "served": sum(d for g in groups if len(g) >= SOAK_MIN_INTERVALS for _, d in g),
+                      "dropped": sum(n for _, n, _ in got), **soak_judge(fitted, threshold)})
+    head = next(t for t in table if t["cut_s"] == cut_s)
+    pids = []
+    for s in sorted(segs, key=lambda s: -s["rows"][-1]["up"]):
+        rs, late = s["rows"], [r for r in s["rows"] if r["up"] >= cut_s]
+        slope = fit([(r["up"], r["rss"]) for r in late])
+        pids.append({"pid": s["pid"], "start": _iso(s["start"]), "rows": len(rs), "hours": round(rs[-1]["up"] / 3600, 2),
+                     "rss_first_kb": rs[0]["rss"], "rss_last_kb": rs[-1]["rss"], "hwm_kb": max(r["hwm"] for r in rs),
+                     "served": rs[-1]["served"], "settled_kb_per_h": round(slope[0] * 3600) if slope else None})
+    result = {"file": str(path), "threshold_kb_per_1000": threshold, "cut_s": cut_s,
+              "rows": len(rows), "skipped": skipped, "repeats": sum(s["repeats"] for s in segs), "processes": len(segs),
+              "covered_h": round(covered_h, 2), "span_h": round(span_h, 2),
+              "coverage": round(covered_h / span_h, 3) if span_h > 0 else None,
+              "intervals": {"kept": len(steps), "dropped": sum(n for _, n, _ in every),
+                            "without_a_call": sum(1 for _, d in steps if d == 0)},
+              "excluded": {"windows": [[_iso(lo), _iso(hi)] for lo, hi in exclude], "intervals": len(gone),
+                           "served": sum(n for _, n in gone), "hours": round(sum(sec for sec, _ in gone) / 3600, 2)},
+              "served": served, "served_per_h": round(served / covered_h, 1) if covered_h > 0 else None,
+              "settled": {k: head[k] for k in ("processes", "intervals", "served", "dropped")},
+              "sensitivity": table, "by_process": pids}
+    if not rows:
+        result.update(verdict="INCONCLUSIVE",
+                      reason=f"no row in {path}: the sampler has not written one, or the file was removed. A reading with no "
+                             "rows is not a reading of zero growth")
+    else:
+        result.update({k: head[k] for k in head if k in ("verdict", "reason", "excess_kb_per_1000", "band_kb_per_1000",
+                                                         "resolution_x_threshold", "below_floor")})
+    return {"PASS": 0, "TRIPWIRE": 1, "INCONCLUSIVE": 2}[result["verdict"]], result
+
+
+def soak_text(r):
+    """The soak report as lines; the last is the verdict."""
+    out = [f"daemon-rss-soak  file={r['file']} rows={r['rows']} skipped={r['skipped']} repeats={r['repeats']} "
+           f"processes={r['processes']}",
+           f"coverage      {r['covered_h']} h of daemon uptime in rows over a {r['span_h']} h span ({r['coverage']}); "
+           f"{r['intervals']['dropped']} intervals dropped for spacing or a counter that went back",
+           f"arrival       {r['served']} served calls = {r['served_per_h']} an hour; "
+           f"{r['intervals']['without_a_call']} of {r['intervals']['kept']} intervals saw none",
+           f"ramp cut      {r['cut_s']:g} s: {r['settled']['processes']} processes with enough intervals past it, "
+           f"{r['settled']['intervals']} intervals, {r['settled']['served']} served calls"]
+    if r["excluded"]["windows"]:
+        e = r["excluded"]
+        out.append("excluded      " + "; ".join(f"{lo} .. {hi}" for lo, hi in e["windows"]) + f": {e['intervals']} intervals, "
+                   f"{e['served']} served calls and {e['hours']} h set aside, and in no figure of this report")
+    if r["by_process"]:
+        out.append("by process    pid        start                hours   rss first->last kB       peak kB   served  settled kB/h")
+        for p in r["by_process"][:12]:
+            out.append(f"              {p['pid']:<10} {p['start']}  {p['hours']:>6}  {p['rss_first_kb']:>9.0f}->{p['rss_last_kb']:<9.0f}"
+                       f" {p['hwm_kb']:>9.0f} {p['served']:>8}  {p['settled_kb_per_h'] if p['settled_kb_per_h'] is not None else '-':>11}")
+        if len(r["by_process"]) > 12:
+            out.append(f"              ... and {len(r['by_process']) - 12} shorter")
+    if "excess_kb_per_1000" in r:
+        out.append(f"estimate      excess {r['excess_kb_per_1000']:,.1f} +- {r['band_kb_per_1000']:,.1f} kB per 1000 served calls")
+        out.append(f"resolution    the band is {r['resolution_x_threshold']:,.2f} times the threshold {r['threshold_kb_per_1000']:g}: "
+                   "the smallest excess this soak could tell from zero")
+    bf = r.get("below_floor")
+    if bf:
+        out.append(f"below floor   {bf['processes']} process(es) reach the cut, under the floor of {SOAK_MIN_PIDS}, so no verdict rests on this: "
+                   f"the estimate would be excess {bf['excess_kb_per_1000']:,.1f} +- {bf['band_kb_per_1000']:,.1f} kB per 1000 served "
+                   f"calls, a band {bf['resolution_x_threshold']:,.2f} times the threshold {r['threshold_kb_per_1000']:g}")
+        more = bf["data_x_for_pass"]
+        if more is None:
+            out.append(f"pass reach    the band is already under the threshold; a PASS waits on processes ({SOAK_MIN_PIDS} needed)")
+        else:
+            need_h = bf["settled_h"] * more
+            out.append("pass reach    the band falls at best with the square root of the data, so a PASS needs at least about "
+                       + (f"{more:,.1f}" if more < 10 else f"{more:,.0f}") + f" times this soak's {bf['settled_h']:g} h of settled uptime, "
+                       f"{need_h:,.0f} h, " + (f"more than the {SOAK_HORIZON_H:g} h a one-week soak holds: a PASS is unreachable inside it "
+                                               "and the isolated census is the instrument that can"
+                                               if need_h > SOAK_HORIZON_H else f"which the {SOAK_HORIZON_H:g} h of a one-week soak can hold "
+                                               f"if the band falls that fast, and a PASS also waits on processes ({SOAK_MIN_PIDS} needed)"))
+    for t in r["sensitivity"]:
+        figure = (f"{t['excess_kb_per_1000']:,.1f} +- {t['band_kb_per_1000']:,.1f}" if "excess_kb_per_1000" in t else "-")
+        out.append(f"cut {t['cut_s']:>7g} s  processes={t['processes']} intervals={t['intervals']} served={t['served']} "
+                   f"excess={figure} -> {t['verdict']}")
+    out.append(f"VERDICT: {r['verdict']} -- {r['reason']}")
+    return out
+
+
 def refuse_production(args, rt):
     """Why --mix production may not be sent to the daemon whose runtime dir is `rt`, or None. The mix WRITES state into
     the world of the agent it names, so what it names has to be an isolated daemon's (THE PRODUCTION MIX, above)."""
@@ -320,12 +628,41 @@ def refuse_production(args, rt):
     return None
 
 
+def vary_plan(args):
+    """(paths, refusal) for --vary: `paths` is the file each cycle names when the run varies the path, else None, and
+    `refusal` is why the run cannot be as fresh as it says, else None.
+
+    A key is fresh each cycle, so a handler that keeps B bytes per distinct session or path grows by B a cycle. That holds only
+    while no key repeats: a directory with fewer files than the cycles the load will start would name a path twice, and the run
+    would be weaker than its name says, so it is refused with the count and not run."""
+    if args.vary == "none":
+        return None, None
+    if args.mix != "production":
+        return None, ("--vary needs --mix production: the empty mix returns before its handler keeps anything per session "
+                      "or path, so varying them tests nothing")
+    if args.vary == "session":
+        return None, None
+    where = Path(args.target_dir) if args.target_dir else None
+    if where is None or not where.is_absolute() or not where.is_dir():
+        return None, "--vary path needs --target-dir: the absolute path of an existing directory of files in the daemon's scope"
+    skip = Path(args.target_file).resolve() if args.target_file else None
+    pool = sorted(str(p) for p in where.iterdir() if p.is_file() and not p.name.startswith(".") and p.resolve() != skip)
+    need = math.ceil(args.rps * args.seconds / len(PRODUCTION_CYCLE)) + 2
+    if len(pool) < need:
+        return None, (f"--vary path names a fresh file each cycle: {args.rps:g} calls a second for {args.seconds:g} s starts about "
+                      f"{need} cycles and {where} holds {len(pool)} usable files (a hidden file and the target are not usable)")
+    return pool, None
+
+
 def run(args):
     rt = Path(args.dir)
     if args.mix == "production":
         refusal = refuse_production(args, rt)
         if refusal:
             return 3, {"error": refusal}
+    paths, refusal = vary_plan(args)
+    if refusal:
+        return 3, {"error": refusal}
     pid, port = read_int(rt / "daemon.pid"), read_int(rt / "daemon.port")
     if pid is None or port is None:
         return 3, {"error": f"no daemon.pid and daemon.port in {rt}"}
@@ -338,18 +675,23 @@ def run(args):
     bodies = (production_bodies(agent, args.sid, str(ROOT), args.target_file) if args.mix == "production"
               else [envelope(agent, args.sid, str(ROOT))])
     warmup = warm_up(port, agent, bodies) if args.mix == "production" and args.rps > 0 else collections.Counter()
-    load = Load(port, agent, bodies, args.rps) if args.rps > 0 else None
+    body_at = (varied_bodies(agent, args.sid, str(ROOT), args.target_file, args.vary in ("session", "both"), paths)
+               if args.vary != "none" else None)
+    load = Load(port, agent, bodies, args.rps, body_at) if args.rps > 0 else None
     windows = [sample_window(pid, args.seconds, args.interval, during) for during in (None, load, None)]
     pid_after = read_int(rt / "daemon.pid")
     fits = [fit(w) for w in windows]
     counts = load.counts if load else collections.Counter()
     served = counts.get("served", 0)
     attempted = sum(counts.values())
+    cycles = math.ceil(attempted / len(PRODUCTION_CYCLE))         # passes over the cycle the load started: one fresh key each
     readings = [v for w in windows for _, v in w]
     carried = [v for v in readings if v is not None]
     result = {
         "dir": str(rt), "pid": pid, "port": port, "seconds": args.seconds, "interval_s": args.interval, "rps": args.rps,
-        "mix": args.mix, "threshold_kb_per_1000": args.max_kb_per_1000,
+        "mix": args.mix, "vary": args.vary, "threshold_kb_per_1000": args.max_kb_per_1000,
+        "fresh": {"sessions": cycles if args.vary in ("session", "both") else 0,
+                  "paths": cycles if args.vary in ("path", "both") else 0},
         "calls": {"attempted": attempted, "served": served,
                   "other": {k: v for k, v in sorted(counts.items()) if k != "served"}},
         "warmup": {"attempted": sum(warmup.values()), "served": warmup.get("served", 0)},
@@ -388,10 +730,41 @@ def main(argv=None):
                     help="empty: the endpoint's request path alone; production: the five served pairs through their "
                          "handlers, which write state (isolated daemons only)")
     ap.add_argument("--target-file", help="--mix production: absolute path of an existing file in the daemon's scope")
+    ap.add_argument("--vary", choices=("none", "session", "path", "both"), default="none",
+                    help="--mix production: name a fresh session and/or a fresh file in every pass over the cycle, so what a "
+                         "handler keeps per distinct key shows (default: one session and one file)")
+    ap.add_argument("--target-dir", help="--vary path: absolute path of a directory of files in the daemon's scope, one per cycle")
+    ap.add_argument("--soak", metavar="FILE",
+                    help="read the rows the daemon wrote about itself (hook-eval-soak.jsonl) instead of running a census")
+    ap.add_argument("--ramp-cut-s", type=float, default=SOAK_CUT_S,
+                    help="--soak: the uptime a process is read from (default %(default)g)")
+    ap.add_argument("--exclude", nargs=2, action="append", default=[], metavar=("START", "END"),
+                    help="--soak: a window of the file's own timestamps (naive UTC, like 2026-11-03T00:00:00) that was not "
+                         "production traffic, such as a census run or a load test against the live daemon; every interval "
+                         "that overlaps it is set aside. Repeat for more")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     if args.seconds <= 0 or args.interval <= 0 or args.rps < 0:
         ap.error("--seconds and --interval must be positive and --rps not negative")
+    if args.ramp_cut_s < 0:
+        ap.error("--ramp-cut-s must not be negative")
+    if args.soak and args.max_kb_per_1000 <= 0:
+        ap.error("--soak: --max-kb-per-1000 must be above zero; the band is reported as a multiple of it")
+    try:
+        windows = [(_epoch(lo), _epoch(hi)) for lo, hi in args.exclude]
+    except ValueError as e:
+        ap.error(f"--exclude takes two timestamps like 2026-11-03T00:00:00: {e}")
+    if any(lo >= hi for lo, hi in windows):
+        ap.error("--exclude: START must be before END")
+    if args.soak:
+        rc, result = soak_report(args.soak, args.ramp_cut_s, args.max_kb_per_1000, windows)
+        if rc == 3:
+            print(json.dumps(result), file=sys.stderr)
+        elif args.json:
+            print(json.dumps(result, indent=1))
+        else:
+            print("\n".join(soak_text(result)))
+        return rc
     rc, result = run(args)
     if args.json or rc == 3:
         print(json.dumps(result, indent=1 if args.json else None), file=sys.stderr if rc == 3 else sys.stdout)
@@ -400,6 +773,8 @@ def main(argv=None):
         print(f"daemon-rss-census  dir={result['dir']} pid={result['pid']} "
               f"windows=3x{args.seconds:g}s rps={args.rps:g} mix={args.mix}")
         print("slope kB/min  " + "  ".join(f"{k}={v}" for k, v in result["slope_kb_per_min"].items()))
+        if args.vary != "none":
+            print(f"fresh keys    sessions={result['fresh']['sessions']} paths={result['fresh']['paths']} (--vary {args.vary})")
         w = result["warmup"]
         print(f"calls         attempted={c['attempted']} served={c['served']} other={c['other']}"
               + (f" (after {w['served']}/{w['attempted']} warm-up calls, not counted)" if w["attempted"] else ""))

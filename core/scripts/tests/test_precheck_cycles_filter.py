@@ -43,15 +43,25 @@ runs cmd_cycles on a projection-shaped compact, not hand-injected dicts.
    and a goal with no stamp sorts oldest. Four tests at the end pin both
    directions on fixtures whose store order and close order disagree.
 
+6. zero_learning_velocity does not flag a window that holds a credit-pending
+   goal (g-115-13356). The trajectory reads velocity over the SETTLED goals,
+   which can all sit outside the lookback window, so a window of worker closes
+   whose learning has not been merged yet reads as zero. The readings in the
+   tests at the end are built by the real aspiration-trajectory.py (a
+   worker-closed goal with no retrospective marker is pending), so the key the
+   rule reads and the key the producer writes cannot drift apart unseen. They
+   pin both directions and the window scope.
+
 Refs: g-115-1211 (audit + removal), g-115-615 (the dead synthetic exclusion),
 g-001-220 (the live Unblock: exclusion), g-002-23 (migration FP discovery),
 g-115-2175 (never-attempted exclusion + claim-time attempt marker),
 rb-1320 (repeated_failure is advisory noise), g-115-11657 (item 4),
-g-115-12709 (item 5).
+g-115-12709 (item 5), g-115-13356 (item 6; rb-2346 rail).
 """
 
 import ast
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -65,6 +75,12 @@ sys.path.insert(0, str(SCRIPT_DIR))
 spec = importlib.util.spec_from_file_location("precheck_eval", SCRIPT_DIR / "precheck-eval.py")
 pe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pe)
+
+# aspiration-trajectory.py is hyphenated -> load by path. It PRODUCES the reading
+# cmd_cycles consumes, so the  tests build that reading with it.
+_spec_at = importlib.util.spec_from_file_location("aspiration_trajectory", SCRIPT_DIR / "aspiration-trajectory.py")
+at = importlib.util.module_from_spec(_spec_at)
+_spec_at.loader.exec_module(at)
 
 # Live compact projection contract, sourced from the daemon endpoint. The
 # daemon module is NOT importable standalone (its `from ..jsonl_cache import
@@ -447,12 +463,13 @@ def _has_reports(files, source="world"):
     return _in_tree(files, lambda: pe._has_recent_reports("asp-test", _WINDOW, 7, source=source))
 
 
-def _with_velocity_zero(fn):
-    """Trajectory probe forced to velocity 0 but the REAL _has_recent_reports, so
-    the artifact scan is what decides fire vs no-fire (contrast
-    _with_zero_velocity_probe, which stubs the scan out)."""
+def _with_velocity_zero(fn, traj=None):
+    """Trajectory probe forced to velocity 0 (or to the full reading `traj`, when
+    given) but the REAL _has_recent_reports, so the artifact scan is what decides
+    fire vs no-fire (contrast _with_zero_velocity_probe, which stubs the scan out)."""
     orig_run = pe._run_script
-    pe._run_script = lambda cmd, timeout=60: ('{"current_velocity": 0}', "", 0)
+    out = json.dumps({"current_velocity": 0} if traj is None else traj)
+    pe._run_script = lambda cmd, timeout=60: (out, "", 0)
     try:
         return fn()
     finally:
@@ -473,9 +490,10 @@ def _window_fixture(titles, **asp_extra):
     return compact
 
 
-def _fires(compact, files):
-    """Whether cmd_cycles raises zero_learning_velocity at velocity 0 over `files`."""
-    result = _in_tree(files, lambda: _with_velocity_zero(lambda: _run_cycles(compact)))
+def _fires(compact, files, traj=None):
+    """Whether cmd_cycles raises zero_learning_velocity at velocity 0 over `files`
+    (or on the trajectory reading `traj`, when given)."""
+    result = _in_tree(files, lambda: _with_velocity_zero(lambda: _run_cycles(compact), traj))
     return "zero_learning_velocity" in [c.get("reason") for c in result.get("cycles", [])]
 
 
@@ -721,6 +739,107 @@ def test_completed_at_survives_the_real_projection():
     print("PASS: completed_at survives the real aspiration projection")
 
 
+# --- Credit-pending windows (): an unsettled window is not a zero window ---
+
+def _credit_goal(n, worker, day=None):
+    """A completed goal as the store holds it, closed on 2026-10-<day> (default 20+n, so a
+    higher n closes later). worker=True: closed by a worker Body whose learning the reducer
+    has not merged -- no retrospective marker, so the trajectory lists it credit-pending
+    (g-306-518). worker=False: closed by the reducer, so its zero is a settled zero."""
+    g = {"id": f"g-test-{n}", "status": "completed", "title": f"Fix: thing {n}",
+         "category": "framework", "started": "2026-10-10T08:00:00",
+         "completed_at": f"2026-10-{20 + n if day is None else day}T10:00:00",
+         "outcome_note": "n", "executed_by": "alpha"}
+    if worker:
+        g["completed_by_role"] = "worker"
+    return g
+
+
+def _credit_case(goals):
+    """(compact, trajectory) for these completed goals. The compact is the daemon's own
+    projection plus 4 pending pads (5 of 9 completed, 0.56 < 0.8, so the g-001-12 gate does
+    not mask the branch under test). The trajectory is what the REAL aspiration-trajectory.py
+    builds for them, with nothing drained and alpha owning the capture slots."""
+    pads = [{"id": f"g-test-p{i}", "status": "pending", "title": f"Fix: pending {i}",
+             "category": "framework"} for i in range(4)]
+    asp = _real_compact_aspiration()(
+        {"id": "asp-test", "status": "active", "goals": goals + pads}, "world")
+    shared = {
+        "config": {"velocity_window": 5, "plateau_threshold": 0.2, "diminishing_returns_window": 5},
+        "reasoning_bank": [], "guardrails": [], "pattern_sigs": [], "tree_data": {},
+        "tree_attribution": {}, "script_convention_attribution": {},
+        "pending_capture_goal_ids": set(), "capture_owner": "alpha",
+        "asp_sources": [[{"id": "asp-test", "title": "t", "status": "active", "goals": goals}], []],
+    }
+    return {"aspirations": [asp]}, at.build_trajectory("asp-test", shared=shared)
+
+
+def test_credit_pending_window_no_velocity_cycle():
+    """ (asp-383 2026-10-26, asp-370 2026-11-03): velocity reads 0.0 over the
+    SETTLED goals while the goals in the lookback window are worker closes whose learning
+    has not been merged yet, so the window is unsettled and is not flagged. Fixture shaped
+    like the asp-383 reading: 5 completed, 4 credit-pending, velocity read over 1 settled
+    goal, which is the OLDEST close and so sits outside the window."""
+    compact, traj = _credit_case([_credit_goal(0, False)] + [_credit_goal(n, True) for n in range(1, 5)])
+    assert (traj["current_velocity"], traj["credit_pending_count"], traj["completed_goals_count"],
+            traj["credit_strata"]["window"]["size"]) == (0.0, 4, 5, 1), traj["summary"]
+    assert traj["credit_pending_goal_ids"] == ["g-test-1", "g-test-2", "g-test-3", "g-test-4"]
+    assert not _fires(compact, {}, traj), "an unsettled window must not raise zero_learning_velocity"
+    # Control, the pre-fix wiring's verdict on this SAME compact: the reading without the key
+    # the rule reads is what cmd_cycles saw before, and it flags (guard-4281).
+    unkeyed = {k: v for k, v in traj.items() if k != "credit_pending_goal_ids"}
+    assert _fires(compact, {}, unkeyed), "control: the same reading without the pending list flags"
+    # The other direction: a settled window with zero artifacts still flags.
+    settled_compact, settled = _credit_case([_credit_goal(n, False) for n in range(5)])
+    assert settled["credit_pending_count"] == 0 and settled["current_velocity"] == 0.0
+    assert _fires(settled_compact, {}, settled), "a settled zero window must still raise it"
+    print("PASS: a window of credit-pending goals is unsettled; a settled zero window still flags (g-115-13356)")
+
+
+def test_credit_pending_goal_outside_the_window_does_not_exempt():
+    """The rule is scoped to the lookback window, not the aspiration (). Pending
+    goals older than the three newest closes leave the window settled, so it still flags;
+    one pending goal anywhere inside the window makes it unsettled."""
+    outside, t = _credit_case([_credit_goal(0, True), _credit_goal(1, True)]
+                              + [_credit_goal(n, False) for n in range(2, 5)])
+    assert t["credit_pending_goal_ids"] == ["g-test-0", "g-test-1"] and t["current_velocity"] == 0.0
+    assert _fires(outside, {}, t), "pending goals outside the window must not silence a settled window"
+    for pending_at in (4, 2):  # the newest close, then the oldest member of the window
+        inside, t = _credit_case([_credit_goal(n, n == pending_at) for n in range(5)])
+        assert t["credit_pending_goal_ids"] == [f"g-test-{pending_at}"] and t["current_velocity"] == 0.0
+        assert not _fires(inside, {}, t), f"a pending goal at g-test-{pending_at} (in the window) must exempt"
+    print("PASS: credit-pending goals outside the lookback window do not exempt; one inside does (g-115-13356)")
+
+
+def test_credit_pending_window_is_the_close_order_window():
+    """The goals the rule looks at are the ones cmd_cycles' window holds -- the newest closes
+    by completed_at (g-115-12709) -- not the last entries in store order (rb-9299). Here the
+    store order runs OPPOSITE to the close order: g-test-0 closes last, g-test-4 first, so
+    the window is g-test-0..2."""
+    def case(pending):
+        return _credit_case([_credit_goal(n, n in pending, day=24 - n) for n in range(5)])
+
+    compact, t = case({3, 4})  # the store-order tail, but the OLDEST closes
+    assert sorted(t["credit_pending_goal_ids"]) == ["g-test-3", "g-test-4"] and t["current_velocity"] == 0.0
+    assert _fires(compact, {}, t), "pending goals in the store-order tail, outside the window, must not exempt"
+    compact, t = case({0})  # the NEWEST close, first in store order
+    assert t["credit_pending_goal_ids"] == ["g-test-0"] and t["current_velocity"] == 0.0
+    assert not _fires(compact, {}, t), "the newest close is in the window wherever it sits in store order"
+    print("PASS: the credit-pending check reads the close-order window, not store order (g-115-13356)")
+
+
+def test_credit_pending_goal_ids_name_goals_the_projection_keeps():
+    """ class / rb-2346 rail: the rule joins the trajectory's pending ids to the
+    window on goal id, so every pending id must still be a goal id in the projected compact.
+    Runs the daemon's own _compact_aspiration."""
+    assert "id" in _real_keep_set(), "cmd_cycles joins on goal id; stripped by the projection it would match nothing"
+    compact, t = _credit_case([_credit_goal(0, False)] + [_credit_goal(n, True) for n in range(1, 5)])
+    kept = {g["id"] for g in compact["aspirations"][0]["goals"]}
+    assert t["credit_pending_goal_ids"] and set(t["credit_pending_goal_ids"]) <= kept, (
+        t["credit_pending_goal_ids"], kept)
+    print("PASS: the goal ids the trajectory lists as credit-pending survive the real aspiration projection")
+
+
 if __name__ == "__main__":
     test_all_unblock_skips_no_cycle()
     test_genuine_repeated_failure_still_detected()
@@ -750,5 +869,9 @@ if __name__ == "__main__":
     test_close_order_raises_a_flag_the_store_order_window_would_miss()
     test_goal_with_no_completed_at_sorts_oldest()
     test_completed_at_survives_the_real_projection()
+    test_credit_pending_window_no_velocity_cycle()
+    test_credit_pending_goal_outside_the_window_does_not_exempt()
+    test_credit_pending_window_is_the_close_order_window()
+    test_credit_pending_goal_ids_name_goals_the_projection_keeps()
     print()
     print("ALL cmd_cycles FILTER TESTS PASS")

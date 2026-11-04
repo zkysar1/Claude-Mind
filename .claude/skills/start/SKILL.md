@@ -788,8 +788,8 @@ DONE.
      # Rationale (WHY CW1a pulls, never copies): core/config/rationale/start-runner-claim-and-body-fork.md
      Non-zero `CW1A_FRESH_RC` HALTS, except `3` = `local_ahead>0`: the pull skipped a
      locally-diverged copy and exited 0 unrefreshed, and forking it is g-306-494. On
-     `3` run CW1a-adopt (`load-conventions.sh working-memory`): adopt the store only on
-     a proven three-way divergence, archive-first, ending on `[match]`; else HALT.
+     `3` run `bash core/scripts/wm-mirror-adopt.sh --agent <agent-name>` (CW1a-adopt):
+     rc 0 continues to CW1b, any other rc HALTS (quote its `RESULT=` line).
      **g-306-378** tracks the deeper LOCAL-WINS push defect under a cross-box fork.
 
      **CW1b — write the worker body manifest** (forces the fork):

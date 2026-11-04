@@ -128,11 +128,16 @@ def _ctx(role, agent_dir):
 # classified WORKER-SAFE, on mirror-wedge's reasoning. It reads the BOX-local
 # spawn.log and keeps a box-scoped goal lease, and the lost lock it counts is
 # suffered by whichever Body held it.
+#
+# SIXTH earning (): HookExpiryProbe reddened the same three and was classified
+# WORKER-SAFE, on lock-stale-break's reasoning. It reads the BOX-local dispatcher log and
+# keeps only a byte offset as tick state; the hook that fails open when a dispatcher child
+# expires is skipped for whichever Body made the call, reducer or not.
 ALL_REDUCER_PROBES = {
     "worker-stall", "running-sid", "heartbeat", "stalled", "background-job",
     "stop-hook-block", "daemon-health", "clock-skew", "freshness",
     "mirror-wedge", "lock-stale-break", "memory-headroom", "claim-heartbeat",
-    "git-drift", "sleep-child", "infra-component", "dependency-funnel", "retrieval-index",
+    "git-drift", "sleep-child", "hook-expiry", "infra-component", "dependency-funnel", "retrieval-index",
     "peer-liveness", "store-overcap", "release-train", "body-hold-cap",
     "capability-alert",
     "evolution-collision", "cold-snapshot",
@@ -303,8 +308,8 @@ def test_worker_registers_exactly_the_box_level_probes(tmp_path):
     # Literal, never len(WORKER_SAFE_PROBES) — the equality above already pins the
     # set, so a self-derived count would assert nothing. This number is the second
     # signature required when a probe joins the worker roster (git-drift, 2026-08-14;
-    # sleep-child, ; lock-stale-break, 2026-11-01).
-    assert len(names) == 8
+    # sleep-child, ; lock-stale-break, 2026-11-01; hook-expiry, ).
+    assert len(names) == 9
 
 
 def test_reducer_still_registers_every_probe(tmp_path):

@@ -168,6 +168,19 @@ def test_select_children_alias_classes(rig):
     assert names("Task", True) == ["ok2", "deny", "see"]
 
 
+def test_a_bare_bash_child_gets_the_resolved_bash_on_windows():
+    """Every registry command starts with a bare "bash", and the engine spawns it with Popen. On
+    Windows that lets CreateProcess search System32 before PATH and start the WSL launcher, which
+    hung the first tool call of a served session (guard-580). Elsewhere PATH resolves it."""
+    argv = hr.command_argv("bash $CLAUDE_PROJECT_DIR/core/scripts/x.sh", "C:/p")
+    assert argv[1] == "C:/p/core/scripts/x.sh"
+    if os.name == "nt":
+        assert argv[0] == BASH and Path(BASH).is_absolute()
+        assert "system32" not in BASH.lower()
+    else:
+        assert argv[0] == "bash"
+
+
 def test_detect_semantics():
     assert hd.detect_semantics({"CLAUDECODE": "1"}) == "parallel"
     assert hd.detect_semantics({"ZAKCODE_SESSION": "abc"}) == "sequential"
@@ -395,6 +408,19 @@ def test_nothing_selected_or_nothing_readable_is_silent(rig):
     assert (code, out, err) == (0, b"", b"") and anomalies[0]["kind"] == "payload-not-json"
 
 
+def _anomaly_rows(rig):
+    log = rig.root / "core" / "logs" / "hook-dispatcher.jsonl"
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_every_anomaly_row_carries_the_pid_of_the_process_that_wrote_it(rig):
+    (rig.root / "core" / "logs").mkdir(parents=True)
+    hd._note({"CLAUDE_PROJECT_DIR": str(rig.root), "MIND_SID": "s-1"}, "pre", [{"kind": "spawn"}, {"kind": "timeout"}])
+    rows = _anomaly_rows(rig)
+    assert [r["kind"] for r in rows] == ["spawn", "timeout"]
+    assert [r["pid"] for r in rows] == [os.getpid()] * 2
+
+
 # --------------------------------------------------------------------------- the wrapper
 
 
@@ -416,6 +442,29 @@ def test_wrapper_runs_the_engine_end_to_end(rig):
     assert doc["hookSpecificOutput"]["updatedInput"] == {"command": "export INJECTED=1; echo hi"}
     assert doc["hookSpecificOutput"]["additionalContext"] == "ctx-A"
     assert doc["systemMessage"] == "heads up"
+
+
+def test_two_calls_of_one_session_leave_rows_a_reader_can_tell_apart(rig):
+    """A reader counts calls. (ts, sid, event) merges two calls of one session inside the same second; the pid does not."""
+    (rig.root / "core" / "logs").mkdir(parents=True)
+    reg = rig.root / "registry.json"
+    reg.write_text(json.dumps(rig.registry([("Bash", ["/nonexistent/hook-a", "/nonexistent/hook-b"])])), encoding="utf-8")
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(rig.root), HOOK_DISPATCHER_REGISTRY=str(reg),
+               HOOK_DISPATCHER_SEMANTICS="sequential", MIND_SID="s-1")
+    env.pop("CLAUDECODE", None)
+    body = json.dumps(payload_for(cwd=str(rig.root))).encode()
+    # Both processes exist before either answers, so their pids cannot be one recycled number.
+    procs = [subprocess.Popen([BASH, str(SCRIPTS / "hook-dispatcher.sh"), "pre"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) for _ in range(2)]
+    for proc in procs:
+        _, err = proc.communicate(body, timeout=60)
+        assert proc.returncode == 0, err
+    rows = _anomaly_rows(rig)
+    assert [r["kind"] for r in rows] == ["spawn"] * 4
+    per_call = {}
+    for r in rows:
+        per_call[r["pid"]] = per_call.get(r["pid"], 0) + 1
+    assert sorted(per_call.values()) == [2, 2] and os.getpid() not in per_call
 
 
 def test_wrapper_without_a_registry_exits_1_and_says_no_hook_ran(rig):
@@ -504,13 +553,15 @@ def test_settings_that_already_carry_the_dispatcher_are_refused_not_mis_split(tm
 def test_registry_selects_what_the_per_slot_settings_select_for_every_tool():
     settings = _live_settings()
     candidate, registry = hr.split_for_dispatcher(settings)
+    is_regex = re.compile(r"[\^$()?\[\]]").search  # the live registry spells an exclusion as a regex (presence-tick, Pre)
     tools = {b.get("matcher") for ev in hr.TOOL_EVENTS for b in settings["hooks"][ev]} - {None, "*"}
-    tools |= {"Glob", "Grep", "LS", "TodoWrite", "mcp__srv__tool", "NotebookEdit"}
+    tools = {t for t in tools if not is_regex(t)} | {"Glob", "Grep", "LS", "TodoWrite", "mcp__srv__tool", "NotebookEdit"}
 
     def naive(hooks_obj, event, tool):  # a reading that shares no code with matcher_matches
         seen, out = set(), []
         for block in hooks_obj["hooks"][event]:
-            if block.get("matcher") in ("*", "", None) or block.get("matcher") == tool:
+            m = block.get("matcher")
+            if m in ("*", "", None) or m == tool or (is_regex(m) and re.search(m, tool)):
                 for h in block["hooks"]:
                     if h["command"] not in seen:
                         seen.add(h["command"])

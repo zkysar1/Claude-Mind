@@ -106,7 +106,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -480,7 +479,7 @@ def route_text(reviewer: str, findings: list, verdict: str = "REJECT") -> str:
             f"these are reworked and re-reviewed:\n{body}")
 
 
-def route_command(goal_id: str, source: str, findings: list, value_file: str,
+def route_command(goal_id: str, source: str, findings: list,
                   verdict: str = "REJECT") -> list:
     """The argv that routes a verdict's findings into the goal record.
 
@@ -489,16 +488,18 @@ def route_command(goal_id: str, source: str, findings: list, value_file: str,
     version of this got wrong. Re-implementing the append here would be a second
     copy that drifts silently when that writer changes.
 
-    The note travels in VALUE_FILE, a POSIX-form path, never in argv
-    (g-115-13071): on Windows an argument holding whitespace is cut to 8,186
-    characters on its way into bash, and loses one backslash of every pair,
-    both with rc 0, so a long REJECT reached its goal without its later
-    findings. bash_cmd resolves bash (never a bare argv[0], guard-580) and
-    refuses any argument Windows would still corrupt.
+    The note travels on stdin, never in argv (g-115-13071): on Windows an
+    argument holding whitespace is cut to 8,186 characters on its way into
+    bash, and loses one backslash of every pair, both with rc 0, so a long
+    REJECT reached its goal without its later findings. Not in a temp file
+    either: Windows refuses to unlink one another process holds open, and
+    bash_cmd refuses a TEMP path under a name with an apostrophe. bash_cmd
+    resolves bash (never a bare argv[0], guard-580) and refuses any argument
+    Windows would still corrupt.
     """
     return bash_cmd((SCRIPT_DIR / "goal-field-append.sh").as_posix(),
                     "--source", source, goal_id, "progress_note",
-                    route_marker(findings, verdict), "--value-file", value_file)
+                    route_marker(findings, verdict), "--value-stdin")
 
 
 def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
@@ -522,20 +523,17 @@ def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
               "Body nothing; add --finding, or drop --route-to-goal.",
               file=sys.stderr)
         return False
-    tmp = None
     try:
-        # The note rides in a file (route_command says why), written with "\n"
-        # line ends so Windows adds no CR the note never had.
-        fd, tmp = tempfile.mkstemp(prefix="close-review-route-", suffix=".txt")
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(route_text(reviewer, findings, verdict))
-        cmd = route_command(goal_id, source, findings, Path(tmp).as_posix(), verdict)
+        # The note rides on stdin (route_command says why) as UTF-8 bytes: a text
+        # mode stdin would turn each "\n" into CRLF on Windows.
+        note = route_text(reviewer, findings, verdict).encode("utf-8")
+        cmd = route_command(goal_id, source, findings, verdict)
         for attempt, wait in enumerate((0, *ROUTE_BACKOFF_S), start=1):
             if wait:
                 print(f"close-review-verdict: routing attempt {attempt - 1} failed "
                       f"(rc={proc.returncode}); retrying in {wait}s", file=sys.stderr)
                 time.sleep(wait)
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            proc = subprocess.run(cmd, input=note, capture_output=True, timeout=120)
             if proc.returncode not in ROUTE_RETRY_RCS:
                 break
     # ValueError: bash_cmd refused an argument Windows would corrupt.
@@ -544,15 +542,13 @@ def route_findings(goal_id: str, source: str, reviewer: str, findings: list,
               f"— the {verdict} is on disk but the goal record was NOT annotated. "
               f"{reroute_advice(goal_id, source, reviewer)}", file=sys.stderr)
         return False
-    finally:
-        if tmp:
-            os.unlink(tmp)
     if proc.returncode != 0:
         # The writer's own advice ("Re-run the identical command ...") is right for
         # ITS command and wrong for this one, so that one sentence is cut: the only
         # retry this message names must be the one that writes no second verdict.
         # The rest stays, including the writer's warning against a history restore.
-        cause = re.sub(r"\s*Re-run the identical command[^.]*\.", "", proc.stderr.strip())
+        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        cause = re.sub(r"\s*Re-run the identical command[^.]*\.", "", stderr)
         after = f" after {attempt} attempts" if attempt > 1 else ""
         print(f"close-review-verdict: ROUTING FAILED (rc={proc.returncode}){after} — the "
               f"{verdict} is on disk but the goal record was NOT annotated:\n{cause}\n"
@@ -700,6 +696,11 @@ def _read(path: str | None, inline: str | None, what: str) -> str:
 
 
 def main(argv=None) -> int:
+    # The "written ->" line prints the ledger path before routing runs. On a strict
+    # stdout that cannot encode a character of that path the print raised, so the
+    # verdict was on disk and routing was never attempted ( review F-E).
+    if hasattr(sys.stdout, "reconfigure") and sys.stdout.errors == "strict":
+        sys.stdout.reconfigure(errors="backslashreplace")
     ap = argparse.ArgumentParser(
         description="Produce the close-review verdict artifact the gate reads.")
     ap.add_argument("--goal", required=True)

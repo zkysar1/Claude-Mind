@@ -15,9 +15,14 @@ cross-world stubs + asp-240).
 
 THE PREDICATE. A live goal is a RESURRECTED copy when the archive holds the
 same aspiration in a terminal status AND holds that goal id in a terminal
-status, while the live copy is non-terminal, non-recurring, UNCLAIMED, and
-not modified after the archive's terminal date. A live goal the archive never
-saw, or one claimed / modified since, is POST-ARCHIVE WORK — a legitimate
+status, while the live copy is non-terminal, UNCLAIMED, and not modified after
+the archive's terminal date. A RECURRING live copy is judged by the same test:
+a stale snapshot of a re-homed monitor is a resurrection like any other, and
+skipping it left the lane live beside the real monitor (g-115-13424). A live
+goal that is already terminal is settled history and never counts for or
+against the lane, even when the archive row no longer holds it (eviction takes
+terminal goals out of the row). A live goal the archive never saw that is still
+open, or one claimed / modified since, is POST-ARCHIVE WORK — a legitimate
 reopen (asp-328 shape) that keeps the aspiration live and is never touched.
 """
 from __future__ import annotations
@@ -67,11 +72,11 @@ def classify(live_asp: Dict[str, Any], arch: Dict[str, Any]
     for g in live_asp.get("goals") or []:
         if not isinstance(g, dict):
             continue
+        if g.get("status") in TERMINAL_STATUSES:
+            continue
         ag = arch_goals.get(g.get("id"))
         if ag is None:
             post_archive_work = True
-            continue
-        if g.get("recurring") or g.get("status") in TERMINAL_STATUSES:
             continue
         if ag.get("status") not in TERMINAL_STATUSES:
             continue

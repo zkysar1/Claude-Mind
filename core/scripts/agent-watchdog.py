@@ -3987,6 +3987,17 @@ class GitDriftProbe(Probe):
             surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
             if surface:
                 body["work_surface"] = surface
+            # : `intended_agent` names the AGENT, and one agent runs
+            # Bodies on many boxes, so any of them claimed this goal and held it
+            # for hours (4 cross-box holds on 2026-11-02, the longest 7.8 h) though
+            # only this box can run the remedy. The pin is a structured
+            # precondition, so the selector drops the goal from every other box's
+            # candidates (collect_candidates and collect_blocked alike). An
+            # unresolved identity names no box: file unpinned, as before.
+            if box != "unknown":
+                body["verification"] = {"preconditions": [
+                    {"id": f"pc-host-{box}", "type": "host_is", "host": box,
+                     "box_local": True}]}
             from _runtime_bash import BASH as _bash
             _override_reason = (
                 "GitDriftProbe owns exact box-scoped dedup via "
@@ -4278,6 +4289,93 @@ class SleepChildProbe(Probe):
         rep = state.get("reported") if isinstance(state, dict) else None
         self.reported = ({str(k): v for k, v in rep.items() if isinstance(v, (int, float))}
                          if isinstance(rep, dict) else {})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# HookExpiryProbe — gating hooks the dispatcher killed or never started ()
+# ─────────────────────────────────────────────────────────────────────────────
+
+class HookExpiryProbe(Probe):
+    """Reports gating hooks the dispatcher killed for outliving their budget, or could not start, since
+    the last tick (g-115-13874).
+
+    A child hook that outlives its own timeout is killed and the call goes on WITHOUT it, so a gate that
+    expires FAILS OPEN. core/logs/hook-dispatcher.jsonl is the only record: once a dispatcher pair is
+    installed the harness records no timeout at all (it sees one slot finish), so before this probe
+    nothing counted them and an installed pair could not be told from a healthy one.
+
+    BOX-LEVEL, so it is in WORKER_SAFE_PROBES: the log is box-local and every Body on the box runs its
+    calls through the same dispatcher. The offset into the log is tick state, so only the bytes appended
+    since the last tick are read and a row cannot fall between two ticks however far apart they are; the
+    first tick only sets the baseline, so this counts expiries going forward. It reports and changes
+    nothing.
+
+    WHAT RAISES AN EVENT: a pre-event child that expired or could not start, or a call on which the
+    dispatcher ran NO registry hook. A post-event child, a child that exited non-zero and the advisory
+    kinds stay in the log (`py -3 core/scripts/hook_dispatch_log.py` reads it). One event per tick,
+    however many rows. An unreadable log is one info event per episode, because a reader that cannot read
+    must not look like one that found nothing (guard-1753).
+    """
+    name = "hook-expiry"
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.offset = 0
+        self.unreadable_reported = False
+
+    def initialize(self) -> None:
+        import importlib
+        hdl = importlib.import_module("hook_dispatch_log")
+        try:
+            self.offset = self.ctx.project_root_path.joinpath(*hdl.LOG_REL).stat().st_size
+        except OSError:
+            self.offset = 0
+
+    def check(self) -> list[Event]:
+        import importlib
+        hdl = importlib.import_module("hook_dispatch_log")
+        log = self.ctx.project_root_path.joinpath(*hdl.LOG_REL)
+        rows, _bad, self.offset, status = hdl.read_new(log, self.offset)
+        if status == "unreadable":
+            if self.unreadable_reported:
+                return []
+            self.unreadable_reported = True
+            return [Event(
+                probe=self.name, event="hook_expiry_log_unreadable", severity="info",
+                payload={"log": "/".join(hdl.LOG_REL)},
+                summary=(f"hook-expiry: {'/'.join(hdl.LOG_REL)} exists and cannot be read, so hooks the "
+                         f"dispatcher kills are NOT being counted on this box"),
+            )]
+        self.unreadable_reported = False
+        s = hdl.summarize(rows)
+        expired, unstarted = s["gating_children_expired"], s["gating_children_not_started"]
+        if not (expired or unstarted or s["whole_registry_skipped"]):
+            return []
+        parts = [f"{n} expired x{c}" for n, c in sorted(expired.items(), key=lambda kv: -kv[1])[:3]]
+        parts += [f"{n} not started x{c}" for n, c in sorted(unstarted.items(), key=lambda kv: -kv[1])[:3]]
+        if s["whole_registry_skipped"]:
+            parts.append(f"NO registry hook ran on {s['whole_registry_skipped']} call(s)")
+        return [Event(
+            probe=self.name, event="hook_dispatch_failopen", severity="critical",
+            payload={k: s[k] for k in ("rows", "first_ts", "last_ts", "gating_children_expired",
+                                       "gating_children_not_started", "whole_registry_skipped",
+                                       "calls_that_lost_a_gating_hook")},
+            summary=(f"hook-expiry: since the last tick the dispatcher killed or could not run hooks on this "
+                     f"box ({'; '.join(parts)}); an expired gate FAILS OPEN, the call ran without it. "
+                     f"Read: py -3 core/scripts/hook_dispatch_log.py"),
+        )]
+
+    def to_dict(self) -> dict:
+        return {"offset": self.offset, "unreadable_reported": self.unreadable_reported}
+
+    def from_dict(self, state: dict) -> None:
+        state = state if isinstance(state, dict) else {}
+        off = state.get("offset")
+        if isinstance(off, int) and not isinstance(off, bool) and off >= 0:
+            self.offset = off
+        else:
+            self.initialize()  # a torn state is a first tick: a replay of the whole log would read as new
+        self.unreadable_reported = state.get("unreadable_reported") is True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -5437,6 +5535,10 @@ WORKER_SAFE_PROBES = frozenset({
     # BOX-local spawn.log and keeps a box-scoped goal lease, and a lost lock is
     # suffered by whichever Body holds it, reducer or not ().
     "lock-stale-break",
+    # hook-expiry joins for the same reason: it reads the BOX-local dispatcher log, and the
+    # gate that fails open when a hook child expires is skipped for whichever Body made the
+    # call, reducer or not ().
+    "hook-expiry",
 })
 
 
@@ -7511,6 +7613,7 @@ def build_probes(ctx: WatchdogContext) -> list[Probe]:
         MemoryHeadroomProbe(ctx),
         GitDriftProbe(ctx),
         SleepChildProbe(ctx),
+        HookExpiryProbe(ctx),
         ReleaseTrainProbe(ctx),
         InfraComponentProbe(ctx),
         ColdSnapshotProbe(ctx),

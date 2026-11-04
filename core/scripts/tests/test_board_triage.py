@@ -25,6 +25,7 @@ g-115-12248-b.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -687,6 +688,253 @@ class TestScan:
                           tags=["requires_action_by:zeta"])
         results = board_triage.scan([post], "zeta")
         assert len(results) == 0
+
+
+# ---------------------------------------------------------------------------
+# Test: a reply to a post this agent authored ()
+# ---------------------------------------------------------------------------
+
+ASK = "msg-20261102-110244-alpha-464"          # an ask alpha posted
+OTHER_ASK = "msg-20261102-110244-bravo-464"    # the same sequence number, another agent
+CARRIED = "msg-20261102-125955-omni-522"       # a reply the goal record already names
+GOAL_NOTE = ("U1 posted the ask {} (batch b1) and waits on the peer. The first "
+             "reply, {}, is noted below. See also {}.".format(ASK, CARRIED, OTHER_ASK))
+
+
+def _peer_reply(reply_to=ASK, msg_id="msg-20261102-151842-omni-624",
+                author="omni"):
+    """The reply the filing quotes: a peer's finding whose only tag is a from: tag
+    (no requires_action_by, no bare agent tag) and whose first line addresses
+    nobody, so reply_to is the ONLY thing that can route it."""
+    return _make_post(msg_id, author, ptype="finding",
+                      text="The per-batch ruling follows.",
+                      tags=["from:omni@peer-env"], reply_to=reply_to)
+
+
+class TestIdAuthor:
+    @pytest.mark.parametrize("msg_id,agent", [
+        ("msg-20261102-110244-alpha-464", "alpha"),
+        ("msg-20261102-110244-Fleet-Mgr-12", "fleet-mgr"),
+        ("msg-170", ""),
+        ("", ""),
+        (None, ""),
+        ("msg-20261102-110244-alpha-464 trailing words", ""),
+    ])
+    def test_reads_the_minted_agent(self, msg_id, agent):
+        assert board_triage.id_author(msg_id) == agent
+
+
+class TestReplyToMine:
+    """scan lists a reply to a post the agent authored, whether or not that post
+    is still unhandled or inside the window.  The set it used to match against
+    was the agent's own posts left in the unhandled window, and an author's
+    follow-up --reply-to receipts the post it answers (g-115-14046)."""
+
+    @staticmethod
+    def _scan(monkeypatch, capsys, posts, agent="alpha"):
+        monkeypatch.setattr(board_triage, "_board_read",
+                            lambda channel, since, unhandled_only=False: posts)
+        monkeypatch.setattr(board_triage, "_get_local_roster",
+                            lambda: {"alpha", "bravo", "zeta"})
+        monkeypatch.setattr(board_triage, "_get_environment_id",
+                            lambda: "local-env")
+        board_triage._cmd_scan(
+            board_triage._build_parser().parse_args(["scan", "--json"]), agent)
+        return [(p["id"], p["addressed_reason"])
+                for p in json.loads(capsys.readouterr().out)]
+
+    def test_a_reply_to_my_receipted_post_is_listed(self, monkeypatch, capsys):
+        # The ask is NOT in the read: --unhandled-only dropped it because its
+        # author receipted it.  The window holds the reply alone.
+        assert self._scan(monkeypatch, capsys, [_peer_reply()]) == [
+            ("msg-20261102-151842-omni-624", "reply-to-mine")]
+
+    def test_a_reply_to_another_agents_post_is_not_listed(
+            self, monkeypatch, capsys):
+        # Negative control on the same fixture shape ...
+        reply = _peer_reply(reply_to=OTHER_ASK)
+        assert self._scan(monkeypatch, capsys, [reply]) == []
+        # ... and the positive control: the predicate is live, it lists the same
+        # reply for the agent whose post it answers.
+        assert self._scan(monkeypatch, capsys, [reply], agent="bravo") == [
+            ("msg-20261102-151842-omni-624", "reply-to-mine")]
+
+    def test_a_parent_older_than_the_window_still_counts(
+            self, monkeypatch, capsys):
+        old = "msg-20260901-090000-alpha-12"  # months before the 72 h window
+        assert self._scan(monkeypatch, capsys,
+                          [_peer_reply(reply_to=old)]) == [
+            ("msg-20261102-151842-omni-624", "reply-to-mine")]
+
+    def test_ids_the_grammar_cannot_read_keep_the_old_derivation(
+            self, monkeypatch, capsys):
+        # A parent whose id is not minted ('msg-90') is matched the old way: it
+        # is alpha's own post in the window.
+        parent = _make_post("msg-90", "alpha", ptype="status", text="the ask")
+        reply = _peer_reply(reply_to="msg-90")
+        assert self._scan(monkeypatch, capsys, [parent, reply]) == [
+            ("msg-20261102-151842-omni-624", "reply-to-mine")]
+
+    def test_nothing_is_guessed_for_an_unreadable_parent(
+            self, monkeypatch, capsys):
+        assert self._scan(monkeypatch, capsys,
+                          [_peer_reply(reply_to="no-such-post")]) == []
+
+    def test_a_reply_by_another_seat_of_my_name_is_not_listed(
+            self, monkeypatch, capsys):
+        assert self._scan(monkeypatch, capsys,
+                          [_peer_reply(author="alpha")]) == []
+
+
+class TestClaimReplies:
+    """The claim-time half: the unhandled replies to the asks the claimed goal's
+    own record names (g-115-14046)."""
+
+    def test_goal_asks_are_the_agents_own_ids_only(self):
+        assert board_triage.goal_asks(GOAL_NOTE, "alpha") == {ASK}
+        assert board_triage.goal_asks(GOAL_NOTE, "bravo") == {OTHER_ASK}
+        assert board_triage.goal_asks("", "alpha") == set()
+        assert board_triage.goal_asks(GOAL_NOTE, "") == set()
+
+    def test_a_reply_to_a_named_ask_is_listed(self):
+        reply = _peer_reply()
+        assert board_triage.claim_replies([reply], "alpha", GOAL_NOTE) == [reply]
+
+    def test_what_is_not_a_reply_to_a_named_ask_of_mine_is_left_out(self):
+        not_named = _peer_reply(reply_to="msg-20261101-090000-alpha-7")
+        not_mine = _peer_reply(reply_to=OTHER_ASK)
+        my_own_seat = _peer_reply(author="alpha")
+        already_carried = _peer_reply(msg_id=CARRIED)
+        no_reply_to = _make_post("msg-20261102-160000-omni-700", "omni",
+                                 ptype="finding", text="unrelated")
+        assert board_triage.claim_replies(
+            [not_named, not_mine, my_own_seat, already_carried, no_reply_to],
+            "alpha", GOAL_NOTE) == []
+
+    def test_a_goal_that_names_no_ask_of_mine_lists_nothing(self):
+        assert board_triage.claim_replies(
+            [_peer_reply()], "alpha", "A note that names {} only.".format(
+                OTHER_ASK)) == []
+
+    def test_hits_come_oldest_first(self):
+        late = dict(_peer_reply(msg_id="msg-late"), timestamp="2026-11-02T15:00:00")
+        early = dict(_peer_reply(msg_id="msg-early"), timestamp="2026-11-02T14:00:00")
+        got = board_triage.claim_replies([late, early], "alpha", GOAL_NOTE)
+        assert [p["id"] for p in got] == ["msg-early", "msg-late"]
+
+
+class TestClaimRepliesCommand:
+    @staticmethod
+    def _run(monkeypatch, capsys, stdin, posts=None, read_error=None):
+        calls = []
+
+        def fake_read(channel, since, unhandled_only=False):
+            calls.append((channel, since, unhandled_only))
+            if read_error is not None:
+                raise read_error
+            return posts or []
+
+        monkeypatch.setattr(board_triage, "_board_read", fake_read)
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+        board_triage._cmd_claim_replies(
+            board_triage._build_parser().parse_args(
+                ["claim-replies", "--goal-file", "-"]), "alpha")
+        cap = capsys.readouterr()
+        return cap.out, cap.err, calls
+
+    @staticmethod
+    def _record(note=GOAL_NOTE, wrapped=True):
+        goal = {"id": "g-9-9", "progress_note": note}
+        return json.dumps({"goal": goal} if wrapped else goal)
+
+    def test_the_reply_to_a_named_ask_prints_the_banner(
+            self, monkeypatch, capsys):
+        reply = dict(_peer_reply(), timestamp="2026-11-02T15:18:42")
+        out, err, calls = self._run(monkeypatch, capsys, self._record(), [reply])
+        assert "BOARD REPLIES TO THIS GOAL'S ASKS" in out
+        assert "g-9-9" in out
+        assert "msg-20261102-151842-omni-624" in out and ASK in out
+        # the read command is narrowed to the reply's author: a bare --since
+        # would hand back every post on the board since that time
+        assert ("board-read.sh --channel coordination --since 2026-11-02T15:18:42"
+                " --author omni --json") in out
+        assert err == ""
+        # the unhandled read, over the same 72 h window scan uses
+        assert calls == [("coordination", 72, True)]
+
+    def test_a_bare_record_without_the_goal_wrapper_reads_the_same(
+            self, monkeypatch, capsys):
+        out, _err, _calls = self._run(
+            monkeypatch, capsys, self._record(wrapped=False), [_peer_reply()])
+        assert "msg-20261102-151842-omni-624" in out
+
+    def test_a_goal_naming_no_ask_of_mine_reads_no_board(
+            self, monkeypatch, capsys):
+        out, err, calls = self._run(
+            monkeypatch, capsys, self._record(note="names {} only".format(OTHER_ASK)))
+        assert (out, err, calls) == ("", "", [])
+
+    def test_no_reply_prints_nothing(self, monkeypatch, capsys):
+        out, err, calls = self._run(monkeypatch, capsys, self._record(), [])
+        assert (out, err) == ("", "")
+        assert len(calls) == 1  # it did read: the silence is a measurement
+
+    def test_a_failed_read_is_said_and_never_raises(self, monkeypatch, capsys):
+        out, err, _calls = self._run(
+            monkeypatch, capsys, self._record(),
+            read_error=board_triage.DisposeError("board-read.sh failed (rc=1)"))
+        assert out == ""
+        assert "were not checked" in err and "rc=1" in err
+
+    def test_an_unreadable_record_is_said_and_never_raises(
+            self, monkeypatch, capsys):
+        out, err, calls = self._run(monkeypatch, capsys, "not json")
+        assert out == "" and calls == []
+        assert "could not be read" in err
+
+    def test_more_than_the_limit_keeps_the_newest_and_says_so(
+            self, monkeypatch, capsys):
+        replies = [dict(_peer_reply(msg_id="msg-r%02d" % i),
+                        timestamp="2026-11-02T15:%02d:00" % i) for i in range(10)]
+        out, _err, _calls = self._run(monkeypatch, capsys, self._record(), replies)
+        assert "10 unhandled post(s)" in out
+        assert "msg-r09" in out and "msg-r02" in out
+        assert "msg-r01" not in out and "msg-r00" not in out
+        assert "(2 older not shown)" in out
+
+    def test_one_read_command_per_reply_author_from_its_earliest_reply(
+            self, monkeypatch, capsys):
+        replies = [
+            dict(_peer_reply(msg_id="msg-x1", author="omni"), timestamp="2026-11-02T15:00:00"),
+            dict(_peer_reply(msg_id="msg-x2", author="bravo"), timestamp="2026-11-02T15:05:00"),
+            dict(_peer_reply(msg_id="msg-x3", author="omni"), timestamp="2026-11-02T15:10:00"),
+        ]
+        out, _err, _calls = self._run(monkeypatch, capsys, self._record(), replies)
+        reads = [line.strip() for line in out.splitlines() if "Full text:" in line]
+        assert reads == [
+            "Full text: bash core/scripts/board-read.sh --channel coordination "
+            "--since 2026-11-02T15:00:00 --author omni --json",
+            "Full text: bash core/scripts/board-read.sh --channel coordination "
+            "--since 2026-11-02T15:05:00 --author bravo --json",
+        ]
+
+    def test_the_subcommand_requires_a_goal_file(self, capsys):
+        with pytest.raises(SystemExit):
+            board_triage._build_parser().parse_args(["claim-replies"])
+        assert "--goal-file" in capsys.readouterr().err
+
+
+class TestClaimScriptWiring:
+    """aspirations-claim.sh runs the banner after every landed claim, on stderr,
+    and a failure of it cannot fail the claim."""
+
+    def test_the_claim_script_calls_it_failopen_before_the_announce(self):
+        text = (CORE_SCRIPTS / "aspirations-claim.sh").read_text(encoding="utf-8")
+        fn = text.index("_post_claim_effects() {")
+        call = text.index('board-triage.sh" claim-replies --goal-file -', fn)
+        announce_guard = text.index('[ -z "${claimed_by:-}" ] && return 0', fn)
+        assert fn < call < announce_guard
+        assert re.search(r"claim-replies --goal-file - \\\n\s+>&2 \|\| true", text)
 
 
 # ---------------------------------------------------------------------------

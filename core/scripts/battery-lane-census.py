@@ -27,12 +27,30 @@ THREE CLASSES OF ROW, because the log mixes runs the start rules never decided:
                 first N rows (any class) are printed beside them.
 
 `est_s` comes from the battery module's own LANES table, never a copy, so a changed estimate moves
-this census with it. The log carries no hostname, so "one reducer box" is one agent's log.
+this census with it. A row written before g-115-13877 carries no hostname, so for those rows "one
+reducer box" is one agent's log; a row written by the start rule below names its own box.
 
 Beside the two outcomes it recomputes every `consecutive` count from the log, the way the battery
 counts it (over the 24 newest end rows in file order, any mode), so a count that is present but
 wrong is found too. --lanes N prints the N most-killed lanes with the wall time each used when it
 finished against the window it held when it was killed: the per-box figure `est_s` is read against.
+
+THE START RULE (g-115-13877). The battery writes `start_rule` (its `_START_RULE`, read from the
+module here, never a copy), `host` and `kernel` into every end row. The census selects the rows that
+carry the rule (--start-rule names another), judges the first and last N BUDGET-BOUND of them, and
+prints the box that wrote each log's rows. Those windows read the successor goal's thresholds, which
+are not the older windows': a quick lane dropped in at most 1 row and each reclaim lane run in at
+least N-1; a deadline kill beside an over-budget drop in at most 1 row (the older windows allow
+none) and no malformed consecutive count. Fewer than N such rows is UNDECIDED, never a verdict on a
+short window. The consecutive recompute is repeated over the selected rows alone. Rows of another
+class (partial, meter-bound) or of another rule are counted and listed, never folded into a verdict.
+
+THE START ORDER (g-115-14112). Every population line (BEFORE, AFTER, the rule's rows pooled, and the
+rule's rows per box) also counts the COLLAPSED runs, those that executed fewer than COLLAPSED_BELOW
+lanes, and the runs each reclaim lane executed in (in the order of RECLAIM_LANES), each with its share.
+That goal's outcomes are read from those lines over the rule's budget-bound rows: per log (a log is one
+reducer's box, so a laptop's log is read on its own), per box inside a log, and pooled.
+--start-rule names the rule to read, so the rows of the order before it give the baseline the same way.
 """
 
 import argparse
@@ -50,18 +68,29 @@ sys.path.insert(0, str(SCRIPT_DIR))
 END_EVENT = "deferrable-battery-end"
 RECLAIM_LANES = ("reclaim-defer-audit", "reclaim-user-participant-audit", "human-blocked-defer-join")
 QUICK_MAX_EST_S = 3
+COLLAPSED_BELOW = 30   # a run that executed fewer lanes than this is COLLAPSED ()
 FULL_FRACTION = 0.9
 DEFAULT_ROWS = 6
+
+
+def _load_battery(battery_path=None):
+    path = Path(battery_path) if battery_path else SCRIPT_DIR / "precheck-deferrable-battery.py"
+    spec = importlib.util.spec_from_file_location("_battery_lane_table", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def load_battery_contract(battery_path=None):
     """(`{lane name: est_s}`, rotation window) read from the battery module itself, never a
     copy, so a changed estimate or window moves this census with it."""
-    path = Path(battery_path) if battery_path else SCRIPT_DIR / "precheck-deferrable-battery.py"
-    spec = importlib.util.spec_from_file_location("_battery_lane_table", str(path))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = _load_battery(battery_path)
     return {lane["name"]: lane["est_s"] for lane in mod.LANES}, mod._ROTATION_ROWS
+
+
+def load_start_rule(battery_path=None):
+    """The `start_rule` value the battery writes into its end rows, read from the module itself."""
+    return _load_battery(battery_path)._START_RULE
 
 
 def parse_log(text):
@@ -105,6 +134,9 @@ def row_facts(row, est, reclaim=RECLAIM_LANES):
     return {
         "checked_at": row.get("checked_at"),
         "has_lane_ms": "lane_ms" in row,
+        "start_rule": row.get("start_rule"),
+        "host": row.get("host"),
+        "kernel": row.get("kernel"),
         "executed_count": len(executed),
         "accounted": len(executed) + len(dropped) + len(blind) + len(row.get("held") or []),
         "over_budget": len(over),
@@ -126,7 +158,9 @@ def classify(facts, registry_size):
     return "budget-bound"
 
 
-def judge_window(rows, n, reclaim=RECLAIM_LANES):
+def judge_window(rows, n, reclaim=RECLAIM_LANES, kill_rows_allowed=0):
+    """`kill_rows_allowed`: rows with a deadline kill beside an over-budget drop that `outcome2`
+    tolerates. 0 is g-115-13515's bar; the start rule's successor goal (g-115-13877) allows 1."""
     quick_rows = sum(1 for f in rows if f["quick"])
     reclaim_ran = {lane: sum(1 for f in rows if f["reclaim_ran"].get(lane)) for lane in reclaim}
     kill_with_drop = sum(1 for f in rows if f["killed"] and f["over_budget"])
@@ -135,21 +169,28 @@ def judge_window(rows, n, reclaim=RECLAIM_LANES):
         "rows": len(rows), "wanted": n, "decided": len(rows) >= n,
         "quick_rows": quick_rows, "reclaim_ran": reclaim_ran,
         "kill_with_drop_rows": kill_with_drop, "consecutive_defect_rows": defect_rows,
+        "kill_rows_allowed": kill_rows_allowed,
         "outcome1": quick_rows <= 1 and all(c >= n - 1 for c in reclaim_ran.values()),
-        "outcome2": kill_with_drop == 0 and defect_rows == 0,
+        "outcome2": kill_with_drop <= kill_rows_allowed and defect_rows == 0,
     }
 
 
 def population(rows):
-    """Sums, so two populations merge by adding; _pop_line derives the means."""
-    return {
+    """Sums, so two populations merge by adding; _pop_line derives the means. `collapsed_runs` are the
+    runs that executed fewer than COLLAPSED_BELOW lanes; `reclaim_ran:<lane>` the runs a reclaim lane
+    executed in."""
+    pop = {
         "runs": len(rows),
         "quick_drop_runs": sum(1 for f in rows if f["quick"]),
         "quick_dropped": sum(len(f["quick"]) for f in rows),
         "executed": sum(f["executed_count"] for f in rows),
         "kill_runs": sum(1 for f in rows if f["killed"]),
         "kill_with_drop_runs": sum(1 for f in rows if f["killed"] and f["over_budget"]),
+        "collapsed_runs": sum(1 for f in rows if f["executed_count"] < COLLAPSED_BELOW),
     }
+    pop.update(("reclaim_ran:" + lane, sum(1 for f in rows if f["reclaim_ran"].get(lane)))
+               for lane in RECLAIM_LANES)
+    return pop
 
 
 def merge_populations(pops):
@@ -177,13 +218,14 @@ def expected_consecutive(earlier_newest_first, name):
     return n + 1
 
 
-def recompute_consecutive(ends, window):
+def recompute_consecutive(ends, window, keep=None):
     """(checked, mismatches) over the over-budget drops of rotation-code rows. `ends` are ALL
     end rows in file order, any mode: the battery reads its streaks from the newest `window`
-    of them, whatever mode wrote them."""
+    of them, whatever mode wrote them. `keep(row)` narrows which rows are CHECKED; the rows a
+    streak is counted over stay all of them."""
     checked, bad = 0, []
     for i, row in enumerate(ends):
-        if "lane_ms" not in row:
+        if "lane_ms" not in row or (keep is not None and not keep(row)):
             continue
         earlier = list(reversed(ends[max(0, i - window):i]))
         for d in row.get("dropped") or []:
@@ -233,7 +275,44 @@ def merge_outcomes(parts):
     return out
 
 
-def census_agent(label, text, est, window, n=DEFAULT_ROWS, reclaim=RECLAIM_LANES):
+def box_census(ends):
+    """Which box wrote the end rows: one entry per `(host, kernel)` in order of first appearance, with
+    its row count and first and last `checked_at`. Rows from before the battery named its box are
+    their own entry (both None), listed beside the rest and never folded into one of them."""
+    boxes = collections.OrderedDict()
+    for row in sorted(ends, key=lambda r: r.get("ts") or 0):
+        key = (row.get("host"), row.get("kernel"))
+        box = boxes.setdefault(key, {"host": key[0], "kernel": key[1], "rows": 0,
+                                     "first": row.get("checked_at"), "last": None})
+        box["rows"] += 1
+        box["last"] = row.get("checked_at")
+    return list(boxes.values())
+
+
+def rule_block(rule, rows, facts, ends, window, n, reclaim):
+    """The apply rows written under start rule `rule`, judged on their own (). `rows` and
+    `facts` run in step. Only the BUDGET-BOUND ones are judged and recomputed; the rest are counted
+    by class so a short window reads as UNDECIDED instead of passing on what is left."""
+    mine = [f for f in facts if f["start_rule"] == rule]
+    budget = [f for f in mine if f["class"] == "budget-bound"]
+    kept = {id(r) for r, f in zip(rows, facts) if f["start_rule"] == rule and f["class"] == "budget-bound"}
+    checked, bad = recompute_consecutive(ends, window, keep=lambda r: id(r) in kept)
+    boxes = collections.OrderedDict()
+    for f in budget:
+        boxes.setdefault((f["host"], f["kernel"]), []).append(f)
+    return {
+        "rule": rule, "rows": len(mine), "first_row": mine[0]["checked_at"] if mine else None,
+        "rows_by_class": dict(collections.Counter(f["class"] for f in mine)),
+        "after": population(budget),
+        "after_by_box": [{"host": h, "kernel": k, "after": population(fs)} for (h, k), fs in boxes.items()],
+        "first": judge_window(budget[:n], n, reclaim, kill_rows_allowed=1),
+        "last": judge_window(budget[-n:], n, reclaim, kill_rows_allowed=1),
+        "rows_first": budget[:n], "rows_last": budget[-n:],
+        "consecutive_checked": checked, "consecutive_mismatches": bad,
+    }
+
+
+def census_agent(label, text, est, window, n=DEFAULT_ROWS, reclaim=RECLAIM_LANES, rule=None):
     recs, bad = parse_log(text)
     ends = [r for r in recs if r.get("event") == END_EVENT]
     rows = apply_rows(recs)
@@ -259,6 +338,10 @@ def census_agent(label, text, est, window, n=DEFAULT_ROWS, reclaim=RECLAIM_LANES
         "literal_first": judge_window(new[:n], n, reclaim),
         "rows_first": budget_new[:n], "rows_last": budget_new[-n:],
         "consecutive_checked": checked, "consecutive_mismatches": mismatches,
+        "boxes": box_census(ends),
+        "start_rule_values": dict(collections.Counter(
+            str(r["start_rule"]) if "start_rule" in r else "(absent)" for r in ends)),
+        "rule": rule_block(rule, rows, facts, ends, window, n, reclaim) if rule is not None else None,
         "_outcomes": lane_outcomes(rows),
     }
 
@@ -276,22 +359,35 @@ def read_agent_log(agent):
     return proc.stdout.decode("utf-8", "replace")
 
 
-def _verdict(w):
+# The start rule's successor goal numbers its outcomes the other way round from 's, so its
+# windows are labelled by what they measure.
+RULE_LABELS = ("quick+reclaim lanes", "deadline kills+consecutive counts")
+
+
+def _verdict(w, labels=("outcome 1", "outcome 2")):
     if not w["decided"]:
         return "UNDECIDED (%d of %d rows)" % (w["rows"], w["wanted"])
     o1 = ("PASS" if w["outcome1"] else "FAIL") + " (rows with a quick lane dropped %d, need <= 1; reclaim lanes ran %s of %d, need >= %d)" % (
         w["quick_rows"], "/".join(str(c) for c in w["reclaim_ran"].values()), w["rows"], w["wanted"] - 1)
-    o2 = ("PASS" if w["outcome2"] else "FAIL") + " (rows with a deadline kill beside an over-budget drop %d; rows with a consecutive-count defect %d)" % (
-        w["kill_with_drop_rows"], w["consecutive_defect_rows"])
-    return "outcome 1 %s; outcome 2 %s" % (o1, o2)
+    o2 = ("PASS" if w["outcome2"] else "FAIL") + " (rows with a deadline kill beside an over-budget drop %d, need <= %d; rows with a consecutive-count defect %d, need 0)" % (
+        w["kill_with_drop_rows"], w["kill_rows_allowed"], w["consecutive_defect_rows"])
+    return "%s %s; %s %s" % (labels[0], o1, labels[1], o2)
+
+
+def _share(n, of):
+    return "%.0f%%" % (100.0 * n / of) if of else "-"
 
 
 def _pop_line(p):
     mean_quick = p["quick_dropped"] / p["quick_drop_runs"] if p["quick_drop_runs"] else 0.0
     mean_done = p["executed"] / p["runs"] if p["runs"] else 0.0
+    ran = [p["reclaim_ran:" + lane] for lane in RECLAIM_LANES]
     return ("%d runs; a quick lane dropped in %d; mean quick lanes dropped per dropping run %.1f; mean lanes executed %.1f; "
-            "deadline kill in %d runs, beside an over-budget drop in %d" % (
-                p["runs"], p["quick_drop_runs"], mean_quick, mean_done, p["kill_runs"], p["kill_with_drop_runs"]))
+            "deadline kill in %d runs, beside an over-budget drop in %d; "
+            "collapsed (under %d lanes executed) in %d runs (%s); reclaim lanes executed in %s of %d runs (%s)" % (
+                p["runs"], p["quick_drop_runs"], mean_quick, mean_done, p["kill_runs"], p["kill_with_drop_runs"],
+                COLLAPSED_BELOW, p["collapsed_runs"], _share(p["collapsed_runs"], p["runs"]),
+                "/".join(str(n) for n in ran), p["runs"], "/".join(_share(n, p["runs"]) for n in ran)))
 
 
 def lane_stats(outcomes, est):
@@ -321,11 +417,39 @@ def render_lanes(stats, top):
     return out
 
 
-def _consecutive_line(checked, mismatches):
-    line = "consecutive counts recomputed from the log: %d checked, %d differ" % (checked, len(mismatches))
+def _consecutive_line(checked, mismatches, scope="from the log"):
+    line = "consecutive counts recomputed %s: %d checked, %d differ" % (scope, checked, len(mismatches))
     if mismatches:
         line += "; first: %s" % (mismatches[0],)
     return line
+
+
+def _row_line(f):
+    box = "  [%s %s]" % (f["host"], f["kernel"]) if f["host"] or f["kernel"] else ""
+    return "      %s executed %-3d over-budget %-3d quick dropped %-2d %s killed %d reclaim ran %d/3%s%s" % (
+        f["checked_at"], f["executed_count"], f["over_budget"], len(f["quick"]), f["quick"][:3],
+        len(f["killed"]), sum(f["reclaim_ran"].values()),
+        ("  CONSECUTIVE-DEFECT %s" % f["consecutive_defects"]) if f["consecutive_defects"] else "", box)
+
+
+def _boxes_line(boxes):
+    return "; ".join("%s %s: %d rows (%s .. %s)" % (
+        b["host"] or "no host recorded", b["kernel"] or "-", b["rows"], b["first"], b["last"]) for b in boxes) or "no end rows"
+
+
+def render_rule(r):
+    out = ["   START RULE %r: %d apply rows carry it (first %s); by class %s" % (
+               r["rule"], r["rows"], r["first_row"], r["rows_by_class"] or "none"),
+           "   AFTER  (this rule, budget-bound runs): " + _pop_line(r["after"])]
+    out += ["   BOX %s %s: %s" % (b["host"] or "no host recorded", b["kernel"] or "-", _pop_line(b["after"]))
+            for b in r["after_by_box"]]
+    out.append("   " + _consecutive_line(r["consecutive_checked"], r["consecutive_mismatches"],
+                                         "over this rule's budget-bound rows"))
+    for key, title in (("first", "FIRST"), ("last", "LAST")):
+        w = r[key]
+        out.append("   %s %d budget-bound rows of this rule -> %s" % (title, w["wanted"], _verdict(w, RULE_LABELS)))
+        out += [_row_line(f) for f in r["rows_" + key]]
+    return out
 
 
 def render(c, lanes=0):
@@ -334,6 +458,8 @@ def render(c, lanes=0):
                c["apply_rows"], c["lane_ms_rows"], c["first_lane_ms_row"], c["newest_row"]),
            "   lane_ms rows by class: %s; over-budget drops of a lane the registry no longer has: %d" % (
                c["lane_ms_rows_by_class"] or "none", c["unknown_lane_drops"]),
+           "   end rows by box: " + _boxes_line(c["boxes"]),
+           "   end rows by start_rule value: %s" % c["start_rule_values"],
            "   " + _consecutive_line(c["consecutive_checked"], c["consecutive_mismatches"]),
            "   BEFORE (older code, budget-bound runs): " + _pop_line(c["before"]),
            "   AFTER  (rotation code, budget-bound runs): " + _pop_line(c["after"])]
@@ -342,12 +468,10 @@ def render(c, lanes=0):
     for key, title in (("first", "FIRST"), ("last", "LAST")):
         w = c[key]
         out.append("   %s %d budget-bound lane_ms rows -> %s" % (title, w["wanted"], _verdict(w)))
-        for f in c["rows_" + key]:
-            out.append("      %s executed %-3d over-budget %-3d quick dropped %-2d %s killed %d reclaim ran %d/3%s" % (
-                f["checked_at"], f["executed_count"], f["over_budget"], len(f["quick"]), f["quick"][:3],
-                len(f["killed"]), sum(f["reclaim_ran"].values()),
-                ("  CONSECUTIVE-DEFECT %s" % f["consecutive_defects"]) if f["consecutive_defects"] else ""))
+        out += [_row_line(f) for f in c["rows_" + key]]
     out.append("   LITERAL first %d lane_ms rows, any class -> %s" % (c["literal_first"]["wanted"], _verdict(c["literal_first"])))
+    if c.get("rule"):
+        out += render_rule(c["rule"])
     return "\n".join(out)
 
 
@@ -362,6 +486,17 @@ def render_fleet(results, pooled, est, lanes):
             sum(1 for c in decided if c[key]["outcome2"]), len(decided)))
     out.append("   " + _consecutive_line(sum(c["consecutive_checked"] for c in results),
                                          [m for c in results for m in c["consecutive_mismatches"]]))
+    rules = [c["rule"] for c in results if c.get("rule")]
+    if rules:
+        decided = [r for r in rules if r["first"]["decided"]]
+        out.append("   START RULE %r, budget-bound runs of every log pooled: %s" % (
+            rules[0]["rule"], _pop_line(merge_populations([r["after"] for r in rules]))))
+        out.append("   FIRST window of that rule's budget-bound rows: %s passes on %d of %d decided logs, %s on %d of %d (%d undecided)" % (
+            RULE_LABELS[0], sum(1 for r in decided if r["first"]["outcome1"]), len(decided),
+            RULE_LABELS[1], sum(1 for r in decided if r["first"]["outcome2"]), len(decided), len(rules) - len(decided)))
+        out.append("   " + _consecutive_line(sum(r["consecutive_checked"] for r in rules),
+                                             [m for r in rules for m in r["consecutive_mismatches"]],
+                                             "over that rule's budget-bound rows, all logs"))
     if lanes:
         out += render_lanes(lane_stats(pooled, est), lanes)
     return "\n".join(out)
@@ -374,16 +509,19 @@ def main(argv=None):
     ap.add_argument("--rows", type=int, default=DEFAULT_ROWS, help="rows per window (default %d)" % DEFAULT_ROWS)
     ap.add_argument("--lanes", type=int, default=0, help="also print the N most-killed lanes, finished vs killed")
     ap.add_argument("--battery", default=None, help="battery module to read the lane table from")
+    ap.add_argument("--start-rule", default=None,
+                    help="judge the rows written under this start_rule (default: the battery module's _START_RULE)")
     ap.add_argument("--json", action="store_true", help="print the census as JSON")
     a = ap.parse_args(argv)
     if not (a.agent or a.file) or a.rows < 2:
         ap.error("give at least one --agent or --file, and --rows >= 2")
     est, window = load_battery_contract(a.battery)
+    rule = a.start_rule or load_start_rule(a.battery)
     results = []
     for label, loader in [(x, (lambda x=x: read_agent_log(x))) for x in a.agent] + \
             [(Path(x).stem, (lambda x=x: Path(x).read_text(encoding="utf-8", errors="replace"))) for x in a.file]:
         try:
-            results.append(census_agent(label, loader(), est, window, a.rows))
+            results.append(census_agent(label, loader(), est, window, a.rows, rule=rule))
         except (OSError, subprocess.SubprocessError) as exc:
             print("[battery-lane-census] %s: not read: %s" % (label, exc), file=sys.stderr)
     if not results:
@@ -392,11 +530,12 @@ def main(argv=None):
     for c in results:
         c["lanes"] = lane_stats(c.pop("_outcomes"), est)
     if a.json:
-        print(json.dumps({"lane_table_size": len(est), "rotation_rows": window, "census": results,
-                          "lanes_pooled": lane_stats(pooled, est)}, indent=1))
+        print(json.dumps({"lane_table_size": len(est), "rotation_rows": window, "start_rule": rule,
+                          "census": results, "lanes_pooled": lane_stats(pooled, est)}, indent=1))
         return 0
     print("lane table: %d lanes, %d with est_s <= %d; the battery reads %d end rows back for its streaks" % (
         len(est), sum(1 for v in est.values() if v <= QUICK_MAX_EST_S), QUICK_MAX_EST_S, window))
+    print("start rule judged: %r" % rule)
     print("\n".join(render(c, a.lanes) for c in results))
     if len(results) > 1:
         print(render_fleet(results, pooled, est, a.lanes))

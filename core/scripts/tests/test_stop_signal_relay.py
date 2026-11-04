@@ -157,3 +157,114 @@ def test_emitted_payload_is_a_single_json_object(tmp_path, monkeypatch, capsys):
     assert rc == 0
     json.loads(out)  # raises if anything else was printed alongside
     assert out.count("\n") == 1
+
+
+# --- the second signal: the loop-exhaustion fence's pause notice () ---------------------------------------------
+# The relay's branch logic; the notice's own semantics are pinned in test_loop_stall_notice.py, which also runs the real hook
+# and the real wrapper. A notice is written with the module's own writer so these cannot drift from its schema.
+
+_VERDICT = {"verdict": "pause", "streak": 4, "stalled_seconds": 2400.0, "pause_threshold": 4, "stop_threshold": 10,
+            "budget_zone": "normal"}
+_CTX = "CTX: raw 25% | of-autocompact 52% | zone normal | to-compact 230,000 tokens | env 600000/80 | updated 2026-11-03T01:10:45"
+
+
+def _leave_notice(root, sid=SID, **kw):
+    import loop_stall_notice
+    return loop_stall_notice.write(root / "agents" / AGENT / "session", sid, _VERDICT, _CTX, **kw)
+
+
+def _notice_root(tmp_path, **kw):
+    return _make_root(tmp_path, stop_requested=False, **kw)
+
+
+def test_relays_a_pending_loop_stall_notice_once(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _notice_root(tmp_path)
+    path = _leave_notice(root)
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0
+    hso = json.loads(out)["hookSpecificOutput"]
+    assert hso["hookEventName"] == "PostToolUse"
+    assert "LOOP-STALL PAUSE (turn-end #4 of 10)" in hso["additionalContext"]
+    assert _CTX in hso["additionalContext"]
+    assert not path.exists()
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0 and out == "", "delivered once"
+
+
+def test_the_notice_payload_is_a_single_json_object(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _notice_root(tmp_path)
+    _leave_notice(root)
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0
+    json.loads(out)
+    assert out.count("\n") == 1
+
+
+def test_a_notice_is_left_for_a_session_that_does_not_own_it(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _notice_root(tmp_path)
+    path = _leave_notice(root, sid="99999999-0000-0000-0000-000000000000")
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0 and out == ""
+    assert path.exists(), "an observer's tool call must not eat the loop's notice"
+
+
+def test_a_pending_stop_outranks_a_pending_notice(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _make_root(tmp_path)  # stop-requested present
+    path = _leave_notice(root)
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert rc == 0 and "STOP REQUESTED AND STILL UNCONSUMED" in ctx and "LOOP-STALL" not in ctx
+    assert path.exists()
+
+
+def test_a_notice_for_an_agent_that_is_not_running_is_cleared_not_delivered(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _notice_root(tmp_path, state="IDLE")
+    path = _leave_notice(root)
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0 and out == ""
+    assert not path.exists()
+
+
+def test_no_notice_is_delivered_once_stop_loop_is_set(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _notice_root(tmp_path, stop_loop=True)
+    _leave_notice(root)
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0 and out == ""
+
+
+def test_the_notice_is_silent_when_the_agent_cannot_be_resolved(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _notice_root(tmp_path, binding=False)
+    path = _leave_notice(root)
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0 and out == ""
+    assert path.exists()
+
+
+def test_a_notice_module_that_raises_fails_silent(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    root = _notice_root(tmp_path)
+    _leave_notice(root)
+    stub = types.ModuleType("loop_stall_notice")
+    stub.NOTICE_FILENAME = "loop-stall-notice"
+
+    def boom(*_a, **_k):
+        raise RuntimeError("broken")
+
+    stub.take = boom
+    stub.clear = boom
+    monkeypatch.setitem(sys.modules, "loop_stall_notice", stub)
+    rc, out = _run(mod, root, monkeypatch, capsys)
+    assert rc == 0 and out == ""
+
+
+def test_a_relay_with_no_notice_and_no_stop_stays_silent(tmp_path, monkeypatch, capsys):
+    mod = _load_module()
+    rc, out = _run(mod, _notice_root(tmp_path), monkeypatch, capsys)
+    assert rc == 0 and out == ""

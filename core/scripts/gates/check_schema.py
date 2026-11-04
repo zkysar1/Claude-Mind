@@ -131,6 +131,9 @@ WORK_STATE_REASONS = (
     "could not extract integer",            # command ran, output not parseable yet
     "json_length expects",
     "json_length parse error",
+    "host mismatch",                        # : host_is measured THIS box and it
+                                            # is not the pinned one -- a well-formed pin
+                                            # that passes on its own box
     "gh probe failed",                      # environmental, not the check's shape
     "git invocation failed",
     "git log rc=",

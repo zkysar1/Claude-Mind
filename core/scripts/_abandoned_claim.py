@@ -251,6 +251,9 @@ def _holder_carrier(reader: Any, memo: dict, agent: str, sid: str) -> dict:
             "host": evidence.get("carrier_host"),
             "read_via": evidence.get("read_via"),
             "error": evidence.get("error"),
+            # : set only when the live verdict rests on a recorded provider reset.
+            "blocked_until": (evidence.get("carrier_blocked_until")
+                              if evidence.get("held_by_block") else None),
         }
     return dict(memo[key])  # a copy: the caller's row must not alias the cache
 
@@ -262,8 +265,10 @@ def _carrier_hold_reason(carrier: dict, sid: str) -> str | None:
         age = carrier.get("age_minutes")
         how_old = "of unknown age" if age is None else f"{age:.0f}m old"
         where = f" on {carrier['host']}" if carrier.get("host") else ""
+        waiting = (f", and it records a provider usage-limit block until "
+                   f"{carrier['blocked_until']}" if carrier.get("blocked_until") else "")
         return (f"holder session {sid[:8]} is live: its body-heartbeat carrier "
-                f"is {how_old}{where}")
+                f"is {how_old}{where}{waiting}")
     if verdict in CARRIER_NOT_LIVE:
         if carrier.get("read_via") in _NON_AUTHORITATIVE_READS:
             return (f"holder carrier read '{verdict}' from the local mirror, not "

@@ -21,7 +21,9 @@ Sweep logic per g-115-1044:
       elif claimed_by_sid is set AND != this process's MIND_SID:
           if age < foreign_sid_grace_minutes (default 120): NOT stranded
               (g-115-4004 — another live INSTANCE of this same agent holds it)
-          elif its body carrier is fresh: NOT stranded (alive on another box)
+          elif its body carrier is fresh: NOT stranded (alive on another box;
+              fresh includes a carrier that recorded a provider usage-limit
+              reset, judged from that reset: g-115-12841)
           elif its own transcript on THIS box is fresh: NOT stranded (alive
               here — box-local fallback for a Body whose carrier never
               reached the store; see the CORRECTION below)
@@ -185,7 +187,11 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import _rt  # canonical Python -> daemon client  # noqa: E402
 from _paths import agent_dir  # type: ignore  # noqa: E402
-from gates.body_hold import evaluate_carrier as _body_carrier_eval  # noqa: E402  ()
+from gates.body_hold import (  # noqa: E402  ()
+    BLOCKED_KIND as _BLOCKED_KIND,
+    BLOCKED_UNTIL as _BLOCKED_UNTIL,
+    evaluate_carrier as _body_carrier_eval,
+)
 
 DEFAULT_STALE_MINUTES = 5
 # Grace window for a claim held by a DIFFERENT session of this same agent
@@ -959,6 +965,12 @@ def _record_auth_check(
 # 100 clears the measured 92 max with margin and stays 20 min below the
 # 120-minute foreign-sid grace, so the grace stays reachable. Both bounds are
 # pinned by test_carrier_window_brackets_the_worker_cycle_cadence.
+#
+# A Body whose provider refuses it writes nothing for the whole wait, and the waits
+# measured (171-211 min) run past any window this number can be while the grace stays
+# reachable. So the window is not what covers them: stop-failure-hook.sh records the
+# reset the provider named on the carrier, and gates.body_hold.evaluate_carrier measures
+# this window from that reset ().
 DEFAULT_CARRIER_FRESH_MINUTES = 100
 
 try:
@@ -981,9 +993,11 @@ def _body_carrier_verdict(
     Returns (verdict, evidence). SIX verdicts, not two, and the extra ones are
     the point:
 
-        fresh-correct  carrier present, ts within window, its embedded sid
-                       MATCHES, and its body_state is not closed -> the holder
-                       is alive elsewhere. The ONLY verdict that keeps a claim.
+        fresh-correct  carrier present, ts within window (or, for a Body that
+                       recorded a provider usage-limit reset, that reset within
+                       it: g-115-12841), its embedded sid MATCHES, and its
+                       body_state is not closed -> the holder is alive
+                       elsewhere. The ONLY verdict that keeps a claim.
         fresh-wrong    carrier fresh but written by a DIFFERENT sid. guard-358:
                        "mtime alone cannot distinguish designated writer is
                        alive from wrong writer is touching". A carrier cannot
@@ -1067,7 +1081,15 @@ def _body_carrier_verdict(
         return "unreadable", ev
     ev["carrier_age_minutes"] = round(judged["age_minutes"], 1)
     ev["carrier_host"] = doc.get("host")
+    # : what the carrier says about a provider usage limit, whatever the verdict.
+    # A record the verdict refused (the reset long past, or older than the last tick) is the
+    # evidence that explains a release; `held_by_block` marks the verdict resting on one.
+    if doc.get(_BLOCKED_UNTIL):
+        ev["carrier_blocked_until"] = str(doc[_BLOCKED_UNTIL])[:19]
+        ev["carrier_blocked_kind"] = str(doc.get(_BLOCKED_KIND) or "")[:32]
     if judged["live"]:
+        if judged["blocked_until"]:
+            ev["held_by_block"] = True
         return "fresh-correct", ev
     fresh = "carrier_fresh" not in judged["failed"]
     if "carrier_is_its_own" in judged["failed"]:
@@ -1287,6 +1309,10 @@ def _announce_release(goal_id: str, source: str, agent: str,
                          f"{carrier.get('fresh_minutes')}m freshness window")
         if carrier.get("carrier_host"):
             facts.append(f"host {carrier['carrier_host']}")
+        if carrier.get("carrier_blocked_until"):
+            # : a release that went ahead despite a recorded reset says so.
+            facts.append(f"it recorded a {carrier.get('carrier_blocked_kind') or 'provider'} "
+                         f"usage-limit reset of {carrier['carrier_blocked_until']}")
         checks.append(f"body carrier {carrier['verdict']}"
                       + (f" ({', '.join(facts)})" if facts else ""))
     transcript = record.get("holder_transcript")
@@ -1920,7 +1946,9 @@ def main() -> int:
              f"reports a live worker stale and releases its claim "
              f"mid-execution. Bounded on BOTH "
              f"sides: above the measured gap, and below the grace (at or past "
-             f"the grace the grace becomes unreachable). Default: "
+             f"the grace the grace becomes unreachable). A Body that recorded a "
+             f"provider usage-limit reset on its carrier is judged from that "
+             f"reset instead (g-115-12841). Default: "
              f"{DEFAULT_CARRIER_FRESH_MINUTES}.",
     )
     parser.add_argument(
@@ -2004,9 +2032,13 @@ def main() -> int:
         #   distinguish a cheap run from an expensive one, which is the whole
         #   quantity this sweep was timing out on.
         # kept_live_carrier : times it kept a claim (verdict fresh-correct).
+        # kept_recorded_block : the subset of those that rested on a provider
+        #   usage-limit reset the holder recorded rather than on a fresh ts
+        #   (); published beside its total, never alone.
         "carrier_checks": 0,
         "carrier_reads": 0,
         "kept_live_carrier": 0,
+        "kept_recorded_block": 0,
         # holder_checks / kept_live_holder : the holder-transcript probe
         #   (box-local liveness of the claiming session; 2026-08-30).
         # kept_own_in_flight : own-session claims kept because team-state
@@ -2364,17 +2396,34 @@ def main() -> int:
             record["body_carrier"] = {"verdict": carrier_verdict, **carrier_ev}
             if carrier_verdict == "fresh-correct":
                 record["verdict"] = "kept"
-                record["reason"] = (
-                    f"foreign-session HELD PAST GRACE: age "
-                    f"{age.total_seconds() / 60.0:.0f}m >= "
-                    f"{args.foreign_sid_grace_minutes}m, but the body carrier for "
-                    f"sid={claimed_by_sid[:8]} is fresh "
-                    f"({carrier_ev.get('carrier_age_minutes')}m <= "
-                    f"{args.carrier_fresh_minutes}m) on host "
-                    f"{carrier_ev.get('carrier_host')} — the holder is ALIVE on "
-                    f"another box, so the clock was wrong, not the claim "
-                    f"(g-306-208)."
-                )
+                if carrier_ev.get("held_by_block"):
+                    # : stale by its own tick, and the holder said why.
+                    record["reason"] = (
+                        f"foreign-session HELD PAST GRACE: age "
+                        f"{age.total_seconds() / 60.0:.0f}m >= "
+                        f"{args.foreign_sid_grace_minutes}m, and the body carrier for "
+                        f"sid={claimed_by_sid[:8]} is "
+                        f"{carrier_ev.get('carrier_age_minutes')}m old "
+                        f"(> {args.carrier_fresh_minutes}m) on host "
+                        f"{carrier_ev.get('carrier_host')}, but it records a "
+                        f"{carrier_ev.get('carrier_blocked_kind') or 'provider'} "
+                        f"usage-limit block until "
+                        f"{carrier_ev.get('carrier_blocked_until')} — the holder is "
+                        f"ALIVE and waiting on its provider, not dead (g-115-12841)."
+                    )
+                    summary["kept_recorded_block"] += 1
+                else:
+                    record["reason"] = (
+                        f"foreign-session HELD PAST GRACE: age "
+                        f"{age.total_seconds() / 60.0:.0f}m >= "
+                        f"{args.foreign_sid_grace_minutes}m, but the body carrier for "
+                        f"sid={claimed_by_sid[:8]} is fresh "
+                        f"({carrier_ev.get('carrier_age_minutes')}m <= "
+                        f"{args.carrier_fresh_minutes}m) on host "
+                        f"{carrier_ev.get('carrier_host')} — the holder is ALIVE on "
+                        f"another box, so the clock was wrong, not the claim "
+                        f"(g-306-208)."
+                    )
                 summary["kept"] += 1
                 summary["skipped_foreign_sid"] += 1
                 summary["kept_live_carrier"] += 1

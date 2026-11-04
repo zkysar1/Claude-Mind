@@ -307,12 +307,12 @@ def test_route_command_calls_the_shared_writer_with_the_findings():
 
     `goal-field-append.sh` owns the CAS read-modify-write for goal text fields;
     a hand-rolled append here would be a copy that drifts silently when that
-    writer changes. So what is pinned is the CALL, with the note in a value
-    file and never in argv (g-115-13071).
+    writer changes. So what is pinned is the CALL, with the note on stdin and
+    never in argv (g-115-13071).
     """
     m = _producer_module()
     findings = ["source-fidelity: asp-4401 absent"]
-    cmd = m.route_command("g-1-1", "world", findings, "C:/tmp/note.txt")
+    cmd = m.route_command("g-1-1", "world", findings)
     from _runtime_bash import BASH
     assert cmd[0] == BASH and Path(cmd[0]).is_absolute(), (
         "bash must be the canonical absolute binary, never a bare argv[0] nor "
@@ -321,7 +321,7 @@ def test_route_command_calls_the_shared_writer_with_the_findings():
     assert cmd[2:5] == ["--source", "world", "g-1-1"]
     assert cmd[5] == "progress_note"
     assert cmd[6].startswith("close-review-reject:")
-    assert cmd[7:] == ["--value-file", "C:/tmp/note.txt"]
+    assert cmd[7:] == ["--value-stdin"]
     text = m.route_text("peer-bravo", findings)
     assert "asp-4401" in text and "peer-bravo" in text
     assert "blocked until" in text, "the note must say the close is blocked"
@@ -353,7 +353,7 @@ def test_a_long_note_with_backslash_pairs_reaches_the_writer_whole(tmp_path, mon
     (tmp_path / "goal-field-append.sh").write_text(
         "# Stand-in for the writer: record the note this call carried, nothing else.\n"
         "while [ $# -gt 0 ]; do\n"
-        '  if [ "$1" = --value-file ]; then cat "$2" > "$OUT"; exit 0; fi\n'
+        '  if [ "$1" = --value-stdin ]; then cat > "$OUT"; exit 0; fi\n'
         '  last="$1"; shift\n'
         "done\n"
         'printf %s "$last" > "$OUT"\n', encoding="utf-8", newline="\n")
@@ -376,8 +376,30 @@ def test_the_writer_path_reaches_bash_in_posix_form(monkeypatch):
     m = _producer_module()
     monkeypatch.setattr(m, "SCRIPT_DIR",
                         PureWindowsPath(r"C:\Users\peer\mind-repo\core\scripts"))
-    cmd = m.route_command("g-1-1", "world", ["x"], "C:/tmp/note.txt")
+    cmd = m.route_command("g-1-1", "world", ["x"])
     assert cmd[1] == "C:/Users/peer/mind-repo/core/scripts/goal-field-append.sh"
+
+
+def test_routing_does_not_depend_on_where_temp_files_live(tmp_path, monkeypatch):
+    """ review F-A and F-B. The note used to go through a temp file:
+    Windows refused its unlink while another process held it open, and bash_cmd
+    refused its path when TEMP sat under a name with an apostrophe. It now goes
+    on stdin, as UTF-8 bytes, so no temp file is made and no TEMP path is in argv."""
+    import tempfile
+    m = _producer_module()
+    odd = tmp_path / "o'brien"
+    odd.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(odd))
+    seen = {}
+
+    def run(cmd, **kw):
+        seen["cmd"], seen["input"] = cmd, kw.get("input")
+        return subprocess.CompletedProcess(cmd, 0, b"{}", b"")
+    monkeypatch.setattr(m.subprocess, "run", run)
+    assert m.route_findings("g-9-9", "world", "peer", ["x"]) is True
+    assert seen["cmd"][7:] == ["--value-stdin"]
+    assert seen["input"] == m.route_text("peer", ["x"]).encode("utf-8")
+    assert list(odd.iterdir()) == []
 
 
 def test_the_marker_lets_a_RE_review_through_but_not_a_repeat():
@@ -421,6 +443,29 @@ def test_routing_fires_on_a_written_REJECT_and_on_nothing_else(tmp_path, monkeyp
     assert any("asp-4401" in f for f in findings)
 
 
+def test_a_ledger_path_a_strict_stdout_cannot_encode_still_routes(tmp_path, monkeypatch):
+    """ review F-E. main prints "<verdict> written -> <path>" before it
+    routes. On a strict stdout that cannot encode a character of the ledger path
+    that print raised, so the verdict was on disk and routing was never tried."""
+    import io
+    m = _producer_module()
+    calls = []
+    monkeypatch.setattr(m, "route_findings", lambda *a, **k: calls.append(a) or True)
+    ledger = tmp_path / "ledger_ж"
+    ledger.mkdir()
+    monkeypatch.setenv("CLOSE_REVIEW_LEDGER_DIR", str(ledger))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="ascii", errors="strict"))
+    rc = m.main(["--goal", "g-9-9", "--reviewer", "peer", "--source-file", str(_source(tmp_path)),
+                 "--artifact-file", str(_fixture(tmp_path, ARTIFACT_ENTITIES)), "--reject",
+                 "--write", "--route-to-goal", "world"])
+    sys.stdout.flush()
+    assert rc == 3
+    assert len(calls) == 1, "routing must still run after the verdict line"
+    assert b"written -> " in raw.getvalue() and b"\\u0436" in raw.getvalue()
+
+
 def test_a_routing_failure_is_LOUD_and_never_crashes_the_verdict(monkeypatch, capsys):
     """Both failure branches, with the writer STUBBED — never invoked for real.
 
@@ -444,7 +489,7 @@ def test_a_routing_failure_is_LOUD_and_never_crashes_the_verdict(monkeypatch, ca
 
     monkeypatch.setattr(m.subprocess, "run",
                         lambda *a, **k: m.subprocess.CompletedProcess(
-                            a[0], 2, "", "goal g-9-9 not found"))
+                            a[0], 2, b"", b"goal g-9-9 not found"))
     assert m.route_findings("g-9-9", "world", "peer", finding) is False
     err = capsys.readouterr().err
     assert "ROUTING FAILED (rc=2)" in err and "goal g-9-9 not found" in err
@@ -486,13 +531,13 @@ def _fake_append(notes: dict, calls: list, fail_first: int):
         assert str(cmd[1]).endswith("goal-field-append.sh"), cmd[:2]
         calls.append(cmd)
         if len(calls) <= fail_first:
-            return subprocess.CompletedProcess(cmd, 6, "", LOCK_STDERR)
+            return subprocess.CompletedProcess(cmd, 6, b"", LOCK_STDERR.encode("utf-8"))
         goal, marker = cmd[4], cmd[6]
-        assert cmd[7] == "--value-file", cmd[7:]
-        text = Path(cmd[8]).read_text(encoding="utf-8")
+        assert cmd[7:] == ["--value-stdin"], cmd[7:]
+        text = kw["input"].decode("utf-8")
         if marker not in notes.get(goal, ""):
             notes[goal] = notes.get(goal, "") + f"\n[{marker}]\n{text}"
-        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+        return subprocess.CompletedProcess(cmd, 0, b"{}", b"")
     return run
 
 
@@ -592,7 +637,8 @@ def test_only_the_writers_rerun_sentence_is_cut_from_the_failure(monkeypatch, ca
             "command — the marker keeps the retry idempotent. To inspect this one "
             "field's history use history.py list; DO NOT run history.py restore.")
     monkeypatch.setattr(m.subprocess, "run",
-                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 7, "", text))
+                        lambda cmd, **kw: subprocess.CompletedProcess(
+                            cmd, 7, b"", text.encode("utf-8")))
     assert m.route_findings("g-9-9", "world", "peer", ["x"]) is False
     err = capsys.readouterr().err
     assert "ROUTING FAILED (rc=7) —" in err and "Re-run the identical" not in err

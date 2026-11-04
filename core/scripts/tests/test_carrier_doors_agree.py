@@ -9,7 +9,8 @@ one live Body's carrier went 62.5 min between refreshes during one long goal, an
 that sample the absent-row path read it as gone while the other two kept it.
 
 Each case below is one where two doors used to disagree, plus the plain ones on both
-sides. Every door must give every case the same verdict.
+sides. Every door must give every case the same verdict. The last block is a Body whose
+provider refused it (g-115-12841): the same record, one verdict at every door.
 """
 from __future__ import annotations
 
@@ -49,6 +50,17 @@ def _carrier(minutes_ago: float, *, sid: str = SID, state: str = "active",
             "ts": ts if ts is not None else _ts(minutes_ago), "body_state": state}
 
 
+def _blocked(minutes_ago: float, *, reset_in: float, recorded_ago: float | None = None,
+             **kw) -> dict:
+    """A carrier last ticked `minutes_ago` that recorded a provider reset `reset_in` minutes
+    from now (negative: already passed), `recorded_ago` minutes ago (default: a minute after
+    the tick). g-115-12841."""
+    doc = _carrier(minutes_ago, **kw)
+    doc.update({"blocked_at": _ts(minutes_ago - 1 if recorded_ago is None else recorded_ago),
+                "blocked_until": _ts(-reset_in), "blocked_kind": "five_hour"})
+    return doc
+
+
 # (case, carrier, live). The first column names the door that used to differ.
 CASES = [
     ("fresh, its own, active", _carrier(5), True),
@@ -60,6 +72,17 @@ CASES = [
      _carrier(5, sid="0ther-sid"), False),
     ("past the 100-minute window", _carrier(105), False),
     ("unparseable ts", _carrier(0, ts="yesterday"), False),
+    # : a Body its provider refused ticks nothing for the whole wait, and says so.
+    ("150 min silent, its recorded provider reset 2 h ahead", _blocked(150, reset_in=120), True),
+    ("150 min silent, its recorded reset passed 30 min ago", _blocked(150, reset_in=-30), True),
+    ("300 min silent, its recorded reset passed 130 min ago",
+     _blocked(300, reset_in=-130, recorded_ago=290), False),
+    ("a recorded reset on a carrier another session wrote",
+     _blocked(150, reset_in=120, sid="0ther-sid"), False),
+    ("a recorded reset on a closed Body", _blocked(150, reset_in=120, state="closed-graceful"),
+     False),
+    ("a record made before the last tick is refused",
+     _blocked(150, reset_in=120, recorded_ago=200), False),
 ]
 
 

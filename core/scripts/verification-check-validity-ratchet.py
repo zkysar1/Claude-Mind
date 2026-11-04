@@ -117,6 +117,8 @@ REQUIRED_FIELDS: dict = {
     "file_exists_after": ("path", "after_ref"),
     # "missing required field: goal_id and after_ref"
     "goal_completed_after": ("goal_id", "after_ref"),
+    # "missing required field: host"
+    "host_is": ("host",),
     # "must specify at least one of min, max" is checked BEFORE "missing command"
     "metric_threshold": ("command", frozenset({"min", "max"})),
     # returns passed=True unconditionally; an honest declaration needs no fields

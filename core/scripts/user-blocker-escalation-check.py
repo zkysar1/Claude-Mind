@@ -625,7 +625,13 @@ def _compose_detector_section(findings: list) -> list:
     for f in shown:
         oh = f.get("open_hours")
         age = ("open %.1fd" % (oh / 24.0)) if oh else "open (age unknown)"
-        out += ["", "  [%s] %s" % (f.get("finding_id") or "?", f.get("title") or "")]
+        # The finding's title is goal text too, and this section rides in the
+        # SAME fenced body, so it is quoted for the reason the digest items'
+        # titles are (); the id header stays authored here.
+        out += ["", "  [%s]" % (f.get("finding_id") or "?")]
+        ftitle = " ".join(str(f.get("title") or "").split())
+        if ftitle:
+            out.append("    > %s" % ftitle)
         if not f.get("subject_found"):
             out.append("    subject %s — not found in the queues"
                        % (f.get("subject_id") or "?"))
@@ -690,7 +696,9 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
     single actionable word.
 
     Per-goal shape, in this order: title, NEEDS FROM YOU, age + creation date,
-    what it blocks, quoted description. Detail stays bounded — a digest that
+    what it blocks, quoted description. Every line of goal-written text is
+    quoted with `> `, the prefix finding-disproof-gate exempts under
+    --fenced-quotes (g-353-278). Detail stays bounded — a digest that
     reproduces 14 full descriptions is not a digest, and the goal_id is the
     handle for the full record — but bounded now means a 1200-char clip that
     reports how much it dropped, not a 400-char clip that silently landed in the
@@ -709,10 +717,20 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
         gid = goal.get("id", "") or "(unknown)"
         desc = (goal.get("description") or "").strip()
         blocks = goal.get("blocks") or goal.get("blocking") or []
-        lines += [
-            "",
-            "%d. [%s] %s" % (idx, gid, (goal.get("title") or "").strip()),
-        ]
+        # THE TITLE IS QUOTED GOAL TEXT, exactly as the description below is
+        # (). Only the description and the human_blocked defer text
+        # carried the `> ` prefix finding-disproof-gate strips under
+        # --fenced-quotes, so a universal/causal marker in ANY member's title was
+        # read as this script's own assertion and the gate refused the WHOLE
+        # digest; with no schedule marker written on failure, one such title
+        # wedged the lane on every retry (rb-6388). The numbered header stays
+        # unquoted because it is authored here, from the id. Whitespace is
+        # folded as the description's is: strip_quoted() is line-oriented, so a
+        # newline inside a title would leave its tail outside the quote.
+        title = " ".join((goal.get("title") or "").split())
+        lines += ["", "%d. [%s]" % (idx, gid)]
+        if title:
+            lines += ["   > %s" % title]
         # NEEDS-FROM-YOU line, FIRST per item and never omitted ( A4:
         # "I am unable to tell what you need the user to do"). `user_leg_scope`
         # is the field that answers it and it was rendered NOWHERE — measured
@@ -722,10 +740,12 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
         # is ABSENT the line still prints and says so, rather than silently
         # dropping out: a missing answer the reader can see is actionable
         # ("nobody recorded why I am on this"), a missing LINE is not.
-        scope = (goal.get("user_leg_scope") or "").strip()
+        scope = " ".join((goal.get("user_leg_scope") or "").split())
         defer = str(goal.get("defer_reason") or "").strip()
         if scope:
-            lines += ["   NEEDS FROM YOU: %s" % scope]
+            # QUOTED for the title's reason (): user_leg_scope is
+            # agent-written prose, folded onto one line above so the quote holds.
+            lines += ["   > NEEDS FROM YOU: %s" % scope]
         elif defer.lower().startswith("human_blocked"):
             # SECOND-LEG POPULATION ( added it,  renders it).
             # Since  this digest also lists goals whose ONLY human
@@ -793,7 +813,13 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
                 goal.get("priority") or "unset"),
         ]
         if blocks:
-            lines += ["   blocks: %s" % ", ".join(str(b) for b in blocks)]
+            # QUOTED for the title's reason (). Nothing in the store sets
+            # this field today (the dependency field is `blocked_by`), so the line
+            # is dormant; if a writer ever fills it, one marked entry would refuse
+            # the whole digest. Quoting costs one character and needs no argument
+            # about what the field happens to hold.
+            lines += ["   > blocks: %s"
+                      % " ".join(", ".join(str(b) for b in blocks).split())]
         if desc:
             # `> ` marks this as QUOTED goal text, not agent assertion. Two
             # jobs, one character: the human reader sees whose words these are,
@@ -816,10 +842,10 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
             # ACTUALLY PERFORM (). "read the full goal by id above"
             # is an instruction to query a JSONL store the owner has no access
             # to and no reason to learn — so for its actual reader the notice
-            # reported a loss and offered no way to undo it. The reply-to-close
-            # contract in the footer already establishes that this email IS the
-            # interface, so the recoverable route is the one the reader is
-            # already holding: reply and ask. The budget is deliberately NOT
+            # reported a loss and offered no way to undo it. The footer already
+            # invites a reply to the agent, so this email IS an interface to the
+            # fleet and the recoverable route is the one the reader is already
+            # holding: reply and ask. The budget is deliberately NOT
             # raised (this goal's outcome 4, and the 2026-08-03 "caused anxiety"
             # feedback that a longer email is itself the complaint) — what
             # changes is that the clip stops being a dead end.
@@ -840,35 +866,19 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
         "items or is empty. Anything still waiting on you will be on the next one",
         "too, so nothing here quietly falls off the list by being ignored.",
         "",
-        # REPLY-TO-CLOSE CONTRACT (, user decision 2026-08-23: "long term
-        # strategic decisions, very very low cognitive load, designed intuitively
-        # even if harder now"). This REPLACES the old "say so and we will drop it"
-        # wording, which routed the user's answer back through an agent relay. The
-        # email is the interface now: the reply itself is the decision.
-        #
-        # ⚠ INVARIANT FOR ANYONE EDITING THE LINES BELOW: no line of this footer may
-        # BEGIN with a bare verb ("done" / "not needed"). reply_to_close.find_verbs
-        # matches a verb at the START of a line in the reply's own text, and a mail
-        # client that fails to mark quoted lines would drop this footer into that
-        # slice verbatim — turning the instructions into a command against whichever
-        # id the same mail quotes. Keep every verb mid-line (the "Reply" prefix below
-        # is what does that). Pinned by test_shipped_digest_footer_cannot_self_trigger.
-        "TO CLOSE AN ITEM FROM THIS EMAIL, just reply to it. One item per reply:",
-        "",
-        "   Reply  done         — it is finished. The item closes and stops",
-        "                         appearing on this list.",
-        "   Reply  not needed   — you are not needed on it. Your leg is dropped and",
-        "                         the agent carries on; if the item was yours alone,",
-        "                         it closes instead.",
-        "",
-        "Say which item by typing its goal id (the [g-...] shown above), or by",
-        "quoting just that one line of this email. If you quote the whole email we",
-        "cannot tell which item you mean, so nothing happens and you get a one-line",
-        "reply saying so. Anything we do not recognise is answered, never guessed at.",
-        "",
-        "Replies are acted on only from your own address, and replying twice to the",
-        "same message changes nothing the second time. A `done` is taken at your",
-        "word — we do not re-check the work behind it.",
+        # REPLY-TO-CLOSE IS RETIRED (). The owner rejected it permanently
+        # on 2026-08-25 (guard-5063): "I like forcing my self to talk to the agent
+        # to close goals for me, because it gives chance for the agent to ask me
+        # questions." Inbound mail may FILE a goal; it must never CLOSE one. So no
+        # line below may ask for a bare "done" / "not needed" or tell the reader
+        # that a reply closes, completes or unassigns an item. Pinned by
+        # test_digest_footer_makes_no_reply_to_close_offer. The pre-retirement
+        # footer and the modules behind it stay readable in git (the 
+        # outcome_note names the last commit that holds them).
+        "TO ANSWER OR ACT ON ANYTHING ABOVE, TELL THE AGENT: reply to this email or",
+        "say it in chat. Your reply reaches the fleet as a new request. An agent",
+        "reads it, may write back with a question, and works from your answer. A",
+        "reply changes nothing on this list by itself.",
         "",
         "--",
         "WHY YOU ARE HEARING ABOUT IT NOW (background, moved below the asks",

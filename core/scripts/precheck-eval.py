@@ -1274,14 +1274,36 @@ def cmd_cycles(args, config, compact):
                         try:
                             traj = json.loads(stdout)
                             if traj.get("current_velocity") == 0:
+                                # : a window holding a credit-pending
+                                # goal is UNSETTLED, not zero. A worker Body's
+                                # rb/guard/tree writes land only when the reducer
+                                # merges it, so the trajectory scores that goal 0
+                                # by construction and lists it in
+                                # credit_pending_goal_ids, while current_velocity
+                                # is measured over the SETTLED goals -- which can
+                                # all sit outside this window ( 2026-10-26:
+                                # 4 of 5 completed goals pending, velocity read
+                                # over 1 settled;  2026-11-03: all three
+                                # window goals pending, the one settled goal
+                                # older). Window-scoped, not aspiration-scoped: a
+                                # pending goal OUTSIDE the lookback window does
+                                # not exempt, and a settled window with zero
+                                # artifacts still flags. Keyed on the goal id,
+                                # which survives the compact projection
+                                # (_COMPACT_GOAL_KEEP; rb-2346). A trajectory
+                                # without the key reads as settled, so older
+                                # output keeps its behavior.
+                                pending_ids = traj.get("credit_pending_goal_ids") or []
+                                window_unsettled = any(g.get("id") in pending_ids for g in recent)
                                 # : trajectory.sh counts only rb/guard/
                                 # tree-node encodings, not analytical reports.
                                 # Suppress when <agent>/temp/*.md exist for
                                 # this aspiration or its recent goals — those
                                 # ARE substantive learning artifacts.
                                 # (also counts an experience record named for a recent goal)
-                                if not _has_recent_reports(asp.get("id"), recent, report_age_days,
-                                                           source=asp.get("source")):
+                                if not window_unsettled and not _has_recent_reports(
+                                        asp.get("id"), recent, report_age_days,
+                                        source=asp.get("source")):
                                     cycle_reason = "zero_learning_velocity"
                         except json.JSONDecodeError:
                             pass

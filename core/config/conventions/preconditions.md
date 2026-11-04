@@ -26,6 +26,17 @@ flip to satisfied.
 Every predicate is a dict with `type`, optional `id` (for stable referencing
 in defer-reason strings), optional `description`, plus type-specific fields.
 
+Any predicate may also carry `box_local: true` (a JSON boolean; any other value
+is ignored). It declares that the verdict depends on WHICH box evaluates it — a
+hostname test (`host_is`), a local daemon, a local file tree — so a failure means "this box
+cannot run the goal", not "the goal's clock should reset for the fleet". The
+selector is unaffected: it still keeps the goal out of this box's candidates.
+`recurring-precondition-sweep.py` evaluates box-local predicates before every
+other gate, whatever their list position, and when one fails it leaves the goal
+untouched (no `lastAchievedAt` advance, no shelve trace) instead of shelving a
+record every box shares. Tag ONLY the which-box test and keep state tests
+untagged, so the sweep still shelves the goal on a box that could run it.
+
 ### `file_exists_after`
 
 At least `min_count` files matching `path` must have mtime ≥ the resolved
@@ -371,6 +382,39 @@ cache (evaluates live).
 entry when one exists (grace — the last observation beats flapping); with no
 cache they fail closed per library convention, keeping the goal gated until a
 `gh`-capable evaluation observes the merge.
+
+### `host_is`
+
+Passes only on the box named by `host`. A goal whose remedy can run on ONE
+machine (a repair of that machine's own git tree or disk) names the machine
+here, so the selector offers the goal to a Body on that box and to no other.
+`intended_agent` cannot express this: it names the AGENT, and one agent runs
+Bodies on many boxes (g-115-14043: four cross-box holds in one day, the longest
+7.8 h, on a goal only the filing box could act on).
+
+```yaml
+- type: host_is
+  id: pc-host-box-a
+  host: "box-a"             # the box identity string; compared case-insensitively
+  box_local: true           # the verdict depends on WHICH box evaluates it
+```
+
+**Identity** is the fleet SSOT `_session_telemetry._machine_id()` (`MACHINE_ID`
+env, else the hostname). A filer stamps that same function's value (the
+watchdog's `_box_id()` delegates to it), so a pin compares equal on the box that
+wrote it. A box whose identity cannot be resolved (`unknown`) names no box: the
+filer leaves the goal unpinned rather than pin it to nobody.
+
+**Verdicts:** the named box passes. Any other box fails with `host mismatch` and
+`evaluable` stays true, because the same pin passes on its own box, so it is not
+a permanent gate: `goal-selector.sh blocked` there lists the goal as
+`precondition_unmet` and names the pin's `id`. A missing, blank or non-string
+`host` fails with `missing required field: host` and `evaluable: false` (closed
+and permanent: fix the predicate).
+
+**Caveat:** a pin to a box that no longer exists leaves the goal selectable by
+nobody. Whoever writes a pin needs a close path that runs ON the pinned box
+(GitDriftProbe's auto-retire is one), or a retirement for decommissioned boxes.
 
 ## `after_ref` Grammar
 

@@ -9,6 +9,9 @@ proportions, the envelopes, the warm-up and the count that excludes it. What it 
 rules, each with the run that passes them as its control. What it DOES is read off the daemon's own Server on a root
 with an agent staged: every served pair answers through its real handler and leaves what a live box would, and a leak
 kept by any ONE pair, or a cost kept by the first call of each, reads as what it is.
+
+The run that varies the session and the file (u48) is tested the same three ways, and its control is the one that matters: a
+handler that keeps bytes per distinct key is seen by the run that varies THAT key and by none that does not.
 """
 import collections
 import importlib.util
@@ -616,3 +619,201 @@ def test_the_warm_up_keeps_a_first_call_cost_out_of_the_load(server, project_roo
     # Not the verdict: a 1 s window of ~95 calls grows 2 to 70 kB on its own (u30, 60 runs: 18 FAIL, 0 PASS), which the production
     # threshold reads as a leak. One pair whose first call lands in it adds its whole cost: a quarter of that is 4x under it and 7x over the growth.
     assert abs(r["excess_kb"]) < pair_kb / 4, shown
+
+
+# --- the run that varies the session and the file (u48) --------------------------------------------------------------
+#
+# The census sends one staged session and one file, so a handler that kept something per distinct session or file kept it once,
+# in the warm-up, and the load never saw it. --vary names a fresh session and/or file in each pass over the cycle.
+
+POOL = 20                      # files a run that varies the file may name: more than the 14 cycles a PER_KEY_SECONDS load at 100 calls a second starts, with vary_plan's slack
+KEPT = 2 * 1024 * 1024         # bytes the per-key control keeps for each distinct key: the cold-start test's size, far over a window's own growth
+PER_KEY_SECONDS = 3.0          # a per-key keep is a staircase, one step per fresh key, and the census reads a step as wander, so each quarter of the window needs several.
+                               # At 1 s the load starts about one a quarter: the band reached the excess in 3 of 68 runs with six to sixteen copies at once (92, 86 and 89
+                               # calls delivered) and in both runs of a control on a loaded box (58 and 75 delivered); at 2 s and 3 s in 0 of 176.
+CYCLE = len(census.PRODUCTION_CYCLE)
+
+
+def _pool(where, n=POOL):
+    """n files of their own in `where` (made if need be): what a run that varies the file names, one per cycle, in this order."""
+    where.mkdir(parents=True, exist_ok=True)
+    made = [where / f"p{i:02d}.py" for i in range(n)]
+    for p in made:
+        p.write_text("x = 1\n", encoding="utf-8")
+    return sorted(str(p) for p in made)
+
+
+def _load_sent(stub):
+    """The envelopes the load sent (the warm-up is the first WARM, sent one at a time), in no order: two workers share the turns."""
+    return [json.loads(raw) for _, raw in stub.seen][WARM:]
+
+
+def _scope_file(tmp_path):
+    f = tmp_path / "scope.py"
+    f.write_text("x = 1\n", encoding="utf-8")
+    return f
+
+
+def test_the_varied_mix_names_a_fresh_session_and_file_each_cycle_and_keeps_the_proportions(stub, capsys, tmp_path):
+    target, pool = _scope_file(tmp_path), _pool(tmp_path / "pool")
+    rc, r = _production(capsys, stub(), target, "--vary", "both", "--target-dir", str(tmp_path / "pool"))
+    sent, n = _load_sent(stub), r["calls"]["attempted"]
+    assert len(sent) == n > CYCLE and r["vary"] == "both", r
+    by_cycle = collections.defaultdict(list)
+    for env in sent:
+        assert env["sid"] == env["payload"]["session_id"]
+        k = int(env["sid"].rpartition("-v")[2])                     # `<sid>-v<k>`: the cycle this call belongs to
+        by_cycle[k].append(env)
+        if env["hook_id"] != BASH_EDIT[0]:
+            assert env["payload"]["tool_input"] == {"file_path": pool[k]}, env
+    assert sorted(by_cycle) == list(range(math.ceil(n / CYCLE)))    # a fresh key for every cycle, none skipped
+    for k, envs in by_cycle.items():                                # and each cycle is the unvaried mix's (the last may be cut short)
+        expected = collections.Counter(census.PRODUCTION_CYCLE[i % CYCLE] for i in range(k * CYCLE, min((k + 1) * CYCLE, n)))
+        assert collections.Counter((e["hook_id"], e["event"]) for e in envs) == expected, k
+    assert r["fresh"] == {"sessions": math.ceil(n / CYCLE), "paths": math.ceil(n / CYCLE)}
+    warm = [json.loads(raw) for _, raw in stub.seen][:WARM]         # the warm-up still names the one session and the one file
+    assert {e["sid"] for e in warm} == {SID}
+    assert {e["payload"]["tool_input"]["file_path"] for e in warm if e["hook_id"] != BASH_EDIT[0]} == {str(target)}
+
+
+@pytest.mark.parametrize("vary", ["session", "path"])
+def test_varying_one_key_leaves_the_other_where_the_unvaried_mix_puts_it(stub, capsys, tmp_path, vary):
+    target, pool = _scope_file(tmp_path), _pool(tmp_path / "pool")
+    rc, r = _production(capsys, stub(), target, "--vary", vary, "--target-dir", str(tmp_path / "pool"))
+    sent, cycles = _load_sent(stub), math.ceil(r["calls"]["attempted"] / CYCLE)
+    sids = {e["sid"] for e in sent}
+    files = {e["payload"]["tool_input"]["file_path"] for e in sent if e["hook_id"] != BASH_EDIT[0]}
+    assert cycles > 1
+    if vary == "session":
+        assert sids == {f"{SID}-v{k}" for k in range(cycles)} and files == {str(target)}
+        assert r["fresh"] == {"sessions": cycles, "paths": 0}
+    else:
+        assert sids == {SID} and files == set(pool[:cycles])
+        assert r["fresh"] == {"sessions": 0, "paths": cycles}
+
+
+def test_the_unvaried_builder_is_the_unvaried_mix_byte_for_byte_and_the_varied_one_is_not():
+    where = "/work/repo/core/scripts/z.py"
+    plain = census.production_bodies(AGENT, SID, "/work/repo", where)
+    same_at = census.varied_bodies(AGENT, SID, "/work/repo", where, False, None)
+    assert [same_at(t) for t in range(3 * CYCLE)] == plain * 3                    # identity: the cycle, three times over
+    assert [same_at(t) for t in range(3 * CYCLE)] == [same_at(t) for t in range(3 * CYCLE)]    # determinism
+    vary_at = census.varied_bodies(AGENT, SID, "/work/repo", where, True, None)
+    assert [vary_at(t) for t in range(CYCLE)] != plain                            # sensitivity: the same builder CAN differ
+    assert {json.loads(vary_at(t))["sid"] for t in range(3 * CYCLE)} == {f"{SID}-v{k}" for k in range(3)}    # and the variation took hold
+
+
+def _plan(**kw):
+    base = dict(vary="path", mix="production", target_dir=None, target_file=None, rps=100.0, seconds=1.0)
+    return census.vary_plan(types.SimpleNamespace(**{**base, **kw}))
+
+
+def test_a_run_that_varies_the_file_is_refused_unless_every_cycle_has_a_file_of_its_own(tmp_path):
+    pool = _pool(tmp_path / "pool")
+    where = str(tmp_path / "pool")
+    assert _plan(target_dir=where) == (pool, None)                                # the control: a run that meets every rule
+    (tmp_path / "pool" / ".hidden").write_text("x\n", encoding="utf-8")
+    assert _plan(target_dir=where)[0] == pool                                     # a hidden file is not one a cycle names
+    assert _plan(target_dir=where, target_file=pool[0])[0] == pool[1:]            # nor is the target: the warm-up named it
+    for bad in (None, "relative/dir", str(tmp_path / "nope"), pool[0]):          # not given, not absolute, missing, a file
+        paths, refusal = _plan(target_dir=bad)
+        assert paths is None and "--target-dir" in refusal, bad
+    _pool(tmp_path / "short", 3)
+    paths, refusal = _plan(target_dir=str(tmp_path / "short"))
+    assert paths is None and "about 7 cycles" in refusal and "holds 3 usable files" in refusal, refusal
+    assert _plan(target_dir=str(tmp_path / "short"), rps=10.0)[0] is not None     # the same directory suffices for a lighter load
+
+
+def test_varying_is_refused_for_the_empty_mix_which_keeps_nothing_per_key(tmp_path):
+    paths, refusal = _plan(vary="session", mix="empty")
+    assert paths is None and "--mix production" in refusal
+    assert _plan(vary="none", mix="empty") == (None, None)                        # the controls: no variation, no objection,
+    assert _plan(vary="session") == (None, None)                                  # and a session needs no directory
+
+
+def test_the_refusals_reach_the_run_as_exit_3(tmp_path, scope_file, capsys):
+    rc, r = _refused(capsys, tmp_path, "--agent", AGENT, "--target-file", str(scope_file), "--vary", "path")
+    assert rc == 3 and "--target-dir" in r["error"], r
+    _pool(tmp_path / "pool")
+    rc, r = _refused(capsys, tmp_path, "--agent", AGENT, "--target-file", str(scope_file), "--vary", "path",
+                     "--target-dir", str(tmp_path / "pool"))
+    assert rc == 3 and "no daemon.pid" in r["error"], r         # the control: given a directory the run gets past this refusal to the next
+
+
+def test_the_text_report_counts_the_fresh_keys_only_when_the_load_named_any(stub, capsys, tmp_path):
+    target = _scope_file(tmp_path)
+
+    def text(*argv):
+        census.main(["--dir", str(stub()), "--agent", AGENT, "--seconds", "1.0", "--interval", "0.1", "--rps", "100",
+                     "--mix", "production", "--target-file", str(target), *argv])
+        return capsys.readouterr().out
+    assert re.search(r"^fresh keys +sessions=\d+ paths=0 \(--vary session\)$", text("--vary", "session"), re.M)
+    assert "fresh keys" not in text()
+
+
+# what the varied run does to a real daemon
+
+def _varied(server, project_root, capsys, vary, *serve, seconds=1.0):
+    """The agent staged, a pool beside the target, a server started with `serve`, and the run: (result, rt, target, pool)."""
+    target = _stage(project_root)
+    pool = _pool(project_root / "core" / "scripts")
+    rt = server(*serve, env=TICK)
+    argv = ["--vary", vary, "--seconds", str(seconds)] + (["--target-dir", str(project_root / "core" / "scripts")] if vary in ("path", "both") else [])
+    rc, r = _production(capsys, rt, target, *argv)
+    return rc, r, rt, pool
+
+
+def test_a_varied_run_through_the_real_handlers_is_served_and_every_handler_that_reads_a_key_saw_each_fresh_one(
+        server, project_root, capsys):
+    rc, r, rt, pool = _varied(server, project_root, capsys, "both", "--stage-sessions")
+    n = r["calls"]["attempted"]
+    assert r["calls"]["other"] == {} and n > CYCLE, r                  # every call served: none declined for a session nobody bound
+    sent_in = lambda pair: {i // CYCLE for i in range(n) if census.PRODUCTION_CYCLE[i % CYCLE] == pair}    # cycles whose call to `pair` went out
+    fresh = lambda ks: {f"{SID}-v{k}" for k in ks}
+    # the mechanism engaged, read off what each handler left behind and not inferred from the flag being on the command line
+    rows = [json.loads(line) for line in (project_root / "world" / "presence" / f"{AGENT}.jsonl").read_text().splitlines()]
+    assert {row["session_id"] for row in rows} == {SID} | fresh(sent_in(POST))
+    log = [json.loads(line) for line in
+           (project_root / "agents" / AGENT / "session" / "uncommitted-edits.jsonl").read_text().splitlines()]
+    # Two handlers append to this log. tree-sync-check writes the session it served. bash-edit-record writes none here (the census opens
+    # no Bash window), and when a call reads its cursor while another has it truncated it takes the two-minute window and appends a row
+    # with sid "" for every file younger than that. Those rows say nothing about whether a fresh session or file arrived.
+    served = [row for row in log if row["sid"]]
+    assert {row["sid"] for row in served} == {SID} | fresh(sent_in(TREE_SYNC)), log
+    assert {row["file"] for row in served} == {"core/scripts/z.py"} | {"core/scripts/" + Path(pool[k]).name for k in sent_in(TREE_SYNC)}, log
+    trackers = {p.parent.name for p in (project_root / "agents" / AGENT / "sessions").glob("*/body-context-reads.txt")}
+    assert trackers == {SID} | fresh(sent_in(READ))
+    spawned = {json.loads(line)["sid"] for line in (rt / "spawn-calls.jsonl").read_text().splitlines()}
+    assert spawned == {SID} | fresh(sent_in(PRE) | sent_in(POST))      # the tick reached every fresh session through its carrier
+
+
+def test_without_the_server_binding_the_fresh_sessions_the_handlers_decline_them_and_the_run_is_not_a_run(
+        server, project_root, capsys):
+    rc, r, rt, pool = _varied(server, project_root, capsys, "session")        # the control of the test above: no --stage-sessions
+    assert r["calls"]["other"].get("409", 0) > 0, r
+    assert rc == 2 and r["verdict"] == "INCONCLUSIVE", r
+
+
+def _per_key(server, project_root, capsys, leak_key, vary):
+    """A server whose real context-reads-record handler keeps KEPT bytes the first time it sees a `leak_key`, and a run that
+    varies `vary`: (rc, result, kB the control would keep in the load window were every key it counts fresh)."""
+    rc, r, rt, pool = _varied(server, project_root, capsys, vary, "--leak-per-key", str(KEPT), "--leak-key", leak_key,
+                              "--stage-sessions", seconds=PER_KEY_SECONDS)
+    assert r["calls"]["other"] == {}, r
+    return rc, r, _of_pair(READ, r["calls"]["attempted"]) * KEPT / 1024
+
+
+@pytest.mark.parametrize("leak_key", ["session", "path"])
+def test_a_handler_that_keeps_bytes_per_distinct_key_is_seen_by_the_run_that_varies_that_key(
+        server, project_root, capsys, leak_key):
+    rc, r, kept_kb = _per_key(server, project_root, capsys, leak_key, leak_key)
+    assert rc == 1 and r["verdict"] == "FAIL", (rc, r["verdict"], r.get("reason"), r["calls"])
+    assert 0.5 * kept_kb < r["excess_kb"] < 1.5 * kept_kb, (kept_kb, r)
+
+
+@pytest.mark.parametrize("leak_key, vary", [("session", "none"), ("path", "none"), ("session", "path"), ("path", "session")])
+def test_the_same_handler_is_not_seen_by_a_run_that_does_not_vary_its_key(server, project_root, capsys, leak_key, vary):
+    """The paired control: the leak is there (the test above), and the run that sends one session and one file, or varies the
+    other key, reads it as the cold start it looks like: the key was first seen in the warm-up, which is not the load."""
+    rc, r, would_kb = _per_key(server, project_root, capsys, leak_key, vary)
+    assert would_kb > 0 and abs(r["excess_kb"]) < would_kb / 4, (would_kb, r)

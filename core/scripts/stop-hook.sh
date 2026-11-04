@@ -230,7 +230,7 @@ _T_AFTER_INSIGHTS=$(date +%s%3N)
 # (assistant/reader) which emit no other liveness signal aren't deleted by
 # the helper below. See cleanup-stale-bindings.sh OBSERVER-MODE NOTE.
 touch -c "$PROJECT_ROOT/.active-agent-$HOOK_SID" 2>/dev/null || true
-bash "$CORE_ROOT/scripts/cleanup-stale-bindings.sh" 2>/dev/null || true
+CLEANUP_STALE_CALLER=stop-hook.sh CLEANUP_STALE_CALLER_SID="$HOOK_SID" bash "$CORE_ROOT/scripts/cleanup-stale-bindings.sh" 2>/dev/null || true
 rm -f "$PROJECT_ROOT/.stop-hook-stdin.json"
 _T_AFTER_HOUSEKEEPING=$(date +%s%3N)
 
@@ -515,6 +515,44 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             # session (Zak-Code ADR-0102 `cancel`; Claude Code ignores the key,
             # where the resurrection prompt's own closed-set read is the guard).
             printf '%s\n' '{"wakeup": {"cancel": true}}'
+            exit 0
+        elif MIND_AGENT="$HOOK_AGENT" bash \
+                "$CORE_ROOT/scripts/background-jobs.sh" \
+                has-pending --body-sid "$HOOK_SID" --types external-wait-sleep >/dev/null 2>&1 \
+             && MIND_AGENT="$HOOK_AGENT" $PY "$CORE_ROOT/scripts/loop_exhaustion_fence.py" \
+                --claim-held --sid "$HOOK_SID" >/dev/null 2>>"$LOG"; then
+            # AWAITING-RUNNER valve (). A worker that holds a claim and
+            # has yielded behind a REGISTERED wait (`EXTERNAL_WAIT=1
+            # interruptible-sleep.sh`, run_in_background) is waiting on a tracked
+            # runner, not text-dead: the harness re-invokes it when the wait exits.
+            # The reducer has this valve in its background-jobs gate (below), but
+            # this branch exits first, so a worker mid-unit behind a run longer
+            # than the 600 s Bash cap could answer each turn-end only with another
+            # tool call -- it busy-spun. Same has-pending check as the reducer's,
+            # run here before the BLOCK.
+            #
+            # THE COMMAND IS SPLIT ACROSS LINES ON PURPOSE: the call-site pins on
+            # the reducer gate (test_background_jobs_has_pending_types.py,
+            # test_stop_hook_gate_integration.py, test_turn_end_gate_body_filter.py)
+            # scan for THE line holding both `background-jobs.sh` and
+            # `has-pending`, and this is a second, deliberate call site that must
+            # not be mistaken for it (nor for its mutation targets).
+            #
+            # TWO CONDITIONS, BOTH REQUIRED, each fail-closed -- an unreadable
+            # answer falls through to the BLOCK below, which is today's behaviour:
+            #   1. a LIVE `external-wait-sleep` job owned by THIS sid. has-pending
+            #      filters on owner_sid == --body-sid, the type, a live pid and a
+            #      monitor goal or completion check, so a bare sleep (registers
+            #      nothing) and another Body's job do not count; only this type is
+            #      read, as at the reducer gate (guard-7474).
+            #   2. a non-terminal claim held by THIS sid (`--claim-held`: False
+            #      and an unreadable store both exit 1). A claimless Body sleeping
+            #      is the idle spin the worker fence counts, so it stays BLOCKed.
+            # No fence call here: the worker fence holds for a claim-holder and
+            # counts only `BLOCK gate=worker-net` lines. MIND_AGENT is passed
+            # inline because it is not exported until Gate 0 (guard-1742). A text
+            # death with nothing registered still lands on the BLOCK below.
+            echo "$(date +%Y-%m-%dT%H:%M:%S) ALLOW gate=worker-net-awaiting-runner sid=$HOOK_SID agent=$HOOK_AGENT" >> "$LOG" 2>/dev/null || true
             exit 0
         else
             # THE REPLY'S SHAPE: a continue rail, or the whole skill ().
@@ -883,17 +921,25 @@ if bash "$CORE_ROOT/scripts/background-jobs.sh" has-pending --body-sid "$HOOK_SI
     # evaluated at all: measured on a 10.5h stall, all 9 turn-ends took this
     # path and THE FENCE DID NOT RUN A SINGLE TIME.
     #
-    # Only the `stop` rung can act from here, and that is the point: this path
-    # exits without emitting a payload to the model, so the `pause` rung's
-    # directive string could not reach anyone anyway -- and a session on this
-    # path is ALREADY pacing on a registered sleep, i.e. already doing what
-    # `pause` would ask. `stop` writes stop-target-mode + stop-requested, which
-    # Phase -1.4 picks up at the next loop entry.
+    # Only the `stop` rung can ACT from here, and this path exits without a
+    # payload, so the `pause` rung's text cannot ride the exit either. A session
+    # on this path is ALREADY pacing on a registered sleep, i.e. already doing
+    # what the BLOCK-path pause text asks; what it lacks is the warning that the
+    # stop rung is coming (measured: ten turn-ends, then a stop, nothing said).
+    # FENCE_ALLOW_PATH=1 below makes the fence LEAVE that warning as a notice
+    # file () for the PostToolUse stop-signal relay to hand to the
+    # model at its next tool call. The relay is the carrier because no
+    # prompt-time hook reaches an autonomous session
+    # (core/config/rationale/loop-stall-notice-relay.md). `stop` writes
+    # stop-target-mode + stop-requested, which Phase -1.4 picks up at the next
+    # loop entry.
     #
-    # Output is discarded and errors swallowed: the fence is fail-safe by
+    # Stdout is discarded and errors swallowed: the fence is fail-safe by
     # construction (every unreadable input HOLDS) and this branch's ALLOW
     # decision is unchanged either way -- exactly like the BLOCK-path call, this
-    # is additive and can never flip the verdict.
+    # is additive and can never flip the verdict. Stderr goes to the log, as the
+    # worker-net call does (guard-3737), so a notice that failed to write is
+    # visible there; the BLOCK-path call captures stdout and drops stderr.
     echo "$(date +%Y-%m-%dT%H:%M:%S) ALLOW gate=background-jobs sid=$HOOK_SID agent=$HOOK_AGENT runner_token=$RUNNER_TOKEN_LOG" >> "$LOG" 2>/dev/null || true
     # THE ORDER IS LOAD-BEARING: the fence runs AFTER the append above, never
     # before it. compute_streak counts the turn-ends already IN the log, so
@@ -909,8 +955,8 @@ if bash "$CORE_ROOT/scripts/background-jobs.sh" has-pending --body-sid "$HOOK_SI
     # turn-end is ~9 minutes of extra latency per rung -- on the very path the
     # branch exists to cover. Do not "tidy" this call back above the echo.
     if [ -n "$HOOK_AGENT" ]; then
-        MIND_AGENT="$HOOK_AGENT" HOOK_SID="$HOOK_SID" HOOK_LOG="$LOG" \
-            bash "$CORE_ROOT/scripts/loop-exhaustion-fence.sh" >/dev/null 2>&1 || true
+        MIND_AGENT="$HOOK_AGENT" HOOK_SID="$HOOK_SID" HOOK_LOG="$LOG" FENCE_ALLOW_PATH=1 \
+            bash "$CORE_ROOT/scripts/loop-exhaustion-fence.sh" >/dev/null 2>>"$LOG" || true
     fi
     exit 0
 fi

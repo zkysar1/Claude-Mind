@@ -173,6 +173,35 @@ plus the release commit; say so in the release summary. (The v2.12.101 cut stopp
 at 95% and restarted it after the gap grew; this classification is the step that decides whether
 a restart is owed.)
 
+**Rehearse the plant's confidentiality scan before the release number is spent (v2.12.108, 2026-11-02).**
+The scan is `seed-transplant.sh` Step 12.4 and it runs only under `--commit`, after the cut and the push,
+so a finding refuses the hop with the version already immutable on origin: v2.12.108 stopped at exit 12 on
+7 address-shaped strings in 3 test files (nothing staged, no PR) and v2.12.109 carried the fix. Neither the
+hop's `--dry-run` nor the shaped run plants or scans. Rehearse at the merge tip, before `release.sh`:
+plain-clone the staging repo to a scratch dir, run `bash core/scripts/seed-transplant.sh <scratch> --force`
+from the candidate checkout (no `--commit`), then the exact call Step 12.4 makes,
+`bash core/scripts/confidentiality-scan.sh --gate <scratch> --source <candidate checkout>` (0 clean, 12
+blocked, 13 no verdict; about a minute). What tripped it: a string literal holding a backslash-n escape
+directly followed by an at-sign and a dotted decorator name, a consumer-mail address, a `.org` shape
+fixture, and a look-alike-domain string. The allowlist is documentation domains and reserved TLDs (`.test`,
+`.example`, `.invalid`, `example.com`, `.org` and `.net` under `example`) with no in-file exemption: split the
+literal into adjacent string pieces or build it from fragments, AST-compare the file's string constants
+against HEAD (no value may change), and never spell the shape out in a comment or doc line that ships
+(that line is a finding itself). If origin moves between the tag and the push, do not merge on top of the
+tag (the hop asserts HEAD==tag, and the tag must stay at main's tip): `agents/` paths alone leave the planted
+tree unchanged, but a framework path means dropping the unpushed cut (`git tag -d`, reset to the pre-cut
+merge), merging, re-running the gap's files in the shape and the rehearsal, and cutting again (one such
+commit landed five minutes after the first v2.12.109 cut).
+
+**Run the plant's added test files on the same rehearsed tree (v2.12.111, 2026-11-03).** The rehearsal is
+the plant minus the release commit, so Phase 5 item 8's "Run every test file the plant ADDS" belongs here:
+the added files are `git -C <scratch> ls-files --others --exclude-standard` filtered to `test_*.py` under
+the three testpaths (64 at v2.12.110 and v2.12.111; the transplant sits untracked in the scratch worktree).
+Run them once per rehearsal tree, per test tree, after a fail-loud init, because the run leaves runtime
+state behind. A red found after the cut costs a version number: v2.12.109 and v2.12.110 each reached the
+hop with new-file reds that nothing had run, and v2.12.111 was cut only after this run read 2898 tests,
+0 red (2886 passed, 12 skipped).
+
 ### Who cuts, and WHEN (g-373-82, decided 2026-09-15 — this was previously unowned)
 
 **WHO: the fleet. Any agent. This is not a human-reserved step.** `release.sh`'s
@@ -314,7 +343,11 @@ not a user-gated blocker (capability-before-user). Without touching git config o
 commit; (2) `git -C <dest-clone> -c credential.helper= -c 'credential.helper=!gh auth
 git-credential' push https://github.com/<owner>/<dest>.git promote/vX.Y.Z` (branch only, never
 `main`, no `--force`); (3) `gh pr create --repo <owner>/<dest> --base main --head promote/vX.Y.Z`
-with a body that cites the reconcile ledger and the gate figures. Do not run `gh auth setup-git` or
+with a body that cites the reconcile ledger and the gate figures. The hop opens the PR with an
+auto-generated body (the confidentiality block): keep that block and replace the rest with
+`gh api --method PATCH repos/<owner>/<dest>/pulls/<N> -F body=@<file>`, then read the body back;
+`gh pr edit` exits 1 on this box's gh with a GraphQL "Projects (classic) is being deprecated" error and
+leaves the body unchanged (v2.12.111, 2026-11-03). Do not run `gh auth setup-git` or
 `git remote set-url` for this: both are persistent changes to a shared box.
 
 Merge the PR yourself once mergeable (guard-680 grant); sync the dest clone.
@@ -556,7 +589,8 @@ Run every item; each is a one-liner and each has caught a real defect:
      full suite** (rb-12461; the scoped tier selected 678 of 1765 test files on
      v2.12.93, the tier saying run the full one). Find the test files whose
      functional content differs between the tag and the planted tree (AST equality
-     for `.py`, comment-stripped lines for the rest), normalize the two systematic
+     for `.py`, comment-stripped lines for the rest; a test file the plant ADDS has
+     nothing to differ from and is run separately: see the new-file bullet below), normalize the two systematic
      transforms (`MIND_` to `MIND_`, goal-id strip), and run what still differs at
      the tag worktree and at an isolated clone of the dest at the plant commit
      (`STORAGE_BACKEND=local`, `-m "not daemon_integration"`, `MIND_*` mirrored from
@@ -590,6 +624,28 @@ Run every item; each is a one-liner and each has caught a real defect:
      so "none new" meant only "same ids". Put the collect-only count, the init verdict and any
      such mode change in the PR comment, and if the init failed, repeat the subset after the
      clone's world and meta tiers initialize (g-115-11730 holds the open repeat).
+   - **Run every test file the plant ADDS: the compare above cannot see a new file, and a
+     new file has no baseline at any plant** (v2.12.110, 2026-11-02). A new file that is
+     identical after normalization is skipped by the compare, and a red in it has no previous
+     plant to be "already red" at, so it is a new red for the downstream C4 baseline
+     differential (`pull-promotion.md`: a test that exists only in the new release counts as
+     new). 46 of the 64 test files the v2.12.110 plant added had never run when the hop was
+     already planted; 3 ids in 2 of them were red at every plant that carried them (a forged
+     skill the seed does not ship, an agent name only the dev fleet has). List the added files
+     with `git diff --diff-filter=A --name-only <previous plant> <plant>`, keep `test_*.py`
+     under the three testpaths, and print the population beside its expectation: how many of
+     the added files the run contained (guard-6422, guard-2582). Run them in a PRISTINE clone
+     of the plant (`git clone --no-hardlinks`, then `git clean -fdxq`: gitignored runtime state
+     an earlier run left behind hid a roster-dependent red once), ONE pytest process PER TEST
+     TREE (an explicit file list spanning `core/scripts/tests`, `core/tests/gates` and
+     `mind_api/tests` can load the wrong conftest, so neither a red nor a green means anything,
+     guard-6044), after a FAIL-LOUD init (stop when `init-meta`, `init-world` or `init-agent`
+     exits non-zero: a half-initialized clone still runs pytest and reports its environment as
+     reds). Re-run each red solo within its own tree. Read the verdict from the exit code and
+     the progress characters, not a summary line: `pytest.ini` already carries `addopts = -q`,
+     so one more `-q` makes it `-qq`, which prints no `N passed` line. A previous-plant
+     comparison counts only from a leg that ran (exit 0 or 1; exit 4 means the file is absent
+     there and nothing ran).
 9. Transform-damage scan — did the transform DELETE something it should not
    have? This is the mirror of Phase 4: that phase reads lines the DEST carries
    and the seed lacks; this reads the other direction.

@@ -140,7 +140,7 @@ Use this after running a fresh `/start` → `/stop` test cycle. Read the state f
 12. **Runtime**: `_tree.yaml` has `article_count` and `growth_state` on all nodes
 13. **Runtime**: L3+ nodes exist (directories created under L2 nodes that were decomposed)
 14. **Runtime**: No hardcoded depth references remain: `grep -r "L2 topic\|L3 subtopic\|parent L1\|L2/L3\|depth: medium (L" .claude/skills/ core/config/` returns 0
-15. **Runtime**: No leaf nodes exceed 2x decompose_threshold (160 lines) without `growth_state: ready_to_decompose`
+15. **Runtime**: Growth is structural, not line-count (`tree/SKILL.md` step "Check structural growth trigger" retired the `decompose_threshold` line trigger): `tree-read.sh --validate` reports `locality.k_violations.count` 0, or every node it lists carries `growth_state: ready_to_decompose`. A flagged node with K_max or fewer children (`core/config/tree.yaml`) is a stale flag to reset, never a requirement
 16. **Runtime**: Tree depth stats show L3+ nodes after research sessions (`tree-read.sh --stats` → `by_depth.3` > 0)
 17. **Runtime**: `tree-read.sh --decompose-candidates` returns empty (all leaves under threshold), OR `tree_growth_log` includes DECOMPOSE entries for oversized leaves
 18. **Runtime**: `tree-read.sh --redistribute-candidates` returns empty (all interior bodies under threshold), OR `tree_growth_log` includes REDISTRIBUTE entries for oversized interiors

@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.112",
+    "previous_version": "2.12.111",
+    "date": "2026-11-04",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "66 framework commits past v2.12.111 (135 files under core, .claude, mind_api and CLAUDE.md: 14176 insertions, 1217 deletions; 884 commits in all, 37 h after it): reply-to-close retired g-353-101, team-state PUT shrink guard g-115-13957, hook-tax soak and census reporting g-115-12620, wm-mirror-adopt.sh g-375-226, provider-reset claim keep g-115-12841, parked-Body claim read on every wake g-375-238, held-target rescue on Windows g-115-13641, hook-dispatch anomaly reader g-115-13874, stamp-hook timeout 10 to 25 s in settings.json. Gate: scoped deployment-shaped legs (CONTROL 4/4 on every leg), not a full run: 423 files selected from the code files changed since v2.12.111 and run at 851b20677d (core/scripts/tests 390, core/tests/gates 3, mind_api/tests 30), 213 files for the 11 code files changed after it run at 22aba896f6, and 15 settings.json-referencing files not otherwise selected. Reds: 28 core (10 pytest ids, 18 invisible-suite files) and 11 mind_api ids, every one red at v2.12.111 too (A/B on the red files: 0 only at this candidate, 0 only at the tag); test_box_capabilities::test_daemon_env_compares_only_the_named_settings was red in 1 of 3 runs of the 15-file batch and green on the other two, solo at the tag and solo here. Plant rehearsal at 22aba896f6: 4087 files planted, confidentiality scan CLEAN (0 findings in 4098 files), the 19 plant-added test files run on the rehearsed plant: 465 passed 38 skipped (core/scripts/tests), 56 passed (mind_api/tests). One fix in the range: test_reply_to_close_retired skips where the forged skill it reads is not shipped (g-115-14160).",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.111",
     "previous_version": "2.12.110",
     "date": "2026-11-03",

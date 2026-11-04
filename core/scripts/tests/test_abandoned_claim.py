@@ -341,6 +341,32 @@ def test_a_fresh_carrier_keeps_a_claim_the_first_four_conditions_would_release()
     assert report["carrier_checked"] is True
 
 
+def test_a_carrier_kept_live_by_a_recorded_provider_block_says_so():
+    """: 180 minutes old is live only because the Body recorded when its provider
+    will answer. The reason names that, or a reader sees a stale carrier kept for no reason."""
+    reader = _reader("fresh-correct", carrier_age_minutes=180.0, carrier_host="box-1",
+                     read_via="authoritative", carrier_blocked_until="2026-11-03T05:00:00",
+                     held_by_block=True)
+    row = find_abandoned([_held_goal("g-115-12841")], _team_state(alpha={}), NOW,
+                         carrier_reader=reader)["abandoned"][0]
+    assert row["releasable"] is False
+    assert row["hold_reasons"] == [
+        "holder session 2866bd0c is live: its body-heartbeat carrier is 180m old on box-1, "
+        "and it records a provider usage-limit block until 2026-11-03T05:00:00"]
+    assert row["carrier"]["blocked_until"] == "2026-11-03T05:00:00"
+
+
+def test_a_recorded_block_that_did_not_hold_the_carrier_is_not_named_as_the_reason():
+    """The stamp is on the carrier but the carrier was fresh without it, so it explains nothing."""
+    reader = _reader("fresh-correct", carrier_age_minutes=5.0, carrier_host="box-1",
+                     read_via="authoritative", carrier_blocked_until="2026-11-03T05:00:00")
+    row = find_abandoned([_held_goal("g-115-12841")], _team_state(alpha={}), NOW,
+                         carrier_reader=reader)["abandoned"][0]
+    assert row["hold_reasons"] == [
+        "holder session 2866bd0c is live: its body-heartbeat carrier is 5m old on box-1"]
+    assert row["carrier"]["blocked_until"] is None
+
+
 @pytest.mark.parametrize("verdict,evidence", [
     ("stale", {"carrier_age_minutes": 131.0, "carrier_host": "box-1", "read_via": "authoritative"}),
     ("closed", {"carrier_age_minutes": 5.0, "carrier_body_state": "closed-graceful",

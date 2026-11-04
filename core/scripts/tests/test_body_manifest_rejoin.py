@@ -15,6 +15,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -441,3 +442,292 @@ def test_the_waiter_launches_from_the_reducer_gone_park_only():
     assert skill.find("THE PARK SEQUENCE") < at < skill.find("# Phase 1 — SELECT")
     for path in (".claude/skills/stop/SKILL.md", "core/scripts/loop-exhaustion-fence.sh"):
         assert "rejoin-wait" not in (ROOT / path).read_text(encoding="utf-8")
+
+
+# ── : the park cause, the wake-time claim read, the waiter beat ─────
+#
+# 2026-11-03: the waiter is ONE background command, so under Claude Code it dies at
+# the Bash timeout (30 min by default, 2 h at most) while a park runs up to 60 h, and
+# a Body learned its reducer had been back for 2h35m only when the waiter was
+# restarted by hand. park_due now reads the claim itself on a not-due wake, but ONLY
+# for a park that recorded REDUCER_GONE_CAUSE: a supply-gap park sits beside a live
+# reducer, where the same read would fire at once and loop (re-poll, no goal, re-park).
+
+@pytest.fixture
+def meta_ready(monkeypatch):
+    """The park cause also tracks an unready meta tier; pin it ready so the tests
+    assert the reducer-gone cause alone, whatever box they run on."""
+    monkeypatch.setattr(bm, "_meta_tier_ready", lambda: True)
+
+
+def _parked_gone(tmp_path: Path, **fields) -> Path:
+    """Phase 0.5's park (cause reducer-gone) whose latest park is 10 minutes old."""
+    pr = _project(tmp_path)
+    bm.write_manifest(SID, AGENT, project_root=pr, role="worker")
+    assert bm.park_body(SID, AGENT, project_root=pr, cause=bm.REDUCER_GONE_CAUSE) == "parked"
+    _set(pr, last_parked_at=_stamp(-600), **fields)
+    return pr
+
+
+def _manifest(pr: Path) -> dict:
+    return bm.read_manifest(SID, AGENT, project_root=pr)
+
+
+def test_only_a_reducer_gone_park_records_its_cause(tmp_path, meta_ready):
+    pr = _parked_gone(tmp_path)
+    assert _manifest(pr)["park_cause"] == bm.REDUCER_GONE_CAUSE
+    # Phase 0.5 re-parking while the reducer is still gone keeps it ...
+    assert bm.park_body(SID, AGENT, project_root=pr, cause=bm.REDUCER_GONE_CAUSE) == "already-parked"
+    assert _manifest(pr)["park_cause"] == bm.REDUCER_GONE_CAUSE
+    # ... and Phase 1's re-park (no cause) drops it: the Body saw its reducer, so
+    # from here the park is a supply gap and must never read the claim.
+    assert bm.park_body(SID, AGENT, project_root=pr) == "already-parked"
+    assert "park_cause" not in _manifest(pr)
+    # a park that never passed the cause never carries one
+    other = _parked(tmp_path / "other")
+    assert "park_cause" not in _manifest(other)
+    # and a resume clears it with the rest of the park's stamps
+    assert bm.park_body(SID, AGENT, project_root=pr, cause=bm.REDUCER_GONE_CAUSE) == "already-parked"
+    assert bm.resume_body(SID, AGENT, project_root=pr) == "resumed"
+    assert "park_cause" not in _manifest(pr)
+
+
+def test_an_unknown_park_cause_is_refused(tmp_path):
+    pr = _project(tmp_path)
+    bm.write_manifest(SID, AGENT, project_root=pr, role="worker")
+    with pytest.raises(ValueError, match="unknown park cause"):
+        bm.park_body(SID, AGENT, project_root=pr, cause="because")
+    assert _manifest(pr)["body_state"] == "active"
+
+
+def test_a_wake_reads_the_claim_and_a_returned_reducer_makes_the_park_due(tmp_path):
+    """POSITIVE CONTROL (): the clock says not yet, no waiter ever ran, the claim is live."""
+    pr = _parked_gone(tmp_path)
+    probe = _prober((0, _live(age=20)))
+    assert bm.park_due(SID, AGENT, project_root=pr, probe=probe) == (True, 0)
+    assert probe.calls == [0]
+    signal = json.loads((_session(pr) / bm.REJOIN_SIGNAL_FILENAME).read_text(encoding="utf-8"))
+    assert signal["parked_at"] == _manifest(pr)["parked_at"]
+    # the signal is the record: a later check stays due even if the next read is stale
+    assert bm.park_due(SID, AGENT, project_root=pr, probe=_prober((4, _stale()))) == (True, 0)
+
+
+def test_a_park_without_the_cause_never_reads_the_claim(tmp_path):
+    """NEGATIVE CONTROL: a supply-gap park beside a LIVE reducer would otherwise fire
+    on every wake and loop through re-poll, no goal, re-park."""
+    pr = _parked(tmp_path)
+    _set(pr, last_parked_at=_stamp(-600))
+    probe = _prober((0, _live(age=5)))
+    due, remaining = bm.park_due(SID, AGENT, project_root=pr, probe=probe)
+    assert due is False and remaining > 0
+    assert probe.calls == [] and not _signal_exists(pr)
+
+
+def test_a_stale_claim_leaves_the_orbit_standing(tmp_path):
+    pr = _parked_gone(tmp_path)
+    probe = _prober((4, _stale()))
+    due, remaining = bm.park_due(SID, AGENT, project_root=pr, probe=probe)
+    assert due is False and remaining > 0
+    assert len(probe.calls) == 1 and not _signal_exists(pr)
+
+
+def test_an_armed_stop_is_never_read_past(tmp_path):
+    pr = _parked_gone(tmp_path)
+    (_session(pr) / "stop-requested").write_text("", encoding="utf-8")
+    probe = _prober((0, _live(age=5)))
+    assert bm.park_due(SID, AGENT, project_root=pr, probe=probe)[0] is False
+    assert probe.calls == [] and not _signal_exists(pr)
+
+
+def test_a_takeover_onto_another_box_does_not_wake_the_park(tmp_path):
+    pr = _parked_gone(tmp_path)
+    _poll_state(pr, consecutive_errors=0, expected_machine="cc-02")
+    probe = _prober((0, _live(machine="cc-07", age=5)))
+    assert bm.park_due(SID, AGENT, project_root=pr, probe=probe)[0] is False
+    assert len(probe.calls) == 1 and not _signal_exists(pr)
+
+
+def test_a_live_claim_whose_last_beat_predates_the_park_does_not_wake_it(tmp_path):
+    pr = _parked_gone(tmp_path)
+    probe = _prober((0, _live(age=900)))      # last beat 15 min ago, park 10 min ago
+    assert bm.park_due(SID, AGENT, project_root=pr, probe=probe)[0] is False
+    assert not _signal_exists(pr)
+
+
+def test_a_park_already_due_by_the_clock_does_not_read_the_claim(tmp_path):
+    pr = _parked_gone(tmp_path, park_next_poll_at=_stamp(-5))
+    probe = _prober((0, _live()))
+    assert bm.park_due(SID, AGENT, project_root=pr, probe=probe) == (True, 0)
+    assert probe.calls == []
+
+
+def test_a_claim_read_that_raises_leaves_the_orbit_standing(tmp_path, capsys):
+    pr = _parked_gone(tmp_path)
+
+    def probe():
+        raise OSError("daemon unreachable")
+    due, remaining = bm.park_due(SID, AGENT, project_root=pr, probe=probe)
+    assert due is False and remaining > 0
+    assert "wake-time claim read failed" in capsys.readouterr().err
+
+
+# ── the waiter's beat ────────────────────────────────────────────────────────
+
+def test_the_waiter_beats_before_every_sleep_and_removes_the_beat_when_it_dies(tmp_path):
+    pr = _parked(tmp_path)
+    beat = _session(pr) / bm.REJOIN_BEAT_FILENAME
+    parked_at = _manifest(pr)["parked_at"]
+    seen = []
+
+    def sleep(_seconds):
+        seen.append(beat.read_text(encoding="utf-8").strip())
+        if len(seen) == 3:
+            raise _Done()
+    with pytest.raises(_Done):
+        bm.rejoin_wait(SID, AGENT, project_root=pr, probe=_prober((4, _stale())), sleep=sleep)
+    assert seen == [parked_at] * 3, "a beat must exist, naming this park, before every sleep"
+    assert not beat.exists()
+
+
+@pytest.mark.parametrize("how", ["rejoin", "stop", "gone", "expired"])
+def test_every_exit_removes_the_beat(tmp_path, how):
+    pr = _parked(tmp_path)
+    _set(pr, last_parked_at=_stamp(-600))
+    beat = _session(pr) / bm.REJOIN_BEAT_FILENAME
+    if how == "expired":
+        _set(pr, parked_at=_stamp(-61 * 3600))
+    acts = {"rejoin": lambda: None, "expired": lambda: None,
+            "stop": lambda: (_session(pr) / "stop-requested").write_text("", encoding="utf-8"),
+            "gone": lambda: bm.resume_body(SID, AGENT, project_root=pr)}
+    probe = _prober((0, _live(age=5)) if how == "rejoin" else (4, _stale()))
+    action, _ = bm.rejoin_wait(SID, AGENT, project_root=pr, probe=probe,
+                               sleep=_acting_sleeper(acts[how]))
+    assert action == how
+    assert not beat.exists()
+
+
+def test_a_waiter_that_cannot_beat_still_waits_and_signals(tmp_path, monkeypatch):
+    """The beat is bookkeeping: a full disk must not turn a working waiter into a crash."""
+    pr = _parked(tmp_path)
+    _set(pr, last_parked_at=_stamp(-600))
+    real = bm._write_atomic
+
+    def flaky(path, text):
+        if Path(path).name == bm.REJOIN_BEAT_FILENAME:
+            raise OSError("no space left on device")
+        return real(path, text)
+    monkeypatch.setattr(bm, "_write_atomic", flaky)
+    probe = _prober((4, _stale()), (0, _live(age=5)))
+    action, _ = bm.rejoin_wait(SID, AGENT, project_root=pr, probe=probe, sleep=_sleeper(10, []))
+    assert action == "rejoin" and _signal_exists(pr)
+    assert len(probe.calls) == 2, "the waiter kept polling after the failed beat"
+
+
+def test_a_beating_waiter_is_never_judged_dead_between_two_beats():
+    """One loop of the waiter is a sleep plus a claim read that may run to its timeout.
+    A staleness bound at or under that would show a live waiter as dead and start
+    another at every hourly wake."""
+    assert bm.REJOIN_BEAT_STALE_SECONDS > bm.REJOIN_POLL_SECONDS + bm.REJOIN_PROBE_TIMEOUT_SECONDS
+
+
+def test_a_beat_vouches_only_for_its_own_park_and_only_while_fresh(tmp_path):
+    pr = _parked(tmp_path)
+    session, data = _session(pr), _manifest(pr)
+    beat = session / bm.REJOIN_BEAT_FILENAME
+    assert bm.rejoin_waiter_alive(session, data) is False, "no beat"
+    beat.write_text(data["parked_at"] + "\n", encoding="utf-8")
+    now = time.time()
+    assert bm.rejoin_waiter_alive(session, data) is True
+    assert bm.rejoin_waiter_alive(session, data, now=now + bm.REJOIN_BEAT_STALE_SECONDS - 5) is True
+    assert bm.rejoin_waiter_alive(session, data, now=now + bm.REJOIN_BEAT_STALE_SECONDS + 60) is False, (
+        "a waiter the harness killed removes nothing; its beat must age out")
+    beat.write_text("2026-01-01T00:00:00\n", encoding="utf-8")
+    assert bm.rejoin_waiter_alive(session, data) is False, "an earlier park's beat"
+
+
+# ── the line park-due prints, and the CLI wiring ─────────────────────────────
+
+def _run_park_due(pr, monkeypatch, capsys, claim):
+    monkeypatch.setattr(bm, "_project_root", lambda: pr)
+    monkeypatch.setattr(bm, "_claim_status", lambda agent: claim)
+    rc = bm.main(["park-due", "--sid", SID, "--agent", AGENT])
+    return rc, capsys.readouterr().out.strip().splitlines()
+
+
+def test_park_due_names_the_command_when_a_reducer_gone_park_has_no_waiter(tmp_path, monkeypatch, capsys):
+    pr = _parked_gone(tmp_path)
+    rc, lines = _run_park_due(pr, monkeypatch, capsys, (4, _stale()))
+    assert rc == 1 and lines[0] == "not-due" and lines[-1].isdigit(), lines
+    waiter = [ln for ln in lines if ln.startswith(bm.WAITER_LINE_PREFIX)]
+    assert len(waiter) == 1, lines
+    assert 'rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"' in waiter[0]
+    assert f"timeout {bm.REJOIN_WAITER_TIMEOUT_MS}" in waiter[0]
+    assert "run_in_background" in waiter[0], "a foreground start would hold the turn for the whole park"
+    assert "/worker-loop" not in "\n".join(lines), "facts and a command, never a skill request (rb-12040)"
+
+
+def test_park_due_prints_no_line_for_a_live_waiter_a_supply_gap_park_a_stop_or_a_due_park(
+        tmp_path, monkeypatch, capsys):
+    stale = (4, _stale())
+    # a waiter that is beating
+    pr = _parked_gone(tmp_path / "beating")
+    (_session(pr) / bm.REJOIN_BEAT_FILENAME).write_text(_manifest(pr)["parked_at"] + "\n", encoding="utf-8")
+    rc, lines = _run_park_due(pr, monkeypatch, capsys, stale)
+    assert rc == 1 and not [ln for ln in lines if ln.startswith(bm.WAITER_LINE_PREFIX)], lines
+    # a supply-gap park: no cause, so a waiter would fire at once and loop
+    pr = _parked(tmp_path / "supply")
+    rc, lines = _run_park_due(pr, monkeypatch, capsys, stale)
+    assert rc == 1 and lines == ["not-due", lines[-1]] and lines[-1].isdigit(), lines
+    # an armed stop
+    pr = _parked_gone(tmp_path / "stopped")
+    (_session(pr) / "stop-requested").write_text("", encoding="utf-8")
+    rc, lines = _run_park_due(pr, monkeypatch, capsys, stale)
+    assert rc == 1 and len(lines) == 2, lines
+    # a park the wake-time read just made due: the Body is about to resume
+    pr = _parked_gone(tmp_path / "returned")
+    rc, lines = _run_park_due(pr, monkeypatch, capsys, (0, _live(age=5)))
+    assert rc == 0 and lines == ["due", "0"], lines
+
+
+def test_a_failing_waiter_line_never_changes_the_verdict(tmp_path, monkeypatch, capsys):
+    pr = _parked_gone(tmp_path)
+    monkeypatch.setattr(bm, "rejoin_waiter_line", lambda sid, agent: 1 / 0)
+    rc, lines = _run_park_due(pr, monkeypatch, capsys, (4, _stale()))
+    assert rc == 1 and lines[0] == "not-due" and lines[-1].isdigit(), lines
+
+
+def test_the_park_cli_passes_the_cause_and_refuses_it_on_a_supply_gap_park(monkeypatch, capsys):
+    seen = {}
+
+    def fake_park(sid, agent, project_root=None, supply_seen=False, cause=None):
+        seen.update(sid=sid, agent=agent, supply_seen=supply_seen, cause=cause)
+        return "parked"
+    monkeypatch.setattr(bm, "park_body", fake_park)
+    assert bm.main(["park", "--sid", SID, "--agent", AGENT, "--cause", "reducer-gone"]) == 0
+    assert seen["cause"] == bm.REDUCER_GONE_CAUSE
+    assert bm.main(["park", "--sid", SID, "--agent", AGENT]) == 0 and seen["cause"] is None
+    capsys.readouterr()
+    assert bm.main(["park", "--sid", SID, "--agent", AGENT, "--supply-gap",
+                    "--cause", "reducer-gone"]) == 2
+    assert "never a --supply-gap one" in capsys.readouterr().err
+    with pytest.raises(SystemExit):        # argparse refuses a cause nobody defined
+        bm.main(["park", "--sid", SID, "--agent", AGENT, "--cause", "because"])
+
+
+# ── the join between the script and the skill that acts on it ────────────────
+
+def test_the_skill_passes_the_cause_arms_the_waiter_for_the_harness_and_acts_on_the_line():
+    skill = (ROOT / ".claude/skills/worker-loop/SKILL.md").read_text(encoding="utf-8")
+    park_calls = [ln for ln in skill.splitlines() if "body-manifest.py park " in ln]
+    assert len(park_calls) == 1 and f"--cause {bm.REDUCER_GONE_CAUSE}" in park_calls[0], park_calls
+    assert skill.count(f"--cause {bm.REDUCER_GONE_CAUSE}") == 1, "only Phase 0.5's park passes the cause"
+    launch_at = skill.find("rejoin-wait")
+    assert f"timeout {bm.REJOIN_WAITER_TIMEOUT_MS}" in skill[launch_at - 500:launch_at], (
+        "the launch line must pass the Bash maximum, or Claude Code kills the waiter at 30 minutes")
+    branch_at = skill.find("body-manifest.py park-due")
+    branch = skill[branch_at:branch_at + 1500]
+    assert bm.WAITER_LINE_PREFIX.strip() in branch and str(bm.REJOIN_WAITER_TIMEOUT_MS) in branch, (
+        "Phase -0's not-due branch must act on the line park-due prints")
+    # the launch line and the line park-due prints carry the same command; the CLI
+    # test above asserts this same substring on the printed side
+    assert 'rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"' in skill

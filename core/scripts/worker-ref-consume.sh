@@ -33,6 +33,9 @@
 #   bash core/scripts/worker-ref-consume.sh --merge <ref>   # merge ONE ref
 #   bash core/scripts/worker-ref-consume.sh --merge <ref> --hold  # merge ONE ref, queue ledgers held at HEAD
 #       [--tip <sha>] [--hold-path <p>]... [--dry-run]            #   the audited tip; more held files; build only
+#       [--wanted <p>]...                                         #   refuse if the result changes any other file
+#   bash core/scripts/worker-ref-consume.sh --port <ref> --wanted <p>...  # carry NAMED FILES of a live ref, ref stays unmerged
+#       [--from <commit>] [--tip <sha>] [--dry-run]               #   an earlier commit of the ref; the audited tip; build only
 #   bash core/scripts/worker-ref-consume.sh --retire <ref>  # delete a CONSUMED ref
 #                                                           #   (with tip-SHA receipt)
 #       [--force-retire-live "<justification>"]             #   override the liveness
@@ -141,7 +144,15 @@
 # HEAD and the tip, then HEAD is fast-forwarded onto it, so the tip stays reachable and --retire works
 # later; a held path is never touched in the work tree. --tip <sha> asserts the tip you audited,
 # --dry-run builds the tree and reports without moving HEAD. worker_ref_drain_hold.py owns the semantics.
+# --wanted <p> (repeatable) lists the files the landing may change: a result that differs from HEAD
+# anywhere else is refused with nothing changed. The per-path report prints before the commit.
 # Rationale (WHY plumbing, why queue ledgers, what is not handled): core/config/rationale/worker-ref-drain-hold-route.md
+#
+# --port <ref> --wanted <p>... carries NAMED FILES of a LIVE ref onto HEAD without merging it (,
+# occurrence 294): HEAD's copies must still be the merge base's, the tree is built in a throw-away index, a
+# merge-tree simulation must show the carry adds no conflict for the ref's tip (with a deliberately conflicting
+# edit as its positive control), and the commit has HEAD as its only parent. worker_ref_port.py owns it.
+# Rationale (WHY): core/config/rationale/worker-ref-port.md
 #
 # --drain --post --plan <file> runs the POST-MERGE CHECKS over the plan's HEAD..HEAD: the record
 # audit, the scoped suite, the test files the merges touched, the leak check and the daemon's
@@ -181,7 +192,7 @@ DO_LANDED=0
 DO_VERIFY=0
 DO_POST=0
 PLAN_FILE=""; TESTED_TREE=""; SAVE_FILE=""
-DO_HOLD=0; DRY_RUN=0; HOLD_PATHS=()
+DO_HOLD=0; DRY_RUN=0; HOLD_PATHS=(); WANTED_PATHS=(); PORT_REF=""; PORT_FROM=""
 MAX_DEPTH="${WORKER_REF_MAX_DEPTH:-30}"
 MAX_AGE_H="${WORKER_REF_MAX_AGE_H:-24}"
 SELF_SID="${MIND_SID:-}"
@@ -191,6 +202,7 @@ CARRY_PY="$SCRIPT_DIR/worker_ref_carries.py"
 DRAIN_PY="$SCRIPT_DIR/worker_ref_drain.py"
 VERIFY_PY="$SCRIPT_DIR/worker_ref_drain_verify.py"
 HOLD_PY="$SCRIPT_DIR/worker_ref_drain_hold.py"
+PORT_PY="$SCRIPT_DIR/worker_ref_port.py"
 # TEST-ONLY seam, same contract as the ones below: the --post module ( unit (c)).
 # Production NEVER sets the env; a test pins that the default is the real sibling.
 POST_PY="${WORKER_REF_POST_PY:-$SCRIPT_DIR/worker_ref_drain_post.py}"
@@ -224,6 +236,9 @@ while [ $# -gt 0 ]; do
     --merge)      MERGE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --hold)       DO_HOLD=1; shift;;
     --hold-path)  HOLD_PATHS+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 ));;
+    --wanted)     WANTED_PATHS+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 ));;
+    --port)       PORT_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --from)       PORT_FROM="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --dry-run)    DRY_RUN=1; shift;;
     --retire)     RETIRE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --force-retire-live) FORCE_RETIRE_LIVE_JUST="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
@@ -255,13 +270,22 @@ fi
 
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { log "not a git repo: $REPO" >&2; exit 1; }
 
+# --port is its own mode: it takes --wanted, --from, --tip and --dry-run, and nothing of --merge or
+# --hold. Checked FIRST, so a mixed call is told that, not sent to add a --merge it would then be
+# refused for.
+if [ -n "$PORT_REF" ] && { [ "$DO_HOLD" = 1 ] || [ -n "$MERGE_REF" ] || [ "${#HOLD_PATHS[@]}" -gt 0 ]; }; then
+  log "REFUSED: --port is its own mode: it does not combine with --merge, --hold or --hold-path" >&2; exit 1
+fi
+if [ -z "$PORT_REF" ] && [ -n "$PORT_FROM" ]; then
+  log "REFUSED: --from only applies to --port <ref>" >&2; exit 1
+fi
 # --hold is a mode of --merge, and its companions mean nothing without it. Refused before the
 # fetch, so a misspelt call costs no network and no state.
 if [ "$DO_HOLD" = 1 ] && [ -z "$MERGE_REF" ]; then
   log "REFUSED: --hold is a mode of --merge <ref>" >&2; exit 1
 fi
-if [ "$DO_HOLD" = 0 ] && { [ "$DRY_RUN" = 1 ] || [ "${#HOLD_PATHS[@]}" -gt 0 ]; }; then
-  log "REFUSED: --dry-run and --hold-path only apply to --merge <ref> --hold" >&2; exit 1
+if [ "$DO_HOLD" = 0 ] && [ -z "$PORT_REF" ] && { [ "$DRY_RUN" = 1 ] || [ "${#HOLD_PATHS[@]}" -gt 0 ] || [ "${#WANTED_PATHS[@]}" -gt 0 ]; }; then
+  log "REFUSED: --dry-run, --hold-path and --wanted only apply to --merge <ref> --hold (or, for --dry-run and --wanted, to --port <ref>)" >&2; exit 1
 fi
 
 # Fetch every worker ref into the SAME namespace locally, so `refs/workers/...`
@@ -303,6 +327,23 @@ if [ -n "$CARRY_REF" ]; then
   exit $?
 fi
 
+if [ -n "$PORT_REF" ]; then
+  git -C "$REPO" rev-parse --verify "$PORT_REF" >/dev/null 2>&1 || {
+    log "no such ref locally: $PORT_REF (run without --port first to fetch+list)" >&2; exit 1; }
+  # The path carry (header; worker_ref_port.py owns it). --tip is the audited tip. Exit 3 from the helper =
+  # refused with nothing changed = this script's 1; 0 and 4 pass through.
+  port_args=(--repo "$REPO" --ref "$PORT_REF")
+  [ -n "$CARRY_TIP" ] && port_args+=(--audited-tip "$CARRY_TIP")
+  [ -n "$PORT_FROM" ] && port_args+=(--from "$PORT_FROM")
+  for wp in ${WANTED_PATHS[@]+"${WANTED_PATHS[@]}"}; do port_args+=(--path "$wp"); done
+  [ "$DRY_RUN" = 1 ] && port_args+=(--dry-run)
+  [ "$AS_JSON" = 1 ] && port_args+=(--json)
+  $PYLAUNCH "$PORT_PY" port "${port_args[@]}"
+  port_rc=$?
+  [ "$port_rc" = 3 ] && port_rc=1
+  exit "$port_rc"
+fi
+
 if [ -n "$MERGE_REF" ]; then
   git -C "$REPO" rev-parse --verify "$MERGE_REF" >/dev/null 2>&1 || {
     log "no such ref locally: $MERGE_REF (run without --merge first to fetch+list)" >&2; exit 1; }
@@ -313,6 +354,7 @@ if [ -n "$MERGE_REF" ]; then
     hold_args=(--repo "$REPO" --ref "$MERGE_REF")
     [ -n "$CARRY_TIP" ] && hold_args+=(--audited-tip "$CARRY_TIP")
     for hp in ${HOLD_PATHS[@]+"${HOLD_PATHS[@]}"}; do hold_args+=(--hold-path "$hp"); done
+    for wp in ${WANTED_PATHS[@]+"${WANTED_PATHS[@]}"}; do hold_args+=(--wanted "$wp"); done
     [ "$DRY_RUN" = 1 ] && hold_args+=(--dry-run)
     [ "$AS_JSON" = 1 ] && hold_args+=(--json)
     $PYLAUNCH "$HOLD_PY" hold "${hold_args[@]}"

@@ -386,9 +386,12 @@ def test_the_background_jobs_allow_path_also_calls_the_fence():
     nothing while passing every existing test.
 
     Only the `stop` rung can act from here (the ALLOW path emits no payload to
-    the model, so the `pause` rung's directive string cannot reach anyone) --
+    the model, so the `pause` rung's directive string cannot ride the exit) --
     and that is the rung that matters: it lets an indefinitely-pacing session
-    escalate, which is precisely the missing behaviour.
+    escalate, which is precisely the missing behaviour.  The `pause` rung got a
+    carrier of its own later (g-115-11090): FENCE_ALLOW_PATH=1 leaves its text as
+    a notice the PostToolUse relay delivers, pinned in test_loop_stall_notice.py.
+    That adds no decision to this path; the verdict and the exit stay as above.
 
     SECOND DEFECT, found by the fresh-eyes pass over g-115-9467's OWN commit:
     presence in the branch is not enough, the call must sit AFTER the append.

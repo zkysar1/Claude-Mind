@@ -122,6 +122,7 @@ _HOLDS: Dict[str, float] = {}     # lock key → monotonic time the hold began
 _WAITING: Dict[str, int] = {}     # lock key → threads blocked on acquire
 _HOLD_THREADS: Dict[str, int] = {}   # lock key → ident of the thread that holds it
 _LAST_SAMPLE: Dict[str, float] = {}  # lock key → monotonic time of the last holder sample
+_FILE_LOCK_WAIT: Dict[str, float] = {}  # lock key → seconds the current hold spent in acquire_lock ()
 
 # A hold older than this is pathological BY CONSTRUCTION, not by guesswork:
 # acquire_lock's own file-lock timeout is 30s (locked()'s `timeout` default,
@@ -175,22 +176,27 @@ ACQUIRE_POLL_SECONDS = float(
 # access.log 2026-10-19..11-02, n=349 update-goal): median 4.3 s, p90 14.0 s,
 # p99 35.8 s, max 52.0 s. The 52 s write had NO other aspirations writer in
 # flight on this daemon, so it was not a local queue: its own hold ran 52 s, in
-# its own work or in a wait on the cross-box lock. A stack tells those apart; a
-# lone writer is sampled only once a second writer queues behind it (see HOW),
-# and otherwise leaves just the hold-end row. The fleet's earlier 85-270 s holds
+# its own work or in a wait on the cross-box lock. A stack tells those apart, and
+# so does the hold-end row's file_lock_wait_s (see HOW). The fleet's earlier 85-270 s holds
 # were attributed to CPU-bound threads from one `py-spy dump` someone ran by
 # hand before a restart (guard-7778: 87 of 92 threads in one function). That
 # works when a human is watching; this makes the daemon take the same sample
 # itself, while the hold is old. It is DETECTION, not remediation (guard-7135):
 # what a sample names is still to be fixed.
 #
-# HOW, AND WHY NO NEW THREAD: a blocked writer already wakes every
-# ACQUIRE_POLL_SECONDS to read the holder's age (acquire_or_wedge). That same
-# wake-up now samples the holder thread's stack once the age passes
-# HOLD_SAMPLE_AFTER_S, so a hold nobody waits on costs nothing and a hold
-# somebody is stuck behind is sampled at the poll cadence. At release a hold that
-# ran past the threshold leaves one `hold-end` row with its total, so a long hold
-# with no waiter is still counted (without a stack).
+# HOW: three parts. (1) A blocked writer already wakes every
+# ACQUIRE_POLL_SECONDS to read the holder's age (acquire_or_wedge); that wake-up
+# samples the holder thread's stack once the age passes HOLD_SAMPLE_AFTER_S.
+# (2) ONE background thread (hold-sampler, started on the first hold) wakes every
+# HOLD_SAMPLE_PERIOD_S and samples every hold that old, because a LONE holder has
+# no waiter to do it: on one box (2026-11-02 to 11-04) 14 of 14 hold-end rows had
+# blocked_writers 0, each equal to one request's whole duration, and none had a
+# stack. It sleeps between wakes and touches no write path; MIND_HOLD_SAMPLER=0
+# turns it off. (3) At release a hold that ran past the threshold leaves one
+# `hold-end` row with its total and file_lock_wait_s, the part of it spent in
+# acquire_lock, the cross-process file lock that locked() takes INSIDE the hold
+# (own-cloud: a conditional write to the lock table, polled every 0.1 s for up to 30 s). A
+# 30 s hold with 29 s of file_lock_wait_s is a wait on a peer's lock, not work.
 #
 # SAFETY: reads `sys._current_frames()` and appends one short line to a
 # machine-local runtime file. It takes no lock the write path takes,
@@ -200,9 +206,17 @@ ACQUIRE_POLL_SECONDS = float(
 HOLD_SAMPLE_AFTER_S = float(os.environ.get("MIND_HOLD_SAMPLE_AFTER_S", "15") or 15)
 # At most one sample per key per this many seconds, however many writers block.
 HOLD_SAMPLE_PERIOD_S = float(os.environ.get("MIND_HOLD_SAMPLE_PERIOD_S", "5") or 5)
-HOLD_SAMPLE_FRAMES = 18             # innermost frames kept per sample
+# Innermost frames kept per sample. A holder parked in a network read sits under about
+# 20 client-library frames, and 18 cut off the project frame that made the call (first
+# live sample, 2026-11-04), so the row could not name its phase. 64 reaches the handler.
+HOLD_SAMPLE_FRAMES = 64
 HOLD_SAMPLE_FILE = "write-hold-samples.jsonl"
 HOLD_SAMPLE_MAX_BYTES = 4_000_000   # past this the file rotates to <name>.1 (one generation)
+# The background sampler's off switch (default on), read once at import.
+HOLD_SAMPLER_ENABLED = os.environ.get("MIND_HOLD_SAMPLER", "1").strip().lower() not in ("0", "false", "off", "no")
+_SAMPLER_START_LOCK = threading.Lock()   # makes the one-time thread start race-free
+_SAMPLER_STOP = threading.Event()        # set to end the sampler thread (tests only)
+_SAMPLER_THREAD: Optional[threading.Thread] = None
 
 
 def _hold_sample_path() -> Path:
@@ -242,13 +256,15 @@ def _holder_stack(tid: int) -> Optional[List[str]]:
             for fs in traceback.extract_stack(frame)[-HOLD_SAMPLE_FRAMES:]]
 
 
-def _sample_holder(key: str, age: float) -> None:
-    """Record where the current holder of `key` is, at most once per period. Never raises."""
+def _sample_holder(key: str, age: float, *, min_gap: Optional[float] = None) -> None:
+    """Record where the current holder of `key` is, at most once per `min_gap`
+    seconds (default one period). Never raises."""
     try:
         now = time.monotonic()
+        gap = HOLD_SAMPLE_PERIOD_S if min_gap is None else min_gap
         with _TELEMETRY_LOCK:
             last = _LAST_SAMPLE.get(key)
-            if last is not None and now - last < HOLD_SAMPLE_PERIOD_S:
+            if last is not None and now - last < gap:
                 return
             tid = _HOLD_THREADS.get(key)
             if tid is None:
@@ -264,6 +280,43 @@ def _sample_holder(key: str, age: float) -> None:
             "pid": os.getpid(), "key": key, "age_s": round(age, 1),
             "holder_tid": tid, "holder_name": names.get(tid),
             "blocked_writers": blocked, "stack": stack})
+    except Exception:  # noqa: BLE001 - telemetry must never break a write
+        pass
+
+
+def _hold_sampler_loop(stop: threading.Event) -> None:
+    """Every HOLD_SAMPLE_PERIOD_S, sample each hold older than HOLD_SAMPLE_AFTER_S.
+
+    The gap passed on is HALF a period: this loop wakes once per period and stamps
+    _LAST_SAMPLE a few microseconds after waking, so a full-period gap would read
+    the next wake as 'just under a period' about half the time and skip it, which
+    halves the cadence. Half a period still stops a double row beside the poll
+    sample of a blocked writer. Never raises."""
+    while not stop.wait(HOLD_SAMPLE_PERIOD_S):
+        try:
+            now = time.monotonic()
+            with _TELEMETRY_LOCK:
+                old = [(key, now - began) for key, began in _HOLDS.items()
+                       if now - began >= HOLD_SAMPLE_AFTER_S]
+            for key, age in old:
+                _sample_holder(key, age, min_gap=HOLD_SAMPLE_PERIOD_S / 2)
+        except Exception:  # noqa: BLE001 - telemetry must never break a write
+            pass
+
+
+def _ensure_hold_sampler() -> None:
+    """Start the one sampler thread on the first hold. Idempotent. Never raises."""
+    global _SAMPLER_THREAD
+    if _SAMPLER_THREAD is not None or not HOLD_SAMPLER_ENABLED:
+        return
+    try:
+        with _SAMPLER_START_LOCK:
+            if _SAMPLER_THREAD is not None:
+                return
+            thread = threading.Thread(target=_hold_sampler_loop, args=(_SAMPLER_STOP,),
+                                      name="hold-sampler", daemon=True)
+            thread.start()
+            _SAMPLER_THREAD = thread
     except Exception:  # noqa: BLE001 - telemetry must never break a write
         pass
 
@@ -414,6 +467,7 @@ def thread_locked(path: Path, *, key: Optional[str] = None,
         _HOLDS[key] = time.monotonic()
         _HOLD_THREADS[key] = threading.get_ident()
     try:
+        _ensure_hold_sampler()
         yield key
     finally:
         # Cleared BEFORE the lock is released: the window where the hold is
@@ -423,15 +477,19 @@ def thread_locked(path: Path, *, key: Optional[str] = None,
             started = _HOLDS.pop(key, None)
             _HOLD_THREADS.pop(key, None)
             _LAST_SAMPLE.pop(key, None)
+            file_wait = _FILE_LOCK_WAIT.pop(key, None)
             blocked = _WAITING.get(key, 0)
         held = None if started is None else time.monotonic() - started
         thread_lock.release()
         # After the release, so the row's I/O is never inside the hold itself.
         if held is not None and held >= HOLD_SAMPLE_AFTER_S:
-            _append_hold_row({
+            row = {
                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "event": "hold-end",
                 "pid": os.getpid(), "key": key, "held_s": round(held, 1),
-                "blocked_writers": blocked})
+                "blocked_writers": blocked}
+            if file_wait is not None:
+                row["file_lock_wait_s"] = round(file_wait, 1)
+            _append_hold_row(row)
 
 
 # How long a writer waits for the cross-process file lock before failing with
@@ -480,7 +538,15 @@ def locked(path: Path, *, timeout: int = LOCK_ACQUIRE_TIMEOUT_S, stale_seconds: 
     # record hold → file lock → yield → release file lock → clear hold →
     # thread release.
     with thread_locked(path, key=key):
-        acquire_lock(lock_path, timeout=timeout, stale_seconds=stale_seconds)
+        # The wait for the cross-process lock runs INSIDE the hold, so it is timed
+        # on its own: the hold-end row's file_lock_wait_s splits 'waited on a
+        # peer's lock' from 'did the work'. Recorded when the acquire times out too.
+        acquire_started = time.monotonic()
+        try:
+            acquire_lock(lock_path, timeout=timeout, stale_seconds=stale_seconds)
+        finally:
+            with _TELEMETRY_LOCK:
+                _FILE_LOCK_WAIT[key] = time.monotonic() - acquire_started
         try:
             yield
         finally:

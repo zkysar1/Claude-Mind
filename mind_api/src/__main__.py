@@ -1038,6 +1038,16 @@ def main(argv=None) -> int:
     # its own writes to S3.
     _start_owncloud_sync_thread(project_root, shutdown)
 
+    #  u39: the passive RSS soak of POST /v1/hooks/eval. Opt-in, so only this process writes the file; the
+    # loop below takes the sample. A sampler that cannot start never stops the daemon.
+    soak_sample = None
+    try:
+        from .endpoints import hooks_eval
+        hooks_eval.enable_soak(lifecycle.runtime_dir(project_root))
+        soak_sample = hooks_eval.soak_sample
+    except Exception as e:  # noqa: BLE001
+        print(f"[runtime] hook-eval soak sampler not started: {e}", file=sys.stderr)
+
     # Spawn lock released. Serving happens outside the lock so concurrent
     # alive-check spawns see the new PID/port immediately.
     #
@@ -1067,6 +1077,8 @@ def main(argv=None) -> int:
         # : heartbeat. A launcher on another host sharing this state dir reads
         # daemon.host's mtime to know this daemon is still serving (lifecycle.foreign_host_hold).
         lifecycle.touch_host_marker(project_root)
+        if soak_sample is not None:
+            soak_sample()
         owner = lifecycle.read_pid(project_root)
         if owner is not None and owner != os.getpid() and lifecycle.is_pid_alive(owner):
             print(f"[runtime] superseded by live pid {owner} (mine {os.getpid()}); "

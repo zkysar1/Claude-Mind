@@ -131,7 +131,8 @@ WHAT THE INPUTS MEASURE, and their known biases:
     closes it is credited with it. Only a worker's close or a goal marked for a worker counts
     at all, which bounds it.
   - The live set reads each Body's heartbeat carrier as body_hold.evaluate_carrier judges it, so
-    a Body that died less than CARRIER_FRESH_MINUTES ago still counts as live for that long.
+    a Body that died less than CARRIER_FRESH_MINUTES ago still counts as live for that long (a
+    Body blocked on a provider usage limit counts as live until the reset it recorded, plus that).
   - Only Bodies of the SAME agent count: they walk the same queue. A faster Body of another agent
     may not be allowed the goal, and leaving it out can only make this session take more, the old
     behaviour. What a Body may take can still differ by box, which is the next bullet.

@@ -190,7 +190,7 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh stamp",
-            "timeout": 10
+            "timeout": 25
           },
           {
             "type": "command",

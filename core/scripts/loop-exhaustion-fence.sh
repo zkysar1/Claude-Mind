@@ -26,6 +26,12 @@
 # from stop-hook.sh's worker-net branch.  It writes NO stop signal and so adds
 # nothing to the authorized-writer count above: its decisive rung PARKS the Body
 # and alerts.  Decision: loop_exhaustion_fence.py::decide_worker.
+#
+# ALLOW-PATH MODE (FENCE_ALLOW_PATH=1, ) is set only by stop-hook.sh's Gate 2.6, whose ALLOW
+# exits without a payload, so the pause rung's text cannot ride that exit.  In this mode a `pause` verdict
+# is LEFT as agents/<agent>/session/loop-stall-notice (loop_stall_notice.py) for the PostToolUse relay to
+# deliver at the next tool call.  Nothing else changes: the verdict, the exit codes and the BLOCK-path call
+# are byte-identical.  Why a tool call carries it: core/config/rationale/loop-stall-notice-relay.md.
 
 set -uo pipefail
 
@@ -149,10 +155,23 @@ REASON="$(printf '%s' "$VERDICT_JSON" | "${PYRUN[@]}" -c \
 
 case "$VERDICT" in
   pause)
-    # No write.  The message is the whole rung: it tells the turn to end on a
+    # No stop write.  The message is the whole rung: it tells the turn to end on a
     # REGISTERED external-wait sleep (stop-hook Gate 2.6 ALLOWs a turn-end that
     # has one) instead of re-entering immediately.  Reversible by construction —
     # if room frees up, the next wake resumes the ordinary loop.
+    if [ "${FENCE_ALLOW_PATH:-}" = "1" ]; then
+        # The turn-end that got here was ALLOWed on a registered sleep: the agent is ALREADY
+        # doing what the text below asks, and this path emits no payload anyway.  So the notice
+        # that reaches the model is the relay's, not this stdout.  It carries the sensor line
+        # (guard-6380) beside the harness token marker it falsifies.  Fail-open: a failed write
+        # is reported on stderr (the hook routes that to its log) and changes nothing.  A pause
+        # verdict implies a session id (compute_streak holds without one), so none is checked here.
+        CTX_LINE="$(MIND_AGENT="$AGENT" bash "$SCRIPT_DIR/context-budget-banner.sh" 2>/dev/null || true)"
+        printf '%s' "$VERDICT_JSON" \
+            | LOOP_STALL_CTX_LINE="$CTX_LINE" "${PYRUN[@]}" "$SCRIPT_DIR/loop_stall_notice.py" write \
+                --session-dir "$SESSION_DIR" --sid "${HOOK_SID:-}" >/dev/null \
+            || echo "[loop-exhaustion-fence] WARN: pause decided (${REASON}) but the loop-stall notice was not written; this turn-end path tells the model nothing" >&2
+    fi
     echo "LOOP-STALL PAUSE: ${REASON}. Do NOT re-enter the loop immediately. End this turn on 'EXTERNAL_WAIT=1 bash core/scripts/interruptible-sleep.sh 600', which registers a background job so this turn-end is ALLOWed, then resume normally."
     exit 1
     ;;

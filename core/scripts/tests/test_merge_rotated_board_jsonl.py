@@ -157,6 +157,8 @@ def test_a_history_snapshot_of_a_board_store_never_gets_rotation_eviction():
 # holds and the other has not received yet sits exactly where a rotated-out slice
 # sits, and it was never archived. The -reads sidecars are this shape for EVERY
 # record: they stamp `read_at`, which is not a _LOG_TS_FIELDS member.
+# : that stays true for THIS gate, but the merge now places a receipt by
+# its `read_at` (_order_ts), so the sidecar's front line is the OLDEST receipt.
 def _read(i, **kw):
     r = {"msg_id": f"msg-{i:05d}", "reader_agent": "zeta",
          "reader_sid": "sid-1", "read_at": "2026-09-17T01:00:00"}
@@ -166,7 +168,7 @@ def _read(i, **kw):
 
 @pytest.mark.parametrize("make, fresh", [
     (_msg, {"id": "dir-undated-1", "text": "a directive with no timestamp"}),
-    (_read, _read(0, reader_agent="alpha", read_at="2026-09-17T02:00:00")),
+    (_read, _read(0, reader_agent="alpha", read_at="2026-09-16T00:00:00")),
 ])
 def test_an_undated_front_line_the_other_side_lacks_is_kept(make, fresh):
     kept = [make(i) for i in range(1, CAP + 1)]

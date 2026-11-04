@@ -15,11 +15,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import pytest  # noqa: E402
+
 from gates.body_hold import (  # noqa: E402
+    BLOCKED_AT,
+    BLOCKED_KIND,
+    BLOCKED_UNTIL,
     CARRIER_FRESH_MINUTES,
     CLOSED_BODY_STATES,
+    MAX_BLOCK_HOURS,
     MAX_BODY_HOLD_HOURS,
     evaluate,
+    evaluate_carrier,
     hold_age_hours,
     is_past_cap,
 )
@@ -155,3 +162,116 @@ def test_the_windows_are_the_measured_ones():
     # the carrier's write cadence.
     assert MAX_BODY_HOLD_HOURS == 48
     assert CARRIER_FRESH_MINUTES == 100
+    # 8 days: the longest provider window is the weekly one, plus a day of margin. A record
+    # reaching further is refused, so a corrupt stamp cannot pin a claim.
+    assert MAX_BLOCK_HOURS == 24 * 8
+
+
+# --- a Body whose provider refused it records the reset () --------------------
+def _ahead(**ahead) -> str:
+    return (NOW + timedelta(**ahead)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _blocked(*, ticked: dict, recorded: dict, reset: dict, **fields) -> dict:
+    """A carrier last ticked `ticked` ago that recorded, `recorded` ago, a reset `reset`
+    from now (negative values reach back). `fields` replace any key, None removes it."""
+    doc = _carrier(**ticked)
+    doc.update({BLOCKED_AT: _stamp(**recorded), BLOCKED_UNTIL: _ahead(**reset),
+                BLOCKED_KIND: "five_hour"})
+    for key, value in fields.items():
+        if value is None:
+            doc.pop(key, None)
+        else:
+            doc[key] = value
+    return doc
+
+
+def _judge(carrier) -> dict:
+    return evaluate_carrier(carrier, sid=SID, now=NOW)
+
+
+def test_a_reset_still_ahead_keeps_a_carrier_older_than_the_window_and_only_that_carrier():
+    # THE FIX, both directions in one place: the 171-211 min silences the sweep released.
+    # 150 min since the last tick is past the 100 min window; the record says the Body is
+    # waiting on its provider for two more hours.
+    carrier = _blocked(ticked={"minutes": 150}, recorded={"minutes": 140}, reset={"hours": 2})
+    got = _judge(carrier)
+    assert got["live"] is True and got["failed"] == []
+    assert got["blocked_until"] == _ahead(hours=2)
+    assert abs(got["age_minutes"] - 150) < 1e-9, "age_minutes stays the age of ts itself"
+    # The same carrier without the record is released as before.
+    bare = {k: v for k, v in carrier.items()
+            if k not in (BLOCKED_UNTIL, BLOCKED_AT, BLOCKED_KIND)}
+    got = _judge(bare)
+    assert got["live"] is False and got["failed"] == ["carrier_fresh"]
+    assert got["blocked_until"] is None
+
+
+def test_once_the_reset_has_passed_the_body_has_the_usual_window_to_tick_again():
+    ticked, recorded = {"hours": 8}, {"hours": 7}
+    past = lambda **ago: _blocked(ticked=ticked, recorded=recorded,  # noqa: E731
+                                  reset={k: -v for k, v in ago.items()})
+    assert _judge(past(minutes=30))["live"] is True
+    assert _judge(past(minutes=CARRIER_FRESH_MINUTES))["live"] is True
+    late = _judge(past(minutes=CARRIER_FRESH_MINUTES, seconds=1))
+    assert late["live"] is False and late["failed"] == ["carrier_fresh"]
+    assert late["blocked_until"] is None, "the record is not what kept it, so it reports none"
+
+
+def test_a_record_that_was_not_needed_is_not_reported():
+    # A fresh ts needs no record. blocked_until names the record only when it decided.
+    got = _judge(_blocked(ticked={"minutes": 5}, recorded={"minutes": 4}, reset={"hours": 1}))
+    assert got["live"] is True and got["blocked_until"] is None
+
+
+@pytest.mark.parametrize("name,fields,reset", [
+    ("an unparseable reset", {BLOCKED_UNTIL: "soon"}, {"hours": 2}),
+    ("an unparseable recording time", {BLOCKED_AT: "earlier"}, {"hours": 2}),
+    ("no recording time", {BLOCKED_AT: None}, {"hours": 2}),
+    ("no reset", {BLOCKED_UNTIL: None}, {"hours": 2}),
+    ("a reset equal to the recording time", {BLOCKED_UNTIL: _stamp(minutes=140)}, {"hours": 2}),
+    ("a reset before the recording time", {BLOCKED_UNTIL: _stamp(minutes=141)}, {"hours": 2}),
+    ("a reset reaching past the cap", {}, {"hours": MAX_BLOCK_HOURS, "minutes": 1 - 140}),
+    ("a record older than the carrier's last tick", {BLOCKED_AT: _stamp(minutes=151)},
+     {"hours": 2}),
+])
+def test_every_unusable_record_leaves_the_verdict_what_it_was(name, fields, reset):
+    carrier = _blocked(ticked={"minutes": 150}, recorded={"minutes": 140}, reset=reset, **fields)
+    got = _judge(carrier)
+    assert got["live"] is False, name
+    assert got["failed"] == ["carrier_fresh"], name
+    assert got["blocked_until"] is None, name
+
+
+def test_the_cap_is_inclusive_at_the_reset_it_bounds():
+    # recorded 140 min ago; a reset exactly MAX_BLOCK_HOURS after that is honoured, a second
+    # further is refused.
+    edge = {"hours": MAX_BLOCK_HOURS, "minutes": -140}
+    assert _judge(_blocked(ticked={"minutes": 150}, recorded={"minutes": 140}, reset=edge))["live"]
+    over = {**edge, "seconds": 1}
+    assert not _judge(_blocked(ticked={"minutes": 150}, recorded={"minutes": 140}, reset=over))["live"]
+
+
+def test_a_record_withdraws_no_other_conjunct():
+    stale_but_blocked = dict(ticked={"minutes": 150}, recorded={"minutes": 140}, reset={"hours": 2})
+    closed = _judge(_blocked(**stale_but_blocked, body_state="closed-graceful"))
+    assert closed["live"] is False and closed["failed"] == ["carrier_not_closed"]
+    foreign = _judge(_blocked(**stale_but_blocked, sid="some-other-body"))
+    assert foreign["live"] is False and foreign["failed"] == ["carrier_is_its_own"]
+    both = _judge(_blocked(**stale_but_blocked, sid="some-other-body", body_state="merged"))
+    assert both["failed"] == ["carrier_is_its_own", "carrier_not_closed"]
+
+
+def test_a_record_cannot_stand_in_for_a_missing_ts():
+    got = _judge(_blocked(ticked={"minutes": 150}, recorded={"minutes": 140}, reset={"hours": 2},
+                          ts=""))
+    assert got["live"] is False and got["failed"] == ["carrier_fresh"]
+    assert got["age_minutes"] is None and got["blocked_until"] is None
+
+
+def test_the_hold_predicate_the_selector_and_the_claim_endpoint_share_honours_the_record():
+    waiting = _blocked(ticked={"minutes": 150}, recorded={"minutes": 140}, reset={"hours": 2})
+    assert _eval(_row(hours=6), waiting)["holds"] is True
+    bare = {k: v for k, v in waiting.items() if not k.startswith("blocked_")}
+    got = _eval(_row(hours=6), bare)
+    assert got["holds"] is False and got["failed"] == ["carrier_fresh"]

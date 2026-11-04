@@ -242,6 +242,30 @@ REJOIN_POLL_SECONDS = 120
 # One claim read takes ~0.1s. The bound only keeps a hung read from silencing the
 # waiter for the rest of the park.
 REJOIN_PROBE_TIMEOUT_SECONDS = 60
+
+# THE WAITER IS A FAST PATH, NOT THE GUARANTEE (). It is one background
+# command, so it has the harness's lifetime: Claude Code kills it at the Bash
+# `timeout` (default 1,800,000 ms, maximum 7,200,000 ms). A park runs up to
+# PARK_MAX_HOURS, and nothing noticed a dead waiter: on 2026-11-03 a Body learned
+# its reducer had been back for 2h35m only when the waiter was restarted by hand.
+# Two repairs:
+#   - park_due reads the claim itself on a not-due wake when the park recorded
+#     REDUCER_GONE_CAUSE, so every wake is a detection point whether or not a
+#     waiter survives. The cause is the discriminator  lacked: a
+#     supply-gap park sits beside a LIVE reducer, where a claim read fires at once
+#     and loops (re-poll, no goal, re-park), so only Phase 0.5's park records it.
+#   - the waiter beats REJOIN_BEAT_FILENAME while it waits and removes it on every
+#     exit, and `park-due` prints one WAITER_LINE_PREFIX line when a reducer-gone
+#     park has no fresh beat, with the command that starts the waiter again.
+# Rationale (WHY the wake-time read is the floor): core/config/rationale/worker-park.md
+REDUCER_GONE_CAUSE = "reducer-gone"
+REJOIN_BEAT_FILENAME = "park-waiter-beat"
+# A loop is a sleep of REJOIN_POLL_SECONDS plus a claim read bounded by
+# REJOIN_PROBE_TIMEOUT_SECONDS, so two beats are at most 180s apart; twice that is dead.
+REJOIN_BEAT_STALE_SECONDS = 2 * (REJOIN_POLL_SECONDS + REJOIN_PROBE_TIMEOUT_SECONDS)
+# The Bash tool's maximum: the longest a Claude Code harness lets the waiter live.
+REJOIN_WAITER_TIMEOUT_MS = 7200000
+WAITER_LINE_PREFIX = "park-waiter: "
 # The clause runner-claim.sh prints on its LIVE line: "heartbeat {age}s old". The
 # age is negative when the reducer's clock runs ahead of this box's.
 _HEARTBEAT_AGE_RE = re.compile(r"heartbeat (-?\d+)s old")
@@ -746,17 +770,22 @@ def _meta_tier_ready() -> bool:
         return True
 
 
-def _stamp_park_cause(data: dict) -> None:
-    """Record the cause a park waits on: today only an unready meta tier. Re-read
-    on every park, so a re-park after the tier is ready drops it."""
-    if _meta_tier_ready():
+def _stamp_park_cause(data: dict, cause: str | None = None) -> None:
+    """Record the cause a park waits on: the reducer's absence when the caller says
+    so (Phase 0.5), else an unready meta tier. Re-read on every park, so a re-park
+    after the tier is ready drops it, and a re-park that passes no cause (Phase 1's)
+    drops REDUCER_GONE_CAUSE: a Body that saw its reducer and then found no work is
+    a supply-gap park from there on (g-375-238)."""
+    if cause:
+        data["park_cause"] = cause
+    elif _meta_tier_ready():
         data.pop("park_cause", None)
     else:
         data["park_cause"] = META_NOT_READY_CAUSE
 
 
 def park_body(sid: str, agent: str, project_root: Path | None = None,
-              supply_seen: bool = False) -> str:
+              supply_seen: bool = False, cause: str | None = None) -> str:
     """Park a worker Body whose reducer is gone. RESUMABLE — never a close.
 
     Returns 'parked' (state transitioned, park clock started), 'already-parked'
@@ -767,6 +796,9 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
     `supply_seen` (g-375-152): this park's walk SAW work and left it to faster
     workers, so it stamps `supply_seen_at`. The cap measures how long the Body
     has been without work (park_expired), and seeing work ends that condition.
+
+    `cause` (g-375-238): REDUCER_GONE_CAUSE from Phase 0.5's park, None from every
+    other. It is what lets park_due read the claim on a not-due wake.
 
     THE ONE THING THIS DELIBERATELY DOES NOT DO IS STAGE THE WM, and the goal's
     own spec asked for the opposite ("the SAME durable handoff as today: board
@@ -789,6 +821,9 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
     if the park EXPIRES the caller runs the ordinary genuine-close path, which
     stages and pushes through the single existing writer.
     """
+    if cause not in (None, REDUCER_GONE_CAUSE):
+        raise ValueError(f"unknown park cause {cause!r}; the only one a caller "
+                         f"passes is {REDUCER_GONE_CAUSE!r}")
     _, session_dir, _ = _agent_paths(agent, sid, project_root)
     if not (session_dir / _WM_FILENAME).is_file():
         return "no-forked-wm"
@@ -805,7 +840,7 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
         data["last_parked_at"] = _now_iso_local()
         if supply_seen:
             data["supply_seen_at"] = data["last_parked_at"]
-        _stamp_park_cause(data)
+        _stamp_park_cause(data, cause)
         _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
         return "already-parked"
     if state != "active":
@@ -817,7 +852,7 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
         data["supply_seen_at"] = data["parked_at"]
     data["park_count"] = 0
     _advance_park_orbit(data)
-    _stamp_park_cause(data)
+    _stamp_park_cause(data, cause)
     _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
     # : this function writes the manifest directly rather than through
     # set_state (it must set `parked_at` in the SAME atomic write), so it needs
@@ -972,7 +1007,8 @@ def _advance_park_orbit(data: dict) -> None:
     data["park_next_poll_at"] = due.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def park_due(sid: str, agent: str, project_root: Path | None = None) -> tuple[bool, int]:
+def park_due(sid: str, agent: str, project_root: Path | None = None,
+             probe=None) -> tuple[bool, int]:
     """(due, seconds_remaining) for a parked Body's next FULL re-poll.
 
     FAIL-SAFE TOWARD POLLING: a Body that is not parked, or whose
@@ -986,6 +1022,13 @@ def park_due(sid: str, agent: str, project_root: Path | None = None) -> tuple[bo
     is live again, waiting out the orbit only idles a worker the reducer can use.
     And DUE EARLY when the park's recorded cause has cleared (g-115-13654): a park
     on an unready meta tier is due the moment the tier is ready.
+
+    And DUE EARLY on a claim read of its own (g-375-238), for a park that recorded
+    REDUCER_GONE_CAUSE and only when the clock says not yet: the waiter that would
+    have signalled may be dead, so the wake reads the claim itself, with the
+    waiter's verdict function. A park with another cause or none never reads it (a
+    supply-gap park sits beside a live reducer), and an armed stop never does. A
+    read that fails leaves the schedule standing. `probe` is a test seam.
     """
     data = read_manifest(sid, agent, project_root)
     if data.get("body_state") != "parked":
@@ -1005,6 +1048,16 @@ def park_due(sid: str, agent: str, project_root: Path | None = None) -> tuple[bo
     remaining = int((due_at - datetime.datetime.now()).total_seconds())
     if remaining <= 0:
         return True, 0
+    if (data.get("park_cause") == REDUCER_GONE_CAUSE
+            and not (session_dir / "stop-requested").exists()):
+        try:
+            fired, _ = _probe_rejoin(sid, agent, project_root, data, probe)
+        except Exception as exc:  # noqa: BLE001 -- the schedule must stand
+            print(f"body-manifest: wake-time claim read failed "
+                  f"({type(exc).__name__}: {exc}); the park orbit stands", file=sys.stderr)
+            fired = False
+        if fired:
+            return True, 0
     return False, remaining
 
 
@@ -1128,6 +1181,28 @@ def _claim_status(agent: str) -> tuple:
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
+def _probe_rejoin(sid: str, agent: str, project_root: Path | None, data: dict,
+                  probe=None) -> tuple:
+    """One claim read for a parked Body: (fired, reason).
+
+    A fire writes REJOIN_SIGNAL_FILENAME, the one record both readers leave (the
+    waiter and park_due), so park_due answers DUE from then on. Reads the Phase 0.5
+    poll's state file and never writes it. `probe` is a test seam.
+    """
+    import worker_reducer_liveness as wrl
+    adir, session_dir, _ = _agent_paths(agent, sid, project_root)
+    rc, output = (probe or (lambda: _claim_status(agent)))()
+    parked_at = data.get("parked_at")
+    fire, reason, machine = rejoin_verdict(
+        rc, output, wrl._read_state(wrl._state_path(adir, sid)),
+        data.get("last_parked_at") or parked_at)
+    if fire:
+        _write_atomic(session_dir / REJOIN_SIGNAL_FILENAME, json.dumps({
+            "at": _now_iso_local(), "parked_at": parked_at,
+            "machine": machine, "reason": reason}) + "\n")
+    return fire, reason
+
+
 def rejoin_wait(sid: str, agent: str, project_root: Path | None = None,
                 interval: float = REJOIN_POLL_SECONDS, probe=None, sleep=None,
                 max_hours: float = PARK_MAX_HOURS) -> tuple:
@@ -1140,38 +1215,76 @@ def rejoin_wait(sid: str, agent: str, project_root: Path | None = None,
       'gone'    - the Body is not on this park: not parked, or parked_at changed
       'expired' - the park passed its cap; the Body's own wakeup closes it
     Reads the manifest and the Phase 0.5 poll's state file; writes only the
-    signal. `probe` and `sleep` are test seams.
+    signal and, while it waits, REJOIN_BEAT_FILENAME (removed on every exit; a
+    waiter the harness kills leaves it to go stale). `probe` and `sleep` are test
+    seams.
     """
     import time
-    import worker_reducer_liveness as wrl
-    adir, session_dir, _ = _agent_paths(agent, sid, project_root)
-    probe = probe or (lambda: _claim_status(agent))
+    _, session_dir, _ = _agent_paths(agent, sid, project_root)
     sleep = sleep or time.sleep
     launch = read_manifest(sid, agent, project_root)
     parked_at = launch.get("parked_at")
     if launch.get("body_state") != "parked" or not parked_at:
         return "gone", f"this Body is not parked (body_state {launch.get('body_state')!r})"
-    while True:
-        sleep(interval)
-        if (session_dir / "stop-requested").exists():
-            return "stop", "a user stop is armed for this Body (stop-requested)"
-        data = read_manifest(sid, agent, project_root)
-        if data.get("body_state") != "parked":
-            return "gone", f"this Body is no longer parked (body_state {data.get('body_state')!r})"
-        if data.get("parked_at") != parked_at:
-            return "gone", (f"a new park began at {data.get('parked_at')}; this "
-                            f"waiter served the park from {parked_at}")
-        if park_expired(sid, agent, project_root, max_hours):
-            return "expired", f"the park from {parked_at} passed its {max_hours:g}h cap"
-        rc, output = probe()
-        fire, reason, machine = rejoin_verdict(
-            rc, output, wrl._read_state(wrl._state_path(adir, sid)),
-            data.get("last_parked_at") or parked_at)
-        if fire:
-            _write_atomic(session_dir / REJOIN_SIGNAL_FILENAME, json.dumps({
-                "at": _now_iso_local(), "parked_at": parked_at,
-                "machine": machine, "reason": reason}) + "\n")
-            return "rejoin", reason
+    beat = session_dir / REJOIN_BEAT_FILENAME
+    try:
+        while True:
+            try:
+                _write_atomic(beat, f"{parked_at}\n")
+            except OSError:
+                pass  # bookkeeping only: a waiter that cannot beat still waits
+            sleep(interval)
+            if (session_dir / "stop-requested").exists():
+                return "stop", "a user stop is armed for this Body (stop-requested)"
+            data = read_manifest(sid, agent, project_root)
+            if data.get("body_state") != "parked":
+                return "gone", f"this Body is no longer parked (body_state {data.get('body_state')!r})"
+            if data.get("parked_at") != parked_at:
+                return "gone", (f"a new park began at {data.get('parked_at')}; this "
+                                f"waiter served the park from {parked_at}")
+            if park_expired(sid, agent, project_root, max_hours):
+                return "expired", f"the park from {parked_at} passed its {max_hours:g}h cap"
+            fired, reason = _probe_rejoin(sid, agent, project_root, data, probe)
+            if fired:
+                return "rejoin", reason
+    finally:
+        _unlink_quiet(beat)
+
+
+def rejoin_waiter_alive(session_dir: Path, data: dict, now: float | None = None) -> bool:
+    """True iff a rejoin waiter beat for THIS park within REJOIN_BEAT_STALE_SECONDS.
+
+    The beat file's content is the parked_at it serves, so a beat left by an
+    earlier park (a waiter the harness kills removes nothing) never vouches for a
+    later one. A missing, unreadable or stale beat is False; the cost of a wrong
+    False is one duplicate start line (g-375-238).
+    """
+    import time
+    path = session_dir / REJOIN_BEAT_FILENAME
+    try:
+        served = path.read_text(encoding="utf-8").strip()
+        age = (time.time() if now is None else now) - path.stat().st_mtime
+    except (OSError, ValueError):
+        return False
+    return served == str(data.get("parked_at") or "") and age <= REJOIN_BEAT_STALE_SECONDS
+
+
+def rejoin_waiter_line(sid: str, agent: str, project_root: Path | None = None):
+    """The one line `park-due` prints when a reducer-gone park has no waiter alive,
+    else None. Facts and the command, never a request to run a skill (rb-12040).
+    A park with another cause or none gets None: a supply-gap park sits beside a
+    live reducer and must never start a waiter (g-375-103). So does an armed stop."""
+    data = read_manifest(sid, agent, project_root)
+    if data.get("body_state") != "parked" or data.get("park_cause") != REDUCER_GONE_CAUSE:
+        return None
+    _, session_dir, _ = _agent_paths(agent, sid, project_root)
+    if (session_dir / "stop-requested").exists() or rejoin_waiter_alive(session_dir, data):
+        return None
+    return (f"{WAITER_LINE_PREFIX}not running (reducer-gone park, no beat in the last "
+            f"{REJOIN_BEAT_STALE_SECONDS}s). Start it: Bash with run_in_background and "
+            f"timeout {REJOIN_WAITER_TIMEOUT_MS}, nothing appended: "
+            'py -3 core/scripts/body-manifest.py rejoin-wait --sid "$MIND_SID" '
+            '--agent "$MIND_AGENT"')
 
 
 def _stage_and_push(session_dir: Path, state_dir: Path, data: dict) -> bool:
@@ -1773,6 +1886,10 @@ def main(argv=None):
             sp.add_argument("--decline", action="append", default=[],
                             metavar="GOAL=REASON",
                             help="a census row this Body cannot take, and why")
+            sp.add_argument("--cause", choices=[REDUCER_GONE_CAUSE], default=None,
+                            help="why this park waits; Phase 0.5's reducer-gone park "
+                                 "passes reducer-gone, which lets park-due read the "
+                                 "claim on a not-due wake (g-375-238)")
     args = parser.parse_args(argv)
 
     try:
@@ -1804,11 +1921,14 @@ def main(argv=None):
         elif args.cmd == "park":
             # --supply-gap (): EXIT 5 = refused, and nothing was parked.
             # stdout says `refused`; stderr names each census row still open.
-            # The reducer-gone park (Phase 0.5) and the exhaustion fence pass no
-            # flag and are unchanged.
+            # The exhaustion fence passes no flag and is unchanged. The
+            # reducer-gone park (Phase 0.5) passes --cause reducer-gone ().
             summary = ""
             if args.decline and not args.supply_gap:
                 raise ValueError("--decline applies only to a --supply-gap park")
+            if args.cause and args.supply_gap:
+                raise ValueError("--cause applies only to a reducer-gone park, "
+                                 "never a --supply-gap one")
             pace_yielded = 0
             if args.supply_gap:
                 refusals, summary, pace_yielded = supply_gap_check(
@@ -1818,7 +1938,8 @@ def main(argv=None):
                     for reason in refusals:
                         print(f"  {reason}", file=sys.stderr)
                     return 5
-            print(park_body(args.sid, args.agent, supply_seen=pace_yielded > 0))
+            print(park_body(args.sid, args.agent, supply_seen=pace_yielded > 0,
+                            cause=args.cause))
             if summary:
                 print(summary)
         elif args.cmd == "resume":
@@ -1854,6 +1975,16 @@ def main(argv=None):
                     print(f"body-manifest: re-poll stamp not written: {e}",
                           file=sys.stderr)
             print("due" if due else "not-due")
+            if not due:
+                # : a reducer-gone park whose waiter is not beating says
+                # so, with the command that starts it. Advisory: it can never
+                # change the verdict, the exit code, or the integer on the last line.
+                try:
+                    waiter_line = rejoin_waiter_line(args.sid, args.agent)
+                except Exception:  # noqa: BLE001 -- the verdict must stand
+                    waiter_line = None
+                if waiter_line:
+                    print(waiter_line)
             print(remaining)
             return 0 if due else 1
         elif args.cmd == "rejoin-wait":

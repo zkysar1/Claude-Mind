@@ -862,6 +862,36 @@ def _eval_after_time(p: dict) -> PredicateResult:
                                    f"available_at={available_at.strftime('%Y-%m-%dT%H:%M:%S')} > now"))
 
 
+def _eval_host_is(p: dict) -> PredicateResult:
+    """Pass only on the box named by `host` ().
+
+    A goal whose remedy can run on ONE machine (a git or disk repair) names that
+    machine here, so the selector offers it to a Body on that box and to no other.
+    `intended_agent` cannot do this: it names the AGENT, and one agent runs Bodies
+    on many boxes.
+
+    Box identity is the fleet SSOT `_session_telemetry._machine_id()`, the same
+    resolution the watchdog's `_box_id()` stamps into a box-scoped filing, so a
+    pin written on the filing box compares equal to the verdict taken there.
+    Case is ignored: hostnames are case-insensitive.
+
+    A mismatch is a MEASUREMENT of this box (`evaluable` stays True): the same
+    predicate passes on the pinned box, so it is not a permanent gate fleet-wide.
+    """
+    pid = p.get("id")
+    host = p.get("host")
+    if not isinstance(host, str) or not host.strip():
+        return _unevaluable("host_is", pid, reason="missing required field: host")
+    from _session_telemetry import _machine_id
+    here = _machine_id().strip()
+    if here.lower() == host.strip().lower():
+        return PredicateResult(passed=True, type="host_is", predicate_id=pid,
+                               observed_value=here, reason="ok")
+    return PredicateResult(passed=False, type="host_is", predicate_id=pid,
+                           observed_value=here,
+                           reason=f"host mismatch: this box is {here!r}, pin names {host.strip()!r}")
+
+
 def _eval_vcs_commits_since(p: dict) -> PredicateResult:
     """Pass when `repo` has >= min_count commits committed strictly after a
     cutoff timestamp. The cutoff comes from EITHER `since_goal_last_achieved`
@@ -1170,6 +1200,7 @@ PREDICATE_TYPES: Dict[str, Callable[[dict], PredicateResult]] = {
     "after_time":           _eval_after_time,
     "vcs_commits_since":    _eval_vcs_commits_since,
     "pr_merged":            _eval_pr_merged,
+    "host_is":              _eval_host_is,
     "not_machine_checkable": _eval_not_machine_checkable,
 }
 

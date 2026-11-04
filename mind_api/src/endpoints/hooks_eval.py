@@ -625,8 +625,111 @@ HOOKS: Dict[Tuple[str, str], Callable] = {
 }
 
 
+# --- passive RSS soak sampler ( u39) ------------------------------------------------------------------
+#
+# Outcome 4 owes the daemon's RSS slope over a soak. daemon-rss-census.py states its own blind spot: it sends one staged
+# session and one target file, so it sees what a call retains and never what a handler keeps per distinct path or per
+# session, and only production traffic varies those. This is the production half. The daemon's main loop calls soak_sample()
+# every few seconds, and about every SOAK_EVERY_S seconds that appends one row to hook-eval-soak.jsonl in its runtime dir: its
+# own pid, VmRSS and VmHWM in kB, the seconds since the sampler was enabled, and the calls this endpoint has answered since
+# (every request, the 200s, the 409s, and the 200s per hook). The loop, not the request, takes the sample, so the file also
+# holds the idle hours: rows with no calls between them are the contrast the census gets from its two control windows. The
+# counts are cumulative for the process, so a row is read against the first row of its own pid. Nothing here judges: the
+# slope is fitted from the rows, against the census's threshold, once the soak has run.
+#
+# Opt-in. enable_soak() is called by the daemon's __main__ and by nothing else, so a test or a stand-in server that imports
+# this module never writes the live box's file with a pytest pid in it. Without /proc/self/status (Windows) no row is made.
+# A sampler fault is never a hook fault, and never the daemon's: soak_sample() sits inside one except Exception. The row
+# rate is bounded by the interval gate, about 100 kB a day, so the file has no cap.
+
+SOAK_FILE = "hook-eval-soak.jsonl"
+SOAK_EVERY_S = 300.0
+SOAK_FIELDS = ("ts", "pid", "up_s", "rss_kb", "hwm_kb", "calls", "served", "declined", "by_hook")
+_PROC_STATUS = "/proc/self/status"
+
+_soak_lock = threading.Lock()
+_soak_dir: Optional[Path] = None
+_soak_clock: Callable[[], float] = time.monotonic      # a test advances this instead of waiting five minutes
+_soak_t0 = 0.0
+_soak_last = 0.0
+_soak_calls = {"calls": 0, "served": 0, "declined": 0}
+_soak_by_hook: Dict[str, int] = {}                     # keys are served hook ids only: at most len(HOOKS)
+
+
+def _soak_row() -> Optional[dict]:
+    """The row for this instant, or None where the kernel gives no VmRSS. Called with _soak_lock held."""
+    rss = hwm = None
+    try:
+        with open(_PROC_STATUS, encoding="ascii", errors="replace") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1])
+                elif line.startswith("VmHWM:"):
+                    hwm = int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    if rss is None:
+        return None
+    return {"ts": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "pid": os.getpid(),
+            "up_s": int(_soak_clock() - _soak_t0), "rss_kb": rss, "hwm_kb": hwm, **_soak_calls,
+            "by_hook": dict(_soak_by_hook)}
+
+
+def _soak_append(row: Optional[dict]) -> None:
+    if row is None or _soak_dir is None:
+        return
+    try:
+        fd = os.open(_soak_dir / SOAK_FILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+        try:
+            os.write(fd, (json.dumps(row, separators=(",", ":")) + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass                                             # a row that cannot be written is a gap in the soak, never a failed hook
+
+
+def enable_soak(directory: Path) -> None:
+    """Sample into `directory` (the daemon's runtime dir) from now on, and write the first row at once: the pid's baseline."""
+    global _soak_dir, _soak_t0, _soak_last
+    with _soak_lock:
+        _soak_calls.update(calls=0, served=0, declined=0)
+        _soak_by_hook.clear()
+        _soak_t0 = _soak_last = _soak_clock()
+        _soak_dir = Path(directory)
+        row = _soak_row()
+    _soak_append(row)
+
+
+def soak_sample() -> None:
+    """Append the next row when SOAK_EVERY_S has passed since the last. The daemon's main loop calls this every few seconds."""
+    global _soak_last
+    if _soak_dir is None:
+        return
+    try:
+        now = _soak_clock()
+        with _soak_lock:
+            if now - _soak_last < SOAK_EVERY_S:
+                return
+            _soak_last = now
+            row = _soak_row()
+        _soak_append(row)
+    except Exception:
+        pass
+
+
+def _soak_note(kind: str, hook_id: str = "") -> None:
+    """Count one request ("calls"), or one answer: "served" or "declined" for a hook id the HOOKS table holds."""
+    if _soak_dir is None:
+        return
+    with _soak_lock:
+        _soak_calls[kind] += 1
+        if kind == "served":
+            _soak_by_hook[hook_id] = _soak_by_hook.get(hook_id, 0) + 1
+
+
 def eval_hook(ctx) -> "Response":  # type: ignore[name-defined]
     from ..server import Response  # local import — avoids cycle at module load
+    _soak_note("calls")
     if len(ctx.body) > MAX_ENVELOPE_BYTES:
         return _reject(413, "envelope_too_large",
                        f"envelope exceeds {MAX_ENVELOPE_BYTES} bytes")
@@ -658,9 +761,11 @@ def eval_hook(ctx) -> "Response":  # type: ignore[name-defined]
                        f"{env['hook_id']} / {env['event']} is not served by the daemon")
     outcome = handler(ctx, env)
     if outcome is None:
+        _soak_note("declined", env["hook_id"])
         return _reject(409, "needs_local_body",
                        f"{env['hook_id']} / {env['event']}: this call needs the local hook body")
     exit_code, stdout, stderr = outcome
+    _soak_note("served", env["hook_id"])
     return Response.json({
         "ok": True,
         "hook_id": env["hook_id"],

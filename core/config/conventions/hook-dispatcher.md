@@ -119,6 +119,12 @@ Same shape as `settings.json`'s `hooks` object plus a schema marker, read from
   sequential reading tests a matcher against the wire name plus its aliases
   (`SEQUENTIAL_TOOL_ALIASES`, pinned equal to the harness's own tables by a
   test). The parallel reading tests the wire name only.
+- A regex can leave a tool out. presence-tick's PreToolUse block is
+  `^(?!(Bash|bash)$)`: a Bash call's start is ticked by bash-agent-inject and
+  presence-tick returns at once for it, so the call would only pay to spawn it.
+  Name every spelling in an exclusion: the sequential reading selects a hook when
+  ANY spelling of the tool passes the pattern, so `^(?!Bash$)` would still select
+  it for the alias `bash`.
 - A command is `bash $CLAUDE_PROJECT_DIR/<path> [simple args]`. Claude Code runs
   the string through a shell; the Zak-Code harness substitutes
   `$CLAUDE_PROJECT_DIR` textually and splits it into argv. Only this shape runs
@@ -217,7 +223,16 @@ which hooks are registered, for which tool, or which scripts they run reads
    parallel reading the children's stderr is forwarded, prefixed with the script
    name.
 5. Touch `core/logs/hook-fires/hook-dispatcher-<pre|post>` and append anomalies
-   to `core/logs/hook-dispatcher.jsonl` (both only when `core/logs` exists).
+   to `core/logs/hook-dispatcher.jsonl` (both only when `core/logs` exists). A row is
+   the anomaly's own keys plus `ts` (second resolution), `event` (`pre`|`post`), `sid`
+   (`MIND_SID`, or null) and `pid` (the dispatcher process). The rows of one call
+   share a `pid`, so a reader counts calls by `(pid, ts, event, sid)` (`call_key` in
+   `hook_dispatch_log.py`): `(ts, sid, event)` alone merges two calls of one session
+   inside the same second. A pid is reused over time, so never group on it alone. A row
+   written before the key existed has no `pid`; it is counted by `(ts, sid, event)` in a
+   bucket of its own and never joined to a call that has a pid. Two residuals remain: a
+   pid reused inside one second reads as one call, and `ts` is stamped row by row, so a
+   call whose rows straddle a second boundary reads as two.
 
 **Semantics** (`detect_semantics`): `HOOK_DISPATCHER_SEMANTICS` =
 `parallel`/`claude-code`/`sequential`/`zakcode` wins; else `CLAUDECODE` set means
@@ -313,6 +328,31 @@ Under both:
 Both harnesses treat exit 1 as non-blocking, so a registry failure fails OPEN for
 the registry's hooks. Watch `core/logs/hook-dispatcher.jsonl` and the
 `hook-fires` sentinels during any pilot.
+
+**Who reads the log** (g-115-13874). A child that outlives its budget is killed and
+the call goes on without it, so an expired gate fails open; this log is the only
+record, because the harness sees one slot finish and records no timeout for the
+child. Two readers share `hook_dispatch_log.py`: the watchdog probe `hook-expiry`
+(every Body's tick; the bytes appended since its last tick; one critical event per
+tick for a pre-event child that expired or could not start, or a call that ran no
+registry hook) and `py -3 core/scripts/hook_dispatch_log.py [--since YYYY-MM-DD]`,
+which prints the counts with a verdict. The log exists only after the first
+anomaly, so an absent log is not a zero by itself: beside a fresh
+`hook-fires/hook-dispatcher-pre|post` sentinel it is a counted zero
+(`quiet_dispatcher_live`), and with no sentinel it is no reading at all
+(`blind_no_dispatcher_evidence`). A census over harness transcripts alone reads
+about zero timeouts once a pair is installed whether or not children still expire;
+`--dispatcher-log=<path>` on the census script
+(`audit-reports/g-115-8878/scripts/hook-timing-census.py`) adds this log per day beside
+the PreToolUse calls the transcripts recorded. It counts the dispatcher side by
+`call_key`: rows with a `pid` are counted as calls, rows without one stay an interval
+(distinct `(ts, sid, event)` keys up to the rows). The module prints `rows` beside
+`calls_that_wrote_a_row` and `keyed_by` splits both by bucket (`pid` / `no-pid`), so a
+reader sees how much of a count is exact. The census prints a minimum and a maximum rate.
+They are one number where every row has a `pid` and the transcripts record no gating
+timeout. They stay an interval where rows lack a `pid`, and where one call can sit in
+both sources (the rows hold no harness tool id to join on). Where its verdict is
+`blind_no_dispatcher_evidence` they are null, because one source makes no interval.
 
 ## Overhead
 
@@ -437,7 +477,13 @@ deterministic one (differences 1 to 3 above).
   shared box whose load moved during the runs, and ran the arrangements one after
   another once and side by side once. It cannot separate a slot-count slope from
   noise, in either direction.
-- Windows is untested: process-group start, `taskkill` and argv splitting differ.
+- Windows is mostly untested: process-group start, `taskkill` and argv splitting
+  differ. One measured result (2026-11-03, a served session on a Windows box
+  with WSL installed): every child's bare `bash` resolved to the System32 WSL
+  launcher (guard-580) and the first tool call hung. `command_argv` now hands
+  `Popen` the resolved bash. With that fixed the session ran its hooks through
+  the dispatcher, but children with 5 s and 10 s timeouts timed out on several
+  calls there.
 - Same-box A/B isolation for the pilot is unresolved. `--settings` MERGES with
   the project's settings and cannot remove project hooks, so two Bodies on one
   checkout cannot differ by settings. Claude Code re-reads settings mid-session

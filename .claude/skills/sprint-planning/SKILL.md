@@ -207,6 +207,12 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
    the plan names as a top item must have store state matching the plan
    (priority, intended_agent, status). A plan that says "X is agent A's #1"
    while X sits at MEDIUM/either is a contradiction shipped to the fleet.
+   This is the second read of every Phase 4 write, and the one that counts: a
+   read-back right after a write shows it landed, not that it survives (a stale
+   whole-body write can put the pre-write segment back minutes later,
+   g-378-13859). Re-read the record with `--full` after the delay guard-7724
+   names (past the cache TTL and one later daemon write) and report any write
+   that no longer reads as written as FAIL.
 
 2. Decisions board (required outcome of the recurring goal):
    Bash: printf '%s' "Sprint planning YYYY-MM-DD: <tallies + verdicts>

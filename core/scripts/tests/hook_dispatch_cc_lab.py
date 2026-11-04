@@ -343,7 +343,7 @@ def record_of(root, info, rig):
                       "payload": {k: (_plain(v) if k == "tool_input" else v)
                                   for k, v in (c.get("payload") or {}).items() if k not in SESSION_KEYS + PAYLOAD_NOISE}}
                      for c in sorted(calls, key=lambda c: c["t"])],
-        "anomalies": [{k: v for k, v in a.items() if k not in ("ts", "sid")} for a in anomalies],
+        "anomalies": [{k: v for k, v in a.items() if k not in ("ts", "sid", "pid")} for a in anomalies],
         "result_subtype": next((e.get("subtype") for e in events if e.get("type") == "result"), None),
         "gap_ms": _gap_ms(times),
         "gaps_ms": times.get("pairs"),

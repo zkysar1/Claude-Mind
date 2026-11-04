@@ -53,6 +53,7 @@ writes (i.e. every wrapper write) do NOT get them:
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -1310,6 +1311,17 @@ def _emit_e9_skip_observation(ctx, goal_id: str, new_status: str,
     #     using ctx.paths.project_root would point at a non-existent file)
     wm_script = Path(__file__).resolve().parents[3] / "core" / "scripts" / "wm.py"
     sub_env = os.environ.copy()
+    # Route by the CALLER, the way wm_write._wm_path does (, guard-2480).
+    # The daemon's own environment belongs to whichever session spawned it: an
+    # inherited BODY_WM_PATH sends every caller's observation into that one
+    # Body's fork, and a daemon spawned with no fork sends it into the
+    # agent-wide mirror, which then leaves its sync baseline and goes
+    # three-way. wm.py honors BODY_WM_PATH first, so drop the daemon's and set
+    # the caller's fork only when that fork file exists.
+    sub_env.pop("BODY_WM_PATH", None)
+    _wm_file = ctx.paths.wm_path(_request_sid(ctx))
+    if _wm_file != ctx.paths.state_dir / "working-memory.yaml":
+        sub_env["BODY_WM_PATH"] = str(_wm_file)
     # MIND_AGENT drives wm.py's _paths.AGENT_NAME resolver.
     sub_env["MIND_AGENT"] = ctx.paths.agent_name
     # MIND_AGENT_DIR is the test-override hatch on _paths.py line 78. In
@@ -3025,12 +3037,18 @@ def _add_goal_replay_key(ctx) -> Optional[str]:
         return None
 
 
-def _log_add_goal_timing(ctx, marks: List[Tuple[str, float]], resp) -> None:
+def _log_add_goal_timing(ctx, marks: List[Tuple[str, float]], resp, cpu0: float) -> None:
     """One stderr line per add-goal call that got past request validation, so the access
     log's single duration_ms can be split by phase (g-115-6676 outcome 1: the p90 tail
     of 25-40 s was never decomposed). Each phase value is the time since the previous
     mark; "lock" is the wait to take the store lock and "write"/"unlock" are where a
-    fenced PUT would show. Telemetry only: it never raises and never touches resp."""
+    fenced PUT would show. The line ends with "cpu" (this request thread's own CPU
+    seconds since cpu0, a time.thread_time() reading; children and other threads are
+    not in it) and "load1" (the host's 1-minute load average, "na" where the platform
+    has none): a call whose total is far above its cpu while load1 is above the core
+    count was starved of CPU, not waiting on the lock or the object store. Telemetry
+    only: it never raises and never touches resp."""
+    import os
     import sys
     try:
         if len(marks) < 2:
@@ -3040,9 +3058,14 @@ def _log_add_goal_timing(ctx, marks: List[Tuple[str, float]], resp) -> None:
         goal_id = ""
         if resp.status == 200:
             goal_id = json.loads(resp.body.decode("utf-8")).get("goal_id") or ""
+        try:
+            load1 = f"{os.getloadavg()[0]:.2f}"
+        except (AttributeError, OSError):  # Windows has no getloadavg; "na" keeps absent = old build
+            load1 = "na"
         print(f"[daemon add_goal] timing status={resp.status} "
               f"asp={ctx.query.get('asp_id') or ''} goal={goal_id} "
-              f"total={time.monotonic() - marks[0][1]:.2f}s {phases}", file=sys.stderr)
+              f"total={time.monotonic() - marks[0][1]:.2f}s {phases} "
+              f"cpu={time.thread_time() - cpu0:.2f} load1={load1}", file=sys.stderr)
     except Exception:  # noqa: BLE001 — telemetry must not decide a request
         pass
 
@@ -3051,10 +3074,11 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
     from ..server import Response
 
     marks: List[Tuple[str, float]] = []
+    cpu0 = time.thread_time()
     key = _add_goal_replay_key(ctx)
     if key is None:
         resp = _add_goal_once(ctx, marks)
-        _log_add_goal_timing(ctx, marks, resp)
+        _log_add_goal_timing(ctx, marks, resp, cpu0)
         return resp
     with _add_goal_guard:
         entry = _add_goal_key_locks.setdefault(key, [threading.Lock(), 0])
@@ -3078,7 +3102,7 @@ def add_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 ] + list(body.get("warnings") or [])
                 return Response.json(body)
             resp = _add_goal_once(ctx, marks)
-            _log_add_goal_timing(ctx, marks, resp)
+            _log_add_goal_timing(ctx, marks, resp, cpu0)
             if resp.status == 200:
                 try:
                     done = json.loads(resp.body.decode("utf-8"))
@@ -5727,7 +5751,16 @@ def _reconcile_resurrected(items: List[Dict[str, Any]],
     completed aspiration), a claim, or a last_modified past the stamp — a
     sweep never overrules a live hand. Report-first is unnecessary: the ONLY
     disposition this writes is one the archive already records a human/agent
-    having made. Returns the ids of the re-dispositioned goals."""
+    having made.
+
+    A RECURRING pair is applied differently (g-115-13424). That stale copy is
+    not pristine: it carries counters and notes up to the day it went stale,
+    and the archived twin is the LATER state of the same record. So the copy
+    BECOMES the twin, field for field, with recurring forced false.
+    Field-by-field adoption would let the older copy win the replace-by-id
+    below and roll the archive row's twin back, and a goal left recurring
+    would trip the recovery pass below, which un-archives the lane and resets
+    the goal to pending. Returns the ids of the re-dispositioned goals."""
     by_id = _resurrection.archive_by_id(archive)
     now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     touched: List[str] = []
@@ -5741,12 +5774,17 @@ def _reconcile_resurrected(items: List[Dict[str, Any]],
         stamp = _resurrection.archive_terminal_stamp(arch)
         redispositioned: List[str] = []
         for g, ag in pairs:
-            g["status"] = ag["status"]
-            for f in ("outcome_note", "key_finding", "completed_date",
-                      "completed_by", "outcome_class", "skipped_at",
-                      "disposition_reason", "stranded_on_retire"):
-                if ag.get(f) is not None and g.get(f) in (None, ""):
-                    g[f] = ag[f]
+            if g.get("recurring"):
+                g.clear()
+                g.update(copy.deepcopy(ag))
+                g["recurring"] = False
+            else:
+                g["status"] = ag["status"]
+                for f in ("outcome_note", "key_finding", "completed_date",
+                          "completed_by", "outcome_class", "skipped_at",
+                          "disposition_reason", "stranded_on_retire"):
+                    if ag.get(f) is not None and g.get(f) in (None, ""):
+                        g[f] = ag[f]
             g["resurrection_reconciled_at"] = now
             redispositioned.append(g["id"])
         _recompute_progress(a)
@@ -7744,7 +7782,8 @@ def _body_carrier_is_fresh(ctx, agent_name: str, holder_sid: str) -> bool:
     ONE CARRIER VERDICT (g-375-50). The judgement is `gates.body_hold.
     evaluate_carrier`, the conjuncts the selector, the `stale` branch and the
     stranded-claim sweep apply to the same file: `ts` within CARRIER_FRESH_MINUTES
-    (100), the embedded `sid` the holder's own (guard-358), `body_state` not
+    (100), or the provider reset the Body recorded within it (g-115-12841), the
+    embedded `sid` the holder's own (guard-358), `body_state` not
     closed. This door used to take the endpoint's `stale_minutes` (60) and skip
     the `sid` check, so a live Body whose carrier had gone 61-100 min between
     refreshes (62.5 min measured, one long goal) read as gone here while the

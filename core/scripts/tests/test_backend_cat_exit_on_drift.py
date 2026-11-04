@@ -104,6 +104,36 @@ def test_a_stdout_that_cannot_encode_the_verdict_line_keeps_the_answer():
     assert "the file IS the store" in r.stdout
 
 
+def test_a_closed_stdout_keeps_the_answer():
+    """ review F-C. The F10 escape first ran unguarded at module
+    level, and with stdout closed sys.stdout is None, so it raised
+    AttributeError: rc 1 where the answer is 0. The probe still decides the exit
+    code when there is nothing to print to. "$BASH" is the bash already running."""
+    r = subprocess.run(
+        [BASH, "-c", '"$BASH" "$0" head CLAUDE.md --exit-on-drift >&-', SCRIPT.as_posix()],
+        cwd=str(REPO),
+        capture_output=True,
+        text=True,
+        env={**os.environ, "STORAGE_BACKEND": "local"},
+    )
+    assert r.returncode == 0, r.stderr
+
+
+def test_list_never_prints_an_escaped_name(tmp_path):
+    """ review F-D. list prints names a caller consumes, and an
+    escaped name is a different name. The F10 escape first covered all of
+    stdout, so a name the stream could not encode came out as escape text with
+    rc 0. It must fail loudly instead, as it did before F10. plain.txt sorts
+    first and is the positive control: the listing ran, and what failed is the
+    encoding of the second name."""
+    (tmp_path / "plain.txt").write_text("")
+    (tmp_path / "é.txt").write_text("")
+    r = _run("list", tmp_path.as_posix(), PYTHONIOENCODING="ascii")
+    assert "plain.txt" in r.stdout, r.stderr
+    assert r.returncode != 0
+    assert "\\xe9" not in r.stdout
+
+
 def test_absent_path_keeps_its_own_exit_code_ahead_of_the_drift_check():
     """not-found is rc 1 and must stay rc 1: `st is None` returns before the
     mirror probe, so a missing object can never be reported as drift. Measured

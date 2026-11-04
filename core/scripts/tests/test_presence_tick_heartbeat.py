@@ -19,7 +19,9 @@ WHAT THESE TESTS PIN (through presence-tick main(), spawn captured):
   6. a failing tick never costs the presence record.
   7. a PreToolUse call ticks at the START of any tool, tagged via=pre-tool, and
      writes no presence record; the same call's end shares that window.
-  8. settings.json runs this hook on PreToolUse '*' as well as PostToolUse '*'.
+  8. the registry runs this hook on PostToolUse for every tool and on PreToolUse for every
+     tool but Bash, whose start is the Bash hook's, so a Bash call never spawns a hook
+     that would return at once.
 """
 
 from __future__ import annotations
@@ -216,17 +218,28 @@ def test_a_bash_start_is_left_to_the_bash_hook(tmp_path, monkeypatch):
     assert len(calls) == 1 and calls[0][1]["via"] == "pre-tool"
 
 
-def test_settings_run_the_hook_before_and_after_every_tool():
-    """The PreToolUse half is wiring: a lost settings entry would silently undo it."""
+def test_settings_run_the_hook_before_every_tool_but_bash_and_after_every_tool():
+    """The PreToolUse half is wiring: a lost entry would silently undo it. A Bash start is the
+    Bash hook's (the test above), so the registry leaves Bash out of the Pre block: for a Bash call
+    the hook is a process tree started only to return at once, under the only 5 s budget of the
+    PreToolUse hooks (g-115-13874)."""
     settings = hook_registry.effective_settings(json.loads(
         (CORE_SCRIPTS.parents[1] / ".claude" / "settings.json").read_text(encoding="utf-8")))
 
-    def wired(event: str) -> bool:
-        return any(
-            group.get("matcher") == "*"
-            and any("core/scripts/presence-tick.sh" in h.get("command", "")
-                    for h in group.get("hooks", []))
-            for group in settings["hooks"].get(event, []))
+    def runs(command: str, event: str, tool: str, aliases: bool) -> bool:
+        return any(command in h["command"]
+                   for h in hook_registry.select_children(settings, event, tool, aliases=aliases))
 
-    assert wired("PreToolUse"), "presence-tick.sh must run on PreToolUse '*'"
-    assert wired("PostToolUse"), "presence-tick.sh must run on PostToolUse '*'"
+    tools = ("Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "Task", "NotebookEdit", "WebFetch",
+             "Skill", "BashOutput", "mcp__srv__tool", "deep_think")
+    for aliases in (False, True):  # Claude Code tests the wire name; the Zak-Code harness also its aliases
+        for tool in tools:
+            assert runs("core/scripts/presence-tick.sh", "PreToolUse", tool, aliases), \
+                f"presence-tick.sh must run on PreToolUse for {tool} (aliases={aliases})"
+        for tool in ("Bash",) + tools:
+            assert runs("core/scripts/presence-tick.sh", "PostToolUse", tool, aliases), \
+                f"presence-tick.sh must run on PostToolUse for {tool} (aliases={aliases})"
+        assert not runs("core/scripts/presence-tick.sh", "PreToolUse", "Bash", aliases), \
+            f"a Bash start is the Bash hook's: do not spawn presence-tick.sh for it (aliases={aliases})"
+        assert runs("core/scripts/bash-agent-inject.sh", "PreToolUse", "Bash", aliases), \
+            "the premise of leaving Bash out: bash-agent-inject.sh must tick a Bash start"

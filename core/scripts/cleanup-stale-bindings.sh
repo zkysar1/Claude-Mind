@@ -38,6 +38,12 @@
 # core/logs/stale-session-sweep.log. Both callers discard this script's
 # output, so that log is the record.
 #
+# CALLER (): the log and the receipt say WHO swept, not only whom. A
+# caller states itself in CLEANUP_STALE_CALLER (its file name) and
+# CLEANUP_STALE_CALLER_SID (the session whose hook it is). Both real callers
+# do; one that does not reads `unknown`, and is not guessed from the process
+# tree, which a hook runner reshapes.
+#
 # OBSERVER-MODE NOTE: assistant/reader sessions write neither
 # running-session-id (signal 2) nor a runner heartbeat (signal 3), so for
 # them signal 1 (no file in the session dir changed in 24h) is the only
@@ -295,11 +301,22 @@ _STALE_LOG="$PROJECT_ROOT/core/logs/stale-session-sweep.log"
 _STALE_RECEIPT="RECEIPT.stale-session-sweep.txt"
 _STALE_KEEP_DAYS=7
 
+# WHO swept (). The receipt's `sid:` is the SWEPT session's, and both
+# callers discard this script's output, so a sweep of a live session could not
+# say whose hook ran it. Cut to a log-safe charset: the values reach a
+# line-oriented log and a receipt.
+_STALE_CALLER="${CLEANUP_STALE_CALLER:-unknown}"
+_STALE_CALLER="${_STALE_CALLER//[^A-Za-z0-9._-]/_}"
+_STALE_CALLER_SID="${CLEANUP_STALE_CALLER_SID:-unknown}"
+_STALE_CALLER_SID="${_STALE_CALLER_SID//[^A-Za-z0-9._-]/_}"
+
 # Both callers discard this script's stdout and stderr (see the inert flag
-# below), so this log is the only record a reader can check.
+# below), so this log is the only record a reader can check. Every line ends
+# with the caller, the moved line included.
 _stale_log() {
     mkdir -p "$PROJECT_ROOT/core/logs" 2>/dev/null
-    printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" >> "$_STALE_LOG" 2>/dev/null || true
+    printf '%s %s [by %s, session %s]\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" \
+        "$_STALE_CALLER" "$_STALE_CALLER_SID" >> "$_STALE_LOG" 2>/dev/null || true
 }
 
 # Move session dir $2 (agent $1, SID $3) to the quarantine. Returns non-zero,
@@ -316,11 +333,14 @@ _quarantine_session_dir() {
         printf 'what: a session dir moved aside by cleanup-stale-bindings.sh (g-115-12044)\n'
         printf 'when: %s\nagent: %s\nsid: %s\nfrom: %s\nto: %s\n' \
             "$(date +%Y-%m-%dT%H:%M:%S)" "$_BA" "$_SID" "$_SD" "$_TO"
+        printf 'swept by: %s, session %s\n' "$_STALE_CALLER" "$_STALE_CALLER_SID"
         printf 'why: no file in it changed for 24h, running-session-id does not name it, and the runner heartbeat is stale or absent\n'
         printf 'deleted: %s days after the move, by the same sweep, which first logs every RECEIPT in it, with size and sha256, to %s\n' \
             "$_STALE_KEEP_DAYS" "$_STALE_LOG"
         printf 'restore: only while the session is still open: mv "%s" "%s", then delete this file. An ended session put back there is moved aside again by the next sweep.\n' \
             "$_TO" "$_SD"
+        printf 'restore, worker Body: if its body_state now reads closed-stale (the sweep stamped it in the manifest and in the carrier body-heartbeat-%s.json, and the mv does not undo that), also run: bash core/scripts/body-manifest.sh set-state --sid %s --agent %s active\n' \
+            "$_SID" "$_SID" "$_BA"
         printf 'files: %s\n' "$_N"
         (cd "$_SD" && find . -type f ! -path "./$_STALE_RECEIPT") | sed 's|^\./|  |'
     } > "$_SD/$_STALE_RECEIPT" 2>/dev/null; then

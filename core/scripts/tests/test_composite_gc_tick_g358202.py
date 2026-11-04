@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -580,6 +581,25 @@ def runner_line(verdict, anomalies=(), deleted=(), apply=False):
     return json.dumps(R.summary(res), sort_keys=True)
 
 
+def refused_line(reason):
+    """The runner's own final line for an apply the backend declined (), made by its own `_collect` over a backend that
+    refuses, so the wording the tick keys its de-duplication on is the wording the runner really prints."""
+    comp = R.comp
+
+    class Refusing:
+        def composite_gc_apply(self, path, ledger, now, **kw):
+            return comp.GcApplied(reason, None, {}, None, [], [], {})
+
+        def composite_gc_enumerate(self, path, ledger, now, **kw):
+            return comp.GcEnumeration(comp.GcPlan([], {}, [], [], {"listed": 3}), '"etag"', {})
+
+    res = R._new_result(True, 1_760_000_000.0)
+    R._collect(Refusing(), Path("/x/world/aspirations.jsonl"), res, {}, True, apply=True, now=1_760_000_000.0,
+               grace_s=comp.GC_GRACE_S, max_delete=comp.GC_MAX_DELETE, sleep=lambda s: None)
+    res["post"] = R.build_post(res)
+    return json.dumps(R.summary(res), sort_keys=True)
+
+
 ANOMALY = ["state-write-failed: boom"]
 
 
@@ -702,6 +722,25 @@ def test_a_clean_completed_pass_ends_the_episode(tmp_path):
     assert not box.post_state.exists()
     assert "composite-gc route: clean pass, the episode is over" in box.log_text()
     _again(box, line, 1)
+    assert len(box.posts()) == 2, "a recurrence after a clean pass is a new episode"
+
+
+def test_a_declined_apply_is_posted_once_per_episode_whichever_reason_the_backend_gives(tmp_path):
+    """: the runner used to say nothing when the backend declined its apply, so a box without the delete flag spent the
+    fleet's cadence stamp unseen. Now its line carries an anomaly and the tick posts it: once per box and episode, the two
+    reasons being one condition (the key is the lead phrase, and what follows the first colon or parenthesis is not part of it)."""
+    box = Box(tmp_path)
+    _again(box, refused_line("gc-not-enabled"), 1)
+    _again(box, refused_line("grace-below-floor"), 1)
+    posts = box.posts()
+    assert len(posts) == 1, posts
+    argv, body = posts[0]
+    assert argv == ["--channel", "coordination", "--type", "escalation", "--tags", "composite-gc,anomaly"], argv
+    named = "- apply refused: gc-not-enabled (OWNCLOUD_COMPOSITE_GC does not name this environment on this box; host %s); " % socket.gethostname()
+    assert named in body, "the post names the reason and the box that was declined"
+    _again(box, runner_line("applied", apply=True), 0)  # the box is licensed again: a clean completed pass ends the episode
+    assert not box.post_state.exists()
+    _again(box, refused_line("gc-not-enabled"), 1)
     assert len(box.posts()) == 2, "a recurrence after a clean pass is a new episode"
 
 

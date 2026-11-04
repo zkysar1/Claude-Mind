@@ -103,12 +103,6 @@ for _stream in (sys.stdout, sys.stderr):
 
 from storage_backend import get_backend
 
-# The verdict lines below carry U+2014. On a stdout that cannot encode it (an
-# ASCII or cp932 locale; nothing here sets PYTHONUTF8) a strict print raised
-# inside head's probe and turned a match into rc 4 (). Escape what
-# the stream cannot carry; a UTF-8 stdout prints exactly as before.
-sys.stdout.reconfigure(errors="backslashreplace")
-
 sub = os.environ["BC_SUB"]
 raw = os.environ["BC_PATH"]
 fresh = os.environ.get("BC_FRESH", "1") == "1"
@@ -198,6 +192,15 @@ elif sub == "list":
     for n in names:
         print(n)
 elif sub == "head":
+    # head's verdict lines carry U+2014. On a strict stdout that cannot encode it
+    # (an ASCII or cp932 locale; nothing here sets PYTHONUTF8) a print raised
+    # inside the probe and turned a match into rc 4 (), so a strict
+    # stream escapes what it cannot carry. head only: list prints names a caller
+    # consumes, and an escaped name is a different name, so list still fails
+    # loudly. A closed stdout (None) and a lenient handler (UTF-8 mode's
+    # surrogateescape) are left as they were.
+    if hasattr(sys.stdout, "reconfigure") and sys.stdout.errors == "strict":
+        sys.stdout.reconfigure(errors="backslashreplace")
     st = b.stat(resolved)
     print(f"backend:  {b.name}")
     print(f"path:     {resolved}")

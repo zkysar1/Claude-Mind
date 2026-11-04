@@ -28,10 +28,23 @@ Everything before the fast-forward writes only unreferenced objects (trees, one 
 the fast-forward is the one move, and git refuses it when it would overwrite an
 uncommitted change. A held path is never touched in the working tree, so a dirty queue
 ledger does not block the merge the way it blocks a plain `--merge`.
+
+The per-path report is printed BEFORE the commit (run_hold hands each line to `emit` as
+soon as the report is built, so a human reading the terminal sees what is about to be
+held back while HEAD has not moved yet), and it is printed on a refusal too.
+
+--wanted P (repeatable) names the files the landing may change (exact paths, not
+directories). With it, the tree that would be committed is compared with HEAD, and any
+path that differs and is not wanted refuses the landing (`outside-wanted`) with nothing
+changed. Without it nothing is restricted, as before. A path both held and wanted is
+refused (`wanted-is-held`): the pin would win, and the operator would believe the tip's
+copy had landed. A wanted path the landing leaves unchanged is reported, not refused; the
+check that matters is the other direction, so a mistyped wanted path can never let a
+change through.
 Rationale (WHY plumbing, why queue ledgers, what is not handled): core/config/rationale/worker-ref-drain-hold-route.md
 
 CLI (used by worker-ref-consume.sh --merge <ref> --hold):
-    hold --repo R --ref REF [--audited-tip SHA] [--hold-path P]... [--dry-run] [--json]
+    hold --repo R --ref REF [--audited-tip SHA] [--hold-path P]... [--wanted P]... [--dry-run] [--json]
 Exit: 0 landed, already merged, or dry-run done | 3 REFUSED, nothing changed |
 4 landed but an assertion failed (HEAD moved: read the message) | 2 usage.
 """
@@ -334,9 +347,51 @@ def check_landed(repo, pre, tip, commit, held_tree, merged_tree, held_paths):
     return bad
 
 
-def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False):
+def held_lines(held):
+    return ["  held %s: %s" % (r["path"], r["report"]) for r in held]
+
+
+def wanted_lines(rows):
+    out = []
+    for r in rows:
+        if not r["changed"]:
+            what = "unchanged: the landing leaves HEAD's copy as it is"
+        elif r["matches_tip"]:
+            what = "the result is the tip's copy, byte for byte"
+        else:
+            what = "the result BLENDS the tip's edits with HEAD's own: it is not the tip's copy"
+        out.append("  wanted %s: %s" % (r["path"], what))
+    return out
+
+
+def wanted_rows(repo, tip, held_tree, wanted, moved):
+    """-> (rows, "") or (None, why): for each wanted path, whether the landing changes it and,
+    when it does, whether the result is the tip's copy (same mode and blob) or a blend."""
+    changed = sorted(p for p in wanted if p in moved)
+    ours, theirs = {}, {}
+    if changed:
+        ours, why = ls_tree(repo, held_tree, *changed)
+        if ours is None:
+            return None, why
+        theirs, why = ls_tree(repo, tip, *changed)
+        if theirs is None:
+            return None, why
+    rows = []
+    for p in sorted(wanted):
+        if p not in moved:
+            rows.append({"path": p, "changed": False, "matches_tip": None})
+            continue
+        o, t = ours.get(p), theirs.get(p)
+        same = (o is None and t is None) or (o is not None and t is not None and o[0] == t[0] and o[2] == t[2])
+        rows.append({"path": p, "changed": True, "matches_tip": same})
+    return rows, ""
+
+
+def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False, wanted=None, emit=None):
     """Land `ref` with its queue ledgers held, or say why not. Never raises on a git
-    failure: it lands in a REFUSED result with nothing changed."""
+    failure: it lands in a REFUSED result with nothing changed. `wanted` (None = no
+    restriction) is the set of files the landing may change; `emit(line)` is called with the
+    per-path report lines before any commit is made."""
     tip = rev_commit(repo, ref)
     if tip is None:
         return _refuse("ref-unresolved", "%s does not resolve to a commit in this repository" % ref)
@@ -375,6 +430,19 @@ def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False):
     held, why = held_set(repo, pre, extra_paths)
     if held is None:
         return _refuse("held-set-unreadable", why, pre=pre, tip=tip)
+    wanted_set = None
+    if wanted is not None:
+        wanted_set = set()
+        for raw in wanted:
+            p = clean_path(raw)
+            if p is None:
+                return _refuse("wanted-invalid", "--wanted %r is not a path inside the repository" % raw, pre=pre, tip=tip)
+            wanted_set.add(p)
+        both = sorted(wanted_set & set(held))
+        if both:
+            return _refuse("wanted-is-held", "%s is held at HEAD's blob (a queue ledger or a --hold-path), so the tip's "
+                           "copy cannot land and the path cannot be a wanted change: drop it from --wanted" % _cap(both),
+                           pre=pre, tip=tip)
     merged_rows, why = ls_tree(repo, merged, *sorted(held)) if held else ({}, "")
     if merged_rows is None:
         return _refuse("merge-tree-unreadable", why, pre=pre, tip=tip)
@@ -401,16 +469,39 @@ def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False):
                     row["compare"] = cmp_
                     row["report"] = render_report(cmp_)
         report.append(row)
+    if emit:
+        for line in held_lines(report):
+            emit(line)
+    seen = bool(emit)
     held_tree, why = build_held_tree(repo, merged, entries)
     if held_tree is None:
-        return _refuse("held-tree-failed", why, pre=pre, tip=tip, merged_tree=merged, held=report)
+        return _refuse("held-tree-failed", why, pre=pre, tip=tip, merged_tree=merged, held=report, emitted=seen)
     moved, why = changed_paths(repo, merged, held_tree)
     held_names = {e[0] for e in entries}
     if moved is None or [p for p in moved if p not in held_names]:
         return _refuse("held-tree-wrong", "the held tree differs from the plain merge result outside the held set "
                        "(%s): nothing was committed" % (why or _cap([p for p in moved if p not in held_names])),
-                       pre=pre, tip=tip, merged_tree=merged, held=report)
-    base = {"pre": pre, "tip": tip, "merged_tree": merged, "held_tree": held_tree, "held": report, "failures": []}
+                       pre=pre, tip=tip, merged_tree=merged, held=report, emitted=seen)
+    rows = []
+    if wanted_set is not None:
+        from_head, why = changed_paths(repo, pre, held_tree)
+        if from_head is None:
+            return _refuse("wanted-unverifiable", "could not compare the tree to commit with HEAD (%s): nothing was "
+                           "committed" % why, pre=pre, tip=tip, merged_tree=merged, held=report, emitted=seen)
+        outside = [p for p in from_head if p not in wanted_set]
+        if outside:
+            return _refuse("outside-wanted", "the landing would change %d path(s) that are not in --wanted: %s. Add the "
+                           "ones that belong, or leave the tip unmerged" % (len(outside), _cap(outside)),
+                           pre=pre, tip=tip, merged_tree=merged, held=report, emitted=seen)
+        rows, why = wanted_rows(repo, tip, held_tree, wanted_set, set(from_head))
+        if rows is None:
+            return _refuse("wanted-unverifiable", "could not read the wanted paths (%s): nothing was committed" % why,
+                           pre=pre, tip=tip, merged_tree=merged, held=report, emitted=seen)
+        if emit:
+            for line in wanted_lines(rows):
+                emit(line)
+    base = {"pre": pre, "tip": tip, "merged_tree": merged, "held_tree": held_tree, "held": report, "failures": [],
+            "wanted": rows, "emitted": seen}
     if dry_run:
         return dict(base, verdict="WOULD LAND", head=pre,
                     text="dry run: the tree is built, no commit was made and HEAD did not move")
@@ -439,8 +530,8 @@ def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False):
 
 def render(res):
     out = []
-    for r in res.get("held", []):
-        out.append("  held %s: %s" % (r["path"], r["report"]))
+    if not res.get("emitted"):
+        out += held_lines(res.get("held", [])) + wanted_lines(res.get("wanted", []))
     if res["verdict"] == "REFUSED":
         out.append("drain hold REFUSED (%s): %s. Nothing was changed." % (res["code"], res["text"]))
     elif res["verdict"] == "ALREADY MERGED":
@@ -470,11 +561,13 @@ def main(argv=None):
     p.add_argument("--ref", required=True)
     p.add_argument("--audited-tip")
     p.add_argument("--hold-path", action="append", default=[])
+    p.add_argument("--wanted", action="append", default=None)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     res = run_hold(args.repo, args.ref, audited_tip=args.audited_tip, extra_paths=args.hold_path,
-                   dry_run=args.dry_run)
+                   dry_run=args.dry_run, wanted=args.wanted,
+                   emit=None if args.json else lambda line: print(line, flush=True))
     print(json.dumps(res, sort_keys=True) if args.json else "\n".join(render(res)))
     return exit_code(res)
 
