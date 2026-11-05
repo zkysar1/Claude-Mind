@@ -327,3 +327,154 @@ def test_runner_exception_does_not_propagate(capsys):
     finally:
         bat.run = real_run
         sys.argv = argv_backup
+
+
+# --------------------------------------------------------------------------
+# content fingerprints for the unchanged-since ledger ()
+# --------------------------------------------------------------------------
+# A finding carries `fp`, the hash of everything its lane reported minus keys that move
+# on every run of an unchanged lane. iteration-open prints a finding whose fp still
+# matches a recorded disposition as one UNCHANGED row, so the error to pin is the one
+# that hides a CHANGED finding: an equal count over different members, and a lane that
+# ignores the key its own finding is read from.
+
+def _dependency(candidates, scanned=20, age=36.0, prose=316):
+    return {"candidates": candidates, "escalated": [], "needs_user_notification": [],
+            "failed": [], "scanned": scanned, "prose_only_dependencies": {"count": prose},
+            "skipped_below_threshold": [{"goal_id": "g-9-9", "age_hours": age}],
+            "skipped_cooldown": []}
+
+
+def _dependency_run(capsys, **kw):
+    p = _clean_payloads()
+    p["dependency-timeout-check.sh"] = _dependency(**kw)
+    return _report(capsys, lane_runner=make_runner(p))["findings"][0]
+
+
+def test_a_finding_carries_a_fingerprint_that_is_stable_for_an_identical_payload(capsys):
+    first = _dependency_run(capsys, candidates=[{"goal_id": "g-1-1", "age_hours": 40.0}])
+    assert first["fp"] and len(first["fp"]) == 16
+    assert _dependency_run(capsys, candidates=[{"goal_id": "g-1-1", "age_hours": 40.0}])["fp"] \
+        == first["fp"]
+
+
+def test_the_fingerprint_moves_with_the_members_behind_an_equal_count(capsys):
+    """candidates=1 both times: the case a count-only detail line cannot tell apart."""
+    one = _dependency_run(capsys, candidates=[{"goal_id": "g-1-1"}])
+    other = _dependency_run(capsys, candidates=[{"goal_id": "g-2-2"}])
+    assert one["detail"] == other["detail"] == ["candidates=1"]
+    assert one["fp"] != other["fp"]
+
+
+def test_ages_and_the_lanes_scope_counters_do_not_move_the_fingerprint(capsys):
+    """Everything that differs below is clock or scan volume: two goals aged an hour and a
+    half, a larger scan, a larger prose-only tally. None is the lane's state."""
+    a = _dependency_run(capsys, candidates=[{"goal_id": "g-1-1", "age_hours": 40.0}],
+                        scanned=20, age=36.0, prose=316)
+    b = _dependency_run(capsys, candidates=[{"goal_id": "g-1-1", "age_hours": 41.5}],
+                        scanned=21, age=37.5, prose=317)
+    assert a["fp"] == b["fp"]
+
+
+def test_a_key_nobody_listed_still_moves_the_fingerprint(capsys):
+    """`fp_ignore` is a deny-list on purpose: forgetting a key makes a finding print in
+    full (the old behaviour), never hide."""
+    p = _clean_payloads()
+    p["dependency-timeout-check.sh"] = dict(_dependency([{"goal_id": "g-1-1"}]), unlisted=1)
+    a = _report(capsys, lane_runner=make_runner(p))["findings"][0]["fp"]
+    p["dependency-timeout-check.sh"] = dict(_dependency([{"goal_id": "g-1-1"}]), unlisted=2)
+    assert _report(capsys, lane_runner=make_runner(p))["findings"][0]["fp"] != a
+
+
+def test_a_lane_never_ignores_a_key_its_own_finding_is_read_from():
+    """Ignoring the key that DEFINES a finding would collapse a finding whose defining
+    value changed -- the one error the ledger exists to avoid. Structural, so a future
+    `fp_ignore` edit cannot reintroduce it without failing here."""
+    for lane in bat.LANES:
+        ignored = lane.get("fp_ignore", ())
+        assert isinstance(ignored, tuple) and all(isinstance(k, str) and k for k in ignored), \
+            lane["name"]
+        finds = lane["finds"]
+        defining = {k for spec in ("counts", "lists", "false", "ids") for k in finds.get(spec, ())}
+        defining.add("failed")
+        assert not defining & set(ignored), (lane["name"], sorted(defining & set(ignored)))
+
+
+def _user_blocker(waiting=("g-1-1", "g-2-2"), actions=None, due=False, hours_since=18.8,
+                  stalled_open_hours=16.1, stalled_moved=False, delivery_ok=None):
+    """The shape user-blocker-escalation-check printed on the probe box, trimmed."""
+    results = [{"goal_id": g, "age_hours": 80.0, "age_field": "created_at",
+                "aspiration_id": "asp-1", "shape": "agent-user",
+                "action": (actions or {}).get(g, "would_wait")} for g in waiting]
+    return {
+        "agent": "alpha", "now": "2026-11-04T13:05:34", "cadence_hours": 72.0,
+        "stalled_detector_findings": [{"finding_id": "g-3-3", "subject_id": "g-4-4",
+                                       "status": "pending", "open_hours": stalled_open_hours,
+                                       "stamp_moved": stalled_moved}],
+        "schedule": {"due": due, "reason": "within_cadence", "read_ok": True,
+                     "hours_since_last_digest": hours_since,
+                     "hours_until_next": round(72.0 - hours_since, 1)},
+        "dry_run": True, "predicate_loaded": True,
+        "population": {"user_participant": len(waiting), "human_blocked_defer": 34,
+                       "human_blocked_only": 5, "human_blocked_predicate_loaded": True,
+                       "owner_decided_predicate_loaded": True},
+        "scanned": len(waiting) + 5, "eligible": len(waiting), "applied": 0, "all_clear": False,
+        "delivery": {"attempted": False, "shape": None, "ok": delivery_ok, "detail": None,
+                     "board": None, "board_ok": None},
+        "skipped": {"deliberate": 1, "owner_decided": 3}, "owner_decided_parks": [],
+        "unknown_age": 0, "results": results,
+    }
+
+
+def _user_blocker_fp(capsys, **kw):
+    p = _clean_payloads()
+    p["user-blocker-escalation-check.sh"] = _user_blocker(**kw)
+    return _report(capsys, lane_runner=make_runner(p))["findings"][0]["fp"]
+
+
+def test_a_goal_joining_the_waiting_list_and_the_clock_do_not_move_the_user_blocker_fingerprint(
+        capsys):
+    """Measured over 31 minutes on a lane whose verdict never changed ('not due, within
+    cadence, every goal would wait'): one more goal routed to the user, three population
+    counters, the scan size, both of the schedule's hour counters and every stall finding's
+    open_hours all moved. The finding is `all_clear == False`; this is not a change to it."""
+    base = _user_blocker_fp(capsys)
+    assert base == _user_blocker_fp(
+        capsys, waiting=("g-1-1", "g-2-2", "g-9-9"), hours_since=19.3, stalled_open_hours=16.6)
+
+
+def test_a_digest_falling_due_or_a_goal_changing_action_moves_the_user_blocker_fingerprint(capsys):
+    """The other half: everything the view keeps is a decision. A reducer who dispositioned
+    'not due' must see the entry where it IS due, where a goal would escalate or failed to,
+    where delivery went wrong, or where a stall finding changed."""
+    base = _user_blocker_fp(capsys)
+    assert _user_blocker_fp(capsys, due=True) != base
+    assert _user_blocker_fp(capsys, actions={"g-1-1": "would_escalate"}) != base
+    assert _user_blocker_fp(capsys, actions={"g-1-1": "failed"}) != base
+    assert _user_blocker_fp(capsys, delivery_ok=False) != base
+    assert _user_blocker_fp(capsys, stalled_moved=True) != base
+
+
+def test_the_user_blocker_view_reduces_the_list_to_its_actions_and_returns_odd_shapes_whole():
+    assert bat._user_blocker_fp_view(
+        {"x": 1, "results": [{"action": "would_wait"}, {"action": "would_wait"},
+                             {"action": "failed"}, "odd"]}
+    ) == {"x": 1, "results": ["?", "failed", "would_wait"]}
+    for odd in ({"results": "not-a-list"}, {}, [], None, "text"):
+        assert bat._user_blocker_fp_view(odd) is odd, odd
+
+
+def test_a_lane_view_is_callable_when_present():
+    for lane in bat.LANES:
+        assert lane.get("fp_view") is None or callable(lane["fp_view"]), lane["name"]
+
+
+def test_a_finding_prints_unfingerprinted_when_the_ledger_helper_cannot_load(capsys, monkeypatch):
+    """Fail-open, and visibly so downstream: no fingerprint means no collapse, which is
+    exactly the behaviour that existed before the ledger."""
+    monkeypatch.setitem(sys.modules, "finding_ledger", None)   # `import finding_ledger` raises
+    p = _clean_payloads()
+    p["inbox-alert-age-check.sh"] = {"candidate_count": 4, "failed": []}
+    r = _report(capsys, lane_runner=make_runner(p))
+    assert [f["name"] for f in r["findings"]] == ["inbox-alert-age-check"]
+    assert "fp" not in r["findings"][0]

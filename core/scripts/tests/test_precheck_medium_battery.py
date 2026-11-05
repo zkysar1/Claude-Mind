@@ -545,3 +545,142 @@ def test_the_override_covers_the_worst_measured_standalone_run():
     the lane), and it is inert against the 180 s stage cap, which stays the
     outer guard on entry time (that half is relayed, not fixed here)."""
     assert mb._LANE_TIMEOUT_OVERRIDE_S[_OVERRIDDEN] > _WORST_MEASURED_STANDALONE_S
+
+
+# ── content fingerprints for the unchanged-since ledger () ───────
+# A finding carries `fp`, the hash of everything its lane reported minus keys that move
+# on every run of an unchanged lane. The pins target the error that hides a CHANGED
+# finding, and the two lane families that were measured to drift without changing.
+
+def _medium_findings(payloads):
+    """{finding name: finding} for one run where `payloads` maps lane script -> payload."""
+    def runner(argv, timeout):
+        if argv[0].endswith("budget-meter.sh"):
+            return 0, "run", None
+        return 0, json.dumps(payloads.get(argv[0], {})), None
+
+    rep = {}
+    mb._emit = lambda r, j: rep.update(r)
+    mb.run(as_json=True, apply=False, lane_runner=runner)
+    return {f["name"]: f for f in rep["findings"]}
+
+
+def _precondition(reason, goal="g-9-9", scanned=4270):
+    return {"would_clear": [], "cleared": 0, "scanned": scanned, "skipped_free_form": 10,
+            "uncovered_gate_goals": [goal],
+            "details": [{"goal_id": "g-7-7", "action": "still-blocked", "age_hours": 12.0,
+                         "failing_predicates": [{"id": "pc-x", "type": "exit",
+                                                 "reason": reason}]}]}
+
+
+def test_a_predicate_reason_that_gains_a_cache_suffix_does_not_move_the_fingerprint():
+    """Measured: `failing_predicates[].reason` read "exit 2" and then "exit 2 (cached from
+    <ts>, ttl 60m)" two minutes apart on an unchanged lane. The goal ids and predicate ids
+    beside it still move the fingerprint."""
+    key, script = "precondition-defer-recheck", "precondition-defer-recheck.sh"
+    plain = _medium_findings({script: _precondition("exit 2")})[key]
+    cached = _medium_findings({script: _precondition(
+        "exit 2 (cached from 2026-11-04T13:06:25, ttl 60m)", scanned=4271)})[key]
+    assert plain["fp"] == cached["fp"]
+    other = _medium_findings({script: _precondition("exit 2", goal="g-8-8")})[key]
+    assert other["fp"] != plain["fp"]
+
+
+def _starved(age, goal="g-1-4", examined=124):
+    return {"file_failures": 0, "deduped": 0, "filed": [], "multiplier": 3.0,
+            "stats": {"examined": examined},
+            "starved": [{"goal_id": goal, "aspiration_id": "asp-1", "age_hours": age,
+                         "interval_hours": 24.0, "basis_hours": 64.04,
+                         "ratio": round(age / 64.04, 2),
+                         "declared_ratio": round(age / 24.0, 2),
+                         "selector_excess_ratio": round(age / 24.0 - 1, 2),
+                         "anchor": "2026-10-16T14:30:17"}]}
+
+
+def test_starved_ratios_that_grow_with_the_clock_do_not_move_the_fingerprint():
+    """Measured: ratio = age_hours / basis_hours (454.6 / 64.04 = 7.1), declared_ratio =
+    age_hours / interval_hours, selector_excess_ratio = declared_ratio - 1. All three are
+    the age again, so they move every hour with the goal unchanged."""
+    key, script = "recurring-starvation-check", "recurring-starvation-check.sh"
+    a = _medium_findings({script: _starved(454.6)})[key]
+    b = _medium_findings({script: _starved(463.9, examined=125)})[key]
+    assert a["fp"] == b["fp"]
+    assert _medium_findings({script: _starved(454.6, goal="g-2-2")})[key]["fp"] != a["fp"]
+
+
+def test_the_working_set_and_its_counters_do_not_move_the_precondition_fingerprint_a_new_clearable_goal_does():
+    """Measured over 31 minutes: `details` (the per-goal working set the lane's own comment
+    keeps out of what counts as a finding), `eligible` and `evaluated` each grew by one goal.
+    `would_clear` gaining a goal is the lane having something new to say."""
+    key, script = "precondition-defer-recheck", "precondition-defer-recheck.sh"
+    base = dict(_precondition("exit 2"), eligible=42, evaluated=32)
+    grown = dict(base, eligible=43, evaluated=33, details=base["details"] + [
+        {"goal_id": "g-8-8", "action": "still-blocked", "age_hours": 1.0}])
+    fp = lambda payload: _medium_findings({script: payload})[key]["fp"]   # noqa: E731
+    assert fp(grown) == fp(base)
+    assert fp(dict(grown, would_clear=["g-353-44"])) != fp(base)
+
+
+def test_precheck_eval_is_never_fingerprinted_so_a_mandated_flag_cannot_read_as_settled():
+    """guard-7335: `temp-pressure:temp_drain_stalled` means invoke /drain-temp THIS iteration
+    and renders as the same `flags=N` a report-only flag does. A no-op recorded against it
+    would read as settled on the entries after, so the lane files no fingerprint at all and
+    its finding prints in full every entry -- the behaviour before the ledger. What would
+    change this is g-115-7285 classifying the flags into those that hold and those that
+    call for action."""
+    got = _medium_findings({"precheck-eval.sh": {"flags": ["temp-pressure:temp_drain_stalled"],
+                                                 "results": {}}})
+    assert list(got) == ["precheck-eval"], "the finding itself still fires"
+    assert "fp" not in got["precheck-eval"]
+
+
+def test_an_opt_out_is_a_sentence_and_carries_no_dead_fingerprint_config():
+    """`fp_off` is the only record of the choice, so it must say why; a lane that opts out
+    has no use for a view or an ignore list, and one left behind would read as live."""
+    opted = [lane for lane in mb.LANES if "fp_off" in lane]
+    assert [lane["name"] for lane in opted] == ["precheck-eval"]
+    for lane in opted:
+        assert isinstance(lane["fp_off"], str) and len(lane["fp_off"].split()) >= 5, lane["name"]
+        assert "fp_view" not in lane and "fp_ignore" not in lane, lane["name"]
+
+
+def test_a_lane_view_is_callable_when_present():
+    for lane in mb.LANES:
+        assert lane.get("fp_view") is None or callable(lane["fp_view"]), lane["name"]
+
+
+def test_each_variant_of_a_lane_is_fingerprinted_under_its_own_name():
+    def runner(argv, timeout):
+        if argv[0].endswith("budget-meter.sh"):
+            return 0, "run", None
+        if argv[0] == "aspirations-recover-recurring.sh":
+            src = argv[argv.index("--source") + 1]
+            return 0, json.dumps({"recovered": 1, "goals": [{"goal_id": "g-%s" % src}]}), None
+        return 0, "{}", None
+
+    rep = {}
+    mb._emit = lambda r, j: rep.update(r)
+    mb.run(as_json=True, apply=False, lane_runner=runner)
+    got = {f["name"]: f.get("fp") for f in rep["findings"]}
+    assert set(got) == {"aspirations-recover-recurring --source world",
+                        "aspirations-recover-recurring --source agent"}
+    assert all(got.values()) and len(set(got.values())) == 2
+
+
+def test_a_lane_never_ignores_a_key_its_own_finding_is_read_from():
+    """Ignoring the key that DEFINES a finding would collapse a finding whose defining
+    value changed -- the one error the ledger exists to avoid."""
+    for lane in mb.LANES:
+        ignored = lane.get("fp_ignore", ())
+        assert isinstance(ignored, tuple) and all(isinstance(k, str) and k for k in ignored), \
+            lane["name"]
+        finds = lane["finds"]
+        defining = {k for spec in ("counts", "lists", "false", "ids") for k in finds.get(spec, ())}
+        defining.add("failed")
+        assert not defining & set(ignored), (lane["name"], sorted(defining & set(ignored)))
+
+
+def test_a_finding_prints_unfingerprinted_when_the_ledger_helper_cannot_load(monkeypatch):
+    monkeypatch.setitem(sys.modules, "finding_ledger", None)   # `import finding_ledger` raises
+    got = _medium_findings({"precondition-defer-recheck.sh": _precondition("exit 2")})
+    assert list(got) == ["precondition-defer-recheck"] and "fp" not in got["precondition-defer-recheck"]

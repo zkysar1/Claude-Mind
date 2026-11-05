@@ -228,6 +228,15 @@ LANES = (
         # candidate_tier is OFF.
         "apply_flag": True,
         "finds": {"counts": (), "lists": ("flags",), "false": ()},
+        # : NEVER fingerprinted, which is the pre-ledger behaviour (the finding
+        # prints in full every entry). Its `flags` carry per-flag mandated actions
+        # (`temp-pressure:temp_drain_stalled` = invoke /drain-temp THIS iteration) and a
+        # mandatory flag renders byte-identically to a report-only one, so a no-op
+        # disposition made once would read as settled on the entries after it -- the
+        # measured failure of guard-7335. What would change this is  classifying
+        # the flags into ones that hold and ones that call for action.
+        "fp_off": "flags can mandate an action that renders like a report-only one "
+                  "(guard-7335); collapse waits for g-115-7285's flag classification",
     },
     {
         "name": "blocker-recheck",
@@ -274,6 +283,16 @@ LANES = (
         # glance ().
         "finds": {"counts": ("cleared",), "lists": ("would_clear",),
                   "ids": ("uncovered_gate_goals",), "false": ()},
+        # . `reason` is a failing predicate's own text and gains a "(cached
+        # from <ts>, ttl N m)" suffix on a re-read, so it moves with the cache and not
+        # the world; `scanned` / `skipped_free_form` count populations the payload does
+        # not list. `details` is the per-goal working set the comment above already
+        # keeps out of what counts as a finding, and `eligible` / `evaluated` count it:
+        # all three moved over 31 minutes while only `would_clear` changed what the lane
+        # had to say. The finding (`would_clear`, `cleared`, `uncovered_gate_goals`)
+        # stays in the fingerprint with its members.
+        "fp_ignore": ("reason", "scanned", "skipped_free_form", "details", "eligible",
+                      "evaluated"),
     },
     {
         # Sits beside defer-recheck deliberately: it reports the population
@@ -289,6 +308,11 @@ LANES = (
         "script": "defer-citation-parity-check.sh",
         "apply_flag": False,   # report-only BY DESIGN — none may be added
         "finds": {"counts": ("flagged",), "lists": (), "false": ()},
+        # . The four counters measure the corpus scanned and move whenever a
+        # defer is written or cleared anywhere; the flagged goals (`no_capture`,
+        # `partial_capture`) are enumerated and stay in the fingerprint.
+        "fp_ignore": ("goals_scanned", "defers_total", "defers_naming_an_id",
+                      "defers_asserting_a_dependency"),
     },
     {
         # The OTHER population precondition-defer-recheck skips, and the one
@@ -335,6 +359,12 @@ LANES = (
         "extra_args": ("--output", "json"),
         "apply_flag": False,   # report-only BY DESIGN — none may be added
         "finds": {"counts": ("total_keyable",), "lists": (), "false": ()},
+        # . This lane's finding is a COUNT with no member list, so the
+        # per-lane `keyable` / `by_token` breakdown stays in the fingerprint: it is the
+        # only thing that tells a changed keyable set from an unchanged one at an equal
+        # total. The unkeyable floor moves whenever a defer is written, and is left out.
+        "fp_ignore": ("total_excluded", "total_unkeyable", "unkeyable", "unkeyable_samples",
+                      "total"),
     },
     {
         "name": "recurring-starvation-check",
@@ -352,6 +382,11 @@ LANES = (
             "lists": ("starved",),
             "false": (),
         },
+        # . `ratio`, `declared_ratio` and `selector_excess_ratio` are
+        # age_hours divided by an interval (454.6 / 64.04 = 7.1, measured), so they
+        # move with the clock exactly as the age does; `stats` counts the scan. The
+        # starved goals themselves (id, anchor, basis, interval) stay in.
+        "fp_ignore": ("stats", "ratio", "declared_ratio", "selector_excess_ratio"),
     },
 )
 
@@ -524,6 +559,23 @@ def _findings_for(lane, payload):
     return out
 
 
+def _lane_fp(lane, payload):
+    """Content fingerprint of everything this lane reported, or None ().
+
+    The import is guarded because the batteries are independently fail-open: a ledger
+    helper that cannot load costs only the fingerprint, and a finding without one
+    prints in full, exactly as it did before the ledger existed. iteration-open prints
+    how many findings carried one, so a dead helper is visible there rather than here.
+    The lane's `fp_view` narrows the payload to what defines its finding and its
+    `fp_ignore` names keys measured to move on every run of an unchanged lane.
+    """
+    try:
+        import finding_ledger
+        return finding_ledger.lane_fingerprint(lane, payload)
+    except Exception:
+        return None
+
+
 def _emit(report, as_json):
     if report.get("error"):
         # guard-424: precheck/gate scripts fail LOUD on stderr, never silent.
@@ -662,9 +714,11 @@ def run(as_json=False, apply=False, lane_runner=None) -> int:
 
             detail = _findings_for(lane, payload)
             if detail:
-                report["findings"].append(
-                    {"name": label, "phase": lane["phase"], "detail": detail}
-                )
+                item = {"name": label, "phase": lane["phase"], "detail": detail}
+                fp = _lane_fp(lane, payload)
+                if fp:
+                    item["fp"] = fp
+                report["findings"].append(item)
 
     # guard-4093: two ORTHOGONAL fields, never collapsed. A DROPPED lane is also
     # a lane we did not see, so it degrades completeness exactly as blindness

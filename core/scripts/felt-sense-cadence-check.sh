@@ -9,8 +9,9 @@
 # Parameters in: core/config/aspirations.yaml → felt_sense.*
 # State in:      <agent>/session/working-memory.yaml → last_felt_sense_checkin slot
 #
-# The skill itself (not this script) updates last_felt_sense_checkin AFTER
-# a successful fire. This script only reads state.
+# The skill itself (not this script) records the tick AFTER a successful fire.
+# This script is NOT read-only: the python it execs seeds a first-fire stamp
+# and re-baselines a stamp that sits above the live count.
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 cd "$PROJECT_ROOT"

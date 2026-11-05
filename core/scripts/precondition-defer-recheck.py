@@ -42,6 +42,14 @@ is precisely a defer the pre-fix sweep would have wrongly cleared, so the
 sweep now measures its own former error rate on every run. Fails CLOSED: an
 unrecognised reference means do not clear.
 
+TIME GATE (g-115-14202). A goal is skipped for its `deferred_until` only while
+that date is in the FUTURE (`_deferred_until.has_future_deferred_until`, the
+predicate goal-selector.py also uses). A past, absent or unparseable date is no
+structural gate: the defer text is then all that holds the goal, so the goal goes
+through the evaluation below like any other. A past date alone never clears a
+goal — every structured predicate must still pass and the uncovered-gate guard
+still applies.
+
 Dry-run by default; --apply clears via the typed daemon client
 (_rt.aspirations_update_goal), which is the live write path.
 
@@ -93,6 +101,7 @@ PROJECT_ROOT = CORE_ROOT.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
+from _deferred_until import has_future_deferred_until  # noqa: E402  ( SSOT shared with goal-selector.py and defer-recheck.py)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
 # Canonical path + fileop primitives (same SSOT as defer-recheck.py).
@@ -385,9 +394,11 @@ def main():
             continue
         if g.get("status") not in ("pending", "in-progress"):
             continue
-        if g.get("deferred_until"):
-            # Structured time gate is the authoritative scheduler signal;
-            # defer_reason is parallel narrative when deferred_until is set.
+        if has_future_deferred_until(g):
+            # A FUTURE structured time gate is the authoritative scheduler signal;
+            # defer_reason is parallel narrative until the date arrives. A PAST or
+            # unparseable date holds nothing, so the goal falls through to the
+            # predicate evaluation below ().
             continue
         age_h = _age_hours(g.get("defer_reason_set_at")
                            or g.get("started")

@@ -120,6 +120,24 @@ holds even in unbound sessions); `housekeeping-tick.py` Lane B GCs legacy
 strays. Everything that instinct would put there goes to the two columns
 above instead.
 
+### Per-session scratch is reclaimed by age, with a receipt (g-115-13702)
+
+`agents/<agent>/sessions/<SID>/scratch/` (plural) is the sanctioned home for iteration
+working files (`.claude/rules/no-scratchpad.md`), and neither mechanism above reaches it:
+`cleanup-stale-bindings.sh` removes whole dead session dirs, and Lane B sweeps the harness
+scratchpad. A LIVE session's scratch grows without bound (25 GiB measured in one, on a disk
+shared by every container on the host). `core/scripts/session-scratch-sweep.py` reclaims it.
+It is a DRY RUN by default (every top-level entry with bytes, file count, age and one verdict)
+and `--apply` is the only flag that changes anything. An entry is touched only when its newest
+mtime-or-ctime is older than `--min-age-days` (default 7), no running process holds it (a
+`/proc` scan), and it is not a symlink. When a durable store NAMES the entry (goal notes,
+experience, journals, world notes), or it holds a git checkout with uncommitted or unpushed
+work, or the citation scan could not be verified, the entry is ARCHIVED first: copied to
+`--archive-to` (an existing directory on ANOTHER device, or the run refuses), every file read
+back by sha256, and only then removed. Uncited entries are removed after `manifest.jsonl`
+records them. Each run leaves `RECEIPT.md`, `SHA256SUMS`, `manifest.jsonl` and `results.jsonl`
+in one directory. Only the invoking agent's own sessions are swept.
+
 ### Do not cite a `session/scratch/` path from a durable record
 
 A goal description, tree node, reasoning-bank entry, or convention that names a

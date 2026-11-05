@@ -20,9 +20,27 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse args -----------------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message. A slot name never
+# starts with '-', so every dash token is a flag or a typo, never a slot.
+_ACCEPTED_FLAGS="-h | --help"
+
 SLOT=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        -h|--help)
+            # BEFORE the -*) arm, for the reason given in wm-prune.sh. Help exits 0 and
+            # clears NOTHING — the old catch-all arm took `--help` as a SLOT NAME and
+            # cleared it ().
+            argv_strict_help "$(basename "$0")" "<slot>" \
+                "$_ACCEPTED_FLAGS" \
+"  This command MUTATES working memory: it clears <slot> (null for a scalar, []
+  for an array). There is no --dry-run, so --help is the only probe that clears
+  nothing."
+            ;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
         *) SLOT="$1"; shift;;
     esac
 done

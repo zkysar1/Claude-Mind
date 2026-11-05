@@ -255,6 +255,19 @@ if [ -z "$REPO" ]; then
 fi
 [ -z "$REPO" ] && REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# One spelling that native git and python both read (). A caller that
+# sourced _platform.sh exports MSYS_NO_PATHCONV=1 (iteration-close.sh does), so a
+# /c/... path reaches git.exe and python.exe as-is: a /c/... REPO (the no --repo
+# call takes _paths.sh's PROJECT_ROOT in that form) read as "not a git repo" and
+# nothing was pushed, and every python3 "$SCRIPT_DIR/x.py" failed "can't open
+# file", so its check never ran. Converted here, below the source above, because
+# _paths.sh re-sets SCRIPT_DIR (rb-10320). A failed conversion keeps the old
+# value, never an empty one: `git -C ""` would act on whatever the cwd is.
+if command -v cygpath >/dev/null 2>&1; then
+  SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR" || printf '%s' "$SCRIPT_DIR")"
+  REPO="$(cygpath -m "$REPO" || printf '%s' "$REPO")"
+fi
+
 # Must be a git repo.
 if ! git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
   log "not a git repo: $REPO — skip"; soft_exit 0
@@ -1453,6 +1466,13 @@ _ip_semantic_verdict() {
   local _lpfx="$1" _rpfx="$2" _rel="$3" _lf _rf _v
   _lf="$(mktemp 2>/dev/null)" || { echo unavailable; return 0; }
   _rf="$(mktemp 2>/dev/null)" || { rm -f "$_lf"; echo unavailable; return 0; }
+  # Both reach the comparator as argv. Under MSYS_NO_PATHCONV=1 (see SCRIPT_DIR at
+  # the top) mktemp's /tmp/... names C:\tmp\... to python, which opens neither file
+  # and answers `unparseable`: a defer claiming a CONTENT difference nobody measured
+  # (; the untrack scan's _tmp is converted for the same reason).
+  if command -v cygpath >/dev/null 2>&1; then
+    _lf="$(cygpath -m "$_lf" || printf '%s' "$_lf")"; _rf="$(cygpath -m "$_rf" || printf '%s' "$_rf")"
+  fi
   _ip_extract_side() {   # $1 = prefix, $2 = destination
     if [ -z "$1" ]; then cat -- "$REPO/$_rel" > "$2" 2>/dev/null
     else git -C "$REPO" show "$1$_rel" > "$2" 2>/dev/null; fi

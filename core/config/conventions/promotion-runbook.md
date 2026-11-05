@@ -598,6 +598,16 @@ Run every item; each is a one-liner and each has caught a real defect:
      the dest-only ones at the PREVIOUS plant: only a red absent there is this hop's.
      v2.12.93: 198 files, 18 dest-only failing ids in 11 files, the same 18 red at the
      v2.12.92 plant, none new. State in the PR what was and was not examined.
+     Reconcile the counts before trusting the list: subtract the files you ran from the
+     files that differ. A differing NON-test file under the test trees (a helper, a
+     `conftest.py`) is not in the run set, and the test files that import it are identical
+     in text, so the compare skips them while the code they exercise differs: grep its
+     importers and run the unlisted ones at both sides (v2.12.112: 249 differing, 248 run;
+     the helper `_wm_cooldown.py` had 3 of its 4 importers outside the subset; 12 tests,
+     0 red; rb-100766). A red that appears only in the loaded full-tree leg is classified
+     by repeating that id alone at the tag, the plant and the previous plant, and inside
+     its own file, not by argument (v2.12.112: a census id exited 2 INCONCLUSIVE once at
+     load 20 to 27 and passed 11 of 11 afterwards; state the mechanism as inferred).
    - **Before any full run on a planted tree, collect it first, in the isolated clone.**
      `STORAGE_BACKEND=local py -3 -m pytest --collect-only -q -p no:cacheprovider -m "not daemon_integration" mind_api/tests core/tests/gates core/scripts/tests`
      takes about 4 minutes for 1721 files and lists EVERY collection error at once. A
@@ -820,7 +830,11 @@ inverts each one:
   can read the bucket (the staging repo variable `SEED_BUCKET`; never copy its value into
   a seed-bound doc), also stream the stored versioned object through `sha256sum` and
   compare the byte count and the hash with the log line, which closes the chain
-  (rb-11664; equal at v2.12.104, 20,221,794 bytes).
+  (rb-11664; equal at v2.12.104, 20,221,794 bytes). `gh variable get SEED_BUCKET` can
+  print nothing with the box's gh token while the bucket is readable: the run log's
+  upload lines name it, so take the name from there into a shell variable and keep it
+  out of every doc (v2.12.112: the versioned and the latest object both streamed
+  through `sha256sum`, equal to the log line, 21,590,878 bytes).
 
 **(b) What the script only DETECTS — you still have to do these.** They are
 printed under their own `LLM OBLIGATIONS` heading precisely so they cannot be

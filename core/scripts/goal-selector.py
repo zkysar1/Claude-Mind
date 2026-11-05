@@ -122,6 +122,11 @@ from _runner_capabilities import (  # noqa: E402  ( per-runner capability filter
     load_runner_capabilities, goal_is_locally_executable,
     goal_required_capabilities, capability_block_detail)
 from _drain_title import is_drain_action_title  # noqa: E402  ( owner-scope drain SSOT)
+# : the "is deferred_until still in the future?" predicate (the 
+# trace lives in its docstring) is shared with precondition-defer-recheck.py and
+# defer-recheck.py, which could not import it from this hyphenated file. Keep the
+# local name: collect_candidates and collect_blocked call it, and tests pin both.
+from _deferred_until import has_future_deferred_until as _has_future_deferred_until  # noqa: E402
 import reducer_selection_policy  # noqa: E402  ( reducer selection policy)
 import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT)
 from _dependency_graph import supersession_satisfied_ids  # noqa: E402  ( SSOT, guard-547)
@@ -520,33 +525,6 @@ def _is_handoff_gated_defer(goal):
     if not defer.lower().startswith(_STRUCTURED_DEFER_PREFIXES_LOWER):
         return False
     return bool(str(goal.get("handoff_to") or "").strip())
-
-
-
-def _has_future_deferred_until(goal):
-    """True only when deferred_until is present AND still in the future.
-
-    The single predicate both collect_candidates and collect_blocked use to
-    decide whether a goal's structural time gate SUPERSEDES its defer_reason.
-    It must be one helper, not two inline checks: the two call sites are
-    required to stay logical complements, and the defect this closes
-    (g-115-3150) was precisely the two of them agreeing on a WRONG shared
-    precedence — `if not goal.get("deferred_until")`, which treats a PAST date
-    the same as a FUTURE one and hands the goal to a time gate that clears
-    past dates unconditionally. A live defer_reason was therefore never
-    evaluated, and the goal fell out of BOTH lists.
-
-    Corrupt/unparseable values return False (no structural gate) so the
-    defer_reason arm — which carries its own fail-open expiry — decides,
-    rather than a garbage timestamp silently releasing the goal.
-    """
-    raw = goal.get("deferred_until")
-    if not raw:
-        return False
-    try:
-        return datetime.fromisoformat(str(raw)) > datetime.now()
-    except (ValueError, TypeError):
-        return False
 
 
 def _parse_rne_dt(rne):

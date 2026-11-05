@@ -26,15 +26,19 @@ the defer condition. Currently handles:
       runner leaves it in place and says why; a keystroke/player-input marker
       keeps it user-only everywhere. (g-115-8703)
 
-Eligibility (added g-001-193, 2026-04-27): goals with `deferred_until` set
-are SKIPPED regardless of defer_reason narrative. Rationale: deferred_until
-is the AUTHORITATIVE structured time gate consumed by goal-selector.py.
-When both fields are present, defer_reason is parallel narrative, not an
-independent constraint that defer-recheck must clear. Coverage analysis
-of 16 over-aged unrecognized defers (g-001-193 investigation, 2026-04-27)
-showed ALL had deferred_until set; the right fix is structural-field
+Eligibility (added g-001-193, 2026-04-27; narrowed g-115-14202): goals whose
+`deferred_until` is in the FUTURE are SKIPPED regardless of defer_reason
+narrative. Rationale: a future deferred_until is the AUTHORITATIVE structured
+time gate consumed by goal-selector.py. While it holds, defer_reason is parallel
+narrative, not an independent constraint that defer-recheck must clear. Coverage
+analysis of 16 over-aged unrecognized defers (g-001-193 investigation,
+2026-04-27) showed ALL had deferred_until set; the right fix is structural-field
 respect, not regex extension to cover narrative time-gate phrasings
-("Wait N weeks", "T+Nd", "elapsed since DATE", etc.).
+("Wait N weeks", "T+Nd", "elapsed since DATE", etc.). The skip ends with the date
+(`_deferred_until.has_future_deferred_until`, the predicate goal-selector.py also
+uses): once it has passed the selector no longer treats it as a gate, the defer
+text alone holds the goal until the 120 h fail-open, and this sweep evaluates the
+goal like any other (g-374-720, g-318-113).
 
 Future extensions (not yet implemented):
 
@@ -80,6 +84,7 @@ PROJECT_ROOT = CORE_ROOT.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
+from _deferred_until import has_future_deferred_until  # noqa: E402  ( SSOT shared with goal-selector.py and precondition-defer-recheck.py)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
 # Canonical path + fileop primitives. _paths.WORLD_DIR is the single source
@@ -995,16 +1000,18 @@ def main():
         # silently stops applying to the tier.
         if g.get("status") not in ("pending", "in-progress", "candidate"):
             continue
-        # Skip goals with structured deferred_until set — that field is the
-        # authoritative time gate consumed by goal-selector.py. defer-recheck's
-        # narrative-clearing role is the regex-fallback path for goals without
-        # a structured gate; when one IS present, defer_reason is parallel
-        # narrative and clearing it would not change selection behavior.
-        # See  investigation (2026-04-27) and docstring above.
+        # Skip goals whose structured deferred_until is still in the FUTURE — that
+        # field is the authoritative time gate consumed by goal-selector.py.
+        # defer-recheck's narrative-clearing role is the regex-fallback path for
+        # goals without a structured gate; while one IS present, defer_reason is
+        # parallel narrative and clearing it would not change selection behavior.
+        # A PAST or unparseable date is no gate: the selector hands such a goal to
+        # its defer_reason arm, so the defer text alone holds it and this sweep
+        # must evaluate it (). See  and the docstring above.
         # : before skipping, surface (recognize-only, never clear)
         # the early-completion case — all cited deps completed but the time
         # gate still holds. See _classify_time_gated_dep.
-        if g.get("deferred_until"):
+        if has_future_deferred_until(g):
             tg = _classify_time_gated_dep(g, by_id)
             if tg is not None:
                 time_gated_early.append(tg["goal_id"])

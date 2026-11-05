@@ -525,3 +525,42 @@ def test_pytest_rc5_without_importorskip_evidence_stays_inconclusive(mod, monkey
     out = json.loads(capsys.readouterr().out)
     assert rc == 2 and out["verdict"] == "INCONCLUSIVE", out["verdict"]
     assert "check the log" in out["reason"]
+
+
+# ── A red run whose log names a refused spawn is void (guard-7847) ────────────
+# Measured 2026-11-05 (alpha, desktop-host, ): a pytest that
+# outlived TaskStop failed 315 tests, 313 of them naming 3221225794. The full
+# runner already calls that evidence INVALID; the scoped tier called it FAIL.
+
+def test_a_red_run_that_names_a_refused_spawn_is_void_not_fail(mod, monkeypatch, capsys):
+    import json
+    monkeypatch.setattr(mod, "run_pytest", lambda files, log_path, timeout: (1,
+        "FAILED core/scripts/tests/test_x.py::test_y - subprocess.CalledProcessError: "
+        "Command '['git', 'init']' returned non-zero exit status 3221225794."))
+    monkeypatch.setattr(sys, "argv", _zero_selection_argv())
+    rc = mod.main()
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 2 and out["verdict"] == "INCONCLUSIVE", out["verdict"]
+    assert "refused to start a process" in out["reason"]
+    assert "triage" not in out, "a void run must not be triaged"
+
+
+def test_a_red_run_without_a_marker_still_fails(mod, monkeypatch, capsys):
+    """Positive control: the void branch must not swallow an ordinary red."""
+    import json
+    monkeypatch.setattr(mod, "run_pytest", lambda files, log_path, timeout: (1,
+        "FAILED core/scripts/tests/test_x.py::test_y - AssertionError: assert 1 == 2"))
+    monkeypatch.setattr(sys, "argv", _zero_selection_argv())
+    rc = mod.main()
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["verdict"] == "FAIL", out["verdict"]
+
+
+def test_contention_markers_match_the_full_runner(mod):
+    """One evidence rule across both tiers: a drifted copy would let one tier
+    call a run void that the other calls genuine."""
+    spec = importlib.util.spec_from_file_location(
+        "run_full_suite_markers", PROJECT_ROOT / "core" / "scripts" / "run-full-suite.py")
+    full = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(full)
+    assert mod.CONTENTION_MARKERS == full.CONTENTION_MARKERS

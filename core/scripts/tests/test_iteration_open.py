@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,8 @@ SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
 
 import importlib.util
+
+import finding_ledger as fl  # : the unchanged-since ledger pins at the end
 
 _spec = importlib.util.spec_from_file_location(
     "iteration_open", SCRIPTS / "iteration-open.py"
@@ -1743,3 +1746,395 @@ def test_selection_line_labels_a_hoist_and_leaves_a_true_argmax_unmarked():
             {"goal_id": "g-326-899", "score": 17.15, "title": "y"},
         ]))["top"]
         assert "[HOIST: %s]" % marker in line, (marker, line)
+
+
+# --- the unchanged-since ledger () --------------------------------
+#
+# iteration-open reprinted every standing finding as if it were new, and each entry
+# re-derived the same no-ops (about 50,000 tokens at one entry). The ledger prints a
+# finding that still matches a recorded disposition as ONE line carrying the stored
+# reason. Each pin below targets the way that goes wrong: a CHANGED finding rendered as
+# unchanged, a collapse with no fingerprint behind it, a worker or a test touching the
+# live ledger, and a broken ledger failing silently.
+
+@pytest.fixture(autouse=True)
+def _hermetic_ledger_env(monkeypatch):
+    """The ledger is off under pytest unless a test opts in with a path, and an ambient
+    override must not leak a live ledger into any test in this file."""
+    monkeypatch.delenv(fl.LEDGER_ENV, raising=False)
+    monkeypatch.delenv(fl.MAX_AGE_ENV, raising=False)
+    monkeypatch.delenv(fl.MAX_RUNS_ENV, raising=False)
+
+
+@pytest.fixture()
+def ledger(tmp_path, monkeypatch):
+    """A reducer-side run with a private ledger file."""
+    path = tmp_path / "ledger" / fl.LEDGER_FILENAME
+    path.parent.mkdir()
+    monkeypatch.setenv("BODY_ROLE", "reducer")
+    monkeypatch.setenv(fl.LEDGER_ENV, path.as_posix())
+    return path
+
+
+_HANDOFF = ("handoff-aging-check", "candidate_count=9")
+_BOARD = ("board-ask-age-check", "own_aging_count=2")
+_K_HANDOFF = "always-run-battery/handoff-aging-check"
+_K_BOARD = "always-run-battery/board-ask-age-check"
+_FP_A, _FP_B, _FP_C = "aaaa1111aaaa1111", "bbbb2222bbbb2222", "cccc3333cccc3333"
+
+
+def _battery(*findings):
+    """The always-run battery's reply carrying `findings`, each (name, detail, fp|None)."""
+    items = []
+    for name, detail, fp in findings:
+        item = {"name": name, "phase": "0.5b", "detail": [detail]}
+        if fp is not None:
+            item["fp"] = fp
+        items.append(item)
+    return {"precheck-always-run-battery.sh":
+            (0, json.dumps({"findings": items, "blind": []}), None)}
+
+
+def _run_entry(table, capsys, responses, as_json=False):
+    io_mod.run(as_json=as_json, runner=make_runner(responses), md_path=table)
+    out = capsys.readouterr().out
+    return json.loads(out) if as_json else out
+
+
+def _entry(table, capsys, findings, extra=None, as_json=False):
+    responses = _battery(*findings)
+    responses.update(extra or {})
+    return _run_entry(table, capsys, responses, as_json=as_json)
+
+
+def _dispose(capsys, *specs):
+    """(rc, stdout, stderr) of `--dispose`, flushed so the next entry's capture is clean."""
+    rc = io_mod.dispose_cli(list(specs))
+    cap = capsys.readouterr()
+    return rc, cap.out, cap.err
+
+
+def test_an_unchanged_lane_collapses_to_one_row_carrying_the_stored_reason(
+        table, ledger, capsys):
+    """HALF ONE of the matched pair (the other is the next test). A second entry on
+    unchanged lane state prints each previously dispositioned finding as one row."""
+    both = [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)]
+    first = _entry(table, capsys, both)
+    assert "▸ UNCHANGED" not in first, "nothing was ever dispositioned"
+    assert "▸ %s: candidate_count=9" % _K_HANDOFF in first
+    rc, out, _ = _dispose(capsys, _K_HANDOFF + "=owned by g-374-720; members re-read")
+    assert rc == 0 and "disposed %s (fp %s, entry 20" % (_K_HANDOFF, _FP_A) in out, \
+        "the line names the entry the fingerprint came from"
+
+    second = _entry(table, capsys, both)
+    assert "▸ UNCHANGED %s: candidate_count=9 -- since" % _K_HANDOFF in second
+    assert "dispositioned: owned by g-374-720; members re-read" in second
+    assert "UNCHANGED %s" % _K_BOARD not in second, "never dispositioned: prints in full"
+    assert "▸ %s: own_aging_count=2" % _K_BOARD in second
+    assert ("1 finding(s) need disposition; 1 more unchanged since a recorded "
+            "disposition") in second
+    assert "ledger: 2 of 2 finding(s) carry a fingerprint; 1 unchanged" in second
+
+
+def test_a_lane_whose_content_moved_prints_in_full_while_its_neighbour_stays_collapsed(
+        table, ledger, capsys):
+    """HALF TWO. The lane's members changed behind the SAME count, so the detail text
+    is byte-identical to the one that was dispositioned -- only the fingerprint can tell."""
+    _entry(table, capsys, [(*_HANDOFF, _FP_A), (*_BOARD, _FP_B)])
+    rc, _, _ = _dispose(capsys, _K_HANDOFF + "=owned by g-1-1", _K_BOARD + "=owned by g-2-2")
+    assert rc == 0
+
+    third = _entry(table, capsys, [(*_HANDOFF, _FP_C), (*_BOARD, _FP_B)])
+    assert "UNCHANGED %s" % _K_BOARD in third
+    assert "UNCHANGED %s" % _K_HANDOFF not in third
+    row = [l for l in third.splitlines() if _K_HANDOFF in l][0]
+    assert "candidate_count=9" in row and "its content changed" in row
+    assert "owned by g-1-1" in row, "what it was last dispositioned as is the best starting point"
+    assert "1 finding(s) need disposition; 1 more unchanged" in third
+
+
+def test_a_finding_without_a_fingerprint_always_prints_in_full_and_cannot_be_dispositioned(
+        table, ledger, capsys):
+    bare = [(*_HANDOFF, None)]
+    out = _entry(table, capsys, bare)
+    assert "▸ %s: candidate_count=9" % _K_HANDOFF in out
+    assert "ledger: 0 of 1 finding(s) carry a fingerprint" in out, \
+        "a dead fingerprint path must be visible, not read as 'no dispositions'"
+    rc, _, err = _dispose(capsys, _K_HANDOFF + "=nope")
+    assert rc == 2 and "did not print it with a fingerprint" in err
+    assert "▸ UNCHANGED" not in _entry(table, capsys, bare)
+
+
+def test_a_disposition_past_the_bound_prints_in_full_again(table, ledger, capsys, monkeypatch):
+    f = [(*_HANDOFF, _FP_A)]
+    _entry(table, capsys, f)
+    assert _dispose(capsys, _K_HANDOFF + "=owned")[0] == 0
+    doc, _ = fl.load(ledger)
+    old = datetime.now() - timedelta(hours=fl.DEFAULT_MAX_AGE_H + 6)
+    doc["dispositions"][_K_HANDOFF]["disposed_at"] = old.strftime("%Y-%m-%dT%H:%M:%S")
+    fl.save(ledger, doc)
+
+    out = _entry(table, capsys, f)
+    assert "▸ UNCHANGED" not in out and "the record is past its bound" in out
+
+    monkeypatch.setenv(fl.MAX_AGE_ENV, "48")                  # the control: same record, wider bound
+    assert "UNCHANGED %s" % _K_HANDOFF in _entry(table, capsys, f)
+
+
+def test_a_disposition_collapses_for_a_bounded_number_of_entries_then_prints_in_full(
+        table, ledger, capsys):
+    """guard-6142's cadence: a finding skipped for more than ~3 consecutive iterations is
+    opened again even when its content has not moved, because a no-op disposed every
+    iteration decays from 'already owned' into 'never read'. The hour bound alone would let
+    a busy loop collapse the same row all day."""
+    f = [(*_HANDOFF, _FP_A)]
+    _entry(table, capsys, f)
+    assert _dispose(capsys, _K_HANDOFF + "=owned by g-1-1")[0] == 0
+    for n in (1, 2, 3):
+        out = _entry(table, capsys, f)
+        assert "UNCHANGED %s" % _K_HANDOFF in out and "collapsed entry %d of 3)" % n in out, (n, out)
+
+    spent = _entry(table, capsys, f)
+    assert "▸ UNCHANGED" not in spent
+    row = [l for l in spent.splitlines() if _K_HANDOFF in l][0]
+    assert "candidate_count=9" in row and "owned by g-1-1" in row, "what it was disposed as stays visible"
+    assert "collapsed for 3 entries running" in row and "past its bound" not in row
+    assert "1 finding(s) need disposition" in spent
+    assert fl.load(ledger)[0]["dispositions"][_K_HANDOFF]["collapsed"] == 3, \
+        "printing a spent row in full is not another collapsed run"
+
+    assert _dispose(capsys, _K_HANDOFF + "=re-read; still owned by g-1-1")[0] == 0
+    assert "collapsed entry 1 of 3)" in _entry(table, capsys, f), "a fresh disposition restarts the count"
+
+
+def test_the_collapsed_runs_bound_is_tunable_and_a_mistyped_value_does_not_remove_it(
+        table, ledger, capsys, monkeypatch):
+    f = [(*_HANDOFF, _FP_A)]
+    monkeypatch.setenv(fl.MAX_RUNS_ENV, "1")
+    _entry(table, capsys, f)
+    assert _dispose(capsys, _K_HANDOFF + "=owned")[0] == 0
+    assert "collapsed entry 1 of 1)" in _entry(table, capsys, f)
+    spent = _entry(table, capsys, f)
+    assert "▸ UNCHANGED" not in spent and "entries running" in spent
+
+    monkeypatch.setenv(fl.MAX_RUNS_ENV, "not-a-number")        # falls back to the default, never to 'no bound'
+    assert _dispose(capsys, _K_HANDOFF + "=owned again")[0] == 0
+    assert "collapsed entry 1 of 3)" in _entry(table, capsys, f)
+
+
+def test_only_a_run_that_printed_the_collapsed_row_spends_a_collapsed_run(table, ledger, capsys):
+    """A --json run is a read for a script; a dry run never reaches the ledger; an entry in
+    which the row's content moved printed it in full. None of them may use up the bound."""
+    f = [(*_HANDOFF, _FP_A)]
+    _entry(table, capsys, f)
+    assert _dispose(capsys, _K_HANDOFF + "=owned")[0] == 0
+    for _ in range(5):
+        rep = _entry(table, capsys, f, as_json=True)
+        assert rep["findings"][0]["ledger"]["state"] == "unchanged"
+    io_mod.dry_run(md_path=table)
+    assert fl.load(ledger)[0]["dispositions"][_K_HANDOFF]["collapsed"] == 0
+
+    _entry(table, capsys, [(*_HANDOFF, _FP_C)])                  # moved: printed in full, not charged
+    assert fl.load(ledger)[0]["dispositions"][_K_HANDOFF]["collapsed"] == 0
+    assert "collapsed entry 1 of 3)" in _entry(table, capsys, f), "the same content again: still the first collapsed entry"
+
+
+def test_dispose_refuses_what_the_last_entry_did_not_print_and_says_what_it_did(
+        table, ledger, capsys):
+    _entry(table, capsys, [(*_HANDOFF, _FP_A)])
+    rc, _, err = _dispose(capsys, "always-run-battery/typed-from-memory=because")
+    assert rc == 2 and "did not print it" in err and _K_HANDOFF in err
+    doc, problem = fl.load(ledger)
+    assert problem is None and doc["dispositions"] == {}
+
+
+def test_dispose_needs_a_reason_and_an_equals_sign(table, ledger, capsys):
+    _entry(table, capsys, [(*_HANDOFF, _FP_A)])
+    for spec in (_K_HANDOFF + "=", _K_HANDOFF + "=   ", _K_HANDOFF):
+        assert _dispose(capsys, spec)[0] == 2, spec
+    assert fl.load(ledger)[0]["dispositions"] == {}
+
+
+def test_a_mixed_dispose_call_records_what_attaches_and_still_fails(table, ledger, capsys):
+    _entry(table, capsys, [(*_HANDOFF, _FP_A)])
+    rc, out, err = _dispose(capsys, _K_HANDOFF + "=owned", "always-run-battery/nope=x")
+    assert rc == 2, "a refused spec must never read as a recorded one"
+    assert "disposed %s" % _K_HANDOFF in out and "refused always-run-battery/nope" in err
+    assert list(fl.load(ledger)[0]["dispositions"]) == [_K_HANDOFF]
+
+
+def test_a_worker_body_gets_no_ledger_and_cannot_dispose(table, tmp_path, monkeypatch, capsys):
+    """The file is agent-wide state: a worker neither reads nor writes it (the meter makes
+    the same split). Its entry prints every finding in full and never offers --dispose."""
+    path = tmp_path / fl.LEDGER_FILENAME
+    monkeypatch.setenv("BODY_ROLE", "worker")
+    monkeypatch.setenv(fl.LEDGER_ENV, path.as_posix())
+    out = _entry(table, capsys, [(*_HANDOFF, _FP_A)])
+    assert "▸ %s: candidate_count=9" % _K_HANDOFF in out
+    assert "▸ UNCHANGED" not in out and "ledger:" not in out and "--dispose" not in out
+    assert not path.exists(), "a worker Body must not write agent-wide state"
+    rc, _, err = _dispose(capsys, _K_HANDOFF + "=x")
+    assert rc == 2 and "reducer-side" in err and not path.exists()
+
+
+def test_the_ledger_stays_off_under_pytest_without_an_explicit_path(table, monkeypatch, capsys):
+    """A bound agent would normally switch the ledger on. Under pytest it must not, or a
+    test run rewrites the live agent's dispositions."""
+    monkeypatch.setenv("BODY_ROLE", "reducer")
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    live = fl.ledger_path({"MIND_AGENT": "alpha"})
+    before = live.stat().st_mtime_ns if live.exists() else None
+    rep = _entry(table, capsys, [(*_HANDOFF, _FP_A)], as_json=True)
+    assert rep["ledger"]["enabled"] is False and "test run" in rep["ledger"]["off_reason"]
+    assert "ledger" not in rep["findings"][0]
+    assert (live.stat().st_mtime_ns if live.exists() else None) == before
+
+
+def test_a_corrupt_ledger_fails_open_says_so_and_is_repaired_by_the_run(table, ledger, capsys):
+    ledger.write_text("{not json", encoding="utf-8")
+    io_mod.run(runner=make_runner(_battery((*_HANDOFF, _FP_A))), md_path=table)
+    cap = capsys.readouterr()
+    assert "▸ %s: candidate_count=9" % _K_HANDOFF in cap.out and "▸ UNCHANGED" not in cap.out
+    assert "ledger unparseable" in cap.err, "a broken ledger is named, never read as empty"
+    assert fl.load(ledger)[1] is None, "the run wrote a valid document over the broken one"
+
+
+def test_an_unwritable_ledger_still_classifies_and_says_the_write_failed(
+        table, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("BODY_ROLE", "reducer")
+    monkeypatch.setenv(fl.LEDGER_ENV, (tmp_path / "no-such-dir" / "l.json").as_posix())
+    io_mod.run(runner=make_runner(_battery((*_HANDOFF, _FP_A))), md_path=table)
+    cap = capsys.readouterr()
+    assert "▸ %s: candidate_count=9" % _K_HANDOFF in cap.out
+    assert "ledger not written" in cap.err and "--dispose has nothing" in cap.err
+
+
+def test_a_json_run_annotates_but_never_writes(table, ledger, capsys):
+    f = [(*_HANDOFF, _FP_A)]
+    _entry(table, capsys, f)
+    _dispose(capsys, _K_HANDOFF + "=owned")
+    before = ledger.read_bytes()
+    rep = _entry(table, capsys, f, as_json=True)
+    assert ledger.read_bytes() == before, "a --json run is a read for a script"
+    assert rep["findings"][0]["ledger"]["state"] == "unchanged"
+    assert rep["findings"][0]["ledger"]["reason"] == "owned"
+    assert rep["ledger"]["enabled"] is True and rep["ledger"]["unchanged"] == 1
+    assert rep["status"] == "findings", "status stays orthogonal: an unchanged finding is a finding"
+
+
+def test_dry_run_neither_reads_nor_writes_the_ledger(table, ledger):
+    io_mod.dry_run(md_path=table)
+    assert not ledger.exists()
+
+
+def test_the_imperative_stays_last_and_offers_dispose_only_while_something_is_open(
+        table, ledger, capsys):
+    f = [(*_HANDOFF, _FP_A)]
+    first = _entry(table, capsys, f)
+    last = [l for l in first.splitlines() if l.strip()][-1]
+    assert last.startswith("[iteration-open] NEXT ACTION REQUIRED:")
+    assert "--dispose '<stage>/<name>=<reason>'" in last and "for at most 3 entries or 24 h" in last
+    _dispose(capsys, _K_HANDOFF + "=owned")
+    second = _entry(table, capsys, f)
+    last = [l for l in second.splitlines() if l.strip()][-1]
+    assert last.startswith("[iteration-open] NEXT ACTION REQUIRED:")
+    assert "--dispose" not in last, "nothing is open, so there is nothing to offer"
+    assert "no new findings; 1 unchanged since a recorded disposition" in second
+
+
+def test_all_unchanged_beside_a_blind_stage_is_not_read_as_an_all_clear(table, ledger, capsys):
+    """guard-4093 applied to the new verdict: 'no new findings' must not outvote a blind lane."""
+    f = [(*_HANDOFF, _FP_A)]
+    blind = {"precheck-sentinel-battery.sh": (0, "", "spawn failed")}
+    _entry(table, capsys, f, extra=blind)
+    _dispose(capsys, _K_HANDOFF + "=owned")
+    out = _entry(table, capsys, f, extra=blind)
+    assert ("no new findings; 1 unchanged since a recorded disposition; 1 stage(s)/lane(s) "
+            "blind, so the rest is UNREACHABLE, not clean") in out
+
+
+def test_a_batterys_fingerprint_is_carried_through_untouched_and_absence_stays_absent():
+    got = io_mod._findings_from("s", {"findings": [
+        {"name": "a", "detail": ["x=1"], "fp": "abc123"},
+        {"name": "b", "detail": ["y=2"]},
+        {"name": "c", "detail": ["z=3"], "fp": ""},
+    ]})
+    assert got[0]["fp"] == "abc123"
+    assert "fp" not in got[1] and "fp" not in got[2], "no fingerprint, no collapse"
+
+
+def _real_battery_reply(capsys, handoff_payload):
+    """The REAL always-run battery with its lanes stubbed, as iteration-open's stage reply.
+    The `fp` key is a contract between two scripts; this is the test that crosses it."""
+    spec = importlib.util.spec_from_file_location(
+        "always_run_battery_for_ledger", SCRIPTS / "precheck-always-run-battery.py")
+    bat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bat)
+
+    def lane_runner(argv, timeout):
+        if argv[0].endswith("budget-meter.sh"):
+            return 0, "run\n", None
+        if argv[0] == "handoff-aging-check.sh":
+            return 0, json.dumps(handoff_payload), None
+        return 0, "{}", None
+
+    capsys.readouterr()
+    bat.run(as_json=True, lane_runner=lane_runner)
+    return {"precheck-always-run-battery.sh":
+            (0, capsys.readouterr().out.strip().splitlines()[-1], None)}
+
+
+def test_a_real_battery_fingerprint_collapses_across_clock_drift_and_not_across_a_new_member(
+        table, ledger, capsys):
+    """End to end through the real battery. Between entry 1 and 2 only the clock moved:
+    the candidate aged, and the scan grew by one goal. Between 2 and 3 a DIFFERENT handoff
+    became the candidate, behind the same count."""
+    def payload(handoff, age, scanned):
+        return {"candidate_count": 1, "candidates": [{"handoff_id": handoff, "age_hours": age}],
+                "scanned": scanned, "inbound": {"scanned_pending": scanned // 100,
+                                                "matched_count": 3, "reported": []},
+                "failed": []}
+
+    first = _run_entry(table, capsys, _real_battery_reply(capsys, payload("h-1", 80.1, 4270)))
+    assert "▸ %s: candidate_count=1" % _K_HANDOFF in first and "▸ UNCHANGED" not in first
+    assert "ledger: 1 of 1 finding(s) carry a fingerprint" in first
+    assert _dispose(capsys, _K_HANDOFF + "=owned by g-374-720")[0] == 0
+
+    drifted = _run_entry(table, capsys, _real_battery_reply(capsys, payload("h-1", 80.9, 4271)))
+    assert "UNCHANGED %s" % _K_HANDOFF in drifted, "an age and a scan counter are not a change"
+
+    swapped = _run_entry(table, capsys, _real_battery_reply(capsys, payload("h-2", 80.9, 4271)))
+    assert "▸ UNCHANGED" not in swapped and "its content changed" in swapped, \
+        "a different member behind the same count is exactly what the ledger must not hide"
+
+
+def test_the_wrapper_keeps_the_saved_report_and_the_rc_for_a_dispose_call(tmp_path):
+    """--dispose is a ledger write, not a loop entry. The wrapper must not replace the
+    entry's saved report with its one line (the clobber --dry-run already guards against),
+    and must keep its rc: run mode forces 0, which would read a refused disposition as a
+    recorded one."""
+    BASH, wrapper, stub, report, env = _stub_wrapper(tmp_path)
+    stub.write_text(
+        'import sys\n'
+        'if any(a == "--dispose" or a.startswith("--dispose=") for a in sys.argv):\n'
+        '    print("disposed stub")\n'
+        '    sys.exit(2)\n'
+        'print("STAGE  rc  elapsed  note")\n'
+        'print("[iteration-open] NEXT ACTION REQUIRED: dispose the findings")\n',
+        encoding="utf-8",
+    )
+    entry = subprocess.run([BASH, wrapper.as_posix(), "--apply"],
+                           capture_output=True, text=True, timeout=120, env=env)
+    assert entry.returncode == 0
+    saved = report.read_text(encoding="utf-8")
+    assert "NEXT ACTION REQUIRED" in saved
+
+    for args in (["--dispose", "k=v"], ["--dispose=k=v"]):
+        run = subprocess.run([BASH, wrapper.as_posix(), *args],
+                             capture_output=True, text=True, timeout=120, env=env)
+        assert run.returncode == 2, "a refused disposition must not exit 0 (%s)" % args
+        assert "disposed stub" in run.stdout
+        assert "full report also saved" not in run.stdout, "no report was produced to point at"
+        assert "wrapper_failed" not in run.stdout and "SILENT RUN" not in run.stdout
+        assert report.read_text(encoding="utf-8") == saved, \
+            "--dispose replaced the entry's saved report (%s)" % args

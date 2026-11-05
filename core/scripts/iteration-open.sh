@@ -34,6 +34,7 @@ source "$_SELF/_paths.sh" 2>/dev/null || true
 
 _DRY=0
 _JSON=0
+_DISPOSE=0
 for _a in "$@"; do
     [ "$_a" = "--dry-run" ] && _DRY=1
     # : --json emits ONE machine-parsed object on stdout, so the
@@ -42,6 +43,10 @@ for _a in "$@"; do
     # fire only on failure; the report-path line fires on EVERY success, so
     # without this it would corrupt every --json run.
     [ "$_a" = "--json" ] && _JSON=1
+    # : --dispose records a no-op against the last entry's findings. It is
+    # a write to the ledger, not a loop entry, so it must keep the saved report and
+    # its own rc. A sniff of what to do AFTER the run -- still no arg parsing here.
+    case "$_a" in --dispose|--dispose=*) _DISPOSE=1 ;; esac
 done
 
 # ⛔ ROOT CAUSE ESTABLISHED 2026-08-23 — READ THIS BEFORE THE NARRATIVE BELOW.
@@ -136,7 +141,9 @@ if [ -n "$_OUT" ]; then
     # destination produced 1 INTERLEAVED file. The temp sits in the SAME directory
     # as _REPORT whatever ITERATION_OPEN_REPORT_PATH points at, so the rename stays
     # within one filesystem and is atomic. A failed copy leaves no ".$$" residue.
-    if [ "$_DRY" != "1" ]; then
+    # : --dispose prints a line per spec, not a report -- it must not
+    # replace the entry's saved copy any more than --dry-run's lane table may.
+    if [ "$_DRY" != "1" ] && [ "$_DISPOSE" != "1" ]; then
         cp -f "$_OUT" "$_REPORT.$$" 2>/dev/null \
             && mv -f "$_REPORT.$$" "$_REPORT" 2>/dev/null && _SAVED=1
         [ "$_SAVED" = "1" ] || rm -f "$_REPORT.$$" 2>/dev/null
@@ -154,6 +161,14 @@ _unfinished=""
 if [ -n "$_MARK" ]; then
     _unfinished="$(cat "$_MARK" 2>/dev/null)"
     rm -f "$_MARK"
+fi
+
+if [ "$_DISPOSE" = "1" ]; then
+    # . PRESERVE the rc, for the reason --dry-run does below: a refused
+    # disposition (unknown key, no reason, ledger off) that exited 0 would read as a
+    # recorded one. None of the checks after this branch applies to output that is a
+    # line per spec rather than an entry report.
+    exit "$_rc"
 fi
 
 if [ "$_DRY" = "1" ]; then

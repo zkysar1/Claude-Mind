@@ -935,6 +935,14 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  - file: iteration-open-ledger.json
+    purpose: iteration-open unchanged-since ledger (the fingerprint of each finding the last entry printed, and the no-op dispositions recorded against them; reducer-only)
+    writer: iteration-open.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
   - file: obligation-audit.jsonl
     purpose: append-only log of obligation-audit claim verdicts (per-session verification audit)
     writer: obligation-audit.py / abbreviated-obligation-audit.py

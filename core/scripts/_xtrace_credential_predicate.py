@@ -269,13 +269,103 @@ def script_reaches_loader(path, _depth=0, _seen=None):
     return False
 
 
-def _candidate_paths(token, project_root, search_dirs):
+# ----------------------------------------------- where the shell will look ()
+#
+# A script in a kit directory under the world tree is reached by two spellings
+# this module could not resolve, and the traced command was approved: a relative
+# path after `cd <dir> &&`, and a path led by a variable
+# (`"$WORLD_PATH/<kit>/<script>.sh"`). A worker traced one that sources the loader
+# and the trace file took the loader's exports in plaintext.
+#
+# THE VARIABLE SOURCE IS THE HOOK'S OWN ENVIRONMENT, NEVER THE COMMAND'S TEXT.
+# `WORLD_PATH=/nonexistent; bash -x "$WORLD_PATH/..."` would, if the text were
+# believed, send the check at a directory that holds nothing and approve the
+# trace. Text assignments are therefore not read: a reference the environment does
+# not define stays unresolved and the lookup falls back to the basename search
+# that existed before. `env` is a parameter because the process asking is not
+# always the hook ( moves this gate onto the daemon, whose environment
+# is its own); the process environment is only the default.
+#
+# `cd` IS A UNION, NOT A SIMULATION. A command can `cd` inside `( )`, after `||`,
+# or into a directory that is not there, so the directory the script is reached
+# from cannot be known from the text. Every directory a `cd`/`pushd` before the
+# script could have left the shell in is a candidate, cumulative and alone, latest
+# first: a wrong guess costs one stat, a missed trace costs a credential in a
+# transcript. Not read: `cd -`, a bare `cd`, and a target that still holds an
+# unresolved variable or `$(...)`. Also not covered, stated rather than implied:
+# `env -C`, a directory changed in an EARLIER Bash call, and a variable the
+# command itself assigns.
+_VAR_REF = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+# A `cd`/`pushd` at a shell-word boundary, and its first argument.
+_CD = re.compile(
+    r"(?:^|[\s;&|(])(?:cd|pushd)\s+(?:--\s+)?(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>\"']+)"
+)
+
+
+def _expand_vars(text, env=None):
+    """`text` with each $NAME / ${NAME} filled in from `env`, or None when it cannot be.
+
+    None means a reference is unset or empty, or something the hook does not
+    evaluate is left ($(...), ${X:-y}, $0). Callers fall back; none of this is
+    ever a reason to approve (g-115-14188, pinned by the unresolvable-name test).
+    """
+    env = os.environ if env is None else env
+    unresolved = []
+
+    def value(m):
+        v = env.get(m.group(1) or m.group(2))
+        if not v:
+            unresolved.append(m.group(0))
+            return m.group(0)
+        return v
+
+    out = _VAR_REF.sub(value, text)
+    if unresolved or "$" in out or "{" in out:
+        return None
+    return out
+
+
+def _cd_dirs(prefix, env=None):
+    """Directories the shell may be standing in after the `cd`s in `prefix`.
+
+    Each cumulative (`cd a && cd b` -> a/b) and each alone (`(cd a); cd b` -> b),
+    the latest first, because the latest is most often the real one.
+    """
+    steps, here = [], None
+    for m in _CD.finditer(prefix):
+        arg = _expand_vars(m.group(1).strip("\"'"), env)
+        if not arg or arg == "-":
+            continue
+        here = arg if here is None or os.path.isabs(arg) else os.path.join(here, arg)
+        steps.append((here, arg))
+    out = []
+    for step in reversed(steps):
+        for d in step:
+            if d not in out:
+                out.append(d)
+    return out
+
+
+def _candidate_paths(token, project_root, search_dirs, env=None, cds=()):
     cand = token.strip("\"'")
+    probes = []
+    # What the shell will actually open comes first: the spelling with the hook's
+    # variables filled in, joined to each directory a `cd` may have left it in.
+    # The basename search below is the old behaviour and still runs after it.
+    full = _expand_vars(cand, env)
+    if full:
+        if os.path.isabs(full):
+            probes.append(full)
+        else:
+            for d in cds:
+                for base in ([d] if os.path.isabs(d) else [os.path.join(project_root, d), d]):
+                    probes.append(os.path.join(base, full))
     if "$" in cand or "{" in cand:
         cand = os.path.basename(cand)
     if not cand:
-        return []
-    probes = [cand]
+        return probes
+    probes.append(cand)
     if not os.path.isabs(cand):
         probes.append(os.path.join(project_root, cand))
         for d in search_dirs:
@@ -283,7 +373,7 @@ def _candidate_paths(token, project_root, search_dirs):
     return probes
 
 
-def credential_scripts_in(command, project_root=".", search_dirs=()):
+def credential_scripts_in(command, project_root=".", search_dirs=(), env=None):
     """Return the scripts named in `command` that reach a credential loader.
 
     Order-preserving and de-duplicated, so the deny message can name them in the
@@ -292,8 +382,9 @@ def credential_scripts_in(command, project_root=".", search_dirs=()):
     if not command or not isinstance(command, str):
         return []
     hits, seen = [], set()
-    for token in _SCRIPT_TOKEN.findall(command):
-        for probe in _candidate_paths(token, project_root, search_dirs):
+    for m in _SCRIPT_TOKEN.finditer(command):
+        cds = _cd_dirs(command[:m.start()], env)
+        for probe in _candidate_paths(m.group(0), project_root, search_dirs, env, cds):
             if not os.path.isfile(probe):
                 continue
             real = os.path.realpath(probe)
@@ -344,7 +435,7 @@ def strip_heredoc_bodies(command):
     return "\n".join(out)
 
 
-def offending(command, project_root=".", search_dirs=()):
+def offending(command, project_root=".", search_dirs=(), env=None):
     """The gate's whole question, in one call.
 
     Returns the list of credential-reaching scripts this command would trace --
@@ -352,6 +443,10 @@ def offending(command, project_root=".", search_dirs=()):
     is INVOKED as `XTRACE_CREDENTIAL_GATE_OVERRIDE="<reason>"` (a bare mention of
     the token does NOT suppress -- g-115-10247). Both conditions are required: xtrace alone is fine, and
     running a credential script without tracing is the normal case.
+
+    `env` is the environment `$NAME` references resolve from (g-115-14188): the
+    hook's own, by default this process's. A caller answering for another process,
+    as the daemon path of g-115-12621 would, passes that process's environment.
     """
     if not command or not isinstance(command, str):
         return []
@@ -367,4 +462,4 @@ def offending(command, project_root=".", search_dirs=()):
         return []
     if not has_xtrace(scanned):
         return []
-    return credential_scripts_in(scanned, project_root, search_dirs)
+    return credential_scripts_in(scanned, project_root, search_dirs, env)

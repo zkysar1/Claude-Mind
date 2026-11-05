@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -778,3 +779,36 @@ def test_round_trip_a_walk_that_yields_its_top_binds_the_claim(tmp_path, monkeyp
     rc = svg.main(["--agent", "alpha", "--goal-id", claimed, "--verdict-file", str(vf),
                    "--census-file", str(sess / we.SELECT_CENSUS_FILENAME)])
     assert (rc, firings[0][0]) == (want_rc, want_path)
+
+
+# ── : the two ends of override_event handling ─────────────────────
+
+def test_main_fails_open_and_logs_path_resolution_failed_when_paths_cannot_import(monkeypatch):
+    """The one DECISION_BY_PATH label no direct _classify call reaches: the completeness test
+    only NAMES it. An unimportable _paths leaves main() no verdict path, so it logs the branch
+    and allows."""
+    firings = []
+    monkeypatch.setattr(svg, "_log_gate_firing", lambda *a: firings.append(a))
+    monkeypatch.setattr(svg, "_log_override", lambda ev, agent: firings.append(("override", ev)))
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setitem(sys.modules, "_paths", types.ModuleType("_paths"))  # no agent_state_dir
+    assert svg.main(["--agent", "alpha", "--goal-id", "g-2"]) == 0
+    assert firings == [("path_resolution_failed", "alpha", "g-2", None, "")]
+
+
+@pytest.mark.parametrize("code", list(svg.VALID_DEVIATION_CODES) + [svg.WALK_YIELDED_CODE])
+def test_the_diary_row_the_gate_writes_is_the_row_the_audit_reads(code, monkeypatch):
+    """The producer's content string and the audit's _OVERRIDE_RE are two copies of one format.
+    Each side's own tests pinned its copy: this file stubs _log_override, and the audit's tests
+    build rows from a hand-written literal, so a reworded producer left both green while the
+    audit read zero overrides. This runs the real _log_override and reads what it sends with
+    the audit's live regex (rb-7394)."""
+    audit = _load("scorer_override_audit_svg", "scorer-override-audit.py")
+    sent = []
+    monkeypatch.setattr(svg.subprocess, "run", lambda cmd, **kw: sent.append(kw.get("input")))
+    svg._log_override({"claimed": "g-2", "scorer_top": "g-1", "code": code}, "alpha")
+    assert len(sent) == 1, "_log_override handed the diary writer nothing (it swallows its own failures)"
+    row = json.loads(sent[0])
+    assert row["entry_type"] == "scorer_override" and row["goal_id"] == "g-2"
+    m = audit._OVERRIDE_RE.search(row["content"])
+    assert m is not None and m.groups() == ("g-2", "g-1", code)

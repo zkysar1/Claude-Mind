@@ -23,6 +23,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 TESTS_DIR = Path(__file__).resolve().parent
 SCRIPT_DIR = TESTS_DIR.parent            # core/scripts
 PROJECT_ROOT = SCRIPT_DIR.parent.parent   # repo root
@@ -214,6 +216,9 @@ OPERATOR_PROMPTS = (
     "/start alpha",
     "/stop",
     "<command-message>/stop is running</command-message>\n<command-name>/stop</command-name>",
+    # Leading whitespace the bash pre-check must pass on: a JSON-escaped newline and an escaped no-break space.
+    "\n  /start alpha",
+    " /stop",
 )
 NON_OPERATOR_PROMPTS = (
     "[harness] a background command you started has exited. This is a notification",
@@ -250,6 +255,42 @@ def test_notifications_and_the_park_wakeup_do_not_stamp():
             assert r.returncode == 0 and r.stdout == "", prompt
         assert not (sdir / STAMP).exists()
         assert _denied(_bash(env, WORK_CMD))
+
+
+def test_an_unescaped_non_ascii_lead_still_reaches_the_python_check():
+    # Claude Code's JSON.stringify sends a no-break space raw, not as  ; the wrapper's bash pre-check must not read that
+    # byte as "not a command" (Python's \s matches it).
+    with _body() as (sdir, env):
+        _park(env)
+        _next_second()
+        payload = {"prompt": " /start alpha", "session_id": SID, "hook_event_name": "UserPromptSubmit"}
+        r = subprocess.run([BASH, "core/scripts/parked-body-gate.sh", "stamp"],
+                           input=json.dumps(payload, ensure_ascii=False), capture_output=True, text=True,
+                           encoding="utf-8", env=env, cwd=str(PROJECT_ROOT), timeout=60)
+        assert r.returncode == 0 and r.stdout == ""
+        assert (sdir / STAMP).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Windows python3 shim on PATH would shadow the counting stub")
+def test_an_ordinary_prompt_never_starts_python(tmp_path):
+    # The fast path (why the wrapper reads the prompt in bash): an ordinary prompt leaves before Python. The slash command beside
+    # it is the positive control: the same stub DOES see a start there, and the stamp still lands.
+    real = shutil.which("python3")
+    marker = tmp_path / "python-starts"
+    stub = tmp_path / "python3"
+    stub.write_text(f'#!/bin/sh\necho start >> "{marker}"\nexec "{real}" "$@"\n', encoding="utf-8", newline="")
+    stub.chmod(0o755)
+    with _body() as (sdir, env):
+        env["PATH"] = f"{tmp_path}{os.pathsep}{env.get('PATH', '')}"
+        _park(env)
+        _next_second()
+        r = _submit(env, "check the fleet and report back")
+        assert r.returncode == 0 and r.stdout == ""
+        assert not marker.exists(), "an ordinary prompt started Python"
+        assert not (sdir / STAMP).exists()
+        r = _submit(env, "/start alpha")
+        assert r.returncode == 0 and r.stdout == ""
+        assert marker.is_file() and (sdir / STAMP).is_file()
 
 
 def test_an_operator_command_before_the_park_does_not_open_it():

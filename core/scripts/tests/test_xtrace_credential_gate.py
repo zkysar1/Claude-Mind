@@ -23,6 +23,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 GATE = CORE_SCRIPTS / "xtrace-credential-gate.py"
@@ -362,6 +364,149 @@ def test_gate_resolves_scripts_through_world_path_env():
         assert proc.returncode == 0
         assert proc.stdout.strip(), "a bare script name must resolve via WORLD_PATH"
         assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# ---- how the script is NAMED: kit directories () ---------------
+#
+# A worker traced a kit script that sources the loader and the trace file took
+# the loader's exports in plaintext. The predicate resolved the script when it
+# was named by an absolute path or relative to the project root, and approved
+# the two spellings a kit script is actually reached by: a relative path after
+# `cd <kit> &&`, and a path led by $WORLD_PATH. Fixtures are hermetic, like the
+# rest of this file; the kit mirrors audit-reports//tools/wait-window.sh.
+
+
+def _kit(tmp: Path):
+    """A kit directory UNDER the world tree (not in scripts/), whose script sources
+    the loader through $WORLD_PATH, as the real one does. plain-wait.sh sits beside
+    it and reaches no loader: the control that keeps the new resolution from
+    becoming "refuse anything inside a kit"."""
+    kit = tmp / "kits" / "g-115-151"
+    (kit / "tools").mkdir(parents=True)
+    (kit / "tools" / "wait-window.sh").write_text(
+        '#!/usr/bin/env bash\nsource core/scripts/_paths.sh\n'
+        'source "$WORLD_PATH/scripts/_env.sh"; export WORLD_PATH\nsleep "${1:-1}"\n',
+        encoding="utf-8")
+    (kit / "tools" / "plain-wait.sh").write_text(
+        '#!/usr/bin/env bash\nsleep "${1:-1}"\n', encoding="utf-8")
+    return kit
+
+
+# The goal's eight reproduction rows. WORLD_PATH is set the way the hook has it
+# (the process environment), so these rows call the predicate with no new argument
+# and the two gap rows are red against the unmodified predicate, not merely errors.
+_ROWS = [
+    ("abs-path",             "bash -x {kit}/tools/wait-window.sh",                         True),
+    ("abs-path-ex-args",     "bash -ex {kit}/tools/wait-window.sh --window 30",            True),
+    ("rel-from-root",        "bash -x kits/g-115-151/tools/wait-window.sh",                True),
+    ("gap1-cd-then-rel",     "cd {kit} && bash -x tools/wait-window.sh",                   True),
+    ("gap2-world-path-var",  'bash -x "$WORLD_PATH/kits/g-115-151/tools/wait-window.sh"',  True),
+    ("no-xtrace",            "bash {kit}/tools/wait-window.sh",                            False),
+    ("kit-script-no-loader", "bash -x {kit}/tools/plain-wait.sh",                          False),
+    # env-read.sh sources only _paths.sh (the path-config exception), so the gate
+    # allows tracing it: NOT a valid positive control for this gate.
+    ("env-read-shape",       "bash -x {scripts}/pathconf_user.sh",                         False),
+]
+
+
+@pytest.mark.parametrize("cmd,refused", [r[1:] for r in _ROWS], ids=[r[0] for r in _ROWS])
+def test_reproduction_rows(tmp_path, monkeypatch, cmd, refused):
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    command = cmd.format(kit=kit, scripts=d)
+    got = _off(command, d)
+    assert bool(got) is refused, f"{command!r}: expected refused={refused}, got {got}"
+
+
+# one-word variants of gap 1: every way a shell reaches the kit before naming the script
+_CD_FORMS = [
+    ("relative-dir",    "cd kits/g-115-151 && bash -x tools/wait-window.sh"),
+    ("bare-name",       "cd {kit}/tools && bash -x wait-window.sh"),
+    ("dot-slash",       "cd {kit} && bash -x ./tools/wait-window.sh"),
+    ("quoted-dir",      'cd "{kit}" && bash -x tools/wait-window.sh'),
+    ("nested-cd",       "cd {kits} && cd g-115-151 && bash -x tools/wait-window.sh"),
+    ("subshell",        "(cd {kit} && bash -x tools/wait-window.sh)"),
+    ("pushd",           "pushd {kit} >/dev/null && bash -x tools/wait-window.sh"),
+    ("semicolon",       "cd {kit}; bash -x tools/wait-window.sh"),
+    ("variable-target", 'cd "$WORLD_PATH/kits/g-115-151" && bash -x tools/wait-window.sh'),
+    ("after-failed-cd", "cd /nonexistent 2>/dev/null || cd {kit} && bash -x tools/wait-window.sh"),
+]
+
+
+@pytest.mark.parametrize("cmd", [c[1] for c in _CD_FORMS], ids=[c[0] for c in _CD_FORMS])
+def test_every_way_of_reaching_the_kit_before_naming_the_script_is_refused(tmp_path, monkeypatch, cmd):
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    command = cmd.format(kit=kit, kits=kit.parent)
+    assert _off(command, d), f"a cd-led kit script went unseen: {command!r}"
+
+
+def test_a_variable_resolves_from_the_hook_env_never_from_the_command_text(tmp_path, monkeypatch):
+    """The command's own assignments are PROGRAM, not environment. Honouring them
+    would let any text steer the check at a path that holds nothing, and the gate
+    would approve the very trace it exists to refuse."""
+    d = _tree(tmp_path)
+    _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    traced = 'bash -x "$WORLD_PATH/kits/g-115-151/tools/wait-window.sh"'
+    assert _off(traced, d), "control: must fire, or the steering arms below prove nothing"
+    for steered in ("WORLD_PATH=/nonexistent " + traced,
+                    "WORLD_PATH=/nonexistent; " + traced,
+                    "export WORLD_PATH=/nonexistent; " + traced):
+        assert _off(steered, d), f"command text steered the resolution away: {steered!r}"
+
+
+def test_the_env_is_a_parameter_so_a_second_process_can_answer_for_itself(tmp_path, monkeypatch):
+    """ moves this gate onto the daemon, whose environment is not the
+    hook's. A predicate reading os.environ directly would answer for the wrong
+    process, so the environment is an argument and the process's is only the default."""
+    d = _tree(tmp_path)
+    _kit(tmp_path)
+    traced = 'bash -x "$WORLD_PATH/kits/g-115-151/tools/wait-window.sh"'
+    args = (traced, str(tmp_path), [str(d)])
+    monkeypatch.setenv("WORLD_PATH", "/nonexistent")
+    assert not pred.offending(*args), "control: the process env points nowhere"
+    assert pred.offending(*args, env={"WORLD_PATH": str(tmp_path)}), "an explicit env must win"
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    assert not pred.offending(*args, env={}), "an explicit env REPLACES the process env, never merges"
+    assert pred.offending(
+        'bash -x "${KIT_HOME}/tools/wait-window.sh"', str(tmp_path), [str(d)],
+        env={"KIT_HOME": str(tmp_path / "kits" / "g-115-151")}), "any variable, braced, not only WORLD_PATH"
+
+
+def test_resolution_does_not_over_refuse_and_unresolvable_names_fall_back(tmp_path, monkeypatch):
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    for cmd in (f"cd {kit} && bash -x tools/plain-wait.sh",                      # kit script, no loader
+                'bash -x "$WORLD_PATH/kits/g-115-151/tools/plain-wait.sh"',      # same, led by a variable
+                f"cd {kit} && bash tools/wait-window.sh",                         # loader, but no trace
+                'bash "$WORLD_PATH/kits/g-115-151/tools/wait-window.sh"',
+                f"cd {kit} && cd - && bash -x tools/plain-wait.sh"):              # `cd -` is skipped, not fatal
+        assert not _off(cmd, d), f"over-refused: {cmd!r}"
+    # An unresolvable name must not raise, and must keep today's basename search:
+    # the wrapper lives in the search dir, so the unset prefix still finds it.
+    assert _off('bash -x "$NO_SUCH_VARIABLE/wrapper.sh"', d)
+    assert isinstance(_off('bash -x "${NO_SUCH_VARIABLE:-x}/tools/wait-window.sh"', d), list)
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd {kit} && bash -x tools/wait-window.sh",
+    'bash -x "$WORLD_PATH/kits/g-115-151/tools/wait-window.sh"',
+], ids=["gap1-cd-then-rel", "gap2-world-path-var"])
+def test_gate_denies_both_gap_rows_through_the_real_entry_point(tmp_path, cmd):
+    """A green predicate over a wrapper that never reaches it is how a gate looks
+    enabled while being off (see the g-115-10247 wiring test above)."""
+    _tree(tmp_path)
+    kit = _kit(tmp_path)
+    proc = _run_gate(cmd.format(kit=kit), env_world=str(tmp_path))
+    assert proc.returncode == 0, "a hook must never exit non-zero"
+    assert proc.stdout.strip(), f"approved: {cmd!r}"
+    hs = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert hs["permissionDecision"] == "deny"
+    assert "wait-window.sh" in hs["permissionDecisionReason"]
 
 
 # ---- the detective -------------------------------------------------------

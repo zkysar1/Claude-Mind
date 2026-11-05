@@ -39,18 +39,25 @@ if [ -f "$CORE_ROOT/scripts/subagent-write-guard.sh" ] \
 source "$CORE_ROOT/scripts/_platform.sh"
 
 # --source is extracted BEFORE the strict parse (argv_strict_parse refuses any
-# flag it does not know). Everything else stays strict.
+# flag it does not know). Everything else stays strict. --help is answered here
+# too: argv_strict_parse's own help prints only an arity count, with neither
+# --source nor the positionals, so callers who typed it went to read the source
+# (guard-4406; two worker Bodies, 2026-11-05).
+source "$CORE_ROOT/scripts/_argv_strict.sh"
 SOURCE_VAL="world"
 declare -a REST=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --source)     SOURCE_VAL="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --source=*)   SOURCE_VAL="${1#--source=}"; shift;;
+        -h|--help)    argv_strict_help "goal-field-append.sh" \
+                          "[--source world|agent] <goal-id> <field> <marker> [<text>]" \
+                          "--source world|agent, --value-file <path>, --value-stdin" \
+                          "  <marker> is a BARE token; the script wraps it as [appended:<marker>]."$'\n'"  Give long text with --value-file <path> or --value-stdin in place of <text>.";;
         *)            REST+=("$1"); shift;;
     esac
 done
 
-source "$CORE_ROOT/scripts/_argv_strict.sh"
 argv_strict_parse "goal-field-append.sh" 4 "${REST[@]+"${REST[@]}"}"
 
 GOAL_ID="${ARGV_POS[0]-}"

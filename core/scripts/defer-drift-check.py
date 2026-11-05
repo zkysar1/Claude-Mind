@@ -2,12 +2,15 @@
 """Defer-Drift Check — flag goals whose deferred_until has gone STALE (PAST)
 while a structured-unmet defer marker persists.
 
-THE GAP THIS FILLS (the precise complement of precondition-defer-recheck.py):
-precondition-defer-recheck.py deliberately SKIPS any goal that has
-`deferred_until` set ("structured time gate is the authoritative scheduler
-signal; defer_reason is parallel narrative when deferred_until is set" —
-precondition-defer-recheck.py L230-233). So a goal with BOTH a structured
-defer marker AND a `deferred_until` is owned by the time gate. But nothing
+THE GAP THIS FILLS (the complement of precondition-defer-recheck.py):
+precondition-defer-recheck.py SKIPS a goal while its `deferred_until` is in the
+FUTURE ("structured time gate is the authoritative scheduler signal;
+defer_reason is parallel narrative until the date arrives"). It used to skip any
+goal carrying the field; since g-115-14202 a PAST date no longer shields a goal
+from it, and a past-dated goal whose structured predicates all pass is cleared
+there. What reaches this check is the rest: predicates still failing, or no
+structured predicate to test. A goal with BOTH a structured defer marker AND a
+FUTURE `deferred_until` is owned by the time gate. But nothing
 re-probes the time gate itself for drift. When `deferred_until` falls into the
 PAST while the precondition it represents is still unmet, goal-selector's
 `deferred_readiness` criterion reads the expired gate as "defer just expired,

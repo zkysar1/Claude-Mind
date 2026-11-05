@@ -83,7 +83,7 @@ Whether an agent claiming the true argmax should need a `--deviation` code at
 all is a Scorer Sovereignty design call, not a measurement. guard-5817's
 action_hint currently says "claim `top_goal_id` ... never `--deviation
 force-override`", which over-generalises from a refusal incident into a blanket
-rule that would forbid all ten sanctioned deviation codes Phase 2.94 enumerates.
+rule that would forbid every sanctioned deviation code Phase 2.94 enumerates.
 That tension is unresolved here and is NOT inherited as settled.
 
 ## Moved out of the SKILL.md (hot-path budget)

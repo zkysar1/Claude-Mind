@@ -431,6 +431,17 @@ def test_missing_positionals_exit_2():
     assert res.returncode == 2
 
 
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_help_names_source_and_every_positional(flag):
+    # argv_strict_parse's own help printed only an arity count, on stderr, so a
+    # caller who typed --help saw neither --source nor the positional names and
+    # went to read the source (guard-4406; two worker Bodies, 2026-11-05).
+    res = _run_wrapper(flag)
+    assert res.returncode == 0
+    for token in ("--source", "<goal-id>", "<field>", "<marker>", "--value-file", "--value-stdin"):
+        assert token in res.stdout, f"{token} missing from {flag} output: {res.stdout!r}"
+
+
 # ── 6. The concurrent-append race () ──────────────────────────────
 #
 # POSITIVE CONTROL. Every test below was written against the PRE-fix code and

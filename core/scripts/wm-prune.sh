@@ -19,11 +19,30 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse args -----------------------------------------------------------
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the help text and the refusal message — never two
+# copies (see argv_strict_refuse_unknown's header in _argv_strict.sh).
+_ACCEPTED_FLAGS="--dry-run | -h | --help"
+
 DRY_RUN=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift;;
-        *) shift;;
+        -h|--help)
+            # BEFORE the -*) arm: --help is a `-*` token, and refusing it would be a
+            # regression the guard introduced. Help exits 0 and prunes NOTHING — the
+            # old catch-all arm swallowed it and ran a REAL prune ().
+            argv_strict_help "$(basename "$0")" "[--dry-run]" \
+                "$_ACCEPTED_FLAGS" \
+"  This command MUTATES working memory: it prunes stale items and evicts stale
+  slots per core/config/memory-pipeline.yaml. --dry-run is the only no-op probe;
+  --help prunes nothing."
+            ;;
+        -*)
+            argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
+        *)
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
     esac
 done
 

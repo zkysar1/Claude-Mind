@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.113",
+    "previous_version": "2.12.112",
+    "date": "2026-11-05",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "23 framework commits past v2.12.112 (51 files under core, .claude, mind_api and CLAUDE.md: 5123 insertions, 103 deletions; 449 commits in all, 25 h after it): session-scratch-sweep.py dry-run-first scratch reclaim g-115-13702, iteration-open unchanged-since ledger g-115-12270, domain-suite-gate window opens at the earlier of started and claimed_at g-115-14172, defer sweeps skip a deferred_until only while it is in the future g-115-14202, UserPromptSubmit stamp hook leaves before _paths.sh and Python for an ordinary prompt, git hooks skip the daemon restart in a linked worktree g-115-14294, run-scoped-suite voids a red run whose log names a refused spawn, iteration-push.sh converts its own /c/ paths g-115-11665, wm-prune.sh and wm-clear.sh refuse unknown flags g-378-12659, relay-inbox-directives Step 7.5 counts audit documents against lanes g-115-14253; no settings.json change. Gate: scoped deployment-shaped legs (CONTROL 4/4 on every leg), not a full run: 230 files selected from the code files changed since v2.12.112 and run at 0e11796198 (core/scripts/tests 222 including 3 invisible-suite files, core/tests/gates 3, mind_api/tests 5), then 18 files for the code files changed after it run at e03d6d3630 (core 17, mind_api 1). Reds: core 18 ids at 0e11796198, 5 of them red at v2.12.112 with identical ids (A/B on the red files) and 13 in test_session_scratch_sweep.py, a file absent at the tag; mind_api 11 ids, the same 11 red at v2.12.112; gates 0 of 154; gap legs 2 core reds (test_claim_wrapper_live_checkpoint_invariance 1 id, test_stale_jobs_scan_probe invisible-suite file), both red at v2.12.112 with identical ids, mind_api 0 of 9. One fix in the range: test_session_scratch_sweep.py pins sys.modules _paths so a sibling test's purge cannot make its patches miss (13 of its 26 tests red in a one-process leg and green solo; a sibling that replaces sys.modules _paths reproduces it, 13 red unfixed and 0 red with the pin; 26 of 26 green in the gap leg at e03d6d3630; g-115-14303). Plant rehearsal at e03d6d3630: 4098 files planted, confidentiality scan CLEAN (0 findings in 4109 files), the 7 plant-added test files run on the rehearsed plant: 138 passed, the seeded probe the only red.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.112",
     "previous_version": "2.12.111",
     "date": "2026-11-04",

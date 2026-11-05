@@ -3795,6 +3795,68 @@ def test_untrack_ahead_runs_in_the_loops_msys_env(tmp_path):
     assert _untracked_and_ignored(a, _SPOOL)
 
 
+# ---------------------------------------------------------------------------
+# : the loop's MSYS_NO_PATHCONV=1 reaches every native program the
+# script calls, not only the one the test above pins. The script spelled its
+# own directory and the repo path as `cd && pwd` gives them, /c/..., so under
+# the variable git.exe and python.exe got paths they cannot open:
+#  - a /c/... repo path read as "not a git repo" and nothing was pushed;
+#  - every python3 "$SCRIPT_DIR/x.py" check failed "can't open file" and never
+#    ran (the tree-index gate runs before EVERY push, so a plain push shows it);
+#  - the semantic comparator's two mktemp inputs reached python as /tmp/...;
+#    with only the directory fixed it opened neither and answered
+#    `unparseable`, a defer claiming a content difference nobody measured.
+# Off Windows the variable is inert and these are plain end-to-end pushes.
+# ---------------------------------------------------------------------------
+
+def _run_push_msys(repo_arg: str, *flags: str) -> subprocess.CompletedProcess:
+    """The loop's call: --repo as given, the variable set, MIND_AGENT=alpha."""
+    return subprocess.run(
+        [BASH, str(PUSH_SH), "--repo", repo_arg, *flags],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "MIND_AGENT": "alpha", "MSYS_NO_PATHCONV": "1"},
+    )
+
+
+@pytest.mark.parametrize("spelling", ["native", "msys"])
+def test_a_push_runs_its_checks_in_the_loops_msys_env(tmp_path, spelling):
+    """`native` is iteration-close.sh's call (C:/ form); `msys` is the /c/ form
+    a call with no --repo reads from _paths.sh."""
+    from test_msys_no_pathconv_inherited import _msys_spelling
+
+    origin, a, b = _clone_pair(tmp_path)
+    _commit_file(a, "f1.txt", "one\n", "A: f1")
+    repo = a.as_posix() if spelling == "native" else _msys_spelling(a)
+
+    r = _run_push_msys(repo, *_default_flags("--strict"))
+    assert "not a git repo: " not in r.stderr, r.stderr
+    assert "can't open file" not in r.stderr, r.stderr
+    assert "parse check could not run" not in r.stderr, r.stderr
+    assert r.returncode == 0, r.stderr
+    assert "push OK" in r.stderr, r.stderr
+    assert _must(a, "rev-parse", "origin/main") == _tip(a)
+
+
+def test_the_semantic_comparator_runs_in_the_loops_msys_env(tmp_path):
+    """The serialization-only clear ( outcome 2) in the loop's call:
+    only key order differs, so a comparator that READ both sides clears it."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/bravo/aspirations.jsonl": CANON})
+    _commit_file(b, "agents/bravo/aspirations.jsonl",
+                 '{"id":"e9","kind":"note","n":9}\n', "B: bravo asp v2")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/dur11665.sh", "echo dur\n", "A: framework work")
+    (a / "agents/bravo/aspirations.jsonl").write_text(
+        REORDERED, encoding="utf-8", newline="\n")
+
+    r = _run_push_msys(a.as_posix(), *_default_flags("--strict"))
+    assert "comparator UNAVAILABLE" not in r.stderr, r.stderr
+    assert "differs in CONTENT" not in r.stderr, r.stderr
+    assert r.returncode == 0, f"serialization-only must clear: {r.stderr}"
+    assert "self-heal: clearing" in r.stderr, r.stderr
+    assert "push OK" in r.stderr, r.stderr
+
+
 def test_untrack_ahead_refuses_over_a_staged_index(tmp_path):
     """guard-741: a staged entry may be a concurrent agent's work, and the
     untrack commit is a plain `git commit` (a pathspec commit would re-add the

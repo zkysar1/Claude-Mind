@@ -121,6 +121,25 @@ _LANE_TIMEOUT_OVERRIDE_S = {
 _METER = "aspirations-precheck-budget-meter.sh"
 
 
+def _user_blocker_fp_view(payload):
+    """What user-blocker-escalation-check SAYS, as against the list it scanned to say it
+    (g-115-12270). Its finding is `all_clear == False`, which is its state for the whole
+    of every digest window, so a reader dispositions the schedule verdict and what the
+    sweep did -- not WHICH goals are waiting: that list gains a member each time any goal
+    is routed to the user, and its per-goal ages are clocks. `results` therefore reduces
+    to the SET of per-goal actions: one goal turning to would_escalate / escalated /
+    failed changes the set, one more goal that would wait does not. Everything else
+    (schedule verdict, stall findings, delivery, skip counters, the degraded-sweep
+    flags) stays whole. A payload of any other shape comes back unchanged."""
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        return payload
+    view = dict(payload)
+    view["results"] = sorted({str(r.get("action")) if isinstance(r, dict) else "?"
+                              for r in results})
+    return view
+
+
 # --- the registry -----------------------------------------------------------
 # INLINE ON PURPOSE. `_cadence_registry` is a module because six scripts import
 # it; this set has exactly one consumer, and a single-use registry module would
@@ -150,6 +169,9 @@ LANES = (
         "script": "inbox-alert-age-check.sh",
         "apply_flag": True,
         "finds": {"counts": ("candidate_count",), "lists": (), "false": ()},
+        # `scanned` counts alerts looked at, a population the payload does not list
+        # (: a fingerprint key must define the finding, not the scan).
+        "fp_ignore": ("scanned",),
     },
     {
         "name": "user-blocker-escalation-check",
@@ -161,6 +183,15 @@ LANES = (
         # finding is all_clear == False. Reading `eligible` instead would fire on
         # every iteration: eligible counts rows in scope, not rows needing action.
         "finds": {"counts": (), "lists": (), "false": ("all_clear",)},
+        # . The verdict stands for a whole digest window, so what the next
+        # entry must tell apart is the schedule and the sweep's actions: `fp_view` keeps
+        # `results` as the set of per-goal actions. The population counters, `scanned` /
+        # `eligible` and the schedule's two hour counters are the scan and the clock;
+        # each moved over 31 minutes on a lane whose verdict did not (measured, see
+        # core/config/rationale/iteration-open-ledger.md).
+        "fp_view": _user_blocker_fp_view,
+        "fp_ignore": ("scanned", "eligible", "user_participant", "human_blocked_defer",
+                      "human_blocked_only", "hours_since_last_digest", "hours_until_next"),
     },
     {
         "name": "dependency-timeout-check",
@@ -179,6 +210,12 @@ LANES = (
             # turns the silent zero into a finding.
             "false": ("blocked_view_measured",),
         },
+        # . `scanned` and `prose_only_dependencies` count populations the
+        # payload does not list; the two `skipped_*` lists name goals that were
+        # considered and are NOT findings (a goal that crosses the threshold moves
+        # into `candidates`, which stays in the fingerprint).
+        "fp_ignore": ("scanned", "prose_only_dependencies", "skipped_below_threshold",
+                      "skipped_cooldown"),
     },
     {
         "name": "directive-mix-check",
@@ -196,6 +233,12 @@ LANES = (
         # consults lane["finds"], so a bespoke key would be silently ignored
         # and the lane would have a name but never report: guard-3531.)
         "finds": {"counts": (), "lists": (), "false": ("on_directive_ok",)},
+        # . The closes counters, their percentage and the per-aspiration
+        # tally are a rolling window: they move with every close anywhere in the fleet.
+        # The verdict (`on_directive_ok`, `finding`, `finding_suppressed_reason`,
+        # `floor_pct`) and the focus set stay in, so a flip is still a change.
+        "fp_ignore": ("closes_on_directive", "closes_total", "excluded_no_stamp",
+                      "on_directive_pct", "top_aspirations"),
     },
     {
         "name": "handoff-aging-check",
@@ -204,6 +247,12 @@ LANES = (
         "script": "handoff-aging-check.sh",
         "apply_flag": True,
         "finds": {"counts": ("candidate_count",), "lists": (), "false": ()},
+        # Payload keys that move without the lane's state moving (; why
+        # each is safe to leave out of the fingerprint:
+        # core/config/rationale/iteration-open-ledger.md). Scan-volume counters
+        # only (`scanned` is every goal looked at, which grows with any filing):
+        # the handoffs that make a candidate stay in the fingerprint.
+        "fp_ignore": ("scanned", "scanned_pending", "matched_count", "age_basis_breakdown"),
     },
     {
         "name": "board-ask-age-check",
@@ -225,6 +274,11 @@ LANES = (
         # a count that never clears teaches every reader to skip the line.
         "finds": {"counts": ("own_aging_count", "takeover_eligible_count"),
                   "lists": (), "false": ()},
+        # `posts_read` and `asks_assessed` are how much of the board the scan covered:
+        # they grow with the board, not with the aging asks (; both moved over
+        # 31 minutes). Measured on a clean run, so the first entry that carries a finding
+        # from this lane may refine the list.
+        "fp_ignore": ("posts_read", "asks_assessed"),
     },
     {
         "name": "inbound-drain",
@@ -275,6 +329,10 @@ LANES = (
         "apply_flag": False,
         "extra_args": ("--json",),
         "finds": {"counts": (), "lists": ("slate",), "false": ()},
+        # . `population` tallies every completed-but-open goal by holder;
+        # only the slate is listed, so the tally moves with each claim anywhere. The
+        # slate members (goal id, holder, claim) stay in the fingerprint.
+        "fp_ignore": ("population",),
     },
     {
         "name": "world-script-crlf-check",
@@ -400,6 +458,23 @@ def _findings_for(lane, payload):
     return out
 
 
+def _lane_fp(lane, payload):
+    """Content fingerprint of everything this lane reported, or None ().
+
+    The import is guarded because the batteries are independently fail-open: a ledger
+    helper that cannot load costs only the fingerprint, and a finding without one
+    prints in full, exactly as it did before the ledger existed. iteration-open prints
+    how many findings carried one, so a dead helper is visible there rather than here.
+    The lane's `fp_view` narrows the payload to what defines its finding and its
+    `fp_ignore` names keys measured to move on every run of an unchanged lane.
+    """
+    try:
+        import finding_ledger
+        return finding_ledger.lane_fingerprint(lane, payload)
+    except Exception:
+        return None
+
+
 def _emit(report, as_json):
     if report.get("error"):
         # guard-424: precheck/gate scripts fail LOUD on stderr, never silent.
@@ -488,9 +563,11 @@ def run(as_json=False, apply=False, lane_runner=None) -> int:
 
         detail = _findings_for(lane, payload)
         if detail:
-            report["findings"].append(
-                {"name": lane["name"], "phase": lane["phase"], "detail": detail}
-            )
+            item = {"name": lane["name"], "phase": lane["phase"], "detail": detail}
+            fp = _lane_fp(lane, payload)
+            if fp:
+                item["fp"] = fp
+            report["findings"].append(item)
 
     # guard-4093: two ORTHOGONAL fields. ANY blind lane -> partial; never "if all
     # blind", which lets one reachable empty lane outvote every blind one.

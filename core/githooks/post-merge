@@ -37,6 +37,27 @@
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 [ -n "$ROOT" ] || exit 0
 
+# Never restart a daemon from a LINKED WORKTREE (g-115-14294). core.hooksPath is
+# relative, so git runs this hook inside a worktree too, with ROOT = the
+# worktree. A restart there starts a second daemon rooted in that scratch tree
+# (measured: rb-100824), or, where the worktree carries the live mind_api/state
+# (copied or linked in for a pinned suite run), restarts the live daemon on the
+# worktree's code. In a linked worktree --git-dir is <repo>/.git/worktrees/<name>
+# and differs from --git-common-dir; in the main checkout both are <repo>/.git
+# (probed 2026-11-05). Skip only on that POSITIVE reading: when git cannot say,
+# fall through to the restart decision below, as before. Byte-identical block in
+# post-commit.
+_gd="$(git -C "$ROOT" rev-parse --git-dir 2>/dev/null)"
+_cd="$(git -C "$ROOT" rev-parse --git-common-dir 2>/dev/null)"
+if [ -n "$_gd" ] && [ -n "$_cd" ]; then
+    _gd="$(cd "$ROOT" 2>/dev/null && cd "$_gd" 2>/dev/null && pwd -P)"
+    _cd="$(cd "$ROOT" 2>/dev/null && cd "$_cd" 2>/dev/null && pwd -P)"
+    if [ -n "$_gd" ] && [ -n "$_cd" ] && [ "$_gd" != "$_cd" ]; then
+        echo "[$(basename "$0")] linked worktree: daemon restart skipped (g-115-14294); if this tree runs its own daemon, restart it by hand" >&2
+        exit 0
+    fi
+fi
+
 # Did the merge (ORIG_HEAD..HEAD) change daemon code? mind-api-code-changed.sh
 # exits 0 = changed, 1 = unchanged, and fails toward 0 (restart) on any git
 # error — including an unresolvable ORIG_HEAD (e.g. the rare case where it was

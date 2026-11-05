@@ -92,6 +92,13 @@ def _setup_repo(tmpdir: Path) -> Path:
     subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
     subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True)
+    # Ignore nothing the box's user config ignores. With core.excludesFile unset
+    # git reads ~/.config/git/ignore, and Claude Code writes
+    # **/.claude/settings.local.json there on many boxes. `git add -A` then skips
+    # the anchor in silence, and both dry-run tests below fail (measured
+    # 2026-11-05, desktop-host). A missing file switches it off.
+    subprocess.run(["git", "config", "core.excludesFile", str(tmpdir / "no-user-excludes")],
+                   cwd=repo, check=True)
     (repo / "agents").mkdir()
     for a in ("alpha", "zeta"):
         d = repo / "agents" / a

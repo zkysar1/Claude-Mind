@@ -603,5 +603,76 @@ class SsmRemoteSignatureTest(unittest.TestCase):
         self.assertEqual(sjs.DEFAULT_THRESHOLDS["ssm-remote"], 1)
 
 
+class KillOutcomeOnlyForASeenDeathTest(unittest.TestCase):
+    """. is_alive returned `"Y" in out` on Windows, so a PowerShell
+    probe that failed or timed out on a busy box read as dead, and kill_candidate
+    logged 'graceful' for a process that was still running (measured 2026-11-05,
+    desktop-host). is_alive now answers True / False / None, and kill_candidate
+    records a kill only for a death it saw. Every case mocks taskkill/os.kill, so
+    nothing is signalled."""
+
+    def _kill(self, answers):
+        """kill_candidate on the Windows path with is_alive scripted; the last
+        answer repeats once the script runs out."""
+        seq = list(answers)
+
+        def fake_alive(_pid):
+            return seq.pop(0) if len(seq) > 1 else seq[0]
+
+        with mock.patch.object(sjs, "IS_WINDOWS", True), \
+                mock.patch.object(sjs, "is_alive", side_effect=fake_alive), \
+                mock.patch.object(sjs, "GRACEFUL_KILL_WAIT_SECONDS", 2), \
+                mock.patch.object(sjs, "FORCEFUL_KILL_WAIT_SECONDS", 2), \
+                mock.patch.object(sjs.subprocess, "run",
+                                  return_value=mock.MagicMock(returncode=0)), \
+                mock.patch.object(sjs.time, "sleep"):
+            return sjs.kill_candidate({"pid": 4242, "type": "hook-python", "tier": "B"})
+
+    def test_a_liveness_probe_that_cannot_tell_is_never_logged_as_a_kill(self):
+        self.assertEqual(self._kill([None])["outcome"], "unverified")
+
+    def test_a_death_seen_in_the_grace_window_is_graceful(self):
+        self.assertEqual(self._kill([True, False])["outcome"], "graceful")
+
+    def test_a_death_seen_after_the_force_kill_is_forceful(self):
+        self.assertEqual(self._kill([True, True, False])["outcome"], "forceful")
+
+    def test_a_process_seen_alive_to_the_end_is_failed(self):
+        self.assertEqual(self._kill([True])["outcome"], "failed")
+
+    def test_windows_fallback_probe_counts_only_an_exact_answer(self):
+        cases = (("Y", True), ("N", False), ("", None), ("Y?N", None))
+        for out, want in cases:
+            with self.subTest(out=out), \
+                    mock.patch.object(sjs, "IS_WINDOWS", True), \
+                    mock.patch.object(sjs, "_win_pid_alive", return_value=None), \
+                    mock.patch.object(sjs, "_ps_run", return_value=out):
+                self.assertIs(sjs.is_alive(4242), want)
+
+    def test_windows_native_answer_skips_the_fallback(self):
+        for native in (True, False):
+            with self.subTest(native=native), \
+                    mock.patch.object(sjs, "IS_WINDOWS", True), \
+                    mock.patch.object(sjs, "_win_pid_alive", return_value=native), \
+                    mock.patch.object(sjs, "_ps_run") as ps:
+                self.assertIs(sjs.is_alive(4242), native)
+                ps.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "native probe is Windows-only")
+    def test_windows_native_probe_sees_this_process(self):
+        """Positive control on the real API: a probe that always said None
+        would pass every mocked case above."""
+        self.assertIs(sjs._win_pid_alive(os.getpid()), True)
+
+    def test_unix_probe_reads_permission_as_alive_and_other_errors_as_unknown(self):
+        cases = ((None, True), (ProcessLookupError(), False),
+                 (PermissionError(), True), (OSError(), None))
+        for effect, want in cases:
+            with self.subTest(effect=type(effect).__name__), \
+                    mock.patch.object(sjs, "IS_WINDOWS", False), \
+                    mock.patch.object(sjs.os, "kill", side_effect=effect):
+                self.assertIs(sjs.is_alive(4242), want)
+
+
 if __name__ == "__main__":
     unittest.main()

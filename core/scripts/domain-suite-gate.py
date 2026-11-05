@@ -20,11 +20,14 @@ WHAT IT DOES, in order (each step is cheap until the last):
      A world without domain tests is a supported configuration, not a breakage
      (same stance as run-full-suite.sh's domain block).
   2. No code file under scripts/ (.py .sh .bash .yaml .yml .toml .cfg .ini)
-     modified at or after the goal's claim → noop. The claim time is
-     `claimed_at` on the goal record (read through aspirations-read.sh, never
-     the store directly); `--since <iso>` overrides it; with neither readable
-     the window falls back to the last 6 hours and says so (the agent queue
-     never claims, so there that fallback is the normal path).
+     modified at or after the goal's claim → noop. The claim time is the
+     earlier of `started` (stamped once, at the first claim, and kept across a
+     release and re-claim) and `claimed_at` (the current claim's) on the goal
+     record (read through aspirations-read.sh, never the store directly), so an
+     edit made under an earlier claim still counts (g-115-14172); `--since
+     <iso>` overrides it; with neither readable the window falls back to the
+     last 6 hours and says so (the agent queue never claims, so there that
+     fallback is the normal path).
   2b. Of those files, keep only the ones THIS unit's sessions wrote (g-115-9084).
      The tree is shared and fleet-synced, so mtime alone answers "did anyone
      touch scripts/", not "did this goal": measured, about nine firings in ten
@@ -378,8 +381,9 @@ def claim_record(goal_id: str, source: str) -> dict | None:
     store file directly. Both behaviours are this gate's founding contract,
     stated in the commit that built it (g-353-75, 109b9f2725: "noop without ...
     a code file newer than the goal's claimed_at (aspirations-read.sh;
-    fallback 6h)"). The record carries the claim's `claimed_at` (the window)
-    and the session ids that held it (whose writes `own_writes` keeps).
+    fallback 6h)"). The record carries `started` and `claimed_at` (the window
+    opens at the earlier of the two) and the session ids that held it (whose
+    writes `own_writes` keeps).
     """
     parts = goal_id.split("-")
     if len(parts) < 3 or parts[0] != "g":
@@ -923,7 +927,14 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     rec = None
     if since is None:
         rec = claim_record(goal_id, source)
-        since = _parse_iso((rec or {}).get("claimed_at"))
+        # The EARLIER of the first start and the current claim (). `claimed_at` is only
+        # the current claim's stamp, so edits made under an earlier claim, then released and
+        # re-claimed, are older than it: the close ran no suite and printed no line. `started` is
+        # stamped once, at the first claim, and survives a release. Either one unreadable is ignored.
+        # Both go through _parse_iso, which drops any zone suffix, so min() never meets an aware
+        # time and a naive one (guard-4372).
+        stamps = [_parse_iso((rec or {}).get(k)) for k in ("started", "claimed_at")]
+        since = min((t for t in stamps if t is not None), default=None)
         if since is None:
             since = datetime.now() - FALLBACK_WINDOW
             since_note = " (claimed_at unreadable; used the last 6 hours)"
@@ -1216,7 +1227,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--goal", required=True)
     ap.add_argument("--source", default="world", choices=["world", "agent"])
-    ap.add_argument("--since", default=None, help="ISO timestamp; overrides the goal's claimed_at")
+    ap.add_argument("--since", default=None, help="ISO timestamp; overrides the goal's window (the earlier of started and claimed_at)")
     ap.add_argument("--override", default=None, help="justification; turns a block into a logged pass")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     ap.add_argument("--drain", action="store_true",

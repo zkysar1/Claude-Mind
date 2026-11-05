@@ -25,7 +25,9 @@ runner — it manufactures confidence. So:
     FAIL         any test failed or errored
     INCONCLUSIVE the selection was empty, or some changed file mapped to
                  nothing, or a selected test file is main()-style (pytest
-                 runs 0 tests from it) — the run proved nothing about those files
+                 runs 0 tests from it) — the run proved nothing about those files;
+                 or a red run's log names a process the OS refused to start
+                 (CONTENTION_MARKERS) — the run proved nothing at all
 
 INCONCLUSIVE names the unmapped files, because "this file has no test that
 references it" is the most useful thing this tool can tell you. It is a coverage
@@ -122,6 +124,17 @@ PYTEST_INI = PROJECT_ROOT / "pytest.ini"
 SOURCE_PREFIXES = ("core/scripts/", "mind_api/src/", "core/tests/", "world/scripts/")
 
 SOURCE_SUFFIXES = (".py", ".sh")
+
+# A process the OS refused to start (STATUS_DLL_INIT_FAILED): resource exhaustion,
+# which no test failure can forge. Equal to run-full-suite.py CONTENTION_MARKERS,
+# pinned by a test. Any marker in a red run's log voids the run (guard-1448,
+# guard-7847).
+CONTENTION_MARKERS = (
+    "3221225794",
+    "0xC0000142",
+    "git init failed",
+    "returned non-zero exit status 3221225794",
+)
 
 
 def _testpaths() -> list[Path]:
@@ -524,6 +537,18 @@ def main() -> int:
                 "reason": "the red is a main()-style file, which has no pytest test to label"}
         _emit(result, args.json, tail + "\n" + zout)
         return 1
+    hit = next((m for m in CONTENTION_MARKERS if m in log_text), None)
+    if hit:
+        # Void, not FAIL: every red may be environment, so triaging them would
+        # chase ghosts. run-full-suite.py reads the same evidence as INVALID
+        # (contended).
+        result["verdict"] = "INCONCLUSIVE"
+        result["reason"] = (f"pytest exited {rc} and its log names {hit!r}: the OS refused "
+                            "to start a process (STATUS_DLL_INIT_FAILED), so the box ran "
+                            "out of resources and this run proves nothing either way. "
+                            "Re-run when the box is quieter (guard-1448, guard-7847).")
+        _emit(result, args.json, tail)
+        return 2
     result["verdict"] = "FAIL"
     result["reason"] = f"pytest exited {rc}"
     announced = False

@@ -91,6 +91,21 @@ Configuration can also decline the load: ITERATION_OPEN_PRECHECK_SKILL=skip says
 `skip` whatever the entry found and names the doubts it overrode. It is a policy and
 never an identity, so every tree reads it alike (rb-11257); unset, it changes nothing.
 
+STEP 5 (g-115-12270) IS THE UNCHANGED-SINCE LEDGER. Standing findings re-fire with the
+same content, and each entry re-derived the same no-op by re-running the lane. A battery
+may attach `fp` (a content fingerprint of everything the lane reported) to a finding; the
+reducer records `--dispose '<stage>/<name>=<reason>'` against the fingerprint it read, and
+the next entry prints a finding that still matches as one `UNCHANGED` row carrying that
+reason. It prints in full again when the content moves, when the record passes
+ITERATION_OPEN_LEDGER_MAX_AGE_H (24 h), when it has been printed collapsed for
+ITERATION_OPEN_LEDGER_MAX_RUNS (3) entries running (guard-6142), or when the battery
+supplied no `fp`. The
+fingerprint, the file and the classification live in finding_ledger.py (the file is
+`<agent>/session/iteration-open-ledger.json`, REDUCER-SIDE ONLY like the meter); this
+script only wires them, and a fault there prints every finding in full, as before.
+`--dispose` is a ledger write, not a report: the wrapper does not save its output as the
+entry report. Why each choice: core/config/rationale/iteration-open-ledger.md.
+
 Output (guard-424 fail-loud-on-stderr; guard-614 structured on every exit path):
   default -- a per-STAGE rc table first (so a stage that did not run is visible),
              then FINDINGS ONLY, then selection candidates, then the verdict
@@ -98,7 +113,7 @@ Output (guard-424 fail-loud-on-stderr; guard-614 structured on every exit path):
              then the imperative:
       [iteration-open] NEXT ACTION REQUIRED: ...
   --json  -- {checked_at, mode, status, completeness, stages, findings, blind,
-              coverage, candidates, precheck_skill?, error?}
+              coverage, candidates, ledger, precheck_skill?, error?}
 
 Fail-open throughout: every stage is independently timed and trapped, a timeout
 renders as rc=124 in the table, and the script exits 0 even when a stage dies. It
@@ -501,7 +516,13 @@ def _findings_from(stage_key, payload):
             detail = f.get("detail") or f.get("reason") or f.get("message") or ""
             if isinstance(detail, list):
                 detail = ", ".join(str(d) for d in detail)
-            out.append({"stage": stage_key, "name": name, "detail": str(detail)})
+            item = {"stage": stage_key, "name": name, "detail": str(detail)}
+            if f.get("fp"):
+                # The battery's content fingerprint (). Carried through
+                # untouched: only the battery that owns the lane can say what its
+                # finding consists of. Absent == this finding always prints in full.
+                item["fp"] = str(f["fp"])
+            out.append(item)
         else:
             out.append({"stage": stage_key, "name": stage_key, "detail": str(f)})
     return out
@@ -692,6 +713,81 @@ def _precheck_skill_verdict(report, runner, now=None, env=None):
     return out
 
 
+# --- the unchanged-since ledger () ----------------------------------
+# finding_ledger.py owns the fingerprint, the file and the classification; this is
+# the wiring. REDUCER-SIDE: the file is agent-wide state, so a worker Body gets no
+# ledger at all (the meter above makes the same split). FAIL-OPEN AND LOUD: a fault
+# here prints every finding in full, which is what the entry did before the ledger
+# existed, and says so on stderr -- never a silent skip (guard-1977).
+def _apply_ledger(report, write):
+    """Annotate report["findings"] with each finding's ledger state; when `write`,
+    also record this run so a later --dispose has a fingerprint to attach to."""
+    summary = {"enabled": False}
+    try:
+        if _is_worker_body():
+            summary["off_reason"] = "worker Body"
+            return summary
+        import finding_ledger
+        path = finding_ledger.ledger_path()
+        if path is None:
+            summary["off_reason"] = "no ledger path (agent unset, ledger off, or a test run)"
+            return summary
+        doc, problem = finding_ledger.load(path)
+        if problem:
+            _crumb("%s -- every finding prints in full this run" % problem)
+        bound = finding_ledger.max_age_hours()
+        runs = finding_ledger.max_collapsed_runs()
+        states = finding_ledger.classify(report["findings"], doc, max_age_h=bound, max_runs=runs)
+        for f, st in zip(report["findings"], states):
+            if st["state"] in ("unchanged", "changed", "expired"):
+                f["ledger"] = st
+        summary.update(enabled=True, max_age_h=bound, max_runs=runs,
+                       unchanged=sum(1 for s in states if s["state"] == "unchanged"),
+                       fingerprinted=sum(1 for s in states if s["state"] != "no-fp"))
+    except Exception as exc:
+        for f in report.get("findings", []):
+            f.pop("ledger", None)
+        _crumb("ledger unavailable (%s: %s) -- every finding prints in full"
+               % (type(exc).__name__, str(exc)[:120]))
+        return {"enabled": False, "error": "%s: %s" % (type(exc).__name__, str(exc)[:120])}
+    if write:
+        # A failed WRITE does not unsay the classification above: the rows it
+        # produced are true. It only means --dispose has nothing fresh to attach to.
+        try:
+            finding_ledger.record_run(doc, report["findings"], report["checked_at"],
+                                      states=states)
+            finding_ledger.save(path, doc)
+            summary["recorded"] = True
+        except Exception as exc:
+            summary["recorded"] = False
+            _crumb("ledger not written (%s: %s) -- --dispose has nothing from this run to attach to"
+                   % (type(exc).__name__, str(exc)[:120]))
+    return summary
+
+
+def _finding_line(f):
+    """One FINDINGS row. A finding still matching its recorded disposition is one
+    `UNCHANGED` line carrying the stored reason; one that was dispositioned and then
+    moved or aged out prints in full WITH what it was last dispositioned as, because
+    that is the best starting point for the new disposition."""
+    base = "%s/%s: %s" % (f["stage"], f["name"], f["detail"])
+    led = f.get("ledger") or {}
+    state = led.get("state")
+    if state == "unchanged":
+        return ("  ▸ UNCHANGED %s -- since %s (%s h ago; collapsed entry %d of %d), "
+                "dispositioned: %s" % (base, led.get("disposed_at"), led.get("age_h"),
+                                       led.get("collapsed", 0) + 1, led.get("max_runs"),
+                                       led.get("reason")))
+    if state in ("changed", "expired"):
+        why = ("its content changed" if state == "changed" else
+               "the record is past its bound" if led.get("why") == "age" else
+               "it has been collapsed for %d entries running -- read it again before "
+               "you re-disposition it" % led.get("collapsed", 0))
+        return "  ▸ %s  [last dispositioned %s (%s h ago): %s -- %s]" % (
+            base, led.get("disposed_at"), led.get("age_h"), led.get("reason"), why)
+    return "  ▸ %s" % base
+
+
 def _emit(report, as_json):
     if report.get("error"):
         print(f"[iteration-open] {report['error']}", file=sys.stderr)
@@ -726,7 +822,14 @@ def _emit(report, as_json):
     if findings or blind:
         print("\nFINDINGS")
         for f in findings:
-            print("  ▸ %s/%s: %s" % (f["stage"], f["name"], f["detail"]))
+            print(_finding_line(f))
+        led = report.get("ledger") or {}
+        if findings and led.get("enabled"):
+            # The ledger's own positive control: "0 of N carry a fingerprint" says the
+            # fingerprint path is dead, which would otherwise read as "no dispositions".
+            print("  ledger: %d of %d finding(s) carry a fingerprint; %d unchanged since a "
+                  "recorded disposition" % (led.get("fingerprinted", 0), len(findings),
+                                            led.get("unchanged", 0)))
         for b in blind:
             print("  ▸ BLIND %s/%s: %s" % (b["stage"], b["name"], b["reason"]))
 
@@ -871,6 +974,9 @@ def _emit(report, as_json):
 
     # (4) The imperative, mirroring iteration-close's ═══ ITERATION COMPLETE ═══.
     n_find = len(findings)
+    # A finding still matching its recorded disposition () is printed, but
+    # it is not OPEN: the verdict counts what still needs a decision.
+    n_open = sum(1 for f in findings if (f.get("ledger") or {}).get("state") != "unchanged")
     comp = report.get("completeness")
     if n_find == 0 and comp == "complete":
         verdict = "no findings; all dispatched lanes clean"
@@ -878,6 +984,15 @@ def _emit(report, as_json):
         # guard-4093: this sentence must NOT read like an all-clear.
         verdict = ("NO FINDINGS REACHED — %d stage(s)/lane(s) blind, so this is "
                    "UNREACHABLE, not clean" % len(blind))
+    elif n_open == 0:
+        verdict = "no new findings; %d unchanged since a recorded disposition" % n_find
+        if comp != "complete":
+            # guard-4093 again: "no new" must not read like an all-clear either.
+            verdict += ("; %d stage(s)/lane(s) blind, so the rest is UNREACHABLE, not clean"
+                        % len(blind))
+    elif n_open < n_find:
+        verdict = ("%d finding(s) need disposition; %d more unchanged since a recorded "
+                   "disposition" % (n_open, n_find - n_open))
     else:
         verdict = "%d finding(s) need disposition" % n_find
 
@@ -918,6 +1033,15 @@ def _emit(report, as_json):
                         "Skill(aspirations-precheck) this iteration. THEN ")
     else:
         precheck_leg = "THEN "
+    # A no-op is recorded where the next entry can see it (). Offered only
+    # when the ledger is on and something is still open: a worker's entry has no ledger.
+    led = report.get("ledger") or {}
+    dispose_leg = ""
+    if led.get("enabled") and n_open:
+        dispose_leg = ("A no-op is recorded with `bash core/scripts/iteration-open.sh "
+                       "--dispose '<stage>/<name>=<reason>'`: the next entry then prints "
+                       "that finding as one UNCHANGED line while its content holds, for "
+                       "at most %d entries or %g h. " % (led["max_runs"], led["max_age_h"]))
     # The chain below MUST name Skill(aspirations-select) between the precheck
     # tail and Skill(aspirations-execute). Until 2026-09-03 it read "claim from
     # SELECTION and enter execution — Skill(aspirations-execute)", and a reducer
@@ -929,7 +1053,8 @@ def _emit(report, as_json):
     # aspirations-select (Phase 2.07 / 2.55 / 2.94), so skipping the Skill
     # skips all four, silently. test_iteration_open pins the order.
     print("[iteration-open] NEXT ACTION REQUIRED: dispose the findings above "
-          "(each becomes a goal, a defer, or an explicit no-op). This entry ran "
+          "(each becomes a goal, a defer, or an explicit no-op). " + dispose_leg +
+          "This entry ran "
           "the always-run, medium AND deferrable tiers, so there is no table-lane "
           "tail to resume; a BLIND or DROPPED lane above falls back to its "
           "tier-table Invocation (g-115-8001). " + precheck_leg +
@@ -1162,6 +1287,11 @@ def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
     if errors:
         report["error"] = "stage_errors: " + "; ".join(errors)
 
+    # The unchanged-since ledger (). Annotation happens in every non-worker
+    # mode; the write happens only on the printing path, because a --json run is a
+    # read for a script and must not change what a later --dispose can attach to.
+    report["ledger"] = _apply_ledger(report, write=not as_json)
+
     _emit(report, as_json)
     return 0
 
@@ -1203,6 +1333,59 @@ def dry_run(as_json=False, md_path=None) -> int:
     return 0
 
 
+def dispose_cli(specs):
+    """--dispose STAGE/NAME=REASON (repeatable, ): record a no-op against the
+    fingerprint the LAST entry printed for that finding. One line per spec; rc 2 when
+    any spec is refused, so a refused disposition never reads as a recorded one.
+
+    Refused, never guessed: a name the last entry did not print with a fingerprint (one
+    typed from memory), a spec with no reason, a worker Body (it has no ledger), a ledger
+    that is off or unreadable. The specs that do attach are written in one save."""
+    try:
+        if _is_worker_body():
+            print("[iteration-open] --dispose refused: the ledger is reducer-side, and a "
+                  "worker Body's entry prints every finding in full.", file=sys.stderr)
+            return 2
+        import finding_ledger
+        path = finding_ledger.ledger_path()
+        if path is None:
+            print("[iteration-open] --dispose refused: the ledger is off (no agent bound, "
+                  "ITERATION_OPEN_LEDGER_PATH=off, or a test run).", file=sys.stderr)
+            return 2
+        doc, problem = finding_ledger.load(path)
+        if problem:
+            print("[iteration-open] --dispose refused: %s." % problem, file=sys.stderr)
+            return 2
+        printed = sorted(((doc.get("last_run") or {}).get("findings")) or {})
+        attached = refused = 0
+        for spec in specs:
+            key, sep, reason = spec.partition("=")
+            key = key.strip()
+            try:
+                if not sep:
+                    raise ValueError("expected STAGE/NAME=REASON")
+                row = finding_ledger.dispose(doc, key, reason)
+            except KeyError:
+                refused += 1
+                print("[iteration-open] refused %s: the last entry did not print it with a "
+                      "fingerprint. It printed: %s" % (key, ", ".join(printed) or "(nothing)"),
+                      file=sys.stderr)
+            except ValueError as exc:
+                refused += 1
+                print("[iteration-open] refused %s: %s" % (key or spec[:40], exc), file=sys.stderr)
+            else:
+                attached += 1
+                print("disposed %s (fp %s, entry %s): %s"
+                      % (key, row["fp"], row.get("entry"), row["reason"]))
+        if attached:
+            finding_ledger.save(path, doc)
+        return 2 if refused else 0
+    except Exception as exc:
+        print("[iteration-open] --dispose failed (%s: %s); nothing was recorded."
+              % (type(exc).__name__, str(exc)[:120]), file=sys.stderr)
+        return 2
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--json", action="store_true", help="emit one JSON object")
@@ -1213,8 +1396,14 @@ def main() -> int:
                    help="list every tier-table lane and its wiring status; run nothing")
     p.add_argument("--tier-table", default=None,
                    help="override the tier-table source path (tests only)")
+    p.add_argument("--dispose", action="append", metavar="STAGE/NAME=REASON", default=None,
+                   help="record a no-op disposition for a finding the LAST entry printed; "
+                        "the next entry shows it as one UNCHANGED line while its content "
+                        "holds (g-115-12270). Repeatable. Runs nothing else.")
     args = p.parse_args()
 
+    if args.dispose:
+        return dispose_cli(args.dispose)
     if args.dry_run:
         return dry_run(as_json=args.json, md_path=args.tier_table)
     try:
