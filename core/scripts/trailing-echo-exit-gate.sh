@@ -22,6 +22,10 @@
 # Code interprets hook stdout as a deny payload, and this gate never denies.
 # Empty stdout + exit 0 = "approve with no mutation".
 
+# : leave before _paths.sh when the raw payload lacks run_in_background set to the JSON literal true (the gate's own scope restriction).
+# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'run_in_background"[[:space:]]*:[[:space:]]*true'; then exit 0; fi
+
 # Resolve this script's dir ONCE. The harness invokes hooks via
 # $CLAUDE_PROJECT_DIR, so "$0" is absolute and the parameter expansion below
 # costs ZERO subprocesses. The cd+pwd fallback is kept verbatim for a relative

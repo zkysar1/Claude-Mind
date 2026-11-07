@@ -19,6 +19,10 @@
 # JSON. Empty stdout + exit 0 = "approve with no mutation" per Claude Code's
 # PreToolUse hook contract.
 
+# : leave before _paths.sh when the raw payload lacks the token every deny path needs: a pipe into a counter or a python -c parser, or a non-ASCII byte (python's \s matches Unicode space); both forms need one.
+# A superset, so a deny is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '\|([[:space:]]|\\[tnr])*(grep|wc|jq|py|python)' '[^[:print:][:space:]]'; then exit 0; fi
+
 # Resolve this script's dir ONCE. The harness invokes hooks via
 # $CLAUDE_PROJECT_DIR, so "$0" is absolute and the parameter expansion below
 # costs ZERO subprocesses. The cd+pwd fallback is kept verbatim for a relative

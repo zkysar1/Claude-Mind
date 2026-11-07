@@ -18,6 +18,10 @@
 # COST: only a merge-shaped command pays it (the world's checker answered in 6.7-11.5 s
 # when measured), so the settings.json grant for this hook is 30 s, not the family's 15 s.
 
+# : leave before _paths.sh when the raw payload lacks the words merge and push (the gate's own prefilter).
+# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'merge|push'; then exit 0; fi
+
 # Resolve this script's dir ONCE, without a subprocess (see
 # embedded-block-extraction-gate.sh for the measured per-call cost of
 # `dirname`/`pwd` on every Bash call).

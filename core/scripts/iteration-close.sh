@@ -44,7 +44,8 @@
 #                            disagreed and neither a caller nor a maintainer
 #                            could tell which was intended ().
 #   --summary-file <path>    optional; same destinations, read VERBATIM from
-#                            disk. Mutually exclusive with --summary. PREFER
+#                            disk (every CR dropped, ). Mutually
+#                            exclusive with --summary. PREFER
 #                            THIS for anything containing backticks, $(...) or
 #                            a bare $ — an inline --summary is a double-quoted
 #                            shell argument, so those expand before this script
@@ -954,9 +955,17 @@ if [[ -n "$SUMMARY_FILE" ]]; then
         echo "iteration-close: --summary-file '$SUMMARY_FILE' not found" >&2
         exit 2
     fi
-    # Read VERBATIM. $(<file) strips only trailing newlines and performs no
-    # word-splitting, globbing or expansion on the content — the whole point.
-    SUMMARY="$(<"$SUMMARY_FILE")"
+    # Read VERBATIM. Command substitution strips only trailing newlines and
+    # performs no word-splitting, globbing or expansion on the content — the
+    # whole point. Except CR, which is never content (). A summary
+    # written in text mode on Windows is CRLF throughout, and $(<file) keeps
+    # every inner CR: Git Bash drops only the trailing CRLF, Linux bash keeps
+    # even the trailing CR. The note, the release reason (the first line) and
+    # the diary line all carried it. tr drops them in one linear pass; the
+    # ${SUMMARY//$'\r'/} form is quadratic in the CR count (guard-7491; measured
+    # 2026-11-07: 1.6 s on a 200 KB summary, 29.7 s in a UTF-8 locale). Dropped
+    # before the empty check, so a file of bare line endings is still refused.
+    SUMMARY="$(tr -d '\r' < "$SUMMARY_FILE")"
     if [[ -z "$SUMMARY" ]]; then
         echo "iteration-close: --summary-file '$SUMMARY_FILE' is empty" >&2
         exit 2

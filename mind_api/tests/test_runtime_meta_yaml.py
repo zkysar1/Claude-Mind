@@ -271,3 +271,28 @@ class TestByteCompat:
         assert (dm / "meta-log.jsonl").read_text("utf-8") == \
             (cm / "meta-log.jsonl").read_text("utf-8")
         assert (dm / "meta-log.jsonl").read_text("utf-8") == rec + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Torn multi-line record in the meta log (guard-2179)
+# ---------------------------------------------------------------------------
+
+def test_set_survives_a_torn_multiline_record_in_the_log(tmp_path):
+    """A pretty-printed record in the JSONL log leaves a physical line that is a bare
+    JSON scalar (the last element of its array). The change-id scan must skip it: before
+    the guard, `rec.get` raised on that line and every set returned 500 AFTER its write
+    had already landed (2026-11-06)."""
+    from mind_api.src.meta import meta_yaml
+    meta = tmp_path / "meta"
+    meta.mkdir(parents=True)
+    (meta.parent / "agents" / "alpha").mkdir(parents=True)
+    log = meta / "meta-log.jsonl"
+    log.write_text(
+        '{"meta_change_id": "mc-007", "field": "a"}\n'
+        '{\n  "event": "meta_signal",\n  "evidence": [\n    "g-1",\n    "rb-2"\n  ]\n}\n',
+        encoding="utf-8")
+    resp = meta_yaml.set_field(_FakeCtx(meta, body=json.dumps({
+        "file": "skill-gaps.yaml", "dotpath": "threshold", "value": "100"}).encode("utf-8")))
+    assert resp.status == 200
+    assert json.loads(resp.body.decode("utf-8"))["meta_change_id"] == "mc-008"
+    assert yaml.safe_load((meta / "skill-gaps.yaml").read_text("utf-8"))["threshold"] == 100

@@ -81,7 +81,7 @@ def test_foreign_repo_worktree_is_removed(foreign, tmp_path):
     proc = run_teardown(wt)
     assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
     assert not wt.exists()
-    assert str(wt) not in git("worktree", "list", cwd=foreign)
+    assert wt.as_posix() not in git("worktree", "list", cwd=foreign)
 
 
 def test_owner_flag_works_when_the_directory_is_already_gone(foreign, tmp_path):
@@ -93,11 +93,11 @@ def test_owner_flag_works_when_the_directory_is_already_gone(foreign, tmp_path):
     """
     wt = add_worktree(foreign, tmp_path)
     subprocess.run(["rm", "-rf", str(wt)], check=True)
-    assert str(wt) in git("worktree", "list", cwd=foreign)
+    assert wt.as_posix() in git("worktree", "list", cwd=foreign)
 
     proc = run_teardown(wt, "--owner", foreign.as_posix())
     assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
-    assert str(wt) not in git("worktree", "list", cwd=foreign), (
+    assert wt.as_posix() not in git("worktree", "list", cwd=foreign), (
         "stale registration survived — the next run would fail with "
         "'already used by worktree'"
     )
@@ -115,7 +115,7 @@ def test_without_owner_a_vanished_foreign_worktree_cannot_be_resolved(foreign, t
     subprocess.run(["rm", "-rf", str(wt)], check=True)
 
     proc = run_teardown(wt)
-    assert str(wt) in git("worktree", "list", cwd=foreign), (
+    assert wt.as_posix() in git("worktree", "list", cwd=foreign), (
         "the foreign registration was pruned without --owner; if this is a "
         "deliberate improvement, retire this control rather than deleting it"
     )
@@ -127,7 +127,7 @@ def test_owner_is_derived_from_the_worktree_when_not_supplied(foreign, tmp_path)
     wt = add_worktree(foreign, tmp_path, name="wt3", branch="wt/topic3")
     proc = run_teardown(wt)
     assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
-    assert f"owning repo: {foreign}" in proc.stdout, (
+    assert f"owning repo: {foreign.as_posix()}" in proc.stdout, (
         f"expected the derived owner to be {foreign}; got:\n{proc.stdout}"
     )
 

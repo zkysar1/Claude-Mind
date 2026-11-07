@@ -686,9 +686,24 @@ def _fake_root(tmp_path, agent="alpha"):
     return root
 
 
+def _require_symlinks(tmp_path):
+    """Skip on a box that cannot make one. Probed here, not in a decorator: a skipif
+    predicate runs at import (guard-7328). Only the missing privilege skips, so a
+    symlink that fails for any other reason stays red."""
+    probe = tmp_path / "symlink-probe"
+    try:
+        probe.symlink_to(tmp_path)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
+            raise
+        pytest.skip(f"no symlink privilege on this box (no Developer Mode): {exc}")
+    probe.unlink()
+
+
 def test_bridge_symlinks_daemon_port_so_a_recycle_is_tracked(tmp_path):
     """guard-5702 action_hint: a COPY goes stale when the daemon recycles and
     a `test -f` presence check cannot see it. Only the VALUE can."""
+    _require_symlinks(tmp_path)
     root = _fake_root(tmp_path)
     wt = tmp_path / "wt"
     wt.mkdir()
@@ -710,10 +725,13 @@ def test_bridge_copies_env_local_and_preserves_its_mode(tmp_path):
     env = wt / ".env.local"
     assert env.is_file() and not env.is_symlink()
     assert env.read_text(encoding="utf-8") == "SECRET=1\n"
+    if os.name == "nt":
+        pytest.skip("NTFS keeps no POSIX mode bits, so 0600 cannot be set or read back here")
     assert (env.stat().st_mode & 0o777) == 0o600, "secrets widened in a /tmp worktree"
 
 
 def test_bridge_brings_the_conf_and_the_storage_root(tmp_path):
+    _require_symlinks(tmp_path)
     root = _fake_root(tmp_path)
     wt = tmp_path / "wt"
     wt.mkdir()
@@ -723,6 +741,27 @@ def test_bridge_brings_the_conf_and_the_storage_root(tmp_path):
     assert (wt / ".mind-data").is_symlink()
     assert (wt / ".mind-data" / "world").is_dir()
     assert all(r["ok"] for r in rows), rows
+
+
+def test_a_refused_symlink_is_recorded_and_the_rest_still_lands(tmp_path, monkeypatch):
+    """A Windows box with no symlink privilege: nothing raises, each refused row
+    says why, and the copies are unaffected. Runs everywhere, because the tests
+    above skip on exactly the box this describes."""
+    root = _fake_root(tmp_path)
+    wt = tmp_path / "wt"
+    wt.mkdir()
+
+    def refused(self, target, target_is_directory=False):
+        raise OSError(1314, "A required privilege is not held by the client")
+
+    monkeypatch.setattr(Path, "symlink_to", refused)
+    rows = {r["item"]: r for r in fp.bridge_runtime_state(root, wt, "alpha")}
+
+    for item in ("mind_api/state/daemon.port", ".mind-data"):
+        assert rows[item]["ok"] is False
+        assert "privilege" in rows[item]["detail"]
+    assert (wt / ".env.local").is_file()
+    assert (wt / "agents" / "alpha" / "local-paths.conf").is_file()
 
 
 def test_bridge_skips_absent_sources_without_failing(tmp_path):
@@ -814,6 +853,21 @@ def test_adopt_still_accepts_a_two_tuple_verify(repo_pair):
                    restart=lambda root: True, pusher=lambda root=None: True)
     assert res["adopted"] is True and res["rolled_back"] is False
     assert res.get("verify_sha")
+
+
+def test_the_adopt_report_carries_the_bridge_rows(repo_pair):
+    """A refused row is the only sign of why a worktree has no daemon.port: its reds
+    read as the release's otherwise."""
+    source, target = repo_pair
+    plan = fp.build_plan(project_root=target, source_repo=source, agent=None,
+                         script_dir=SCRIPTS, world_dir=target / "world")
+    row = {"item": ".mind-data", "mode": "symlink", "ok": False, "detail": "OSError: refused"}
+    res = fp.adopt(project_root=target, source_repo=source, newest="v1.1.0",
+                   plan=plan, world_dir=target / "world",
+                   verify=lambda: (True, "VERDICT: CLEAN", {"bridge": [row]}),
+                   restart=lambda root: True, pusher=lambda root=None: True)
+    verify_step = next(s for s in res["steps"] if s["step"] == "verify")
+    assert verify_step["bridge"] == [row]
 
 
 # Basename kept as a constant, not inlined: the PreToolUse store-write gate

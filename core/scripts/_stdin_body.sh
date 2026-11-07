@@ -13,12 +13,18 @@
 # /dev/null and a never-EOF socket stdin), so the tty test only skips the
 # interactive case and the BOUNDED PROBE is what closes the door.
 #
-# THE SHAPE IS NOT NEW. It is the first-line probe  proved in
-# pipeline-move.sh and  /  carried to board-post.sh and
-# tree-update.sh: `IFS= read -r -t 2`, then `cat` for the rest. Real piped callers
-# (`echo '<json>' | ...`) have data in the pipe buffer at exec, so the bound never
-# fires for them. `|| [ -n "$first_chunk" ]` keeps single-line input that lacks a
-# trailing newline (read exits nonzero on EOF but still fills the variable).
+# THE SHAPE: `IFS= read -r -N1 -t 2` waits for the first character, then `cat` reads
+# the rest, and one command substitution holds both, so trailing newlines are trimmed
+# exactly as $(cat) trims them. Real piped callers (`echo '<json>' | ...`) have data
+# in the pipe buffer at exec, so the bound never fires for them. pipeline-move.sh,
+# board-post.sh, tree-update.sh and aspirations-complete-intent.sh carry the same
+# probe inline, because an idle stdin means something different to each of them.
+#
+# WHY ONE CHARACTER AND NOT THE FIRST LINE (, guard-7818)
+# -t bounds the whole read, and bash reads a pipe one byte per call, so a first-line
+# probe bounds the size of the line as well as idleness. A line still arriving at 2 s
+# came back partial, and joining it to the rest injected a newline into the record.
+# Measured past about 3 MB on Linux and past about 10 KB on a Windows box at 100% CPU.
 #
 # WHY A REFUSAL AND NOT pipeline-move.sh's DEGRADE (guard-664)
 # guard-664 forbids guarding OPTIONAL stdin with a bare isatty test. These bodies
@@ -49,17 +55,12 @@
 # (for example "<slot>"); it only shapes the diagnostic.
 
 stdin_body_read() {
-    local script="$1" hint="${2-}" first_chunk="" rest="" rc_read=0
+    local script="$1" hint="${2-}" first_char="" rc_read=0
     STDIN_BODY=""
     if ! [ -t 0 ]; then
-        IFS= read -r -t 2 first_chunk || rc_read=$?
-        if [ "$rc_read" -eq 0 ] || [ -n "$first_chunk" ]; then
-            rest="$(cat)"
-            if [ -n "$rest" ]; then
-                STDIN_BODY="$first_chunk"$'\n'"$rest"
-            else
-                STDIN_BODY="$first_chunk"
-            fi
+        IFS= read -r -N1 -t 2 first_char || rc_read=$?
+        if [ "$rc_read" -eq 0 ]; then
+            STDIN_BODY="$(printf '%s' "$first_char"; cat)"
         elif [ "$rc_read" -gt 128 ]; then
             {
                 echo "$script: stdin open but idle after 2s — refusing to wait for a record that is not coming (backgrounded-task guard, g-115-4765/g-115-2291)."
@@ -69,7 +70,7 @@ stdin_body_read() {
             } >&2
             exit 2
         fi
-        # rc_read == 1 with an empty variable: immediate EOF. Not idle; fall through
-        # with STDIN_BODY="" so the caller's own empty-body handling answers.
+        # rc_read == 1: immediate EOF. Not idle; fall through with STDIN_BODY="" so
+        # the caller's own empty-body handling answers.
     fi
 }

@@ -17,7 +17,8 @@ Each agent has **two** session-related directories:
 with different SIDs (e.g., compact-checkpoint at autocompact resume). Plural
 `sessions/<SID>/` files are tied to one Claude Code session lifetime.
 
-**Stale sweep:** `cleanup-stale-bindings.sh` (every turn end and SessionStart)
+**Stale sweep:** `cleanup-stale-bindings.sh` (called at every turn end and
+SessionStart, and running at most once per 15 min per box, g-115-14348)
 deletes legacy `.active-agent-<SID>` files at PROJECT_ROOT (pre-Phase-2.6) and
 sweeps `sessions/<SID>/` dirs. A dir is admitted when it holds `binding.yaml`,
 or `session-summary.yaml` with the binding gone (g-306-236), and swept only when
@@ -29,7 +30,7 @@ deleted where it stands (g-115-12044): it moves to
 `core/logs/stale-sessions/<agent>.<SID>/` with a `RECEIPT.stale-session-sweep.txt`
 listing its files and the `mv` that restores it, and is deleted 7 days later,
 after every `RECEIPT`/`RECEIPT.*` inside it is logged with size and sha256 to
-`core/logs/stale-session-sweep.log`. Both callers discard the script's output,
+`core/logs/stale-session-sweep.log`. Neither caller surfaces the script's output,
 so that log is the record. The receipt (`swept by:`) and every log line (a
 trailing `[by <hook>, session <SID>]`) name the caller, which states itself in
 `CLEANUP_STALE_CALLER` and `CLEANUP_STALE_CALLER_SID` and otherwise reads
@@ -1182,17 +1183,24 @@ responsibility: leaks accumulate silently when a monitoring skill crashes,
 a watcher subshell is `disown`-ed, or a session closes mid-job. The
 `scan-stale-jobs` skill owns that cleanup.
 
-**Scanner**: `world/scripts/stale-jobs-scan.sh` (subcommands `report`,
+**Scanner**: `core/scripts/stale-jobs-scan.sh` (subcommands `report`,
 `reconcile`, `scan --auto-kill`). Identifies Tier A (registered jobs past
-their type-specific lifetime threshold, resolved from the WORLD overlay
-`world/config/stale-scanner.yaml → thresholds`) and Tier B (unregistered OS-level orphans
-matching known command-line signatures: Processor, llama-server,
-roblox-bridge, ssh-efs).
+their type-specific lifetime threshold) and Tier B (unregistered OS-level
+orphans matching known command-line signatures). The framework ships three
+signatures, each gated on a dead parent: `hook-python`, `inline-python`,
+`console-helper`. A deployment adds its own process types through the WORLD
+overlay `world/config/stale-scanner.yaml`: `thresholds` merged over the
+defaults per key, `signatures` tried before the framework's, and `protect_hook`
+for a do-not-kill rule that needs code. With no overlay the scan still runs.
 
 **Auto-kill is gated**. The `scan --auto-kill` invocation reaps candidates
 under (a) report-within-24h precondition, (b) 3-kill-per-run cap,
 (c) 10-minute newborn cooldown, (d) graceful-taskkill-first with 30s wait
 before `/F`. The `report` and `reconcile` subcommands never kill anything.
+`inline-python` and `console-helper` name no repo, so they are listed and never
+auto-killed (guard-725), and they do not count against the cap. A `protect_hook`
+that cannot run leaves the do-not-kill set incomplete: the report says so and
+`--auto-kill` kills nothing.
 
 **Safety by construction**. The do-not-kill set at scan start contains:
 scanner's own `Win32_Process.ParentProcessId` ancestry walk (validated via
@@ -1203,10 +1211,33 @@ Claude-Code signatures (`@anthropic-ai/claude-code`, `node.*cli.mjs`,
 `\claude.exe`).
 
 **Recurring goal**: `scan-stale-jobs` is wired to `asp-115 Recurring
-Infrastructure Monitoring` under a 4h-interval recurring goal. Reports
+Infrastructure Monitoring` under a 24h-interval recurring goal, which scans
+only the box of the session that claims it. Reports
 live at `core/logs/stale-scanner-report.jsonl`; kills (only when invoked
 with `--auto-kill`) at `core/logs/stale-scanner-kills.jsonl` — both
 audit-trail JSONL, one entry per scan invocation.
+
+**Per-box report**: every box also runs the scanner's `report` (never
+`--auto-kill`) from its own housekeeping tick: `housekeeping-tick.py` lane F,
+once per `stale_scan_interval_hours` (default 6, 0 off) per box, gated by
+`last_stale_scan` in the box-local `core/logs/housekeeping-tick-machine-state.json`.
+`sessionstart-orchestrator.sh` Step 2.71 prints a one-line notice when the
+box's latest report, under 24h old, lists candidates. Stopping any of them
+stays with the user or the capped `--auto-kill` path.
+
+**Per-box store bounds**: every box bounds the stores only it holds from the
+same tick: `housekeeping-tick.py` lane G runs `jsonl-hygiene.sh sweep
+--machine-local --apply` once per `local_store_sweep_interval_hours` (default 24,
+0 off) per box, gated by `last_local_store_sweep` in the same machine stamp. The
+recurring store-hygiene sweep (g-115-1651) is claimed once fleet-wide, so it never
+reached the other boxes' copies. The lane writes through the registry's own
+policy, so unlike lanes A and B it is not gated by `shadow`. A store the classifier
+cannot place is never acted on. The sweep trims TO the cap, so a store is a
+sawtooth, not a ceiling: it peaks at cap plus write rate times the interval
+(guard-7447). `world/changelog.jsonl` rotates into a per-box, per-month sink,
+`world/telemetry/changelog/{machine}-{month}-archive.jsonl`, because the sibling
+`world/changelog-archive.jsonl` was one shared object every box rewrote whole on
+each rotation. That old archive stays frozen as history.
 
 **Spawn-site contract**: All long-lived processes should register via
 `background-jobs.sh register` at launch. Unregistered long-lived

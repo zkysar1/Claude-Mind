@@ -2,8 +2,9 @@
 # IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
 # cleanup-stale-bindings.sh — Single writer for stale .active-agent-* cleanup.
 #
-# Called from stop-hook.sh (every turn end) and session-save-id.sh (every
-# SessionStart). Both surfaces previously held an inline copy of the same
+# Called from stop-hook.sh (every turn end) and the detached tail of
+# sessionstart-orchestrator.sh (every SessionStart), both through the cadence
+# gate below. Both surfaces previously held an inline copy of the same
 # 3-signal predicate — extracted here to eliminate drift risk between them.
 #
 # DELETE PREDICATE (ALL must hold; any single signal "live" skips):
@@ -27,15 +28,15 @@
 # spurious-delete class.
 #
 # DO NOT WEAKEN BACK to a single-signal check.
-# DO NOT INLINE BACK into stop-hook.sh or session-save-id.sh — drift between
-# the two copies was the bug class this extraction prevents.
+# DO NOT INLINE BACK into stop-hook.sh or sessionstart-orchestrator.sh — drift
+# between the two copies was the bug class this extraction prevents.
 #
 # ACTION (): a legacy .active-agent-<SID> file is deleted. A
 # per-session dir is never deleted where it stands: it is MOVED to
 # core/logs/stale-sessions/<agent>.<SID>/ with a RECEIPT listing its files and
 # the mv that restores it, and deleted from there after _STALE_KEEP_DAYS, once
 # every RECEIPT / RECEIPT.* inside it is logged with size and sha256 to
-# core/logs/stale-session-sweep.log. Both callers discard this script's
+# core/logs/stale-session-sweep.log. Neither caller surfaces this script's
 # output, so that log is the record.
 #
 # CALLER (): the log and the receipt say WHO swept, not only whom. A
@@ -55,6 +56,34 @@
 # with the mv line in its RECEIPT, within _STALE_KEEP_DAYS.
 
 set -uo pipefail
+
+# ─── Cadence gate () ──────────────────────────────────────────────
+# A hook caller sets CLEANUP_STALE_GATED, and the sweep then starts at most once
+# per _STALE_SWEEP_EVERY_S on this box, in whichever session's hook comes first.
+# Before this, every turn end of every session paid for the whole sweep, a find
+# per session dir plus the passes below, over a population that moves far slower:
+# a binding or session dir qualifies after 24 h idle, a carrier after 60 min.
+# Measured 2026-11-06 on a Windows desktop with four sessions open: one spawn took
+# 0.6-1.7 s at full CPU, the Stop hook's median turn end ran 13-36 s, and 2 of its
+# last 27 runs hit the 60 s timeout, which for a loop is a lost BLOCK.
+# Builtins only, because a spawn is what this saves. The stamp is written before
+# the sweep, so sessions ending together skip rather than pile up. A stamp that is
+# missing, unusable or in the future sweeps: losing it costs one extra sweep, never
+# a skipped one. Without the variable (a person, a test) the sweep always runs.
+_STALE_SWEEP_EVERY_S=900
+if [ -n "${CLEANUP_STALE_GATED:-}" ]; then
+    _STAMP="${BASH_SOURCE[0]//\\//}"            # a Windows caller may pass backslashes
+    _STAMP="${_STAMP%/*}/../logs/stale-session-sweep.stamp"
+    _LAST=""
+    [ -r "$_STAMP" ] && IFS= read -r _LAST < "$_STAMP"
+    _NOW="${EPOCHSECONDS:-}"                     # empty before bash 5, which sweeps
+    case "$_LAST" in
+        ''|*[!0-9]*) ;;
+        *) _AGE=$(( _NOW - 10#$_LAST ))
+           [ "$_AGE" -ge 0 ] && [ "$_AGE" -lt "$_STALE_SWEEP_EVERY_S" ] && exit 0 ;;
+    esac
+    { printf '%s\n' "$_NOW" > "$_STAMP"; } 2>/dev/null || true
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
@@ -310,7 +339,7 @@ _STALE_CALLER="${_STALE_CALLER//[^A-Za-z0-9._-]/_}"
 _STALE_CALLER_SID="${CLEANUP_STALE_CALLER_SID:-unknown}"
 _STALE_CALLER_SID="${_STALE_CALLER_SID//[^A-Za-z0-9._-]/_}"
 
-# Both callers discard this script's stdout and stderr (see the inert flag
+# Neither caller surfaces this script's stdout or stderr (see the inert flag
 # below), so this log is the only record a reader can check. Every line ends
 # with the caller, the moved line included.
 _stale_log() {
@@ -487,8 +516,18 @@ for _ASR in "$(_agents_root)"/*; do
         # exited 0; with any other status the dir is kept and the log says so
         # (guard-7170: a probe whose zero authorizes an irreversible step fails
         # closed).
+        #
+        # `-print -quit`: activity needs ONE recent file, so the probe stops at the
+        # first. Without it find listed every recent file and walked every dir to do
+        # so. Measured 2026-11-05 on a Windows fleet box: this line cost 94 s of the
+        # sweep's 106 s (one 159,301-file session scratch took 75 s alone), which put
+        # session-save-id, and with it every SessionStart, past the 95 s hook timeout
+        # on every start for three days. The stop must happen inside find: a
+        # `| head -1` does not bound it, because $(...) waits for the whole pipeline
+        # (rb-11420). An idle dir is still walked in full, which proving it idle
+        # takes, and the exit-status rule above is unchanged.
         _ACT_RC=0
-        _ACT_OUT=$(find "$_SD" -type f -mmin -1440 2>/dev/null) || _ACT_RC=$?
+        _ACT_OUT=$(find "$_SD" -type f -mmin -1440 -print -quit 2>/dev/null) || _ACT_RC=$?
         [ -n "$_ACT_OUT" ] && continue
         if [ "$_ACT_RC" -ne 0 ]; then
             _stale_log "kept $_SD: its activity probe (find) exited $_ACT_RC, so idle is not proven"
@@ -572,38 +611,59 @@ _reap_stale_sessions
 # a board post is indistinguishable from one that never runs
 # (reclaim-routed-work.md), so this is that call site.
 #
-# WHY HERE: this script already runs at every turn-end on every box
-# (session-save-id.sh:57, stop-hook.sh:221) and already owns the residency
+# WHY HERE: this script already runs on every box from both session hooks and
+# already owns the residency
 # predicate. The repair must land on the box holding that agent's live runner
 # claim — the  carve-out exempts only a session's OWN sid, so a
 # foreign-sid push is refused `no_claim` from anywhere else, correctly, because
 # that is the peer-clobber gate. A RESIDENT agent on its claim-holding box is
 # precisely the case where the ownership consult never fires and the push lands.
 #
-# COST: one `[ -d ]` per carrier, plus a find+grep only for orphans, plus python
-# ONLY for one that genuinely reads `active`. Once the backlog is clear every
-# carrier either has a live dir or no longer reads `active`, so the steady state
-# spawns nothing and the IRREDUCIBLY LOCAL annotation at the top still holds.
+# COST: one `[ -d ]` per carrier, ONE find and ONE grep per resident agent with
+# an orphan, and a second find plus python ONLY for a carrier that genuinely
+# reads `active`.
+# CORRECTED 2026-11-05 (): this said the steady state spawns nothing.
+# It spawned a find and a grep for EVERY carrier with no session dir, and a
+# reconciled carrier is never deleted, so the cost grew with the pile: 72
+# carriers took about 9 s of every session start and every turn-end on a Windows
+# desktop, where one spawn costs tens of milliseconds. The find and the grep now
+# run once per agent, over all its carriers, the first time an orphan turns up,
+# and each carrier is looked up in their output. Both lists are read at that one
+# moment, so a carrier they let through has its freshness asked again, alone,
+# just before the reconcile: a write that lands during the pass is still refused,
+# as it was when every carrier ran its own find. An agent whose carriers all have
+# live dirs still spawns nothing.
 for _ASR in "$(_agents_root)"/*; do
     [ -d "$_ASR" ] || continue
     _CA="${_ASR##*/}"
     _has_residency_marker "$_CA" || continue          # Signal 0, same gate as above
+    _HB_SCANNED=0
     for _HB in "$_ASR/session"/body-heartbeat-*.json; do
         [ -f "$_HB" ] || continue
         _HB_SID="${_HB##*/body-heartbeat-}"; _HB_SID="${_HB_SID%.json}"
         # A carrier whose session dir still exists belongs to a live or parked
         # Body — that is the sweep above's business, never this pass's.
         [ -d "$_ASR/$_SDN/$_HB_SID" ] && continue
+        if [ "$_HB_SCANNED" = 0 ]; then
+            # Both lists are newline-framed, so a carrier matches only as a whole
+            # line. find and grep print each path exactly as the glob above spells it.
+            _HB_FRESH=$'\n'"$(find "$_ASR/session" -maxdepth 1 -name 'body-heartbeat-*.json' -mmin -60 -print 2>/dev/null)"$'\n'
+            _HB_ACTIVE=$'\n'"$(grep -lE '"body_state"[[:space:]]*:[[:space:]]*"active"' "$_ASR/session"/body-heartbeat-*.json 2>/dev/null)"$'\n'
+            _HB_SCANNED=1
+        fi
         # FRESHNESS REFUSAL, and it is the safety gate, not an optimisation: a
         # live Body rewrites its carrier every tick, so a recently-written
         # carrier means something is still running even if its dir went missing
         # (the "over-sweeping moves a live session dir aside" hazard this script
         # warns about twice). Refuse it and let the next tick speak.
-        [ -n "$(find "$_HB" -mmin -60 -print -quit 2>/dev/null)" ] && continue
+        case "$_HB_FRESH" in *$'\n'"$_HB"$'\n'*) continue ;; esac
         # Pre-filter so an already-reconciled carrier costs no subprocess. Only a
         # filter: close_body_late re-reads and no-ops on anything not `active`,
         # so a false positive costs one spawn and a wrong shape cannot mis-write.
-        grep -Eq '"body_state"[[:space:]]*:[[:space:]]*"active"' "$_HB" || continue
+        case "$_HB_ACTIVE" in *$'\n'"$_HB"$'\n'*) ;; *) continue ;; esac
+        # The freshness gate again, at the point that acts (see COST above): the
+        # list it read can be older than this carrier's last write.
+        [ -n "$(find "$_HB" -mmin -60 -print -quit 2>/dev/null)" ] && continue
         # READ THE VERDICT ( unit 28). This is THE call site unit 26
         # measured: it fired on 3 carriers, every push was refused
         # `no_claim`, and it reported rc=0 with empty stdout and empty stderr —
@@ -628,10 +688,10 @@ done
 # observable — exit 0, no output — which is what let the residency regression
 # hide. This makes them distinguishable.
 #
-# TWO CHANNELS ON PURPOSE, and the file is the load-bearing one. BOTH production
-# callers invoke this script as `... 2>/dev/null || true` (stop-hook.sh:221,
-# session-save-id.sh:57), so a stderr line is swallowed in production 100% of
-# the time — shipping only stderr would reproduce the very invisibility this
+# TWO CHANNELS ON PURPOSE, and the file is the load-bearing one. stop-hook.sh
+# invokes this script as `... 2>/dev/null || true`, and the session-start tail
+# keeps its stderr only in core/logs/sessionstart-maintenance.log, which no
+# monitor reads — shipping only stderr would reproduce the very invisibility this
 # fixes (the guard-1680 class: a diagnostic on a channel its caller discards).
 # stderr therefore serves the hand-run diagnosing case; the flag file is what
 # survives the real call shape and is what a monitor should test.

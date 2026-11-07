@@ -27,6 +27,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -116,7 +117,7 @@ def test_the_client_side_capture_resolves_the_tmp_world(world):
     """PRECONDITION for every other test in this file."""
     project_root, w = world
     out = subprocess.run(
-        [shutil.which("python3") or "python3", "-c",
+        [sys.executable, "-c",
          "import sys; sys.path.insert(0, sys.argv[1]); import _paths; "
          "print(_paths.WORLD_DIR)", str(REPO_ROOT / "core" / "scripts")],
         capture_output=True, text=True, timeout=30, env=_env(project_root, w))

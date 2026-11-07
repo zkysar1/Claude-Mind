@@ -89,7 +89,12 @@ an agent-wide file a worker Body may not even have.
 Fetch each cited source with the Read tool, whole file, no offset or limit,
 before the first q4 run. q4 credits whole-file Reads only (guard-6205): a ranged
 Read stays flagged "retrieved ONLY IN PART", and a file opened with cat or sed
-through Bash is not recorded at all (rb-12572).
+through Bash is not recorded at all (rb-12572). A compaction clears the manifest
+(guard-6848 item 3): the next q4 then reports "provenance manifest unreadable or
+empty" however well the artifact is cited, until one in-scope file is Read whole
+again. After any compaction re-Read every cited source before the first q4 run,
+and run provenance-check on a file you just Read whole: that is the positive
+control for the instrument.
 
 Never hand over the executing session's context, reasoning, or narrative. The
 review is worth exactly what its independence is worth, and a reviewer primed

@@ -15,6 +15,10 @@
 # JSON. Empty stdout + exit 0 = "approve with no mutation" per Claude Code's
 # PreToolUse hook contract. NEVER propagate the python rc (guard-591).
 
+# : leave before _paths.sh when the raw payload lacks both a dollar sign and an ampersand (the predicate's own cheap exit needs a lone & and a $ reference).
+# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '\$.*&|&.*\$'; then exit 0; fi
+
 # Resolve this script's dir ONCE, without a subprocess (see
 # embedded-block-extraction-gate.sh for the measured per-call cost of
 # `dirname`/`pwd` on every Bash call).

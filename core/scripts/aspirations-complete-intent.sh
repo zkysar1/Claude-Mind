@@ -43,21 +43,17 @@ ASP_ID="${1:-}"
 # --- Read stdin into BODY -------------------------------------------------
 # Guarded (, guard-664 bash twin — same class as pipeline-move.sh):
 # non-tty stdin does not guarantee EOF; a backgrounded task inherits an open,
-# never-closing stdin and a bare `cat` wedges forever. Bounded first-line
+# never-closing stdin and a bare `cat` wedges forever. Bounded first-character
 # probe: piped callers deliver instantly; an idle descriptor degrades to
-# empty BODY after 2s with a loud note.
+# empty BODY after 2s with a loud note. One character, never the first line:
+# -t bounds the whole read, so a long line came back cut ().
 BODY=""
 if [ ! -t 0 ]; then
-    first_chunk=""
+    first_char=""
     rc_read=0
-    IFS= read -r -t 2 first_chunk || rc_read=$?
-    if [ "$rc_read" -eq 0 ] || [ -n "$first_chunk" ]; then
-        rest="$(cat)"
-        if [ -n "$rest" ]; then
-            BODY="$first_chunk"$'\n'"$rest"
-        else
-            BODY="$first_chunk"
-        fi
+    IFS= read -r -N1 -t 2 first_char || rc_read=$?
+    if [ "$rc_read" -eq 0 ]; then
+        BODY="$(printf '%s' "$first_char"; cat)"
     elif [ "$rc_read" -gt 128 ]; then
         echo "aspirations-complete-intent.sh: stdin open but idle after 2s — proceeding without stdin body (backgrounded-task guard, g-115-2291)" >&2
     fi

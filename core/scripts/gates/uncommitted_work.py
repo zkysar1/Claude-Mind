@@ -54,6 +54,7 @@ from typing import Dict, List, Optional
 from _fileops import locked_append_jsonl  # type: ignore
 # Split-Repo Registry: ONE parse, shared with completed-not-committed-sweep.py
 # (). Same sys.path story as _fileops above — both live in our parent.
+from _spawn_failures import note_child_exit  # type: ignore
 from _split_repo import is_split_repo  # type: ignore
 
 
@@ -110,6 +111,7 @@ def get_dirty_framework_files(repo_path: Path) -> List[str]:
               file=sys.stderr)
         return []
     if result.returncode != 0:
+        note_child_exit(result.returncode, "uncommitted-gate", ["git", "status"])
         print(f"[uncommitted-gate] git status rc={result.returncode}: "
               f"{result.stderr.strip()} — fail-open", file=sys.stderr)
         return []

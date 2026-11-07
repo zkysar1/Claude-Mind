@@ -76,6 +76,8 @@ USAGE
     ... --apply
   Sweep the registry (core/config/store-hygiene.yaml):
     MIND_AGENT=<a> py -3 core/scripts/jsonl_hygiene.py sweep --apply
+  Bound only the stores this box alone holds (housekeeping-tick lane G):
+    MIND_AGENT=<a> py -3 core/scripts/jsonl_hygiene.py sweep --machine-local --apply
   Report stores stuck over cap across consecutive runs (never writes a store):
     MIND_AGENT=<a> py -3 core/scripts/jsonl_hygiene.py detect-overcap
 """
@@ -83,7 +85,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
+import re
+import socket
 import sys
 import time
 from datetime import datetime, timedelta
@@ -296,6 +301,23 @@ def _select_compact(items: list[dict], *, status_field="status",
 
 def _default_archive(path: Path) -> Path:
     return path.with_name(path.stem + DEFAULT_ARCHIVE_SUFFIX + path.suffix)
+
+
+def _machine_token() -> str:
+    """This box as a filename token: the id transcript_archive files under, in the
+    project's lowercase kebab-case, so one box's sinks carry one name on every OS."""
+    raw = (os.environ.get("MACHINE_ID") or "").strip() or socket.gethostname()
+    return re.sub(r"[^a-z0-9-]+", "-", raw.lower()).strip("-") or "unknown"
+
+
+def _registered_archive(template, now=None):
+    """A registry entry's archive_path, resolved: its two tokens filled and its
+    virtual prefix mapped. None when the entry names no sink (the sibling default)."""
+    if not template:
+        return None
+    name = str(template).replace("{machine}", _machine_token()).replace(
+        "{month}", (now or datetime.now()).strftime("%Y-%m"))
+    return str(_resolve_paths(name)[0])
 
 
 # ---------------------------------------------------------------------------
@@ -645,10 +667,21 @@ def _load_registry() -> dict:
     return data
 
 
-def sweep(apply: bool = False) -> dict:
+def sweep(apply: bool = False, machine_local: bool = False) -> dict:
+    """Bound every enabled store, or with machine_local only the stores this box
+    alone holds: the sweep housekeeping-tick lane G runs on every box (g-115-11025).
+
+    machine_local decides per path, before reading the store. A store the classifier
+    cannot place is reported under `unclassified` and never acted on: this path runs
+    unattended on every box, and an unknown is not a yes. A local backend has nothing
+    machine-local (refresh_would_clobber is False there), so this sweep touches none
+    of its stores: that one box is the whole fleet and the full sweep bounds it.
+    """
     reg = _load_registry()
     defaults = reg.get("defaults") or {}
     reports = []
+    shared_skipped = 0
+    unclassified = []
     for entry in reg.get("stores") or []:
         if not isinstance(entry, dict):
             continue
@@ -664,6 +697,14 @@ def sweep(apply: bool = False) -> dict:
             reports.append({"path": vpath, "action": "unresolved"})
             continue
         for p in resolved:
+            if machine_local:
+                local, why = _machine_local(p)
+                if local is None:
+                    unclassified.append({"path": str(p), "error": why})
+                    continue
+                if not local:
+                    shared_skipped += 1
+                    continue
             try:
                 rep = hygiene_one(
                     p,
@@ -672,7 +713,7 @@ def sweep(apply: bool = False) -> dict:
                     max_lines=cfg.get("max_lines"),
                     retention_days=cfg.get("retention_days"),
                     ts_field=cfg.get("ts_field"),
-                    archive_path=cfg.get("archive_path"),
+                    archive_path=_registered_archive(cfg.get("archive_path")),
                     status_field=cfg.get("status_field", "status"),
                     retired_values=tuple(
                         cfg.get("retired_values", ("retired", "superseded"))),
@@ -683,7 +724,11 @@ def sweep(apply: bool = False) -> dict:
                 reports.append(rep)
             except Exception as e:  # noqa: BLE001 - one store must not abort the sweep
                 reports.append({"path": str(p), "action": "error", "error": str(e)})
-    return {"swept": len(reports), "apply": apply, "reports": reports}
+    out = {"swept": len(reports), "apply": apply, "reports": reports}
+    if machine_local:
+        out.update(machine_local=True, shared_skipped=shared_skipped,
+                   unclassified=unclassified)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1026,6 +1071,8 @@ def main() -> int:
 
     s = sub.add_parser("sweep", help="bound every enabled store in store-hygiene.yaml")
     s.add_argument("--apply", action="store_true", help="perform writes (default: dry-run)")
+    s.add_argument("--machine-local", action="store_true",
+                   help="only the stores this box alone holds (housekeeping-tick lane G)")
 
     d = sub.add_parser(
         "detect-overcap",
@@ -1046,7 +1093,7 @@ def main() -> int:
         return 1 if (result["fired"] and args.exit_on_hits) else 0
 
     if args.cmd == "sweep":
-        result = sweep(apply=args.apply)
+        result = sweep(apply=args.apply, machine_local=args.machine_local)
         print(json.dumps(result, indent=2, default=str))
         return 0
 

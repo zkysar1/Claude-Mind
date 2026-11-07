@@ -752,52 +752,26 @@ DONE.
      >   wait out OWNERSHIP_STALE_SECONDS (~65 min) and re-issue /start, which then
      >   reclaims the stale claim via the acquire's §5 stale-lock-break.
 
-     **CW-pre — delete ALL THREE reducer-shaped files FIRST, before anything else.**
-     Bash: `AGENT_STATE_DIR="agents/<agent-name>/session"; rm -f "$AGENT_STATE_DIR/running-session-id" "$AGENT_STATE_DIR/latest-session-id" "$AGENT_STATE_DIR/runner-token"; echo "CW_PRE_CLEARED"`
-
-     **CW0 — announce the join** (rc=4 already proved liveness):
-     Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh status --agent <agent-name>`
-     Tell the user:
-
-     > Reducer for `<agent-name>` is alive on `<machine_id>` (heartbeat <age>s) —
-     > joining as a SECOND BODY from this box. This worker executes goals; the
-     > reducer keeps encode/reflect/consolidate. To move the reducer here
-     > instead: /stop <agent-name> on <machine_id>, then /start here. To refuse
-     > the auto-join next time: /start <agent-name> --reducer-only.
-
-     **CW0.5 — bind the session.** Same as the reducer path's W0:
-     Bash: `bash core/scripts/session-binding-write.sh --sid "$MIND_SID" --agent <agent-name> --mode autonomous --retire-legacy`
-     Bash: `bash core/scripts/sid-collision-check.sh <agent-name> "$MIND_SID"; echo "SIDCOL_RC=$?"`
-     **HALT on an empty `$MIND_SID`, on `SIDCOL_RC=2` (collision — either
-     `ERROR:SID_COLLISION` cross-agent or `ERROR:SID_COLLISION_SAME_AGENT`), and on
-     `SIDCOL_RC=1` (script/usage error).** Only rc=0 continues.
-
-     **CW0.6 — initialize this box.** A worker never runs `/boot`, whose Phase -2
-     init pulls `world/` and `meta/`; without it a fresh box's first SELECT dies
-     `meta tier NOT READY`:
-     Bash: `bash core/scripts/init-mind.sh <agent-name>; echo "CW06_RC=$?"`
-     **HALT on non-zero `CW06_RC`** and show its stderr: this box could not pull its
-     tiers from the store, so it cannot select goals.
-     # Rationale (WHY CW0.6): core/config/rationale/start-runner-claim-and-body-fork.md
-
-     **CW1a — force-fresh the canonical WM from the shared store.** The fork must
-     start from the reducer's LATEST push, not this box's read-through cache:
-     Bash: `CW1A_OUT="$(bash core/scripts/owncloud-pull.sh --agent <agent-name> --only working-memory.yaml 2>&1)"; CW1A_FRESH_RC=$?; printf '%s\n' "$CW1A_OUT"; case "$CW1A_OUT" in *" local_ahead=0 "*) ;; *" local_ahead="*) [ "$CW1A_FRESH_RC" -eq 0 ] && CW1A_FRESH_RC=3 ;; esac; echo "CW1A_FRESH_RC=$CW1A_FRESH_RC"`
-     Do NOT restore the shell copy this pull replaced, and do NOT override
-     `bash-store-write-guard` (g-306-375).
-     # Rationale (WHY CW1a pulls, never copies): core/config/rationale/start-runner-claim-and-body-fork.md
-     Non-zero `CW1A_FRESH_RC` HALTS, except `3` = `local_ahead>0`: the pull skipped a
-     locally-diverged copy and exited 0 unrefreshed, and forking it is g-306-494. On
-     `3` run `bash core/scripts/wm-mirror-adopt.sh --agent <agent-name>` (CW1a-adopt):
-     rc 0 continues to CW1b, any other rc HALTS (quote its `RESULT=` line).
-     **g-306-378** tracks the deeper LOCAL-WINS push defect under a cross-box fork.
-
-     **CW1b — write the worker body manifest** (forces the fork):
-     Bash: `bash core/scripts/body-manifest.sh write --sid "$MIND_SID" --agent <agent-name> --role worker --reducer-sid remote`
-
-     **CW2 — session telemetry** (fire-and-forget; identical idiom to W0.5 above,
-     Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="worker" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
-     (`|| true` — telemetry must never abort an activation.)
+     **CW-pre..CW2 — join as a worker in ONE call** (g-375-223: a turn that ended
+     between these steps left the session without `binding.yaml` or
+     `body-manifest.yaml`, and the stop hook holds a session only when both exist).
+     Bash, with a 600000 ms timeout (init-mind.sh runs for minutes):
+     `bash core/scripts/start-join-worker.sh --agent <agent-name>; echo "JOIN_RC=$?"`
+     It writes nothing unless the reducer is live on ANOTHER machine and agent-mode is
+     autonomous. Then it deletes ALL THREE reducer-shaped files (CW-pre), binds the
+     session and runs the SID-collision check (CW0.5), runs init-mind.sh (CW0.6: a
+     worker never runs `/boot`), force-freshens the WM from the shared store and adopts
+     a three-way mirror (CW1a), writes the worker body manifest (CW1b, forces the fork)
+     and the session telemetry (CW2).
+     # Rationale (WHY one call, and the order inside it): core/config/rationale/start-runner-claim-and-body-fork.md
+     Tell the user its `JOINING:` line, and that to move the reducer here instead they
+     run /stop <agent-name> on that machine and then /start here, or /start
+     <agent-name> --reducer-only to refuse the auto-join next time.
+     **HALT on non-zero `JOIN_RC`** and quote its `RESULT=` line: 3 = nothing was
+     written, 4 = a step failed after the first write (fix that step, then re-run the
+     same call). On a CW1a halt never restore the shell copy the pull replaced and never
+     override `bash-store-write-guard` (g-306-375). **g-306-378** tracks the deeper
+     LOCAL-WINS push defect under a cross-box fork.
 
      **CW3** — `Skill(worker-loop)`. Do NOT set `agent-state` RUNNING, do NOT write
      `running-session-id`/`runner-token`, do NOT touch the runner claim, and do NOT

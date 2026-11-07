@@ -20,6 +20,7 @@ Layers 1 and 2 import only the module under test; layer 3 needs owncloud_sync.
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -59,6 +60,10 @@ TABLE = [
     ("store == baseline, no proof",      R(store_eq_baseline=True),                ("HALT", "local-ahead")),
     ("store == baseline, listing denied", R(store_eq_baseline=True, retained="unavailable"),
                                                                                    ("HALT", "local-ahead")),
+    ("store == baseline, only the stamp differs", R(store_eq_baseline=True, stamp_only=True),
+                                                                                   ("ADOPT", "session-start-only")),
+    ("store == baseline, more than the stamp", R(store_eq_baseline=True, stamp_only=False),
+                                                                                   ("HALT", "local-ahead")),
     ("local == baseline (stale pull)",   R(baseline_md5="L"),                      ("HALT", "stale-pull")),
     ("local == store",                   R(store_eq_local=True),                   ("IN-SYNC", "local-equals-store")),
     ("local == store, baseline stale",   R(store_eq_local=True, baseline_md5=None), ("IN-SYNC", "local-equals-store")),
@@ -90,6 +95,67 @@ def test_reducer_files_outrank_a_provable_adopt():
         == "reducer-files-present"
 
 
+def test_reducer_files_outrank_a_stamp_only_adopt():
+    # A reducer's own /start stamps session_start too, so its WM can read stamp-only.
+    assert decide(R(reducer_files=("runner-token",), store_eq_baseline=True,
+                    stamp_only=True)).reason == "reducer-files-present"
+
+
+# : the only line allowed to differ is a top-level session_start stamp, on both sides.
+WM = (b"encoding_queue: []\n"
+      b"session_start: '2026-11-06T05:20:17'\n"
+      b"session_start_at: '2026-10-01T00:00:00'\n"
+      b"slots:\n"
+      b"  note: the session_start of box-1\n"
+      b"  inner:\n"
+      b"    session_start: '2026-11-01T00:00:00'\n")
+
+
+def edit(data: bytes, old: bytes, new: bytes) -> bytes:
+    assert data.count(old) == 1, old
+    return data.replace(old, new)
+
+
+STAMP = b"'2026-11-06T05:20:17'"
+STAMP_CASES = [
+    ("only the top-level stamp differs",   edit(WM, STAMP, b"null"),                                  True),
+    ("a plain timestamp stamp",            edit(WM, STAMP, b"2026-11-06 05:20:17"),                   True),
+    ("the stamp line's ending differs too", edit(WM, STAMP + b"\n", b"null\r\n"),                     True),
+    ("identical bytes",                    WM,                                                         False),
+    ("the store lacks the stamp line",     edit(WM, b"session_start: " + STAMP + b"\n", b""),          False),
+    ("another top-level key differs",      edit(WM, b"[]", b"[x]"),                                    False),
+    ("a nested session_start differs",     edit(WM, b"'2026-11-01T00:00:00'", b"null"),                False),
+    ("a longer key differs",               edit(WM, b"'2026-10-01T00:00:00'", b"null"),                False),
+    ("a line that mentions it differs",    edit(WM, b"box-1", b"box-2"),                               False),
+    ("the stamp and another line differ",  edit(edit(WM, STAMP, b"null"), b"[]", b"[x]"),              False),
+    ("a stamp that opens a quote",         edit(WM, STAMP, b"'2026-11-06"),                            False),
+    ("a stamp that opens a block",         edit(WM, STAMP, b"|"),                                      False),
+    ("an empty stamp value",               edit(WM, b" " + STAMP, b""),                                False),
+]
+
+
+@pytest.mark.parametrize("name,store,want", STAMP_CASES, ids=[c[0] for c in STAMP_CASES])
+def test_only_a_top_level_stamp_line_may_differ(name, store, want):
+    assert w.differs_only_in_stamp(WM, store) is want
+
+
+MUTANTS = {    # each one widens the real pattern a little
+    "nested keys too":  rb"[ \t]*" + w.STAMP_LINE.pattern,
+    "a longer key too": w.STAMP_LINE.pattern.replace(b"session_start:", rb"session_start\w*:", 1),
+    "any mention":      rb".*session_start.*\r?\n?",
+    "any value":        rb"session_start:.*\r?\n?",
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(MUTANTS))
+def test_a_stamp_line_wider_than_the_top_level_scalar_is_killed(monkeypatch, mutant):
+    # The mutation control: each mutant must pass at least one case above that has to fail.
+    assert MUTANTS[mutant] != w.STAMP_LINE.pattern
+    monkeypatch.setattr(w, "STAMP_LINE", re.compile(MUTANTS[mutant]))
+    wrong = [n for n, store, want in STAMP_CASES if w.differs_only_in_stamp(WM, store) is not want]
+    assert wrong, f"mutant '{mutant}' survives every case"
+
+
 # --- layer 2: the sequence against an in-memory box ------------------------
 
 class FakeGW:
@@ -100,7 +166,7 @@ class FakeGW:
     def __init__(self, tmp_path, *, local=b"local-wm\n", store=b"store-wm\n",
                  baseline=b"base-wm\n", retained=("none", ""), reducer=(),
                  backend="own-cloud", compare=True, pull_rc=0, pull_adopts=True,
-                 restamp=True, store_exists=True, edit_after_read=None):
+                 restamp=True, store_exists=True, edit_after_read=None, stamp=(None, "")):
         self.state_dir = tmp_path / "agents" / "alpha" / "session"
         self.temp_dir = tmp_path / "agents" / "alpha" / "temp"
         self.state_dir.mkdir(parents=True)
@@ -109,7 +175,7 @@ class FakeGW:
         self.store, self.baseline, self.retained = store, baseline, retained
         self.reducer, self.backend, self.compare = tuple(reducer), backend, compare
         self.pull_rc, self.pull_adopts, self.restamp = pull_rc, pull_adopts, restamp
-        self.store_exists, self.edit_after_read = store_exists, edit_after_read
+        self.store_exists, self.edit_after_read, self.stamp = store_exists, edit_after_read, stamp
         self.calls, self.reads, self.at_pull = [], 0, None
 
     def now(self):
@@ -125,7 +191,8 @@ class FakeGW:
                     local_size=self.local_path.stat().st_size,
                     baseline_md5=md5(self.baseline) if self.baseline is not None else None,
                     store_exists=self.store_exists, retained=self.retained[0],
-                    retained_note=self.retained[1])
+                    retained_note=self.retained[1], stamp_only=self.stamp[0],
+                    stamp_note=self.stamp[1])
         if self.store_exists and self.compare:
             r.store_version, r.store_size = md5(self.store), len(self.store)
             r.store_eq_local = md5(self.store) == lm
@@ -202,6 +269,25 @@ def test_a_retained_version_proof_is_named_in_the_receipt(tmp_path):
     (arch,) = archives(gw)
     assert "retained-version (matches version v1 of 2026-10-19T22:30:03Z)" in \
         (arch / "RECEIPT.md").read_text(encoding="utf-8")
+
+
+def test_a_stamp_only_mirror_is_archived_then_adopted(tmp_path):
+    gw = FakeGW(tmp_path, store=b"base-wm\n", stamp=(True, "only the stamp"))  # store holds the baseline
+    rc, out = go(gw)
+    assert rc == 0, out
+    assert "stamp_only=True (only the stamp)" in out
+    assert "RESULT=ADOPTED reason=session-start-only baseline=AGREE" in out
+    assert gw.at_pull == ["RECEIPT.md", "working-memory.yaml"]                  # archived before the pull
+    (arch,) = archives(gw)
+    assert "classification: session-start-only" in (arch / "RECEIPT.md").read_text(encoding="utf-8")
+    assert (arch / "working-memory.yaml").read_bytes() == b"local-wm\n"
+
+
+def test_a_mirror_ahead_by_more_than_the_stamp_still_halts(tmp_path):
+    gw = FakeGW(tmp_path, store=b"base-wm\n", stamp=(False, "more than the stamp"))
+    rc, out = go(gw)
+    assert rc == w.RC_HALT and "RESULT=HALT reason=local-ahead" in out
+    assert gw.calls == [] and archives(gw) == []
 
 
 HALT_BOXES = {
@@ -313,10 +399,16 @@ class FakeBackend:
     name = "own-cloud"
     env_id = "ayoai-mind"
 
-    def __init__(self, store=STORE, *, version=None, plain_md5=None, chain="denied"):
+    def __init__(self, store=STORE, *, version=None, plain_md5=None, chain="denied", raw=None):
         self._st = SimpleNamespace(version=f'"{version or md5(store)}"', size=len(store),
                                    plain_md5=plain_md5)
         self._chain = chain
+        self._raw = (store, self._st.version) if raw is None else raw
+
+    def _get_remote_raw(self, key):
+        if isinstance(self._raw, Exception):
+            raise self._raw
+        return self._raw
 
     def _rel(self, path):
         return REL
@@ -427,6 +519,63 @@ def test_real_reducer_shaped_files_are_found(real):
 
 def test_real_a_missing_local_mirror_halts(real):
     assert decide(real(local=None).read()).reason == "no-local-mirror"
+
+
+# : a worker's /start stamped session_start into the agent-wide mirror before its
+# join, while the store still holds the baseline: the local-ahead shape.
+WM_BASE = b"session_id: null\nsession_start: null\nslots:\n  note: a session_start example\n"
+WM_STAMPED = WM_BASE.replace(b"session_start: null", b"session_start: '2026-11-06T05:20:17'")
+UNLANDED = b"  added: a write that has not landed\n"
+
+
+@pytest.fixture
+def stamped(real, monkeypatch):
+    ocs = pytest.importorskip("owncloud_sync")
+    monkeypatch.setattr(ocs, "_load_manifest_strict", lambda: {REL: {"mtime": 1, "md5": md5(WM_BASE)}})
+
+    def make(local=WM_STAMPED, **kw):
+        return real(FakeBackend(WM_BASE, **kw), local=local)
+    return make
+
+
+def test_real_a_mirror_ahead_only_by_its_stamp_is_adoptable(stamped):
+    r = stamped().read()
+    assert (r.store_eq_local, r.store_eq_baseline, r.retained) == (False, True, "unavailable")
+    assert r.stamp_only is True
+    assert decide(r) == Decision("ADOPT", "session-start-only")
+
+
+def test_real_a_mirror_ahead_by_more_than_its_stamp_halts(stamped):
+    r = stamped(local=WM_STAMPED + UNLANDED).read()
+    assert r.stamp_only is False
+    assert decide(r) == Decision("HALT", "local-ahead")
+
+
+def test_real_bytes_that_are_not_the_classified_object_prove_nothing(stamped):
+    # A raw read that served a cache or a fallback instead of the object: one stamp away
+    # from local, so trusting it would adopt the baseline over a real local write.
+    local, impostor = WM_STAMPED + UNLANDED, WM_BASE + UNLANDED
+    assert w.differs_only_in_stamp(local, impostor)               # only the md5 check stops it
+    r = stamped(local=local, raw=(impostor, '"etag"')).read()
+    assert r.stamp_only is None and "not the classified store object" in r.stamp_note
+    assert decide(r).reason == "local-ahead"
+
+
+@pytest.mark.parametrize("raw,note", [(PermissionError("read denied"), "PermissionError"),
+                                      ((b"", None), "found no store object")],
+                         ids=["read-denied", "object-absent"])
+def test_real_an_unread_store_copy_proves_nothing(stamped, raw, note):
+    r = stamped(raw=raw).read()
+    assert r.stamp_only is None and note in r.stamp_note
+    assert decide(r).reason == "local-ahead"
+
+
+def test_real_a_backend_without_a_raw_read_proves_nothing(stamped):
+    gw = stamped()
+    gw.be._get_remote_raw = None
+    r = gw.read()
+    assert r.stamp_only is None and r.stamp_note == "backend has no raw read"
+    assert decide(r).reason == "local-ahead"
 
 
 def test_real_the_pull_is_scoped_to_the_one_file(real, monkeypatch):

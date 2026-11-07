@@ -5749,9 +5749,12 @@ def _reconcile_resurrected(items: List[Dict[str, Any]],
     file. Left alone, on purpose (the predicate's post_archive_work): a live
     goal the archive never saw (asp-328 shape: new goals filed against a
     completed aspiration), a claim, or a last_modified past the stamp — a
-    sweep never overrules a live hand. Report-first is unnecessary: the ONLY
-    disposition this writes is one the archive already records a human/agent
-    having made.
+    sweep never overrules a live hand. Report-first is unnecessary for a stale
+    copy: the disposition this writes is one the archive records. It is NOT a
+    decision about the goal when the retirement itself auto-dispositioned it
+    (stranded_on_retire), so a WHOLESALE re-application, or one that would
+    leave a lane with no live monitor, is refused by the predicate's guards
+    (g-306-627, _aspirations_resurrection THE GUARDS) and reported above.
 
     A RECURRING pair is applied differently (g-115-13424). That stale copy is
     not pristine: it carries counters and notes up to the day it went stale,
@@ -5762,13 +5765,34 @@ def _reconcile_resurrected(items: List[Dict[str, Any]],
     would trip the recovery pass below, which un-archives the lane and resets
     the goal to pending. Returns the ids of the re-dispositioned goals."""
     by_id = _resurrection.archive_by_id(archive)
+    homes = _resurrection.open_homes(items)
     now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     touched: List[str] = []
     for a in items:
         arch = by_id.get(a.get("id"))
         if not arch:
             continue
-        pairs, post_archive_work = _resurrection.classify(a, arch)
+        res = _resurrection.assess(a, arch, homes)
+        pairs, post_archive_work = res.pairs, res.post_archive_work
+        if res.guard:
+            warnings.append(
+                f"RESURRECTION RECONCILE REFUSED: {a['id']} is archived "
+                f"(status={arch.get('status')}, "
+                f"{_resurrection.archive_terminal_stamp(arch) or 'undated'}) and its live "
+                f"copy ({a.get('status')}) pairs with {res.pair_count} archived goal(s), "
+                f"more than the {_resurrection.WHOLESALE_PAIR_LIMIT} a stale copy can carry; "
+                f"left untouched"
+                + (f" - the live copy has work since the row ({'; '.join(res.life)}), so "
+                   f"the archive row is the stale side (g-306-627)."
+                   if res.life else
+                   " - no work since the row, so this needs a person: re-run complete or "
+                   "retire to re-archive it, or reopen it (g-306-627)."))
+        elif res.kept_recurring:
+            warnings.append(
+                f"RESURRECTION RECONCILE KEPT: {a['id']} has work since its archive row, so "
+                f"{len(res.kept_recurring)} recurring goal(s) whose copy is the lane's only "
+                f"live monitor were left alone: {', '.join(res.kept_recurring[:5])}"
+                + (" ..." if len(res.kept_recurring) > 5 else "") + " (g-306-627).")
         if not pairs:
             continue
         stamp = _resurrection.archive_terminal_stamp(arch)
@@ -5787,6 +5811,11 @@ def _reconcile_resurrected(items: List[Dict[str, Any]],
                         g[f] = ag[f]
             g["resurrection_reconciled_at"] = now
             redispositioned.append(g["id"])
+        # The pairs just above were overwritten in place (a recurring copy BECOMES its terminal
+        # archive twin), so the homes map built before the loop is stale: the next aspiration
+        # would still count this one as a second live home and overwrite its own copy too,
+        # leaving a recurring monitor with none ( F-A).
+        homes = _resurrection.open_homes(items)
         _recompute_progress(a)
         touched.extend(redispositioned)
         still_open = [g["id"] for g in a.get("goals") or []

@@ -1658,12 +1658,22 @@ def worker_view(rows, n, agent=None, pace=None):
     reducer's pick applies the same forecast (pace_forecast.reducer_view).
     """
     kept, skipped, walked, takeable = [], 0, 0, 0
+    role_released = []
     top_dropped = top_yielded = False
     forecasts = []
     for row, word in eligibility_walk(rows, agent=agent):
         walked += 1
         if word == "reducer-only":
             skipped += 1
+            if walked == 1:
+                top_dropped = True
+            continue
+        # : a Body declined this row on role grounds inside the window, and
+        # the next Linux Body would claim it, spend hours and release it again. A row
+        # stamped worker-eligible stays: the stamp is its author's declaration, a
+        # release one Body's judgement. It ages out at 24 h and the reducer keeps it.
+        if word == "undetermined" and row.get("role_release_at"):
+            role_released.append(row.get("goal_id"))
             if walked == 1:
                 top_dropped = True
             continue
@@ -1687,6 +1697,7 @@ def worker_view(rows, n, agent=None, pace=None):
               "eligible": words.count("eligible"),
               "undetermined": words.count("undetermined"),
               "reducer_only_skipped": skipped,
+              "role_released_skipped": role_released,
               "scorer_top": rows[0].get("goal_id") if rows else None,
               "scorer_top_dropped": top_dropped,
               "scorer_top_yielded": top_yielded,
@@ -2436,6 +2447,10 @@ def _main(argv=None) -> int:
               f"{census['undetermined']} (yours to judge); {census['reducer_only_skipped']} "
               f"reducer-only row(s) among the first {census['walked']} dropped BEFORE the "
               f"cut (g-375-53)", file=sys.stderr)
+        if census["role_released_skipped"]:
+            print(f"[select-walk] dropped too, released on role grounds in the last 24 h "
+                  f"(g-375-258): {' '.join(map(str, census['role_released_skipped']))}",
+                  file=sys.stderr)
         if pace is not None and pace.basis is not None:
             # The walk met a HIGH row, so the forecast ran: say what it decided and why,
             # and record the basis beside the yields it produced ().

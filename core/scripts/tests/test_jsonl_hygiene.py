@@ -7,7 +7,7 @@ parses + resolves + proposes only safe non-mutating actions; g-333-08 converted
 the earlier apply=True/all-disabled form)."""
 import json
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # core/scripts
@@ -1009,3 +1009,101 @@ def test_detect_overcap_reports_a_refused_store_as_structurally_unbounded(
     assert out["unbounded_by_refusal"] == [str(store)]
     assert "structurally unable to act" in out["unbounded_by_refusal_note"]
     assert len(_read(store)) == 20                        # still a dry run
+
+
+# ── the machine-local sweep and the per-box sink () ───────────────
+def test_registered_archive_names_this_box_and_this_month(tmp_path, monkeypatch):
+    monkeypatch.setattr(jh, "WORLD_DIR", str(tmp_path))
+    monkeypatch.setenv("MACHINE_ID", "Box_One.local")
+    sink = jh._registered_archive("world/sinks/{machine}-{month}-archive.jsonl",
+                                  now=datetime(2026, 11, 6))
+    # Lowercase kebab-case on every OS: a Windows hostname is upper case.
+    assert Path(sink) == tmp_path / "sinks" / "box-one-local-2026-11-archive.jsonl"
+
+
+def test_registered_archive_is_none_for_an_entry_that_names_none():
+    assert jh._registered_archive(None) is None
+
+
+def test_sweep_rotates_into_the_registered_sink_and_not_the_sibling(tmp_path, monkeypatch):
+    store = tmp_path / "ch.jsonl"
+    _write(store, [{"i": i} for i in range(10)])
+    world = _detector_world(tmp_path, monkeypatch, [dict(
+        _store_entry(store, mode="rotate"),
+        archive_path="world/sinks/{machine}-{month}-archive.jsonl")])
+    monkeypatch.setenv("MACHINE_ID", "box-a")
+    res = jh.sweep(apply=True)
+    assert res["reports"][0]["action"] == "rotated"
+    sink = world / "sinks" / f"box-a-{datetime.now():%Y-%m}-archive.jsonl"
+    assert [r["i"] for r in _read(sink)] == [0, 1, 2, 3, 4, 5]
+    assert [r["i"] for r in _read(store)] == [6, 7, 8, 9]
+    assert not (tmp_path / "ch-archive.jsonl").exists()
+
+
+def test_the_changelog_never_rotates_into_the_shared_archive(tmp_path):
+    """The registered entry is what keeps a per-box lane from rewriting the store's largest
+    object once per box per day. Its sink must leave the box, stay out of every other
+    box's eager pull, and survive a both-diverged merge."""
+    import coordination_merge as cm
+    import owncloud_sync
+    entry = next(e for e in jh._load_registry()["stores"]
+                 if e["path"] == "world/changelog.jsonl")
+    sink = entry["archive_path"]
+    assert "{machine}" in sink and "{month}" in sink
+    root = tmp_path.resolve() / "world"
+    concrete = root / sink[len("world/"):].format(machine="box-a", month="2026-11")
+    backend = type("B", (), {"_roots": [(root, "world")]})()
+    assert owncloud_sync.refresh_would_clobber(backend, concrete) is False
+    assert owncloud_sync.refresh_would_clobber(backend, root / "changelog.jsonl") is True
+    assert owncloud_sync._is_eager_pull_excluded(concrete.name, "world") is True
+    assert cm.merge_handler_for(concrete) is cm.merge_append_only_jsonl
+
+
+def _three_stores(tmp_path, monkeypatch):
+    stores = {name: tmp_path / f"{name}.jsonl" for name in ("mine", "shared", "unplaced")}
+    for store in stores.values():
+        _write(store, [{"i": i} for i in range(10)])
+    _detector_world(tmp_path, monkeypatch, [_store_entry(s) for s in stores.values()])
+    verdicts = {stores["mine"]: (True, None), stores["shared"]: (False, None),
+                stores["unplaced"]: (None, "RuntimeError: no backend")}
+    monkeypatch.setattr(jh, "_machine_local", lambda p: verdicts[Path(p)])
+    return stores
+
+
+def test_machine_local_sweep_bounds_only_what_this_box_alone_holds(tmp_path, monkeypatch):
+    stores = _three_stores(tmp_path, monkeypatch)
+    res = jh.sweep(apply=True, machine_local=True)
+    assert [Path(r["path"]) for r in res["reports"]] == [stores["mine"]]
+    assert res["machine_local"] is True
+    assert len(_read(stores["mine"])) == 4
+    assert len(_read(stores["shared"])) == 10, "a shared store is the recurring goal's"
+    assert res["shared_skipped"] == 1
+
+
+def test_machine_local_sweep_never_acts_on_a_store_it_cannot_place(tmp_path, monkeypatch):
+    """Unattended on every box, so an unreadable classifier is not a yes."""
+    stores = _three_stores(tmp_path, monkeypatch)
+    res = jh.sweep(apply=True, machine_local=True)
+    assert len(_read(stores["unplaced"])) == 10
+    assert res["unclassified"] == [{"path": str(stores["unplaced"]),
+                                    "error": "RuntimeError: no backend"}]
+
+
+def test_a_full_sweep_still_bounds_all_three(tmp_path, monkeypatch):
+    """Positive control for the two above: the flag is what spares the other stores."""
+    stores = _three_stores(tmp_path, monkeypatch)
+    res = jh.sweep(apply=True)
+    assert all(len(_read(s)) == 4 for s in stores.values())
+    assert "machine_local" not in res and "shared_skipped" not in res
+
+
+def test_the_cli_carries_machine_local_to_the_sweep(tmp_path, monkeypatch, capsys):
+    """Lane G runs this command line unattended. A CLI that lost the flag would run
+    the fleet sweep from every box, so the flag is pinned at the door, not at sweep()."""
+    stores = _three_stores(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["jsonl_hygiene.py", "sweep", "--machine-local", "--apply"])
+    assert jh.main() == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["machine_local"] is True and res["shared_skipped"] == 1
+    assert len(_read(stores["shared"])) == 10
+    assert len(_read(stores["mine"])) == 4

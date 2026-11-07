@@ -196,6 +196,9 @@ _probe_record() {
     bash "$SCRIPT_DIR/aspirations-query.sh" --goal-field id "$GOAL_ID" --full 2>/dev/null \
           | CEW_GID="$GOAL_ID" python3 -c '
 import hashlib, json, os, sys
+# UTF-8 and a bare "\n" on every platform: a Windows text stream writes "\n" as
+# "\r\n", so the note read back here would never match the text it was written from.
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 try:
     rows = json.load(sys.stdin)
 except Exception:

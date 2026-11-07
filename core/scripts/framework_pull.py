@@ -637,8 +637,11 @@ def bridge_runtime_state(project_root: Path, wt: Path, agent: str | None) -> lis
     """Populate a detached worktree with the gitignored state the suite reads.
 
     Returns one row per item: {"item", "mode", "ok", "detail"}. Never raises --
-    a bridge failure must surface in the verdict, not as a traceback that skips
-    the worktree teardown.
+    a bridge failure must surface in the adopt report's verify step, not as a
+    traceback that skips the worktree teardown. Without the symlink privilege
+    (Windows, no Developer Mode) both symlink rows read ok False and the run goes
+    on without them. A directory junction is not the way round that: `git worktree
+    remove` deletes what a junction points at (measured, g-115-14313).
     """
     import shutil as _sh
     items = list(WORKTREE_RUNTIME_STATE)
@@ -843,8 +846,8 @@ def verify_in_worktree(project_root: Path, sha: str, log_path: Path,
     meta = {"worktree": None, "sha": sha, "bridge": [], "out_dir": None}
 
     wt = Path(_tf.mkdtemp(prefix="framework-pull-verify-wt-"))
-    rc_a, _, err = git(project_root, "worktree", "add", "--detach", str(wt), sha,
-                       timeout=600)
+    rc_a, _, err = git(project_root, "-c", "core.longpaths=true", "worktree", "add",
+                       "--detach", str(wt), sha, timeout=600)
     if rc_a != 0:
         _sh.rmtree(wt, ignore_errors=True)
         meta["error"] = f"worktree add rc={rc_a}: {err[:200]}"
@@ -872,7 +875,8 @@ def verify_in_worktree(project_root: Path, sha: str, log_path: Path,
             meta["failed_files"] = sorted(failing_invisible_files(text))
         return rc, verdict, meta
     finally:
-        git(project_root, "worktree", "remove", "--force", str(wt), timeout=300)
+        git(project_root, "-c", "core.longpaths=true", "worktree", "remove", "--force",
+            str(wt), timeout=300)
         _sh.rmtree(wt, ignore_errors=True)
 
 
@@ -1601,8 +1605,8 @@ def adopt(*, project_root: Path, source_repo: Path, newest: str, plan: dict,
     # Materialise the tag without disturbing the source checkout.
     import tempfile, shutil as _shutil
     wt = Path(tempfile.mkdtemp(prefix="framework-pull-wt-"))
-    rc, _, err = git(source_repo, "worktree", "add", "--detach", str(wt), newest,
-                     timeout=600)
+    rc, _, err = git(source_repo, "-c", "core.longpaths=true", "worktree", "add",
+                     "--detach", str(wt), newest, timeout=600)
     if rc != 0:
         step("worktree-at-tag", False, rc=rc, detail=err[:300])
         _shutil.rmtree(wt, ignore_errors=True)
@@ -1727,7 +1731,8 @@ def adopt(*, project_root: Path, source_repo: Path, newest: str, plan: dict,
         if failure:
             step("adopt-commit", False, detail=failure)
     finally:
-        git(source_repo, "worktree", "remove", "--force", str(wt), timeout=300)
+        git(source_repo, "-c", "core.longpaths=true", "worktree", "remove", "--force",
+            str(wt), timeout=300)
         _shutil.rmtree(wt, ignore_errors=True)
 
     if failure:
@@ -1778,7 +1783,7 @@ def adopt(*, project_root: Path, source_repo: Path, newest: str, plan: dict,
                                   "new_reds", "post_red_files", "baseline_red_files",
                                   "new_red_files", "baseline_refused", "daemon",
                                   "baseline_daemon", "contention_reds", "contention",
-                                  "unresolved", "solo") if k in vmeta})
+                                  "unresolved", "solo", "bridge") if k in vmeta})
 
     if not green:
         result["rollback"] = rollback(project_root, pre_sha, restart=restart,

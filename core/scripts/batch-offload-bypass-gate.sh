@@ -8,6 +8,10 @@
 # error is exit 0 with a note on stderr. Advisory only; see the .py header
 # ( stage 2, plan  section 3).
 set -uo pipefail
+# : leave before _paths.sh when the raw payload lacks the text run-full-suite (RUNNER_RE needs it).
+# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'run-full-suite'; then exit 0; fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f "$HERE/_paths.sh" ] && . "$HERE/_paths.sh"
 PY="$(command -v python3 || true)"

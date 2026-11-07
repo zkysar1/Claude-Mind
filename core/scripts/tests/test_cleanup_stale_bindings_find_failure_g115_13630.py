@@ -52,9 +52,26 @@ def _shim(root: Path, rc, out=None):
     return d
 
 
+def _shim_bash() -> tuple[str, list[str]]:
+    """The bash to run the sweep under, and the dirs to list right after the shim on PATH.
+
+    On Windows BASH is Git's bin\\bash.exe launcher, which puts /mingw64/bin and /usr/bin AHEAD of the
+    caller's PATH, so a `find` shim is never reached: measured 2026-11-05, `type -a find` under it named
+    only /usr/bin/find with the shim dir first on PATH, and every failure case below failed because the
+    real find answered. The raw usr\\bin\\bash.exe keeps the caller's order; its own gap (rb-1472: no
+    coreutils when usr\\bin is missing from PATH) is closed by listing usr\\bin right after the shim.
+    """
+    if sys.platform != "win32":
+        return BASH, []
+    b = Path(BASH)
+    raw = b if b.parent.parent.name.lower() == "usr" else b.parent.parent / "usr" / "bin" / "bash.exe"
+    return (str(raw), [str(raw.parent)]) if raw.exists() else (BASH, [])
+
+
 def _sweep(root: Path, shim: Path) -> subprocess.CompletedProcess:
-    env = dict(os.environ, PATH=shim.as_posix() + os.pathsep + os.environ["PATH"])
-    return subprocess.run([BASH, str(root / "core" / "scripts" / "cleanup-stale-bindings.sh")],
+    bash, after_shim = _shim_bash()
+    env = dict(os.environ, PATH=os.pathsep.join([shim.as_posix(), *after_shim, os.environ["PATH"]]))
+    return subprocess.run([bash, str(root / "core" / "scripts" / "cleanup-stale-bindings.sh")],
                           cwd=root, capture_output=True, text=True, timeout=120, env=env)
 
 

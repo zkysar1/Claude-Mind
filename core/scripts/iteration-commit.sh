@@ -1694,7 +1694,7 @@ _commit_failure_is_transient() {
 # print the staged set (outcome 3).
 _commit_refusal_signal_path=""
 _record_commit_refusal() {
-  local dir sig
+  local dir sig out
   [[ -n "${MIND_AGENT:-}" ]] || return 0
   dir="$REPO/agents/$MIND_AGENT/session"
   [[ -d "$dir" ]] || return 0
@@ -1704,7 +1704,15 @@ _record_commit_refusal() {
   # refusal output is arbitrary hook text and would otherwise be a quoting hole.
   # stderr is deliberately NOT silenced (guard-114) -- a signal that failed to
   # write is exactly the thing an operator must be told about.
-  CR_RC="${1:-}" CR_OUT="${2:-}" CR_REPO="$REPO" CR_SIG="$sig" CR_AGENT="${MIND_AGENT:-}" \
+  #
+  # The refusal output is cut HERE, in the shell, before it becomes an environment
+  # string (): Linux caps ONE env string at 131072 bytes and this list
+  # reaches date and the python child alike, so a larger output failed both execs and
+  # the `|| true` lost the signal. The python still owns the 4000-character cut; this
+  # one only leaves it more than 4000 characters to slice from, which 16000 does in
+  # any locale (at most 4 bytes a character). CR_STAGED is bounded by head -40.
+  out="${2:-}"
+  CR_RC="${1:-}" CR_OUT="${out:0:16000}" CR_REPO="$REPO" CR_SIG="$sig" CR_AGENT="${MIND_AGENT:-}" \
   CR_STAGED="$(git -C "$REPO" diff --cached --name-only 2>/dev/null | head -40 | tr '\n' '\f' || true)" \
   CR_TS="$(date +%Y-%m-%dT%H:%M:%S)" \
   $PYLAUNCH - <<'CRPYEOF' || true

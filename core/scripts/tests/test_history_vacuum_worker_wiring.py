@@ -73,13 +73,21 @@ def test_the_call_fires_on_startup_not_only_on_compact():
     """Source-gating is a structural property of this file (guard-404: compact !=
     startup != resume). Placing the call inside the `source=compact` branch would
     silently halve its cadence, and every other test here would still pass."""
+    # Since  the call runs in the detached tail (_ss_maintenance), which
+    # the chain starts on every source; file position is no longer the property.
     text = _orch()
     m = CALL.search(text)
     assert m
     gate = text.find('if [ "$SOURCE" = "compact" ]')
     assert gate != -1, "the compact gate moved; this test's premise needs review"
-    assert m.start() < gate, \
-        "the vacuum call must sit BEFORE the source=compact gate so it fires on startup too"
+    gate_end = text.find("\nfi\n", gate)
+    tail_fn = text.find("_ss_maintenance() {")
+    spawn = text.find('"$_ss_bash" "$_ss_self" --maintenance')
+    assert -1 not in (gate_end, tail_fn, spawn), (gate_end, tail_fn, spawn)
+    assert tail_fn < m.start() < text.find("\n}\n", tail_fn), \
+        "the vacuum call must live in the detached tail's _ss_maintenance"
+    assert not gate < spawn < gate_end, \
+        "the tail must start outside the source=compact block so it fires on startup too"
 
 
 def test_the_reducer_call_site_still_exists():

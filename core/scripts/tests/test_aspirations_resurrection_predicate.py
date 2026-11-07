@@ -190,3 +190,141 @@ def test_scan_cli_fails_on_the_stale_lane_specimen_and_passes_once_it_is_swept(t
     assert sorted(f["asp_id"] for f in body["resurrected"]) == ["asp-e", "asp-r"]
     rc, body = scan([monitor])
     assert rc == 0 and body["verdict"] == "PASS", body
+
+
+# --- : the guards (an archive row that is itself the mistake) ---------------
+
+LIMIT = R.WHOLESALE_PAIR_LIMIT
+AUTO = {"disposition_reason": "parent asp-w retired/archived with this goal open; auto-disposition",
+        "stranded_on_retire": True}
+
+
+def _wholesale(n, *, live_sel="2026-11-06T03:43:20", claimed=False, monitor=True):
+    """The 2026-11-06 asp-115 shape: a completed archive row that auto-dispositioned n open goals
+    (and re-homed one recurring monitor), beside the LIVE aspiration still holding them open."""
+    arch_goals = [_g(f"g-w-{i:04d}", "skipped", **AUTO) for i in range(n)]
+    live_goals = [_g(f"g-w-{i:04d}", "pending", last_modified="2026-10-30T09:00:00") for i in range(n)]
+    if claimed:
+        live_goals.append(_g("g-w-held", "in-progress", claimed_by="alpha"))
+    if monitor:
+        arch_goals.append(_g("g-w-mon", "superseded", recurring=False, rehomed_to="asp-353"))
+        live_goals.append(_g("g-w-mon", "pending", recurring=True, interval_hours=24))
+    arch = [_asp("asp-w", "completed", arch_goals, completed_at="2026-11-06",
+                 last_selected="2026-11-06T01:37:04")]
+    live = [_asp("asp-w", "active", live_goals, last_selected=live_sel)]
+    return live, arch
+
+
+def test_the_asp115_shape_is_guarded_alive_and_not_a_resurrection():
+    live, arch = _wholesale(LIMIT + 25, claimed=True)
+    # without the guard every one of these goals pairs with its auto-skipped twin (the control)
+    raw_pairs, _ = R._raw_pairs(live[0], arch[0])
+    assert len(raw_pairs) == LIMIT + 26
+    assert R.find_resurrected(live, arch) == []
+    assert R.classify(live[0], arch[0]) == ([], True)
+    (g,) = R.find_guarded(live, arch)
+    assert g["guard"] == "wholesale-alive" and g["asp_id"] == "asp-w"
+    assert g["pair_count"] == LIMIT + 25 and g["kept_recurring"] == ["g-w-mon"]
+    assert any("selected 2026-11-06T03:43:20" in x for x in g["life"])
+    assert any("claimed" in x for x in g["life"])
+
+
+def test_the_same_shape_with_no_work_since_the_row_is_wholesale_pristine_and_still_not_applied():
+    live, arch = _wholesale(LIMIT + 25, live_sel="2026-11-05T22:00:00")
+    assert R.classify(live[0], arch[0]) == ([], False)
+    assert R.find_resurrected(live, arch) == []
+    (g,) = R.find_guarded(live, arch)
+    assert g["guard"] == "wholesale-pristine" and g["life"] == [] and g["kept_recurring"] == []
+    assert g["pair_count"] == LIMIT + 26, "no life: the monitor pairs like any other goal"
+
+
+def test_the_wholesale_limit_is_inclusive():
+    live, arch = _wholesale(LIMIT, monitor=False, live_sel="2026-11-05T22:00:00")
+    (f,) = R.find_resurrected(live, arch)
+    assert len(f["goal_ids"]) == LIMIT and R.find_guarded(live, arch) == []
+    live, arch = _wholesale(LIMIT + 1, monitor=False, live_sel="2026-11-05T22:00:00")
+    assert R.find_resurrected(live, arch) == []
+    assert R.find_guarded(live, arch)[0]["guard"] == "wholesale-pristine"
+
+
+def test_life_needs_a_full_resolution_stamp_strictly_later_than_the_row():
+    for sel, alive in (("2026-11-06", False),                # date-only cannot order same-day events
+                       ("2026-11-06T01:37:04", False),       # equal is not later
+                       ("2026-11-06T01:37:05", True)):       # one second later at full resolution is
+        live, arch = _wholesale(LIMIT + 1, monitor=False, live_sel=sel)
+        assert bool(R.life_after_archive(live[0], arch[0])) is alive, sel
+
+
+def test_a_recurring_copy_with_life_is_kept_unless_the_lane_lives_on_elsewhere():
+    arch = [_asp("asp-r", "completed",
+                 [_g("g-r-01", "superseded", recurring=False, rehomed_to="asp-live"),
+                  _g("g-r-02", "skipped")],
+                 completed_at="2026-11-06", last_selected="2026-11-06T01:00:00")]
+    stale = _asp("asp-r", "active", [_g("g-r-01", "pending", recurring=True), _g("g-r-02", "pending")],
+                 last_selected="2026-11-06T02:00:00")
+    # the sole monitor, with work since the row: kept; the plain stale goal is still reconciled
+    (f,) = R.find_resurrected([stale], arch)
+    assert f["goal_ids"] == ["g-r-02"] and f["post_archive_work"] is True and f["would_rearchive"] is False
+    (g,) = R.find_guarded([stale], arch)
+    assert g["guard"] == "sole-monitor" and g["kept_recurring"] == ["g-r-01"]
+    # the same lane open in ANOTHER live aspiration: this copy is the stale one, so both pair
+    real = _asp("asp-live", "active", [_g("g-r-01", "pending", recurring=True)])
+    (f,) = R.find_resurrected([stale, real], arch)
+    assert f["goal_ids"] == ["g-r-01", "g-r-02"]
+    assert R.find_guarded([stale, real], arch) == []
+    # no work since the row: a stale snapshot, reconciled even as the only copy ()
+    old = dict(stale, last_selected="2026-11-05T00:00:00")
+    assert R.find_resurrected([old], arch)[0]["goal_ids"] == ["g-r-01", "g-r-02"]
+
+
+def test_duplicate_homes_are_found_by_a_planted_control_and_clear_when_the_stale_address_is_superseded():
+    a = _asp("asp-a", "active", [_g("g-d-1", "pending", recurring=True), _g("g-d-2", "pending")])
+    b = _asp("asp-b", "active", [_g("g-d-1", "pending", recurring=True)])
+    assert R.find_duplicate_homes([a, b]) == [{"goal_id": "g-d-1", "aspirations": ["asp-a", "asp-b"]}]
+    pointer = _asp("asp-b", "active", [_g("g-d-1", "superseded", rehomed_to="asp-a")])
+    assert R.find_duplicate_homes([a, pointer]) == [], "a superseded pointer is not a home"
+    history = _asp("asp-b", "active", [_g("g-d-1", "completed")])
+    assert R.find_duplicate_homes([a, history]) == [], "a terminal copy is history, not a home"
+
+
+def _run_scan(tmp_path, live, archive):
+    """(rc, json body, text verdict) of the scan CLI over a fake aspirations-read.sh."""
+    for helper in ("aspirations-resurrection-scan.py", "_aspirations_resurrection.py",
+                   "_goal_census.py", "_runtime_bash.py"):
+        (tmp_path / helper).write_text((SCRIPTS / helper).read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "aspirations-read.sh").write_text(
+        '#!/usr/bin/env bash\nhere="$(cd "$(dirname "$0")" && pwd)"\n'
+        'case "$1" in\n  --active) cat "$here/live.json" ;;\n'
+        '  --archive) cat "$here/archive.json" ;;\n  *) exit 1 ;;\nesac\n', encoding="utf-8")
+    (tmp_path / "live.json").write_text(json.dumps(live), encoding="utf-8")
+    (tmp_path / "archive.json").write_text(json.dumps(archive), encoding="utf-8")
+    scan = str(tmp_path / "aspirations-resurrection-scan.py")
+    as_json = subprocess.run([sys.executable, scan, "--json"], capture_output=True, text=True)
+    as_text = subprocess.run([sys.executable, scan], capture_output=True, text=True)
+    return as_json.returncode, json.loads(as_json.stdout), as_text.stdout
+
+
+def test_scan_reads_the_asp115_shape_as_pass_with_the_guard_named(tmp_path):
+    live, arch = _wholesale(LIMIT + 25, claimed=True)
+    rc, body, text = _run_scan(tmp_path, live, arch)
+    assert rc == 0 and body["verdict"] == "PASS", text
+    assert "asp-w GUARDED wholesale-alive" in text and "asp-w (live active, archive completed)" in text
+    assert [g["guard"] for g in body["guarded"]] == ["wholesale-alive"] and body["resurrected"] == []
+    assert body["in_both"] == [{"asp_id": "asp-w", "live_status": "active", "arch_status": "completed"}]
+
+
+def test_scan_fails_a_wholesale_pairing_with_no_work_since_the_row(tmp_path):
+    live, arch = _wholesale(LIMIT + 25, live_sel="2026-11-05T22:00:00")
+    rc, body, text = _run_scan(tmp_path, live, arch)
+    assert rc == 1 and body["verdict"] == "FAIL" and "WHOLESALE asp-w" in text, text
+
+
+def test_scan_fails_a_goal_open_in_two_live_aspirations_and_passes_once_one_is_a_pointer(tmp_path):
+    a = _asp("asp-a", "active", [_g("g-d-1", "pending", recurring=True)])
+    b = _asp("asp-b", "active", [_g("g-d-1", "pending", recurring=True)])
+    rc, body, text = _run_scan(tmp_path, [a, b], [])
+    assert rc == 1 and "DUPLICATE HOMES" in text, text
+    assert body["duplicate_homes"] == [{"goal_id": "g-d-1", "aspirations": ["asp-a", "asp-b"]}]
+    pointer = _asp("asp-b", "active", [_g("g-d-1", "superseded", rehomed_to="asp-a")])
+    rc, body, text = _run_scan(tmp_path, [a, pointer], [])
+    assert rc == 0 and body["duplicate_homes"] == [], text

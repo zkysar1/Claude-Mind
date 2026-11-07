@@ -69,6 +69,19 @@ only RELAXES the lane, so a record without a host or a parseable retired_at
 exempts nothing. Still a FLOOR, not a census: a box that runs a daemon but never
 published a carrier is invisible to it.
 
+HOST-LEVEL EVIDENCE (g-115-13807). An agentless box (a cron tick keeps its checkout
+current, no agent is bound) publishes no carrier, so its newest one is a closed
+Body's, weeks old, and reads as an unproven host once that base passes the recency
+window or predates a seam, though the box runs current code. The tick that keeps the
+box current (`iteration-push.sh --ff-only`) therefore also reports it: it pushes
+`git merge-base HEAD origin/main`, the same `main_base` a carrier publishes, to
+refs/hosts/<hostname>. A host with no live Body is judged by that ref when it has
+one, else by its newest carrier, and a host that has a ref but never had a carrier
+is judged too. A host with a live Body is spoken for by it. The refs are fetched
+with a prune and read only when that fetch succeeds, so a failed fetch falls back to
+the carriers, the stricter reading. Why a ref, and what it cannot see:
+core/config/rationale/host-level-cutover-evidence.md
+
 FAIL-CLOSED BY CONSTRUCTION, same as the template: unreadable roster, missing
 proof AND missing stamp, unparseable timestamps, git errors — all report
 UNSAFE. The thing being gated is a silent false all-clear, so an error here
@@ -397,6 +410,63 @@ def _fetch_worker_refs() -> bool:
                     timeout=60).returncode == 0
     except Exception:
         return False
+
+
+HOST_REF_PREFIX = "refs/hosts/"
+
+
+def _fetch_host_refs() -> bool:
+    """Make refs/hosts/* readable locally: the host-level evidence of the per-Body
+    lane (g-115-13807), pushed by each box's own sync tick (iteration-push.sh --ff-only).
+
+    Unlike the worker refs above, this PRUNES, and that is the point of reading the
+    remote at all: a host ref an operator removed from origin must stop proving. The
+    prune is confined to this namespace by the refspec, so it cannot reach a worker
+    carrier, which guard-3660 forbids retiring from a read-only lane. A False return
+    makes the caller read no host refs at all, because a stale local copy of a
+    withdrawn ref is the one failure that would read as evidence.
+    """
+    try:
+        return _git("fetch", "--prune", "origin",
+                    f"+{HOST_REF_PREFIX}*:{HOST_REF_PREFIX}*",
+                    timeout=60).returncode == 0
+    except Exception:
+        return False
+
+
+def _read_host_refs() -> dict | None:
+    """{host: {"base": sha, "ts": datetime | None}} from the local refs/hosts/*, or
+    None when they cannot be listed (the lane then reads as it did before host refs
+    existed, which is the stricter reading).
+
+    A ref carries no publish time, so `ts` is the committer date of the base it
+    points at: a lower bound on when the host last reported, since a report is made
+    at or after its base's commit. The retired-host test compares it with retired_at,
+    and a base whose date cannot be read gets None there, which never counts as proof
+    that the host stopped reporting. A ref name with a `/` is not one this lane's
+    writer makes and names no host, so it is ignored.
+    """
+    try:
+        out = _git("for-each-ref", "--format=%(refname)%09%(objectname)", HOST_REF_PREFIX)
+    except Exception:
+        return None
+    if out.returncode != 0:
+        return None
+    refs: dict[str, dict] = {}
+    for line in out.stdout.splitlines():
+        name, _, sha = line.partition("\t")
+        host = name[len(HOST_REF_PREFIX):] if name.startswith(HOST_REF_PREFIX) else ""
+        if not host or "/" in host or not _SHA_RE.match(sha):
+            continue
+        ts = None
+        try:
+            dated = _git("log", "-1", "--format=%cI", sha)
+            if dated.returncode == 0 and dated.stdout.strip():
+                ts = _parse_ts(dated.stdout.strip())
+        except Exception:
+            ts = None
+        refs[host] = {"base": sha, "ts": ts}
+    return refs
 
 
 def _live_body_sids(bodies: dict | None, now: datetime) -> list[str]:
@@ -839,14 +909,15 @@ def _host_key(doc: dict, sid: str) -> str:
 def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
                     closed_states=frozenset(),
                     window_hours: float = BODY_LIVENESS_MAX_AGE_HOURS,
-                    retired_hosts=None) -> dict:
+                    retired_hosts=None, host_refs=None) -> dict:
     """Pure decision core of the per-Body lane: does EVERY live Body prove, and
-    does every host with no live Body prove by its newest carrier?
+    does every host with no live Body prove by its own newest evidence?
 
     rows: worker_stall.enumerate_carriers() rows ({agent, sid, doc}). meta: that
     call's completeness. prove(main_base) -> a _prove_commit-shaped dict, called
     once per DISTINCT base (a box's Bodies share a checkout). retired_hosts:
-    {host: retired_at} from `_retired_hosts`, or None.
+    {host: retired_at} from `_retired_hosts`, or None. host_refs: {host: {base, ts}}
+    from `_read_host_refs`, or None when they were not read (g-115-13807).
 
     A Body is live when its carrier is within `window_hours` and its body_state is
     not closed. Every uncertain case is counted as live and UNPROVEN, never
@@ -860,6 +931,16 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
     A host with a live Body is spoken for by it, and its older carriers are
     residue. A retired host is skipped only while its newest carrier is not newer
     than retired_at, so a host that published after being marked retired is judged.
+
+    HOST-LEVEL EVIDENCE (g-115-13807). A host with no live Body is judged by its
+    host ref when it has one, and only then by its newest carrier: the ref is made
+    by the box's own sync tick on every run, so it describes the checkout as it is,
+    where a carrier from a closed Body describes a checkout from that Body's last
+    day. A host ref also names a host no carrier ever did, and that host is judged
+    too (the lane stays a floor, but the floor now includes every box that reports).
+    A host with a live Body ignores its host ref: its Body speaks for it. A host is
+    retired only if NOTHING it published is newer than retired_at, carrier and host
+    ref alike, and a host ref whose base date is unreadable never exempts.
     """
     unproven: list[dict] = []
     cache: dict[str, dict] = {}
@@ -908,33 +989,61 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
             unproven.append({**who, "main_base": base[:9],
                              "reason": proof.get("reason")})
 
-    # Hosts with no live Body, each judged by its newest carrier ().
+    # Hosts with no live Body, each judged by its own newest evidence: its host ref
+    # when it has one (), else its newest carrier ().
     retired = retired_hosts or {}
+    refs = host_refs or {}
     dormant_rows: list[dict] = []
-    dormant = 0
+    dormant_ok: list[dict] = []
+    dormant = by_ref = 0
     retired_skipped: list[str] = []
-    for host_key, (ts, agent, sid, doc) in sorted(newest.items()):
+    for host_key in sorted(set(newest) | set(refs)):
         if host_key in live_hosts:
             continue
+        carrier = newest.get(host_key)      # (ts, agent, sid, doc) | None
+        href = refs.get(host_key)           # {"base", "ts"} | None
         retired_at = retired.get(host_key)
-        if retired_at is not None and ts <= retired_at:
+        # Retired only when NOTHING this host published is newer than retired_at.
+        # A host-ref base whose date is unreadable proves nothing about when the
+        # host last reported, so it never exempts (every doubt resolves to judged).
+        seen = [carrier[0]] if carrier else []
+        if href is not None and href.get("ts") is not None:
+            seen.append(href["ts"])
+        undated = href is not None and href.get("ts") is None
+        if retired_at is not None and not undated and seen and max(seen) <= retired_at:
             retired_skipped.append(host_key)
             continue
         dormant += 1
-        age_h = (now - ts).total_seconds() / 3600.0
-        who = {"agent": agent, "sid": sid[:8], "host": doc.get("host"),
-               "dormant": True, "age_min": round(max(age_h, 0.0) * 60),
-               "body_state": str(doc.get("body_state") or "")}
+        if href is not None:
+            by_ref += 1
+            who = {"host": host_key, "dormant": True, "evidence": "host_ref",
+                   "ref": HOST_REF_PREFIX + host_key}
+            base = href.get("base")
+        else:
+            ts, agent, sid, doc = carrier
+            age_h = (now - ts).total_seconds() / 3600.0
+            who = {"agent": agent, "sid": sid[:8], "host": doc.get("host"),
+                   "dormant": True, "evidence": "body_carrier",
+                   "age_min": round(max(age_h, 0.0) * 60),
+                   "body_state": str(doc.get("body_state") or "")}
+            base = doc.get("main_base")
         if retired_at is not None:
             who["retired_marker_voided"] = True
-        base = doc.get("main_base")
         if not isinstance(base, str) or not _SHA_RE.match(base):
             dormant_rows.append({**who, "reason": "no_main_base"})
             continue
         if base not in cache:
             cache[base] = prove(base)
         proof = cache[base]
-        if not proof.get("proven"):
+        if proof.get("proven"):
+            # Named, so a SAFE reading says WHICH evidence carried each host that no
+            # Body speaks for (a carrier weeks old and a ref made this hour read alike
+            # as "proven" otherwise).
+            dormant_ok.append({"host": host_key, "evidence": who["evidence"],
+                               "main_base": base[:9],
+                               **{k: proof[k] for k in ("committed_at", "age_days", "reason")
+                                  if k in proof}})
+        else:
             dormant_rows.append({**who, "main_base": base[:9],
                                  "reason": proof.get("reason")})
 
@@ -958,6 +1067,9 @@ def evaluate_bodies(rows: list, meta: dict, now: datetime, prove,
             "bodies_live": live, "bodies_proven": proven,
             "stale_skipped": stale, "closed_skipped": closed,
             "dormant_hosts": dormant, "dormant_proven": dormant - len(dormant_rows),
+            "dormant_proven_hosts": dormant_ok,
+            "host_refs_read": host_refs is not None, "host_refs_seen": len(refs),
+            "dormant_by_host_ref": by_ref,
             "retired_hosts_skipped": retired_skipped,
             "distinct_bases": len(cache), "unproven": unproven}
 
@@ -984,7 +1096,8 @@ def _retired_hosts(ts: dict) -> dict:
     return out
 
 
-def _per_body_report(cfg: dict, now: datetime, retired_hosts=None) -> dict:
+def _per_body_report(cfg: dict, now: datetime, retired_hosts=None,
+                     host_refs=None) -> dict:
     rows, meta, closed = _enumerate_body_carriers()
 
     def prove(base: str) -> dict:
@@ -996,7 +1109,7 @@ def _per_body_report(cfg: dict, now: datetime, retired_hosts=None) -> dict:
                     "commit": base[:9]}
 
     return evaluate_bodies(rows, meta, now, prove, closed,
-                           retired_hosts=retired_hosts)
+                           retired_hosts=retired_hosts, host_refs=host_refs)
 
 
 def _read_team_state() -> tuple[dict, str | None]:
@@ -1382,6 +1495,14 @@ def cmd_check(cfg: dict) -> int:
     # Reported like fetch_ok, for the same reason: a failed fetch can only
     # UNDER-prove, which is the UNSAFE direction, but it must be visible.
     workers_fetch_ok = _fetch_worker_refs()
+    # Host-level evidence (), read only for a store that runs the per-Body
+    # lane. A failed fetch reads NO host refs rather than a stale local copy of them,
+    # which is the stricter reading: each host is then judged by its newest carrier,
+    # exactly as before host refs existed.
+    host_refs, host_refs_fetch_ok = None, None
+    if cfg.get("per_body_carriers"):
+        host_refs_fetch_ok = _fetch_host_refs()
+        host_refs = _read_host_refs() if host_refs_fetch_ok else None
     proofs = {name: derive_proof(name, cfg["seam_commit"], cfg["consumers"],
                                  bodies=row.get("in_flight_bodies"),
                                  seam_symbols=cfg.get("seam_symbols"))
@@ -1411,7 +1532,7 @@ def cmd_check(cfg: dict) -> int:
     # SAFE and never rescues an UNSAFE, and it names itself as the reason only
     # when nothing broader already failed.
     if cfg.get("per_body_carriers"):
-        per_body = _per_body_report(cfg, datetime.now(), _retired_hosts(ts))
+        per_body = _per_body_report(cfg, datetime.now(), _retired_hosts(ts), host_refs)
         result["per_body"] = per_body
         if not per_body["all_proven"] and result["verdict"] == "SAFE":
             result["verdict"] = "UNSAFE"
@@ -1422,6 +1543,7 @@ def cmd_check(cfg: dict) -> int:
         "seam_commit": cfg["seam_commit"][:9],
         "fetch_ok": fetch_ok,
         "worker_refs_fetch_ok": workers_fetch_ok,
+        "host_refs_fetch_ok": host_refs_fetch_ok,
         "guidance": (
             "SAFE: every live box is reader-capable AND the box you are "
             "standing on (local_box) carries the seam; the writer flag may be "
@@ -1437,7 +1559,10 @@ def cmd_check(cfg: dict) -> int:
             "must publish a main_base that proves; reason=per_body_reader_unproven "
             "names the Bodies, and a Body proves itself by pulling and ticking once. "
             "reason=dormant_host_unproven names a host with no live Body whose "
-            "newest carrier does not prove: it proves the same way, or, if the "
+            "newest evidence does not prove (its host ref, refs/hosts/<host>, "
+            "which the box's own sync tick pushes, else its newest carrier; the "
+            "row's `evidence` says which): the box proves itself by pulling and "
+            "running its tick once, or, if the "
             "host is decommissioned, record it with bash "
             "core/scripts/team-state-update.sh --field retired_hosts --operation "
             "append --value '{\"host\": \"<host>\", \"retired_at\": \"<UTC ISO>\", "

@@ -908,7 +908,22 @@ EOF
   if [ -n "$all_purged_paths" ]; then
     local _prop_out _prop_dry=()
     [ "$DRY_RUN" -eq 1 ] && _prop_dry=( --dry-run )
-    _prop_out="$(printf '%s' "$all_purged_paths" | python3 "$script_dir/owncloud_sync.py" --purge-propagate ${_prop_dry[@]+"${_prop_dry[@]}"} 2>/dev/null || true)"
+    # . The agent shell does not export STORAGE_BACKEND, so on an own-cloud
+    # box the CLI refused and every purged file's shared-store copy survived. Load the
+    # deployment env for THIS call only (a subshell: nothing leaks into the purge),
+    # anchored on PROJECT_ROOT, never the working directory (guard-1278), and only when
+    # STORAGE_BACKEND is unset AND .env.local declares own-cloud: a caller that pinned
+    # STORAGE_BACKEND=local (the test-runner form, guard-955) is left alone. Lines
+    # naming an operator key are dropped, as every loop-side env load does. The source
+    # reads a process substitution, not a pipe (guard-721).
+    local _prop_envfile="${PROJECT_ROOT:-}/.env.local"
+    if [ -z "${STORAGE_BACKEND:-}" ] && [ -n "${PROJECT_ROOT:-}" ] && [ -f "$_prop_envfile" ] \
+       && grep -qE "^[[:space:]]*(export[[:space:]]+)?STORAGE_BACKEND=[\"']?own-cloud" "$_prop_envfile"; then
+      _prop_out="$( set -a; source <(grep -vE 'OPERATOR_KEY' "$_prop_envfile") >/dev/null 2>&1; set +a
+                    printf '%s' "$all_purged_paths" | python3 "$script_dir/owncloud_sync.py" --purge-propagate ${_prop_dry[@]+"${_prop_dry[@]}"} 2>/dev/null || true )"
+    else
+      _prop_out="$(printf '%s' "$all_purged_paths" | python3 "$script_dir/owncloud_sync.py" --purge-propagate ${_prop_dry[@]+"${_prop_dry[@]}"} 2>/dev/null || true)"
+    fi
     case "$_prop_out" in
       '{'*) backend_prop="$_prop_out" ;;
       *)    backend_prop='{"skipped":"backend-not-owncloud-or-cli-unavailable"}' ;;

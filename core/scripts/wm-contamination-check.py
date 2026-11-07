@@ -43,8 +43,8 @@ FAIL-OPEN: this runs on the SessionStart critical path. Any error -> report
 status + exit 0. It NEVER blocks session start and NEVER raises.
 
 SELF-CONTAINED: reads JSONL/YAML directly (the daemon may not be up at
-SessionStart). The only intra-repo import is the pure, side-effect-free
-session-binding resolver.
+SessionStart). Its intra-repo imports are pure, side-effect-free helpers: the
+session-binding resolver, the board-path helper and the shared YAML loader.
 
 Usage:
   py -3 wm-contamination-check.py --sid <SID> [--apply] [--json]
@@ -117,13 +117,16 @@ def _now() -> datetime:
 
 
 def _load_yaml(path: Path):
+    # libyaml through the shared loader (), which falls back to the pure
+    # scanner on any document libyaml refuses. The pure yaml.safe_load took 24 s of
+    # the 95 s SessionStart budget on an 8.6 MB working memory (2026-11-05).
     try:
-        import yaml
+        from _yaml_load import safe_load
     except ImportError:
         return None
     try:
         with open(path, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f)
+            return safe_load(f)
     except Exception:
         return None
 

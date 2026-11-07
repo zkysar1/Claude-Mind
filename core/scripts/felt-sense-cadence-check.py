@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,7 +31,6 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import _paths  # noqa: E402
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
-from _goal_census import census_completed  # noqa: E402  (B9-deep evicted-goal counts)
 
 CONFIG_PATH = _paths.CONFIG_DIR / "aspirations.yaml"
 SLOT_NAME = "last_felt_sense_checkin"
@@ -50,45 +48,27 @@ def _load_yaml(path: Path):
 
 
 def count_completed_goals() -> int:
-    """Sum of status=='completed' goals across world+agent aspirations & archive."""
-    agent = os.environ.get("MIND_AGENT", "")
-    candidates = [
-        _paths.WORLD_DIR / "aspirations.jsonl",
-        _paths.WORLD_DIR / "aspirations-archive.jsonl",
-    ]
-    if agent:
-        candidates.extend([
-            _paths.agent_dir(agent) / "aspirations.jsonl",
-            _paths.agent_dir(agent) / "aspirations-archive.jsonl",
-        ])
-    total = 0
-    from _fresh_read import refresh_for_read
-    for p in candidates:
-        if p.name == "aspirations-archive.jsonl":
-            # The eager pull never re-pulls an archive ().
-            refresh_for_read(p, label="felt-sense-cadence-check")
-        if not p.exists():
-            continue
-        try:
-            with p.open("r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        asp = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    for g in asp.get("goals", []):
-                        if g.get("status") == "completed":
-                            total += 1
-                    # B9-deep: evicted completed goals live only in the per-status
-                    # census now (removed from the goals list) — fold them back so
-                    # the cadence count is eviction-invariant.
-                    total += census_completed(asp)
-        except OSError:
-            continue
-    return total
+    """Completed-goal count, taken from the ONE counter the other cadence gates share.
+
+    fresh-eyes-cadence-check.py `--print-current` counts an aspiration id once per queue
+    (g-306-627). This gate kept its own summing loop, read 8,303 above that figure whenever an
+    id sat in both a live file and its archive, and so disagreed with the shared tick recorder
+    (fresh-eyes-record-tick.sh stamps the fresh-eyes count) after every ritual (g-306-630).
+    Same call l1-skew-check.py makes. Returns 0 on ANY failure: the zero-guard below treats
+    0 as a failed measurement, never a basis."""
+    script = HERE / "fresh-eyes-cadence-check.py"
+    try:
+        result = subprocess.run(
+            [sys.executable, str(script), "--print-current"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            return 0
+        return int(result.stdout.strip() or 0)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return 0
 
 
 def wm_slot_value(slot_name: str = SLOT_NAME):

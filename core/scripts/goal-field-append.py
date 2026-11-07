@@ -158,6 +158,10 @@ RC_VERIFY_FAILED = 7
 # BOTH — the aligned number is worth more than the smaller one.
 RC_CONCURRENT_MODIFICATION = 9
 
+# Writes attempted when the daemon-side compare keeps refusing (a peer appended after our
+# read each time). The third refusal exits RC_CONCURRENT_MODIFICATION with nothing written.
+MAX_CAS_WRITES = 3
+
 
 def _run(argv, **kw):
     """subprocess.run for the store wrappers; the reply comes back as text.
@@ -801,6 +805,7 @@ def main(argv=None) -> int:
     # the number really did not add up, and nothing in this output explained it.
     pre_unrotated_len = len(pre)
     pre = rotate_oversize(args.goal_id, args.field, args.source, pre)
+    pre_rotated_len = len(pre)  # `pre` is rebound again if a peer append forces a recompose
 
     new = compose(pre, text, args.marker)
 
@@ -827,9 +832,11 @@ def main(argv=None) -> int:
     # to daemon-routed wrappers. No daemon-side lock can span two round-trips
     # this process issues, so remedy (2) is not implementable from here. Closing
     # the span properly needs a compare-and-swap on the field INSIDE the daemon's
-    # write lock. That now exists -- aspirations-update-goal.sh --expect-sha256
-    # (, used by rotate_oversize above); adopting it for THIS write
-    # is 's, and until then this re-read only narrows the window.
+    # write lock. That exists -- aspirations-update-goal.sh --expect-sha256
+    # (, used by rotate_oversize above) -- and the WRITE below now sends
+    # it (): this re-read only narrows the window, the daemon-side
+    # compare closes it. Concurrent appends are the sanctioned pattern (every agent
+    # appends a recheck line to the owner goal's progress_note), not an edge case.
     #
     # AND class (a) does NOT rescue this. Every target store is merge-protected
     # (core/config/conventions/governed-store-write-classes.md), but a merge
@@ -880,13 +887,57 @@ def main(argv=None) -> int:
     # verification this script owns have already run. Without the override the
     # refusal fires on its own sanctioned remedy — measured immediately on the
     # first append after the refusal landed, which is how it was caught.
-    res = _run(bash_cmd(
-        SCRIPTS / "aspirations-update-goal.sh",
-        "--source", args.source, "--value-stdin",
-        "--override-narrative-replace",
-        "delegated append via goal-field-append.sh (CAS + marker idempotency applied)",
-        args.goal_id, args.field,
-    ), input=new, env=_signed_env())
+    #
+    # The write carries --expect-sha256 of the value the composition was built from
+    # (): the daemon compares it to the field's CURRENT text inside its
+    # write lock and refuses a mismatch with 409 field_precondition_failed, nothing
+    # written. A refusal means a peer appended after our re-read. Re-read, recompose
+    # under the SAME marker (idempotent) and retry; after MAX_CAS_WRITES refusals,
+    # or when the PRE content is gone (a rewrite, not an append), exit 9.
+    refusals = 0
+    while True:
+        expect = hashlib.sha256(pre.encode("utf-8")).hexdigest()
+        res = _run(bash_cmd(
+            SCRIPTS / "aspirations-update-goal.sh",
+            "--source", args.source, "--value-stdin",
+            "--override-narrative-replace",
+            "delegated append via goal-field-append.sh (CAS + marker idempotency applied)",
+            "--expect-sha256", expect,
+            args.goal_id, args.field,
+        ), input=new, env=_signed_env())
+        if res.returncode == 0 or "field_precondition_failed" not in (
+                (res.stdout or "") + (res.stderr or "")):
+            break
+        refusals += 1
+        fresh = read_goal(args.goal_id, args.source)
+        current = fresh.get(args.field)
+        if current is None:
+            current = ""
+        if isinstance(current, str) and has_sentinel_line(current, sentinel):
+            out = {"ok": True, "changed": False,
+                   "reason": "idempotent: marker landed concurrently between read and write",
+                   "goal_id": args.goal_id, "field": args.field, "marker": args.marker,
+                   "pre_len": len(pre)}
+            print(json.dumps(out, indent=2))
+            return RC_OK
+        appended_only = isinstance(current, str) and (not pre or pre in current)
+        if refusals >= MAX_CAS_WRITES or not appended_only:
+            why = (cas_conflict(pre, current) or "the daemon refused the compare")
+            _die(RC_CONCURRENT_MODIFICATION,
+                 f"refusing to write — {why}; the daemon-side compare refused {refusals} "
+                 f"write(s) (limit {MAX_CAS_WRITES}). NOTHING WAS WRITTEN and no text was "
+                 "lost. Re-run the identical command: the fresh read picks up their text and "
+                 "the marker keeps the retry idempotent (g-115-14435).")
+        pre = current
+        new = compose(pre, text, args.marker)
+    if res.returncode == 0 and f"precondition_checked field-sha256={expect}" not in (res.stderr or ""):
+        # A daemon predating the precondition ignores the header and still answers
+        # 200 (guard-5505): the append stands, but it must not pass as a checked one.
+        print(f"WARNING: append to {args.goal_id}.{args.field} was written, but its "
+              "concurrent-append precondition was NOT confirmed by the daemon (a build "
+              "predating g-115-10535 ignores the check). A peer append landing in the "
+              "write window would not have been refused. Restart it: "
+              "bash core/scripts/mind-api-start.sh --restart", file=sys.stderr)
     if res.returncode != 0:
         # The wrapper's rc is NOT the store of record (, rb-2648): its
         # OWN output handling can raise (e.g. a JSONDecodeError when the appended
@@ -979,7 +1030,7 @@ def main(argv=None) -> int:
     # written into the value is for whoever READS the goal later; this key is for
     # whoever just WROTE it and is about to reconcile lengths. Present only when a
     # rotation actually cut something, so its absence stays meaningful.
-    if pre_unrotated_len != len(pre):
+    if pre_unrotated_len != pre_rotated_len:
         out["rotated"] = {
             "pre_len_before_rotation": pre_unrotated_len,
             "moved_bytes": pre_unrotated_len - len(pre),

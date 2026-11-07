@@ -55,7 +55,7 @@ def _load(filename: str, modname: str):
 
 def _write(p: Path, recs):
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+    p.write_bytes("".join(json.dumps(r) + "\n" for r in recs).encode("utf-8"))
 
 
 def _ids(path: Path):
@@ -180,7 +180,11 @@ def test_inactivity_detector_latest_completion_uses_store_archive(tree, monkeypa
     assert gid == "g-2-01"
 
 
-@pytest.mark.parametrize("filename", ["felt-sense-cadence-check.py", "fresh-eyes-cadence-check.py"])
+# felt-sense-cadence-check.py is not parametrized here since : it delegates its count to
+# fresh-eyes-cadence-check.py --print-current (a child process this in-process WORLD_DIR patch cannot
+# reach), so the archive routing it relies on is the fresh-eyes case below, and the delegation itself
+# is pinned by test_felt_sense_cadence_count_shared.py.
+@pytest.mark.parametrize("filename", ["fresh-eyes-cadence-check.py"])
 def test_cadence_completed_count_includes_store_only_archive(tree, monkeypatch, filename):
     world, agent, install = tree
     _stale_world_archive(world, install, _goal("g-2-01"))

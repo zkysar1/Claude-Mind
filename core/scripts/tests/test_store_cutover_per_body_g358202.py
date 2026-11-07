@@ -240,9 +240,14 @@ def test_main_base_is_judged_by_the_roster_predicate_at_its_own_commit(monkeypat
 
 
 # --- the wiring --------------------------------------------------------------
-def _wire(monkeypatch, *, carriers, local_ok=True, base_proven=True, team_extra=None):
+def _wire(monkeypatch, *, carriers, local_ok=True, base_proven=True, team_extra=None,
+          host_refs=None, host_refs_fetch_ok=True):
     monkeypatch.setattr(scc, "_fetch_origin_main", lambda: True)
     monkeypatch.setattr(scc, "_fetch_worker_refs", lambda: True)
+    # : the host-ref fetch and read reach the real remote, so every wiring test
+    # stubs them; the default is "fetched fine, nobody has reported", which changes no verdict.
+    monkeypatch.setattr(scc, "_fetch_host_refs", lambda: host_refs_fetch_ok)
+    monkeypatch.setattr(scc, "_read_host_refs", lambda: {} if host_refs is None else host_refs)
     monkeypatch.setattr(scc, "_head_commit", lambda: "deadbee")
     monkeypatch.setattr(scc, "_read_team_state", lambda: (
         {"agent_status": {"alpha": {"last_active": "2026-10-04T17:00:00"}},

@@ -85,6 +85,7 @@ from _dt import parse_naive_iso  # type: ignore  (shared tzinfo-stripping naive-
 # hardcoding `<channel>.jsonl`. See `_board_channel_records` below.
 from _board_paths import channel_paths, read_paths  # type: ignore
 from _pending_question_goal import ORIGIN_PREFIX as _QUESTION_ORIGIN  # type: ignore  (: an owner question is a goal)
+from _spawn_failures import note_child_exit  # type: ignore
 from _target_state import (  # type: ignore
     _FILE_PATH_RE,
     _resolve_search_roots,
@@ -1463,6 +1464,8 @@ def _check_git_log(goal, file_paths, project_root, self_agent="", world_dir=None
             "matches": [],
         }
     if out.returncode != 0:
+        note_child_exit(out.returncode, "goal-duplication-gate",
+                        ["git", "log", f"--max-count={_DUP_LOG_WALK_MAX}"])
         return {
             "name": "git_log_48h",
             "passed": True,

@@ -1009,7 +1009,8 @@ partner who has drifted or is on a cross-domain stretch.
   merge key: the shard LWW orders whole rows by `max(last_active, row_updated)`
   (`_team_state._entry_ts`), and every belief write stamps `row_updated`. Records
   revised BEFORE this change still carry `last_observed == revised_at` over
-  unchanged text. Score those at `valid_from` (guard-6779@ayoai-mind) until
+  unchanged text. Score those at `valid_from` (formerly guard-6779@ayoai-mind,
+  retired 2026-11-06 once no pre-change record remained in that world) until
   their holder re-writes them. The N-consecutive gate is what guarantees NO false-trigger
   on a FIRST or one-off divergence (count 1 < N): a `match` or `skip`, or an
   observed-domain CHANGE, resets the streak, so only a SUSTAINED contradiction on

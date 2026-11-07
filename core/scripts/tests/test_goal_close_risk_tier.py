@@ -35,6 +35,8 @@ from goal_close_risk_tier import (  # noqa: E402
 )
 
 GATE = SCRIPTS / "close-review-gate.py"
+# What a spied bash_cmd hands subprocess.run: it exits 0 and touches nothing, on every platform.
+_NO_OP = [sys.executable, "-c", ""]
 
 
 def _goal(**kw):
@@ -430,7 +432,7 @@ def test_load_goal_passes_the_script_as_bash_cmds_FIRST_POSITIONAL(monkeypatch):
     def _spy(script, *args):
         seen["script"] = script
         seen["args"] = args
-        return ["/bin/true"]
+        return _NO_OP
 
     monkeypatch.setattr(_crg_mod, "bash_cmd", _spy)
     _crg_mod.load_goal("g-999-01", "world")
@@ -637,7 +639,7 @@ def test_ledger_env_override_wins_over_world_dir(tmp_path, monkeypatch):
 # the refusal has a next move that is not the override. The override is honored only
 # where team-state lists no other mind. The subprocess tests read a --goal-json record,
 # which the gate never writes. The store write itself is pinned in-process with
-# bash_cmd spied and pointed at /bin/true, the shape the load_goal pin above uses, so
+# bash_cmd spied and pointed at a no-op, the shape the load_goal pin above uses, so
 # no test here reaches a store.
 
 _ASKED = "2026-10-06T09:00:00"
@@ -775,7 +777,7 @@ def test_a_store_read_refusal_STAMPS_the_request_through_the_store_writer(
 
     def _spy(script, *args):
         seen.append((Path(script).name, args))
-        return ["/bin/true"]   # the write "lands" and touches no store
+        return _NO_OP   # the write "lands" and touches no store
 
     monkeypatch.setattr(mod, "bash_cmd", _spy)
     monkeypatch.setattr(mod, "load_goal", lambda gid, src: _goal(priority="HIGH", **goal_kw))
@@ -841,7 +843,7 @@ def test_do_verify_runs_the_close_review_gate_AFTER_closure_evidence():
 # carries none: the --outcome-note-file, else the summary do_verify pipes in. The
 # write goes through closure-evidence-write.sh, which exits 0 whatever it did, so
 # whether the note landed is read back from the store. As for the stamp above, the
-# store-read path runs in-process with bash_cmd spied onto /bin/true and load_goal
+# store-read path runs in-process with bash_cmd spied onto a no-op and load_goal
 # stubbed, so no test here reaches a store.
 
 _NOTE = "Shipped the hold.\nEvidence: 18 tests pass."
@@ -869,7 +871,7 @@ def _note_gate(monkeypatch, tmp_path, goal, *, lands=True):
                     .read_text(encoding="utf-8").rstrip("\n"))
             elif lands:
                 record["outcome_note"] = lands
-        return ["/bin/true"]   # every write "succeeds" and touches no store
+        return _NO_OP   # every write "succeeds" and touches no store
 
     monkeypatch.setattr(mod, "bash_cmd", _spy)
     monkeypatch.setattr(mod, "load_goal", lambda gid, src: dict(record))
@@ -994,7 +996,7 @@ def test_a_goal_json_refusal_decides_the_note_and_never_writes_it(
     assert "awaiting_review" not in r.stderr
 
 
-@pytest.mark.parametrize("note_file", ["", "/notes/close.md"], ids=["summary-only", "note-file"])
+@pytest.mark.parametrize("note_file", ["", "close.md"], ids=["summary-only", "note-file"])
 def test_do_verify_pipes_the_summary_and_forwards_the_note_file(tmp_path, note_file):
     """The gate writes the note a refused close would have landed, so do_verify hands it
     both: the summary on stdin, byte for byte, and the --outcome-note-file when given."""

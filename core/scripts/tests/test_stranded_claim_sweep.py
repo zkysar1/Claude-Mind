@@ -3181,7 +3181,7 @@ def test_worker_cycle_gap_figure_still_matches_its_source():
     """
     import re
 
-    skill = PROJECT_ROOT / ".claude" / "skills" / "worker-loop" / "SKILL.md"
+    skill = PROJECT_ROOT / "core" / "config" / "rationale" / "worker-loop-phase-notes.md"
     text = skill.read_text(encoding="utf-8", errors="replace")
     m = re.search(r"measured unit gaps of (\d+)-(\d+) min", text)
     assert m, (

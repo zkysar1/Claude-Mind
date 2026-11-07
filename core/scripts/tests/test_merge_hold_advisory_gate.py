@@ -298,7 +298,7 @@ def test_target_from_the_origin_of_the_working_directory(tmp_path):
 def test_target_follows_cd_into_another_repo(tmp_path):
     here = make_repo(tmp_path / "here", origin="https://github.com/acme/here.git")
     there = make_repo(tmp_path / "there", origin="https://github.com/acme/there.git")
-    hit = P.find_hits("cd %s && gh pr merge 1" % there, str(here))[0]
+    hit = P.find_hits("cd %s && gh pr merge 1" % there.as_posix(), str(here))[0]
     assert P.resolve_target(hit, str(PROJECT_ROOT)) == ("target", "there")
 
 
@@ -332,7 +332,7 @@ def test_a_cd_the_hook_cannot_follow_makes_the_directory_unknown_not_the_previou
     root = str(PROJECT_ROOT)
     lost = P.find_hits('cd "$W" && gh pr merge 5', str(here))[0]
     assert P.resolve_target(lost, root)[0] == "unresolved", "must not fall back to the previous directory's repo"
-    assert P.resolve_target(P.find_hits("cd %s && gh pr merge 5" % there, str(here))[0], root) == ("target", "there")
+    assert P.resolve_target(P.find_hits("cd %s && gh pr merge 5" % there.as_posix(), str(here))[0], root) == ("target", "there")
     assert P.resolve_target(P.find_hits('cd "$W" && gh pr merge 5 -R acme/named', str(here))[0], root) == ("target", "named"), \
         "an explicit repo does not need the directory"
     assert P.resolve_target(P.find_hits('cd "$W" && git push origin main', str(here))[0], root)[0] == "unresolved"
@@ -409,14 +409,16 @@ def test_a_check_that_did_not_complete_is_never_rendered_as_clear(tmp_path, labe
 
 
 def test_a_checker_that_overruns_its_budget_is_killed_and_reported(tmp_path):
+    # 12 s, not less: a loaded Windows box took 7.4 s to reach this budget, spawning the gate and taskkill.
+    checker_s = 12
     late = tmp_path / "late.txt"
-    world = make_world(tmp_path, rc=0, doc=CLEAR_JSON, sleep=4, late_marker=late)
+    world = make_world(tmp_path, rc=0, doc=CLEAR_JSON, sleep=checker_s, late_marker=late)
     started = time.monotonic()
     message = assert_advisory("gh pr merge -R acme/widget-service 7", world=world, budget=1)
     elapsed = time.monotonic() - started
     assert "NOT CHECKED" in message and "no answer within 1 s" in message
-    assert elapsed < 4, "the gate must give up at its own budget, took %.1f s" % elapsed
-    time.sleep(4)
+    assert elapsed < checker_s, "the gate must give up at its own budget, took %.1f s" % elapsed
+    time.sleep(checker_s + 2 - elapsed)
     assert not late.exists(), "the overrunning checker must be killed, not left to finish"
 
 

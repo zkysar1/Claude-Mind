@@ -56,6 +56,7 @@ from test_owncloud_composite_gc_apply_g358202 import _Tap  # noqa: E402
 from test_owncloud_composite_gc_enumerate_g358202 import _names, _state  # noqa: E402
 from test_owncloud_composite_read_g358202 import (  # noqa: E402,F401  (the doubles are shared)
     BUCKET, ENV_ID, REGION, REL, _MemS3, _backend, _client_error, _isolate, _publish, _setup,
+    _strictly_increasing_moto_clock,
 )
 
 DAY = 86400.0
@@ -126,6 +127,7 @@ def s3(request, monkeypatch):
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(k, "testing")
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
+    _strictly_increasing_moto_clock(monkeypatch)
     with mock_aws():
         client = boto3.client("s3", region_name=REGION)
         client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION})

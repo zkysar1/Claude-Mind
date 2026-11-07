@@ -87,6 +87,16 @@ GUARD_MATRIX = [
     ("executor-role-on-zakcode", {"ZAKCODE_SESSION": "s1", "MIND_SUBAGENT_ROLE": "executor"}, 0),
     ("empty-sid-is-unmarked", {"CLAUDECODE": "1", "MIND_SID": ""}, 3),
     ("agent-name-is-not-a-marker", {"CLAUDECODE": "1", "MIND_AGENT": "alpha"}, 3),
+    # : once zakcode fires the session's hooks inside a subagent (its ADR-0367) the call
+    # carries the parent's MIND_SID and its own MIND_SUBAGENT_ID: still a subagent on zakcode,
+    # unchanged on Claude Code, and an explicit executor still writes.
+    ("zakcode-subagent-carrying-the-parents-sid",
+     {"ZAKCODE_SESSION": "s1", "MIND_SID": "s1", "MIND_SUBAGENT_ID": "c1"}, 3),
+    ("claudecode-subagent-id-changes-nothing",
+     {"CLAUDECODE": "1", "MIND_SID": "s1", "MIND_SUBAGENT_ID": "c1"}, 0),
+    ("executor-role-beats-the-zakcode-subagent-id",
+     {"ZAKCODE_SESSION": "s1", "MIND_SID": "s1", "MIND_SUBAGENT_ID": "c1",
+      "MIND_SUBAGENT_ROLE": "executor"}, 0),
 ]
 
 
@@ -102,8 +112,8 @@ PYTEST_MATRIX = [
 ]
 
 
-def test_guard_matrix_has_fifteen_cases():
-    assert len(GUARD_MATRIX) == 15
+def test_guard_matrix_has_eighteen_cases():
+    assert len(GUARD_MATRIX) == 18
 
 
 @pytest.mark.parametrize("name,extra_env,expected_rc", GUARD_MATRIX + PYTEST_MATRIX,

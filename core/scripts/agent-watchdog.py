@@ -3569,6 +3569,14 @@ def _live_body_sids(world_dir) -> Optional[set]:
     return sids
 
 
+# : iteration-push.sh's dirty-tree self-heal commits, and nothing else,
+# carry this subject shape: every `_heal_msg` template there reads
+# `chore(<self>): pre-merge ... (iteration-push self-heal, ...)`. A git BASIC
+# regex for `--grep`. It is also the one the filed goal prints for a reader to
+# re-run, so the probe and its re-measure command cannot disagree.
+_SELF_HEAL_SUBJECT_GREP = r"^chore([^)]*): pre-merge .*iteration-push self-heal"
+
+
 class GitDriftProbe(Probe):
     """Per-box git divergence, carrier-ref depth, and host disk ().
 
@@ -3594,10 +3602,21 @@ class GitDriftProbe(Probe):
     guessing. Absence of signal is not health — but here the fail-open direction
     is silence, because the alternative is a standing false alarm on every box.
 
+    THE AHEAD AXIS COUNTS WORK, NOT BOOKKEEPING (g-115-13951). A worker Body runs
+    `iteration-push --no-push`, so its box never publishes the shared branch, and
+    raw `ahead` there grows by one integration merge per pass plus a self-heal
+    commit for the churn that merge would otherwise refuse over. Measured
+    2026-11-05 on one worker box: ahead 56 = 36 merges + 20 self-heal + 0 work
+    commits, made over 41 h (28 of them in the last 24), and the tree diff from the
+    merge base was two per-agent ledger files. `ahead` is therefore the non-merge
+    commits that are not iteration-push self-heal commits (`_unlanded_ahead`) and
+    the payload keeps the old count as `ahead_raw`. A box that really forks still
+    counts: its commits are work.
+
     ADVISORY BY CONTRACT. It emits an event, files ONE deduped Investigate goal,
     and posts once to the findings board. It never pushes, never merges, never
     prunes. The remedies (push the branch, consume the carrier, reclaim disk) are
-    deliberate acts with their own goals — g-115-5945 owns the consume cadence.
+    deliberate acts with their own goals — g-306-284 owns the consume cadence.
 
     THE GOAL IT FILES IS A LEASE, SO IT HAS A RELEASE PATH (guard-3419). Dedup
     keyed on open-goal existence suppresses re-filing for as long as the goal is
@@ -3682,21 +3701,41 @@ class GitDriftProbe(Probe):
             return {"ahead": None, "behind": None, "ahead_basis": "origin/main",
                     "error": f"unparseable rev-list output: {out!r}"}
         basis = "origin/main"
+        base = "origin/main"
         note = None
         pb = self.push_basis
         if pb:
             if pb.get("tip"):
                 rc2, cnt, err2 = _git(root, "rev-list", "--count", f"{pb['tip']}..HEAD")
                 if rc2 == 0 and cnt.isdigit():
-                    ahead, basis = int(cnt), f"pushurl:{pb['url']}"
+                    ahead, basis, base = int(cnt), f"pushurl:{pb['url']}", pb["tip"]
                 else:
                     note = (f"pushurl tip {pb['tip'][:12]} not usable locally "
                             f"({err2[:80] or f'rc={rc2}'}); ahead measured against origin/main")
             else:
                 note = (f"pushurl {pb['url']} unreachable ({pb.get('error')}); "
                         f"ahead measured against origin/main")
-        return {"ahead": ahead, "behind": behind, "ahead_basis": basis,
-                "error": note}
+        # : `ahead` is the work commits; the raw count rides along.
+        ahead_raw = ahead
+        work = self._unlanded_ahead(root, base)
+        if work is None:
+            note = "; ".join(filter(None, (
+                note, "work-commit count unreadable; raw ahead used")))
+        else:
+            ahead = work
+        return {"ahead": ahead, "ahead_raw": ahead_raw, "behind": behind,
+                "ahead_basis": basis, "error": note}
+
+    def _unlanded_ahead(self, root: Path, base: str) -> Optional[int]:
+        """Work commits ahead of `base`: non-merge, and not iteration-push's own
+        pre-merge self-heal commits (g-115-13951; the class docstring has the
+        measurement). `git cherry` is no substitute: a self-heal commit has no
+        patch-equivalent upstream either (rb-11701). None = unreadable, and the
+        caller falls back to the raw count, the direction that keeps the alarm
+        audible."""
+        rc, cnt, _ = _git(root, "rev-list", "--count", "--no-merges", "--invert-grep",
+                          "--grep", _SELF_HEAL_SUBJECT_GREP, f"{base}..HEAD")
+        return int(cnt) if rc == 0 and cnt.isdigit() else None
 
     def _carrier_depths(self, root: Path) -> dict:
         # Local import, matching MirrorWedgeProbe: WORLD_DIR's module-level bind
@@ -3806,7 +3845,8 @@ class GitDriftProbe(Probe):
         payload = {
             "agent": self.ctx.agent_name,
             "branch": _git(root, "rev-parse", "--abbrev-ref", "HEAD")[1] or None,
-            "ahead": ab["ahead"], "behind": ab["behind"],
+            "ahead": ab["ahead"], "ahead_raw": ab.get("ahead_raw"),
+            "behind": ab["behind"],
             "ahead_basis": ab.get("ahead_basis"),
             "ahead_behind_error": ab["error"],
             "carrier_refs": carrier["refs"],
@@ -3946,6 +3986,29 @@ class GitDriftProbe(Probe):
                 return out
             refs = "; ".join(f"{r['ref']} ({r['unconsumed']} unconsumed)"
                              for r in payload.get("carrier_refs") or []) or "none live"
+            # : the remedy depends on WHO reads it. A worker Body never
+            # publishes the shared branch (its loop runs `iteration-push --no-push`),
+            # so "push the shared branch" handed it a step it must not take and the
+            # goal was claimed and released unstarted, pass after pass.
+            if is_worker_body():
+                remedy = (
+                    "`ahead` counts work commits only (merges and iteration-push "
+                    "self-heal commits are excluded) and a WORKER Body never publishes "
+                    "the shared branch: land them by pushing its carrier ref "
+                    "(`bash core/scripts/iteration-push.sh --push-worker-ref`) for the "
+                    "reducer to consume; merge origin/main for `behind`; carrier depth "
+                    "is the reducer's `worker-ref-consume.sh` cadence (g-306-284), "
+                    "never a worker's act; reclaim disk for capacity. ")
+            else:
+                remedy = (
+                    "push the shared branch for `ahead`; merge origin/main for "
+                    "`behind`; `bash core/scripts/worker-ref-consume.sh` for carrier "
+                    "depth (cadence owner g-306-284); reclaim disk for capacity. ")
+            raw = payload.get("ahead_raw")
+            ahead_txt = (f"{payload['ahead']} work commit(s) (raw {raw}, merges and "
+                         f"self-heal commits included)"
+                         if raw is not None and raw != payload["ahead"]
+                         else f"{payload['ahead']}")
             body = {
                 "title": (f"Investigate: git/capacity drift on {self.ctx.agent_name}'s box "
                           f"[{box}] — {'; '.join(payload['breaches'])}"),
@@ -3955,20 +4018,24 @@ class GitDriftProbe(Probe):
                     f"agent-watchdog GitDriftProbe on {self.ctx.agent_name}'s box "
                     f"[{box}] breached threshold on {payload['consecutive_breach']} consecutive "
                     f"ticks: {'; '.join(payload['breaches'])}. "
-                    f"branch={payload['branch']} ahead={payload['ahead']} "
+                    f"branch={payload['branch']} ahead={ahead_txt} "
                     f"behind={payload['behind']} disk_used={payload['disk_used_pct']}% "
                     f"live-carrier-refs: {refs}. "
                     f"Counts are {'FRESH (fetched this tick)' if payload['fetched_this_tick'] else 'from the LAST-KNOWN remote ref (no fetch this tick — throttled)'}. "
                     f"REMEDY IS BOX-LOCAL and belongs to whoever runs on this box: "
-                    f"push the shared branch for `ahead`; merge origin/main for `behind`; "
-                    f"`bash core/scripts/worker-ref-consume.sh` for carrier depth "
-                    f"(g-115-5945 owns the standing cadence); reclaim disk for capacity. "
-                    # --tick, NOT --once: run_once only calls initialize() and
-                    # snapshots RunningSidProbe, so it reports NOTHING about this
-                    # probe. Naming the wrong flag here would hand the reader a
-                    # command that returns silence and reads as "condition gone".
-                    f"Re-measure with `MIND_AGENT={self.ctx.agent_name} py -3 "
-                    f"core/scripts/agent-watchdog.py --tick` before acting — this "
+                    f"{remedy}"
+                    # Re-measure with the counters themselves. Neither watchdog flag
+                    # is a re-measure: --once only snapshots RunningSidProbe, and
+                    # --tick prints nothing while this probe is latched (a worker's
+                    # run shows only its role banner). A command that returns
+                    # silence reads as "condition gone".
+                    f"Re-measure with `git fetch -q origin main && git rev-list "
+                    f"--left-right --count origin/main...HEAD` (behind, then raw "
+                    f"ahead) and `git rev-list --count --no-merges --invert-grep "
+                    f"--grep='{_SELF_HEAL_SUBJECT_GREP}' origin/main..HEAD` (the "
+                    f"work-commit count this probe thresholds; the push "
+                    f"destination's tip replaces origin/main when "
+                    f"remote.origin.pushurl is set) before acting — this "
                     f"goal is a SNAPSHOT and the probe retires it automatically "
                     f"once every metric is back at or below its clear mark "
                     f"(git_drift.clear_ratio x threshold). "

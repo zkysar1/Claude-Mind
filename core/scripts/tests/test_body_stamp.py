@@ -332,7 +332,7 @@ def _close(tmp_path, worker, with_helper=True, narrative=NARRATIVE, **record):
         (script.parent / "_body_stamp.py").write_text(
             (SCRIPTS / "_body_stamp.py").read_text(encoding="utf-8"), encoding="utf-8")
     note = tmp_path / "n.txt"
-    note.write_text(narrative, encoding="utf-8")
+    note.write_bytes(narrative.encode("utf-8"))  # text mode would write CRLF on Windows
     env = cew._env(tmp_path, **record)
     if worker:
         env.update(WORKER_ENV)
@@ -577,7 +577,7 @@ def test_anyone_elses_note_and_a_signed_writers_note_are_sent_as_written(tmp_pat
 def test_a_note_riding_a_status_write_is_signed_and_the_status_is_not(tmp_path):
     tmp_path.mkdir(exist_ok=True)
     note = tmp_path / "note.txt"
-    note.write_text(NARRATIVE, encoding="utf-8")
+    note.write_bytes(NARRATIVE.encode("utf-8"))  # text mode would write CRLF on Windows
     args = ["--source", "world", "g-1-01", "status", "completed", "--outcome-note-file", str(note)]
     proc, sent = _update(tmp_path / "worker", args, WORKER_ENV)
     assert proc.returncode == 0, proc.stderr

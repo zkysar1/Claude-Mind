@@ -29,6 +29,7 @@ are provably inside ``write_yaml`` at once, rather than racing and hoping.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from pathlib import Path
@@ -39,6 +40,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import wm  # noqa: E402
+from storage_backend import ReplaceOutcome  # noqa: E402
 
 
 def _observed_temp_paths(target: Path, n: int) -> list[Path]:
@@ -49,26 +51,35 @@ def _observed_temp_paths(target: Path, n: int) -> list[Path]:
     temp file open simultaneously, so a shared name is observed as a shared
     name rather than as two sequential uses of one path.
     """
-    real_replace = Path.replace
+    real_replace = os.replace
     seen: list[Path] = []
     seen_lock = threading.Lock()
+    arrived: set[int] = set()
     barrier = threading.Barrier(n, timeout=20)
 
-    def tracking_replace(self, dst):
+    def tracking_replace(src, dst):
         # Instrumenting the PUBLISH step, not the open, is what makes this
         # implementation-agnostic: the pre-fix code opens the temp with
         # builtins.open and the fixed code with os.fdopen(mkstemp()), but both
-        # end at `tmp.replace(target)`. Patching open would have measured only
-        # the old implementation — and silently reported zero temps for the new
-        # one, which reads exactly like the test failing to reproduce.
+        # end at os.replace, which Path.replace calls too. Patching open would
+        # have measured only the old implementation — and silently reported zero
+        # temps for the new one, which reads exactly like the test failing to
+        # reproduce.
         if str(dst) == str(target):
+            # A refused publish retries through here (), so one writer
+            # counts once and waits at the barrier once.
+            writer_id = threading.get_ident()
             with seen_lock:
-                seen.append(Path(self))
-            # Hold every writer here: each has finished writing its temp and
-            # none has published. If the name is shared, all n temps are one
-            # inode at this instant.
-            barrier.wait()
-        return real_replace(self, dst)
+                first = writer_id not in arrived
+                arrived.add(writer_id)
+                if first:
+                    seen.append(Path(src))
+            if first:
+                # Hold every writer here: each has finished writing its temp and
+                # none has published. If the name is shared, all n temps are one
+                # inode at this instant.
+                barrier.wait()
+        return real_replace(src, dst)
 
     errors: list[BaseException] = []
 
@@ -80,7 +91,7 @@ def _observed_temp_paths(target: Path, n: int) -> list[Path]:
 
     monkey = pytest.MonkeyPatch()
     try:
-        monkey.setattr(Path, "replace", tracking_replace)
+        monkey.setattr(os, "replace", tracking_replace)
         threads = [threading.Thread(target=writer, args=(i,)) for i in range(n)]
         for t in threads:
             t.start()
@@ -164,20 +175,20 @@ def test_fsync_before_replace_is_preserved(tmp_path):
     events: list[str] = []
 
     real_fsync = os_mod.fsync
-    real_replace = Path.replace
+    real_replace = os_mod.replace
 
     def tracking_fsync(fd):
         events.append("fsync")
         return real_fsync(fd)
 
-    def tracking_replace(self, dst):
+    def tracking_replace(src, dst):
         events.append("replace")
-        return real_replace(self, dst)
+        return real_replace(src, dst)
 
     monkey = pytest.MonkeyPatch()
     try:
         monkey.setattr(os_mod, "fsync", tracking_fsync)
-        monkey.setattr(Path, "replace", tracking_replace)
+        monkey.setattr(os_mod, "replace", tracking_replace)
         wm.write_yaml(target, {"a": 1})
     finally:
         monkey.undo()
@@ -196,3 +207,36 @@ def test_no_temp_orphan_is_left_behind(tmp_path):
 
     leftovers = [p.name for p in tmp_path.iterdir() if p.name != target.name]
     assert not leftovers, f"write_yaml left temp orphan(s) behind: {leftovers}"
+
+
+def test_a_reader_holding_the_target_delays_the_publish_and_does_not_fail_it(tmp_path):
+    """On Windows os.replace refuses while any handle holds the target, and a reader
+    takes no lock, so a bare replace lost the write (g-115-12138: 40 of 60 publishes
+    with one reader looping). POSIX never refuses, so there this pins only the result.
+    """
+    target = tmp_path / "working-memory.yaml"
+    wm.write_yaml(target, {"a": 1})
+
+    reader = open(target, "rb")
+    threading.Timer(0.3, reader.close).start()
+    try:
+        wm.write_yaml(target, {"a": 2})
+    finally:
+        reader.close()
+
+    assert yaml.safe_load(target.read_text(encoding="utf-8")) == {"a": 2}
+
+
+def test_a_publish_that_runs_out_of_retries_raises_and_leaves_no_temp(tmp_path, monkeypatch):
+    """Running out must fail loudly: the target stays whole and no temp is left."""
+    target = tmp_path / "working-memory.yaml"
+    wm.write_yaml(target, {"a": 1})
+    held = PermissionError(13, "held")
+    monkeypatch.setattr(wm, "replace_with_retry",
+                        lambda src, dst, **kw: ReplaceOutcome(False, 10, 0, held))
+
+    with pytest.raises(PermissionError):
+        wm.write_yaml(target, {"a": 2})
+
+    assert yaml.safe_load(target.read_text(encoding="utf-8")) == {"a": 1}
+    assert [p.name for p in tmp_path.iterdir()] == [target.name]

@@ -48,6 +48,7 @@ from .. import file_locks
 from ..agent_paths import assert_not_cruft
 # file_locks put core/scripts on sys.path above, so this bare import resolves.
 from _yaml_load import safe_load as _yaml_safe_load  # noqa: E402
+from storage_backend import replace_with_retry  # noqa: E402
 
 #: The loader wm.py read_yaml uses (): libyaml's C loader when this
 #: PyYAML ships it, else the pure-Python one. Same SafeConstructor, so the same
@@ -277,6 +278,13 @@ def evicted_summary(removed):
 # agent's other durable archives rather than under temp/, a staging area whose
 # items are reviewed and then routed or deleted — staging is never archiving.
 CAPTURE_EVICTION_ARCHIVE = "capture-evictions-archive.jsonl"
+
+# : a Body's claim ledger, beside its working memory: one goal id per
+# line, appended by `body_progress.py stamp claim --goal` when the Body claims a
+# goal. append_slot reads it (and the CLI twin in wm.py does) to protect the
+# unflagged captures of every goal this Body worked, not only the completed ones.
+# Byte-identical mirror in wm.py and CLAIMS_FILENAME in body_progress.py.
+BODY_CLAIMS_LEDGER = "body-claims"
 
 
 def archive_evicted_capture(agent_dir, slot_name, removed, reason):
@@ -652,9 +660,13 @@ def _write_wm(path: Path, data: dict) -> None:
          handling), and pull_continuity restores it on a machine move. An
          endpoint-side PUT would bypass that tier decision.
 
-    The repo cache is off OneDrive, so the bare tmp.replace needs no os.replace
-    retry/fallback here. If WM ever becomes shared multi-writer, that is a tier
-    change to reconsider — not a one-line write-path swap."""
+    The publish goes through replace_with_retry because os.replace fails on
+    Windows while ANY handle holds the target, and a reader takes no lock: one
+    thread reading in a loop failed 41 of 60 publishes (g-115-12138). It raises
+    when the retries run out, because the in-place fallback other writers use is
+    the truncate window this function exists to avoid. If WM ever becomes shared
+    multi-writer, that is a tier change to reconsider — not a one-line write-path
+    swap."""
     assert_not_cruft(path.parent, "mkdir (wm_write)")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -675,7 +687,9 @@ def _write_wm(path: Path, data: dict) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
-        tmp.replace(path)
+        outcome = replace_with_retry(tmp, path, retry_on=(PermissionError,))
+        if not outcome.ok:
+            raise outcome.last_err
     except BaseException:
         # Never leak a per-writer temp: unlike the old shared name, a leaked one
         # is not reused and would accumulate one orphan per failed write.
@@ -1489,21 +1503,33 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                     # : the archive above has no reader (nothing replays
                     # it; the reducer's merge reads only the Body WM), so a victim
                     # it holds is on file, NOT delivered. An UNFLAGGED entry of a
-                    # goal this Body completed is the reducer's to read at close
-                    # and exists nowhere else (the carrier mirrors flagged entries
+                    # goal this Body worked is the reducer's to read at close and
+                    # exists nowhere else (the carrier mirrors flagged entries
                     # only, guard-6181): it is protected from eviction while the
                     # lane is under EVICTION_ARCHIVE_CEILING x its cap, then the
-                    # bound wins. Per-WINDOW, not per-call (guard-4236): membership
-                    # is a property of the entry and of the top-level
-                    # `goals_completed_this_session`, so it holds on every later
-                    # append. TWIN of core/scripts/wm.py cmd_append; this daemon
-                    # copy is the LIVE path (guard-742/547).
-                    _done = set()
+                    # bound wins.
+                    # : "worked" is every goal in the claim ledger (in
+                    # flight, released with progress, or completed) plus the rows
+                    # of the top-level `goals_completed_this_session`. That list
+                    # is written AFTER a close, so on its own it left a unit's
+                    # first capture, and every capture of a unit released with
+                    # progress, as the first victims. Per-WINDOW, not per-call
+                    # (guard-4236): membership is a property of the entry and of
+                    # the ledger and list, so it holds on every later append. A
+                    # ledger that cannot be read adds nothing: the policy is then
+                    # the hand-off rows alone. TWIN of core/scripts/wm.py
+                    # cmd_append; this daemon copy is the LIVE path (guard-742/547).
+                    _worked = set()
                     _rows = data.get("goals_completed_this_session")
                     for _r in (_rows if isinstance(_rows, list) else []):
                         _g = _r.get("goal_id") if isinstance(_r, dict) else _r
                         if isinstance(_g, str):
-                            _done.add(_g)
+                            _worked.add(_g)
+                    try:
+                        _worked.update((_wm_path(ctx).parent / BODY_CLAIMS_LEDGER)
+                                       .read_text(encoding="utf-8").split())
+                    except (OSError, ValueError):
+                        pass
 
                     def _protect(entry):
                         if len(arr) > limit * EVICTION_ARCHIVE_CEILING:
@@ -1511,7 +1537,7 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                         if not isinstance(entry, dict) or entry.get("load_bearing"):
                             return False
                         _g = entry.get("goal_id")
-                        return isinstance(_g, str) and _g in _done
+                        return isinstance(_g, str) and _g in _worked
                 arr.sort(key=_eviction_sort_key)
                 _floor = _unflagged_floor(limit)
                 # Sorted (flag, ts) => unflagged are the PREFIX, so this count is

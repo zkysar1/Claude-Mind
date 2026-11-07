@@ -35,7 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -69,6 +69,23 @@ class _Stream:
 
     def read(self):
         return self._data
+
+
+def _strictly_increasing_moto_clock(monkeypatch):
+    """moto orders a key's versions by last_modified in milliseconds and leaves a tie in insertion order, so on a
+    15.6 ms clock a delete marker ties its PUT and reads as not the latest (Windows: 104 of 200 with no gap between
+    them, 0 of 200 with this). A store does not order a chain by a clock tick, so a test must not inherit that."""
+    import moto.s3.models as models  # noqa: PLC0415
+    real, last = models.utcnow, []
+
+    def tick():
+        now = real()
+        if last and now <= last[-1]:
+            now = last[-1] + timedelta(milliseconds=1)
+        last[:] = [now]
+        return now
+
+    monkeypatch.setattr(models, "utcnow", tick)
 
 
 def _etag(data):

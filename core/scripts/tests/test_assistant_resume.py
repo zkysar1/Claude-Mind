@@ -503,16 +503,23 @@ def test_capturing_the_verdict_did_not_swallow_the_warning():
 
 
 def test_the_component_runs_after_the_check_before_housekeeping_and_on_resume_too():
+    # Since  the source=compact block sits ABOVE the advisory steps and
+    # Step 2.7 runs in the detached tail, so file position no longer stands in for
+    # either property. Pin the properties themselves.
     text = _orch()
     cap = text.find('STALENESS_OUT="$(bash')
     call = text.find('bash "$SCRIPT_DIR/assistant-resume.sh"')
-    nxt = text.find("# ─── Step 2.7:")
     gate = text.find('if [ "$SOURCE" = "compact" ]')
-    assert -1 not in (cap, call, nxt, gate), (cap, call, nxt, gate)
-    assert cap < call < nxt < gate, (
-        "order must be: check capture < assistant-resume < Step 2.7; and BEFORE the "
-        "source=compact block, which would starve source=resume (guard-404)"
-    )
+    gate_end = text.find("\nfi\n", gate)
+    spawn = text.find('"$_ss_bash" "$_ss_self" --maintenance')
+    assert -1 not in (cap, call, gate, gate_end, spawn), (cap, call, gate, gate_end, spawn)
+    assert cap < call, "the component reads the verdict the check above captured"
+    assert not gate < call < gate_end, (
+        "inside the source=compact block the component would starve source=resume "
+        "(guard-404)")
+    assert call < spawn, (
+        "the component must run in the hook, before the detached tail that runs "
+        "Step 2.7 starts; the tail's stdout is /dev/null")
 
 
 def test_the_orchestrator_does_not_reimplement_the_component():

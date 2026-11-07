@@ -179,6 +179,49 @@ def test_a_module_stem_used_as_an_identifier_is_reached(tmp_path):
     assert ev and "widget_tool" in ev, ev
 
 
+@pytest.mark.parametrize("line", [
+    "assert widget_tool.run()",
+    'assert widget_tool.run("the widget_tool queue is empty")',
+    'assert widget_tool.run("core/scripts/widget_tool.py")',
+], ids=["identifier", "prose", "the-module-file"])
+def test_a_config_is_not_reached_through_a_module_of_the_same_stem(tmp_path, line):
+    root = _project(tmp_path, {f"{TESTS}/test_w.py": f"""
+        import widget_tool
+
+
+        def test_calls_it():
+            {line}
+    """})
+    assert _reach(root, f"{TESTS}/test_w.py::test_calls_it", "core/config/widget_tool.yaml") is None
+
+
+def test_a_wrapper_is_not_reached_through_the_module_it_launches(tmp_path):
+    root = _project(tmp_path, {f"{TESTS}/test_w.py": """
+        import widget_tool
+
+
+        def test_calls_it():
+            assert widget_tool.run()
+    """})
+    assert _reach(root, f"{TESTS}/test_w.py::test_calls_it", "core/scripts/widget-tool.sh") is None
+
+
+@pytest.mark.parametrize("spelling, named", [
+    ('"core/config/widget_tool.yaml"', "widget_tool.yaml"),
+    ('"widget_tool"', "widget_tool"),
+    ('"widget-tool"', "widget-tool"),
+    ('"core/config/widget_tool"', "widget_tool"),
+    ('r"core\\config\\widget_tool"', "widget_tool"),
+], ids=["own-name", "whole-string", "dashed", "path-segment", "backslash-segment"])
+def test_a_config_is_reached_by_its_name_or_a_path_built_at_run_time(tmp_path, spelling, named):
+    root = _project(tmp_path, {f"{TESTS}/test_w.py": f"""
+        def test_reads_it():
+            assert len({spelling})
+    """})
+    ev = _reach(root, f"{TESTS}/test_w.py::test_reads_it", "core/config/widget_tool.yaml")
+    assert ev and f"names '{named}'" in ev, ev
+
+
 def test_conftest_fixtures_are_followed_and_builtins_are_not_unknown(tmp_path):
     root = _project(tmp_path, {
         f"{TESTS}/conftest.py": '''

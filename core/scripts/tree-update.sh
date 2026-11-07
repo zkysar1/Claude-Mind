@@ -187,23 +187,17 @@ if [ "$_needs_stdin" = true ] && [ ! -t 0 ]; then
     # harness timeout and landed nothing — silent in the worst direction, since
     # the phase looks busy and an agent that does not re-read the tree records
     # the close as encoded. Reproduced here at rc=124 before the fix.
-    # Probe the FIRST line with a bounded timeout: real piped callers
+    # Probe the FIRST character with a bounded timeout: real piped callers
     # (`echo '<json>' | ...`) have data in the pipe buffer at exec, so the
     # timeout never fires for them; an idle inherited descriptor times out and
     # degrades to an empty payload, which the daemon rejects FAST and loudly
-    # (missing_param) instead of wedging. `|| [ -n "$first_chunk" ]` keeps
-    # single-line input that lacks a trailing newline (read exits nonzero on
-    # EOF but still fills the var).
-    _first_chunk=""
+    # (missing_param) instead of wedging. One character, never the first line:
+    # -t bounds the whole read, so a long line came back cut ().
+    _first_char=""
     _rc_read=0
-    IFS= read -r -t 2 _first_chunk || _rc_read=$?
-    if [ "$_rc_read" -eq 0 ] || [ -n "$_first_chunk" ]; then
-        _rest="$(cat)"
-        if [ -n "$_rest" ]; then
-            STDIN_DATA="$_first_chunk"$'\n'"$_rest"
-        else
-            STDIN_DATA="$_first_chunk"
-        fi
+    IFS= read -r -N1 -t 2 _first_char || _rc_read=$?
+    if [ "$_rc_read" -eq 0 ]; then
+        STDIN_DATA="$(printf '%s' "$_first_char"; cat)"
     elif [ "$_rc_read" -gt 128 ]; then
         echo "tree-update.sh: stdin open but idle after 2s — proceeding without the --$OP payload (backgrounded-task guard, g-115-2291)" >&2
     fi

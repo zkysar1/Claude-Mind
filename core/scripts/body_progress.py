@@ -19,6 +19,17 @@ format has one definition. The tick only READS it, in bash (`read -r ts kind`),
 and test_body_progress.py has the tick read what this module wrote, so the two
 cannot drift apart unseen.
 
+THE CLAIM LEDGER (g-115-14325). A claim stamped with a goal id also appends that
+id to `sessions/<sid>/body-claims`, one id per line, so the file lists every goal
+this Body has claimed: in flight, released with progress, or completed. wm.py and
+the daemon's wm_write.py read it when a full capture lane must pick a victim, and
+protect the unflagged captures of those goals (the reducer reads them at close and
+they exist nowhere else). Before it, only the goals in `goals_completed_this_session`
+were protected, a list written AFTER a close, so the first capture of a unit in
+flight and every capture of a unit released with progress were the first to go.
+Same writer, same fail-open contract; the readers inline the few lines that parse
+it, as the stamp's reader does in bash.
+
 NEVER CREATES THE SESSION DIR. /start owns it, and inventing one for an unbound
 SID is what path-resolution.md L1 refuses. No dir means no stamp, and the tick
 then falls back to the manifest's `started_at`, which is the fail-open
@@ -34,6 +45,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Optional, Tuple
@@ -49,6 +61,15 @@ from _session_binding import (  # noqa: E402
 )
 
 STAMP_FILENAME = "body-progress"
+
+# The claim ledger beside the stamp (module docstring). Mirrored as
+# BODY_CLAIMS_LEDGER in wm.py and mind_api/src/endpoints/wm_write.py, the readers;
+# test_capture_eviction_protects_completed_goals.py pins the three names equal.
+CLAIMS_FILENAME = "body-claims"
+
+# A goal id as the ledger stores it: one whitespace-free token, so one line. Nothing
+# narrower: a refusal here would also drop the progress stamp the claim is owed.
+_GOAL_ID_SHAPE = re.compile(r"\S{1,128}")
 
 # The four acts, and why each is progress:
 #   claim   -- the Body took a goal.
@@ -81,14 +102,21 @@ def stamp_path(agent: str, sid: str, project_root: Optional[Path] = None) -> Pat
 
 
 def stamp(agent: str, sid: str, kind: str, *, now: Optional[str] = None,
-          project_root: Optional[Path] = None) -> str:
+          goal: Optional[str] = None, project_root: Optional[Path] = None) -> str:
     """Record that this Body just did `kind`. Returns 'stamped' or 'no-session-dir'.
 
     Atomic (write a per-process tmp, then rename), so the tick never reads half a
-    line, and two writers never share a tmp name.
+    line, and two writers never share a tmp name. `goal` (a claim only) also adds
+    that goal to the claim ledger; it is checked before anything is written, so a
+    refused call leaves no half-recorded act.
     """
     if kind not in KINDS:
         raise ValueError(f"invalid progress kind {kind!r}; expected one of {KINDS}")
+    if goal is not None:
+        if kind != "claim":
+            raise ValueError(f"a goal id goes with a claim, not {kind!r}")
+        if not _GOAL_ID_SHAPE.fullmatch(goal):
+            raise ValueError(f"invalid goal id: {goal!r}")
     target = stamp_path(agent, sid, project_root)
     if not target.parent.is_dir():
         return "no-session-dir"
@@ -103,6 +131,11 @@ def stamp(agent: str, sid: str, kind: str, *, now: Optional[str] = None,
         except OSError:
             pass
         raise
+    if goal is not None:
+        # One short line in append mode, so a reader racing this write sees whole
+        # lines. The ledger only ever grows: a Body's claims are its session's record.
+        with open(target.with_name(CLAIMS_FILENAME), "a", encoding="utf-8") as fh:
+            fh.write(goal + "\n")
     return "stamped"
 
 
@@ -125,6 +158,8 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     st = sub.add_parser("stamp", help="record a progress act for the bound Body")
     st.add_argument("kind", choices=KINDS)
+    st.add_argument("--goal", default=None,
+                    help="with kind=claim: also add this goal to the claim ledger")
     sub.add_parser("read", help="print '<timestamp> <kind>', rc=1 when none")
     args = ap.parse_args(argv)
 
@@ -137,7 +172,7 @@ def main(argv=None) -> int:
         return 0 if args.cmd == "stamp" else 1
     try:
         if args.cmd == "stamp":
-            outcome = stamp(agent, sid, args.kind)
+            outcome = stamp(agent, sid, args.kind, goal=args.goal)
             if outcome == "no-session-dir":
                 print(f"[body-progress] no stamp: the bound session dir for {sid} is "
                       "missing (a runner must run /start Step 0 first)", file=sys.stderr)

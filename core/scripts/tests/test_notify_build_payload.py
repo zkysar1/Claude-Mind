@@ -347,8 +347,10 @@ def test_message_file_missing_refused(fake_root):
 
 
 def test_sections_and_next_steps_passthrough(fake_root):
+    # The mailer's own keys: this fixture used to say `title`, which SendInfoAlert does
+    # not read, so the passthrough was green for a section no recipient would ever see.
     sections = json.dumps([
-        {"title": "Goals Closed", "style": "success", "items": ["g-001-04", "g-115-985"]}
+        {"heading": "Goals Closed", "style": "success", "items": ["g-001-04", "g-115-985"]}
     ])
     next_steps = json.dumps(["Review the deep close in g-115-985"])
     rc, out, err = run_helper([
@@ -362,7 +364,7 @@ def test_sections_and_next_steps_passthrough(fake_root):
     ])
     assert rc == 0, f"stderr: {err}"
     payload = json.loads(out)
-    assert payload["Sections"][0]["title"] == "Goals Closed"
+    assert payload["Sections"][0]["heading"] == "Goals Closed"
     assert payload["NextSteps"][0] == "Review the deep close in g-115-985"
 
 
@@ -390,6 +392,54 @@ def test_sections_must_be_array(fake_root):
     ])
     assert rc == 1
     assert "array" in err
+
+
+_GOOD_SECTION = {"heading": "Goals Closed", "style": "success", "items": ["g-001-04"]}
+
+
+@pytest.mark.parametrize("sections, index, reason", [
+    # The spelling two senders used: SendInfoAlert reads neither key, so it drops the section silently.
+    ([{"Heading": "Yesterday by service", "Lines": ["compute: $1.00"]}], 0, "no non-blank string 'heading'"),
+    # Items under a name the mailer does not read for the heading (this file's own fixture used to say `title`).
+    ([{"title": "Goals Closed", "items": ["g-001-04"]}], 0, "no non-blank string 'heading'"),
+    ([{"heading": "   ", "items": ["g-001-04"]}], 0, "no non-blank string 'heading'"),
+    ([{"heading": "Goals Closed", "Lines": ["g-001-04"]}], 0, "no 'items' list"),
+    # A string would be walked character by character into one bullet each.
+    ([{"heading": "Goals Closed", "items": "g-001-04"}], 0, "no 'items' list"),
+    (["Goals Closed"], 0, "is a str, not an object"),
+    # The index names the bad entry, not the first one.
+    ([_GOOD_SECTION, {"Heading": "Late", "Lines": ["x"]}], 1, "no non-blank string 'heading'"),
+])
+def test_a_section_the_mailer_would_drop_is_refused(fake_root, sections, index, reason):
+    rc, out, err = run_helper([
+        "--agent", "alpha",
+        "--category", "info",
+        "--subject", "x",
+        "--message", "y" * 100,
+        "--sections-json", json.dumps(sections),
+        "--project-root", str(fake_root),
+    ])
+    assert rc == 1, f"stdout: {out!r} stderr: {err!r}"
+    assert out == "", "a refused call must not emit a payload"
+    assert f"--sections-json entry {index} " in err
+    assert reason in err
+
+
+def test_an_empty_items_list_is_not_this_builders_to_refuse(fake_root):
+    """Positive control for the refusal above, and the over-strictness it must not reach:
+    the mailer logs and drops an item-less section itself, so a readings section that is
+    empty on one run must not stop the alert it rides on."""
+    sections = [_GOOD_SECTION, {"heading": "Readings", "items": []}]
+    rc, out, err = run_helper([
+        "--agent", "alpha",
+        "--category", "info",
+        "--subject", "x",
+        "--message", "y" * 100,
+        "--sections-json", json.dumps(sections),
+        "--project-root", str(fake_root),
+    ])
+    assert rc == 0, f"stderr: {err}"
+    assert json.loads(out)["Sections"] == sections
 
 
 # ============================================================================

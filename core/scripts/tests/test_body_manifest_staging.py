@@ -366,7 +366,7 @@ def _seed_legacy(tmp_path, sid=SID, *, wm=True, baseline=True, hash_=True):
     if hash_:
         (d / f"{sid}-wm.hash").write_text("deadbeef", encoding="utf-8")
     if wm:
-        (d / f"{sid}-wm.yaml").write_text("slots: {bash: staged}\n", encoding="utf-8")
+        (d / f"{sid}-wm.yaml").write_bytes(b"slots: {bash: staged}\n")  # text mode would write CRLF on Windows
     return d
 
 

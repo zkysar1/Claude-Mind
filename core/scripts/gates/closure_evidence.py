@@ -492,6 +492,10 @@ FORMAT_HELP = (
     "    OUTCOME <n>: NOT MET - <what is missing>; deferred to <goal-id>\n")
 
 
+#: The slot a Residual carrier's description gets for its parent's design cautions (): a carrier that
+#: carries only the WHAT drops the HOW-NOT, and the next Body designs the fix the parent already rejected.
+CAUTIONS_LABEL = "DESIGN CAUTIONS carried from"
+
 #: goal-field-append's marker is its idempotency key, so each fix takes a new one.
 FIX_MARKER = "closure-fix-"
 _FIX_SENTINEL_RE = re.compile(r"^\[appended:" + re.escape(FIX_MARKER) + r"(\d+)\]", re.MULTILINE)
@@ -521,7 +525,10 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
                 "priority": goal.get("priority") or "MEDIUM", "participants": ["agent"],
                 "category": goal.get("category") or "<category>",
                 "origin_signal": f"decomposition:{goal_id}",
-                "description": f"<what is missing>, left open by {goal_id}."}
+                "description": (f"<what is missing>, left open by {goal_id}. Read {goal_id} progress_note "
+                                f"and outcome_note before designing. {CAUTIONS_LABEL} {goal_id}: <copy each "
+                                f"caution, do-not or carry-forward line, or write none found after reading "
+                                f"both>.")}
         lines += ["  File the carrier first. It lands as pending, so it is live. Put the id it "
                   "prints in the row:",
                   f"bash core/scripts/aspirations-add-goal.sh --source {source} "

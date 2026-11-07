@@ -296,8 +296,8 @@ def replay(repo: Path, shas: list, check: str, agent: str, timeout: int,
         wt = Path(tempfile.mkdtemp(prefix=f"check-replay-{short}-"))
         try:
             os.rmdir(wt)  # `git worktree add` wants to create it
-            p = _run(["git", "-C", str(repo), "worktree", "add", "--detach",
-                      str(wt), sha])
+            p = _run(["git", "-C", str(repo), "-c", "core.longpaths=true",
+                      "worktree", "add", "--detach", str(wt), sha])
             if p.returncode != 0:
                 entry["invalid_reason"] = f"worktree add failed: {p.stdout.strip()[:300]}"
                 results.append(entry)

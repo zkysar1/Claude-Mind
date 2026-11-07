@@ -106,8 +106,9 @@ def test_every_real_caller_of_the_sweep_states_itself():
             m = call.match(ln)
             if m and not ln.lstrip().startswith("#"):
                 found[p.name] = m.group("line")
-    assert sorted(found) == ["session-save-id.sh", "stop-hook.sh"], found
+    assert sorted(found) == ["sessionstart-orchestrator.sh", "stop-hook.sh"], found
     for name, line in found.items():
         assert f"CLEANUP_STALE_CALLER={name} " in line, f"{name} does not name itself: {line}"
+        assert "CLEANUP_STALE_GATED=1 " in line, f"{name} runs the sweep past its gate: {line}"
         assert re.search(r'CLEANUP_STALE_CALLER_SID="\$\{?(HOOK_SID|SID)\}?"', line), \
             f"{name} does not pass its session id: {line}"

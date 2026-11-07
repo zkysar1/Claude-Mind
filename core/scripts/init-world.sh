@@ -240,10 +240,11 @@ fi
 
 if seed_needed "$WORLD/config/stale-scanner.yaml"; then cat > "$WORLD/config/stale-scanner.yaml" << 'EOF'
 # Domain-specific stale-process-scanner thresholds (WORLD overlay).
-# Read by world/scripts/stale-jobs-scan.py (if your deployment uses one).
+# Read by core/scripts/stale-jobs-scan.py.
 # Each threshold is a lifetime limit in hours per process type. Processes
 # older than their type's threshold are kill candidates (unless protected).
 # Empty = scanner falls back to its built-in DEFAULT_THRESHOLDS.
+# Optional keys, documented in the scanner's header: signatures, protect_hook.
 thresholds: {}
 EOF
 fi

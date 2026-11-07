@@ -50,7 +50,9 @@
 #   max_lines:      int (by=lines).
 #   retention_days: int (by=age).
 #   ts_field:       record field holding the ISO timestamp (by=age).
-#   archive_path:   optional override for the rotate archive file.
+#   archive_path:   optional override for the rotate archive file, a virtual path.
+#                   {machine} and {month} are filled at sweep time (this box's
+#                   token, YYYY-MM), for a sink one box writes alone.
 #   owner_goal:     the Tier-B goal responsible for verifying + enabling this.
 #
 # NOT handled here: status-based PHYSICAL compaction of active knowledge stores
@@ -131,11 +133,25 @@ stores:
   # changelog itself -- single-source fix for all 7 lock-holding call sites + this
   # rotate path. Cap/rotate on a changelog store no longer deadlocks (live-verified
   # 2026-07-04: world 24189->20000, meta 11970->10000, live_lock_attempts:1).
+  #
+  # archive_path, : per box and per month, NOT the sibling default. This
+  # store is machine-local, so the sibling world/changelog-archive.jsonl was one shared
+  # object every box rewrote whole on each rotation: 317,537,869 bytes in the store on
+  # 2026-11-06, about 2.15M rows, the largest object in the world, and one rotation of
+  # it cost 1.48 GB RSS on another box. The sweep trims TO the cap, so once
+  # housekeeping-tick lane G sweeps daily on every box a busy store rotates on every
+  # run: about 50 times today's rate on that object, per box, for an archive nothing
+  # reads. A box's own month-sized sink costs one small rewrite and still leaves the
+  # box, which keeps this entry's "history matters -> rotate" policy. Its name stays
+  # out of eager pulls (the -archive.jsonl suffix) and its directory takes the
+  # telemetry line-union handler. The old shared archive stays frozen as history,
+  # with its handler kept.
   - path: world/changelog.jsonl
     enabled: true
     mode: rotate
     by: lines
     max_lines: 20000
+    archive_path: "world/telemetry/changelog/{machine}-{month}-archive.jsonl"
     owner_goal: g-333-06
 
   # ── G7 (): cap/stop read-never meta/changelog.jsonl + history-save-telemetry.jsonl ──

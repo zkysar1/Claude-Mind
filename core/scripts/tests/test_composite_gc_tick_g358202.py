@@ -58,6 +58,7 @@ CONFIG = SCRIPTS.parent / "config" / "aspirations.yaml"
 
 ENABLED_30 = "composite_gc_tick:\n  enabled: true\n  interval_minutes: 30\n"
 LOCK_RECLAIM_S = 2 * 3600
+BACKGROUND_END_S = 60   # how long a poll waits on the detached run: only a run that never ends ever spends it
 # What bash says when a non-numeric value reaches `$(( ))` or `[ -ge ]`. Non-fatal in a script file, so only
 # the stderr noise distinguishes "caught by the digit guard" from "survived by luck".
 _BASH_ARITH_NOISE = ("value too great", "integer expression expected", "invalid arithmetic operator",
@@ -498,15 +499,20 @@ def test_the_config_block_carries_only_the_two_documented_keys():
 # ---- 6. backgrounded by default ---------------------------------------------------
 
 def test_the_default_mode_returns_before_the_runner_finishes(tmp_path):
-    """The runner waits on a gate the test opens AFTER the tick returned, so a blocking tick can't pass."""
+    """The runner waits on a gate the test opens AFTER the tick returned, so a blocking tick can't pass.
+
+    The gate is the proof: a tick that blocked comes back with the run over, lock gone and stamp written. It sets no
+    time limit of its own on purpose. Measured alone on a Windows box the tick returned in 2.3 to 4.8 s whatever the
+    runner waited, and past 8 s inside a loaded full-file run, so a limit read start-up time as a block.
+    """
     box = Box(tmp_path)
     gate = tmp_path / "release"
-    r = box.run(sync=False, timeout=8, STUB_WAIT_FOR=gate, STUB_MAX_WAIT=12)
+    r = box.run(sync=False, STUB_WAIT_FOR=gate, STUB_MAX_WAIT=12)
     assert r.returncode == 0, r.stderr
     assert box.lock.is_dir(), "the lock must be held while the backgrounded run is in flight"
     assert not box.stamp.exists(), "the stamp advances only when the run ends"
     gate.write_text("go")
-    deadline = time.time() + 10
+    deadline = time.time() + BACKGROUND_END_S
     while time.time() < deadline and (box.lock.exists() or not box.stamp.exists()):
         time.sleep(0.1)
     assert box.stamp.exists() and not box.lock.exists(), "the backgrounded run never finished"
@@ -520,11 +526,11 @@ def test_a_reclaimed_lock_is_held_again_while_the_run_is_in_flight(tmp_path):
     box.lock.mkdir(parents=True)
     box.age(box.lock, LOCK_RECLAIM_S + 100)
     gate = tmp_path / "release"
-    r = box.run(sync=False, timeout=8, STUB_WAIT_FOR=gate, STUB_MAX_WAIT=12)
+    r = box.run(sync=False, STUB_WAIT_FOR=gate, STUB_MAX_WAIT=12)
     assert r.returncode == 0, r.stderr
     assert box.lock.is_dir() and time.time() - box.lock.stat().st_mtime < 60, "the lock must be freshly re-taken"
     gate.write_text("go")
-    deadline = time.time() + 10
+    deadline = time.time() + BACKGROUND_END_S
     while time.time() < deadline and (box.lock.exists() or not box.stamp.exists()):
         time.sleep(0.1)
     assert box.stamp.exists() and not box.lock.exists()
@@ -825,10 +831,8 @@ def test_a_missing_poster_fails_open_and_visibly(tmp_path):
 def test_a_hung_poster_is_killed_at_the_timeout(tmp_path):
     """Without the bound a wedged board daemon leaks one waiting process per pass, forever."""
     box = Box(tmp_path)
-    started = time.time()
     _again(box, runner_line("observed", ANOMALY), 1, POSTER_WAIT_FOR=tmp_path / "never", POSTER_MAX_WAIT=30,
            COMPOSITE_GC_TICK_POST_TIMEOUT_S=1)
-    assert time.time() - started < 15, "the poster ran to its own limit: the timeout did not apply"
     assert "post FAILED (rc=124" in box.log_text() and not box.post_state.exists()
 
 
@@ -836,16 +840,16 @@ def test_a_slow_poster_holds_neither_the_lock_nor_the_stamp(tmp_path):
     """Routing runs after both are settled, so a poster in flight cannot stop the next tick or the cadence."""
     box = Box(tmp_path)
     gate = tmp_path / "release"
-    r = box.run(sync=False, timeout=8, STUB_LINES=0, STUB_LAST=runner_line("observed", ANOMALY), STUB_RC=1,
+    r = box.run(sync=False, STUB_LINES=0, STUB_LAST=runner_line("observed", ANOMALY), STUB_RC=1,
                 POSTER_WAIT_FOR=gate, POSTER_MAX_WAIT=12)
     assert r.returncode == 0, r.stderr
-    deadline = time.time() + 10
+    deadline = time.time() + BACKGROUND_END_S
     while time.time() < deadline and not (box.poster_dir / "1.argv").exists():
         time.sleep(0.05)
     assert (box.poster_dir / "1.argv").exists(), "the poster was never reached"
     assert box.stamp.exists() and not box.lock.exists(), "with the poster in flight the stamp and lock must already be settled"
     gate.write_text("go")
-    deadline = time.time() + 10
+    deadline = time.time() + BACKGROUND_END_S
     while time.time() < deadline and not box.post_state.exists():
         time.sleep(0.05)
     assert box.post_state.exists(), "the post never completed"
@@ -939,11 +943,9 @@ def test_the_default_bound_and_its_grace_sit_below_the_runners_lease():
 
 
 def _stopped_run(box, tmp_path, **extra):
-    """One pass over a runner held in its gate wait (it never finishes by itself), under a 1 s bound."""
-    started = time.time()
+    """One pass over a runner held in its gate wait, under a 1 s bound. Left alone it exits 0, so only the bound gives 124."""
     _again(box, runner_line("observed"), 0, STUB_WAIT_FOR=tmp_path / "never", STUB_MAX_WAIT=30,
            COMPOSITE_GC_TICK_RUNNER_MAX_S=1, **extra)
-    assert time.time() - started < 15, "the runner ran to its own limit: the bound did not apply"
 
 
 def test_a_runner_that_outlives_the_bound_is_stopped_and_announced(tmp_path):
@@ -987,9 +989,7 @@ def test_a_kill_that_came_sooner_than_the_bound_is_not_blamed_on_it(tmp_path):
 def test_a_runner_that_printed_its_result_and_then_hung_is_still_stopped(tmp_path):
     """Its own line is clean but the exit was the bound's: the hang must not read as a clean pass."""
     box = Box(tmp_path)
-    started = time.time()
     _again(box, runner_line("observed"), 0, STUB_HANG_AFTER=30, COMPOSITE_GC_TICK_RUNNER_MAX_S=1)
-    assert time.time() - started < 15, "the bound did not apply to a runner that hangs after printing"
     posts = box.posts()
     assert len(posts) == 1, posts
     assert "wall-clock bound (1 s" in posts[0][1] and "composite GC anomaly: observed" in posts[0][1]

@@ -1311,3 +1311,408 @@ def test_each_stamp_has_exactly_one_writer():
     in_lane = pat.findall(inspect.getsource(HK.run_lane_d))
     assert sorted(whole) == sorted(in_lane) == ["fresh", "mfresh"], \
         f"expected one writer per stamp, both in run_lane_d; got {whole} / {in_lane}"
+
+
+# ── lane F: this machine's stale-process report (2026-11-05) ────────────────
+
+FCFG = dict(CFG, stale_scan_interval_hours=6)
+SCAN_OK = {"timestamp": "2026-11-05T12:00:00", "total_processes_scanned": 283,
+           "do_not_kill_size": 8, "candidate_count": 0, "candidates": []}
+SCAN_TWO = dict(SCAN_OK, candidate_count=2, candidates=[
+    {"tier": "B-orphan", "agent": None, "job_id": None, "pid": 4101,
+     "type": "hook-python", "launched_at": "2026-11-05T06:00:00",
+     "elapsed_hours": 6.0, "threshold_hours": 0.5, "cmdline": "python.exe " + "x" * 300,
+     "reason": "unregistered hook-python running 6.0h (> 0.5h threshold)"},
+    {"tier": "A-registered", "agent": "alpha", "job_id": "j-1", "pid": 4102,
+     "type": "default", "launched_at": "2026-11-04T20:00:00",
+     "elapsed_hours": 16.0, "threshold_hours": 12, "cmdline": "bash run.sh",
+     "reason": "registered default running 16.0h (> 12h threshold)"}])
+NOTICE_NOW = dt.datetime(2026, 11, 5, 18, 0, 0)
+
+
+def _stub_scan(report: Path, entry) -> list:
+    """The scanner's contract: append ONE json.dumps record to the report (none
+    when `entry` is None), print prose, exit 0 either way."""
+    return [sys.executable, "-c",
+            "import json, sys; e = json.loads(sys.argv[2]); "
+            "e is None or open(sys.argv[1], 'a', encoding='utf-8').write(json.dumps(e) + chr(10)); "
+            "print('=== stale-jobs-scan report ===')",
+            str(report), json.dumps(entry)]
+
+
+def _machine(tmp_path) -> dict:
+    return json.loads((tmp_path / HK.MACHINE_STATE_NAME).read_text(encoding="utf-8"))
+
+
+def test_lane_f_disabled_when_interval_zero(tmp_path):
+    rp = tmp_path / "r.jsonl"
+    out = HK.run_lane_f(dict(FCFG, stale_scan_interval_hours=0), state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
+    assert out == {"verdict": "disabled"}, "0 is the operator off-switch"
+    assert not rp.exists(), "a disabled lane must not run the scanner"
+
+
+def test_lane_f_measured_ok_stamps_the_machine_stamp_only(tmp_path):
+    sp, rp = tmp_path / "s.json", tmp_path / "r.jsonl"
+    out = HK.run_lane_f(FCFG, state_path=sp, scan_cmd=_stub_scan(rp, SCAN_OK),
+                        report_path=rp, now=dt.datetime(2026, 11, 5, 12, 0, 0))
+    assert out["verdict"] == "ok" and out["candidate_count"] == 0 and out["candidates"] == []
+    assert out["total_processes_scanned"] == 283 and out["report_ts"] == "2026-11-05T12:00:00"
+    assert _machine(tmp_path) == {"last_stale_scan": "2026-11-05T12:00:00"}
+    assert not sp.exists(), "a process table is per MACHINE; the per-binding stamp is not lane F's"
+
+
+def test_lane_f_merges_into_the_machine_stamp_lane_d_keeps(tmp_path):
+    (tmp_path / HK.MACHINE_STATE_NAME).write_text(
+        json.dumps({"last_transcript_archive": "2026-11-05T09:00:00"}), encoding="utf-8")
+    rp = tmp_path / "r.jsonl"
+    HK.run_lane_f(FCFG, state_path=tmp_path / "s.json", scan_cmd=_stub_scan(rp, SCAN_OK),
+                  report_path=rp, now=dt.datetime(2026, 11, 5, 12, 0, 0))
+    assert _machine(tmp_path) == {"last_transcript_archive": "2026-11-05T09:00:00",
+                                  "last_stale_scan": "2026-11-05T12:00:00"}, \
+        "must merge, never clobber lane D's stamp"
+
+
+def test_lane_f_reports_candidates_compactly(tmp_path):
+    rp = tmp_path / "r.jsonl"
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_TWO), report_path=rp)
+    assert out["verdict"] == "candidates" and out["candidate_count"] == 2
+    first = out["candidates"][0]
+    assert set(first) == {"tier", "type", "pid", "elapsed_hours", "threshold_hours", "cmdline"}
+    assert first["pid"] == 4101 and len(first["cmdline"]) == 120
+    assert _machine(tmp_path)["last_stale_scan"], "a finding is a measured answer: it stamps"
+
+
+def test_lane_f_reads_the_record_this_run_appended_not_an_older_one(tmp_path):
+    """An older record with candidates must not stand in for a run that measured clean."""
+    rp = tmp_path / "r.jsonl"
+    rp.write_text(json.dumps(SCAN_TWO) + "\n", encoding="utf-8")
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
+    assert out["verdict"] == "ok"
+
+
+def test_lane_f_a_run_that_appends_nothing_is_unmeasured_and_unstamped(tmp_path):
+    """The scanner exits 0 either way, so only a NEW record is a measurement; a record
+    already in the file must not be read as this run's answer."""
+    rp = tmp_path / "r.jsonl"
+    rp.write_text(json.dumps(SCAN_OK) + "\n", encoding="utf-8")
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, None), report_path=rp)
+    assert out["verdict"] == "no-new-record" and out["rc"] == 0
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists(), "an unmeasured run retries next tick"
+
+
+@pytest.mark.parametrize("age_minutes,due", [(6 * 60 - 1, False), (6 * 60, True)])
+def test_lane_f_machine_stamp_gates_and_expires_at_the_interval(tmp_path, age_minutes, due):
+    now = dt.datetime(2026, 11, 5, 12, 0, 0)
+    stamp = (now - dt.timedelta(minutes=age_minutes)).strftime("%Y-%m-%dT%H:%M:%S")
+    (tmp_path / HK.MACHINE_STATE_NAME).write_text(
+        json.dumps({"last_stale_scan": stamp}), encoding="utf-8")
+    rp = tmp_path / "r.jsonl"
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp, now=now)
+    assert (out["verdict"] == "ok") is due
+    if not due:
+        assert out == {"verdict": "not-due", "scope": "machine", "last": stamp,
+                       "interval_hours": 6.0}
+        assert not rp.exists(), "a not-due lane must not run the scanner"
+
+
+@pytest.mark.parametrize("shape", ["timeout", "spawn-error"])
+def test_lane_f_a_failed_attempt_does_not_stamp(tmp_path, monkeypatch, shape):
+    cmds = {"timeout": [sys.executable, "-c", "import time; time.sleep(20)"],
+            "spawn-error": ["/no/such/binary-xyz"]}
+    monkeypatch.setattr(HK, "LANE_F_TIMEOUT", 1)
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json", scan_cmd=cmds[shape],
+                        report_path=tmp_path / "r.jsonl")
+    assert out["verdict"] == shape
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+
+
+def test_lane_f_refuses_the_real_scanner_under_pytest(tmp_path, monkeypatch):
+    """PYTEST_CURRENT_TEST pinned, not inherited (guard-4522)."""
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "pinned::test (call)")
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json", report_path=tmp_path / "r.jsonl")
+    assert out == {"verdict": "skipped-under-pytest"}
+
+
+def test_lane_f_is_not_gated_by_shadow(tmp_path):
+    """shadow arms DELETERS; lane F only reports. Parity here would be a bug."""
+    rp = tmp_path / "r.jsonl"
+    out = HK.run_lane_f(dict(FCFG, shadow=True), state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
+    assert out["verdict"] == "ok"
+
+
+def _fake_scanner(tmp_path, monkeypatch, rp) -> Path:
+    """A scanner where the lane looks for it, recording its argv."""
+    argv_file = tmp_path / "argv.txt"
+    (tmp_path / "stale-jobs-scan.sh").write_bytes((
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' \"$@\" > '{argv_file.as_posix()}'\n"
+        f"printf '%s\\n' '{json.dumps(SCAN_OK)}' >> '{rp.as_posix()}'\n").encode("utf-8"))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(HK, "SCRIPT_DIR", tmp_path)
+    return argv_file
+
+
+def test_lane_f_default_command_runs_report_and_never_scan(tmp_path, monkeypatch):
+    """The property this lane must never lose: the default command is the
+    scanner's `report`, which kills nothing."""
+    rp = tmp_path / "r.jsonl"
+    argv_file = _fake_scanner(tmp_path, monkeypatch, rp)
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json", report_path=rp)
+    assert argv_file.read_text(encoding="utf-8").split() == ["report"]
+    assert out["verdict"] == "ok"
+
+
+def test_lane_f_needs_no_world(tmp_path, monkeypatch):
+    """The scanner ships with the framework (), so a box whose world
+    never wrote one still gets a report."""
+    rp = tmp_path / "r.jsonl"
+    _fake_scanner(tmp_path, monkeypatch, rp)
+    monkeypatch.setattr(HK, "WORLD_DIR", None)
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json", report_path=rp)
+    assert out["verdict"] == "ok"
+
+
+def test_lane_f_a_missing_scanner_is_unmeasured_and_unstamped(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(HK, "SCRIPT_DIR", tmp_path)
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json", report_path=tmp_path / "r.jsonl")
+    assert out["verdict"] == "no-new-record" and out["rc"] != 0
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+
+
+def test_do_run_records_lane_f(tmp_path, monkeypatch):
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_f",
+                        lambda cfg: {"verdict": "candidates", "candidate_count": 1})
+    rec = HK.do_run(dict(FCFG), "test", log_path=tmp_path / "log.jsonl")
+    assert rec["lane_f"] == {"verdict": "candidates", "candidate_count": 1}
+    assert rec["verdict"] == "ok", "lane F reports on its own channel, never lane A's"
+    logged = json.loads((tmp_path / "log.jsonl").read_text(encoding="utf-8"))
+    assert logged["lane_f"]["candidate_count"] == 1
+
+
+def test_last_stale_scan_has_exactly_one_writer():
+    """The performer is the sole writer (guard-155): only run_lane_f stamps the key."""
+    import inspect
+    import re
+    pat = re.compile(r'^(?!\s*#).*?(\w+)\["last_stale_scan"\]\s*=(?!=)', re.M)
+    whole = pat.findall((SCRIPT_DIR / "housekeeping-tick.py").read_text(encoding="utf-8"))
+    in_lane = pat.findall(inspect.getsource(HK.run_lane_f))
+    assert whole == in_lane == ["fresh"], f"got {whole} / {in_lane}"
+
+
+def _report(tmp_path, *entries) -> Path:
+    rp = tmp_path / "r.jsonl"
+    rp.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    return rp
+
+
+def test_stale_notice_is_silent_without_a_report(tmp_path):
+    assert HK.stale_notice(report_path=tmp_path / "absent.jsonl", now=NOTICE_NOW) is None
+
+
+def test_stale_notice_is_silent_when_the_latest_record_is_clean(tmp_path):
+    """The LATEST record decides: candidates in an older one are history."""
+    rp = _report(tmp_path, SCAN_TWO, SCAN_OK)
+    assert HK.stale_notice(report_path=rp, now=NOTICE_NOW) is None
+
+
+@pytest.mark.parametrize("ts", ["2026-11-04T17:59:59", "not-a-time"])
+def test_stale_notice_is_silent_on_an_old_or_unreadable_report(tmp_path, ts):
+    rp = _report(tmp_path, dict(SCAN_TWO, timestamp=ts))
+    assert HK.stale_notice(report_path=rp, now=NOTICE_NOW) is None
+
+
+def test_stale_notice_names_the_count_and_kinds_of_a_fresh_finding(tmp_path):
+    rp = _report(tmp_path, SCAN_OK, SCAN_TWO)
+    line = HK.stale_notice(report_path=rp, now=NOTICE_NOW)
+    assert line.startswith("[stale-processes]")
+    assert "(2026-11-05T12:00:00) listed 2 stale candidate(s): default, hook-python." in line
+    assert "go-ahead" in line and "guard-725" in line
+
+
+def test_cli_stale_notice_prints_the_line_and_nothing_else(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["housekeeping-tick.py", "--stale-notice"])
+    monkeypatch.setattr(HK, "stale_notice", lambda: "[stale-processes] x")
+    assert HK.main() == 0
+    assert capsys.readouterr().out == "[stale-processes] x\n"
+    monkeypatch.setattr(HK, "stale_notice", lambda: None)
+    assert HK.main() == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_orchestrator_filter_skips_python_only_on_a_literal_zero():
+    """sessionstart-orchestrator Step 2.71 skips the 3 s Python start only when the
+    last record reads a zero count in the scanner's json.dumps form. Pin both
+    halves of that coupling: the step still carries the pattern, and json.dumps
+    still produces it for zero and only for zero."""
+    text = (SCRIPT_DIR / "sessionstart-orchestrator.sh").read_text(encoding="utf-8")
+    assert "*'\"candidate_count\": 0,'*" in text and "--stale-notice" in text
+    assert '"candidate_count": 0,' in json.dumps(SCAN_OK)
+    assert '"candidate_count": 0,' not in json.dumps(SCAN_TWO)
+    assert '"candidate_count": 0,' not in json.dumps(dict(SCAN_TWO, candidate_count=10))
+
+
+# ── Lane G: this machine's machine-local stores () ─────────────────
+
+GCFG = dict(CFG, local_store_sweep_interval_hours=24)
+SWEEP_OK = {
+    "swept": 3, "apply": True, "machine_local": True, "shared_skipped": 90, "unclassified": [],
+    "reports": [
+        {"path": "w/changelog.jsonl", "action": "rotated", "applied": True, "dropped": 7},
+        {"path": "m/changelog.jsonl", "action": "within-bound", "applied": False, "dropped": 0},
+        {"path": "w/presence/a.jsonl", "action": "refused-no-recovery-layer",
+         "applied": False, "dropped": 0}]}
+SWEEP_ERROR = dict(SWEEP_OK, reports=SWEEP_OK["reports"] + [
+    {"path": "w/hot.jsonl", "action": "error", "error": "Could not acquire lock"}])
+SWEEP_UNPLACED = dict(SWEEP_OK, unclassified=[{"path": "w/x.jsonl", "error": "RuntimeError: no"}])
+
+
+def _stub_sweep(body) -> list:
+    """The sweep's contract: one JSON document on stdout, exit 0 whatever happened."""
+    return [sys.executable, "-c", "import sys; sys.stdout.write(sys.argv[1])", json.dumps(body)]
+
+
+def test_lane_g_disabled_when_interval_zero(tmp_path):
+    out = HK.run_lane_g(dict(GCFG, local_store_sweep_interval_hours=0),
+                        state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(SWEEP_OK))
+    assert out == {"verdict": "disabled"}
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+
+
+def test_lane_g_clean_sweep_summarises_and_stamps_the_machine_stamp_only(tmp_path):
+    sp = tmp_path / "s.json"
+    out = HK.run_lane_g(GCFG, state_path=sp, sweep_cmd=_stub_sweep(SWEEP_OK),
+                        now=dt.datetime(2026, 11, 6, 12, 0, 0))
+    assert out["verdict"] == "ok"
+    assert out["actions"] == {"rotated": 1, "within-bound": 1, "refused-no-recovery-layer": 1}
+    assert out["records_moved"] == 7
+    assert (out["swept"], out["shared_skipped"]) == (3, 90)
+    assert "skipped" not in out, "a clean sweep must not read as a skip"
+    assert _machine(tmp_path) == {"last_local_store_sweep": "2026-11-06T12:00:00"}
+    assert not sp.exists(), "the box's effect takes the box's stamp, never the binding's"
+
+
+def test_lane_g_merges_into_the_machine_stamp_the_other_lanes_keep(tmp_path):
+    msp = tmp_path / HK.MACHINE_STATE_NAME
+    msp.write_text(json.dumps({"last_stale_scan": "2026-11-06T01:00:00"}), encoding="utf-8")
+    HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(SWEEP_OK))
+    machine = _machine(tmp_path)
+    assert machine["last_stale_scan"] == "2026-11-06T01:00:00"
+    assert "last_local_store_sweep" in machine
+
+
+@pytest.mark.parametrize("body,detail", [(SWEEP_ERROR, "errors"), (SWEEP_UNPLACED, "unclassified")])
+def test_lane_g_a_store_it_cannot_vouch_for_does_not_stamp(tmp_path, body, detail):
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(body))
+    assert out["verdict"] == "store-errors"
+    assert out[detail], "the record must name what failed"
+    assert out["records_moved"] == 7, "work a partly failed sweep did still counts"
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+
+
+def test_lane_g_a_refused_store_does_not_hold_the_stamp_back(tmp_path):
+    """No retry changes a recovery-layer refusal, so it must not turn every tick into
+    a sweep of a box whose other stores are clean. g-115-13537 owns the refusal."""
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(SWEEP_OK))
+    assert out["actions"]["refused-no-recovery-layer"] == 1
+    assert "last_local_store_sweep" in _machine(tmp_path)
+
+
+@pytest.mark.parametrize("age_hours,due", [(23, False), (24, True), (25, True)])
+def test_lane_g_machine_stamp_gates_and_expires_at_the_interval(tmp_path, age_hours, due):
+    now = dt.datetime(2026, 11, 6, 12, 0, 0)
+    last = (now - dt.timedelta(hours=age_hours)).strftime("%Y-%m-%dT%H:%M:%S")
+    (tmp_path / HK.MACHINE_STATE_NAME).write_text(
+        json.dumps({"last_local_store_sweep": last}), encoding="utf-8")
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(SWEEP_OK),
+                        now=now)
+    if due:
+        assert out["verdict"] == "ok"
+    else:
+        assert out == {"verdict": "not-due", "scope": "machine", "last": last,
+                       "interval_hours": 24.0}
+
+
+@pytest.mark.parametrize("shape", ["timeout", "spawn-error", "unparseable"])
+def test_lane_g_a_failed_attempt_does_not_stamp_and_reads_as_a_skip(tmp_path, monkeypatch, shape):
+    cmds = {"timeout": [sys.executable, "-c", "import time; time.sleep(20)"],
+            "spawn-error": ["/no/such/binary-xyz"],
+            "unparseable": [sys.executable, "-c", "print('not json')"]}
+    monkeypatch.setattr(HK, "LANE_G_TIMEOUT", 1)
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=cmds[shape])
+    assert out["verdict"] == shape
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+    assert HK._skip_reasons({"lane_g": out}) == {("lane_g", "skipped"): shape}
+
+
+def test_lane_g_refuses_the_real_sweep_under_pytest(tmp_path, monkeypatch):
+    """PYTEST_CURRENT_TEST pinned, not inherited (guard-4522)."""
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "pinned::test (call)")
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json")
+    assert out == {"verdict": "skipped-under-pytest"}
+
+
+def test_lane_g_is_not_gated_by_shadow(tmp_path):
+    """shadow ships true on every box, so a gated lane would never bound anything."""
+    out = HK.run_lane_g(dict(GCFG, shadow=True), state_path=tmp_path / "s.json",
+                        sweep_cmd=_stub_sweep(SWEEP_OK))
+    assert out["verdict"] == "ok"
+
+
+def test_lane_g_default_command_sweeps_only_machine_local_stores(tmp_path, monkeypatch):
+    """The property this lane must never lose: without --machine-local it would run the
+    fleet sweep from every box, and every box would rewrite every shared store."""
+    argv_file = tmp_path / "argv.txt"
+    (tmp_path / "jsonl-hygiene.sh").write_bytes((
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\\n' \"$@\" > '{argv_file.as_posix()}'\n"
+        f"printf '%s' '{json.dumps(SWEEP_OK)}'\n").encode("utf-8"))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(HK, "SCRIPT_DIR", tmp_path)
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json")
+    assert argv_file.read_text(encoding="utf-8").split() == ["sweep", "--machine-local", "--apply"]
+    assert out["verdict"] == "ok"
+
+
+def test_do_run_records_lane_g_on_its_own_channel(tmp_path, monkeypatch):
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_f", lambda cfg: {"verdict": "not-due"})
+    monkeypatch.setattr(HK, "run_lane_g",
+                        lambda cfg: {"verdict": "store-errors", "skipped": "store-errors"})
+    rec = HK.do_run(dict(GCFG), "test", log_path=tmp_path / "log.jsonl")
+    assert rec["lane_g"]["verdict"] == "store-errors"
+    assert rec["verdict"] == "ok", "lane G reports on its own channel, never lane A's"
+    logged = json.loads((tmp_path / "log.jsonl").read_text(encoding="utf-8"))
+    assert logged["lane_g"]["skipped"] == "store-errors"
+
+
+def test_last_local_store_sweep_has_exactly_one_writer():
+    """The performer is the sole writer (guard-155): only run_lane_g stamps the key."""
+    import inspect
+    import re
+    pat = re.compile(r'^(?!\s*#).*?(\w+)\["last_local_store_sweep"\]\s*=(?!=)', re.M)
+    whole = pat.findall((SCRIPT_DIR / "housekeeping-tick.py").read_text(encoding="utf-8"))
+    in_lane = pat.findall(inspect.getsource(HK.run_lane_g))
+    assert whole == in_lane == ["fresh"], f"got {whole} / {in_lane}"
+
+
+def test_lane_g_reports_a_stamp_that_did_not_land(tmp_path, monkeypatch):
+    """save_state swallows a failed write: an unlanded stamp re-runs the sweep every tick."""
+    monkeypatch.setattr(HK, "save_state", lambda *a, **k: None)
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(SWEEP_OK))
+    assert out["verdict"] == "ok"
+    assert out["machine_stamp"] == "unwritten"
+
+
+def test_lane_g_counts_only_the_records_a_store_really_moved(tmp_path):
+    body = dict(SWEEP_OK, reports=SWEEP_OK["reports"] + [
+        {"path": "w/held.jsonl", "action": "rotated", "applied": False, "dropped": 9}])
+    out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(body))
+    assert out["records_moved"] == 7, "a report that was not applied moved nothing"

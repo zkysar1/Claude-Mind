@@ -46,7 +46,7 @@ from test_owncloud_composite_gc_apply_g358202 import (  # noqa: E402
     DAY, ENV_ID, ENV_ROOT, REL, _Tap, _aged, _body, _commit_head_of, _exists, _seg, _world,
 )
 from test_owncloud_composite_read_g358202 import (  # noqa: E402,F401  (_isolate is the shared autouse fixture)
-    BUCKET, REGION, _MemS3, _Stream, _backend, _client_error, _isolate,
+    BUCKET, REGION, _MemS3, _Stream, _backend, _client_error, _isolate, _strictly_increasing_moto_clock,
 )
 
 RUN = "20260901T000000Z-0123abcd"
@@ -71,6 +71,7 @@ def _moto_client(monkeypatch, versioned):
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(k, "testing")
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
+    _strictly_increasing_moto_clock(monkeypatch)
     with mock_aws():
         client = boto3.client("s3", region_name=REGION)
         client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION})

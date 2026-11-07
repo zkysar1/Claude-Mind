@@ -1,277 +1,38 @@
-"""Regression test for probe_responding_bridge_pids multi-port logic ().
+"""The stale-process scanner's engine: Tier B classification and its gates, the overlay, the kill path.
 
-Pre-fix: function probed only AYOBRIDGE_PORT (default 28080). When that probe
-succeeded it protected ALL bridge PIDs; when it failed it protected NONE — even
-though bridges on other ports might have active plugins. Caught by g-115-625:
-4 long-lived bridges on 28080-28083 flagged as Tier-B orphans, 2 of them had
-plugin_connected=true with sub-second last_plugin_poll.
-
-Post-fix: each canonical bridge port (28080/28081/28082/28083) probed
-independently. Each bridge protected only when ITS OWN port responds with
-plugin_connected=true.
+A deployment's own half (its signatures and its do-not-kill hook) is tested in the
+world, beside that code.
 """
 
+import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2].parent
 
-
-def _find_world_scripts():
-    """Locate the domain world/scripts dir that actually contains
-    stale-jobs-scan.py, robustly across boxes (g-115-1807). The prior logic
-    hardcoded agent "zeta" + a .active-agent-test file that exist on no current
-    box, so this regression test silently SKIPPED everywhere and the g-115-1518
-    ForeignRootOrphanScopingTest coverage (3 tests) went dormant. Resolution
-    order: (1) the product-box sibling checkout, (2) the bound agent's world
-    (MIND_AGENT, injected on this box), (3) any agent's local-paths.conf whose
-    WORLD_PATH actually carries the script."""
-    sibling = REPO_ROOT / ".." / "Ayoai-World" / "scripts"
-    if (sibling / "stale-jobs-scan.py").exists():
-        return sibling
-    confs = []
-    bound = os.environ.get("MIND_AGENT")
-    if bound:
-        confs.append(REPO_ROOT / "agents" / bound / "local-paths.conf")
-    confs.extend(sorted((REPO_ROOT / "agents").glob("*/local-paths.conf")))
-    for conf in confs:
-        if not conf.exists():
-            continue
-        for line in conf.read_text().splitlines():
-            if line.strip().startswith("WORLD_PATH="):
-                ws = Path(line.split("=", 1)[1].strip().strip('"')) / "scripts"
-                if (ws / "stale-jobs-scan.py").exists():
-                    return ws
-                break
-    return sibling  # not found — the module-level skip below reports this path
-
-
-WORLD_SCRIPTS = _find_world_scripts()
-
 sys.path.insert(0, str(REPO_ROOT / "core" / "scripts"))
-sys.path.insert(0, str(WORLD_SCRIPTS))
 
-import importlib.util
-
-_TARGET = WORLD_SCRIPTS / "stale-jobs-scan.py"
-if not _TARGET.exists():
-    import pytest
-    pytest.skip(
-        f"stale-jobs-scan.py not found at {_TARGET} — domain-specific "
-        "regression test, no equivalent in this domain.",
-        allow_module_level=True,
-    )
-
-spec = importlib.util.spec_from_file_location("stale_jobs_scan", _TARGET)
+spec = importlib.util.spec_from_file_location(
+    "stale_jobs_scan", REPO_ROOT / "core" / "scripts" / "stale-jobs-scan.py")
 sjs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sjs)
 
 
-def _mock_urlopen_factory(responding_ports):
-    """Return a fake urllib.request.urlopen that responds plugin_connected=true
-    only for ports in `responding_ports`. Other ports raise URLError."""
-    import urllib.error
-
-    def fake_urlopen(url, timeout=None):
-        for port in responding_ports:
-            if f"localhost:{port}" in url or f"127.0.0.1:{port}" in url:
-                resp = mock.MagicMock()
-                resp.status = 200
-                resp.read.return_value = json.dumps({
-                    "plugin_connected": True, "last_plugin_poll": 1234567890
-                }).encode("utf-8")
-                resp.__enter__ = lambda self: self
-                resp.__exit__ = lambda self, *a: None
-                return resp
-        raise urllib.error.URLError("connection refused")
-    return fake_urlopen
-
-
-def _make_bridge_proc(pid, port):
-    return {
-        "ProcessId": pid,
-        "ParentProcessId": 1,
-        "Name": "python.exe",
-        "CommandLine": (
-            f"C:\\Python\\python.exe C:/Users/Foo/roblox-bridge.py --port {port}"
-        ),
-        "CreationDate": None,
-    }
-
-
-class ProbeRespondingBridgePidsTest(unittest.TestCase):
-    def test_all_four_ports_respond_all_protected(self):
-        procs = [_make_bridge_proc(p + 1000, p) for p in (28080, 28081, 28082, 28083)]
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory({28080, 28081, 28082, 28083}),
-        ):
-            result = sjs.probe_responding_bridge_pids(procs)
-        self.assertEqual(result, {29080, 29081, 29082, 29083})
-
-    def test_canonical_incident_only_28080_fails(self):
-        """ /  incident: source port fails, others have
-        active plugins. Pre-fix: ALL bridges lost protection. Post-fix: the
-        three bridges with live plugins stay protected."""
-        procs = [_make_bridge_proc(p + 1000, p) for p in (28080, 28081, 28082, 28083)]
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory({28081, 28082, 28083}),  # source down
-        ):
-            result = sjs.probe_responding_bridge_pids(procs)
-        self.assertEqual(result, {29081, 29082, 29083})
-        self.assertNotIn(29080, result, "bridge on dead port 28080 should NOT be protected")
-
-    def test_only_one_port_responds(self):
-        procs = [_make_bridge_proc(p + 1000, p) for p in (28080, 28081, 28082, 28083)]
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory({28082}),
-        ):
-            result = sjs.probe_responding_bridge_pids(procs)
-        self.assertEqual(result, {29082})
-
-    def test_no_ports_respond_empty_set(self):
-        procs = [_make_bridge_proc(p + 1000, p) for p in (28080, 28081, 28082, 28083)]
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory(set()),
-        ):
-            result = sjs.probe_responding_bridge_pids(procs)
-        self.assertEqual(result, set())
-
-    def test_bridge_without_port_arg_defaults_to_28080(self):
-        proc = {
-            "ProcessId": 5555,
-            "ParentProcessId": 1,
-            "Name": "python.exe",
-            "CommandLine": "C:\\Python\\python.exe C:/Users/Foo/roblox-bridge.py",
-            "CreationDate": None,
-        }
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory({28080}),
-        ):
-            result = sjs.probe_responding_bridge_pids([proc])
-        self.assertEqual(result, {5555})
-
-    def test_non_bridge_process_not_protected(self):
-        proc = {
-            "ProcessId": 9999,
-            "ParentProcessId": 1,
-            "Name": "python.exe",
-            "CommandLine": "C:\\Python\\python.exe C:/Users/Foo/some-other-script.py --port 28080",
-            "CreationDate": None,
-        }
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory({28080, 28081, 28082, 28083}),
-        ):
-            result = sjs.probe_responding_bridge_pids([proc])
-        self.assertEqual(result, set())
-
-    def test_plugin_disconnected_not_protected(self):
-        """Bridge responds but plugin_connected=false — bridge running w/o
-        Studio plugin; treat as not-actively-serving, do not protect."""
-        proc = _make_bridge_proc(7777, 28080)
-        def fake_urlopen(url, timeout=None):
-            resp = mock.MagicMock()
-            resp.status = 200
-            resp.read.return_value = json.dumps({
-                "plugin_connected": False, "last_plugin_poll": 0
-            }).encode("utf-8")
-            resp.__enter__ = lambda self: self
-            resp.__exit__ = lambda self, *a: None
-            return resp
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            result = sjs.probe_responding_bridge_pids([proc])
-        self.assertEqual(result, set())
-
-
-class MultiEnvBridgePidsTest(unittest.TestCase):
-    """: multi_env_bridge_pids protects roblox-bridge processes on the
-    canonical multi-env ports (28080-28083) UNCONDITIONALLY -- regardless of
-    probe-response / plugin_connected state. Closes the g-115-106 / g-115-625 gap
-    where a bridge whose plugin was disconnected (probe_responding returns empty)
-    fell through to a Tier-B --auto-kill candidate and the working source bridge
-    was killed (twice)."""
-
-    def test_all_multi_env_ports_protected_unconditionally(self):
-        procs = [_make_bridge_proc(p + 1000, p) for p in (28080, 28081, 28082, 28083)]
-        # No probe mocking -- protection is unconditional (port-based), not probe-based.
-        result = sjs.multi_env_bridge_pids(procs)
-        self.assertEqual(result, {29080, 29081, 29082, 29083})
-
-    def test_hung_bridge_still_protected_when_probe_fails(self):
-        """The canonical incident: a 28083 bridge with no live plugin (probe
-        fails) is NOT protected by probe_responding_bridge_pids, but IS protected
-        by multi_env_bridge_pids -- the unconditional layer that prevents the kill."""
-        proc = _make_bridge_proc(2083, 28083)
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory(set()),  # no port responds
-        ):
-            probe_result = sjs.probe_responding_bridge_pids([proc])
-        self.assertEqual(probe_result, set(),
-                         "probe-based protection should NOT cover a non-responding bridge")
-        self.assertEqual(sjs.multi_env_bridge_pids([proc]), {2083},
-                         "multi_env protection must cover it regardless of probe state")
-
-    def test_non_protected_port_not_protected(self):
-        proc = _make_bridge_proc(2999, 29999)
-        self.assertEqual(sjs.multi_env_bridge_pids([proc]), set())
-
-    def test_bridge_without_port_defaults_to_28080_protected(self):
-        proc = {
-            "ProcessId": 5556,
-            "ParentProcessId": 1,
-            "Name": "python.exe",
-            "CommandLine": "C:\\Python\\python.exe C:/Users/Foo/roblox-bridge.py",
-            "CreationDate": None,
-        }
-        self.assertEqual(sjs.multi_env_bridge_pids([proc]), {5556})
-
-    def test_non_bridge_on_protected_port_not_protected(self):
-        proc = {
-            "ProcessId": 9998,
-            "ParentProcessId": 1,
-            "Name": "python.exe",
-            "CommandLine": "C:\\Python\\python.exe C:/Users/Foo/some-other-script.py --port 28083",
-            "CreationDate": None,
-        }
-        self.assertEqual(sjs.multi_env_bridge_pids([proc]), set())
-
-    def test_port_28083_candidate_reported_but_not_killed(self):
-        """Goal verification (): an aged 28083 bridge that WOULD be a
-        Tier-B kill candidate is excluded from candidates because build_do_not_kill
-        now contains it -- so --auto-kill never reaps it. Negative control: an
-        identically-aged bridge on a non-protected port (29999) IS a candidate,
-        proving the test would catch a regression that removed the protection."""
-        old = datetime.now() - timedelta(hours=25)  # past the 24h roblox-bridge threshold
-        protected = _make_bridge_proc(2083, 28083)
-        protected["CreationDate"] = old
-        unprotected = _make_bridge_proc(2999, 29999)
-        unprotected["CreationDate"] = old
-        procs = [protected, unprotected]
-        with mock.patch(
-            "urllib.request.urlopen",
-            side_effect=_mock_urlopen_factory(set()),  # deterministic: no probe protection
-        ):
-            dnk = sjs.build_do_not_kill(procs, [])
-            candidates = sjs.identify_candidates(procs, None, [], dnk, sjs.DEFAULT_THRESHOLDS)
-        self.assertIn(2083, dnk, "28083 bridge must be in do_not_kill (multi-env protect)")
-        self.assertNotIn(2999, dnk, "29999 (non-multi-env) bridge must NOT be protected by port rule")
-        cand_pids = {c["pid"] for c in candidates}
-        self.assertNotIn(2083, cand_pids,
-                         "protected 28083 bridge must NOT be a kill candidate (reported but not killed)")
-        self.assertIn(2999, cand_pids,
-                      "unprotected 29999 bridge SHOULD be a candidate (regression-catch control)")
+@pytest.fixture(autouse=True)
+def _no_overlay(monkeypatch):
+    """These tests pin the framework, so this box's overlay must not decide them."""
+    monkeypatch.setattr(sjs, "_overlay", dict)
+    monkeypatch.setattr(sjs, "_SIGNATURES", None)
 
 
 def _make_hook_python_proc(pid, ppid, age_hours, cmdline=None, name="python.exe"):
@@ -450,7 +211,7 @@ def _unallocatable_pid():
     """A PID the kernel can never assign, so /proc/<pid> is guaranteed absent.
 
     guard-1699: do NOT hardcode a plausible PID as a stand-in for the category
-    "a process that does not exist". Measured on cc-03: pid_max is 4194304 and
+    "a process that does not exist". Measured on a fleet box: pid_max is 4194304 and
     live PIDs already exceed 3.1M, so a hardcoded 999999 sits squarely inside
     the allocatable range -- absent by luck, not by construction. The day the
     counter wraps onto it, CreationDate stops being None and the test below
@@ -466,10 +227,12 @@ def _unallocatable_pid():
 
 
 @unittest.skipIf(sys.platform == "win32", "/proc unavailable on Windows")
+
+
 class UnixProcessAgeCorruptionTest(unittest.TestCase):
     """. `ps -o etimes` is not trustworthy for young processes.
 
-    Measured 2026-08-06 (hostname cc-03, Linux 6.8.0-136-generic): for a process
+    Measured 2026-08-06 on a Linux box: for a process
     younger than the box's btime/uptime skew (~16s there) etimes returns
     4123168576 -- an exact 32-bit unsigned wrap of a negative elapsed
     (4294967296 - 4123168576 = 171798720). `ps -o lstart` and /proc were both
@@ -551,63 +314,11 @@ class UnixProcessAgeCorruptionTest(unittest.TestCase):
         self.assertEqual([p["ProcessId"] for p in procs], [pid])
 
 
-class SsmRemoteSignatureTest(unittest.TestCase):
-    """. The ssh-shaped detector went blind when operator access moved
-    to SSM: nothing in the live chain is an `ssh` process any more.
-
-    The negative half is the load-bearing one. Measured against a real long call,
-    the chain is TWO durable bash wrappers (efs-ssh.sh, ssm-run.sh) that persist
-    for the whole operation, plus `aws-exec.sh ssm get-command-invocation` and its
-    `aws` child, which are ~2s subprocesses RESPAWNED EVERY POLL by the wait loop.
-    So the obvious remedy -- 'add an aws ssm pattern' -- fires on perfectly
-    HEALTHY in-flight calls, and every one of those poll processes is young enough
-    to also hit the etimes corruption above. These tests pin the durable-wrapper
-    choice so a future well-meaning edit cannot quietly re-introduce it."""
-
-    def test_durable_wrappers_are_classified(self):
-        for cmd in (
-            "bash /w/scripts/efs-ssh.sh sleep 120; echo done",
-            "bash /w/scripts/ssm-run.sh i-0aaaaaaaaaaaaaaaa 'uptime'",
-        ):
-            with self.subTest(cmd=cmd):
-                self.assertEqual(sjs.classify_orphan(cmd, "bash"), "ssm-remote")
-
-    def test_transient_poll_subprocesses_are_NOT_classified(self):
-        """These respawn every ~2s during a HEALTHY call. Matching them would
-        reap working operator connections."""
-        for cmd, name in (
-            ("bash /w/scripts/aws-exec.sh ssm get-command-invocation --command-id x",
-             "bash"),
-            ("/snap/aws-cli/2312/bin/aws ssm get-command-invocation --command-id x",
-             "aws"),
-            ("/snap/aws-cli/2312/bin/aws ssm send-command --instance-ids i-abc",
-             "aws"),
-        ):
-            with self.subTest(cmd=cmd):
-                self.assertNotEqual(
-                    sjs.classify_orphan(cmd, name), "ssm-remote",
-                    "transient per-poll subprocess must not be reapable",
-                )
-
-    def test_ssh_signature_retained(self):
-        """Kept deliberately: other hosts may still be reached by ssh, so
-        replacing rather than adding would trade one blind spot for another."""
-        self.assertEqual(
-            sjs.classify_orphan("ssh -o Foo=bar ec2-user@192.0.2.1 uptime", "ssh"),
-            "ssh-efs",
-        )
-
-    def test_ssm_remote_has_a_threshold(self):
-        """A label with no threshold silently inherits `default` (12h), which
-        would make a wedged 1h connection invisible for half a day."""
-        self.assertEqual(sjs.DEFAULT_THRESHOLDS["ssm-remote"], 1)
-
-
 class KillOutcomeOnlyForASeenDeathTest(unittest.TestCase):
     """. is_alive returned `"Y" in out` on Windows, so a PowerShell
     probe that failed or timed out on a busy box read as dead, and kill_candidate
-    logged 'graceful' for a process that was still running (measured 2026-11-05,
-    desktop-host). is_alive now answers True / False / None, and kill_candidate
+    logged 'graceful' for a process that was still running (measured 2026-11-05 on
+    a Windows box). is_alive now answers True / False / None, and kill_candidate
     records a kill only for a death it saw. Every case mocks taskkill/os.kill, so
     nothing is signalled."""
 
@@ -676,3 +387,386 @@ class KillOutcomeOnlyForASeenDeathTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _proc(pid, ppid, age_hours, cmdline, name):
+    return {"ProcessId": pid, "ParentProcessId": ppid, "Name": name, "CommandLine": cmdline,
+            "CreationDate": datetime.now() - timedelta(hours=age_hours)}
+
+
+def _parent(pid, age_hours):
+    return _proc(pid, 1, age_hours, "bash.exe", "bash.exe")
+
+
+class OverlayTest(unittest.TestCase):
+    """A deployment's process types arrive through world/config/stale-scanner.yaml
+    (g-115-14344). The fixture at the top of this file runs every other test with
+    no overlay, which is the case a fresh world is in."""
+
+    def _with(self, overlay):
+        self.addCleanup(setattr, sjs, "_SIGNATURES", None)
+        patcher = mock.patch.object(sjs, "_overlay", return_value=overlay)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        sjs._SIGNATURES = None
+
+    def test_no_overlay_is_the_framework_alone(self):
+        self.assertEqual(sjs.load_config()["thresholds"], sjs.DEFAULT_THRESHOLDS)
+        self.assertEqual(sjs.orphan_signatures(), sjs.FRAMEWORK_SIGNATURES)
+
+    def test_overlay_thresholds_merge_per_key(self):
+        self._with({"thresholds": {"widget-service": 2, "hook-python": 3}})
+        thresholds = sjs.load_config()["thresholds"]
+        self.assertEqual(thresholds["widget-service"], 2)
+        self.assertEqual(thresholds["hook-python"], 3)
+        self.assertEqual(thresholds["default"], sjs.DEFAULT_THRESHOLDS["default"])
+
+    def test_an_overlay_signature_labels_a_process_and_can_require_a_name(self):
+        self._with({"signatures": [{"label": "widget-service", "cmdline": r"widget\.py",
+                                    "name": r"^python\.exe$"}]})
+        self.assertEqual(sjs.classify_orphan("python.exe widget.py", "python.exe"),
+                         "widget-service")
+        self.assertIsNone(sjs.classify_orphan("bash widget.py", "bash.exe"))
+
+    def test_an_overlay_signature_with_no_name_filter_matches_any_name(self):
+        self._with({"signatures": [{"label": "widget-service", "cmdline": r"widget\.py"}]})
+        self.assertEqual(sjs.classify_orphan("bash widget.py", "bash.exe"), "widget-service")
+
+    def test_overlay_signatures_are_tried_before_the_framework(self):
+        """hook-python matches any python naming core/scripts, so a more specific
+        label loses to it unless the overlay goes first."""
+        cmd = "python.exe core/scripts/widget.py"
+        self.assertEqual(sjs.classify_orphan(cmd, "python.exe"), "hook-python")
+        self._with({"signatures": [{"label": "widget-service", "cmdline": r"widget\.py"}]})
+        self.assertEqual(sjs.classify_orphan(cmd, "python.exe"), "widget-service")
+
+    def test_a_bad_overlay_signature_is_skipped_and_named(self):
+        self._with({"signatures": [{"label": "no-cmdline"},
+                                   {"label": "bad-regex", "cmdline": "("},
+                                   "not-a-mapping",
+                                   {"label": "widget-service", "cmdline": r"widget\.py"}]})
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            labels = [s[0] for s in sjs.orphan_signatures()]
+        self.assertEqual(labels[0], "widget-service")
+        self.assertEqual(labels[1:], [s[0] for s in sjs.FRAMEWORK_SIGNATURES])
+        self.assertEqual(err.getvalue().count("overlay signature skipped"), 3)
+
+    def test_signatures_that_are_not_a_list_change_nothing(self):
+        self._with({"signatures": "widget"})
+        self.assertEqual(sjs.orphan_signatures(), sjs.FRAMEWORK_SIGNATURES)
+
+
+class ProtectHookTest(unittest.TestCase):
+    """protect_hook is a do-not-kill rule that needs code. It gates a KILL, so a hook
+    that cannot run must stop the kill and say so (g-115-14344)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.world = Path(tmp.name)
+        (self.world / "scripts").mkdir()
+        for patcher in (mock.patch.object(sjs, "WORLD_DIR", str(self.world)),
+                        mock.patch.object(sjs, "_overlay",
+                                          return_value={"protect_hook": "scripts/keep.py"}),
+                        mock.patch.object(sjs, "LOG_DIR", self.world / "logs"),
+                        mock.patch.object(sjs, "REPORT_FILE", self.world / "logs" / "r.jsonl")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _hook(self, body):
+        (self.world / "scripts" / "keep.py").write_text(body, encoding="utf-8")
+
+    def _scan(self, procs):
+        """One `scan --auto-kill` over `procs`: what it killed, and its report."""
+        killed = []
+
+        def kill(cand):
+            killed.append(cand["pid"])
+            return {"outcome": "graceful"}
+
+        with mock.patch.object(sjs, "get_all_processes", return_value=procs), \
+                mock.patch.object(sjs, "read_all_agent_registries", return_value=[]), \
+                mock.patch.object(sjs, "read_this_agent_registry", return_value=None), \
+                mock.patch.object(sjs, "kill_candidate", side_effect=kill), \
+                mock.patch.object(sjs, "append_kill_log"), \
+                mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch("sys.stderr", io.StringIO()):
+            sjs.cmd_scan(mock.Mock(auto_kill=True))
+        return killed, json.loads((self.world / "logs" / "r.jsonl").read_text(
+            encoding="utf-8").splitlines()[-1])
+
+    def test_no_hook_declared_is_not_a_problem(self):
+        with mock.patch.object(sjs, "_overlay", return_value={}):
+            self.assertEqual(sjs.protect_hook_pids([]), (set(), None))
+
+    def test_a_hook_is_called_with_the_process_table(self):
+        self._hook("def protected_pids(all_procs):\n"
+                   "    return {p['ProcessId'] for p in all_procs if p.get('keep')}\n")
+        pids, problem = sjs.protect_hook_pids([{"ProcessId": 5, "keep": True},
+                                               {"ProcessId": 6}])
+        self.assertEqual((pids, problem), ({5}, None))
+
+    def test_a_hook_that_cannot_run_names_itself(self):
+        cases = {"raises": "def protected_pids(all_procs):\n    raise ValueError('boom')\n",
+                 "no-function": "x = 1\n",
+                 "syntax": "def (\n",
+                 "bad-return": "def protected_pids(all_procs):\n    return ['not-a-pid']\n"}
+        for name, body in cases.items():
+            with self.subTest(name):
+                self._hook(body)
+                pids, problem = sjs.protect_hook_pids([])
+                self.assertEqual(pids, set())
+                self.assertIn("scripts/keep.py", problem)
+
+    def test_a_declared_hook_that_is_missing_names_itself(self):
+        pids, problem = sjs.protect_hook_pids([])
+        self.assertEqual(pids, set())
+        self.assertIn("scripts/keep.py", problem)
+
+    def test_a_process_the_hook_keeps_is_not_a_candidate(self):
+        self._hook("def protected_pids(all_procs):\n    return {7001}\n")
+        killed, report = self._scan([_make_hook_python_proc(7001, 6001, 1.0)])
+        self.assertEqual(killed, [])
+        self.assertEqual(report["candidate_count"], 0)
+        self.assertNotIn("do_not_kill_degraded", report)
+
+    def test_a_hook_failure_reports_the_candidate_and_kills_nothing(self):
+        self._hook("def protected_pids(all_procs):\n    raise ValueError('boom')\n")
+        killed, report = self._scan([_make_hook_python_proc(7001, 6001, 1.0)])
+        self.assertEqual(killed, [], "a do-not-kill set known to be short must not kill")
+        self.assertEqual([c["pid"] for c in report["candidates"]], [7001])
+        self.assertIn("boom", report["do_not_kill_degraded"])
+
+    def test_the_same_scan_kills_when_the_hook_runs(self):
+        """Negative control for the test above: the hook failure is what stopped it."""
+        self._hook("def protected_pids(all_procs):\n    return set()\n")
+        killed, _report = self._scan([_make_hook_python_proc(7001, 6001, 1.0)])
+        self.assertEqual(killed, [7001])
+
+
+class AgentRegistryPathTest(unittest.TestCase):
+    """Agent dirs live under agents/. Both readers looked directly under the repo
+    root, found nothing, and raised nothing, so Tier A and the registered-pid
+    protect layer stayed empty for months (g-115-14344)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "agents"
+        for agent, pid in (("agent-a", 7001), ("agent-b", 7002)):
+            session = self.root / agent / "session"
+            session.mkdir(parents=True)
+            (session / "background-jobs.yaml").write_text(
+                f"jobs:\n- job_id: j-{pid}\n  pid: {pid}\n  type: widget\n", encoding="utf-8")
+        for patcher in (mock.patch.object(sjs, "agents_root", return_value=self.root),
+                        mock.patch.object(sjs, "agent_dir", side_effect=lambda a: self.root / a)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_every_agents_registry_is_read(self):
+        found = {name: pids for name, pids, _jobs in sjs.read_all_agent_registries()}
+        self.assertEqual(found, {"agent-a": {7001}, "agent-b": {7002}})
+
+    def test_this_agents_registry_is_read(self):
+        with mock.patch.dict(os.environ, {"MIND_AGENT": "agent-b"}):
+            name, pids, jobs = sjs.read_this_agent_registry()
+        self.assertEqual((name, pids), ("agent-b", {7002}))
+        self.assertEqual(len(jobs), 1)
+
+    def test_a_registered_process_is_not_an_orphan_candidate(self):
+        """What the dead path cost: a registered process read as an orphan."""
+        orphan = _make_hook_python_proc(7001, 6001, 1.0)
+        dnk = sjs.build_do_not_kill([orphan], sjs.read_all_agent_registries())
+        self.assertIn(7001, dnk)
+        self.assertEqual(sjs.identify_candidates([orphan], None, [], dnk, sjs.DEFAULT_THRESHOLDS), [])
+
+
+LAUNCHER = "C:\\Windows\\py.exe -c \"import sys, json; print(json.load(sys.stdin))\""
+
+
+class InlinePythonOrphanTest(unittest.TestCase):
+    """: a py.exe launcher running inline code never names core/scripts,
+    so hook-python could not see one. Measured shape: dead parent, no child, 1 thread."""
+
+    def _listed(self, *procs):
+        cands = sjs.identify_candidates(list(procs), None, [], set(), sjs.DEFAULT_THRESHOLDS)
+        return {c["pid"]: c["type"] for c in cands}
+
+    def test_a_dead_parent_no_child_aged_launcher_is_listed(self):
+        self.assertEqual(self._listed(_proc(7001, 6001, 1.0, LAUNCHER, "py.exe")),
+                         {7001: "inline-python"})
+
+    def test_a_flag_before_the_code_still_matches(self):
+        cmd = "C:\\Windows\\py.exe -3 -c \"print(1)\""
+        self.assertEqual(sjs.classify_orphan(cmd, "py.exe"), "inline-python")
+
+    def test_a_live_parent_keeps_it_off_the_list(self):
+        launcher = _proc(7001, 6001, 1.0, LAUNCHER, "py.exe")
+        self.assertEqual(self._listed(launcher, _parent(6001, 2.0)), {})
+
+    def test_a_recycled_parent_does_not_keep_it_off_the_list(self):
+        launcher = _proc(7001, 6001, 1.0, LAUNCHER, "py.exe")
+        self.assertEqual(self._listed(launcher, _parent(6001, 0.25)), {7001: "inline-python"})
+
+    def test_a_live_child_keeps_it_off_the_list(self):
+        launcher = _proc(7001, 6001, 1.0, LAUNCHER, "py.exe")
+        child = _proc(7002, 7001, 0.9, "python.exe", "python.exe")
+        self.assertEqual(self._listed(launcher, child), {})
+
+    def test_a_process_older_than_the_launcher_is_not_its_child(self):
+        """Its parent was an earlier process that held the same pid."""
+        launcher = _proc(7001, 6001, 1.0, LAUNCHER, "py.exe")
+        older = _proc(7002, 7001, 3.0, "notepad.exe", "notepad.exe")
+        self.assertEqual(self._listed(launcher, older), {7001: "inline-python"})
+
+    def test_a_young_launcher_is_not_listed(self):
+        self.assertEqual(self._listed(_proc(7001, 6001, 0.25, LAUNCHER, "py.exe")), {})
+
+    def test_python_exe_running_inline_code_is_not_this_signature(self):
+        """python.exe IS the running code, so it may be doing real work."""
+        self.assertIsNone(sjs.classify_orphan("python.exe -c \"print(1)\"", "python.exe"))
+
+    def test_a_launcher_running_a_script_is_not_this_signature(self):
+        self.assertIsNone(sjs.classify_orphan("C:\\Windows\\py.exe tool.py", "py.exe"))
+
+    def test_a_launcher_naming_core_scripts_stays_hook_python(self):
+        """Own-repo evidence on the command line keeps it auto-reapable."""
+        cmd = "C:\\Windows\\py.exe -c \"sys.path.insert(0, 'core/scripts')\""
+        self.assertEqual(sjs.classify_orphan(cmd, "py.exe"), "hook-python")
+
+
+HELPER = ('"\\\\?\\C:\\Program Files\\Git\\usr\\bin\\cygwin-console-helper.exe" '
+          '0x1D8 0x20C')
+HELPER_NAME = "cygwin-console-helper.exe"
+
+
+class ConsoleHelperOrphanTest(unittest.TestCase):
+    """: 11 helpers left by dead MSYS parents, none listed. A name match
+    is not enough: a helper whose console a live process shares is in use."""
+
+    def _listed(self, procs, members):
+        with mock.patch.object(sjs, "_console_members", return_value=members):
+            cands = sjs.identify_candidates(procs, None, [], set(), sjs.DEFAULT_THRESHOLDS)
+        return {c["pid"]: c["type"] for c in cands}
+
+    def test_a_dead_parent_aged_helper_alone_on_its_console_is_listed(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        self.assertEqual(self._listed([helper], {7001}), {7001: "console-helper"})
+
+    def test_only_the_two_handle_form_matches(self):
+        self.assertEqual(sjs.classify_orphan(HELPER, HELPER_NAME), "console-helper")
+        for cmd in ('"C:\\Git\\usr\\bin\\cygwin-console-helper.exe"',
+                    '"C:\\Git\\usr\\bin\\cygwin-console-helper.exe" 0x1D8',
+                    '"C:\\Git\\usr\\bin\\cygwin-console-helper.exe" 0x1D8 0x20C extra'):
+            with self.subTest(cmd):
+                self.assertIsNone(sjs.classify_orphan(cmd, HELPER_NAME))
+
+    def test_a_process_merely_naming_the_helper_is_not_this_signature(self):
+        self.assertIsNone(sjs.classify_orphan(HELPER, "bash.exe"))
+
+    def test_a_live_parent_keeps_it_off_the_list(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        self.assertEqual(self._listed([helper, _parent(6001, 3.0)], {7001}), {})
+
+    def test_a_recycled_parent_does_not_keep_it_off_the_list(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        self.assertEqual(self._listed([helper, _parent(6001, 0.5)], {7001}),
+                         {7001: "console-helper"})
+
+    def test_a_helper_under_an_hour_old_is_not_listed(self):
+        helper = _proc(7001, 6001, 0.5, HELPER, HELPER_NAME)
+        self.assertEqual(self._listed([helper], {7001}), {})
+
+    def test_a_console_a_live_process_shares_keeps_it_off_the_list(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        other = _proc(7002, 6002, 2.0, "notepad.exe", "notepad.exe")
+        self.assertEqual(self._listed([helper, other], {7001, 7002}), {})
+
+    def test_a_dead_pid_on_the_console_list_does_not_share_it(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        self.assertEqual(self._listed([helper], {7001, 7999}), {7001: "console-helper"})
+
+    def test_a_console_the_probe_cannot_read_keeps_it_off_the_list(self):
+        """Cannot tell is not the same as alone."""
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        self.assertEqual(self._listed([helper], None), {})
+
+    def test_the_probe_spends_nothing_on_a_helper_that_fails_the_cheap_gates(self):
+        helper = _proc(7001, 6001, 0.5, HELPER, HELPER_NAME)
+        with mock.patch.object(sjs, "_console_members") as probe:
+            sjs.identify_candidates([helper], None, [], set(), sjs.DEFAULT_THRESHOLDS)
+        probe.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == "win32", "AttachConsole is Windows only")
+class ConsoleMembersProbeTest(unittest.TestCase):
+    """The real probe against real consoles. CREATE_NO_WINDOW gives a child a console
+    with no window, so nothing appears on the desktop."""
+
+    SLEEP = "import time; time.sleep(120)"
+
+    def _spawn(self, code, **kw):
+        proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+                                creationflags=subprocess.CREATE_NO_WINDOW, **kw)
+        self.addCleanup(proc.wait)
+        self.addCleanup(subprocess.run, ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                        capture_output=True, stdin=subprocess.DEVNULL)
+        return proc
+
+    def test_a_pid_that_cannot_exist_cannot_be_read(self):
+        self.assertIsNone(sjs._console_members(_unallocatable_pid()))
+
+    def test_a_process_alone_on_its_console(self):
+        proc = self._spawn(f"print('up', flush=True); {self.SLEEP}")
+        self.assertEqual(proc.stdout.readline().strip(), "up")
+        self.assertEqual(sjs._console_members(proc.pid), {proc.pid})
+
+    def test_a_process_sharing_its_console(self):
+        code = ("import subprocess, sys; "
+                f"c = subprocess.Popen([sys.executable, '-c', {self.SLEEP!r}]); "
+                "print(c.pid, flush=True); c.wait()")
+        proc = self._spawn(code)
+        child = int(proc.stdout.readline().strip())
+        self.assertEqual(sjs._console_members(proc.pid), {proc.pid, child})
+
+
+class ReportOnlyLabelsTest(unittest.TestCase):
+    """Nothing on these command lines ties them to this repo, so guard-725 keeps them
+    out of an automatic reap. They are listed for a person, and they must not fill
+    the per-run cap for the orphans the scanner may reap."""
+
+    def _kill(self, candidates):
+        killed = []
+
+        def kill(cand):
+            killed.append(cand["pid"])
+            return {"outcome": "graceful"}
+
+        with mock.patch.object(sjs, "assess", return_value=(candidates, set(), None)), \
+                mock.patch.object(sjs, "report_is_fresh", return_value=True), \
+                mock.patch.object(sjs, "kill_candidate", side_effect=kill), \
+                mock.patch.object(sjs, "append_kill_log"), \
+                mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch("sys.stderr", io.StringIO()):
+            sjs.cmd_scan(mock.Mock(auto_kill=True))
+        return killed
+
+    def _cands(self, label, pids):
+        return [{"pid": p, "type": label} for p in pids]
+
+    def test_report_only_labels_are_never_killed(self):
+        for label in ("console-helper", "inline-python"):
+            with self.subTest(label):
+                self.assertEqual(self._kill(self._cands(label, [1, 2])), [])
+
+    def test_they_do_not_count_toward_the_cap(self):
+        over_the_cap = range(10, 10 + sjs.MAX_KILLS_PER_RUN + 1)
+        cands = self._cands("console-helper", over_the_cap) + self._cands("hook-python", [1])
+        self.assertEqual(self._kill(cands), [1])
+
+    def test_the_cap_still_holds_for_reapable_labels(self):
+        """Negative control: the same count of reapable orphans kills nothing."""
+        over_the_cap = range(10, 10 + sjs.MAX_KILLS_PER_RUN + 1)
+        self.assertEqual(self._kill(self._cands("hook-python", over_the_cap)), [])

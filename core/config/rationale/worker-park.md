@@ -51,6 +51,13 @@ to SELECT", and the Body is resumed by the thing that ends the wait — a
 successful claim in Phase 2. Until a claim lands the Body IS still idle, so the
 reason file (below) correctly keeps reading EXPECTED_IDLE.
 
+The resume runs INSIDE `aspirations-claim.sh` (`_post_claim_effects`), with the
+reason-file `--clear` beside it, so no claim path depends on a prose step
+(g-375-257). Phase 2 used to ask the Body for two hand-run lines. On 2026-11-06
+one worker Body had not run them at any claim since 11:31Z: its manifest read parked through
+every claim, so the stop hook's park valve let six turn-ends go in 10 h, the last
+one holding a goal, and the Body slept to its hourly wake.
+
 ## Why the recorder call is not optional bookkeeping
 
 It is what stops the fleet sweeper emailing the user that this box is DEAD.

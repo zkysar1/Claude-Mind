@@ -416,6 +416,9 @@ def test_the_refusal_hands_over_the_carrier_filing_and_the_one_append_that_fixes
     assert lines[i + 2] == "GOAL"
     assert (body["priority"], body["category"], body["participants"]) == ("HIGH", "infra", ["agent"])
     assert origin_signal.is_valid(body["origin_signal"])
+    # : the carrier's description names the parent's notes and holds a slot for its design cautions.
+    assert "Read g-9-22 progress_note and outcome_note before designing." in body["description"]
+    assert "DESIGN CAUTIONS carried from g-9-22: <copy each caution" in body["description"]
     assert intake_route.route_intake(body, config=intake_route.load_config(PROJECT_ROOT),
                                      user_context=False) == "pending"
     # The append: one corrected row per failing outcome, then the closing word.

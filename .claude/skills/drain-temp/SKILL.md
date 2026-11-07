@@ -394,7 +394,13 @@ Record in batches, with a quoted heredoc (stdin-json-inputs.md):
      stray_preserved_git_dirs, deletions_logged + deletion_log ("failed" =
      deletions the log does not show; the stderr WARN names them), and
      backend_propagation: whether the shared-store copies were deleted too —
-     read it, never assume. unmanaged_dotfiles + unmanaged_dotfile_names
+     read it, never assume. The script loads the deployment env itself for
+     that call (g-115-14365), so a bare shell no longer skips it. If it still
+     reads {"skipped": ...}, the shared copies SURVIVED and a re-run cannot
+     repair them (it no longer knows the names): say so in the report, and for
+     a raw customer or account export do not call it discarded. A
+     "refused_not_owned" count is the ownership gate: the shared copy is
+     deleted from the owner box only. unmanaged_dotfiles + unmanaged_dotfile_names
      (Lane 0) read the same with or without --dry-run and were NOT touched:
      name them in the report, or they stay invisible.
 ```

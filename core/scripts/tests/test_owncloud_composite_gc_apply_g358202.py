@@ -55,7 +55,7 @@ import _owncloud_composite as comp  # noqa: E402
 from test_owncloud_composite_gc_enumerate_g358202 import _names, _state  # noqa: E402
 from test_owncloud_composite_read_g358202 import (  # noqa: E402,F401  (the doubles are shared)
     BUCKET, ENV_ID, REGION, REL, _MemS3, _Stream, _backend, _client_error, _isolate, _legacy, _mutated, _publish,
-    _setup,
+    _setup, _strictly_increasing_moto_clock,
 )
 from test_owncloud_composite_write_g358202 import _another_mutation, _prepare  # noqa: E402
 
@@ -85,6 +85,7 @@ def s3(request, monkeypatch):
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(k, "testing")
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
+    _strictly_increasing_moto_clock(monkeypatch)
     with mock_aws():
         client = boto3.client("s3", region_name=REGION)
         client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION})

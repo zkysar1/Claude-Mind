@@ -230,9 +230,13 @@ measured the options the goal named and rejected both:
    continuing its parent's plan — the measured defect this goal was filed
    for. It must not be cited as protection against a deliberate or
    adversarial subagent.
-2. **Cross-harness (measured on both).** On zakcode the PreToolUse
-   hook does NOT fire for subagent tool calls, so layer 2 sees subagent
-   calls unmarked. On a Claude Code box the hook fires for subagent calls
+2. **Cross-harness (measured on both).** On zakcode builds before its
+   ADR-0367 the PreToolUse hook does NOT fire for subagent tool calls, so
+   layer 2 sees subagent calls unmarked. From ADR-0367 on it fires there
+   too, with the parent's session id and the subagent's `agent_id`;
+   bash-agent-inject exports that as `MIND_SUBAGENT_ID`, which layer 2
+   reads as a subagent under `ZAKCODE_SESSION`, so the zakcode verdict is
+   unchanged (g-115-14212). On a Claude Code box the hook fires for subagent calls
    too (MEASURED 2026-10-19, Claude Code 2.1.287, g-115-12750: an
    Explore subagent's Bash call carried MIND_SID and CLAUDECODE and no
    MIND_SUBAGENT_ROLE, identical to the parent's own call), so layer 2

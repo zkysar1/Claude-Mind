@@ -299,6 +299,26 @@ except Exception:
     _rest="${extracted#*$'\t'}"
     title="${_rest%%$'\t'*}"
     multiunit="${_rest#*$'\t'}"
+    # --- a claim IS the resume, on every claim path () -------------
+    # worker_execute.py's claim-top resumed a parked Body; worker-loop Phase 2's
+    # direct claim left the same pair to two prose Bash lines, which did not
+    # run. Measured 2026-11-06: one worker's manifest read parked from 11:31Z through
+    # every claim after it, so the stop hook's park valve let six turn-ends go
+    # in 10 h, the last one holding a goal, and the Body slept to its hourly
+    # wake. Gated on a named holder, so a refusal resumes nothing; `resume`
+    # answers not-parked or no-forked-wm and writes nothing on any other
+    # session. Fail-open: this never fails a claim that landed.
+    if [ -n "$claimed_by" ] && [ -n "${MIND_SID:-}" ]; then
+        local _resume
+        _resume="$($(rt_python_launcher) "$CORE_ROOT/scripts/body-manifest.py" resume \
+            --sid "$MIND_SID" --agent "$claimed_by" 2>/dev/null | tail -n 1)" || true
+        if [ "$_resume" = "resumed" ]; then
+            printf '%s\n' "[aspirations-claim] this Body was parked: the claim resumed it (g-375-257)" >&2
+            $(rt_python_launcher) "$CORE_ROOT/scripts/stop-reason-record.py" --clear --agent "$claimed_by" \
+                >/dev/null 2>&1 \
+                || echo "[aspirations-claim] WARN: stop-reason --clear failed for ${MIND_SID} (claim still succeeded)" >&2
+        fi
+    fi
     # --- multi-unit claim advisory () -----------------------------
     # WHY HERE AND NOT IN A SKILL. The unit-level claim (unit-claim.sh) shipped
     # wired into the WORKER path only, as worker-loop Phase 2.95 — so a reducer,
@@ -541,8 +561,12 @@ except Exception:
     # is the CLAIMANT: a cross-agent claim runs under the owner's MIND_AGENT,
     # but this Body's session dir is its own agent's. FAIL-OPEN, and loud: the
     # claim already committed, and body_progress.py prints its own reason.
+    # --goal () adds the goal to the Body's claim ledger in the same call,
+    # which is what keeps a full capture lane from evicting this unit's unflagged
+    # captures before the unit has a hand-off row: in flight, released with
+    # progress, or completed, a claimed goal's captures are protected alike.
     # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
-    MIND_AGENT="$agent" $(rt_python_launcher) "$CORE_ROOT/scripts/body_progress.py" stamp claim \
+    MIND_AGENT="$agent" $(rt_python_launcher) "$CORE_ROOT/scripts/body_progress.py" stamp claim --goal "$goal_id" \
         >/dev/null \
         || echo "[aspirations-claim] WARN: progress stamp failed for ${goal_id} (claim still succeeded)" >&2
 

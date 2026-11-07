@@ -490,6 +490,8 @@ def _serve(data):
     sid = doc.get("session_id", "") or ""
     if type(command) is not str or type(sid) is not str or not _is_uuid(sid):
         raise _Fall
+    if doc.get("agent_id"):
+        raise _Fall               # a subagent's call: the full path adds its MIND_SUBAGENT_ID clause ()
 
     # SCRIPT_DIR and the project root, as bash-agent-inject.py derives them (Path(__file__).resolve().parent, twice up).
     script_dir = os.path.dirname(os.path.realpath(os.path.dirname(os.path.abspath(__file__)) + "/bash-agent-inject.py"))

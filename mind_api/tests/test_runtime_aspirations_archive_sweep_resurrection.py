@@ -370,3 +370,115 @@ def test_a_specimen_of_three_stale_lanes_sweeps_clean_and_a_real_reopen_stays(ru
     for aid in ("asp-911", "asp-912", "asp-914", "asp-915"):
         assert len([a for a in archive if a["id"] == aid]) == 1, f"one archive row for {aid}"
     assert aw._resurrection.find_resurrected(live, archive) == [], "the detector reads the swept store clean"
+
+
+# --- : an archive row that is itself the mistake ---------------------------
+
+def _asp115_shape(world, n, *, live_selected):
+    """The 2026-11-06 asp-115 shape. A force-complete wrote a completed archive row beside the
+    LIVE, ACTIVE aspiration: its n open goals are `skipped` in the row by the retirement's own
+    auto-disposition, one recurring monitor is a re-homed `superseded` twin there, and the live
+    copy still holds the backlog open, one goal claimed, the monitor recurring."""
+    auto = dict(disposition_reason="parent asp-115 retired/archived with this goal open; auto-disposition",
+                stranded_on_retire=True, skipped_at="2026-11-06T01:43:13")
+    twin = _goal("g-115-9001", "superseded", recurring=False, rehomed_to="asp-353")
+    _write_jsonl(world / "aspirations-archive.jsonl", [
+        _asp("asp-115", "completed",
+             [_goal(f"g-115-{i:04d}", "skipped", **auto) for i in range(n)] + [twin],
+             completed_at="2026-11-06", last_selected="2026-11-06T01:37:04"),
+    ])
+    goals = [_goal(f"g-115-{i:04d}", "pending", last_modified="2026-10-30T09:00:00") for i in range(n)]
+    goals[0] = _goal("g-115-0000", "in-progress", claimed_by="alpha", last_modified="2026-11-06T03:00:00")
+    goals.append(_goal("g-115-9001", "pending", recurring=True, interval_hours=24))
+    _write_jsonl(world / "aspirations.jsonl", [
+        _asp("asp-115", "active", goals, last_selected=live_selected),
+        _asp("asp-002", "active", [_goal("g-002-01", "pending")]),
+    ])
+
+
+def _asp115_untouched(world, n):
+    live = {a["id"]: a for a in _read_jsonl(world / "aspirations.jsonl")}
+    a = live["asp-115"]
+    assert a["status"] == "active" and not a.get("archived")
+    by_id = {g["id"]: g for g in a["goals"]}
+    assert len(by_id) == n + 1
+    assert by_id["g-115-0000"]["status"] == "in-progress"
+    assert all(g["status"] == "pending" for gid, g in by_id.items() if gid != "g-115-0000")
+    assert by_id["g-115-9001"]["recurring"] is True, "the live monitor is not turned into the archived twin"
+    assert not any("resurrection_reconciled_at" in g for g in a["goals"])
+    rows = [r for r in _read_jsonl(world / "aspirations-archive.jsonl") if r["id"] == "asp-115"]
+    assert len(rows) == 1 and rows[0]["status"] == "completed" and len(rows[0]["goals"]) == n + 1
+
+
+def test_a_wholesale_pairing_beside_a_live_active_aspiration_is_refused(running_daemon):
+    """Before the guard this sweep skipped every open goal of asp-115 and replaced its live
+    monitors with the archived twins. Now it touches nothing and says which side is stale."""
+    from mind_api.src.endpoints import aspirations_write as aw
+
+    project_root, port = running_daemon
+    world = project_root / "world"
+    n = aw._resurrection.WHOLESALE_PAIR_LIMIT + 25
+    _asp115_shape(world, n, live_selected="2026-11-06T03:43:20")
+    # the control: the per-goal test alone would have paired the whole backlog
+    pairs, _ = aw._resurrection._raw_pairs(
+        [a for a in _read_jsonl(world / "aspirations.jsonl") if a["id"] == "asp-115"][0],
+        _read_jsonl(world / "aspirations-archive.jsonl")[0])
+    assert len(pairs) == n
+
+    resp = _sweep(port)
+    assert resp["resurrected_reconciled"] == [] and resp["archived_count"] == 0
+    refused = [w for w in (resp["warnings"] or []) if "RESURRECTION RECONCILE REFUSED" in w]
+    assert len(refused) == 1 and "asp-115" in refused[0] and "archive row is the stale side" in refused[0]
+    _asp115_untouched(world, n)
+
+
+def test_a_wholesale_pairing_with_no_work_since_the_row_is_refused_too(running_daemon):
+    """A giant pristine resurrection is not applied either: it needs a person, and the scan fails."""
+    from mind_api.src.endpoints import aspirations_write as aw
+
+    project_root, port = running_daemon
+    world = project_root / "world"
+    n = aw._resurrection.WHOLESALE_PAIR_LIMIT + 25
+    _asp115_shape(world, n, live_selected="2026-11-05T22:00:00")
+    live = _read_jsonl(world / "aspirations.jsonl")
+    live[0]["goals"][0] = _goal("g-115-0000", "pending", last_modified="2026-10-30T09:00:00")
+    _write_jsonl(world / "aspirations.jsonl", live)
+
+    resp = _sweep(port)
+    assert resp["resurrected_reconciled"] == []
+    refused = [w for w in (resp["warnings"] or []) if "RESURRECTION RECONCILE REFUSED" in w]
+    assert len(refused) == 1 and "needs a person" in refused[0]
+    live = _read_jsonl(world / "aspirations.jsonl")
+    assert [g["status"] for g in live[0]["goals"] if g["id"] != "g-115-9001"] == ["pending"] * n
+    guarded = aw._resurrection.find_guarded(live, _read_jsonl(world / "aspirations-archive.jsonl"))
+    assert [g["guard"] for g in guarded] == ["wholesale-pristine"]
+
+
+def test_a_sole_recurring_monitor_with_work_since_the_row_is_kept_by_the_sweep(running_daemon):
+    """Below the wholesale limit: the stale plain goal is still re-skipped, but the live copy of a
+    monitor whose lane lives nowhere else is left recurring."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _write_jsonl(world / "aspirations-archive.jsonl", [
+        _asp("asp-904", "completed",
+             [_goal("g-904-01", "superseded", recurring=False, rehomed_to="asp-905"),
+              _goal("g-904-02", "skipped", outcome_note="dropped")],
+             completed_at="2026-11-06", last_selected="2026-11-06T01:00:00"),
+    ])
+    _write_jsonl(world / "aspirations.jsonl", [
+        _asp("asp-904", "active",
+             [_goal("g-904-01", "pending", recurring=True, interval_hours=24),
+              _goal("g-904-02", "pending", last_modified="2026-10-30T09:00:00"),
+              _goal("g-904-03", "in-progress", claimed_by="alpha")],
+             last_selected="2026-11-06T02:00:00"),
+    ])
+
+    resp = _sweep(port)
+    assert resp["resurrected_reconciled"] == ["g-904-02"]
+    kept = [w for w in (resp["warnings"] or []) if "RESURRECTION RECONCILE KEPT" in w]
+    assert len(kept) == 1 and "g-904-01" in kept[0]
+    live = _read_jsonl(world / "aspirations.jsonl")
+    assert [a["id"] for a in live] == ["asp-904"], "work since the row keeps the aspiration live"
+    by_id = {g["id"]: g for g in live[0]["goals"]}
+    assert by_id["g-904-01"]["recurring"] is True and by_id["g-904-01"]["status"] == "pending"
+    assert by_id["g-904-02"]["status"] == "skipped"

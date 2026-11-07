@@ -299,6 +299,13 @@ _SNAPSHOT_BLACKLIST = {
         # change does not touch, and silently altering their snapshot behaviour is
         # a wider blast radius than the defect being fixed.
         "telemetry/zakpod1-health-events.jsonl",
+        # : the per-box, per-month changelog sinks, added in the change
+        # that creates them. Same argument as capture-evictions-archive below: only
+        # a rotation writes a sink, by appending, so the live file is a strict
+        # SUPERSET of every snapshot of it and restoring one could only LOSE rows.
+        # A directory prefix, not the bare "telemetry/" refused above: nothing else
+        # lives under it. No .history subtree to delete (the sinks are new).
+        "telemetry/changelog/",
     ),
     "meta": (
         "gate-firings.jsonl",   # append-only gate-decision audit log (file IS the history)

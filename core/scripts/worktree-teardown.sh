@@ -123,8 +123,34 @@ fi
 OWNER="${OWNER:-$PROJECT_ROOT}"
 _say "[worktree-teardown] owning repo: $OWNER"
 
+# 2c. Take each directory link out of the worktree by itself (). On
+# Windows `git worktree remove` deletes what a junction inside the worktree points
+# at (measured: rc=0, target left empty), and an ignored node_modules link does not
+# even need --force. rmdir with no /s takes only the link. A link that will not go,
+# or a listing that fails, stops the teardown here, before git can reach through it.
+# POSIX git removes a symlink without following it, so this is Windows only.
+_remove_dir_links() {
+    local links link
+    links="$(find "$WORKTREE" -name .git -prune -o -type l -print)" || {
+        echo "[worktree-teardown] ERROR: could not list links, worktree left in place: $WORKTREE" >&2
+        exit 1
+    }
+    while IFS= read -r link; do
+        [ -d "$link" ] || continue
+        _say "[worktree-teardown] removing link, keeping its target: $link"
+        MSYS_NO_PATHCONV=1 cmd /c rmdir "$(cygpath -w "$link")" </dev/null >/dev/null 2>&1
+        if [ -L "$link" ] || [ -e "$link" ]; then
+            echo "[worktree-teardown] ERROR: could not remove link, worktree left in place: $link" >&2
+            exit 1
+        fi
+    done <<< "$links"
+}
+case "${OSTYPE:-}" in
+    msys*|cygwin*) [ -d "$WORKTREE" ] && _remove_dir_links ;;
+esac
+
 # 3. Remove the worktree via git (run from the owning repo).
-git_args=(worktree remove "$WORKTREE")
+git_args=(-c core.longpaths=true worktree remove "$WORKTREE")
 [ "$FORCE" = "1" ] && git_args+=(--force)
 rm_ok=0
 if git -C "$OWNER" "${git_args[@]}" 2>&1; then

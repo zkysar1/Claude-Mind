@@ -65,8 +65,10 @@ source "$CORE_ROOT/scripts/_runtime.sh"
 # the stage on the record the daemon wrote, so any other add records nothing.
 _calibration_capture() {
     case "$RESPONSE" in *'"tests_node"'*) ;; *) return 0;; esac
+    local root="$PROJECT_ROOT"
+    if command -v cygpath >/dev/null 2>&1; then root="$(cygpath -m "$root")"; fi
     # shellcheck disable=SC2086
-    printf '%s' "$RESPONSE" | PROJECT_ROOT="$PROJECT_ROOT" $(rt_python_launcher) -c "
+    printf '%s' "$RESPONSE" | PROJECT_ROOT="$root" $(rt_python_launcher) -c "
 import os, sys
 sys.path.insert(0, os.path.join(os.environ['PROJECT_ROOT'], 'core', 'scripts'))
 from _confidence_ledger import capture_resolution_response

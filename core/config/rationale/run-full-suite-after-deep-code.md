@@ -63,6 +63,21 @@ populated key, so the suite was green; CI does not, so CI would have been red.
 The regression broke 6 tests and was caught minutes later by an unrelated spark
 (83d9c8f), not by the rule.
 
+Second measurement (g-374-1192, 2026-11-06; the box identity is in the g-374-1192 row
+of `world/readings/run-full-suite-baselines.md`): the independent review of PR 822
+re-ran the full Gradle suite with
+`OPENAI_API_KEY` and `GROQ_API_KEY` removed from the child environment, using the
+rule's own example, a bare `./gradlew test --no-daemon`, straight after a run with
+the keys present. It printed `BUILD SUCCESSFUL in 21s` and `7 up-to-date` with
+rc 0: Gradle does not count the environment as a task input, so `:test` was
+skipped and the run said nothing about the environment axis, exactly as green as a
+real pass. The example became `./gradlew cleanTest test --no-daemon`: 5m 18s,
+7,430 tests, 0 failures, 0 errors, 1 skipped over 1,036 result files. The existing
+guards (guard-2621, guard-3933, rb-100099) cover the up-to-date skip in general;
+none connected it to the one run this axis asks for, which is the run most likely
+to follow an identical-input run. The no-op log and the other run logs are named
+in that ledger row.
+
 ## Why there are two tiers (g-115-9602, 2026-09-10)
 
 The rule never said the only way to pay is the ~187-minute full run, and that

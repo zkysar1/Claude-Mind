@@ -273,13 +273,27 @@ def _tokens(node):
 
 
 def _names_change(node, spelled):
-    """(changed file, spelling) for the first changed file `node` names."""
+    """(changed file, spelling) for the first changed file `node` names. Only a
+    Python module is reached through its bare stem. Nothing imports a config or a
+    script by name, so any other file needs a string carrying its own file name,
+    or its stem as a whole path segment, which is how a test building the path at
+    run time spells it."""
     idents, strings = _tokens(node)
     for changed, names, stem in spelled:
+        spelled_stem = sorted({stem, stem.replace("_", "-")})
+        if not changed.endswith(".py"):
+            own = Path(changed).name
+            for s in strings:
+                if own in s:
+                    return changed, own
+                segments = re.split(r"[/\\]", s)
+                for form in spelled_stem:
+                    if form in segments:
+                        return changed, form
+            continue
         if stem in idents:
             return changed, stem
-        forms = [(f, re.compile(r"\b" + re.escape(f) + r"\b"))
-                 for f in sorted({stem, stem.replace("_", "-")})]
+        forms = [(f, re.compile(r"\b" + re.escape(f) + r"\b")) for f in spelled_stem]
         for s in strings:
             for name in sorted(names):
                 if name in s:
@@ -613,7 +627,7 @@ def build_base_tree(root: Path, base: str, conf: Path | None,
         remove_base_tree(root, tree)
         raise
     if r.returncode != 0:
-        shutil.rmtree(parent, ignore_errors=True)
+        _rmtree_long(parent)
         raise TriageError(f"git worktree add failed ({r.stderr.strip()[:200]})")
     try:
         if conf is not None and conf.is_file():
@@ -656,15 +670,22 @@ def overlay_change(root: Path, tree: Path, files) -> None:
             raise TriageError(f"the copy does not hold the change to {rel}")
 
 
+def _rmtree_long(path: Path) -> None:
+    """shutil.rmtree past 260 characters. The extended-length root reaches every
+    child: a plain root fails silently on the first long one (guard-507)."""
+    shutil.rmtree("\\\\?\\" + str(path) if os.name == "nt" else path, ignore_errors=True)
+
+
 def remove_base_tree(root: Path, tree: Path) -> None:
     """Take the copy down. Each step runs whatever the one before it did (git can
     time out and the directory still has to go), and a copy that is still there
     afterwards is said so on stderr: nothing else would ever notice the leak."""
     try:
-        _git(root, "worktree", "remove", "--force", str(tree), timeout=600)
+        _git(root, "-c", "core.longpaths=true", "worktree", "remove", "--force", str(tree),
+             timeout=600)
     except (subprocess.SubprocessError, OSError):
         pass  # the directory goes next either way, and prune drops what git still lists
-    shutil.rmtree(tree.parent, ignore_errors=True)
+    _rmtree_long(tree.parent)
     try:
         _git(root, "worktree", "prune")
     except (subprocess.SubprocessError, OSError):

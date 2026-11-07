@@ -20,6 +20,9 @@
 # Measured 2026-09-06 (alpha, desktop-host): `dirname` 172-752 ms and `pwd`
 # 131-169 ms here, and this pair was evaluated TWICE per wrapper by 11 wrappers
 # on EVERY Bash tool call.
+# : leave before _paths.sh when the raw payload names neither checkout nor restore (the body's own first scope test).
+# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'checkout|restore'; then exit 0; fi
 _HOOK_DIR="${0%/*}"
 case "$_HOOK_DIR" in
     /*|[A-Za-z]:/*) : ;;

@@ -33,6 +33,9 @@ except ImportError:  # pragma: no cover
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WM_PY = REPO_ROOT / "core" / "scripts" / "wm.py"
 
+sys.path.insert(0, str(REPO_ROOT / "core" / "scripts" / "tests"))
+from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash")
+
 
 # ---------------------------------------------------------------------------
 # HTTP helpers
@@ -213,9 +216,6 @@ def test_wrapper_extractor_parses_a_REAL_daemon_response(running_daemon):
     the production wrapper and runs it on the production response (guard-920 —
     replicate the literal production shape, not the contract-ideal one).
     """
-    sys.path.insert(0, str(REPO_ROOT / "core" / "scripts" / "tests"))
-    from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash")
-
     _, port = running_daemon
     status, body = _post(port, "/v1/wm/append", {"slot": "known_blockers"},
                          json.dumps({"id": "blk-extractor"}))
@@ -822,7 +822,7 @@ def test_wrapper_surfaces_eviction_on_stderr(running_daemon):
     env["RT_DIR"] = str(project_root / "mind_api" / "state")
     env["MIND_AGENT"] = "alpha"
     proc = subprocess.run(
-        ["bash", str(WM_APPEND_SH), "known_blockers"],
+        [BASH, WM_APPEND_SH.as_posix(), "known_blockers"],
         input=json.dumps({"id": "wrapper-probe", "reason": "destroyed"}),
         text=True, env=env, cwd=str(REPO_ROOT), capture_output=True, timeout=60,
     )
@@ -893,7 +893,7 @@ def test_wrapper_stays_silent_on_an_ordinary_append(running_daemon):
     env["RT_DIR"] = str(project_root / "mind_api" / "state")
     env["MIND_AGENT"] = "alpha"
     proc = subprocess.run(
-        ["bash", str(WM_APPEND_SH), "known_blockers"],
+        [BASH, WM_APPEND_SH.as_posix(), "known_blockers"],
         input=json.dumps({"id": "quiet-probe", "reason": "fits"}),
         text=True, env=env, cwd=str(REPO_ROOT), capture_output=True, timeout=60,
     )

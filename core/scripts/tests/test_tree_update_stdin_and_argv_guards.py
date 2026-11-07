@@ -167,7 +167,7 @@ def test_argv_reject_precedes_the_stdin_read():
     """
     txt = TREE_UPDATE.read_text(encoding="utf-8")
     reject = txt.find("is not a recognized argument for this script")
-    m = re.search(r"^\s+IFS= read -r -t 2 _first_chunk", txt, re.M)
+    m = re.search(r"^\s+IFS= read -r -N1 -t 2 _first_char", txt, re.M)
     assert reject != -1, "argv reject branch missing"
     assert m is not None, "bounded stdin read missing"
     assert reject < m.start(), "argv reject appears AFTER the stdin read — it cannot prevent the hang"

@@ -196,6 +196,37 @@ if [ -z "$HOOK_AGENT" ]; then
     # has the evidence within one hook fire instead of waiting for 100%
     # of agents to silently stop.
     if [ -z "$HOOK_AGENT" ]; then
+        # START-UNBOUND HOLD (). A worker Body whose /start turn ends
+        # before its binding write lands here, and nothing below can hold it
+        # again: it stops after every turn. Hold such a session at most twice,
+        # counted from this log, when start_unbound_hold.py names the agent its
+        # newest /start was for. That helper reads only the Stop input and the
+        # transcript, so it works with no binding (rb-8708), and it answers only
+        # for a Stop input that carries `iterations`, which Claude Code's lacks:
+        # an interactive terminal keeps the plain ALLOW below. The reason names
+        # no skill call, so the harness does not deliver a skill body with it.
+        _SU_AGENT=""
+        case "$STDIN_JSON" in
+            *'"iterations"'*)
+                if [ -n "$PY" ]; then
+                    _SU_AGENT="$(printf '%s' "$STDIN_JSON" | $PY "$CORE_ROOT/scripts/start_unbound_hold.py" 2>>"$LOG" || true)"
+                    _SU_AGENT="${_SU_AGENT#hold }"
+                    case "$_SU_AGENT" in ''|*[!a-z0-9-]*) _SU_AGENT="" ;; esac
+                fi ;;
+        esac
+        if [ -n "$_SU_AGENT" ] && [ -d "$(agent_dir "$_SU_AGENT")" ]; then
+            _SU_N=$(grep -cF "BLOCK gate=start-unbound sid=$HOOK_SID " "$LOG" 2>/dev/null || true)
+            case "$_SU_N" in ''|*[!0-9]*) _SU_N=0 ;; esac
+            if [ "$_SU_N" -lt 2 ]; then
+                _SU_N=$((_SU_N + 1))
+                echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=start-unbound sid=$HOOK_SID agent=$_SU_AGENT hold=$_SU_N" >> "$LOG" 2>/dev/null || true
+                printf '{"decision": "block", "reason": "%s"}\n' \
+                    "START NOT FINISHED (g-375-223): this session ran /start $_SU_AGENT and is not bound: it has no binding.yaml under agents/$_SU_AGENT/sessions/. No stop hook holds an unbound session, so a worker Body stops here for good. If /start displayed a refusal or a HALT, that stop is deliberate: end the turn again. Otherwise continue /start from the step it stopped at, with tool calls, not a text reply. On a worker Body the whole worker branch is ONE Bash call with a 600000 ms timeout: bash core/scripts/start-join-worker.sh --agent $_SU_AGENT; echo JOIN_RC=\$? and then, after JOIN_RC=0, load the worker-loop skill. Hold $_SU_N of 2."
+                unset _LIVE_SIDS _RSF _RSID _RAGENT _SU_AGENT _SU_N
+                exit 0
+            fi
+        fi
+        unset _SU_AGENT _SU_N
         if [ -n "$_LIVE_SIDS" ]; then
             echo "$(date +%Y-%m-%dT%H:%M:%S) ALLOW gate=no-agent-RESOLUTION_GAP sid=$HOOK_SID live_sids=$_LIVE_SIDS" >> "$LOG" 2>/dev/null || true
         else
@@ -230,7 +261,7 @@ _T_AFTER_INSIGHTS=$(date +%s%3N)
 # (assistant/reader) which emit no other liveness signal aren't deleted by
 # the helper below. See cleanup-stale-bindings.sh OBSERVER-MODE NOTE.
 touch -c "$PROJECT_ROOT/.active-agent-$HOOK_SID" 2>/dev/null || true
-CLEANUP_STALE_CALLER=stop-hook.sh CLEANUP_STALE_CALLER_SID="$HOOK_SID" bash "$CORE_ROOT/scripts/cleanup-stale-bindings.sh" 2>/dev/null || true
+CLEANUP_STALE_GATED=1 CLEANUP_STALE_CALLER=stop-hook.sh CLEANUP_STALE_CALLER_SID="$HOOK_SID" bash "$CORE_ROOT/scripts/cleanup-stale-bindings.sh" 2>/dev/null || true
 rm -f "$PROJECT_ROOT/.stop-hook-stdin.json"
 _T_AFTER_HOUSEKEEPING=$(date +%s%3N)
 
@@ -639,7 +670,7 @@ print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/
                 _WN_CTX="$(printf '%s' "$_WN_CTX" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' || true)"
             fi
             if [ "$_WN_RAIL" = "continue" ]; then
-                _WN_REASON="Worker Body turn ended on a text reply instead of a tool call. That is not a stop, and it is not a reason to start the pass over: carry on from the exact step you were on, and make your next action a tool call. Mid-unit (you hold a claimed goal): take that unit's next step. Unit just closed or released: begin the next pass by loading the worker-loop skill, never the reducer's aspirations loop. Do NOT write a text summary first; this loop never gives a final answer."
+                _WN_REASON="Worker Body turn ended on a text reply instead of a tool call. That is not a stop, and it is not a reason to start the pass over: carry on from the exact step you were on, and make your next action a tool call that does the work; an echo is not a step. Mid-unit (you hold a claimed goal): take that unit's next step, or if it has none you can take, release the claim and begin the next pass. Unit just closed or released: begin the next pass by loading the worker-loop skill, never the reducer's aspirations loop. Do NOT write a text summary first; this loop never gives a final answer."
             else
                 _WN_REASON="Worker Body turn ended without a Skill(worker-loop) re-entry (a text summary or autocompact terminated the turn). Your FIRST action MUST be: Skill('worker-loop') — NOT Skill('aspirations'), which is the REDUCER-only re-entry (guard-517/guard-463). Do NOT emit a text summary first. No eligible goal is NOT a close: worker-loop Phase 1 PARKS this Body (resumable). The ONLY close is an EXPIRED park, which Phase 1 takes itself."
             fi
@@ -768,6 +799,68 @@ if [ -f "$HOOK_AGENT_DIR/session/stop-target-mode" ] \
     esac
     unset _SU_OUT _SU_VERDICT _SU_PAYLOAD
 fi
+
+# --- Gate 0-start: hold a BOUND /start whose turn ended before its join () ---
+# THE GAP. The start-unbound hold (, on the no-agent branch above) covers a
+# /start whose turn ends BEFORE the binding write. The next window was open: the binding
+# is written, so the agent resolves, but the turn ends before start-join-worker.sh forks
+# the per-Body WM and writes the manifest. A cross-box worker has no running-session-id
+# by design, so Gate 0 below ALLOWs gate=no-runner and nothing holds the session again.
+# Replayed over the zc fleet's hook logs 2026-10-30..11-06: 32 sessions logged that ALLOW
+# before they ever reached the worker branch. On the 6 whose manifests survive, the join
+# came 7 to 15 min after it (5) and 4 h 28 min after it (1).
+#
+# WHY HERE. Below Gate 0-pre and Gate 0-stop, so a demoted runner's yank reversal and an
+# unfinished graceful stop are never pre-empted; above both of Gate 0's not-the-runner
+# exits (no runner file, or another SID's), the union the per-Body branch keys on.
+#
+# THE PREDICATE, cheapest test first, so a Claude Code turn-end pays file tests and a
+# case and spawns nothing: not the runner; no fork WM and no manifest for THIS sid (a
+# joined Body took the per-Body branch above); the Stop input carries `iterations`
+# (Claude Code's has none); the binding says mode autonomous (an observer binds reader or
+# assistant, and a legacy .active-agent binding has no binding.yaml: neither is held);
+# and start_unbound_hold.py names THIS agent as the target of the session's newest slash
+# command, a /start within the hour. Held at most twice per session, counted from this
+# log, so a /start that refused or HALTed on purpose is released at the third turn-end.
+# The reason names no skill call (see start-unbound). FAIL-OPEN: any miss falls through
+# to Gate 0 unchanged.
+#
+# THE SELF-NAMED RUNNER FILE (). /start's runner triple-write runs BEFORE its
+# acquire and names THIS sid, and only start-join-worker.sh's CW-pre deletes it on a
+# join-as-worker verdict, so a turn that ended in between read as the runner here and fell
+# to Gate 1's not-running ALLOW (a fleet box, 2026-11-07 07:11:48). Such a session is held too
+# unless agent-state reads RUNNING, which a real reducer sets right after its proceed
+# verdict; that one state read runs only after every cheaper test above it has passed.
+_SB_SELF=""
+[ -n "$RUNNER_SID" ] && [ "$RUNNER_SID" = "$HOOK_SID" ] && _SB_SELF=1
+if { [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNER_SID" ]; } || [ -n "$_SB_SELF" ]; } \
+   && [ -n "$PY" ] \
+   && [ ! -f "$HOOK_AGENT_DIR/sessions/$HOOK_SID/working-memory.yaml" ] \
+   && [ ! -f "$HOOK_AGENT_DIR/sessions/$HOOK_SID/body-manifest.yaml" ]; then
+    case "$STDIN_JSON" in
+        *'"iterations"'*)
+            if grep -Eq "^mode: '?autonomous'?[[:space:]]*$" "$HOOK_AGENT_DIR/sessions/$HOOK_SID/binding.yaml" 2>/dev/null; then
+                _SB_HELD=""
+                if [ -z "$_SB_SELF" ] || [ "$(MIND_AGENT="$HOOK_AGENT" bash "$CORE_ROOT/scripts/session-state-get.sh" 2>/dev/null || true)" != "RUNNING" ]; then
+                    _SB_HELD="$(printf '%s' "$STDIN_JSON" | $PY "$CORE_ROOT/scripts/start_unbound_hold.py" 2>>"$LOG" || true)"
+                fi
+                if [ "$_SB_HELD" = "hold $HOOK_AGENT" ]; then
+                    _SB_N=$(grep -cF "BLOCK gate=start-bound sid=$HOOK_SID " "$LOG" 2>/dev/null || true)
+                    case "$_SB_N" in ''|*[!0-9]*) _SB_N=0 ;; esac
+                    if [ "$_SB_N" -lt 2 ]; then
+                        _SB_N=$((_SB_N + 1))
+                        echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=start-bound sid=$HOOK_SID agent=$HOOK_AGENT hold=$_SB_N" >> "$LOG" 2>/dev/null || true
+                        printf '{"decision": "block", "reason": "%s"}\n' \
+                            "START NOT FINISHED (g-375-253): this session ran /start $HOOK_AGENT and is bound (mode autonomous), but it is not a RUNNING reducer and has not joined as a worker: its session dir under agents/$HOOK_AGENT/sessions/ has no working-memory.yaml and no body-manifest.yaml. Nothing holds such a session after this, so a worker Body stops here for good. If /start displayed a refusal or a HALT, that stop is deliberate: end the turn again. Otherwise continue /start from the step it stopped at, with tool calls, not a text reply. On a worker Body the whole worker branch is ONE Bash call with a 600000 ms timeout: bash core/scripts/start-join-worker.sh --agent $HOOK_AGENT; echo JOIN_RC=\$? and then, after JOIN_RC=0, load the worker-loop skill. Hold $_SB_N of 2."
+                        unset _SB_HELD _SB_N
+                        exit 0
+                    fi
+                fi
+            fi ;;
+    esac
+    unset _SB_HELD _SB_N
+fi
+unset _SB_SELF
 
 # --- Gate 0: Session identity — only block the runner session ---
 # Behaviour UNCHANGED; it simply now runs AFTER the per-Body branch above, so a

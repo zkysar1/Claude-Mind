@@ -93,6 +93,14 @@ def test_discover_changed_filters_to_source_files(mod, monkeypatch):
     assert got == ["core/scripts/foo.py", "mind_api/src/bar.py"]
 
 
+def test_discover_changed_keeps_a_git_hook(mod, monkeypatch):
+    monkeypatch.setattr(mod, "_git", lambda args: (
+        " M core/githooks/pre-push\n"
+        " M core/githooks.md\n"                     # beside the directory, not in it
+    ))
+    assert mod.discover_changed(None) == ["core/githooks/pre-push"]
+
+
 def test_discover_changed_handles_renames(mod, monkeypatch):
     monkeypatch.setattr(mod, "_git", lambda args: "R  core/scripts/old.py -> core/scripts/new.py\n")
     assert mod.discover_changed(None) == ["core/scripts/new.py"]
@@ -244,6 +252,33 @@ def test_a_real_source_file_is_not_dropped_positive_control():
     assert payload["dropped_count"] == 0, (
         "a valid source path must never be reported as dropped")
     assert payload["changed_count"] == 1
+    assert payload["dropped_inputs"] == []
+
+
+def test_a_git_hook_selects_the_tests_that_name_it():
+    """: a hook has no suffix and sits outside the source roots, so it was
+    dropped, the tier read INCONCLUSIVE, and every hook change owed the full suite."""
+    import json
+    hook = "core/githooks/post-merge"
+    r = _run_cli("--changed", hook, "--list-only", "--json")
+    assert r.returncode == 0, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["changed_files"] == [hook]
+    assert payload["dropped_inputs"] == []
+    assert payload["unmapped_files"] == []
+    assert "test_githooks_linked_worktree_skip.py" in {Path(p).name for p in payload["selected"]}
+
+
+def test_a_git_hook_no_test_names_stays_inconclusive():
+    """Generated, because the map is textual: a literal name would match this file."""
+    import json
+    import uuid
+    hook = f"core/githooks/zz-{uuid.uuid4().hex}"
+    r = _run_cli("--changed", hook, "--list-only", "--json")
+    assert r.returncode == 2, r.stdout + r.stderr
+    payload = json.loads(r.stdout)
+    assert payload["verdict"] == "INCONCLUSIVE"
+    assert payload["unmapped_files"] == [hook]
     assert payload["dropped_inputs"] == []
 
 

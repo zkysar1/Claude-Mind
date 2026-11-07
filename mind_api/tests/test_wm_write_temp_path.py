@@ -34,6 +34,7 @@ a neutral one keeps this test provably independent of the live working memory.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from pathlib import Path
@@ -46,6 +47,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from mind_api.src.endpoints import wm_write  # noqa: E402
+from storage_backend import ReplaceOutcome  # noqa: E402
 
 TARGET_NAME = "wm-under-test.yaml"
 
@@ -53,26 +55,34 @@ TARGET_NAME = "wm-under-test.yaml"
 def _observed_temp_paths(target: Path, n: int):
     """Run n concurrent _write_wm calls, returning the temp path each used.
 
-    Instruments the PUBLISH step (``Path.replace``), not the open. That is what
+    Instruments the PUBLISH step (``os.replace``), not the open. That is what
     makes the probe implementation-agnostic: the pre-fix code opens its temp with
     ``builtins.open`` and the fixed code with ``os.fdopen(mkstemp())``, but both
-    end at ``tmp.replace(target)``. Patching ``open`` would have measured only the
-    old implementation and reported zero temps for the new one — which reads
-    exactly like the test failing to reproduce.
+    end at ``os.replace``, which ``Path.replace`` calls too. Patching ``open`` would
+    have measured only the old implementation and reported zero temps for the new
+    one — which reads exactly like the test failing to reproduce.
     """
-    real_replace = Path.replace
+    real_replace = os.replace
     seen: list[Path] = []
     seen_lock = threading.Lock()
+    arrived: set[int] = set()
     barrier = threading.Barrier(n, timeout=20)
 
-    def tracking_replace(self, dst):
+    def tracking_replace(src, dst):
         if str(dst) == str(target):
+            # A refused publish retries through here (), so one writer
+            # counts once and waits at the barrier once.
+            writer_id = threading.get_ident()
             with seen_lock:
-                seen.append(Path(self))
-            # Every writer has finished its temp and none has published. If the
-            # name is shared, all n temps are ONE inode at this instant.
-            barrier.wait()
-        return real_replace(self, dst)
+                first = writer_id not in arrived
+                arrived.add(writer_id)
+                if first:
+                    seen.append(Path(src))
+            if first:
+                # Every writer has finished its temp and none has published. If
+                # the name is shared, all n temps are ONE inode at this instant.
+                barrier.wait()
+        return real_replace(src, dst)
 
     errors: list[BaseException] = []
 
@@ -84,7 +94,7 @@ def _observed_temp_paths(target: Path, n: int):
 
     monkey = pytest.MonkeyPatch()
     try:
-        monkey.setattr(Path, "replace", tracking_replace)
+        monkey.setattr(os, "replace", tracking_replace)
         threads = [threading.Thread(target=writer, args=(i,)) for i in range(n)]
         for t in threads:
             t.start()
@@ -160,20 +170,20 @@ def test_daemon_fsync_before_replace_is_preserved(tmp_path):
     events: list[str] = []
 
     real_fsync = os_mod.fsync
-    real_replace = Path.replace
+    real_replace = os_mod.replace
 
     def tracking_fsync(fd):
         events.append("fsync")
         return real_fsync(fd)
 
-    def tracking_replace(self, dst):
+    def tracking_replace(src, dst):
         events.append("replace")
-        return real_replace(self, dst)
+        return real_replace(src, dst)
 
     monkey = pytest.MonkeyPatch()
     try:
         monkey.setattr(os_mod, "fsync", tracking_fsync)
-        monkey.setattr(Path, "replace", tracking_replace)
+        monkey.setattr(os_mod, "replace", tracking_replace)
         wm_write._write_wm(target, {"a": 1})
     finally:
         monkey.undo()
@@ -220,6 +230,8 @@ def test_daemon_preserves_an_existing_targets_mode(tmp_path):
     """A rewrite must not silently widen or narrow an existing file's mode."""
     import stat as stat_mod
 
+    if os.name == "nt":
+        pytest.skip("NTFS keeps no POSIX mode bits, so 0o640 cannot be set or read back here")
     target = tmp_path / TARGET_NAME
     wm_write._write_wm(target, {"a": 1})
     target.chmod(0o640)
@@ -229,3 +241,36 @@ def test_daemon_preserves_an_existing_targets_mode(tmp_path):
         f"_write_wm changed an existing target's mode to {oct(mode)}; it must "
         "copy the mode it found (0o640)"
     )
+
+
+def test_a_reader_holding_the_target_delays_the_publish_and_does_not_fail_it(tmp_path):
+    """On Windows os.replace refuses while any handle holds the target, and a reader
+    takes no lock, so a bare replace lost the write (g-115-12138: 41 of 60 publishes
+    with one reader looping). POSIX never refuses, so there this pins only the result.
+    """
+    target = tmp_path / TARGET_NAME
+    wm_write._write_wm(target, {"a": 1})
+
+    reader = open(target, "rb")
+    threading.Timer(0.3, reader.close).start()
+    try:
+        wm_write._write_wm(target, {"a": 2})
+    finally:
+        reader.close()
+
+    assert yaml.safe_load(target.read_text(encoding="utf-8")) == {"a": 2}
+
+
+def test_a_publish_that_runs_out_of_retries_raises_and_leaves_no_temp(tmp_path, monkeypatch):
+    """Running out must fail loudly: the target stays whole and no temp is left."""
+    target = tmp_path / TARGET_NAME
+    wm_write._write_wm(target, {"a": 1})
+    held = PermissionError(13, "held")
+    monkeypatch.setattr(wm_write, "replace_with_retry",
+                        lambda src, dst, **kw: ReplaceOutcome(False, 10, 0, held))
+
+    with pytest.raises(PermissionError):
+        wm_write._write_wm(target, {"a": 2})
+
+    assert yaml.safe_load(target.read_text(encoding="utf-8")) == {"a": 1}
+    assert [p.name for p in tmp_path.iterdir()] == [target.name]

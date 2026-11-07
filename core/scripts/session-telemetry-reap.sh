@@ -11,8 +11,8 @@
 #
 # Invoked by the  recurring maintenance goal (~24h interval), NOT from
 # any hook hot path: a full telemetry-tree scan is too heavy for
-# cleanup-stale-bindings.sh (IRREDUCIBLY LOCAL, runs every turn-end +
-# SessionStart). Running it from the recurring goal also guarantees the live
+# cleanup-stale-bindings.sh (IRREDUCIBLY LOCAL, runs from the hooks at most
+# once per 15 min). Running it from the recurring goal also guarantees the live
 # runner's own record is heartbeat-fresh at firing time (the loop ticks the
 # heartbeat in Phase -0.5 of the same iteration), so the reaper can never
 # clobber the agent that is running it. reap_stale_active is total, idempotent,

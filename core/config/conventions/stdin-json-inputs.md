@@ -50,7 +50,7 @@ close the other (guard-3393):
 | Door | Trigger | The only fix |
 |---|---|---|
 | **Flag door** | Caller passes field-shaped flags (`guardrails-add.sh --rule "..."`) instead of a JSON body. The arg loop's `*) shift;;` discards them, then `BODY="$(cat)"` runs with nothing piped. | An **argv-shape reject** in the `case` block. Never touches stdin, so it is safe for hook-wired scripts. |
-| **Idle-stdin door** | stdin is open but never delivers EOF — a backgrounded task inherits a live descriptor. Argv is irrelevant. | A **bounded probe**: `IFS= read -r -t 2 first_chunk`, then degrade with a loud stderr note when the body is optional (the g-115-2291 guard), or **refuse with exit 2** when the body IS the record (the store-writers, via `core/scripts/_stdin_body.sh`, g-115-4765). |
+| **Idle-stdin door** | stdin is open but never delivers EOF — a backgrounded task inherits a live descriptor. Argv is irrelevant. | A **bounded probe** of one character, `IFS= read -r -N1 -t 2 first_char` (never the first line: `-t` bounds the whole read, g-115-12943), then degrade with a loud stderr note when the body is optional (the g-115-2291 guard), or **refuse with exit 2** when the body IS the record (the store-writers, via `core/scripts/_stdin_body.sh`, g-115-4765). |
 
 A no-flag call into a wedged stdin passes the flag guard untouched.
 

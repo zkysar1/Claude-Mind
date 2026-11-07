@@ -14,6 +14,9 @@ it. Every script it calls is a stand-in in a tmp SCRIPT_DIR that appends its arg
 call log, so the tests can assert both what was called and what was NOT: a close that
 reached any status writer would show up in that log. The last tests pin the wiring the
 extraction cannot see (the hook position inside do_verify) and the recovery trap.
+The harness sets SUMMARY itself, so it never runs the --summary-file read: the CRLF case
+for that read is in test_verify_summary_to_outcome_note.py (g-115-13733). summary.txt is
+written as bytes so that Windows feeds these tests the bytes Linux does.
 
 MUTATION PROOF (guard-4166), measured 2026-10-28, 9 mutants, 9 killed, each by the tests named
 and the unmutated file green first:
@@ -76,7 +79,7 @@ def _run(tmp_path: Path, *, summary: str = SUMMARY, pre: str = OPEN_CLAIMED, pos
          rcs: "dict | None" = None, role: str = "", outcome: str = "deep"):
     """Source the real function with the record probe stubbed; return (rc, out, err, calls)."""
     scripts = _scripts(tmp_path, rcs or {})
-    (tmp_path / "summary.txt").write_text(summary, encoding="utf-8")
+    (tmp_path / "summary.txt").write_bytes(summary.encode("utf-8"))
     (tmp_path / "pre.txt").write_text(pre, encoding="utf-8")
     (tmp_path / "post.txt").write_text(post, encoding="utf-8")
     t = tmp_path.as_posix()

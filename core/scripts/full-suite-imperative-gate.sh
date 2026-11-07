@@ -22,6 +22,10 @@
 # JSON. Empty stdout + exit 0 = "approve with no mutation" per Claude Code's
 # PreToolUse hook contract.
 
+# : leave before _paths.sh when the raw payload lacks a runner head: pytest, run-full-suite or gradlew (the only heads matched_families recognises).
+# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'pytest|run-full-suite|gradlew'; then exit 0; fi
+
 # Resolve this script's dir ONCE. The harness invokes hooks via
 # $CLAUDE_PROJECT_DIR, so "$0" is absolute and the parameter expansion below
 # costs ZERO subprocesses. The cd+pwd fallback is kept verbatim for a relative

@@ -17,6 +17,10 @@
 # JSON. Empty stdout + exit 0 = "approve with no mutation" per Claude Code's
 # PreToolUse hook contract. NEVER propagate the python rc (guard-591).
 
+# : leave before _paths.sh when the raw payload lacks sed, awk or head (every _LINE_RANGE_SLICE alternative names one).
+# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'sed|awk|head'; then exit 0; fi
+
 # Resolve this script's dir ONCE. The harness invokes hooks via
 # $CLAUDE_PROJECT_DIR, so "$0" is absolute and the parameter expansion below
 # costs ZERO subprocesses. The cd+pwd fallback is kept verbatim for a relative

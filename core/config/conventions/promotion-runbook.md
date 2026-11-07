@@ -173,6 +173,24 @@ plus the release commit; say so in the release summary. (The v2.12.101 cut stopp
 at 95% and restarted it after the gap grew; this classification is the step that decides whether
 a restart is owed.)
 
+**The scoped selection cannot see a repo-census test, so run the rest of the population before the cut (v2.12.114, 2026-11-07).**
+`run-scoped-suite.sh --since <tag>` selects a test only when the test names a changed file, and it drops `.md` and
+test files from the changed set (a gap of two SKILL.md files, two tests and one script printed `changed_count 1`).
+A census test, whose subject is the live tree (a glob, AST or `ls-files` audit over `core/scripts`, `mind_api/src`
+or a convention table), names none, so a NEW file in a scanned directory reddens it and no scoped leg runs it
+(guard-7862). The v2.12.114 candidate carried two, both red in the plain dev shape: `stale-jobs-scan.py` (new) globs
+`agents_root()` and was missing from the derived block of `agent-dir-resolution.md`
+(`test_cross_agent_glob_audit::test_live_repo_is_clean`), and `provision-py-launcher.sh` (new) had a bare `shift 2`
+that hangs when `--target` is last (`test_shift2_argv_hang`; rc=124 before the fix). Four fixes earlier the scoped
+legs had already been made candidate-clean, and both were still there. So after the scoped legs run every test file
+not yet run, in the deployment shape at the tested ref, as parallel detached legs with separate `--out` dirs: the
+1040 files left at v2.12.114 took about 12 minutes of wall clock in three concurrent legs. guard-7862 carries the
+enumeration of the census subset (307 files, 13 minutes), which selects both tests above. Then A/B every red at the
+previous tag as above (v2.12.114: candidate-solo and tag-solo read the same ids, core 31, mind_api 112, gates 5, and
+three pytest-invisible files red at both). Two traps: a `deployment-shaped-run.py` call whose named files are all
+`.sh` hands pytest no file argument, so pytest runs the whole testpath set (name one pytest file present at both refs
+beside them); and `pkill -f <name>` matches the shell command line that carries the name (kill by PID).
+
 **Rehearse the plant's confidentiality scan before the release number is spent (v2.12.108, 2026-11-02).**
 The scan is `seed-transplant.sh` Step 12.4 and it runs only under `--commit`, after the cut and the push,
 so a finding refuses the hop with the version already immutable on origin: v2.12.108 stopped at exit 12 on

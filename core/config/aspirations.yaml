@@ -311,6 +311,19 @@ housekeeping_tick:
                                         # to 0 to turn it off. Only rc=1 (STALE) alerts; rc=3
                                         # (unreachable) is zero signals, not one, and never
                                         # stamps -- so the next tick retries.
+  stale_scan_interval_hours: 6          # lane F: this machine's stale-process REPORT (the
+                                        # scanner's `report`; it never kills). Gated by
+                                        # the box-local MACHINE stamp, because a recurring goal
+                                        # scans only its claimer's box. Its consumer is the
+                                        # session-start notice (sessionstart-orchestrator
+                                        # Step 2.71). NOT gated by `shadow`. 0 turns it off.
+  local_store_sweep_interval_hours: 24  # lane G: this machine's machine-local stores
+                                        # (jsonl-hygiene sweep --machine-local --apply). Gated
+                                        # by the box-local MACHINE stamp, because the recurring
+                                        # sweep is claimed once fleet-wide. It WRITES, and it is
+                                        # NOT gated by `shadow`, which ships true: this is the
+                                        # registry's own policy, archive-first or behind the
+                                        # recovery-layer gate. 0 turns it off.
 
 # --- STALE-SENTINEL CANARY () ---
 # Defense-in-depth for Cat C sentinels (bash writer + SKILL-only consumer).
@@ -2716,17 +2729,17 @@ reducer_promotion:
 # when the auto-gate's 4 conditions don't match.
 
 # --- Stale background-process scanner ---
-# The scanner is a WORLD script (`world/scripts/stale-jobs-scan.py`) — it
+# The scanner is `core/scripts/stale-jobs-scan.py` — it
 # identifies registered background jobs past their lifetime and unregistered
 # OS-level orphans matching known signatures. Kills are logged to
 # core/logs/stale-scanner-kills.jsonl.
 #
 # Process-type thresholds were the framework-specific (Processor, roblox-bridge,
 # llama-server, ssh-efs) and lived here as a leak. Moved 2026-05-18 (packaging
-# plan Phase 2.7) to `world/config/stale-scanner.yaml`. The world script reads
-# its own thresholds from there with internal hardcoded fallbacks — core no
-# longer ships the domain process names. A fresh deployment without a stale
-# scanner inherits the world script's defaults or skips the scanner entirely.
+# plan Phase 2.7) to `world/config/stale-scanner.yaml`. The engine merges that
+# overlay over its own defaults — core
+# ships no domain process names. A fresh deployment with no overlay still
+# scans, on the framework's signatures and defaults.
 
 # ------------------------------------------------------------------
 # Git-drift + host-capacity detection ( — agent-watchdog GitDriftProbe)
@@ -2742,8 +2755,13 @@ reducer_promotion:
 # — a probe's default MUST reference the source of truth, never restate it).
 # Every value has an env override for a one-off run without editing config.
 git_drift:
-  # Local commits not on origin/main. A reducer pushes every iteration, so a
-  # standing `ahead` means the shared branch is not being fed from this box.
+  # Local WORK commits not on origin/main (): non-merge commits that
+  # are not iteration-push's own pre-merge self-heal commits, so a worker box's
+  # integration merges and ledger churn never count (measured 2026-11-05 on one
+  # worker box: raw 56 = 36 merges + 20 self-heal + 0 work). A reducer pushes
+  # every iteration, so a standing `ahead` means the shared branch is not being
+  # fed from this box; a worker Body never publishes it, so there it means a
+  # carrier ref that is not landed yet.
   # 25 ~= a long single session's worth of iteration commits: high enough that
   # ordinary in-flight work never trips it, low enough to catch a fork the day
   # it starts rather than at 342. Env: GIT_DRIFT_AHEAD.

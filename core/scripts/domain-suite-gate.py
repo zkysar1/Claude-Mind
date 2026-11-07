@@ -24,8 +24,11 @@ WHAT IT DOES, in order (each step is cheap until the last):
      earlier of `started` (stamped once, at the first claim, and kept across a
      release and re-claim) and `claimed_at` (the current claim's) on the goal
      record (read through aspirations-read.sh, never the store directly), so an
-     edit made under an earlier claim still counts (g-115-14172); `--since
-     <iso>` overrides it; with neither readable the window falls back to the
+     edit made under an earlier claim still counts (g-115-14172). A RECURRING
+     goal opens at its current claim instead, since its `started` is the first
+     claim of its whole life (g-115-14290); a release logged since its last
+     achievement keeps the wide window, bounded below by that achievement.
+     `--since <iso>` overrides it; with neither readable the window falls back to the
      last 6 hours and says so (the agent queue never claims, so there that
      fallback is the normal path).
   2b. Of those files, keep only the ones THIS unit's sessions wrote (g-115-9084).
@@ -43,8 +46,11 @@ WHAT IT DOES, in order (each step is cheap until the last):
      root (where the hook records nothing) keeps the wide trigger and says why.
      A write made through Bash, or on another box, is not in the log and reads
      as someone else's: the one direction this can be wrong, said on the skip
-     line so the reader can run the suite. Why, and the measurements:
-     core/config/rationale/domain-suite-gate-own-writes.md.
+     line so the reader can run the suite. A row made before the current claim
+     is also dropped when the session's own claim record (the breadcrumbs
+     aspirations-claim.sh leaves in the execution diary) puts it on another
+     goal (g-115-14319); the log's own goal stamp is not that record. Why, and
+     the measurements: core/config/rationale/domain-suite-gate-own-writes.md.
   3. Run the domain suite: the world-provided hook
      $WORLD_PATH/scripts/run-domain-tests.sh when present (Pattern B,
      domain-hooks.md — core names the slot, the world fills it), else
@@ -64,7 +70,10 @@ WHAT IT DOES, in order (each step is cheap until the last):
      a mocked-refresh test on 2026-08-29).
   4. rc 0 → pass. rc 5 (pytest: nothing collected) → pass, noted. A timeout
      or a pytest internal/usage error (3/4) is a gate fault → fail-open with a
-     warning. rc 2 (collection error) → BLOCK, always. rc 1 (red) → the
+     warning, and the warning says what the part that ran established
+     (partial_verdict, g-115-10404): units finished, passed, failed and not
+     certified, the unit it stopped in, and which finished reds are not in the
+     baseline. rc 2 (collection error) → BLOCK, always. rc 1 (red) → the
      RATCHET: the failing set from the previous run on this box
      (world/domain-suite-baseline.json) is the baseline; the first run seeds
      it and passes; later runs block only on a red NOT in it, and a run whose
@@ -93,6 +102,7 @@ Usage:
 stdout: exactly one JSON line —
     {"gate": "domain-suite-gate", "decision": noop|pass|block|override|error,
      "reason": "...", "runner": "...", "touched": [...], "rc": N, "tail": [...]}
+    An error from a run that began adds "partial": partial_verdict's fields.
 exit:   0 on noop/pass/override/error; 1 on block.
         4 with --pre-suite-exit when the suite would run: it returns before the
         suite starts and prints and logs no verdict (g-115-13103).
@@ -101,6 +111,7 @@ exit:   0 on noop/pass/override/error; 1 on block.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import os
@@ -137,6 +148,12 @@ SLACK_SECONDS = 60
 # because the changelog does not see tool writes (; what it cannot
 # see: core/config/rationale/domain-suite-gate-own-writes.md).
 EDITS_LEDGER = "uncommitted-edits.jsonl"
+# The per-agent execution diary beside it, and the line aspirations-claim.sh writes into it at every claim (goal_id,
+# timestamp, body_sid): the one record of which goal a session was on when, which own_writes reads to tell a session's
+# writes for other units from this one's (). The literal is shared with aspirations-claim.sh (writer) and
+# stranded-claim-sweep.py CLAIM_BREADCRUMB_MARKER (reader); a test pins this copy against the writer.
+EXEC_DIARY = "execution-diary.jsonl"
+CLAIM_BREADCRUMB = b"claim-time liveness breadcrumb"
 # Wall-clock budget for the WHOLE domain suite (). The suite outgrew the
 # old 900 s: a full run took 990 s on a 20-core box at ordinary fleet load (140
 # units, load average 7 to 8, 2026-10-22), about 1,019 s on a second box
@@ -382,8 +399,9 @@ def claim_record(goal_id: str, source: str) -> dict | None:
     stated in the commit that built it (g-353-75, 109b9f2725: "noop without ...
     a code file newer than the goal's claimed_at (aspirations-read.sh;
     fallback 6h)"). The record carries `started` and `claimed_at` (the window
-    opens at the earlier of the two) and the session ids that held it (whose
-    writes `own_writes` keeps).
+    opens at the earlier of the two; a recurring goal's, at its current claim,
+    g-115-14290) and the session ids that held it (whose writes `own_writes`
+    keeps).
     """
     parts = goal_id.split("-")
     if len(parts) < 3 or parts[0] != "g":
@@ -438,7 +456,9 @@ def edits_ledger(agent: str | None) -> Path | None:
 
 
 def own_writes(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path | None,
-               project_root: Path) -> tuple[set[str] | None, str]:
+               project_root: Path, *, goal_id: str | None = None,
+               claim_start: datetime | None = None,
+               diary: Path | None = None) -> tuple[set[str] | None, str]:
     """(files under scripts_dir that this unit's sessions wrote since `since`, "") — paths relative to scripts_dir.
 
     (None, why) when the edit log cannot speak for this tree; the caller then
@@ -453,6 +473,23 @@ def own_writes(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path 
     What it cannot see, a write made through Bash instead of a Write/Edit tool
     and a write made on another box, reads as someone else's, so the answer is
     an UPPER bound on peer files (rb-12528, rb-12529).
+
+    GOAL ATTRIBUTION (g-115-14319), when `goal_id` and `claim_start` are both given.
+    One worker session runs many units, so a window opened before the current claim
+    (a goal released and re-claimed, or released since its last achievement) holds
+    that session's rows for OTHER units. The edit log's own `goal_id` cannot say
+    which: on a worker the recorder stamps the reducer's in-flight goal, or nothing.
+    The session's CLAIM record can: every claim leaves a breadcrumb in `diary`
+    (CLAIM_BREADCRUMB, with the claimant's body_sid), so the goal a session was on
+    at time t is the goal of its latest claim at or before t. A row made before the
+    current claim (less the slack) is dropped ONLY on that positive evidence, a
+    session timeline that puts it on another goal. A row counts when the closing
+    goal was the session's latest claim then (an earlier claim of the same goal, so
+    g-115-14172 holds), when the row is stamped with the closing goal, when no
+    breadcrumb of that session reaches back that far, and when the diary is
+    missing or unreadable. Since the claim every row counts. Without `goal_id` and
+    `claim_start` every row in the window counts, as before.
+    Why, and the measurement: core/config/rationale/domain-suite-gate-own-writes.md.
     """
     if not sids:
         return None, "no session id for this close"
@@ -469,6 +506,30 @@ def own_writes(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path 
     if not prefixes:
         return None, "the world's scripts sit outside the project root, where the edit log records nothing"
     cutoff = since.timestamp() - SLACK_SECONDS
+    claim_cut = claim_start.timestamp() - SLACK_SECONDS if goal_id and claim_start else None
+    timeline: dict[str, tuple[list[float], list[str]]] = {}   # sid -> (claim times, goals), time-sorted
+    if claim_cut is not None and diary is not None:
+        claims: dict[str, list[tuple[float, str]]] = {}
+        try:
+            with open(diary, "rb") as fh:
+                for raw in fh:
+                    if CLAIM_BREADCRUMB not in raw or not any(s.encode("utf-8") in raw for s in sids):
+                        continue
+                    try:
+                        crumb = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(crumb, dict):
+                        continue
+                    who, claimed, when = crumb.get("body_sid"), crumb.get("goal_id"), _parse_iso(crumb.get("timestamp"))
+                    if not isinstance(who, str) or who not in sids or not isinstance(claimed, str) or when is None:
+                        continue
+                    claims.setdefault(who, []).append((when.timestamp(), claimed))
+        except OSError:
+            claims = {}   # no diary to read is a blind spot, not evidence: every row stays
+        for sid, points in claims.items():
+            points.sort()
+            timeline[sid] = ([t for t, _ in points], [g for _, g in points])
     needles = [p.encode("utf-8") for p in prefixes]
     mine: set[str] = set()
     try:
@@ -487,6 +548,11 @@ def own_writes(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path 
                     continue
                 if isinstance(mt, bool) or not isinstance(mt, (int, float)) or mt < cutoff:
                     continue
+                if claim_cut is not None and mt < claim_cut and row.get("goal_id") != goal_id and sid in timeline:
+                    times, goals = timeline[sid]
+                    at = bisect.bisect_right(times, mt + SLACK_SECONDS) - 1
+                    if at >= 0 and goals[at] != goal_id:
+                        continue   # this session's own claim record had it on another goal then
                 for p in prefixes:
                     if f.startswith(p):
                         mine.add(f[len(p):])
@@ -636,7 +702,12 @@ def run_suite(scripts_dir: Path, timeout: int,
     retained: str | None = None
     try:
         with open(log_path, "w", encoding="utf-8", errors="replace") as fh:
-            with subprocess.Popen(cmd, cwd=str(scripts_dir), env=env,
+            # stdin is /dev/null (). The suite has no use for the close's own stdin, and a Body's
+            # is a pipe that need not reach EOF: a unit that read it would wait out its per-unit bound
+            # instead of failing at once (the class  fixed in loop-state-save.sh, guard-5140).
+            # Defensive only: the 2026-09-20 stall that suggested it was not reproduced, and its premise
+            # (a hang at zero CPU) was withdrawn on the goal.
+            with subprocess.Popen(cmd, cwd=str(scripts_dir), env=env, stdin=subprocess.DEVNULL,
                                   stdout=fh, stderr=subprocess.STDOUT) as proc:
                 try:
                     rc = proc.wait(timeout=timeout)
@@ -717,6 +788,119 @@ def failing_ids(lines: list[str]) -> set[str]:
         if m:
             ids.add(m.group(1).strip())
     return ids
+
+
+# ─── what a run that did not finish still established () ─────────
+#
+# A timeout fails OPEN, and rightly: the clock running out says nothing about THIS close. But the warning said
+# only "NOT verified" and a log path, as if a run stopped at unit 3 of 170 had established what one stopped at
+# unit 165 had. The runner writes a `[N/M] <verdict> <unit>` line as each unit FINISHES, so the part that ran
+# is a set of real verdicts, and a red among them is a finished red the timeout does not take back (rb-12259).
+# The patterns are copied from the runner's own echo lines (guard-4285):
+#   domain-tests: PLAN $PLANNED unit(s) — ...
+#   [$UNIT/$PLANNED] PASS|FAIL|SKIPPED|QUARANTINED|INCOMPLETE <unit> ...
+#   --- [$UNIT/$PLANNED] pytest batch (N files) ---       the batch is ONE unit, announced before it runs
+#   domain-tests: INCOMPLETE — ran $UNIT of $PLANNED unit(s) before exiting.    its EXIT trap, which SIGTERM
+#     last unit started: $LAST_UNIT                                             reaches and SIGKILL does not
+# A failed unit's own output is indented behind `      | ` (the prefix failing_ids relies on too), so a line
+# inside a unit's output matches none of them.
+_RUNNER_PLAN = re.compile(r"^domain-tests: PLAN (\d+) unit\(s\)")
+_RUNNER_RESULT = re.compile(r"^\[(\d+)/(\d+)\]\s+(PASS|FAIL|SKIPPED|QUARANTINED|INCOMPLETE)\s+(\S.*)$")
+_RUNNER_BATCH_HEADER = re.compile(r"^--- \[(\d+)/\d+\] pytest batch\b")
+_RUNNER_TRAILER = re.compile(r"^domain-tests: INCOMPLETE\W+ran (\d+) of (\d+) unit\(s\)")
+_RUNNER_LAST_STARTED = re.compile(r"^\s+last unit started: (\S.*?)\s*$")
+
+
+def partial_verdict(lines: list[str]) -> dict | None:
+    """What a run that never reached its summary established, read from the runner's own per-unit lines.
+
+    None when the output holds neither a plan nor a unit line (a runner that is not the domain runner, or one
+    stopped before it planned anything), so the caller says nothing it cannot back. Otherwise:
+      planned, finished (units with a verdict), passed, failed, skipped (SKIPPED + QUARANTINED),
+      not_certified (planned - finished: the unit it stopped in plus every unit it never reached),
+      trailer (the runner's EXIT trap wrote its INCOMPLETE block),
+      stopped_in (the unit that trap named, only when that unit started and has no verdict; None without the
+      trailer, which is what a SIGKILL leaves, or when the stop fell between units),
+      failing (sorted ids: the set failing_ids gives the ratchet).
+    The pytest batch is ONE unit with ONE index. Its members' FAIL lines (a file gone before its chunk ran)
+    share that index and are not units, and its own INCOMPLETE line (a chunk timed out) is not a verdict,
+    so neither finishes it.
+    """
+    planned: int | None = None
+    verdicts: dict[int, str] = {}
+    batch_index: int | None = None
+    started: int | None = None
+    last_started: str | None = None
+    for ln in lines:
+        m = _RUNNER_PLAN.match(ln)
+        if m:
+            planned = int(m.group(1))
+            continue
+        m = _RUNNER_BATCH_HEADER.match(ln)
+        if m:
+            batch_index = int(m.group(1))
+            continue
+        m = _RUNNER_RESULT.match(ln)
+        if m:
+            if planned is None:
+                planned = int(m.group(2))
+            member = int(m.group(1)) == batch_index and not m.group(4).startswith("pytest batch")
+            if not member and m.group(3) != "INCOMPLETE":
+                verdicts[int(m.group(1))] = m.group(3)
+            continue
+        m = _RUNNER_TRAILER.match(ln)
+        if m:
+            started, planned = int(m.group(1)), int(m.group(2))
+            continue
+        m = _RUNNER_LAST_STARTED.match(ln)
+        if m and started is not None:
+            last_started = m.group(1)
+    if planned is None:
+        return None
+    words = list(verdicts.values())
+    return {"planned": planned, "finished": len(verdicts),
+            "passed": words.count("PASS"), "failed": words.count("FAIL"),
+            "skipped": words.count("SKIPPED") + words.count("QUARANTINED"),
+            "not_certified": max(planned - len(verdicts), 0), "trailer": started is not None,
+            "stopped_in": last_started if started is not None and started not in verdicts else None,
+            "failing": sorted(failing_ids(lines))}
+
+
+def partial_report(lines: list[str], baseline: dict | None) -> tuple[dict | None, list[str]]:
+    """(the partial verdict plus `new_failing`, the stderr lines that say it); (None, []) when there is none.
+
+    `new_failing` is the finished reds absent from this box's baseline, or None when there is no baseline to
+    compare with (the first run on a box: nothing can be called pre-existing)."""
+    p = partial_verdict(lines)
+    if p is None:
+        return None, []
+    known = {str(x) for x in baseline["failing"]} if baseline else None
+    p["new_failing"] = sorted(set(p["failing"]) - known) if known is not None else None
+    if p["stopped_in"]:
+        where = f"It stopped in {p['stopped_in']}."
+    elif p["trailer"]:
+        where = "It stopped between units."
+    else:
+        where = "Its output does not name the unit it was on (no INCOMPLETE trailer)."
+    out = [f"  PARTIAL RUN: {p['finished']} of {p['planned']} unit(s) finished ({p['passed']} passed, "
+           f"{p['failed']} FAILED, {p['skipped']} skipped); {p['not_certified']} not certified. {where}"]
+    if not p["finished"]:
+        out.append("  No unit finished, so this close has no verdict on any of the suite.")
+    elif p["failing"]:
+        names = ", ".join(p["failing"][:8]) + (" ..." if len(p["failing"]) > 8 else "")
+        if p["new_failing"] is None:
+            judged = "This box has no baseline, so none of them can be called pre-existing."
+        elif p["new_failing"]:
+            fresh = ", ".join(p["new_failing"][:8]) + (" ..." if len(p["new_failing"]) > 8 else "")
+            judged = f"{len(p['new_failing'])} not in this box's baseline: {fresh}."
+        else:
+            judged = "All of them are in this box's baseline."
+        out.append(f"  Finished RED before it stopped (the timeout does not undo these): {names}. {judged}")
+        out.append("  Run any you did not expect alone (STORAGE_BACKEND=local) to see whether this unit caused them.")
+    else:
+        out.append(f"  None of the {p['finished']} unit(s) that finished failed; the {p['not_certified']} not "
+                   "certified are the only part of the suite this close has no verdict on.")
+    return p, out
 
 
 # ─── units whose file was GONE when the runner reached them () ───
@@ -925,6 +1109,7 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
 
     since_note = ""
     rec = None
+    claim_start = None
     if since is None:
         rec = claim_record(goal_id, source)
         # The EARLIER of the first start and the current claim (). `claimed_at` is only
@@ -934,7 +1119,26 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
         # Both go through _parse_iso, which drops any zone suffix, so min() never meets an aware
         # time and a naive one (guard-4372).
         stamps = [_parse_iso((rec or {}).get(k)) for k in ("started", "claimed_at")]
+        claim_start = stamps[1]
         since = min((t for t in stamps if t is not None), default=None)
+        # A RECURRING goal's `started` is its first claim ever, weeks back (median 63 days across 's
+        # 72 recurring goals, dry run 2026-11-06), so that window charged this session's writes for OTHER
+        # units to this one and ran the suite (). Its occurrence opens at the current claim. A
+        # release logged since the last achievement means an earlier claim of the SAME occurrence may have
+        # made the edits, so the window stays as wide as above but opens no earlier than that achievement.
+        # A `lastAchievedAt` that is unreadable or later than the claim (clock skew, a torn close) cannot
+        # bound the occurrence: the wide window stands, the safe direction.
+        if stamps[1] is not None and (rec or {}).get("recurring"):
+            prior = _parse_iso(rec.get("lastAchievedAt"))
+            if prior is not None and prior <= stamps[1]:
+                logged = rec.get("release_negatives")
+                releases = [_parse_iso(e.get("at")) for e in (logged if isinstance(logged, list) else []) if isinstance(e, dict)]
+                if any(t is not None and t > prior for t in releases):
+                    since = max(since, prior)
+                    since_note = " (a recurring goal released since its last achievement: the window opens no earlier than that)"
+                else:
+                    since = stamps[1]
+                    since_note = " (a recurring goal: the window opens at this occurrence's claim)"
         if since is None:
             since = datetime.now() - FALLBACK_WINDOW
             since_note = " (claimed_at unreadable; used the last 6 hours)"
@@ -950,9 +1154,10 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     # (own_writes); any blind spot it can see keeps the wide trigger, and says
     # why on the run line below. Why, and the failure direction chosen:
     # core/config/rationale/domain-suite-gate-own-writes.md.
-    mine, unscoped_why = own_writes(scripts_dir, since, unit_sessions(rec, drained=drained),
-                                    ledger or edits_ledger(os.environ.get("MIND_AGENT")),
-                                    project_root or PROJECT_ROOT)
+    edit_log = ledger or edits_ledger(os.environ.get("MIND_AGENT"))
+    mine, unscoped_why = own_writes(scripts_dir, since, unit_sessions(rec, drained=drained), edit_log,
+                                    project_root or PROJECT_ROOT, goal_id=goal_id, claim_start=claim_start,
+                                    diary=edit_log.parent / EXEC_DIARY if edit_log else None)
     scope_note = ""
     drained_note = " (a drained close: the unit's sessions are the claim's, not the closer's)" if drained else ""
     if mine is None:
@@ -963,9 +1168,12 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
         scope_note = ", all written by this unit's sessions"
         if not touched:
             peer_names = ", ".join(t[0] for t in peers[:3]) + (" ..." if len(peers) > 3 else "")
+            basis = ("the edit log has no row for them" if claim_start is None else
+                     "the edit log has no row for them, or only rows made while this session's claim record "
+                     "had it on another goal")
             _emit("noop", goal_id, override, peer_touched=[t[0] for t in peers],
                   reason=f"{len(peers)} domain script(s) changed since {stamp}{since_note}, none written by "
-                         f"this unit's sessions (the edit log has no row for them): {peer_names}")
+                         f"this unit's sessions ({basis}): {peer_names}")
             print(f"[domain-suite-gate] not running the domain suite for {goal_id}: {len(peers)} domain "
                   f"script(s) changed since {stamp}{since_note} ({peer_names}) and this unit's sessions wrote "
                   f"none of them{drained_note}. A write made through Bash is not in the edit log: if this unit wrote a "
@@ -1053,9 +1261,20 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     # internal error (3) or usage error (4) say nothing about THIS close.
     if rc is None or rc in (3, 4):
         why = f"domain suite exceeded {timeout}s" if rc is None else f"pytest rc={rc} (internal/usage error)"
+        # What the part that ran established (): the close reads this, not the retained log.
+        try:
+            partial, partial_lines = partial_report(lines, load_baseline(world_dir))
+        except Exception as e:  # noqa: BLE001 — a fault here must not take the warning below with it
+            partial, partial_lines = None, [f"  (the partial verdict could not be read: {type(e).__name__}: {e})"]
+        if partial:
+            _FIRING_EXTRA["units_finished"] = partial["finished"]
+            _FIRING_EXTRA["units_planned"] = partial["planned"]
         _emit("error", goal_id, override, reason=why + " — not a verdict on this close; fail-open",
-              runner=runner_label, rc=rc, touched=touched, tail=tail, log=log)
+              runner=runner_label, rc=rc, touched=touched, tail=tail, log=log,
+              **({"partial": partial} if partial else {}))
         print(f"[domain-suite-gate] WARN {why}; the domain suite was NOT verified for {goal_id}", file=sys.stderr)
+        for note in partial_lines:
+            print(note, file=sys.stderr)
         # A fail-open fault is the case where the tail says LEAST — a timeout's
         # last 25 lines are wherever the run happened to be when the clock ran
         # out, which is not where it went wrong. So name the retained log here
@@ -1227,7 +1446,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--goal", required=True)
     ap.add_argument("--source", default="world", choices=["world", "agent"])
-    ap.add_argument("--since", default=None, help="ISO timestamp; overrides the goal's window (the earlier of started and claimed_at)")
+    ap.add_argument("--since", default=None, help="ISO timestamp; overrides the goal's window (the earlier of started and claimed_at; a recurring goal's: its current claim)")
     ap.add_argument("--override", default=None, help="justification; turns a block into a logged pass")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     ap.add_argument("--drain", action="store_true",

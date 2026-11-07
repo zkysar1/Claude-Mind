@@ -31,6 +31,7 @@ producer AND that both orchestrators actually invoke it.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -116,7 +117,13 @@ exit 0
 """
 
 
-def _stage(tmp_path, query_stub=None):
+def _stage_python_shim(core):
+    """Git-bash carries no python3 on _env's PATH; the helper's belt looks for this dir beside itself."""
+    if (SCRIPTS / ".python-shim").is_dir():
+        shutil.copytree(SCRIPTS / ".python-shim", core / ".python-shim")
+
+
+def _stage(tmp_path, query_stub=None, shim=True):
     core = tmp_path / "core" / "scripts"
     core.mkdir(parents=True)
     (core / "closure-evidence-write.sh").write_text(
@@ -128,6 +135,8 @@ def _stage(tmp_path, query_stub=None):
     (core / "aspirations-update-goal.sh").write_text(STUB_UPDATE, encoding="utf-8")
     (core / "aspirations-query.sh").write_text(
         query_stub or STUB_QUERY, encoding="utf-8")
+    if shim:
+        _stage_python_shim(core)
     for f in core.iterdir():
         f.chmod(0o755)
     return core / "closure-evidence-write.sh"
@@ -777,6 +786,7 @@ def _stage_shrink(tmp_path):
         encoding="utf-8")
     (core / "aspirations-update-goal.sh").write_text(STUB_UPDATE_SHRINK, encoding="utf-8")
     (core / "aspirations-query.sh").write_text(STUB_QUERY, encoding="utf-8")
+    _stage_python_shim(core)
     for f in core.iterdir():
         f.chmod(0o755)
     return core / "closure-evidence-write.sh"
@@ -976,6 +986,7 @@ class TestFieldShrinkRefusalMessage:
             '{ for a in "$@"; do printf \'%s\\n\' "---ARG---"; printf \'%s\\n\' "$a"; done; } >> "$UPDATE_SINK"\n'
             'echo "daemon unreachable" >&2\nexit 7\n', encoding="utf-8")
         (core / "aspirations-query.sh").write_text(STUB_QUERY, encoding="utf-8")
+        _stage_python_shim(core)
         for f in core.iterdir():
             f.chmod(0o755)
         proc, _ = _run(tmp_path, core / "closure-evidence-write.sh",
@@ -1045,6 +1056,7 @@ def _stage_floor(tmp_path, with_archive=True):
         (core / "closure-note-archive.py").write_text(
             (SCRIPTS / "closure-note-archive.py").read_text(encoding="utf-8"), encoding="utf-8")
     (tmp_path / "gate_probe.py").write_text(GATE_PROBE, encoding="utf-8")
+    _stage_python_shim(core)
     for f in core.iterdir():
         f.chmod(0o755)
     return core / "closure-evidence-write.sh"
@@ -1505,7 +1517,8 @@ class TestProbeFailureFailsClosed:
         return env
 
     def _run_broken(self, tmp_path, existing_note):
-        script = _stage(tmp_path)
+        # shim=False: the belt prepends the shim, which would outrank the broken stub.
+        script = _stage(tmp_path, shim=False)
         env = self._break_python3(tmp_path, _env(tmp_path, existing_note=existing_note))
         proc = subprocess.run(
             [BASH, Path(script).as_posix(),

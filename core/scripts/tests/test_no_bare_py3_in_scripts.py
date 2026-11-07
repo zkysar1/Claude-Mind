@@ -77,7 +77,7 @@ ALLOWED = {
     "promotion-plan-triage.sh": (1, "resolver: exec py -3 if command -v py, else exec python3"),
     "promotion-preflight.sh": (1, "resolver: exec py -3 if command -v py, else exec python3"),
     "session-summary-write.sh": (1, "py -3 ... \\ || python3 ... chain across a continuation line"),
-    "sessionstart-orchestrator.sh": (2, "(py -3 ... || python3 ...) chains"),
+    "sessionstart-orchestrator.sh": (1, "(py -3 ... || python3 ...) chain: one parse of the payload (g-115-14348)"),
     "sid-collision-check.sh": (1, "py -3 ... \\ || python3 ... chain across a continuation line"),
     "stop-hook.sh": (1, "resolver: command -v py && py -3 -c pass, else python3; its $PY serves every site (guard-1098)"),
     "wm-contamination-check.sh": (2, "(py -3 ... || python3 ...) chains"),

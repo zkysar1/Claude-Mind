@@ -117,7 +117,7 @@ def test_the_helper_sees_the_entries_it_must():
     sinks = _sinks(jh._load_registry())
     for expected in ("world/skill-evolution-archive.jsonl",
                      "world/script-evolution-archive.jsonl",
-                     "world/changelog-archive.jsonl"):
+                     "world/telemetry/changelog/{machine}-{month}-archive.jsonl"):
         assert expected in sinks, expected
     assert "meta/gate-firings-archive.jsonl" not in sinks  # a `cap` entry creates no archive
     assert sinks["world/board/*-archive.jsonl"] == ["world/board/*.jsonl"]

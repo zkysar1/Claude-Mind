@@ -257,8 +257,10 @@ def next_meta_change_id():
                     continue
                 try:
                     rec = json.loads(line)
-                    mc_id = rec.get("meta_change_id", "")
-                    if mc_id.startswith("mc-"):
+                    # Bare-scalar lines from a pretty-printed record (guard-2179) are not
+                    # log rows; same guard as the daemon's scan (meta_yaml._next_meta_change_id).
+                    mc_id = rec.get("meta_change_id", "") if isinstance(rec, dict) else ""
+                    if isinstance(mc_id, str) and mc_id.startswith("mc-"):
                         num = int(mc_id[3:])
                         max_num = max(max_num, num)
                 except (json.JSONDecodeError, ValueError):

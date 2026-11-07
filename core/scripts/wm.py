@@ -35,6 +35,7 @@ except ImportError:
 
 from _paths import AGENT_DIR, CONFIG_DIR, WORLD_DIR, assert_agent_dir
 from _fileops import acquire_lock, release_lock
+from storage_backend import replace_with_retry
 from _yaml_load import safe_load as _yaml_safe_load
 
 # : fail loud at import time if MIND_AGENT unset; replaces the
@@ -289,6 +290,13 @@ def evicted_summary(removed):
 # agent's other durable archives rather than under temp/, a staging area whose
 # items are reviewed and then routed or deleted — staging is never archiving.
 CAPTURE_EVICTION_ARCHIVE = "capture-evictions-archive.jsonl"
+
+# : a Body's claim ledger, beside its working memory: one goal id per
+# line, appended by `body_progress.py stamp claim --goal` when the Body claims a
+# goal. cmd_append reads it (and the daemon twin in wm_write.py does) to protect the
+# unflagged captures of every goal this Body worked, not only the completed ones.
+# Byte-identical mirror in wm_write.py and CLAIMS_FILENAME in body_progress.py.
+BODY_CLAIMS_LEDGER = "body-claims"
 
 
 def archive_evicted_capture(agent_dir, slot_name, removed, reason):
@@ -998,6 +1006,12 @@ def write_yaml(path, data):
     Mode is copied from the existing target (or defaulted through the umask)
     because ``mkstemp`` creates 0600, which would otherwise silently make the
     file unreadable to a cross-uid reader (rb-4790).
+
+    The publish goes through replace_with_retry because os.replace fails on
+    Windows while ANY handle holds the target, and a reader takes no lock: one
+    thread reading in a loop failed 40 of 60 publishes (g-115-12138). It raises
+    when the retries run out, because the in-place fallback other writers use is
+    the truncate window this function exists to avoid.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1016,7 +1030,9 @@ def write_yaml(path, data):
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
-        tmp.replace(path)
+        outcome = replace_with_retry(tmp, path, retry_on=(PermissionError,))
+        if not outcome.ok:
+            raise outcome.last_err
     except BaseException:
         # Never leak a per-writer temp: unlike the old shared name, a leaked
         # one is not reused and would accumulate one orphan per failed write.
@@ -1710,20 +1726,31 @@ def cmd_append(args):
                 # : the archive above has no reader (nothing replays
                 # it; the reducer's merge reads only the Body WM), so a victim it
                 # holds is on file, NOT delivered. An UNFLAGGED entry of a goal
-                # this Body completed is the reducer's to read at close and
-                # exists nowhere else (the carrier mirrors flagged entries only,
+                # this Body worked is the reducer's to read at close and exists
+                # nowhere else (the carrier mirrors flagged entries only,
                 # guard-6181): it is protected from eviction while the lane is
                 # under EVICTION_ARCHIVE_CEILING x its cap, then the bound wins.
+                # : "worked" is every goal in the claim ledger (in
+                # flight, released with progress, or completed) plus the rows of
+                # `goals_completed_this_session`. That list is written AFTER a
+                # close, so on its own it left a unit's first capture, and every
+                # capture of a unit released with progress, as the first victims.
                 # Per-WINDOW, not per-call (guard-4236): membership is a property
-                # of the entry and of `goals_completed_this_session`, so it holds
-                # on every later append. TWIN of the daemon loop in
-                # wm_write.py::append_slot, the LIVE path.
-                _done = set()
+                # of the entry and of the ledger and list, so it holds on every
+                # later append. A ledger that cannot be read adds nothing: the
+                # policy is then the hand-off rows alone. TWIN of the daemon loop
+                # in wm_write.py::append_slot, the LIVE path.
+                _worked = set()
                 _rows = data.get("goals_completed_this_session")
                 for _r in (_rows if isinstance(_rows, list) else []):
                     _g = _r.get("goal_id") if isinstance(_r, dict) else _r
                     if isinstance(_g, str):
-                        _done.add(_g)
+                        _worked.add(_g)
+                try:
+                    _worked.update((wm_path().parent / BODY_CLAIMS_LEDGER)
+                                   .read_text(encoding="utf-8").split())
+                except (OSError, ValueError):
+                    pass
 
                 def _protect(entry):
                     if len(arr) > limit * EVICTION_ARCHIVE_CEILING:
@@ -1731,7 +1758,7 @@ def cmd_append(args):
                     if not isinstance(entry, dict) or entry.get("load_bearing"):
                         return False
                     _g = entry.get("goal_id")
-                    return isinstance(_g, str) and _g in _done
+                    return isinstance(_g, str) and _g in _worked
 
                 def _may_evict(victim):
                     nonlocal _archived, _archive_kept

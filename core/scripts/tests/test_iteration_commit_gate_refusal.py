@@ -146,6 +146,21 @@ def _flaky_transient_hook(counter: Path, pad_bytes: int = 0) -> str:
     )
 
 
+def _oversized_refusing_hook(counter: Path, pad_bytes: int) -> str:
+    """Deterministic refusal whose output is larger than ONE environment string can
+    be (g-115-14276). The refusal sentence comes first, so the signal's 4000-character
+    cut keeps it; pad_bytes of hook chatter follow it on stderr."""
+    c = _to_bash_path(counter)
+    return (
+        "#!/bin/sh\n"
+        f'echo x >> "{c}"\n'
+        'echo "hot-path-size-gate: .claude/skills/replay/SKILL.md 67830 B exceeds '
+        'the 65536 B on-demand-skills ceiling" >&2\n'
+        f"yes x | head -c {pad_bytes} >&2\n"
+        "exit 1\n"
+    )
+
+
 def _attempts(counter: Path) -> int:
     if not counter.exists():
         return 0
@@ -240,6 +255,50 @@ def test_deterministic_refusal_writes_persistent_signal():
         assert "hot-path-size-gate" in rec["refusal_output"], rec["refusal_output"]
         assert rec["staged_count"] >= 1, rec
         assert any("work.sh" in p for p in rec["staged_paths"]), rec["staged_paths"]
+
+
+def test_oversized_deterministic_refusal_still_writes_the_signal():
+    """. _record_commit_refusal handed the WHOLE hook output to its python
+    child through the environment. Linux caps ONE environment string at 131072 bytes
+    (MAX_ARG_STRLEN) and the export reaches date and the python child alike, so a
+    refusal over that size failed both execs ("Argument list too long"), the trailing
+    `|| true` swallowed it, and commit-refused.json was never written: a scanner
+    refusal listing many hits is exactly when the signal is needed, and exactly when
+    the record was lost.
+
+    The verdict is asserted on the WRITTEN ARTIFACT first and on the error text
+    second (guard-5374): an oversize exec does not always kill the script, so a pin
+    on the stderr string alone would pass against a regression that restores a
+    silent path. The first assertion is the fixture's own positive control: it
+    proves the refusal really was bigger than one environment string."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        counter = tmp / "attempts.txt"
+        _install_hook(repo, _oversized_refusing_hook(counter, 300_000))
+        _stage_work(repo)
+
+        r = _run_commit(shim, repo)
+
+        assert len(r.stderr) > 131_072, (
+            f"the fixture never reached the hazard: only {len(r.stderr)} bytes of stderr"
+        )
+        assert _attempts(counter) == 1 and r.returncode == 2, (
+            f"expected one deterministic refusal (exit 2), got {_attempts(counter)} "
+            f"attempt(s) and exit {r.returncode}"
+        )
+        e2big = [ln for ln in r.stderr.splitlines() if "Argument list too long" in ln]
+        sig = _signal_path(repo)
+        assert sig.exists(), (
+            f"an oversized refusal wrote no persistent signal; E2BIG lines: {e2big[:3]}"
+        )
+        rec = json.loads(sig.read_text())
+        assert 0 < len(rec["refusal_output"]) <= 4000, len(rec["refusal_output"])
+        assert "hot-path-size-gate" in rec["refusal_output"], rec["refusal_output"][:300]
+        assert any("work.sh" in p for p in rec["staged_paths"]), rec["staged_paths"]
+        assert not e2big, f"the refusal still printed E2BIG lines: {e2big[:3]}"
 
 
 def test_index_is_left_staged_after_a_refusal():

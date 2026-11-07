@@ -1128,3 +1128,200 @@ def test_a_vanished_unit_is_counted_on_the_gate_firing(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_gate_log", lambda *a, **k: seen.append(k))
     assert mod.evaluate("g-999-01", "world", datetime(2000, 1, 1), None, 300, world) == 0
     assert seen and seen[-1]["extra"]["vanished"] == 1, seen
+
+
+# ─── what a run that did not finish still established () ────────
+#
+# A timeout fails open, and the warning used to say only "NOT verified" and a log path. The runner writes
+# a verdict line as each unit FINISHES, so the part that ran is evidence, and a red among it is a finished
+# red. The fixtures below use the runner's real line shapes, copied from the retained logs of timeouts
+# (2026-11-05: the plan line, the `[N/M]` lines, the batch header, the EXIT-trap trailer with its em dash),
+# with fictional unit names. The two awkward cases are the ones the runner itself documents: the pytest
+# batch is ONE unit whose members' lines share its index, and a SIGKILL leaves no trailer.
+
+_PLAN_8 = ("domain-tests: PLAN 8 unit(s) — 2 python file(s) (main()-style run individually, collectable "
+           "ones batched as ONE unit) + 6 shell file(s), dir /w/scripts/tests")
+_STOPPED_RUN = [
+    _PLAN_8,
+    "[1/8] PASS test-a.sh",
+    "[2/8] FAIL test-b.sh (rc=1)",
+    "      | FAIL the inner assertion",
+    "      | [3/8] FAIL looks-like-a-verdict.sh (rc=1)",   # inside a failed unit's output: not a verdict
+    "[3/8] SKIPPED test-c.sh — SKIP: no daemon on this box",
+    "[4/8] QUARANTINED test-d.sh — tracked by g-1",
+    "[5/8] PASS test-e.sh",
+    "domain-tests: INCOMPLETE — ran 6 of 8 unit(s) before exiting.",
+    "  last unit started: test-f.sh (shell)",
+    "  This run did NOT certify the remaining 2 unit(s). Do not",
+    "  cite it as a domain-suite pass. Re-run; if it stops here again, that unit",
+    "  is the one to investigate.",
+]
+
+
+def test_a_stopped_runs_unit_lines_are_read_as_verdicts():
+    mod = _gate_mod("dsg_partial_1")
+    assert mod.partial_verdict(_STOPPED_RUN) == {
+        "planned": 8, "finished": 5, "passed": 2, "failed": 1, "skipped": 2,
+        # 8 planned - 5 finished: the unit it stopped in AND the two it never reached. The runner's own
+        # "remaining 2" leaves the in-flight unit out, so the two counts differ on purpose.
+        "not_certified": 3, "trailer": True, "stopped_in": "test-f.sh (shell)", "failing": ["test-b.sh"],
+    }
+
+
+def test_a_complete_runs_lines_leave_nothing_uncertified():
+    # The control: the same reader on a run that reached its summary.
+    mod = _gate_mod("dsg_partial_2")
+    lines = [_PLAN_8.replace("PLAN 8", "PLAN 2"), "[1/2] PASS test-a.sh", "[2/2] PASS test-b.sh",
+             "", "domain-tests: 2/2 unit(s) passed, 0 skipped (quarantined or self-skipped)"]
+    p = mod.partial_verdict([ln for ln in lines if ln])
+    assert (p["planned"], p["finished"], p["not_certified"], p["trailer"], p["stopped_in"]) == (2, 2, 0, False, None)
+
+
+def test_the_pytest_batch_is_one_unit_whatever_its_members_print():
+    mod = _gate_mod("dsg_partial_3")
+    head = ["domain-tests: PLAN 3 unit(s) — fixture", "[1/3] PASS test-a.sh",
+            "--- [2/3] pytest batch (40 files) ---",
+            "[2/3] FAIL gone_member.py (rc=2)",   # a file gone before its chunk ran: inside the batch, not a unit
+            "      | python3: can't open file '/w/scripts/tests/gone_member.py': [Errno 2] No such file or directory"]
+    stopped_in_batch = head + ["domain-tests: INCOMPLETE — ran 2 of 3 unit(s) before exiting.",
+                               "  last unit started: pytest batch (40 files)"]
+    p = mod.partial_verdict(stopped_in_batch)
+    assert (p["finished"], p["failed"], p["stopped_in"]) == (1, 0, "pytest batch (40 files)"), p
+    assert p["failing"] == ["gone_member.py"]   # the member's red is still named, as a finished red
+    # The batch's own line finishes it; a chunk timeout (INCOMPLETE) is not a verdict.
+    done = mod.partial_verdict(head + ["[2/3] PASS pytest batch (40 files, 3 chunks, 900 tests executed)"])
+    assert (done["finished"], done["passed"]) == (2, 2)
+    timed = mod.partial_verdict(head + ["[2/3] INCOMPLETE pytest batch — 1 of 3 chunk(s) timed out at 900s each."])
+    assert (timed["finished"], timed["not_certified"]) == (1, 2)
+
+
+def test_a_stop_without_the_trailer_or_between_units_names_no_unit():
+    mod = _gate_mod("dsg_partial_4")
+    killed = mod.partial_verdict(_STOPPED_RUN[:8])    # SIGKILL: the EXIT trap never ran
+    assert killed["trailer"] is False and killed["stopped_in"] is None and killed["finished"] == 5
+    between = mod.partial_verdict(_STOPPED_RUN[:8] + [
+        "domain-tests: INCOMPLETE — ran 5 of 8 unit(s) before exiting.", "  last unit started: test-e.sh (shell)"])
+    assert between["trailer"] is True and between["stopped_in"] is None   # test-e.sh has its verdict
+    _, notes = mod.partial_report(_STOPPED_RUN[:8], None)
+    assert "does not name the unit it was on" in notes[0]
+    _, notes = mod.partial_report(_STOPPED_RUN[:8] + [
+        "domain-tests: INCOMPLETE — ran 5 of 8 unit(s) before exiting.", "  last unit started: test-e.sh (shell)"], None)
+    assert "It stopped between units." in notes[0]
+
+
+def test_output_that_is_not_the_domain_runners_is_no_partial_verdict():
+    mod = _gate_mod("dsg_partial_5")
+    pytest_out = ["....F...", "FAILED tests/test_x.py::test_y - assert 1 == 2", "1 failed, 7 passed in 3.2s"]
+    assert mod.partial_verdict(pytest_out) is None
+    assert mod.partial_report(pytest_out, None) == (None, [])
+    assert mod.partial_verdict([]) is None
+    # A plan and nothing else is a finding: the first unit never finished.
+    p = mod.partial_verdict([_PLAN_8])
+    assert (p["planned"], p["finished"], p["not_certified"]) == (8, 0, 8)
+    assert "No unit finished" in mod.partial_report([_PLAN_8], None)[1][1]
+
+
+def test_the_report_says_which_finished_reds_are_not_in_the_baseline():
+    mod = _gate_mod("dsg_partial_6")
+    p, notes = mod.partial_report(_STOPPED_RUN, {"failing": []})
+    assert p["new_failing"] == ["test-b.sh"]
+    assert notes[0] == ("  PARTIAL RUN: 5 of 8 unit(s) finished (2 passed, 1 FAILED, 2 skipped); "
+                        "3 not certified. It stopped in test-f.sh (shell).")
+    assert "(the timeout does not undo these): test-b.sh. 1 not in this box's baseline: test-b.sh." in notes[1]
+    assert "STORAGE_BACKEND=local" in notes[2]
+    # The same red, now the baseline's: named, and said to be known.
+    p, notes = mod.partial_report(_STOPPED_RUN, {"failing": ["test-b.sh"]})
+    assert p["new_failing"] == [] and "All of them are in this box's baseline." in notes[1]
+    # No baseline on this box: nothing can be called pre-existing, and the report says so.
+    p, notes = mod.partial_report(_STOPPED_RUN, None)
+    assert p["new_failing"] is None and "no baseline" in notes[1]
+    # Nothing red: the report says the not-certified units are the only part without a verdict.
+    p, notes = mod.partial_report([ln for ln in _STOPPED_RUN if "test-b.sh" not in ln], {"failing": []})
+    assert p["failing"] == [] and "None of the 4 unit(s) that finished failed; the 4 not certified" in notes[1]
+
+
+# A runner shaped like the real one, stopped by the gate's clock in unit 3. The `sleep` sits in a command
+# substitution as every real unit does, so the gate's SIGTERM reaches the EXIT trap ().
+_STALLED_RUNNER = (
+    "#!/usr/bin/env bash\n"
+    "UNIT=0; LAST_UNIT='(none started)'\n"
+    "trap 'echo; echo \"domain-tests: INCOMPLETE — ran $UNIT of 4 unit(s) before exiting.\"; "
+    "echo \"  last unit started: $LAST_UNIT\"' EXIT\n"
+    "echo 'domain-tests: PLAN 4 unit(s) — fixture'\n"
+    "UNIT=1; LAST_UNIT='test-a.sh (shell)'; echo '[1/4] PASS test-a.sh'\n"
+    "UNIT=2; LAST_UNIT='test-b.sh (shell)'; echo '[2/4] FAIL test-b.sh (rc=1)'\n"
+    "UNIT=3; LAST_UNIT='test-slow.sh (shell)'\n"
+    "out=$(sleep 5 2>&1)\n"
+    "echo '[3/4] PASS test-slow.sh'\n"
+)
+
+
+def test_a_timeout_says_what_the_part_that_ran_established(tmp_path):
+    world = _world(tmp_path, {"test_green.py": GREEN_TEST}, hook=_STALLED_RUNNER)
+    seeded = json.dumps({"recorded_at": "2026-11-01T00:00:00", "failing": []})
+    (world / "domain-suite-baseline.json").write_text(seeded, encoding="utf-8")
+    rc, doc, err = _run(tmp_path, world, "--since", OLD, "--timeout", "1")
+    # Still a fail-open: the verdict did not change, only what the close is told.
+    assert rc == 0 and doc["decision"] == "error" and "exceeded 1s" in doc["reason"]
+    assert doc["partial"] == {
+        "planned": 4, "finished": 2, "passed": 1, "failed": 1, "skipped": 0, "not_certified": 2,
+        "trailer": True, "stopped_in": "test-slow.sh (shell)", "failing": ["test-b.sh"],
+        "new_failing": ["test-b.sh"],
+    }
+    lines = err.splitlines()
+    warn = next(i for i, ln in enumerate(lines) if "NOT verified" in ln)
+    partial = next(i for i, ln in enumerate(lines) if ln.startswith("  PARTIAL RUN: 2 of 4 unit(s) finished"))
+    retained = next(i for i, ln in enumerate(lines) if "Full run log (retained)" in ln)
+    assert warn < partial < retained
+    assert "It stopped in test-slow.sh (shell)." in lines[partial]
+    assert "1 not in this box's baseline: test-b.sh." in err
+    # A timeout is still not a verdict: it neither seeds nor moves the baseline.
+    assert (world / "domain-suite-baseline.json").read_text(encoding="utf-8") == seeded
+
+
+def test_a_timeout_records_how_far_the_run_got_on_the_gate_firing(tmp_path, monkeypatch):
+    from datetime import datetime
+    world = _world(tmp_path, {"test_green.py": GREEN_TEST}, hook=_STALLED_RUNNER)
+    monkeypatch.setenv("DOMAIN_SUITE_LOG_DIR", str(tmp_path / "retained"))
+    monkeypatch.setenv("MIND_AGENT", "testagent")
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    mod = _gate_mod("dsg_partial_7")
+    seen: list[dict] = []
+    monkeypatch.setattr(mod, "_gate_log", lambda *a, **k: seen.append(k))
+    assert mod.evaluate("g-999-01", "world", datetime(2000, 1, 1), None, 1, world) == 0
+    assert seen and seen[-1]["extra"]["units_finished"] == 2 and seen[-1]["extra"]["units_planned"] == 4, seen
+
+
+def test_a_timeout_that_printed_no_unit_lines_gets_the_old_warning_alone(tmp_path):
+    # The control for the two tests above: a runner whose output is not the domain runner's says nothing
+    # about how far it got, and the gate must not invent it.
+    world = _world(tmp_path, {"test_green.py": GREEN_TEST}, hook="#!/usr/bin/env bash\nsleep 5\nexit 0\n")
+    rc, doc, err = _run(tmp_path, world, "--since", OLD, "--timeout", "1")
+    assert rc == 0 and doc["decision"] == "error" and "NOT verified" in err
+    assert "partial" not in doc and "PARTIAL RUN" not in err
+
+
+def test_the_runner_child_reads_end_of_file_not_the_closes_stdin(tmp_path):
+    # : a Body's stdin is a pipe that need not reach EOF, and the suite inherited it. The gate is
+    # started here with such a pipe held open for the whole run (communicate() would close it), and the runner
+    # reports what a read on ITS stdin does: inherited, the read waits out its 3 s (rc 142); /dev/null ends it
+    # at once (rc 1).
+    sink = tmp_path / "child-stdin.txt"
+    hook = '#!/usr/bin/env bash\nread -r -t 3 _x; echo "read_rc=$?" > "$CHILD_STDIN_SINK"\nexit 0\n'
+    world = _world(tmp_path, {"test_green.py": GREEN_TEST}, hook=hook)
+    env = dict(os.environ)
+    env.update({"MIND_WORLD": str(world), "MIND_META": str(tmp_path / "meta"), "MIND_AGENT": "testagent",
+                "STORAGE_BACKEND": "local", "DOMAIN_SUITE_LOG_DIR": str(tmp_path / "retained"),
+                "CHILD_STDIN_SINK": str(sink)})
+    with open(tmp_path / "gate.out", "w", encoding="utf-8") as out:
+        proc = subprocess.Popen([sys.executable, str(GATE), "--goal", "g-999-01", "--source", "world",
+                                 "--since", OLD], cwd=str(PROJECT_ROOT), env=env, stdin=subprocess.PIPE,
+                                stdout=out, stderr=subprocess.STDOUT)
+        try:
+            proc.wait(timeout=120)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.stdin.close()
+    assert proc.returncode == 0, (tmp_path / "gate.out").read_text(encoding="utf-8")
+    assert sink.read_text(encoding="utf-8").strip() == "read_rc=1"

@@ -381,10 +381,10 @@ if [[ $DO_PR -eq 1 ]]; then
   fi
   # Reuse an existing branch when re-running a promotion; create it otherwise.
   if git -C "$TARGET" show-ref --verify --quiet "refs/heads/$BRANCH"; then
-    git -C "$TARGET" worktree add "$WT_DIR" "$BRANCH" \
+    git -C "$TARGET" -c core.longpaths=true worktree add "$WT_DIR" "$BRANCH" \
       || fail "could not add a worktree at '$WT_DIR' for existing branch '$BRANCH' in $TARGET"
   else
-    git -C "$TARGET" worktree add -b "$BRANCH" "$WT_DIR" \
+    git -C "$TARGET" -c core.longpaths=true worktree add -b "$BRANCH" "$WT_DIR" \
       || fail "could not add a worktree at '$WT_DIR' for new branch '$BRANCH' in $TARGET"
   fi
   PLANT_DIR="$WT_DIR"

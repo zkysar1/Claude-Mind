@@ -676,6 +676,13 @@ SCENARIOS = [
     Scn("a command that is null", doc=lambda st, s, c: b'{"session_id":"%s","tool_input":{"command":null}}' % s.sid.encode(), expect=_expect_prefix()),
     Scn("a document with no tool_input", doc=lambda st, s, c: b'{"session_id":"%s"}' % s.sid.encode(), expect=_expect_prefix()),
     Scn("a payload with NaN and a repeated key", doc=lambda st, s, c: b'{"session_id":"%s","x":NaN,"tool_input":{"command":"a","command":"b"}}' % s.sid.encode()),
+    # ---- a subagent's call (): the payload's agent_id becomes MIND_SUBAGENT_ID, on the unchanged path ----
+    Scn("a subagent's call names its agent id", served=False,
+        doc=lambda st, s, c: compact({**envelope(s.sid, c, s.extra), "agent_id": "a1b2c3d4", "agent_type": "general-purpose"}),
+        expect=_expect_in(f"export MIND_SUBAGENT_ID=a1b2c3d4; export MIND_SID={SID_A};")),
+    Scn("a subagent id the shell must not see", served=False,
+        doc=lambda st, s, c: compact({**envelope(s.sid, c, s.extra), "agent_id": "a;rm -rf x"}),
+        expect=_checks(_expect_prefix(), lambda st, run, fx: ["MIND_SUBAGENT_ID in the answer"] if "MIND_SUBAGENT_ID" in run.out else [])),
     # ---- the wrapper's own switches ----
     Scn("--full runs only the unchanged hook", served=False, launches=["P"], args=("--full",)),
 ]

@@ -22,6 +22,15 @@
 # Measured 2026-09-06 (alpha, desktop-host): `dirname` 172-752 ms and `pwd`
 # 131-169 ms here, and this pair was evaluated TWICE per wrapper by 11 wrappers
 # on EVERY Bash tool call.
+# : leave before _paths.sh when the raw payload names no governed store (every store-write or store-parse
+# hit needs one of these basenames, or board/) AND holds none of destructive_op_gate.prefilter's words (the
+# destructive check runs only past that prefilter; the rm family is boundary-anchored the way it is, with an escaped
+# control character counting as a boundary because raw JSON spells a newline backslash-n). A superset, so a deny is
+# never skipped; test_hook_bash_cheap_exit.py asserts the store list covers GOVERNED_BASENAMES. See _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire \
+    'aspirations\.jsonl|aspirations-archive\.jsonl|pipeline\.jsonl|experience\.jsonl|journal\.jsonl|reasoning-bank\.jsonl|guardrails\.jsonl|pattern-signatures\.jsonl|spark-questions\.jsonl|meta-log\.jsonl|evolution-log\.jsonl|gate-firings\.jsonl|changelog\.jsonl|override-bypass-ledger\.jsonl|execution-diary\.jsonl|working-memory\.yaml|team-state\.yaml|_tree\.yaml|board/' \
+    '[dD][eE][lL][eE][tT][eE]|[rR][eE][mM][oO][vV][eE]|[pP][uU][rR][gG][eE]|[dD][eE][sS][tT][rR][oO][yY]|[tT][eE][rR][mM][iI][nN][aA][tT][eE]|[dD][rR][oO][pP]|[sS][yY][nN][cC]|[tT][rR][uU][nN][cC][aA][tT][eE]|[wW][iI][pP][eE]|[eE][rR][aA][sS][eE]|[pP][rR][uU][nN][eE]' \
+    '(^|[^[:alnum:]_-]|\\[nrtbf])([rR][mM]|[rR][bB]|[rR][mM][dD][iI][rR]|[uU][nN][lL][iI][nN][kK]|[sS][hH][rR][eE][dD])([^[:alnum:]_-]|$)'; then exit 0; fi
 _HOOK_DIR="${0%/*}"
 case "$_HOOK_DIR" in
     /*|[A-Za-z]:/*) : ;;

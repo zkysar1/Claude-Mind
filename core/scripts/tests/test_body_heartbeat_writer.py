@@ -797,19 +797,22 @@ def test_idle_refusal_is_not_stop_scoped():
 
 
 # --- 8. --body-only PUBLISHES the carrier it wrote () ---------------
-def _stub_runtime(root: Path, record: Path) -> None:
+def _stub_runtime(root: Path, record: Path, *, reply: str = "", rc: int = 0) -> None:
     """A recording _runtime.sh in the staged root.
 
     The staged root copies only heartbeat-tick.sh and _paths.sh, so in tests
     1-7 the publish subshell's `source` fails and `|| true` swallows it. This
     stub records each rt_call argv beside the MIND_SID that rt_call forwards
     as the X-Mind-Sid header, and reaches no daemon. rt_url_encode is the
-    identity here; the encoding is _runtime.sh's own contract.
+    identity here; the encoding is _runtime.sh's own contract. `reply` is the
+    body rt_call prints and `rc` its exit status (the daemon's verdict, 8b).
     """
+    reply_file = record.with_name(record.name + ".reply")
+    reply_file.write_text(reply, encoding="utf-8")
     (root / "core" / "scripts" / "_runtime.sh").write_text(
         "rt_url_encode() { printf '%s' \"$1\"; }\n"
         "rt_call() { printf '%s|%s\\n' \"$*\" \"${MIND_SID:-}\" >> "
-        f"'{record.as_posix()}'; }}\n",
+        f"'{record.as_posix()}'; cat '{reply_file.as_posix()}'; return {rc}; }}\n",
         encoding="utf-8")
 
 
@@ -868,6 +871,144 @@ def test_body_only_tick_without_a_bound_session_publishes_nothing():
         assert r.returncode == 0, f"rc={r.returncode} stderr={r.stderr[-400:]}"
         assert not _carrier(adir).exists()
         assert _calls(record) == []
+
+
+# --- 8b. the carrier goes out in NATIVE form and the verdict is read () ---
+#
+# On a Windows shell the tick's $AGENT_DIR is an MSYS path (/c/...): the script
+# sources _paths.sh and never _platform.sh. The daemon joined that drive-less path
+# to the current drive, found it under no governed root and answered HTTP 200
+# {pushed:0, reason:not_governed}; the tick dropped the verdict, so all 326
+# publishes one box's four sessions made in a day went nowhere and a peer's
+# stranded-claim sweep released live claims. A Linux box cannot reproduce the
+# daemon half, so these tests pin what the SCRIPT owns: which path it sends and
+# what it says when the answer is not a push. The platform is simulated with an
+# inherited OSTYPE (rb-9910: bash keeps an inherited value, so either branch runs
+# on either box) and the MSYS conversion setting is varied too (rb-12359: the loop
+# exports MSYS_NO_PATHCONV=1, a direct call does not).
+
+def _stub_cygpath(bindir: Path, log: Path) -> None:
+    """A PATH `cygpath` that records its argv and maps `-m <p>` to `C:/stub<p>`.
+    On a box that already has a real cygpath the stub cannot shadow it (Git Bash
+    rebuilds PATH, guard-4445); the real one also answers in drive form."""
+    bindir.mkdir(parents=True, exist_ok=True)
+    _stub(bindir / "cygpath",
+          f"printf '%s\\n' \"$*\" >> '{log.as_posix()}'\n"
+          'if [ "$1" = "-m" ]; then printf \'C:/stub%s\' "$2"; else exit 2; fi')
+
+
+def _published_path(record: Path) -> str:
+    calls = _calls(record)
+    assert len(calls) == 1, f"expected ONE publish, got {calls}"
+    argv, _sid = calls[0].rsplit("|", 1)
+    return argv.split("--query path=", 1)[1]
+
+
+def _is_drive_form(p: str) -> bool:
+    return len(p) > 2 and p[0].isalpha() and p[1:3] == ":/"
+
+
+def test_a_windows_shell_publishes_the_carrier_in_native_form():
+    """THE FIX, in both MSYS conversion shapes. OSTYPE=msys is the Windows branch;
+    the path handed to rt_call must be a drive path, never the /c/... MSYS form
+    the daemon cannot place under a governed root."""
+    for shape in ({}, {"MSYS_NO_PATHCONV": "1"}):
+        with tempfile.TemporaryDirectory() as tmpd:
+            root, adir = _stage_root(Path(tmpd), with_session_dir=True, state="IDLE")
+            record = Path(tmpd) / "rt-calls.txt"
+            _stub_runtime(root, record, reply='{"ok": true, "pushed": 1, "errors": 0}')
+            _stub_cygpath(Path(tmpd) / "bin", Path(tmpd) / "cygpath-calls.txt")
+            r = _tick(root, adir, sid=SID, args=("--body-only",), extra_env={
+                "OSTYPE": "msys",
+                "PATH": f"{Path(tmpd) / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                **shape})
+            assert r.returncode == 0, f"{shape}: rc={r.returncode} stderr={r.stderr[-400:]}"
+            sent = _published_path(record)
+            assert _is_drive_form(sent), (
+                f"{shape}: a Windows shell must send the carrier as a drive path, "
+                f"got {sent!r}")
+            assert sent.endswith(f"/session/body-heartbeat-{SID}.json"), sent
+            assert "carrier publish did not land" not in r.stderr, r.stderr[-400:]
+
+
+def test_a_non_windows_shell_publishes_the_carrier_unconverted():
+    """CONTROL (rb-2650). OSTYPE=linux-gnu is the branch a Linux or macOS box
+    takes: the carrier goes out untouched and cygpath is never called, even when
+    one is on PATH."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        root, adir = _stage_root(Path(tmpd), with_session_dir=True, state="IDLE")
+        record = Path(tmpd) / "rt-calls.txt"
+        cyglog = Path(tmpd) / "cygpath-calls.txt"
+        _stub_runtime(root, record, reply='{"ok": true, "pushed": 1, "errors": 0}')
+        _stub_cygpath(Path(tmpd) / "bin", cyglog)
+        r = _tick(root, adir, sid=SID, args=("--body-only",), extra_env={
+            "OSTYPE": "linux-gnu",
+            "PATH": f"{Path(tmpd) / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        assert r.returncode == 0, f"rc={r.returncode} stderr={r.stderr[-400:]}"
+        sent = _published_path(record)
+        assert not _is_drive_form(sent), f"a non-Windows shell must not convert: {sent!r}"
+        assert sent.endswith(f"/session/body-heartbeat-{SID}.json"), sent
+        assert not cyglog.exists(), f"cygpath was called: {cyglog.read_text()!r}"
+
+
+def test_a_windows_shell_without_cygpath_sends_the_carrier_and_stays_quiet():
+    """CONTROL (rb-2650). The guard is `command -v`, so a shell that claims to be
+    MSYS but has no cygpath publishes the carrier as it is and prints nothing about
+    a missing command. Only a box without a real cygpath can build this shape."""
+    import pytest
+    if shutil.which("cygpath"):
+        pytest.skip("this box has a real cygpath on PATH, so the absent-tool branch cannot be built")
+    with tempfile.TemporaryDirectory() as tmpd:
+        root, adir = _stage_root(Path(tmpd), with_session_dir=True, state="IDLE")
+        record = Path(tmpd) / "rt-calls.txt"
+        _stub_runtime(root, record, reply='{"ok": true, "pushed": 1, "errors": 0}')
+        r = _tick(root, adir, sid=SID, args=("--body-only",), extra_env={"OSTYPE": "msys"})
+        assert r.returncode == 0, f"rc={r.returncode} stderr={r.stderr[-400:]}"
+        assert not _is_drive_form(_published_path(record))
+        assert "cygpath" not in r.stderr, r.stderr[-400:]
+
+
+# The daemon answers HTTP 200 whether or not it pushed (guard-5663), so the tick
+# gates on pushed / in_sync and says one line for everything else. A local-backend
+# no-op is expected there and stays silent. (label, reply, rc, expect a line, token)
+_VERDICTS = (
+    ("pushed", '{"ok": true, "pushed": 1, "in_sync": 0, "errors": 0}', 0, False, ""),
+    ("in-sync", '{"ok": true, "pushed": 0, "in_sync": 1, "errors": 0}', 0, False, ""),
+    ("local-backend",
+     '{"backend": "local", "ok": true, "pushed": 0, '
+     '"reason": "non-own-cloud backend \\u2014 local files are the store"}', 0, False, ""),
+    ("not-governed",
+     '{"ok": true, "pushed": 0, "in_sync": 0, "errors": 0, "reason": "not_governed"}',
+     0, True, "not_governed"),
+    ("all-zero-no-reason", '{"ok": true, "pushed": 0, "in_sync": 0, "errors": 0}',
+     0, True, "none given"),
+    ("failed", '{"ok": false, "error": "sync failed: boom"}', 0, True, "sync failed: boom"),
+    ("pushed-with-error", '{"ok": false, "pushed": 1, "errors": 1}', 0, True, "errors=1"),
+    ("daemon-down", "", 3, True, "rc=3"),
+)
+
+
+def test_the_tick_says_one_line_when_the_publish_did_not_land_and_still_exits_0():
+    """Outcome 3, one case per verdict shape. Every case exits 0 (guard-141) and
+    writes the carrier; only a publish that did not land speaks, once, naming the
+    carrier and the reason."""
+    for label, reply, rc, expect_line, token in _VERDICTS:
+        with tempfile.TemporaryDirectory() as tmpd:
+            root, adir = _stage_root(Path(tmpd), with_session_dir=True, state="IDLE")
+            record = Path(tmpd) / "rt-calls.txt"
+            _stub_runtime(root, record, reply=reply, rc=rc)
+            r = _tick(root, adir, sid=SID, args=("--body-only",),
+                      extra_env={"OSTYPE": "linux-gnu"})
+            assert r.returncode == 0, f"{label}: rc={r.returncode} stderr={r.stderr[-400:]}"
+            assert _carrier(adir).exists(), f"{label}: no carrier. stderr={r.stderr[-400:]}"
+            lines = [ln for ln in r.stderr.splitlines()
+                     if "carrier publish did not land" in ln]
+            if not expect_line:
+                assert lines == [], f"{label}: spoke on a landed publish: {lines}"
+                continue
+            assert len(lines) == 1, f"{label}: expected ONE line, got {lines}"
+            assert f"body-heartbeat-{SID}.json" in lines[0], f"{label}: {lines[0]}"
+            assert token in lines[0], f"{label}: {lines[0]}"
 
 
 # --- 9. one tmp per writer () ---------------------------------------

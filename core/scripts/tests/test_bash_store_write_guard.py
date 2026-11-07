@@ -371,15 +371,13 @@ def test_start_cw1a_prescribed_shape_is_not_refused():
     Both directions are pinned deliberately (rb-8987: prove a fence ADMITS, not
     only that it REFUSES). Without the positive control below, this test would
     still pass if the guard stopped refusing anything at all.
+
+    Since g-375-223 the model types no CW1a command: ONE start-join-worker.sh call
+    runs CW-pre..CW2, and the script runs owncloud-pull.sh itself (its arguments are
+    pinned in test_start_join_worker.py). The shape to admit is that call, read
+    from the skill so skill and guard cannot drift.
     """
-    # The shape CW1a prescribes since  (local_ahead>0 folded into rc=3).
-    prescribed = (
-        "CW1A_OUT=\"$(bash core/scripts/owncloud-pull.sh --agent zeta "
-        "--only working-memory.yaml 2>&1)\"; CW1A_FRESH_RC=$?; printf '%s\\n' \"$CW1A_OUT\"; "
-        "case \"$CW1A_OUT\" in *\" local_ahead=0 \"*) ;; *\" local_ahead=\"*) "
-        "[ \"$CW1A_FRESH_RC\" -eq 0 ] && CW1A_FRESH_RC=3 ;; esac; "
-        "echo \"CW1A_FRESH_RC=$CW1A_FRESH_RC\""
-    )
+    prescribed = _start_join_command()
     decision, reason = run(prescribed)
     assert decision == "allow", (
         "the shape /start CW1a prescribes must not be refused; "
@@ -399,11 +397,23 @@ def test_start_cw1a_old_copy_shape_is_still_refused():
     )
 
 
-def test_start_cw1a_step_does_not_reference_the_retired_copy():
-    """The SKILL.md step itself must not carry the retired temp-file name."""
+def _start_join_command():
+    """The worker-join call /start prescribes, read from the skill itself."""
     skill = (ROOT / ".claude" / "skills" / "start" / "SKILL.md").read_text(encoding="utf-8")
+    opener = "`bash core/scripts/start-join-worker.sh "
+    start = skill.find(opener)
+    assert start != -1, "/start no longer prescribes the start-join-worker.sh call"
+    start += 1
+    return skill[start:skill.index("`", start)].replace("<agent-name>", "zeta")
+
+
+def test_start_cw1a_step_does_not_reference_the_retired_copy():
+    """Neither the SKILL.md step nor the script that now runs CW1a carries the retired temp-file name."""
+    skill = (ROOT / ".claude" / "skills" / "start" / "SKILL.md").read_text(encoding="utf-8")
+    script = (ROOT / "core" / "scripts" / "start_join_worker.py").read_text(encoding="utf-8")
     assert "working-memory.yaml.fresh" not in skill
-    assert "owncloud-pull.sh --agent <agent-name> --only working-memory.yaml" in skill
+    assert "working-memory.yaml.fresh" not in script
+    assert _start_join_command() == 'bash core/scripts/start-join-worker.sh --agent zeta; echo "JOIN_RC=$?"'
 
 
 def _cw1a_adopt_archive_command():

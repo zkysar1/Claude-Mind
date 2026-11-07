@@ -284,7 +284,8 @@ def main(argv=None):
     wt, skel = out / "wt", out / "skel"
     (out / "rt").mkdir(parents=True, exist_ok=True)
     dev_agent, dev_goal, strategy = _dev_context(a.ref, repo)
-    subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", str(wt), a.ref],
+    subprocess.run(["git", "-C", str(repo), "-c", "core.longpaths=true",
+                    "worktree", "add", "--detach", str(wt), a.ref],
                    check=True, capture_output=True)
     try:
         reshape(wt, skel, strategy)
@@ -365,7 +366,8 @@ def main(argv=None):
     finally:
         stopped = stop_daemons(out / "rt")
         if not a.keep:
-            subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)],
+            subprocess.run(["git", "-C", str(repo), "-c", "core.longpaths=true",
+                            "worktree", "remove", "--force", str(wt)],
                            capture_output=True)
     # The control verdict is the probe-leg's, decided BEFORE the main leg ran. It is not
     # re-derived from run.xml: the main leg carries no probe cases, so a re-derive would read

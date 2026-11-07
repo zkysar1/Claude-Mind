@@ -148,6 +148,46 @@ def test_a_failed_rename_removes_its_own_tmp_and_keeps_the_previous_stamp(tmp_pa
     assert bp.read(AGENT, SID, tmp_path) == (T1, "claim")
 
 
+# --- the claim ledger () ------------------------------------------------------------
+
+def test_a_claim_with_a_goal_appends_it_to_the_ledger_beside_the_stamp(tmp_path):
+    """MUTATION (replace instead of append): the first goal is gone. MUTATION (skip the ledger): no file.
+    MUTATION (write the ledger over the stamp): the stamp file stops being the one line the tick reads."""
+    sd = _session(tmp_path)
+    assert bp.stamp(AGENT, SID, "claim", now=T1, goal="g-1-1", project_root=tmp_path) == "stamped"
+    bp.stamp(AGENT, SID, "claim", now=T2, goal="g-2-2", project_root=tmp_path)
+    assert (sd / bp.CLAIMS_FILENAME).read_text(encoding="utf-8") == "g-1-1\ng-2-2\n"
+    assert (sd / bp.STAMP_FILENAME).read_text(encoding="utf-8") == f"{T2} claim\n"
+    assert bp.read(AGENT, SID, tmp_path) == (T2, "claim")
+    assert sorted(p.name for p in sd.iterdir()) == sorted([bp.STAMP_FILENAME, bp.CLAIMS_FILENAME])
+
+
+def test_a_claim_without_a_goal_writes_no_ledger(tmp_path):
+    """Every caller that predates the ledger still stamps exactly as before."""
+    sd = _session(tmp_path)
+    assert bp.stamp(AGENT, SID, "claim", now=T1, project_root=tmp_path) == "stamped"
+    assert [p.name for p in sd.iterdir()] == [bp.STAMP_FILENAME]
+
+
+@pytest.mark.parametrize("kind,goal", [
+    ("release", "g-1-1"), ("close", "g-1-1"), ("resume", "g-1-1"),
+    ("claim", ""), ("claim", "g 1"), ("claim", "g-1\n-1"), ("claim", "x" * 129),
+], ids=["on-release", "on-close", "on-resume", "empty", "space", "newline", "too-long"])
+def test_a_goal_the_ledger_cannot_hold_is_refused_before_anything_is_written(tmp_path, kind, goal):
+    """MUTATION (drop the kind check): the first three rows stop raising. MUTATION (drop the shape
+    check): the rest stop raising and a stamp lands with no ledger line, or a ledger line breaks in two."""
+    sd = _session(tmp_path)
+    with pytest.raises(ValueError):
+        bp.stamp(AGENT, SID, kind, goal=goal, project_root=tmp_path)
+    assert list(sd.iterdir()) == []
+
+
+def test_a_goal_with_no_session_dir_writes_no_ledger(tmp_path):
+    """The writer never invents the session dir, for the stamp or for the ledger."""
+    assert bp.stamp(AGENT, SID, "claim", goal="g-1-1", project_root=tmp_path) == "no-session-dir"
+    assert not (tmp_path / "agents").exists()
+
+
 # --- the CLI the shell seams call --------------------------------------------------------------
 
 def _cli(monkeypatch, root, *argv, agent=AGENT, sid=SID):
@@ -210,6 +250,23 @@ def test_the_cli_refuses_a_kind_outside_the_vocabulary(tmp_path, monkeypatch):
         _cli(monkeypatch, tmp_path, "stamp", "bogus")
     assert exc.value.code == 2
     assert bp.read(AGENT, SID, tmp_path) is None
+
+
+def test_the_cli_records_the_goal_of_a_claim(tmp_path, monkeypatch):
+    """MUTATION (main() drops args.goal): the stamp lands and the ledger is never written."""
+    sd = _session(tmp_path)
+    assert _cli(monkeypatch, tmp_path, "stamp", "claim", "--goal", "g-9-9") == 0
+    assert (sd / bp.CLAIMS_FILENAME).read_text(encoding="utf-8") == "g-9-9\n"
+    got = bp.read(AGENT, SID, tmp_path)
+    assert got is not None and got[1] == "claim"
+
+
+def test_the_cli_refuses_a_goal_on_a_release_and_says_why(tmp_path, monkeypatch, capsys):
+    """A goal id rides with a claim only. The refusal is rc=1 on stderr, and nothing is written."""
+    sd = _session(tmp_path)
+    assert _cli(monkeypatch, tmp_path, "stamp", "release", "--goal", "g-9-9") == 1
+    assert "stamp failed: ValueError" in capsys.readouterr().err
+    assert list(sd.iterdir()) == []
 
 
 def test_the_script_runs_standalone_the_way_the_shell_seams_call_it(tmp_path):
@@ -411,6 +468,24 @@ def test_a_claim_stamps_the_claimants_session_not_the_env_agents(tmp_path):
     got = bp.read(claimant, SID, tmp_path)
     assert got is not None and got[1] == "claim", got
     assert bp.read(AGENT, SID, tmp_path) is None, "the env agent's session must not be stamped"
+    # The ledger follows the stamp: the claimant's session records the goal, the env agent's does not.
+    assert _ledger(tmp_path, claimant) == [cce.GOAL]
+    assert _ledger(tmp_path, AGENT) == []
+
+
+def _ledger(root: Path, agent: str = AGENT) -> list:
+    path = root / "agents" / agent / "sessions" / SID / bp.CLAIMS_FILENAME
+    return path.read_text(encoding="utf-8").split() if path.is_file() else []
+
+
+def test_a_claim_records_its_goal_in_the_claim_ledger(tmp_path):
+    """The real wrapper beside the real writer. MUTATION (drop `--goal "$goal_id"` from the wrapper's
+    stamp call): the stamp lands and the ledger is never written, so a full capture lane evicts this
+    unit's unflagged captures as soon as the next one arrives (g-115-14325)."""
+    proc = _claim(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert _ledger(tmp_path) == [cce.GOAL]
+    assert "progress stamp failed" not in proc.stderr
 
 
 def test_a_failing_stamp_never_fails_the_claim_and_says_why(tmp_path):

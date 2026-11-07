@@ -68,6 +68,7 @@ MAX_HOLDS_SHOWN = 6
 MAX_SCAN_CHARS = 200000
 MAX_DEPTH = 3
 GIT_TIMEOUT_S = 3
+KILL_TIMEOUT_S = 5
 
 _WRAPPERS = frozenset({
     "env", "command", "exec", "builtin", "sudo", "doas", "nohup", "nice", "time", "timeout",
@@ -518,11 +519,17 @@ def check_budget_s():
 def _kill_group(proc):
     try:
         if os.name == "nt":
-            proc.kill()
+            # /T because Git's bash.exe is a launcher: killing it alone leaves the
+            # real shell running the checker to its end ().
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
+                           stdin=subprocess.DEVNULL, timeout=KILL_TIMEOUT_S)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
     except Exception:
-        pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 def _clip(value, limit):

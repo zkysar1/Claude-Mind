@@ -8006,6 +8006,8 @@ def _brief_rows(scored, n):
             "recurring": row.get("recurring"),
             "routed_to_me": row.get("routed_to_me"),
             "why": why,
+            # Sparse, as in score_goal. A Body's walk drops such a row ().
+            **({"role_release_at": row["role_release_at"]} if row.get("role_release_at") else {}),
         })
     return brief
 

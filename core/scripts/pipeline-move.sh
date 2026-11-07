@@ -66,27 +66,22 @@ fi
 # EOF — a backgrounded Bash task inherits an open, never-closing stdin, and a
 # bare `cat` wedges the wrapper forever (4 zombie process trees found
 # 2026-07-16; killed with exit 144, their stage moves never landed). Probe the
-# FIRST line with a bounded timeout: real piped callers (`echo '<json>' | ...`)
+# FIRST character with a bounded timeout: real piped callers (`echo '<json>' | ...`)
 # have data in the pipe buffer at exec so the timeout never fires for them; an
 # idle inherited descriptor times out and degrades to no-merge-data with a
-# loud stderr note. `|| [ -n "$first_chunk" ]` keeps single-line input that
-# lacks a trailing newline (read exits nonzero on EOF but fills the var).
+# loud stderr note. One character, never the first line: -t bounds the whole
+# read, so a long line still arriving at 2 s came back cut ().
 BODY=""
 if ! [ -t 0 ]; then
-    first_chunk=""
+    first_char=""
     rc_read=0
-    IFS= read -r -t 2 first_chunk || rc_read=$?
-    if [ "$rc_read" -eq 0 ] || [ -n "$first_chunk" ]; then
-        rest="$(cat)"
-        if [ -n "$rest" ]; then
-            BODY="$first_chunk"$'\n'"$rest"
-        else
-            BODY="$first_chunk"
-        fi
+    IFS= read -r -N1 -t 2 first_char || rc_read=$?
+    if [ "$rc_read" -eq 0 ]; then
+        BODY="$(printf '%s' "$first_char"; cat)"
     elif [ "$rc_read" -gt 128 ]; then
         echo "pipeline-move.sh: stdin open but idle after 2s — proceeding without merge data (backgrounded-task guard, g-115-2291)" >&2
     fi
-    # rc_read == 1 with empty var (immediate EOF, e.g. </dev/null): silent, no merge data.
+    # rc_read == 1 (immediate EOF, e.g. </dev/null): silent, no merge data.
 fi
 
 # --- Daemon path ----------------------------------------------------------
@@ -111,8 +106,12 @@ if [ -z "$BODY" ]; then BODY='{}'; fi
 _calibration_capture() {
     [ "$STAGE" = "resolved" ] || return 0
     case "$RESPONSE" in *'"tests_node"'*) ;; *) return 0;; esac
+    # Windows python reads a /c/... env value as C:\c\... once MSYS_NO_PATHCONV=1 is
+    # inherited, and the import below then fails. No cygpath off Windows.
+    local root="$PROJECT_ROOT"
+    if command -v cygpath >/dev/null 2>&1; then root="$(cygpath -m "$root")"; fi
     # shellcheck disable=SC2086
-    printf '%s' "$RESPONSE" | PROJECT_ROOT="$PROJECT_ROOT" $(rt_python_launcher) -c "
+    printf '%s' "$RESPONSE" | PROJECT_ROOT="$root" $(rt_python_launcher) -c "
 import os, sys
 sys.path.insert(0, os.path.join(os.environ['PROJECT_ROOT'], 'core', 'scripts'))
 from _confidence_ledger import capture_resolution_response

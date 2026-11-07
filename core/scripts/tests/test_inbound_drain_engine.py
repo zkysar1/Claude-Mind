@@ -1349,7 +1349,7 @@ class _RealWorldBase(DrainTestBase):
         tree = self.world / "knowledge" / "tree"
         (tree / "acme").mkdir(parents=True)
         self.node = tree / "acme" / "acme-widgets.md"
-        self.node.write_text(self.NODE, encoding="utf-8")
+        self.node.write_bytes(self.NODE.encode("utf-8"))  # text mode would write CRLF on Windows
         (tree / "_tree.yaml").write_text(yaml.safe_dump({
             "last_updated": "2026-01-01",
             "nodes": {"acme-widgets": {"file": "world/knowledge/tree/acme/acme-widgets.md",

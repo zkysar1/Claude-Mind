@@ -179,7 +179,7 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sessionstart-orchestrator.sh",
-            "timeout": 95
+            "timeout": 300
           }
         ]
       }

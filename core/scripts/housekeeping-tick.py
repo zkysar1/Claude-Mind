@@ -66,6 +66,18 @@ LANES
      set that key to 0 to turn the archiver off. Gated by TWO stamps: that
      per-binding one (primary) and a MACHINE stamp in core/logs/, because the
      archive's effect is per machine (g-374-79).
+  F  this machine's stale-process report: the scanner's `report`
+     subcommand, never `scan --auto-kill`. REPORT-ONLY, it kills nothing, so
+     it is NOT gated by `shadow`. Gated by the MACHINE stamp alone at
+     stale_scan_interval_hours (default 6; 0 turns it off), because a process
+     table belongs to the box. Its consumer is `--stale-notice`, which
+     sessionstart-orchestrator prints when the box's latest report lists
+     candidates (see the docstring on run_lane_f).
+  G  this machine's machine-local stores: `jsonl-hygiene.sh sweep --machine-local
+     --apply`, the registry's own policy over the stores only this box holds.
+     It WRITES, and it is NOT gated by `shadow` (the docstring on run_lane_g says
+     why). Gated by the MACHINE stamp alone at local_store_sweep_interval_hours
+     (default 24; 0 turns it off).
 
 One JSONL record per EXECUTED tick → core/logs/housekeeping-<agent>.jsonl
 (not-due ticks write nothing). Self-gating via
@@ -78,7 +90,7 @@ Two callers, one interval: iteration-close productivity-check (autonomous
 boxes) and sessionstart-orchestrator (assistant boxes — this box's whole
 backlog accrued because it never reaches iteration-close). A lost stamp race
 between simultaneous session starts double-runs an idempotent dry-run/find —
-harmless, accepted, documented. Lane D's MACHINE stamp,
+harmless, accepted, documented. The MACHINE stamp of lanes D, F and G,
 core/logs/housekeeping-tick-machine-state.json, is a third file: box-local,
 gitignored, read by bound and unbound callers alike (see _machine_state_path).
 
@@ -93,6 +105,8 @@ Usage:
   --run  [--source X]   execute lanes synchronously + append the record
   --force               with --tick: bypass the interval gate (manual)
   --dry-run             with --tick: report the decision only; no stamp, no spawn
+  --stale-notice        print this machine's stale-process notice when its
+                        latest report lists candidates; print nothing otherwise
 """
 from __future__ import annotations
 
@@ -145,8 +159,16 @@ OPEN_STATUSES = ("pending", "in-progress", "blocked")
 LANE_A_TIMEOUT = int(os.environ.get("HK_LANE_A_TIMEOUT") or 300)
 LANE_D_TIMEOUT = int(os.environ.get("HK_LANE_D_TIMEOUT") or 1800)
 LANE_E_TIMEOUT = int(os.environ.get("HK_LANE_E_TIMEOUT") or 120)
-# Lane D's MACHINE-scoped last-fire stamp (); see _machine_state_path.
+# The scanner's report ran 50.8 s over 283 processes on a Windows box (2026-11-05).
+LANE_F_TIMEOUT = int(os.environ.get("HK_LANE_F_TIMEOUT") or 300)
+LANE_G_TIMEOUT = int(os.environ.get("HK_LANE_G_TIMEOUT") or 600)
+# The MACHINE-scoped last-fire stamps of lanes D, F and G (); see
+# _machine_state_path.
 MACHINE_STATE_NAME = "housekeeping-tick-machine-state.json"
+# Lane F's evidence: the scanner appends one record per run here, box-local.
+STALE_REPORT_NAME = "stale-scanner-report.jsonl"
+# The notice ignores an older report: the scanner's own freshness window.
+STALE_NOTICE_MAX_AGE_HOURS = 24
 
 DEFAULTS = {
     "interval_hours": 6,
@@ -158,6 +180,12 @@ DEFAULTS = {
     # freeze is caught inside one window rather than at its edge ().
     # 0 disables the lane, the same off-switch shape lane D uses.
     "mind_seed_freshness_interval_hours": 24,
+    # Lane F. This machine's stale-process report, once per window per BOX.
+    # 0 disables, the same off-switch shape lanes D and E use.
+    "stale_scan_interval_hours": 6,
+    # Lane G. This machine's machine-local stores, once per window per BOX.
+    # 0 disables, the same off-switch shape lanes D, E and F use.
+    "local_store_sweep_interval_hours": 24,
     # A lane whose skip reason is identical on this many consecutive records
     # is flagged (). 0 disables.
     "skip_streak_ticks": 20,
@@ -231,7 +259,7 @@ def _state_path() -> Path:
 
 
 def _machine_state_path(state_path: Path | None = None) -> Path:
-    """Lane D's MACHINE-scoped last-fire stamp. Never None, never synced.
+    """The MACHINE-scoped last-fire stamps of lanes D, F and G. Never None, never synced.
 
     Lane D archives transcripts/<machine>/, so its effect is a property of the
     BOX. `_state_path()` cannot gate it alone: it is per AGENT when bound and
@@ -248,7 +276,10 @@ def _machine_state_path(state_path: Path | None = None) -> Path:
     An overridden per-binding stamp (explicit `state_path`, else HK_STATE_PATH)
     pins this one beside it, so a test or operator that redirects the one can
     never write the real other. Lane E deliberately does not use it: its
-    docstring makes that lane per-box and redundant on purpose.
+    docstring makes that lane per-box and redundant on purpose. Lane F keeps
+    its own key here, `last_stale_scan`, as its ONLY gate: a process table
+    belongs to the machine (rb-11211: the shared file lists every gate on it).
+    Lane G does the same with `last_local_store_sweep`.
     """
     pinned = state_path
     if pinned is None and os.environ.get("HK_STATE_PATH"):
@@ -872,6 +903,239 @@ def run_lane_e(cfg: dict, state_path: Path | None = None,
     return out
 
 
+def run_lane_f(cfg: dict, state_path: Path | None = None,
+               scan_cmd: list[str] | None = None,
+               report_path: Path | None = None,
+               now: _dt.datetime | None = None) -> dict:
+    """This machine's stale-process report. REPORT-ONLY: never kills, never raises.
+
+    WHY IT LIVES HERE (owner, 2026-11-05: recurring work belongs in the
+    framework, not in an OS scheduler on one machine). The scanner's other
+    caller is a recurring goal, and a recurring goal is claimed once fleet-wide
+    per firing, so it scans whichever box its claimer runs on: a shared clock
+    gating a box-local effect (guard-2585). A box that runs only assistant
+    sessions was never scanned at all. This tick already runs on every box, at
+    session start and at iteration close.
+
+    REPORT-ONLY is the line this lane must not cross. It runs the scanner's
+    `report` subcommand, which appends one record and kills nothing. Reaping
+    stays with `scan --auto-kill` under its own caps, or with a person on the
+    box (guard-725). NOT gated by `shadow`: shadow arms deleters and this lane
+    deletes nothing (lanes D and E, same reasoning). Off-switch:
+    stale_scan_interval_hours set to 0.
+
+    ONE STAMP, at the effect's scope. A process table belongs to the machine,
+    so the gate is the MACHINE stamp alone; a per-binding gate would scan one
+    box once per bound agent per interval. `state_path` only pins where the
+    machine stamp lives, exactly as it does for lane D.
+
+    The verdict comes from the record THIS RUN APPENDED, never from stdout or
+    the exit code: the scanner prints prose and exits 0 either way. A run that
+    left the report file no larger measured nothing (`no-new-record`). Only a
+    measured answer (ok / candidates) stamps; every other verdict retries at
+    the next tick.
+    """
+    interval = float(cfg.get("stale_scan_interval_hours") or 0)
+    if interval <= 0:
+        return {"verdict": "disabled"}
+    now = now or _dt.datetime.now()
+    msp = _machine_state_path(state_path)
+    last = load_state(msp).get("last_stale_scan")
+    if last:
+        parsed = parse_naive_iso(str(last))
+        if parsed is not None and (now - parsed).total_seconds() < interval * 3600:
+            return {"verdict": "not-due", "scope": "machine", "last": last,
+                    "interval_hours": interval}
+    if scan_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D and E (): a test that did not ASK
+        # for this lane must never enumerate the real process table. A test that
+        # wants it passes scan_cmd explicitly.
+        return {"verdict": "skipped-under-pytest"}
+    if scan_cmd is None:
+        from _runtime_bash import bash_cmd                  # guard-580
+        scan_cmd = bash_cmd(str(SCRIPT_DIR / "stale-jobs-scan.sh"), "report")
+    rp = report_path or (SCRIPT_DIR.parent / "logs" / STALE_REPORT_NAME)
+    try:
+        before = rp.stat().st_size
+    except OSError:
+        before = 0
+    try:
+        proc = subprocess.run(scan_cmd, capture_output=True, text=True,
+                              timeout=LANE_F_TIMEOUT, cwd=str(PROJECT_ROOT))
+    except subprocess.TimeoutExpired:
+        return {"verdict": "timeout", "timeout_s": LANE_F_TIMEOUT}
+    except Exception as exc:
+        return {"verdict": "spawn-error", "error": str(exc)[:200]}
+    try:
+        grew = rp.stat().st_size > before
+    except OSError:
+        grew = False
+    recs = _tail_records(rp, 1) if grew else []
+    if not recs:
+        return {"verdict": "no-new-record", "rc": proc.returncode,
+                "stderr": (proc.stderr or "").strip()[-400:]}
+    entry = recs[-1]
+    cands = [c for c in (entry.get("candidates") or []) if isinstance(c, dict)]
+    count = entry.get("candidate_count")
+    if not isinstance(count, int):
+        count = len(cands)
+    out = {
+        "verdict": "candidates" if count else "ok",
+        "rc": proc.returncode,
+        "report_ts": entry.get("timestamp"),
+        "total_processes_scanned": entry.get("total_processes_scanned"),
+        "do_not_kill_size": entry.get("do_not_kill_size"),
+        "candidate_count": count,
+        "candidates": [
+            dict({k: c.get(k) for k in ("tier", "type", "pid", "elapsed_hours",
+                                         "threshold_hours")},
+                 cmdline=str(c.get("cmdline") or "")[:120])
+            for c in cands[:10]],
+    }
+    # Same re-read idiom as lane D's machine stamp: save_state swallows a failed
+    # write, so read it back and say so rather than retry silently every tick.
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+    fresh = load_state(msp)
+    fresh["last_stale_scan"] = stamp
+    save_state(msp, fresh)
+    if load_state(msp).get("last_stale_scan") != stamp:
+        out["machine_stamp"] = "unwritten"
+    return out
+
+
+def stale_notice(report_path: Path | None = None,
+                 now: _dt.datetime | None = None) -> str | None:
+    """Lane F's consumer: one line for the session, or None. Never raises.
+
+    sessionstart-orchestrator prints what this returns, so a session hears about
+    stale processes on the machine it runs on; before it, nothing read the
+    report at all (rb-7129). It speaks only when the LATEST record is under
+    STALE_NOTICE_MAX_AGE_HOURS old and lists candidates: a line on every start
+    would be a caveat rather than a filter (guard-4649), and an old report says
+    nothing about now.
+    """
+    rp = report_path or (SCRIPT_DIR.parent / "logs" / STALE_REPORT_NAME)
+    recs = _tail_records(rp, 1)
+    if not recs:
+        return None
+    entry = recs[-1]
+    count = entry.get("candidate_count")
+    if not isinstance(count, int) or count <= 0:
+        return None
+    ts = parse_naive_iso(str(entry.get("timestamp") or ""))
+    now = now or _dt.datetime.now()
+    if ts is None or (now - ts).total_seconds() > STALE_NOTICE_MAX_AGE_HOURS * 3600:
+        return None
+    kinds = sorted({str(c.get("type")) for c in entry.get("candidates") or []
+                    if isinstance(c, dict)})
+    return (f"[stale-processes] This machine's last process scan "
+            f"({entry.get('timestamp')}) listed {count} stale candidate(s): "
+            f"{', '.join(kinds) or 'unlabelled'}. Review: "
+            f"bash core/scripts/stale-jobs-scan.sh report. "
+            f"Stop none without the user's go-ahead; the scan-stale-jobs "
+            f"skill's capped --auto-kill is the only unattended path, and only "
+            f"this repo's own orphans are ever reaped (guard-725).")
+
+
+def _lane_g_unmeasured(verdict: str, **detail) -> dict:
+    """A lane G run that cannot vouch for this box's stores. `skipped` feeds
+    skip_streaks: --tick sends the WARN to DEVNULL, so a lane that fails on every
+    tick would otherwise look like one that never ran."""
+    return {"verdict": verdict, "skipped": verdict, **detail}
+
+
+def run_lane_g(cfg: dict, state_path: Path | None = None,
+               sweep_cmd: list[str] | None = None,
+               now: _dt.datetime | None = None) -> dict:
+    """Bound this machine's machine-local stores, on this machine's own clock.
+
+    WHY IT LIVES HERE (g-115-11025). A machine-local store exists only on the box
+    that holds it, and the recurring store-hygiene sweep (g-115-1651) is claimed
+    once fleet-wide per firing, so each firing bounds one box's copies: the same
+    shared clock over a box-local effect that lane F fixes for the process table
+    (guard-2585). Measured on one Windows box on 2026-11-06: all 8 stores over
+    their cap were machine-local, world/changelog.jsonl at 141,915 lines against
+    its 20,000.
+
+    THIS LANE WRITES, and unlike lanes A and B it is NOT gated by `shadow`. shadow
+    holds back a deleter that has not soaked. These operations are the registry's
+    own policy through the code the recurring goal already runs on the fleet:
+    archive-FIRST for a rotate, behind the recovery-layer gate for a cap
+    (g-115-8978). shadow ships true, so gating this lane would keep the defect on
+    every box. Off-switch: local_store_sweep_interval_hours set to 0.
+
+    A SAWTOOTH, NOT A CEILING (guard-7447). The sweep trims TO the cap, so between
+    runs a store peaks at cap + write rate x interval: about 28,000 lines for that
+    box's changelog on its busiest recent day (8,163 rows) at the default 24 h.
+
+    ONE STAMP, at the effect's scope: the MACHINE stamp alone, as in lane F.
+
+    The verdict comes from the JSON the sweep prints, never from its exit code,
+    which is 0 whatever happened to a store. Only a clean sweep stamps. A store that
+    errored, or that the classifier could not place, retries at the next tick. A
+    store the recovery-layer gate refused is reported and does not hold the stamp
+    back: no retry can change that answer, and g-115-13537 owns it.
+    """
+    interval = float(cfg.get("local_store_sweep_interval_hours") or 0)
+    if interval <= 0:
+        return {"verdict": "disabled"}
+    now = now or _dt.datetime.now()
+    msp = _machine_state_path(state_path)
+    last = load_state(msp).get("last_local_store_sweep")
+    if last:
+        parsed = parse_naive_iso(str(last))
+        if parsed is not None and (now - parsed).total_seconds() < interval * 3600:
+            return {"verdict": "not-due", "scope": "machine", "last": last,
+                    "interval_hours": interval}
+    if sweep_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D, E and F (): a test that did not ASK
+        # for this lane must never rewrite the real stores.
+        return {"verdict": "skipped-under-pytest"}
+    if sweep_cmd is None:
+        from _runtime_bash import bash_cmd                  # guard-580
+        sweep_cmd = bash_cmd(str(SCRIPT_DIR / "jsonl-hygiene.sh"), "sweep",
+                             "--machine-local", "--apply")
+    try:
+        proc = subprocess.run(sweep_cmd, capture_output=True, text=True,
+                              timeout=LANE_G_TIMEOUT, cwd=str(PROJECT_ROOT))
+    except subprocess.TimeoutExpired:
+        return _lane_g_unmeasured("timeout", timeout_s=LANE_G_TIMEOUT)
+    except Exception as exc:
+        return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+    try:
+        swept = json.loads(proc.stdout)
+        reports = swept["reports"]
+    except (ValueError, KeyError, TypeError):
+        return _lane_g_unmeasured("unparseable", rc=proc.returncode,
+                                  stderr=(proc.stderr or "").strip()[-400:])
+    actions: dict[str, int] = {}
+    for rep in reports:
+        action = str(rep.get("action"))
+        actions[action] = actions.get(action, 0) + 1
+    out = {
+        "swept": len(reports),
+        "shared_skipped": swept.get("shared_skipped"),
+        "actions": actions,
+        "records_moved": sum(int(rep.get("dropped") or 0) for rep in reports
+                             if rep.get("applied")),
+    }
+    unclassified = swept.get("unclassified") or []
+    if actions.get("error") or unclassified:
+        return _lane_g_unmeasured(
+            "store-errors", **out, unclassified=unclassified[:5],
+            errors=[{"path": rep.get("path"), "error": str(rep.get("error"))[:200]}
+                    for rep in reports if rep.get("action") == "error"][:5])
+    out["verdict"] = "ok"
+    # Same re-read idiom as lanes D and F: save_state swallows a failed write.
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+    fresh = load_state(msp)
+    fresh["last_local_store_sweep"] = stamp
+    save_state(msp, fresh)
+    if load_state(msp).get("last_local_store_sweep") != stamp:
+        out["machine_stamp"] = "unwritten"
+    return out
+
+
 # ── record + Investigate ────────────────────────────────────────────────────
 
 def _log_path() -> Path:
@@ -1155,6 +1419,8 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     lane_c = run_lane_c()
     lane_d = run_lane_d(cfg, archive_cmd=archive_cmd)
     lane_e = run_lane_e(cfg)
+    lane_f = run_lane_f(cfg)
+    lane_g = run_lane_g(cfg)
     verdict = lane_a.get("verdict") or "ok"
     record = {
         "ts": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1167,6 +1433,8 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_c": lane_c,
         "lane_d": lane_d,
         "lane_e": lane_e,
+        "lane_f": lane_f,
+        "lane_g": lane_g,
         "duration_s": round(time.time() - started, 2),
     }
     if lane_d.get("verdict") in ("spawn-error", "timeout", "unparseable"):
@@ -1224,6 +1492,20 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         print(f"[housekeeping-tick] WARN — lane E verdict={lane_e_verdict}; "
               f"mind-seed freshness UNMEASURED this run (not a clean result)",
               file=sys.stderr)
+    # Lane F, on its own channel too. `candidates` is a MEASURED finding whose
+    # consumer is --stale-notice at the next session start, so nothing is filed
+    # here; any verdict outside this tuple means the box went unmeasured.
+    if lane_f.get("verdict") not in ("ok", "candidates", "not-due", "disabled",
+                                      "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane F verdict={lane_f.get('verdict')}; "
+              f"this machine's stale-process report NOT measured this run",
+              file=sys.stderr)
+    # Lane G, on its own channel too. Any verdict outside this tuple left a store
+    # unbounded or unplaced; its `skipped` key is what skip_streaks reads.
+    if lane_g.get("verdict") not in ("ok", "not-due", "disabled",
+                                      "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane G verdict={lane_g.get('verdict')}; "
+              f"this machine's stores NOT all bounded this run", file=sys.stderr)
     # Skip streaks (). Files in SHADOW mode too, unlike lanes A and E:
     # shadow gates DELETERS and filing deletes nothing, and a lane that skips
     # every shadow tick leaves the soak with no evidence to arm from. The WARN
@@ -1287,8 +1569,15 @@ def main() -> int:
                     help="with --tick: report the decision; stamp/spawn nothing")
     ap.add_argument("--source", default="manual",
                     help="caller tag recorded in state + record")
+    ap.add_argument("--stale-notice", action="store_true",
+                    help="print this machine's stale-process notice, if any")
     args = ap.parse_args()
     try:
+        if args.stale_notice:           # reads the report only; needs no config
+            line = stale_notice()
+            if line:
+                print(line)
+            return 0
         cfg = load_config()
         if cfg is None:
             return 0                                    # inert (natural gate)

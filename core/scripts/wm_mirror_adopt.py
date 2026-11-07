@@ -13,7 +13,9 @@ One call classifies and, only when the evidence allows, repairs:
   classify  the local md5, the manifest baseline md5 and the store object
   HALT      unless the mirror is THREE-WAY (local != baseline AND store !=
             baseline) or provably a stale copy of a RETAINED store version
-            (rb-100146: the local md5 equals the ETag of a non-latest version)
+            (rb-100146: the local md5 equals the ETag of a non-latest version),
+            or it differs from a store that still holds the baseline ONLY in its
+            top-level session_start line (g-375-248: a worker /start's stamp)
   archive   copy the mirror to agents/<agent>/temp/wm-pre-adopt-<date>-<host>/,
             RECEIPT.md written FIRST (the sentinel temp-drain-purge honours),
             then read the copy back: md5 and size
@@ -30,6 +32,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -60,9 +63,10 @@ HINTS = {
     "no-baseline-entry": "the sync manifest has no baseline for the mirror: the shape is unproven.",
     "stale-pull": "local equals the baseline: the store moved on and nothing local is unpushed. "
                   "An ordinary pull refreshes it; re-run the CW1a pull.",
-    "local-ahead": "the store still holds the baseline and local differs from it: the mirror "
-                   "carries writes that have not landed, and adopting would destroy them. "
-                   "Do NOT adopt.",
+    "local-ahead": "the store still holds the baseline and local differs from it in more than "
+                   "the top-level session_start line (or the store copy could not be read to "
+                   "prove otherwise): the mirror carries writes that have not landed, and "
+                   "adopting would destroy them. Do NOT adopt.",
     "unreadable": "a fact could not be read, so the shape is unproven.",
 }
 
@@ -82,6 +86,8 @@ class Reading:
     store_eq_baseline: bool | None = None
     retained: str = "skipped"          # nonlatest | latest | none | unavailable | skipped
     retained_note: str = ""
+    stamp_only: bool | None = None     # None = not checked, or not provable
+    stamp_note: str = ""
 
 
 @dataclass
@@ -121,6 +127,12 @@ def decide(r: Reading) -> Decision:
         return Decision("HALT", "store-compare-indeterminate")
     proven = r.retained == "nonlatest"
     if r.store_eq_baseline and not proven:
+        # : the one local write the adopt may discard. A worker's /start can stamp
+        # session_start into the agent-wide mirror before its join. The field is the
+        # reducer's (body-merge REDUCER_WINS_KEYS), and the adopt leaves the mirror as a
+        # join without that stamp finds it. Every other differing byte still HALTs.
+        if r.stamp_only:
+            return Decision("ADOPT", "session-start-only")
         return Decision("HALT", "local-ahead")
     return Decision("ADOPT", "retained-version" if proven else "three-way")
 
@@ -134,7 +146,23 @@ def describe(r: Reading) -> list:
         f"store exists={r.store_exists} version={r.store_version} size={r.store_size} "
         f"eq_local={r.store_eq_local} eq_baseline={r.store_eq_baseline}",
         f"retained={r.retained}" + (f" ({r.retained_note})" if r.retained_note else ""),
-    ]
+    ] + ([f"stamp_only={r.stamp_only} ({r.stamp_note})"] if r.stamp_note else [])
+
+
+# : a top-level session_start line whose value is a one-line scalar that opens nothing
+# a following line could continue (no open quote, flow collection, block scalar, anchor, alias
+# or tag). A nested session_start, a longer key, a line that merely mentions it, or an empty
+# value is not a stamp line, so a difference there still counts.
+STAMP_LINE = re.compile(
+    rb"session_start:[ \t]+(?:null|~|'[^'\r\n]*'|\"[^\"\\\r\n]*\"|[0-9][0-9A-Za-z:.+\- ]*)[ \t]*\r?\n?")
+
+
+def differs_only_in_stamp(local: bytes, store: bytes) -> bool:
+    """True when the two differ, have the same number of lines, and every line that
+    differs is a stamp line on both sides (g-375-248)."""
+    a, b = local.splitlines(keepends=True), store.splitlines(keepends=True)
+    return local != store and len(a) == len(b) and all(
+        x == y or bool(STAMP_LINE.fullmatch(x) and STAMP_LINE.fullmatch(y)) for x, y in zip(a, b))
 
 
 def _md5_file(p: Path) -> str:
@@ -290,6 +318,8 @@ class RealGateway:
             if (r.local_md5 and r.baseline_md5 and r.store_eq_local is False
                     and r.local_md5 != r.baseline_md5):
                 r.retained, r.retained_note = self._retained(o, r.local_md5)
+                if r.store_eq_baseline and r.retained not in ("nonlatest", "latest"):
+                    r.stamp_only, r.stamp_note = self._stamp_only(r, data)
         except Exception as e:  # noqa: BLE001 - an unreadable fact HALTs, it is never guessed
             r.error = f"{type(e).__name__}: {e}"[:200]
         return r
@@ -332,6 +362,27 @@ class RealGateway:
         at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(hit["last_modified"]))
         note = f"matches version {hit['version_id']} of {at}Z"
         return ("latest" if hit["is_latest"] else "nonlatest"), note
+
+    def _stamp_only(self, r: Reading, local: bytes) -> tuple:
+        """: do the classified local bytes differ from the store object only in
+        their top-level session_start line? One raw GET, never the local cache, and the
+        bytes must be the classified object: their md5 equals the baseline the store
+        compared equal to."""
+        be = self.be
+        raw = getattr(be, "_get_remote_raw", None)
+        if raw is None or not hasattr(be, "_s3_key"):
+            return None, "backend has no raw read"
+        try:
+            store, etag = raw(be._s3_key(self.local_path))
+        except Exception as e:  # noqa: BLE001 - an unread store copy proves nothing
+            return None, f"{type(e).__name__}: {e}"[:160]
+        if not etag:
+            return None, "the raw read found no store object"
+        if hashlib.md5(store).hexdigest() != r.baseline_md5:
+            return None, "the bytes read are not the classified store object"
+        if differs_only_in_stamp(local, store):
+            return True, "local differs from the store only in its top-level session_start line"
+        return False, "local differs from the store in more than its session_start line"
 
     def adopt(self) -> tuple:
         cmd = bash_cmd(SCRIPT_DIR / "owncloud-pull.sh", "--agent", self.agent,

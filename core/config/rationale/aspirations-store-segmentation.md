@@ -1697,7 +1697,9 @@ What the lane does not see, so a SAFE from it is read with these in hand:
 - a Body whose carrier is stale or frozen in the store (rb-12538), and any box that runs a daemon with no Body. The lane is a floor,
   like `fleet-live-bodies.sh`, not a census. g-115-13066 narrowed this: a HOST with no live Body is now judged by its newest carrier
   (`dormant_host_unproven`), so a box that went quiet no longer reads as absent, and a decommissioned box is exempted through
-  team-state `retired_hosts` (module docstring of `store-cutover-check.py`). A box that never published a carrier is still unseen;
+  team-state `retired_hosts` (module docstring of `store-cutover-check.py`). g-115-13807 narrowed it again: the box's own sync tick
+  reports `refs/hosts/<host>`, which judges a host with no live Body and names a box that never published a carrier
+  (core/config/rationale/host-level-cutover-evidence.md). A box whose tick has not pulled that change is still unseen;
 - the daemon's loaded code. `main_base` is the checkout. A daemon older than its checkout is restarted by that box's next wrapper
   call (`_runtime.sh` runs `mind-api-code-changed.sh`) on a box with a live loop; a loop-less box does not (rb-9811);
 - uncommitted edits to a consumer file.

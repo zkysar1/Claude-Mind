@@ -109,6 +109,15 @@ def test_a_zakcode_text_end_gets_the_continue_rail_and_is_recorded(tmp_path):
 
 # ── (2) the bound ────────────────────────────────────────────────────────────
 
+def test_the_rail_names_a_no_op_call_and_gives_a_way_out(tmp_path):
+    # A served Body answered "make your next action a tool call" with 149 bare echoes in a row
+    # (): a model with no step it can take needs the exit named, and the no-op ruled out.
+    proc, root = _run(tmp_path, _zakcode(42))
+    _assert_rail(proc, root)
+    assert "a tool call that does the work; an echo is not a step" in proc.stdout
+    assert "if it has none you can take, release the claim" in proc.stdout
+
+
 def test_a_rail_answered_by_text_again_gets_the_skill(tmp_path):
     proc, root = _run(tmp_path, _zakcode(42), state="iterations=41\n")
     _assert_skill(proc, root)

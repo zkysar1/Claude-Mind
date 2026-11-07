@@ -958,7 +958,7 @@ def _record_auth_check(
 # verdicts on live holders. The carrier is written by heartbeat-tick.sh, whose
 # only worker call site is worker-loop Phase -0.4 — the TOP OF EACH CYCLE, not a
 # wall-clock timer — so its write cadence IS the worker unit cadence, measured at
-# 15-92 min (.claude/skills/worker-loop/SKILL.md:162). At the former value of 15
+# 15-92 min (core/config/rationale/worker-loop-phase-notes.md). At the former value of 15
 # the veto covered only the first 15 minutes of a cycle: a worker on a 92-minute
 # unit was demonstrably-alive 16% of the time and fell through to release for the
 # rest — the mid-execution claim pop () this veto exists to prevent.

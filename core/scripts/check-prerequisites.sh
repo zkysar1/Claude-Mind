@@ -94,6 +94,19 @@ if ! command -v git >/dev/null 2>&1; then
     DETAILS+=("  Optional install: https://git-scm.com/downloads")
 fi
 
+# --- py launcher (Linux/macOS, warning only; g-382-112) ---
+# World scripts still carry bare `py -3`; with no `py` on PATH they die rc=127
+# and some report INDETERMINATE. Windows ships the launcher, POSIX boxes do not.
+case "${OSTYPE:-}" in
+    msys*|cygwin*) ;;
+    *)
+        if ! command -v py >/dev/null 2>&1; then
+            WARNINGS+=("py launcher not on PATH — bare 'py -3' in world scripts dies rc=127 on this box")
+            DETAILS+=("  Provision: bash core/scripts/provision-py-launcher.sh   (absolute-path launcher, refuses to clobber)")
+        fi
+        ;;
+esac
+
 # --- psutil (optional, warning only) ---
 if [[ -n "$PY" ]]; then
     if ! eval "$PY -c 'import psutil' " 2>/dev/null; then

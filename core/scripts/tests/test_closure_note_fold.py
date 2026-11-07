@@ -419,7 +419,8 @@ def test_the_note_on_the_status_write_is_the_note_the_old_path_wrote(tmp_path, r
     p, records, new = _close(tmp_path / "new", repo)
     assert p.returncode == 0, p.stdout + p.stderr
     riding = new["riding"].read_text(encoding="utf-8")
-    assert f"ONF=[{new['staged']}] STAGED=1" in p.stdout, p.stdout
+    # as_posix: the script joins its Windows root to forward-slash segments.
+    assert f"ONF=[{new['staged'].as_posix()}] STAGED=1" in p.stdout.replace("\\", "/"), p.stdout
     op, _, old = _close(tmp_path / "old", repo, fold=False)
     assert op.returncode == 0, op.stdout + op.stderr
     direct = old["direct"].read_text(encoding="utf-8")

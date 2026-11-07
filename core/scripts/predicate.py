@@ -503,6 +503,23 @@ def _paid_probe_floor_seconds(command: str) -> float:
         return 0.0
 
 
+# A FAILED command_succeeds carries the head of the command's own stdout ().
+# A gate script says what its exit MEANS there (0 OPEN / 1 CLOSED / 2 UNKNOWN); "exit 2"
+# alone read as "gate still true" in three stalled-goal sweeps. The marker splits the
+# exit text from the script's words so gates.check_schema.is_schema_failure judges only
+# the text BEFORE it: a script that prints "missing" must never read as a malformed check.
+STDOUT_HEAD_MARK = " | stdout: "
+STDOUT_HEAD_CHARS = 160
+
+
+def _stdout_head(raw) -> str:
+    """First STDOUT_HEAD_CHARS of a command's stdout, whitespace collapsed to one line."""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    return " ".join(text.split())[:STDOUT_HEAD_CHARS]
+
+
 def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResult:
     pid = p.get("id")
     command = p.get("command", "")
@@ -611,12 +628,13 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
             **run_kwargs,
         )
         passed = out.returncode == 0
+        head = "" if passed else _stdout_head(out.stdout)
         res = PredicateResult(
             passed=passed,
             type="command_succeeds",
             predicate_id=pid,
             observed_value=out.returncode,
-            reason=("ok" if passed else f"exit {out.returncode}"),
+            reason=("ok" if passed else f"exit {out.returncode}" + (STDOUT_HEAD_MARK + head if head else "")),
         )
         _remember(out.returncode, res.reason)
         return res

@@ -125,6 +125,10 @@ SOURCE_PREFIXES = ("core/scripts/", "mind_api/src/", "core/tests/", "world/scrip
 
 SOURCE_SUFFIXES = (".py", ".sh")
 
+# A git hook has no suffix and sits outside those roots, and tests name it by its
+# file name, which select() matches like any other file's ().
+HOOK_PREFIX = "core/githooks/"
+
 # A process the OS refused to start (STATUS_DLL_INIT_FAILED): resource exhaustion,
 # which no test failure can forge. Equal to run-full-suite.py CONTENTION_MARKERS,
 # pinned by a test. Any marker in a red run's log voids the run (guard-1448,
@@ -172,6 +176,13 @@ def _index_tests(roots: list[Path]) -> dict[Path, str]:
             except OSError:
                 continue
     return idx
+
+
+def _is_source(path: str) -> bool:
+    """A file this tier can map to tests. A test file selects; it is never a subject."""
+    return path.startswith(HOOK_PREFIX) or (
+        path.startswith(SOURCE_PREFIXES) and path.endswith(SOURCE_SUFFIXES)
+        and "/tests/" not in path)
 
 
 def _variants(changed: str) -> tuple[set[str], str]:
@@ -233,10 +244,7 @@ def discover_changed(since: str | None) -> list[str]:
                 if " -> " in path:
                     path = path.split(" -> ", 1)[1]
                 files.append(path.strip().strip('"'))
-    return [f for f in files
-            if f.startswith(SOURCE_PREFIXES)
-            and f.endswith(SOURCE_SUFFIXES)
-            and "/tests/" not in f]
+    return [f for f in files if _is_source(f)]
 
 
 def _log_dir(agent: str) -> Path:
@@ -331,9 +339,7 @@ def main() -> int:
         return 3
 
     supplied = args.changed if args.changed else discover_changed(args.since)
-    changed = [c for c in supplied
-               if c.startswith(SOURCE_PREFIXES) and c.endswith(SOURCE_SUFFIXES)
-               and "/tests/" not in c]
+    changed = [c for c in supplied if _is_source(c)]
     # THE FILTER IS CORRECT AND IS NOT CHANGED HERE — what changes is that its
     # removals are now REPORTED. A caller passing a test file, or a path outside
     # SOURCE_PREFIXES, previously saw only `changed_count: 0` and an INCONCLUSIVE
@@ -384,9 +390,10 @@ def main() -> int:
             result["reason"] = (
                 f"every one of the {len(dropped)} supplied path(s) was DROPPED before "
                 "selection — nothing was verified. This is not 'you changed nothing'. "
-                f"Dropped: {', '.join(dropped)}. A path is dropped unless it starts with "
-                f"one of {SOURCE_PREFIXES}, ends with one of {SOURCE_SUFFIXES}, and "
-                "contains no '/tests/' segment. Test files are excluded BY DESIGN (this "
+                f"Dropped: {', '.join(dropped)}. A path is dropped unless it sits under "
+                f"{HOOK_PREFIX}, or starts with one of {SOURCE_PREFIXES}, ends with one of "
+                f"{SOURCE_SUFFIXES}, and contains no '/tests/' segment. Test files are "
+                "excluded BY DESIGN (this "
                 "tier maps source->test, so a test file is a selector, never a subject); "
                 "pass the SOURCE file it covers instead.")
         else:

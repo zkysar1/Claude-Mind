@@ -47,8 +47,12 @@ used to scatter across `reports/` and ad-hoc locations.
   field rather than raised, so read that field instead of assuming, and read
   WHICH skip it names: `backend-not-owncloud-or-cli-unavailable` is a box that
   is genuinely not own-cloud, while `storage-backend-unset-env-local-declares-own-cloud`
-  is an own-cloud box whose caller never exported `STORAGE_BACKEND`, where the
-  remote copies of everything purged survive (g-374-44);
+  was an own-cloud box whose caller never exported `STORAGE_BACKEND`, where the
+  remote copies of everything purged survived (g-374-44). `temp-drain-purge.sh`
+  now loads `.env.local` itself for the propagation call when `STORAGE_BACKEND`
+  is unset and `.env.local` declares own-cloud (g-115-14365), so that skip
+  should not appear on the documented path; if it does, the shared copies
+  survived and a re-run cannot repair them;
   (c) it is **not retroactive** — the historical backlog is untouched by design
   and is owned separately by g-115-6229, so a still-growing prefix count is
   expected and is not evidence the fix failed.

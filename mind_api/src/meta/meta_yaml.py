@@ -311,8 +311,12 @@ def _next_meta_change_id(ctx) -> str:
                     continue
                 try:
                     rec = json.loads(line)
-                    mc_id = rec.get("meta_change_id", "")
-                    if mc_id.startswith("mc-"):
+                    # A pretty-printed record appended to this JSONL (guard-2179) leaves
+                    # physical lines that parse as bare JSON scalars (an array's last
+                    # element): not log rows, so skip them. The unguarded .get() 500'd
+                    # every set AFTER its write had landed (2026-11-06, rb-9779 class).
+                    mc_id = rec.get("meta_change_id", "") if isinstance(rec, dict) else ""
+                    if isinstance(mc_id, str) and mc_id.startswith("mc-"):
                         max_num = max(max_num, int(mc_id[3:]))
                 except (json.JSONDecodeError, ValueError):
                     pass

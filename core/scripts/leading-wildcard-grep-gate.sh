@@ -17,6 +17,11 @@
 # JSON. Empty stdout + exit 0 = "approve with no mutation" per Claude Code's
 # PreToolUse hook contract.
 
+# : leave before _paths.sh when the raw payload lacks the token every deny path needs: a .jsonl operand (find_violation's own cheap exit also needs a brace, which the JSON envelope always carries, so it is not usable here).
+# The pattern is anchored AFTER the "command" key because the envelope's own transcript_path ends in .jsonl: a bare .jsonl needle matched every real payload and the gate never left (measured 2026-11-07, 35 ms vs 4 ms). The command's value always follows its key, so this is still a superset.
+# A superset, so a deny is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '"command".*\.jsonl'; then exit 0; fi
+
 # Resolve this script's dir ONCE, without a subprocess (see silent-zero-gate.sh for
 # the measured per-call cost of `dirname`/`pwd` on every Bash call).
 _HOOK_DIR="${0%/*}"

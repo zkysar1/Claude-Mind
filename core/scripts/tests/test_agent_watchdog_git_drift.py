@@ -53,11 +53,17 @@ Tests:
       ahead_high_multiple x threshold; MEDIUM below), a reading that crosses
       into HIGH raises the open goal in place instead of filing a twin, the
       title names the box, and the goal is released only at the clear mark.
+  14. g-115-13951 — `ahead` counts WORK: integration merges and iteration-push's
+      own pre-merge self-heal commits are bookkeeping a worker Body accrues
+      without bound (one worker box, 2026-11-05: 56 ahead = 36 merges + 20
+      self-heal + 0 work). Real commits still fire; the self-heal subject is pinned to the
+      producer's own templates; the filed remedy depends on the reader's role.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import types
@@ -1066,3 +1072,196 @@ def test_the_probe_still_retires_a_pinned_goal_once_its_box_is_clean(monkeypatch
     assert [(c[2], c[3]) for c in calls] == [("g-pinned-01", "outcome_note"),
                                               ("g-pinned-01", "status")]
     assert calls[1][4] == "skipped"
+
+
+# ── 14.  — `ahead` counts WORK, not bookkeeping ───────────────────
+#
+# A worker Body runs `iteration-push --no-push`: its box never publishes the shared
+# branch, so raw `ahead` grows by one integration merge per pass plus a self-heal
+# commit for the churn that merge would refuse over. Measured on one worker box 2026-11-05:
+# 56 ahead = 36 merges + 20 self-heal + 0 work commits, made over 41 h. The goal
+# the probe filed for it could never be discharged by the Body it was filed for, so
+# every pass claimed and released it. `ahead` is now the non-merge commits that are
+# not iteration-push's own pre-merge self-heal commits; the payload keeps the old
+# count as `ahead_raw`.
+
+_SELF_HEAL = ("chore(alpha): pre-merge self-namespace churn "
+              "(iteration-push self-heal, g-115-2249)")
+
+
+def _commit_file(repo: Path, rel: str, subject: str) -> None:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(f"{subject}\n")
+    _run(repo, "add", rel)
+    _run(repo, *_GIT_ID, "commit", "-m", subject)
+
+
+def _integrate(tmp_path: Path, repo: Path, merges: int) -> None:
+    """`merges` real integration merges, made the way iteration-push makes them:
+    the remote advances, the box fetches, then merges origin/main into its own
+    main. Each is a merge commit that origin/main does not hold."""
+    other = tmp_path / "other"
+    if not other.exists():
+        subprocess.run(["git", "clone", "-q", str(tmp_path / "remote.git"), str(other)],
+                       capture_output=True, text=True, timeout=60, check=True)
+    for i in range(merges):
+        _commit_file(other, f"upstream/u{i}.txt", f"upstream {i}")
+        _run(other, "push", "-q", "origin", "main")
+        _run(repo, "fetch", "-q", "origin", "main")
+        _run(repo, *_GIT_ID, "merge", "--no-ff", "--no-edit", "origin/main")
+
+
+def _bookkeeping_repo(tmp_path: Path, *, self_heal: int, merges: int) -> Path:
+    repo = _seed_repo(tmp_path)
+    for _ in range(self_heal):
+        _commit_file(repo, "agents/alpha/changelog.jsonl", _SELF_HEAL)
+    _integrate(tmp_path, repo, merges)
+    return repo
+
+
+def _ahead_env(monkeypatch, threshold: int = 3) -> None:
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", str(threshold))
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")  # isolate the git axis
+
+
+def test_merges_and_self_heal_commits_are_not_ahead(monkeypatch, tmp_path):
+    """POSITIVE CONTROL for the fix (): a worker box that has done
+    nothing but integrate and self-heal reads 0 ahead though its raw count is far
+    past the threshold, and stays silent."""
+    _ahead_env(monkeypatch)
+    repo = _bookkeeping_repo(tmp_path, self_heal=5, merges=4)
+    p = _probe(monkeypatch, repo)
+    ab = p._ahead_behind(repo)
+    assert (ab["ahead"], ab["ahead_raw"], ab["behind"]) == (0, 9, 0), ab
+    assert p.check() == []
+
+
+def test_real_commits_still_fire_beside_the_bookkeeping(monkeypatch, tmp_path):
+    """DISCRIMINATION: the same repo plus 4 real commits fires on exactly those 4
+    and the payload still carries the raw count. A fix that silenced the axis
+    would pass the test above and fail this one."""
+    _ahead_env(monkeypatch)
+    repo = _bookkeeping_repo(tmp_path, self_heal=5, merges=4)
+    for i in range(4):
+        _commit_file(repo, f"core/scripts/real{i}.py", f"fix(g-1-0{i}): a real change")
+    events = _probe(monkeypatch, repo).check()
+    assert len(events) == 1, events
+    payload = events[0].payload
+    assert (payload["ahead"], payload["ahead_raw"]) == (4, 13), payload
+    assert any("ahead=4" in b for b in payload["breaches"]), payload["breaches"]
+
+
+@pytest.mark.parametrize("subject", [
+    "chore(core): pre-merge hook fix",
+    "docs: why iteration-push self-heal commits read pre-merge",
+    # The one OTHER chore() commit iteration-push makes, and it is real work.
+    "chore(alpha): untrack 2 path(s) origin/main deleted and ignores, kept on disk "
+    "(iteration-push untrack-ahead, g-306-536)",
+])
+def test_a_commit_that_only_resembles_a_self_heal_commit_still_counts(
+        monkeypatch, tmp_path, subject):
+    """The pattern is anchored on the producer's own shape, not on a keyword."""
+    repo = _seed_repo(tmp_path)
+    _commit_file(repo, "core/scripts/x.py", subject)
+    assert _probe(monkeypatch, repo)._unlanded_ahead(repo, "origin/main") == 1
+
+
+def _producer_messages() -> list[str]:
+    """Every `chore($self): pre-merge ...` message iteration-push.sh can commit,
+    read from the producer itself so the two cannot drift apart silently."""
+    src = (CORE_SCRIPTS / "iteration-push.sh").read_text(encoding="utf-8")
+    # `_heal_msg="${_heal_msg} + N partner union ledger(s) committed, not discarded"`
+    # extends whichever base message was chosen; it is not a message of its own.
+    assert "partner union ledger(s) committed, not discarded" in src
+    # Rendered under two agent names: the pattern must not be tied to this box's own
+    # (a pattern spelling `chore(alpha)` passes every other test in this section).
+    bases = {re.sub(r"\$\{#[^}]*\[@\]\}", "2", m.group(1).replace("$self", who))
+             for m in re.finditer(r'"(chore\(\$self\): pre-merge[^"]*)"', src)
+             for who in ("alpha", "bravo")}
+    return sorted(bases | {b + " + 2 partner union ledger(s) committed, not discarded"
+                           for b in bases})
+
+
+def test_every_self_heal_message_iteration_push_can_commit_is_excluded(
+        monkeypatch, tmp_path):
+    msgs = _producer_messages()
+    assert len(msgs) >= 6, msgs  # a regex that finds nothing must not pass vacuously
+    repo = _seed_repo(tmp_path)
+    for msg in msgs:
+        _commit_file(repo, "agents/alpha/changelog.jsonl", msg)
+    p = _probe(monkeypatch, repo)
+    assert p._ahead_behind(repo)["ahead_raw"] == len(msgs)
+    assert p._unlanded_ahead(repo, "origin/main") == 0, msgs
+
+
+def test_an_unreadable_work_count_falls_back_to_the_raw_count(monkeypatch, tmp_path):
+    """Fail toward alerting: a refinement that cannot be read must not hide drift."""
+    _ahead_env(monkeypatch)
+    repo = _bookkeeping_repo(tmp_path, self_heal=5, merges=0)
+    p = _probe(monkeypatch, repo)
+    monkeypatch.setattr(p, "_unlanded_ahead", lambda root, base: None)
+    ab = p._ahead_behind(repo)
+    assert (ab["ahead"], ab["ahead_raw"]) == (5, 5), ab
+    assert "raw ahead used" in ab["error"]
+    events = p.check()
+    assert len(events) == 1 and events[0].payload["ahead"] == 5
+
+
+def _filed_description(monkeypatch, tmp_path, **payload_extra) -> str:
+    p, runs, _ = _real_filer(monkeypatch, tmp_path, open_goals=[])
+    assert p._file_drift_goal(dict(_PAYLOAD, **payload_extra))["filed"] is True
+    return json.loads(runs[-1]["input"])["description"]
+
+
+def test_a_worker_is_not_told_to_push_the_shared_branch(monkeypatch, tmp_path):
+    monkeypatch.setenv("BODY_ROLE", "worker")
+    desc = _filed_description(monkeypatch, tmp_path)
+    assert "--push-worker-ref" in desc and "never publishes the shared branch" in desc
+    assert "push the shared branch for `ahead`" not in desc
+
+
+def test_the_reducer_is_still_told_to_push_the_shared_branch(monkeypatch, tmp_path):
+    monkeypatch.delenv("BODY_ROLE", raising=False)
+    desc = _filed_description(monkeypatch, tmp_path)
+    assert "push the shared branch for `ahead`" in desc
+    assert "--push-worker-ref" not in desc
+
+
+@pytest.mark.parametrize("role", ["worker", ""])
+def test_the_filed_text_names_the_live_owner_and_a_re_measure_that_prints(
+        monkeypatch, tmp_path, role):
+    monkeypatch.setenv("BODY_ROLE", role)
+    desc = _filed_description(monkeypatch, tmp_path)
+    assert "g-306-284" in desc and "g-115-5945" not in desc
+    assert "agent-watchdog.py --tick" not in desc
+    assert "git rev-list --left-right --count origin/main...HEAD" in desc
+
+
+def test_the_filed_ahead_shows_the_raw_count_only_when_it_differs(monkeypatch, tmp_path):
+    desc = _filed_description(monkeypatch, tmp_path, ahead=3, ahead_raw=56)
+    assert "ahead=3 work commit(s) (raw 56, merges and self-heal commits included)" in desc
+    for extra in ({"ahead": 60, "ahead_raw": 60}, {"ahead": 60}):  # equal, and absent
+        desc = _filed_description(monkeypatch, tmp_path, **extra)
+        assert "ahead=60 " in desc and "work commit(s)" not in desc
+
+
+def test_the_printed_re_measure_command_agrees_with_the_probe(monkeypatch, tmp_path):
+    """The goal prints the exact counter the probe thresholds; run it for real.
+    `_real_filer` patches subprocess.run for the whole test, so the probe's own
+    reading is taken, and the real runner captured, BEFORE the filer runs."""
+    repo = _bookkeeping_repo(tmp_path, self_heal=3, merges=2)
+    for i in range(2):
+        _commit_file(repo, f"core/scripts/r{i}.py", f"fix(g-1-0{i}): real")
+    want = _probe(monkeypatch, repo)._ahead_behind(repo)["ahead"]
+    real_run = subprocess.run
+    desc = _filed_description(monkeypatch, tmp_path)
+    pattern = re.search(r"--grep='([^']*)'", desc).group(1)
+    proc = real_run(["git", "-C", str(repo), "rev-list", "--count", "--no-merges",
+                     "--invert-grep", f"--grep={pattern}", "origin/main..HEAD"],
+                    capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert int(proc.stdout) == want == 2

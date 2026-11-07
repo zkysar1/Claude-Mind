@@ -50,7 +50,7 @@ from test_owncloud_composite_gc_apply_g358202 import (  # noqa: E402,F401  (the 
     DAY, ENV_ROOT, GRACE, _aged, _apply, _body, _exists, _gc_flag_off, _key_is, _seg, _world, gc_on,
 )
 from test_owncloud_composite_read_g358202 import (  # noqa: E402,F401
-    BUCKET, REGION, _MemS3, _client_error, _isolate,
+    BUCKET, REGION, _MemS3, _client_error, _isolate, _strictly_increasing_moto_clock,
 )
 
 
@@ -74,6 +74,7 @@ def _store(request, monkeypatch, versioned):
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(k, "testing")
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
+    _strictly_increasing_moto_clock(monkeypatch)
     with mock_aws():
         client = boto3.client("s3", region_name=REGION)
         client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": REGION})

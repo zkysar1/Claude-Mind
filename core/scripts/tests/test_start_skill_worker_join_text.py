@@ -27,10 +27,13 @@ Checks, all on the file as shipped:
      day: this heuristic hit exactly the nine trimmed fragments plus two legitimate
      lines in OTHER skills, so it is scoped to this file, where the ceiling pressure
      that produced the cuts is highest.
-  3. INIT -- the cross-box join runs init-mind.sh after the session binding and before
-     the worker loop, and halts when it fails (g-115-13654, 2026-10-29: a worker never
-     runs /boot, so on a fresh box nothing pulled meta/ or world/'s marker and the first
-     SELECT died on goal-selector's `meta tier NOT READY`).
+  3. JOIN -- the cross-box join runs start-join-worker.sh as ONE call with a 600000 ms
+     timeout, and halts on its non-zero rc before the worker loop (g-375-223: a turn that
+     ended between the old one-step-per-model-step CW-pre..CW2 left the session unheld).
+     The script's own order -- init-mind.sh after the binding, halting when it fails
+     (g-115-13654, 2026-10-29: a worker never runs /boot, so on a fresh box nothing pulled
+     meta/ or world/'s marker and the first SELECT died on goal-selector's `meta tier NOT
+     READY`) -- is pinned by test_start_join_worker.py.
 """
 
 from __future__ import annotations
@@ -38,6 +41,8 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+
+import pytest
 
 SKILL = Path(__file__).resolve().parents[3] / ".claude" / "skills" / "start" / "SKILL.md"
 sys.path.insert(0, str(SKILL.parents[3] / "core" / "scripts"))
@@ -82,33 +87,36 @@ def test_cross_box_acquire_joins_as_a_worker_and_refuses_only_under_reducer_only
     assert refuse < step.index("Cannot start"), "the refusal must sit under `refuse`"
 
 
-_INIT = "bash core/scripts/init-mind.sh <agent-name>"
+_JOIN = "bash core/scripts/start-join-worker.sh --agent <agent-name>"
+_JOIN_TIMEOUT = "600000 ms timeout"
+_JOIN_HALT = "HALT on non-zero `JOIN_RC`"
 
 
-def _init_problems(text: str) -> list[str]:
-    """What is wrong with the join's init step, or [] when it is right."""
+def _join_problems(text: str) -> list[str]:
+    """What is wrong with the cross-box join step, or [] when it is right."""
     start = text.index("**CW-pre")
     join = text[start : text.index("**CW3**", start)]
-    if _INIT not in join:
-        return ["no step before the worker loop runs init-mind.sh"]
-    at = join.index(_INIT)
+    if _JOIN not in join:
+        return ["no step before the worker loop runs start-join-worker.sh"]
+    at = join.index(_JOIN)
     problems = []
-    if join.index("session-binding-write.sh") > at:
-        problems.append("init-mind.sh runs before the session is bound")
-    if "HALT on non-zero `CW06_RC`" not in join[at:]:
-        problems.append("a failed init does not halt the join")
+    if _JOIN_TIMEOUT not in join[:at]:
+        problems.append("the join call has no 600000 ms timeout (a 120 s default kills init-mind.sh)")
+    if _JOIN_HALT not in join[at:]:
+        problems.append("a failed join does not halt before the worker loop")
     return problems
 
 
-def test_cross_box_join_initializes_the_box_before_the_worker_loop() -> None:
-    assert _init_problems(SKILL.read_text(encoding="utf-8")) == []
+def test_cross_box_join_runs_the_join_script_before_the_worker_loop() -> None:
+    assert _join_problems(SKILL.read_text(encoding="utf-8")) == []
 
 
-def test_init_check_fails_on_the_join_without_the_step() -> None:
+@pytest.mark.parametrize("cut", [_JOIN, _JOIN_TIMEOUT, _JOIN_HALT])
+def test_join_check_fails_on_a_join_without_each_part(cut: str) -> None:
     text = SKILL.read_text(encoding="utf-8")
-    without = text.replace(_INIT, "")
+    without = text.replace(cut, "")
     assert without != text, "nothing was removed, so this control proves nothing"
-    assert _init_problems(without), "the check passes a join that never initializes the box"
+    assert _join_problems(without), f"the check passes a join without {cut!r}"
 
 
 def test_no_sentence_is_cut_mid_clause() -> None:

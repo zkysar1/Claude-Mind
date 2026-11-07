@@ -204,7 +204,7 @@ CONTROL = (
      "pending) — provision the DEV-place host infra",
      "exogenous:other-goal", "another goal is the clearer"),
     ("precondition_unmet: 0 of the required 8 qualifying closes have "
-     "accumulated, measured 2026-08-10 on cc-08",
+     "accumulated, measured 2026-08-10 on the owning box",
      "exogenous:locus", "locus matches first; still correctly exogenous"),
     ("precondition_unmet: hypothesis resolution is reducer-only (worker Phase "
      "3.65); evidence captured in outcome_note",

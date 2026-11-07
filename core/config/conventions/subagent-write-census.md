@@ -184,8 +184,9 @@ a script path to a variable and passes it to a helper (`script_path = ...` then
 track the assignment.
 
 Pinned by `core/scripts/tests/test_hook_launched_writer_marks.py`: the guard's
-15-case env matrix, one case per call site above, and a behavioural case that runs
-the real guard behind `_add_goal`.
+18-case env matrix (15, plus three for a zakcode subagent that carries the parent's
+MIND_SID and its own MIND_SUBAGENT_ID, g-115-14212), one case per call site
+above, and a behavioural case that runs the real guard behind `_add_goal`.
 
 ## TEST-SUITE COLLISIONS (g-115-12750) — the guard met the suite before it landed
 

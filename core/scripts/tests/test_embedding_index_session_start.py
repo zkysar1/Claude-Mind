@@ -360,7 +360,7 @@ def test_an_unknown_flag_is_refused(box):
 def test_the_orchestrator_runs_the_step_and_keeps_its_stdout():
     text = ORCHESTRATOR.read_text(encoding="utf-8")
     head = text.index("# ─── Step 2.76:")
-    block = text[head:text.index("# ─── Step 2.8:")]
+    block = text[head:text.index("# ─── ", head + 1)]
     # the step runs THIS script, in its session-start mode
     assert '_ei="$SCRIPT_DIR/embedding-index-freshness.py"' in block
     lines = [l for l in block.splitlines() if "--session-start" in l and "python3" in l]
@@ -370,6 +370,11 @@ def test_the_orchestrator_runs_the_step_and_keeps_its_stdout():
     # stdout is the agent's channel: only stderr is redirected, and into the build's log
     assert "2>>" in line and "embedding-index-update.log" in line
     assert ">/dev/null" not in line and "&>" not in line
-    # unconditional like its siblings: after Step 2.75, before the source=compact block
-    assert text.index("history-vacuum-tick.sh") < head < text.index('if [ "$SOURCE" = "compact" ]')
-    assert block.rstrip().endswith(") || true")  # the chain's fail-open contract
+    # Unconditional and IN THE HOOK (): after the source=compact block
+    # closes, so outside it, and not in the detached tail, whose stdout is /dev/null.
+    gate = text.index('if [ "$SOURCE" = "compact" ]')
+    assert text.index("\nfi\n", gate) < head
+    tail_fn = text.index("_ss_maintenance() {")
+    assert not tail_fn < head < text.index("\n}\n", tail_fn)
+    assert head < text.index('"$_ss_bash" "$_ss_self" --maintenance')
+    assert "\n) || true\n" in block  # the chain's fail-open contract

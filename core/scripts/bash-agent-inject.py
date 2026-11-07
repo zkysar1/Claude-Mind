@@ -853,6 +853,15 @@ def main():
         except (OSError, ValueError, TypeError, AttributeError):
             goal_clause = ""
 
+    # A subagent's call: the payload names the subagent with agent_id (Claude Code's field,
+    # and zakcode's since its ADR-0367) while session_id stays the parent's, so the call gets
+    # the parent's MIND_SID below. MIND_SUBAGENT_ID is what lets subagent-write-guard tell
+    # it from the parent's own call (). Same charset check as the goal clause.
+    _sub_id = data.get("agent_id")
+    subagent_clause = (f"export MIND_SUBAGENT_ID={_sub_id}; "
+                       if isinstance(_sub_id, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", _sub_id)
+                       else "")
+
     # Liveness at tool-call cadence (). After the role/goal clauses so
     # it reuses the same resolved agent name; before the emit so it costs the
     # hook one stat per call and a detached spawn once per interval.
@@ -868,7 +877,8 @@ def main():
             binding_mode=getattr(binding, "mode", None) if binding is not None else None)
 
     expected_prefix = (f'export PATH="{shim_path}:$PATH"; '
-                       f'{agent_clause}{body_clause}{goal_clause}export MIND_SID={sid};')
+                       f'{agent_clause}{body_clause}{goal_clause}{subagent_clause}'
+                       f'export MIND_SID={sid};')
     if command.startswith(expected_prefix):
         if _agent_m:
             _open_bash_window(_agent_m.group(1), sid, project_root, command, tool_input)

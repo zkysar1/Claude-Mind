@@ -80,8 +80,9 @@ LOOK_ALIKE = "docs/aspirations.jsonl"
 @pytest.fixture
 def repo(tmp_path):
     """A repo whose one standing red sits beside an autouse fixture that names
-    two store names, as the real conftest does, with stores tracked inside and
-    outside the agents namespace."""
+    two store file names, as the real conftest does, with stores tracked inside and
+    outside the agents namespace. A non-Python file is reached only through a string
+    holding its own file name (g-115-14347), so the fixture names the stores that way."""
     root = _project(tmp_path / "repo", {
         "pytest.ini": "[pytest]\naddopts = -q\n",
         ".gitignore": "__pycache__/\n",
@@ -97,7 +98,7 @@ def repo(tmp_path):
 
             @pytest.fixture(autouse=True)
             def _store_names(monkeypatch):
-                monkeypatch.setenv("STORE_NAMES", "aspirations,changelog")
+                monkeypatch.setenv("STORE_NAMES", "aspirations.jsonl,changelog.jsonl")
         ''',
         f"{TESTS}/test_w.py": '''
             def test_standing_red():
@@ -189,7 +190,7 @@ def test_end_to_end_a_dirty_store_beside_a_qualifying_red(repo, tmp_path, dirty,
         assert "QUALIFIES" in "\n".join(ST.format_block(tri))
     else:
         assert dirty in tri["change_set"]
-        assert dirty in red["references"] and "names 'aspirations'" in red["references"]
+        assert dirty in red["references"] and "names 'aspirations.jsonl'" in red["references"]
         assert "DOES NOT QUALIFY" in "\n".join(ST.format_block(tri))
 
 

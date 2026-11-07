@@ -179,11 +179,15 @@ Options:
                       only changes are modified agents/* files fast-forwards and
                       keeps those files' bytes; it commits and discards nothing.
                       Every other shape is LOGGED and left alone, as is a merge
-                      in progress. Never pushes (overrides
+                      in progress. Never pushes a branch (overrides
                       --push-worker-ref). A caller running this from cron must
                       first check that this help text lists the flag: an older
                       copy of this script only WARNS on an unknown arg and would
-                      run a full merge+push.
+                      run a full merge+push. On exit, whatever the outcome, it
+                      also reports the box (g-115-13807): `git merge-base HEAD
+                      origin/main` pushed to refs/hosts/<hostname>, the evidence
+                      the cutover lane uses for a host with no live Body. Fail-soft;
+                      --dry-run reports nothing.
   --push-worker-ref   WORKER CARRIER (g-306-264). Fetch + integrate, then push HEAD
                       to refs/workers/<agent>/<sid> and STOP — never the shared
                       branch. Lets a worker Body's framework-file edits and local
@@ -364,6 +368,64 @@ _ip_push_worker_ref() {
   log "--push-worker-ref: push FAILED for $WREF — this Body's framework edits and local commits have NOT reached the reducer"
   _IP_WREF_RC=1; return 1
 }
+
+# --- Host report for the cutover lane () --------------------------------
+# store-cutover-check.py judges a host with no live Body by its newest Body carrier. An
+# agentless box (a root cron runs this --ff-only tick, no agent is bound, nothing
+# publishes a carrier) only ever has an old one, so the lane read it as an unproven host
+# once that carrier's base passed the recency window or predated a seam. This tick is
+# the one process that runs on every such box, so it reports the box itself: it pushes
+# `git merge-base HEAD origin/main`, the same `main_base` a Body carrier publishes
+# (heartbeat-tick.sh), to refs/hosts/<hostname>, and the lane reads that as the host's
+# own evidence. Why a ref and not a carrier file, why that base, what it cannot see:
+# core/config/rationale/host-level-cutover-evidence.md
+#
+# Run from an EXIT trap (--ff-only without --dry-run), so every outcome of the tick, a
+# fast-forward, nothing to do, a logged refusal, reports the checkout as it IS. It reads
+# refs and sends one ref update; it touches no working tree, index or branch, and it
+# changes no exit code (a trap that does not `exit` leaves the pre-trap status). No
+# --force: the rack repo also refuses a non-fast-forward move of any ref, so a checkout
+# that went BACKWARD cannot lower its own report, and that is logged by name.
+# ITERATION_PUSH_HOST_REF_NAME overrides `hostname` (tests; a box whose hostname is not
+# the one its Body carriers publish).
+_ip_publish_host_ref() {
+  local _name _ref _base _out _rc
+  _name="${ITERATION_PUSH_HOST_REF_NAME:-$(hostname 2>/dev/null)}"
+  case "$_name" in
+    ''|unknown|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*|*..*|*.|*.lock)
+      log "host-ref: not reported — '${_name}' is not a usable host name (letters, digits, . _ - ; a letter or digit first)"
+      return 0;;
+  esac
+  _ref="refs/hosts/${_name}"
+  if ! git check-ref-format "$_ref" 2>/dev/null; then
+    log "host-ref: not reported — '${_ref}' is not a valid ref name"
+    return 0
+  fi
+  _base="$(git -C "$REPO" merge-base HEAD origin/main 2>/dev/null)" || _base=""
+  if { [ "${#_base}" -ne 40 ] && [ "${#_base}" -ne 64 ]; } || [ -n "${_base//[0-9a-f]/}" ]; then
+    log "host-ref: not reported — HEAD and origin/main share no merge-base here (no origin/main ref, or unrelated histories)"
+    return 0
+  fi
+  _out="$(GIT_TERMINAL_PROMPT=0 $IP_TMO git -C "$REPO" push --porcelain origin "${_base}:${_ref}" 2>&1)"; _rc=$?
+  if [ "$_rc" -eq 0 ]; then
+    # --porcelain marks a ref that was already at this value with a leading '='; stay quiet then,
+    # this runs every tick and the base moves only when origin/main does. A case, not a pipe into
+    # grep -q: under pipefail an early-exiting grep can turn a match into a miss.
+    case "$_out" in
+      *$'\n='*|=*) ;;
+      *) log "host-ref: ${_ref} -> $(git -C "$REPO" rev-parse --short "$_base" 2>/dev/null || echo '?') (this box's merge-base with origin/main; the cutover lane reads it as the host's own evidence)";;
+    esac
+    return 0
+  fi
+  case "$_out" in
+    *"non-fast-forward"*)
+      log "host-ref: ${_ref} NOT lowered to $(git -C "$REPO" rev-parse --short "$_base" 2>/dev/null || echo '?') — origin holds a newer report than this checkout's merge-base with origin/main, so this checkout is BEHIND its own last report. The lane keeps reading the newer value until this box catches up or an operator removes the ref: $(printf '%s' "$_out" | tail -n 1)";;
+    *)
+      log "host-ref: push of ${_ref} FAILED rc=${_rc} — the cutover lane keeps this host's last report (with none, its newest Body carrier): $(printf '%s' "$_out" | tail -n 1)";;
+  esac
+  return 0
+}
+if [ "$FF_ONLY" = 1 ] && [ "$DRY_RUN" != 1 ]; then trap _ip_publish_host_ref EXIT; fi
 
 # Skip if a CO-RESIDENT BODY holds the working tree (). Sibling of the
 # index.lock skip above and deliberately placed beside it: same semantics ("some

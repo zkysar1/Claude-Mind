@@ -197,14 +197,20 @@ Configured in `core/config/memory-pipeline.yaml` under `working_memory_pruning`:
   with the Body WM at close and at reap and lands in `world/body-staged-wm/<agent>/`.
   That copy is a RECORD, not a delivery: no process reads it, so nothing replays an
   archived entry to the reducer (g-115-12905). On a Body WM an UNFLAGGED entry whose
-  `goal_id` is in the top-level `goals_completed_this_session` is not chosen as the
+  `goal_id` is in the top-level `goals_completed_this_session` OR in the Body's claim
+  ledger (`sessions/<unitKey>/body-claims`, one goal id per line, appended by
+  `body_progress.py stamp claim --goal` at every claim, so a unit in flight or released
+  with progress counts as well as a completed one, g-115-14325) is not chosen as the
   victim while the lane is under 2x its cap: the next-oldest unprotected peer of the
   same flag class goes instead, and when the whole class is protected the append
-  leaves the lane over cap until the Body closes. Flagged entries are never protected
+  leaves the lane over cap until the Body closes. An unreadable ledger protects nothing
+  extra. Flagged entries are never protected
   (the carrier mirrors them). A failed copy KEEPS the victim, bounded by the same 2x.
-  The append response reports `evicted`, `evicted_archived` (null = no archive applies),
-  `eviction_deferred` (g-115-9852) and `eviction_deferred_reason` (`archive_failed`,
-  `readable_protected`, or null). The agent-wide WM's append path archives nothing.
+  The append response reports `evicted` (popped), `evicted_archived` (null = no archive
+  applies), `eviction_deferred` (kept over the cap, g-115-9852) and
+  `eviction_deferred_reason` (`archive_failed`, `readable_protected`, or null); one call
+  can both pop and keep, and wm-append.sh prints the two counts side by side.
+  The agent-wide WM's append path archives nothing.
   wm-prune's capture evictions archive to `agents/<agent>/capture-evictions-archive.jsonl`
   (g-115-9662).
 - **Unflagged relay warning** (g-115-11077): appending an unflagged `sq_trigger: "sq-013"`
@@ -272,7 +278,8 @@ prior session are available during boot.
 Under own-cloud the pull is conflict-guarded: a local copy that differs from its
 manifest baseline is skipped as `local_ahead`, with exit 0 and `pulled=0`, and the
 mirror stays stale. CW1a used to call that "the safer failure" and forked the stale
-copy. Its command now folds `local_ahead>0` into `CW1A_FRESH_RC=3`, which routes here.
+copy. It now folds `local_ahead>0` into `CW1A_FRESH_RC=3`, which routes here; since
+g-375-223 `start-join-worker.sh` runs both the fold and the adopt below.
 Measured shapes:
 - 2026-09-17 box A: local 5.8 MB != baseline != store 13.5 MB, with the store moving under a live reducer.
 - 2026-09-28 box B: local 2,023,198 B (md5 8c8e57c1) != baseline 08ae6a83 (the poisoned baseline box A and box C also carry) != store 12,417,711 B (292fecee). The old command printed rc=0 there; the new one prints 3.
@@ -282,7 +289,11 @@ classify, archive, adopt and read-back below, and HALTs with a named reason (`st
 `local-ahead`, `reducer-files-present`, ...) when the evidence does not allow it. It also
 adopts a mirror whose bytes equal a RETAINED non-latest store version (rb-100146), and it
 refuses on a box holding `running-session-id` or `runner-token`, where the local WM is the
-reducer's own file. `--check` classifies and writes nothing: the read-only census mode.
+reducer's own file. Since g-375-248 it also adopts (`session-start-only`) a mirror that differs
+from a store still holding the baseline ONLY in its top-level `session_start` line, the stamp a
+worker's /start can write before its join; it reads the store bytes with one raw GET and
+HALTs `local-ahead` on any other differing line. `--check` classifies and writes nothing: the
+read-only census mode.
 Why: on 2026-10-30 every grant-029 worker restart stopped here, and each needed the operator
 to type the procedure. The steps below are what the script does, kept for reading a HALT.
 

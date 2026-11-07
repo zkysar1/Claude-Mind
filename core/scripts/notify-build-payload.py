@@ -21,7 +21,10 @@ Inputs (all flags; one of --message / --message-file is required):
   --subject <text>         Required. Email subject.
   --message <text>         Inline body content.
   --message-file <path>    OR read body content from a file.
-  --sections-json <json>   Optional. JSON array for Sections field.
+  --sections-json <json>   Optional. JSON array for Sections field. Each entry must be
+                           {"heading": str, "items": [str, ...]} (optional "style");
+                           any other shape is refused, because the mailer drops it
+                           without an error.
   --next-steps-json <json> Optional. JSON array for NextSteps field.
   --project-root <path>    Override PROJECT_ROOT (default: derived from
                            script location). Test-only.
@@ -218,6 +221,36 @@ def parse_json_array(flag_name: str, raw: str):
     return value
 
 
+def check_sections(sections) -> None:
+    """Refuse a section the mailer would drop without saying so ().
+
+    SendInfoAlert renders a section only from a lowercase `heading` and an `items`
+    list (optional `style`). Any other spelling (Heading/Lines, title/body) is dropped
+    WITHOUT AN ERROR: the mail still goes out, minus the content the caller meant it to
+    carry, and two money alerts reached the owner that way before the billing sender was
+    fixed (g-115-14233). Refuse here, where the caller sees it. An EMPTY `items` list is
+    allowed on purpose: the mailer logs and drops those itself, and a readings section
+    that happens to be empty must not stop an alert from going out.
+    """
+    for i, entry in enumerate(sections):
+        if not isinstance(entry, dict):
+            problem = f"is a {type(entry).__name__}, not an object"
+        elif not (isinstance(entry.get("heading"), str) and entry["heading"].strip()):
+            problem = "has no non-blank string 'heading'"
+        elif not isinstance(entry.get("items"), list):
+            problem = "has no 'items' list"
+        else:
+            continue
+        seen = f" (keys seen: {sorted(entry)})" if isinstance(entry, dict) else ""
+        print(
+            f"ERROR: --sections-json entry {i} {problem}{seen}. SendInfoAlert renders only "
+            f'{{"heading": str, "items": [str, ...]}} (optional "style") and drops any other '
+            f"section WITHOUT AN ERROR.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Deterministic SendInfoAlert/SendErrorAlert payload builder",
@@ -345,6 +378,7 @@ def main():
                           file=sys.stderr)
 
     sections = parse_json_array("--sections-json", args.sections_json)
+    check_sections(sections)
     next_steps = parse_json_array("--next-steps-json", args.next_steps_json)
 
     # Validate self.md structure (fails loud rc=3 on missing/malformed) but do

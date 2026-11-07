@@ -184,7 +184,11 @@ def is_schema_failure(reason: Optional[str]) -> bool:
     carrying a SELF_PASSING_REASONS reason is intercepted by classify()'s
     vacuous branch BEFORE it ever gets here, and that ordering is load-bearing
     (see the SELF_PASSING_REASONS comment above)."""
-    return any(s in (reason or "") for s in SCHEMA_REASONS)
+    # A failed command_succeeds appends its command's stdout after STDOUT_HEAD_MARK
+    # (). That text is the script's words, not the evaluator's: judge only
+    # what comes before it, or a script printing "missing" reads as a malformed check.
+    base = (reason or "").split(_predicate_module().STDOUT_HEAD_MARK, 1)[0]
+    return any(s in base for s in SCHEMA_REASONS)
 
 
 def _predicate_module():

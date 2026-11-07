@@ -1315,3 +1315,125 @@ def test_a_marker_with_a_line_break_is_refused_before_any_read(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         GFA.main(["g-1", "description", "m\n1", "MY-TEXT"])
     assert exc.value.code == GFA.RC_USAGE
+
+
+# ── 8. The daemon-side compare on the write () ───────────────────
+#
+# The pre-write re-read narrows the lost-update window; it cannot close it, because
+# a peer can append AFTER the re-read and before the write lands. The write now
+# sends --expect-sha256 of the value the composition was built from, the daemon
+# refuses a mismatch with 409 field_precondition_failed, and this script re-reads,
+# recomposes under the same marker and retries (MAX_CAS_WRITES writes at most).
+# Observed loss this closes: a 2150-char peer block dropped by a recheck append on
+# .progress_note, reported ok:true changed:true.
+
+def _cas_store(monkeypatch, *, pre, peers, field="outcome_note", daemon_checks=True):
+    """A store whose update endpoint honours --expect-sha256 like the daemon.
+
+    `peers` is a list of texts: before each write attempt the next one (if any) is
+    appended to the stored field, so the compare sees a value this process never read.
+    Returns (store, state) with state["writes"] = values that LANDED and
+    state["expects"] = every --expect-sha256 sent.
+    """
+    store = {"goal_id": "g-1", "priority": "MEDIUM", field: pre}
+    state = {"writes": [], "expects": [], "refused": 0, "queue": list(peers)}
+
+    def fake_run(argv, **kw):
+        joined = " ".join(str(a) for a in argv)
+        if "aspirations-query.sh" in joined:
+            return _Res(stdout=json.dumps([dict(store)]))
+        if "aspirations-update-goal.sh" in joined:
+            if "--expect-sha256" in argv:
+                expect = argv[argv.index("--expect-sha256") + 1]
+            else:
+                expect = None
+            state["expects"].append(expect)
+            if state["queue"]:
+                peer = state["queue"].pop(0)
+                store[field] = (store[field] + "\n\n" if store[field] else "") + peer
+            if daemon_checks and expect is not None:
+                have = hashlib.sha256((store[field] or "").encode("utf-8")).hexdigest()
+                if have != expect:
+                    state["refused"] += 1
+                    return _Res(stdout="", returncode=1,
+                                stderr="409 field_precondition_failed: field changed")
+            store[field] = kw["input"]
+            state["writes"].append(kw["input"])
+            err = (f"[update-goal] precondition_checked field-sha256={expect}"
+                   if expect is not None and daemon_checks else "")
+            return _Res(stdout=json.dumps(dict(store)), stderr=err)
+        raise AssertionError(f"unexpected subprocess: {joined}")
+
+    monkeypatch.setattr(GFA, "_run", fake_run)
+    monkeypatch.setattr(GFA, "rotate_oversize", lambda g, f, s, p: p)
+    return store, state
+
+
+def test_the_write_sends_the_sha256_of_the_value_it_composed_from(monkeypatch):
+    store, state = _cas_store(monkeypatch, pre="ORIGINAL", peers=[])
+    assert GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"]) == GFA.RC_OK
+    assert state["expects"] == [hashlib.sha256(b"ORIGINAL").hexdigest()]
+
+
+def test_a_peer_append_after_the_reread_is_kept_and_both_blocks_land(monkeypatch):
+    """THE two-writer test: the peer lands after our re-read, the daemon refuses our
+    write, and the retry recomposes on top of the peer's text under the same marker."""
+    store, state = _cas_store(monkeypatch, pre="ORIGINAL", peers=["PEER-TEXT-B"])
+    assert GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"]) == GFA.RC_OK
+    assert state["refused"] == 1 and len(state["writes"]) == 1
+    final = store["outcome_note"]
+    assert "ORIGINAL" in final and "PEER-TEXT-B" in final and "MY-TEXT-A" in final
+    assert final.count(GFA.sentinel_for("mA")) == 1
+    # the retry's compare was built from the peer-extended value, not the stale read
+    assert state["expects"][1] == hashlib.sha256(("ORIGINAL\n\nPEER-TEXT-B").encode()).hexdigest()
+
+
+def test_an_identical_rerun_after_the_retry_is_idempotent(monkeypatch):
+    store, state = _cas_store(monkeypatch, pre="ORIGINAL", peers=["PEER-TEXT-B"])
+    GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"])
+    before = store["outcome_note"]
+    assert GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"]) == GFA.RC_OK
+    assert store["outcome_note"] == before
+
+
+def test_three_refused_compares_exit_9_with_nothing_written(monkeypatch, capsys):
+    store, state = _cas_store(monkeypatch, pre="ORIGINAL",
+                              peers=["PEER-1", "PEER-2", "PEER-3"])
+    with pytest.raises(SystemExit) as exc:
+        GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"])
+    assert exc.value.code == GFA.RC_CONCURRENT_MODIFICATION
+    assert state["refused"] == GFA.MAX_CAS_WRITES == 3 and state["writes"] == []
+    assert "MY-TEXT-A" not in store["outcome_note"]
+    assert "NOTHING WAS WRITTEN" in capsys.readouterr().err
+    # every peer block is still there
+    assert all(p in store["outcome_note"] for p in ("PEER-1", "PEER-2", "PEER-3"))
+
+
+def test_a_rewrite_between_read_and_write_is_not_retried(monkeypatch):
+    """If the PRE content is gone the field was REWRITTEN, not appended to: a retry would
+    land an amendment on text nobody reviewed, so it exits 9 on the first refusal."""
+    store, state = _cas_store(monkeypatch, pre="ORIGINAL", peers=[])
+    real = GFA._run
+
+    def rewriting(argv, **kw):
+        if "aspirations-update-goal.sh" in " ".join(str(a) for a in argv) and not state["expects"]:
+            store["outcome_note"] = "COMPLETELY DIFFERENT"
+        return real(argv, **kw)
+
+    monkeypatch.setattr(GFA, "_run", rewriting)
+    with pytest.raises(SystemExit) as exc:
+        GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"])
+    assert exc.value.code == GFA.RC_CONCURRENT_MODIFICATION
+    assert state["writes"] == [] and store["outcome_note"] == "COMPLETELY DIFFERENT"
+
+
+def test_a_daemon_that_ignores_the_header_is_warned_about(monkeypatch, capsys):
+    store, state = _cas_store(monkeypatch, pre="ORIGINAL", peers=[], daemon_checks=False)
+    assert GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"]) == GFA.RC_OK
+    assert "NOT confirmed by the daemon" in capsys.readouterr().err
+
+
+def test_a_confirmed_precondition_prints_no_warning(monkeypatch, capsys):
+    _cas_store(monkeypatch, pre="ORIGINAL", peers=[])
+    GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"])
+    assert "NOT confirmed" not in capsys.readouterr().err

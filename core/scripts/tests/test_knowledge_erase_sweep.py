@@ -132,7 +132,7 @@ def world(tmp_path, monkeypatch):
     w = tmp_path / "world"
     tree = w / "knowledge" / "tree"
     (tree / "acme").mkdir(parents=True)
-    (tree / "acme" / "acme-widgets.md").write_text(NODE_PAGE, encoding="utf-8")
+    (tree / "acme" / "acme-widgets.md").write_bytes(NODE_PAGE.encode("utf-8"))  # text mode would write CRLF on Windows
     # A second node in the category: the exposure allowlist is derived from the tree, so forgetting
     # the only node of "acme" would hide every acme hypothesis and guardrail from the member too.
     (tree / "acme" / "acme-gears.md").write_text("---\ntopic: Acme gears\n---\n\nGears are steel.\n",
@@ -1237,7 +1237,7 @@ def test_the_receipts_hold_no_text_no_item_id_no_file_name_and_no_digest_of_the_
 
     path = env / knowledge_erase.RECEIPTS
     raw = path.read_bytes()
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert os.name == "nt" or stat.S_IMODE(path.stat().st_mode) == 0o600  # NTFS keeps no POSIX modes
     lines = _receipts(env)
     assert [(r["kind"], r["event"]) for r in lines] == [
         ("node", "erasing"), ("node", "erased"), ("hypothesis", "erasing"), ("hypothesis", "erased")]

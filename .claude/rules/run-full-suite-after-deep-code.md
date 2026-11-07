@@ -46,14 +46,13 @@ suite green on a box with a populated API key, red wherever it is unset).
 until you re-run the affected tests with that input ABSENT:**
 
 ```bash
-env -u OPENAI_API_KEY -u GROQ_API_KEY ./gradlew test --no-daemon
+env -u OPENAI_API_KEY -u GROQ_API_KEY ./gradlew cleanTest test --no-daemon  # not a bare test: UP-TO-DATE (guard-2621)
 ```
 
 Generalise per input, not per name: `env -u <VAR>` for each var the diff reads.
-The unset case is the one CI runs and the one your box hides — a populated value
-masks the failure, an absent one cannot mask a success. This axis is ORTHOGONAL
-to test selection: a closure claiming "all tests pass" on an env-reading change
-owes both.
+The unset case is the one CI runs and the one your box hides. This axis is
+ORTHOGONAL to test selection: a closure claiming "all tests pass" on an
+env-reading change owes both.
 
 ## Scope
 

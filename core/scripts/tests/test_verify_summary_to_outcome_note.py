@@ -439,6 +439,60 @@ def test_summary_file_missing_and_empty_are_refused(tmp_path):
         f"empty file not refused: rc={proc.returncode} {proc.stderr!r}")
 
 
+def test_a_crlf_summary_file_reaches_the_released_path_without_a_cr(tmp_path):
+    """. A CRLF --summary-file gives the note, the release reason and
+    the diary line no CR, on every platform.
+
+    The fixture is written as BYTES, so it is CRLF on Linux too, and every
+    recorder is read as bytes or parsed as JSON, never through a text-mode reader
+    that turns a CR back into a newline (rb-100942: a text-mode fixture and a
+    text-mode reader cancel each other). It has two lines because Git Bash's
+    $(<file) drops a trailing CRLF by itself; the inner CR is the one that
+    reached the consumers.
+    """
+    script = _stage(tmp_path)
+    rec = tmp_path.as_posix()
+    for name in ("goal-field-append.sh", "aspirations-release.sh",
+                 "execution-diary.sh"):
+        (script.parent / name).write_text(
+            "#!/usr/bin/env bash\n"
+            f'd="{rec}"; name="$(basename "$0")"\n'
+            'for a in "$@"; do printf \'%s\\0\' "$a"; done > "$d/$name.argv"\n'
+            'if [[ "$name" == goal-field-append.sh ]]; then cat > "$d/$name.stdin"\n'
+            'elif [[ "${1:-}" == append ]]; then cat >> "$d/$name.stdin"; fi\n'
+            "exit 0\n",
+            encoding="utf-8")
+        (script.parent / name).chmod(0o755)
+    sf = tmp_path / "summary.txt"
+    sf.write_bytes(b"Released: the premise was falsified.\r\n\r\n"
+                   b"Second paragraph with the evidence.\r\n")
+    assert sf.read_bytes().count(b"\r") == 3, "the fixture is not CRLF"
+
+    proc, _ = _run(tmp_path, script,
+                   ["--goal", GID, "--status", "released", "--source", "world",
+                    "--outcome", "deep", "--summary-file", str(sf)])
+
+    assert proc.returncode == 0, f"released close failed: {proc.stderr}"
+    assert f"released: {GID} is back in the pool" in proc.stdout, (
+        f"the released path did not run to its end: {proc.stdout!r}")
+    note = (tmp_path / "goal-field-append.sh.stdin").read_bytes()
+    assert note == (b"Released: the premise was falsified.\n\n"
+                    b"Second paragraph with the evidence."), note
+    argv = (tmp_path / "aspirations-release.sh.argv").read_bytes().split(b"\0")
+    assert argv[argv.index(b"--reason") + 1] == \
+        b"Released: the premise was falsified.", argv
+    # The diary is called again after the append (a phase-end marker), so the
+    # stub keeps only `append` stdin, one JSON line per call.
+    diary = [json.loads(line) for line in
+             (tmp_path / "execution-diary.sh.stdin").read_bytes().splitlines()
+             if line.strip()]
+    released = [e for e in diary
+                if e.get("content", "").startswith("released, not closed: ")]
+    assert len(released) == 1, diary
+    assert released[0]["content"] == \
+        "released, not closed: Released: the premise was falsified.", released
+
+
 # ── 5. source pin for the CONSUMER half (see module docstring scope note) ───
 
 def test_metric_gate_falls_back_to_the_record(tmp_path):

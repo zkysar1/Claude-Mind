@@ -444,7 +444,8 @@ def test_worker_loop_skill_actually_wires_both_park_paths():
     # `--NOPE` killed zero mutants — a presence check that passes on
     # documentation while the wiring is gone (guard-302 class). Caught by
     # mutation, not by reading.
-    assert "stop-reason-record.py --clear" in skill, (
+    claim = (SCRIPTS / "aspirations-claim.sh").read_text(encoding="utf-8")
+    assert 'stop-reason-record.py" --clear --agent' in claim, (
         "the resume path must clear the latch or EXPECTED_IDLE never lifts")
 
 

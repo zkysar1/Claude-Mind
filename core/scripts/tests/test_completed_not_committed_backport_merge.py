@@ -149,7 +149,7 @@ def _probe(monkeypatch, rev_list, contains=(0, "  origin/main")):
                      "branch": contains})
     monkeypatch.setattr(cnc, "_git", fake)
     return cnc.probe_sha_backport_merge(
-        BACKPORT_SHA, [Path("/repo")], {"/repo": "origin/main"}), fake
+        BACKPORT_SHA, [Path("/repo")], {str(Path("/repo")): "origin/main"}), fake
 
 
 def test_probe_reads_the_SECOND_parent_not_the_first(monkeypatch):

@@ -71,20 +71,27 @@ def count_completed_goals(world_only: bool = False) -> int:
     world_only=True skips the agent-queue files. Used by the team-aware gate
     (g-115-1388): agent-inclusive counts differ per agent (each agent's own
     queue history is private), so cross-agent comparisons against the shared
-    team stamp MUST use world-only counts on both sides."""
+    team stamp MUST use world-only counts on both sides.
+
+    An aspiration id is counted ONCE per queue (g-306-627): when the live file and
+    the archive both hold it (a stale-fence union re-added a completed record, or a
+    completion landed beside the live aspiration), the two rows are copies of one
+    record that only grows, so the larger tally stands. Summing them added 8,087
+    completed goals (88 listed + 7,999 in the census) to a 18,389 basis."""
     agent = os.environ.get("MIND_AGENT", "")
     candidates = [
-        _paths.WORLD_DIR / "aspirations.jsonl",
-        _paths.WORLD_DIR / "aspirations-archive.jsonl",
+        (_paths.WORLD_DIR / "aspirations.jsonl", "world"),
+        (_paths.WORLD_DIR / "aspirations-archive.jsonl", "world"),
     ]
     if agent and not world_only:
         candidates.extend([
-            _paths.agent_dir(agent) / "aspirations.jsonl",
-            _paths.agent_dir(agent) / "aspirations-archive.jsonl",
+            (_paths.agent_dir(agent) / "aspirations.jsonl", "agent"),
+            (_paths.agent_dir(agent) / "aspirations-archive.jsonl", "agent"),
         ])
-    total = 0
+    by_id = {}
+    anonymous = 0
     from _fresh_read import refresh_for_read
-    for p in candidates:
+    for p, scope in candidates:
         if p.name == "aspirations-archive.jsonl":
             # The eager pull never re-pulls an archive ().
             refresh_for_read(p, label="fresh-eyes-cadence-check")
@@ -100,16 +107,19 @@ def count_completed_goals(world_only: bool = False) -> int:
                         asp = json.loads(line)
                     except json.JSONDecodeError:
                         continue
-                    for g in asp.get("goals", []):
-                        if g.get("status") == "completed":
-                            total += 1
+                    n = sum(1 for g in asp.get("goals", []) if g.get("status") == "completed")
                     # B9-deep: evicted completed goals live only in the per-status
                     # census now (removed from the goals list) — fold them back so
                     # the cadence count is eviction-invariant.
-                    total += census_completed(asp)
+                    n += census_completed(asp)
+                    if asp.get("id"):
+                        key = (scope, asp["id"])
+                        by_id[key] = max(by_id.get(key, 0), n)
+                    else:
+                        anonymous += n
         except OSError:
             continue
-    return total
+    return anonymous + sum(by_id.values())
 
 
 # In-flight claim TTL for team_aware rituals (). Deliberately longer

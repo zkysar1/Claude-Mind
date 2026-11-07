@@ -397,7 +397,11 @@ def test_sandbox_puts_back_the_modules_it_pops():
     main() runs the sandboxed tests above, and this one is not sandboxed."""
     import _paths  # noqa: F401  (the object a later test would patch)
     before = sys.modules["_paths"]
-    with_sandbox(lambda sandbox, agent_dir: importlib.import_module("_paths"))()
+
+    def reimport(sandbox, agent_dir):  # named: with_sandbox puts this in a temp path
+        importlib.import_module("_paths")
+
+    with_sandbox(reimport)()
     assert sys.modules.get("_paths") is before
 
 

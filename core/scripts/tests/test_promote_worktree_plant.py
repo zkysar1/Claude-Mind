@@ -190,7 +190,7 @@ def test_plant_dir_is_target_itself_when_pr_is_not_requested(target):
     """The no --pr flow must keep its existing behaviour exactly."""
     proc = run_block(extract_step4(), target, do_pr=0)
     assert proc.returncode == 0, proc.stderr
-    assert parsed(proc)["PLANT_DIR"] == str(target)
+    assert parsed(proc)["PLANT_DIR"] == target.as_posix()
     # --path-format=absolute is load-bearing, not decoration. `rev-parse
     # --git-common-dir` answers RELATIVE to the git invocation's cwd (".git"),
     # and Path(".git")/"worktrees" then resolves against the PYTEST process's

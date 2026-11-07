@@ -117,6 +117,24 @@ def test_the_scorer_order_is_kept_and_every_row_names_its_verdict():
     assert "verdict" not in ranked[0], "the selector's rows are not mutated"
 
 
+def test_a_row_released_on_role_grounds_is_dropped_before_the_cut():
+    """: three Bodies released a Studio-only goal and the walk offered it a fourth."""
+    at = "2026-11-06T19:45:01"
+    ranked = [_row(0, role_release_at=at), _row(1), _row(2, role_release_at=at), _row(3), _row(4)]
+    kept, census = we.worker_view(ranked, 2)
+    assert [r["goal_id"] for r in kept] == ["g-900-01", "g-900-03"]
+    assert census["role_released_skipped"] == ["g-900-00", "g-900-02"]
+    assert census["scorer_top"] == "g-900-00" and census["scorer_top_dropped"] is True
+
+
+def test_a_stamped_worker_row_stays_though_a_body_released_it():
+    """The stamp is its author's declaration; a release is one Body's judgement."""
+    ranked = [_row(0, executable_by_role="worker", role_release_at="2026-11-06T19:45:01"), _row(1)]
+    kept, census = we.worker_view(ranked, 10)
+    assert [r["goal_id"] for r in kept] == ["g-900-00", "g-900-01"]
+    assert census["role_released_skipped"] == [] and census["scorer_top_dropped"] is False
+
+
 def test_the_census_names_the_scorer_top_and_whether_the_walk_dropped_it():
     """Row 0 is the goal the selector's scorer-verdict sidecar records as its top
     pick. Only a drop of THAT row counts; a dropped row below it does not."""

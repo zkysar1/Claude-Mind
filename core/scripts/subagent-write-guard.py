@@ -52,12 +52,17 @@ CROSS-HARNESS LIMIT (zakcode measured by the g-115-12589 spike, evidence
 below; Claude Code measured 2026-10-19 by g-115-12750 on a fleet box, Claude Code
 2.1.287: an Explore subagent's Bash call carried MIND_SID and CLAUDECODE
 and no MIND_SUBAGENT_ROLE, identical to the parent's own call): the stamp
-is injected by the harness's PreToolUse hook. On zakcode that hook does NOT
-fire for subagent tool calls, so layer 2 sees subagent calls unmarked. On a
+is injected by the harness's PreToolUse hook. On zakcode builds before its
+ADR-0367 that hook does NOT fire for subagent tool calls, so layer 2 sees
+subagent calls unmarked. From ADR-0367 on it fires there too, as on Claude
+Code, and the hook payload names the subagent with agent_id; bash-agent-inject
+exports that as MIND_SUBAGENT_ID, and under ZAKCODE_SESSION layer 2 reads it
+as a subagent, so zakcode keeps the verdict either way (g-115-14212). On a
 Claude Code box the hook fires for subagent calls too, so layer 2 reads such
 a call as marked and ALLOWS it: layer 2 has no subagent arm there, and
 layer 1 (the role marker) is the only protection, effective when the
-subagent's own shell exports it (g-115-12822 owns that decision).
+subagent's own shell exports it (g-115-12822 owns that decision, and can now
+key it on MIND_SUBAGENT_ID, which Claude Code's payloads also carry).
 
 THIS IS A CONVENTION / DRIFT GUARD, NOT A SECURITY BOUNDARY. The predicate
 reads process env, which a subagent can set itself (`export MIND_SID=...`
@@ -109,6 +114,10 @@ HARNESS_MARKERS = ("ZAKCODE_SESSION", "CLAUDECODE")
 # researcher). A writer carrying MIND_SID is a marked (parent-side or
 # hook-stamped) call.
 MIND_MARKERS = ("MIND_SID",)
+# The subagent's own id, which bash-agent-inject exports from the hook payload's
+# agent_id (). Read under ZAKCODE_SESSION only (the docstring's
+# cross-harness limit).
+SUBAGENT_ID_VAR = "MIND_SUBAGENT_ID"
 ROLE_VAR = "MIND_SUBAGENT_ROLE"
 OVERRIDE_VAR = "MIND_WRITE_OVERRIDE"
 DEFAULT_ROLE = "researcher"  # least privilege: unmarked subagent = read-only
@@ -157,6 +166,10 @@ def identify() -> str:
         return "non-harness"
     if not any(env.get(m) for m in HARNESS_MARKERS):
         return "non-harness"
+    # A zakcode subagent's call carries the parent's MIND_SID once the hook fires for it
+    # (zakcode ADR-0367): its own id keeps it a subagent, as it was when it was unmarked.
+    if env.get(SUBAGENT_ID_VAR) and env.get("ZAKCODE_SESSION"):
+        return "subagent"
     return "marked" if any(env.get(m) for m in MIND_MARKERS) else "subagent"
 
 

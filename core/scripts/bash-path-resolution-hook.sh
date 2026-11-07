@@ -26,6 +26,14 @@
 # Measured 2026-09-06 (alpha, desktop-host): `dirname` 172-752 ms and `pwd`
 # 131-169 ms here, and this pair was evaluated TWICE per wrapper by 11 wrappers
 # on EVERY Bash tool call.
+# : leave before _paths.sh when the raw payload holds none of main()'s own fast-filter words
+# (mkdir touch tee cp mv sed install dd) and no redirect (a space or an escaped newline/tab/return before >),
+# and no non-ASCII byte (Python's \s matches Unicode space; bash's does not). A superset, so a deny is never
+# skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire \
+    'mkdir|touch|tee|cp|mv|sed|install|dd' \
+    '[[:space:]]>|\\[nrt]>' \
+    '[^[:print:][:space:]]'; then exit 0; fi
 _HOOK_DIR="${0%/*}"
 case "$_HOOK_DIR" in
     /*|[A-Za-z]:/*) : ;;

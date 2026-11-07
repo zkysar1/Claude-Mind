@@ -6,7 +6,7 @@ another session's file, and the run costs the full 900 s bound for no verdict. T
 keeps only the files this unit's sessions wrote, read from the per-agent edit log the
 PostToolUse hook fills (uncommitted-edits.jsonl).
 
-Three things are pinned, each against its control (guard-1082):
+Four things are pinned, each against its control (guard-1082):
   1. own_writes() — which rows count: this unit's sids, inside the claim window, under the scripts tree.
   2. evaluate() — a peer-only change skips the suite, an own change runs it, and every blind spot
      the log can see (no sid, no log, a world outside the project root) keeps the wide trigger.
@@ -14,6 +14,11 @@ Three things are pinned, each against its control (guard-1082):
   3. The coverage pin rb-12529 asks for: the REAL recorder, fed a world-script Write payload,
      produces a row the gate attributes. A recorder "fixed" to match its own header (which says
      world is skipped) would drop that row and silently fail the gate OPEN for every own write.
+  4. Goal attribution (g-115-14319), the last section: one worker session runs many units, so a
+     window opened before the current claim holds that session's rows for OTHER units. The log's
+     own goal stamp cannot say which (on a worker it is the reducer's in-flight goal, or nothing),
+     so the gate reads the session's claim breadcrumbs from the execution diary and drops a row
+     made before this claim only when that timeline puts it on another goal; every other row stays.
 
 The gate runs in-process here with its telemetry stubbed, so no test writes a live gate-firings
 row or a live log.
@@ -199,7 +204,10 @@ def test_own_writes_relates_a_resolved_scripts_dir_to_a_root_given_through_a_sym
     g = _gate(monkeypatch, tmp_path)
     root, _world, scripts = _tree(tmp_path)
     link = tmp_path / "root-link"
-    link.symlink_to(root, target_is_directory=True)
+    try:
+        link.symlink_to(root, target_is_directory=True)
+    except OSError as exc:  # WinError 1314: Windows without Developer Mode, not elevated
+        pytest.skip(f"this box cannot create a symlink: {exc}")
     ledger = _ledger(tmp_path / "ledger.jsonl", [_row("pkg/config.py", SID, SINCE_EPOCH + 30)])
     mine, why = g.own_writes(scripts, SINCE, {SID}, ledger, link)
     assert why == "" and mine == {"pkg/config.py"}
@@ -373,7 +381,11 @@ def _recorder_repo(tmp_path: Path) -> Path:
 def _record_write(repo: Path, target: Path, sid: str) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if not k.startswith(_FRAMEWORK_ENV_PREFIXES) and k != "PROJECT_ROOT"}
     env["MIND_AGENT"] = "alpha"
-    payload = json.dumps({"session_id": sid, "tool_input": {"file_path": str(target)}})
+    # The path as bash spells it: Git Bash mounts the Windows temp dir at /tmp, so the C:/ form of a
+    # sandbox under it never matches the /tmp/... root the recorder resolves.
+    seen = subprocess.run([BASH, "-c", 'cd "$1" && pwd', "_", target.parent.as_posix()],
+                          capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+    payload = json.dumps({"session_id": sid, "tool_input": {"file_path": f"{seen}/{target.name}"}})
     return subprocess.run([BASH, str(repo / "core" / "scripts" / "uncommitted-edits-record.sh")], input=payload,
                           capture_output=True, text=True, timeout=60, env=env, check=False)
 
@@ -421,3 +433,294 @@ def test_the_real_recorder_records_nothing_for_a_world_outside_the_root_and_the_
     mine, why = g.own_writes(outside, datetime.now() - timedelta(hours=1), {SID}, ledger, repo)
     assert mine is None
     assert "outside the project root" in why or "no edit log" in why
+
+
+# ─── 4. goal attribution: one session, many units () ────────────
+# The edit log's own goal_id cannot attribute a worker's writes: the recorder stamps the reducer's in-flight goal, or
+# nothing (measured: the stamp agreed with the session's claim record for 0 of 372 stamped rows). So the gate reads the
+# session's CLAIM record, the breadcrumb aspirations-claim.sh leaves in the execution diary at every claim, and drops
+# a row only on that positive evidence. The rows below are unstamped, like nearly all of a worker's.
+
+GOAL = "g-999-01"         # the goal being closed (what _evaluate passes)
+OTHER_GOAL = "g-306-284"  # a unit the same session ran in between
+H, DAY = 3600, 86400
+DIARY = "execution-diary.jsonl"
+CLAIM = SINCE + timedelta(hours=6)
+CLAIM_EPOCH = CLAIM.timestamp()
+
+
+def _ago(seconds: float) -> datetime:
+    return (datetime.now() - timedelta(seconds=seconds)).replace(microsecond=0)
+
+
+def _crumb(goal: str, sid: str, when: datetime) -> dict:
+    # What aspirations-claim.sh writes at every claim and stranded-claim-sweep.py reads back.
+    return {"entry_type": "observation", "goal_id": goal, "timestamp": when.strftime("%Y-%m-%dT%H:%M:%S"), "body_sid": sid,
+            "content": f"claim-time liveness breadcrumb for {goal} (source=world) - g-115-6677"}
+
+
+def _timeline(tmp_path: Path, sid: str = SID) -> Path:
+    """The session claimed the goal at +1 h, ran another unit from +3 h, and claimed the goal again at +6 h (CLAIM)."""
+    return _ledger(tmp_path / DIARY, [_crumb(GOAL, sid, SINCE + timedelta(hours=1)),
+                                      _crumb(OTHER_GOAL, sid, SINCE + timedelta(hours=3)), _crumb(GOAL, sid, CLAIM)])
+
+
+def _rows_around_the_other_unit() -> list[dict]:
+    return [
+        _row("before_any_claim.py", SID, SINCE_EPOCH + 1800),     # older than the session's first breadcrumb: no evidence
+        _row("earlier_claim.py", SID, SINCE_EPOCH + 2 * H),       # inside the goal's own first claim
+        _row("other_unit.py", SID, SINCE_EPOCH + 4 * H),          # inside the unit the session ran in between
+        _row("slack_edge.py", SID, CLAIM_EPOCH - 30),             # the minute before the claim: the claim's own
+        _row("since_claim.py", SID, CLAIM_EPOCH + 120),
+    ]
+
+
+def test_a_row_made_while_the_session_was_on_another_goal_is_not_this_units(monkeypatch, tmp_path):
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", _rows_around_the_other_unit())
+    kept = {"before_any_claim.py", "earlier_claim.py", "slack_edge.py", "since_claim.py"}
+    mine, why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=_timeline(tmp_path))
+    assert why == "" and mine == kept
+    # The control: without the claim record every row in the window counts, so only the timeline removed that one.
+    wide, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root)
+    assert wide == kept | {"other_unit.py"}
+
+
+def test_an_earlier_claim_of_the_same_goal_by_the_same_session_still_counts(monkeypatch, tmp_path):
+    # : edits made under a first claim, then released and re-claimed, are this unit's. The rows are
+    # unstamped (a Bash-mediated write), which is why the stamp could not be what carries them.
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("earlier_claim.py", SID, SINCE_EPOCH + 2 * H)])
+    mine, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=_timeline(tmp_path))
+    assert mine == {"earlier_claim.py"}
+
+
+def test_a_write_in_the_seconds_before_a_claims_breadcrumb_belongs_to_that_claim(monkeypatch, tmp_path):
+    # The breadcrumb lags the claim by a few seconds (8 s measured), so a row made in the lag is the NEW claim's.
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    other_claim = SINCE_EPOCH + 3 * H
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("in_the_lag.py", SID, other_claim - 30),
+                                                 _row("before_the_lag.py", SID, other_claim - 90)])
+    mine, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=_timeline(tmp_path))
+    assert mine == {"before_the_lag.py"}   # the first is the other unit's, the second is the goal's first claim
+
+
+def test_a_row_since_the_claim_counts_even_when_the_claims_own_breadcrumb_is_missing(monkeypatch, tmp_path):
+    # The breadcrumb is a best-effort write after the claim. Without it the timeline still ends on the previous unit,
+    # and only the claim's own stamp (claimed_at) says this row is the closing unit's.
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    diary = _ledger(tmp_path / DIARY, [_crumb(GOAL, SID, SINCE + timedelta(hours=1)), _crumb(OTHER_GOAL, SID, SINCE + timedelta(hours=3))])
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("since_claim.py", SID, CLAIM_EPOCH + 120), _row("other_unit.py", SID, SINCE_EPOCH + 4 * H)])
+    mine, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=diary)
+    assert mine == {"since_claim.py"}
+
+
+def test_another_sessions_claims_do_not_speak_for_this_one(monkeypatch, tmp_path):
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", _rows_around_the_other_unit())
+    mine, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM,
+                              diary=_timeline(tmp_path, sid=SID_PEER))
+    assert "other_unit.py" in mine and len(mine) == 5
+
+
+def test_each_session_of_the_unit_is_judged_by_its_own_claims_only(monkeypatch, tmp_path):
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    inside_other = SINCE_EPOCH + 4 * H
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("claimant.py", SID_CLAIM, inside_other), _row("closer.py", SID, inside_other)])
+    mine, _why = g.own_writes(scripts, SINCE, {SID, SID_CLAIM}, ledger, root, goal_id=GOAL, claim_start=CLAIM,
+                              diary=_timeline(tmp_path))
+    # SID's claims put closer.py on another unit; SID_CLAIM has no claim record, so nothing may drop its row.
+    assert mine == {"claimant.py"}
+
+
+def test_the_goal_stamp_on_a_row_rescues_it_only_when_it_names_the_closing_goal(monkeypatch, tmp_path):
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    inside_other = SINCE_EPOCH + 4 * H
+    ledger = _ledger(tmp_path / "ledger.jsonl", [
+        {**_row("stamped_closing.py", SID, inside_other), "goal_id": GOAL},         # the recorder saw THIS goal in flight
+        {**_row("stamped_other.py", SID, inside_other), "goal_id": OTHER_GOAL},     # a stamp that agrees with the timeline
+        _row("unstamped.py", SID, inside_other),
+    ])
+    mine, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=_timeline(tmp_path))
+    assert mine == {"stamped_closing.py"}
+
+
+def test_a_stamp_naming_another_goal_drops_nothing_by_itself(monkeypatch, tmp_path):
+    # Worker stamps are the reducer's in-flight goal (0 of 372 agreed with the claim record on a fleet box), so a stamp
+    # may not exclude a row. Only the claim record may, and where it says the row was the goal's own, it wins.
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", [
+        {**_row("inside_other_unit.py", SID, SINCE_EPOCH + 4 * H), "goal_id": OTHER_GOAL},
+        {**_row("inside_goals_own_claim.py", SID, SINCE_EPOCH + 2 * H), "goal_id": OTHER_GOAL},
+    ])
+    both = {"inside_other_unit.py", "inside_goals_own_claim.py"}
+    no_record, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=None)
+    assert no_record == both
+    with_record, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=_timeline(tmp_path))
+    assert with_record == {"inside_goals_own_claim.py"}
+
+
+@pytest.mark.parametrize("case", ["no-diary", "garbage-only", "a-claim-without-a-readable-time",
+                                  "a-claim-whose-sid-is-not-a-string", "a-claim-with-no-goal"])
+def test_a_diary_that_cannot_speak_leaves_every_row_in_place(monkeypatch, tmp_path, case):
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", _rows_around_the_other_unit())
+    diary = tmp_path / DIARY
+    other = _crumb(OTHER_GOAL, SID, SINCE + timedelta(hours=3))
+    if case == "garbage-only":
+        diary.write_text("not json\n[1, 2]\n" + "claim-time liveness breadcrumb not json " + SID + "\n", encoding="utf-8")
+    if case == "a-claim-without-a-readable-time":
+        _ledger(diary, [{**other, "timestamp": "never"}])
+    if case == "a-claim-whose-sid-is-not-a-string":
+        _ledger(diary, [{**other, "body_sid": [SID]}])
+    if case == "a-claim-with-no-goal":
+        _ledger(diary, [{**other, "goal_id": None}])
+    mine, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, goal_id=GOAL, claim_start=CLAIM, diary=diary)
+    assert len(mine) == 5
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"goal_id": GOAL}, {"claim_start": CLAIM}])
+def test_without_both_the_goal_and_its_claim_the_diary_is_not_consulted(monkeypatch, tmp_path, kwargs):
+    g = _gate(monkeypatch, tmp_path)
+    root, _world, scripts = _tree(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", _rows_around_the_other_unit())
+    mine, _why = g.own_writes(scripts, SINCE, {SID}, ledger, root, diary=_timeline(tmp_path), **kwargs)
+    assert len(mine) == 5
+
+
+def test_the_breadcrumb_the_gate_reads_is_the_one_the_claim_wrapper_writes(monkeypatch, tmp_path):
+    g = _gate(monkeypatch, tmp_path)
+    writer = (CORE_SCRIPTS / "aspirations-claim.sh").read_text(encoding="utf-8")
+    assert g.CLAIM_BREADCRUMB.decode("utf-8") in writer, "reword the claim wrapper and the gate's copy together"
+
+
+# The three shapes measured on 2026-11-05 (): a unit that wrote NO domain script itself, closed by a session
+# whose edit log holds rows for its other units inside the window. `timeline` is the session's claims as (goal, seconds
+# before now); every row is unstamped, as nearly all of a worker's are. The current claim is always 0.5 h old.
+SHAPES = {
+    # A recurring goal released since its last achievement keeps a wide window ( narrows only the rest).
+    "recurring-released-since-its-last-achievement": dict(
+        record=lambda: {"recurring": True, "started": _ago(40 * DAY).strftime("%Y-%m-%dT%H:%M:%S"),
+                        "lastAchievedAt": _ago(5 * H).strftime("%Y-%m-%dT%H:%M:%S"),
+                        "release_negatives": [{"at": _ago(2 * H).strftime("%Y-%m-%dT%H:%M:%S"), "kind": "progress"}]},
+        timeline=[(OTHER_GOAL, 4.2 * H), (GOAL, 0.5 * H)],
+        rows=[("pkg/config.py", 3 * H), ("tests/test_peer.py", 3.5 * H)],
+        earlier_claim=("pkg/config.py", 4.8 * H)),    # older than the session's first breadcrumb: no evidence either way
+    # : a NON-recurring goal with nine earlier releases, the window opened at its first start.
+    "non-recurring-nine-earlier-releases": dict(
+        record=lambda: {"started": _ago(30 * DAY).strftime("%Y-%m-%dT%H:%M:%S"),
+                        "release_negatives": [{"at": _ago((29 - i) * DAY).strftime("%Y-%m-%dT%H:%M:%S"), "kind": "progress"}
+                                              for i in range(9)]},
+        timeline=[(GOAL, 30 * DAY), ("g-306-619", 25 * DAY), ("g-115-13503", 18 * DAY), ("g-001-10", 12 * DAY), (GOAL, 0.5 * H)],
+        rows=[("pkg/config.py", 20 * DAY), ("tests/test_peer.py", 15 * DAY), ("pkg/config.py", 10 * DAY)],
+        earlier_claim=("pkg/config.py", 28 * DAY)),   # inside the goal's own first claim
+    # : another unit of the same session, run between the goal's first start and its re-claim.
+    "an-earlier-unit-of-the-same-session": dict(
+        record=lambda: {"started": _ago(2 * H).strftime("%Y-%m-%dT%H:%M:%S"),
+                        "release_negatives": [{"at": _ago(1.8 * H).strftime("%Y-%m-%dT%H:%M:%S"), "kind": "progress"}]},
+        timeline=[(GOAL, 2 * H), (OTHER_GOAL, 1.7 * H), (GOAL, 0.5 * H)],
+        rows=[("pkg/config.py", 1.5 * H), ("tests/test_peer.py", 1.3 * H)],
+        earlier_claim=("tests/test_peer.py", 1.9 * H)),
+}
+
+
+def _shape_world(monkeypatch, tmp_path, shape: str, extra: tuple[str, float] | None = None):
+    """(gate, world dir, project root, edit log, runner marker) for one measured shape, claim record and diary in place."""
+    monkeypatch.setenv("MIND_SID", SID)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    spec = SHAPES[shape]
+    rec = {"id": GOAL, "claimed_by_sid": SID, "executed_by_sid": SID,
+           "claimed_at": _ago(0.5 * H).strftime("%Y-%m-%dT%H:%M:%S"), **spec["record"]()}
+    g.claim_record = lambda goal, source: rec
+    _ledger(tmp_path / DIARY, [_crumb(goal, SID, _ago(ago)) for goal, ago in spec["timeline"]])
+    now = time.time()
+    rows = [_row(rel, SID, now - ago) for rel, ago in [*spec["rows"], *([extra] if extra else [])]]
+    return g, world, root, _ledger(tmp_path / "ledger.jsonl", rows), marker
+
+
+def _close_shape(monkeypatch, tmp_path, capsys, shape: str, extra: tuple[str, float] | None = None):
+    g, world, root, ledger, marker = _shape_world(monkeypatch, tmp_path, shape, extra)
+    rc, doc, err = _evaluate(g, world, root, ledger, capsys, since=None)
+    return rc, doc, err, marker
+
+
+def _gate_cli(monkeypatch, tmp_path, capsys, shape: str, extra: tuple[str, float] | None = None):
+    """The gate's own entry point, `--goal G --pre-suite-exit`, with the world, the root and the log pointed at tmp."""
+    g, world, root, ledger, marker = _shape_world(monkeypatch, tmp_path, shape, extra)
+    monkeypatch.setattr(g, "WORLD_DIR", world)
+    monkeypatch.setattr(g, "PROJECT_ROOT", root)
+    monkeypatch.setattr(g, "edits_ledger", lambda agent: ledger)
+    rc = g.main(["--goal", GOAL, "--source", "world", "--pre-suite-exit"])
+    out = capsys.readouterr()
+    return g, rc, out.out, out.err, marker
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_a_unit_that_wrote_no_domain_script_skips_the_suite_in_each_measured_shape(monkeypatch, tmp_path, capsys, shape):
+    rc, doc, err, marker = _close_shape(monkeypatch, tmp_path, capsys, shape)
+    assert rc == 0 and doc["decision"] == "noop", doc
+    assert not marker.exists(), "the runner hook ran: another unit's writes were charged to this one"
+    assert "none written by this unit's sessions" in doc["reason"]
+    assert "claim record had it on another goal" in doc["reason"]
+    assert {"pkg/config.py", "tests/test_peer.py"} <= set(doc["peer_touched"])
+    assert "[domain-suite-gate] not running the domain suite for g-999-01" in err
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_the_same_shape_plus_a_row_from_an_earlier_claim_of_the_goal_runs_the_suite(monkeypatch, tmp_path, capsys, shape):
+    # The control, and the  guarantee: an unstamped edit the session made under an earlier claim of THIS goal.
+    rel, ago = SHAPES[shape]["earlier_claim"]
+    rc, doc, _err, marker = _close_shape(monkeypatch, tmp_path, capsys, shape, extra=(rel, ago))
+    assert rc == 0 and doc["decision"] == "pass", doc
+    assert marker.exists(), "the runner hook did not run: a row from an earlier claim of this goal must run the suite"
+    assert [t[0] for t in doc["touched"]] == [rel]
+
+
+def test_a_row_made_since_the_claim_runs_the_suite_even_when_it_is_unstamped(monkeypatch, tmp_path, capsys):
+    rc, doc, _err, marker = _close_shape(monkeypatch, tmp_path, capsys, "an-earlier-unit-of-the-same-session",
+                                         extra=("tests/test_peer.py", 0.17 * H))
+    assert rc == 0 and doc["decision"] == "pass" and marker.exists()
+    assert [t[0] for t in doc["touched"]] == ["tests/test_peer.py"]
+
+
+def test_an_explicit_since_has_no_claim_to_bound_it_and_keeps_every_row(monkeypatch, tmp_path, capsys):
+    # --since bypasses the claim record, so there is no current claim to hold a row against: the earlier behaviour stands.
+    monkeypatch.setenv("MIND_SID", SID)
+    marker = tmp_path / "ran.marker"
+    g = _gate(monkeypatch, tmp_path)
+    root, world, _scripts = _tree(tmp_path, marker)
+    _ledger(tmp_path / DIARY, [_crumb(OTHER_GOAL, SID, _ago(4 * H)), _crumb(GOAL, SID, _ago(0.5 * H))])
+    ledger = _ledger(tmp_path / "ledger.jsonl", [_row("pkg/config.py", SID, time.time() - 2 * H)])
+    rc, doc, _err = _evaluate(g, world, root, ledger, capsys, since=datetime.now() - timedelta(hours=3))
+    assert rc == 0 and doc["decision"] == "pass" and marker.exists()
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_pre_suite_exit_reads_noop_for_a_unit_that_wrote_no_domain_script_in_each_shape(monkeypatch, tmp_path, capsys, shape):
+    # The goal's own probe: `domain-suite-gate.py --goal <id> --pre-suite-exit` answers rc 0 and a noop verdict.
+    _g, rc, out, err, marker = _gate_cli(monkeypatch, tmp_path, capsys, shape)
+    assert rc == 0, err
+    (line,) = [ln for ln in out.splitlines() if ln.strip()]
+    assert json.loads(line)["decision"] == "noop"
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_pre_suite_exit_still_says_the_suite_would_run_when_the_unit_did_write(monkeypatch, tmp_path, capsys, shape):
+    # The control for the probe above: the same shape plus one row from an earlier claim of the goal answers rc 4.
+    g, rc, out, err, marker = _gate_cli(monkeypatch, tmp_path, capsys, shape, extra=SHAPES[shape]["earlier_claim"])
+    assert rc == g.PRE_SUITE_EXIT == 4, err
+    assert "the domain suite would run for g-999-01" in err
+    assert out.strip() == "" and not marker.exists()
+

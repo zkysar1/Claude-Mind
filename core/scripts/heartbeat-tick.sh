@@ -391,15 +391,50 @@ fi
 # sweep read its carrier `absent` and released its live claim (measured
 # 2026-09-27 on 3 of 10 worker boxes). rt_call sends this Body's MIND_AGENT and
 # MIND_SID as headers, and the endpoint admits exactly that one carrier.
-# Subshell so _runtime.sh's definitions stay out of the tick; stdout (the JSON
-# verdict) is dropped and stderr kept for the hook log (rb-400); `|| true`
-# because a failed publish must never fail the tick. Only this caller, which
-# runs detached from the Bash hook, pays the round-trip.
+# Subshell so _runtime.sh's definitions stay out of the tick; stderr is kept for
+# the hook log (rb-400); `|| true` because a failed publish must never fail the
+# tick (guard-141). Only this caller, which runs detached from the Bash hook,
+# pays the round-trip.
+#
+# NATIVE PATH OUT, VERDICT READ (). On a Windows shell $AGENT_DIR is an
+# MSYS path (/c/...): this script sources _paths.sh and never _platform.sh. The
+# daemon joins a drive-less path to the current drive (C:\c\...), finds it under
+# no governed root and answers HTTP 200 {pushed:0, reason:not_governed}. With the
+# verdict dropped nothing said so, and a peer's stranded-claim sweep released the
+# live session's claims once its carrier aged out. The conversion is gated on the
+# Windows-shell test _paths.sh uses ($OSTYPE, set by bash itself) AND on
+# `command -v`, so a Linux or macOS shell never reaches cygpath (rb-2650). The
+# verdict gates on pushed or in_sync, never on ok (guard-5663); a local-backend
+# no-op is the one pushed:0 that is expected and stays silent.
 if [ "${1:-}" = "--body-only" ]; then
     if [ -n "${_HB_CARRIER:-}" ] && [ -f "$_HB_CARRIER" ]; then
-        ( source "$(dirname "$0")/_runtime.sh" \
-            && rt_call POST /v1/admin/owncloud-sync-file \
-                --query "path=$(rt_url_encode "$_HB_CARRIER")" >/dev/null ) || true
+        (
+            source "$(dirname "$0")/_runtime.sh"
+            _hb_pub="$_HB_CARRIER"
+            case "${OSTYPE:-}" in
+                msys*|cygwin*)
+                    if command -v cygpath >/dev/null 2>&1; then
+                        _hb_pub="$(cygpath -m "$_HB_CARRIER")" || _hb_pub="$_HB_CARRIER"
+                    fi ;;
+            esac
+            _hb_rc=0
+            _hb_reply="$(rt_call POST /v1/admin/owncloud-sync-file \
+                --query "path=$(rt_url_encode "$_hb_pub")")" || _hb_rc=$?
+            _hb_pushed=0; _hb_sync=0; _hb_errs=0; _hb_why=""
+            _hb_re_pushed='"pushed":[[:space:]]*([0-9]+)'
+            _hb_re_sync='"in_sync":[[:space:]]*([0-9]+)'
+            _hb_re_errs='"errors":[[:space:]]*([0-9]+)'
+            _hb_re_why='"(reason|error)":[[:space:]]*"([^"]*)"'
+            if [[ "$_hb_reply" =~ $_hb_re_pushed ]]; then _hb_pushed="${BASH_REMATCH[1]}"; fi
+            if [[ "$_hb_reply" =~ $_hb_re_sync ]]; then _hb_sync="${BASH_REMATCH[1]}"; fi
+            if [[ "$_hb_reply" =~ $_hb_re_errs ]]; then _hb_errs="${BASH_REMATCH[1]}"; fi
+            if [[ "$_hb_reply" =~ $_hb_re_why ]]; then _hb_why="${BASH_REMATCH[2]}"; fi
+            if [ "$_hb_errs" -eq 0 ] && { [ "$_hb_pushed" -ge 1 ] || [ "$_hb_sync" -ge 1 ]; }; then
+                exit 0
+            fi
+            case "$_hb_why" in "non-own-cloud backend"*) exit 0 ;; esac
+            echo "[heartbeat-tick] carrier publish did not land: carrier=$_HB_CARRIER sent=$_hb_pub pushed=$_hb_pushed in_sync=$_hb_sync errors=$_hb_errs rc=$_hb_rc reason=${_hb_why:-none given}" >&2
+        ) || true
     fi
     exit 0
 fi

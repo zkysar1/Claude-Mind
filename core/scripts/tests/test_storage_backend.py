@@ -175,6 +175,9 @@ def test_write_text_fallback_on_replace_failure(tmp_path, monkeypatch):
         raise PermissionError(13, "Simulated cloud-sync lock")
 
     monkeypatch.setattr(os, "replace", always_fail)
+    # Nothing really holds the file, so on Windows the POSIX-rename rescue would
+    # succeed and the fallback under test would never run ().
+    monkeypatch.setattr("storage_backend._rescue_held_target", lambda src, dst: False)
     monkeypatch.setattr(time, "sleep", lambda *a, **k: None)  # skip real backoff
     res = b.write_text(p, "new-content\n")
 
@@ -396,15 +399,23 @@ def _observed_backend_tmp_names(target, n, backend):
     real_replace = os.replace
     seen = []
     seen_lock = threading.Lock()
+    arrived = set()
     barrier = threading.Barrier(n, timeout=20)
 
     def tracking_replace(src, dst):
         if str(dst) == str(target):
+            # A refused publish retries through here, so one writer counts once
+            # and waits at the barrier once ().
+            writer_id = threading.get_ident()
             with seen_lock:
-                seen.append(Path(src))
-            # Every writer has written its tmp and none has published. A shared
-            # name is ONE inode at this instant.
-            barrier.wait()
+                first = writer_id not in arrived
+                arrived.add(writer_id)
+                if first:
+                    seen.append(Path(src))
+            if first:
+                # Every writer has written its tmp and none has published. A
+                # shared name is ONE inode at this instant.
+                barrier.wait()
         return real_replace(src, dst)
 
     errors = []
@@ -485,6 +496,8 @@ def test_atomic_write_preserves_an_existing_targets_mode(tmp_path):
     """A rewrite must not silently widen or narrow an existing store's mode."""
     import stat as stat_mod
 
+    if os.name == "nt":
+        pytest.skip("NTFS keeps no POSIX mode bits, so 0o640 cannot be set or read back here")
     backend = LocalBackend()
     target = tmp_path / "governed-store.jsonl"
     backend._atomic_write(target, lambda h: h.write("a"))

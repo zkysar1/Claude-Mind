@@ -36,6 +36,18 @@
 #                                            core/scripts/intake_pressure.py
 #                                            core/scripts/context_reads.py
 #                                            core/scripts/lock_lease.py
+#                                            core/scripts/tree_lock.py
+#
+#      tree_lock.py added 2026-11-07 (, found by the release cut's scoped run and its
+#      A/B against the previous tag). _spawn_failures.py (matched by 'core/scripts/_*.py') imports
+#      it inside a function (_spawn_failures.py:41), and core/scripts/gates/uncommitted_work.py:57
+#      and core/scripts/gates/goal_duplication.py:88 import _spawn_failures at module top, so the
+#      daemon holds tree_lock in-process through the gate evaluators while its own path was not in
+#      the pathspec. A commit touching ONLY tree_lock.py would have diffed clean, post-commit would
+#      have skipped the restart, and the daemon would have kept the old process-liveness probe.
+#      test_daemon_import_surface.py was red on it at HEAD from the day the import landed
+#      (e5ae9ca0d2, 2026-11-06) and green at the v2.12.113 tag. The eleventh instance of
+#      guard-7548's shape.
 #
 #      lock_lease.py added 2026-10-31 (, worker Body alpha). The own-cloud lock
 #      lease: owncloud_backend.py imports it at module top, so the daemon holds it in-process
@@ -289,6 +301,7 @@ DAEMON_PATHSPEC=(
     core/scripts/intake_pressure.py
     core/scripts/context_reads.py
     core/scripts/lock_lease.py
+    core/scripts/tree_lock.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

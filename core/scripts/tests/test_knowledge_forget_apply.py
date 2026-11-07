@@ -66,7 +66,7 @@ def world(tmp_path, monkeypatch):
     for rel, text in {"acme.md": "---\ntopic: Acme\n---\n\nAcme overview.\n",
                       "acme/acme-widgets.md": WIDGETS, "acme/acme-gears.md": GEARS,
                       "loner.md": LONER}.items():
-        (tree / rel).write_text(text, encoding="utf-8")
+        (tree / rel).write_bytes(text.encode("utf-8"))  # text mode would write CRLF on Windows
     index = {"last_updated": "2026-01-01", "nodes": {
         "acme": _entry("acme.md", "Acme.", node_type="interior", child_count=2,
                        children=["acme-widgets", "acme-gears"]),

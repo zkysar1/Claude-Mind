@@ -7,9 +7,11 @@ the call then blocks for the full tool timeout (a background task has none:
 measured ~4 h) with no output, no usage line and no partial write. That silence
 reads like a wedged daemon, so the caller waits, retries, or files an infra blocker.
 
-The fix is one shared bounded reader, core/scripts/_stdin_body.sh, carrying the
-first-line probe g-115-2291 proved in pipeline-move.sh. An idle stdin exits 2 with a
-usage error; every input that terminates is read byte-for-byte as before.
+The fix is one shared bounded reader, core/scripts/_stdin_body.sh, whose probe waits at
+most 2 s for the FIRST CHARACTER. It began as the first-line probe g-115-2291 proved in
+pipeline-move.sh; g-115-12943 cut it to one character, because -t bounds a whole read
+and a long first line still arriving at the bound came back cut. An idle stdin exits 2
+with a usage error; every input that terminates is read byte-for-byte as before.
 
 Door (a), the FLAG door, is covered by test_store_append_flag_refusal.py for six of
 the eleven; this file adds it for the two that had no argument loop at all
@@ -24,6 +26,8 @@ WHAT EACH TEST ANSWERS
     guard reverted)
   * a normally-piped body still reaches the daemon call UNCHANGED (hermetic: the
     runtime is stubbed, so no test here can write a record to a live store)
+  * a line still arriving at the 2 s bound is read whole, by the helper and by the
+    four wrappers that keep their own copy of the probe (g-115-12943)
   * the next *-add.sh / *-append.sh cannot ship with a bare slurp (the sink-side
     census: the call-site pin above only catches a guard being REMOVED, never one
     that was never added)
@@ -34,6 +38,7 @@ historical defect into a temp copy and assert the wedge returns, so this file is
 proven to redden rather than assumed to.
 """
 
+import json
 import os
 import re
 import shutil
@@ -178,6 +183,8 @@ SHAPES = {
     "1MB-single-line": b"x" * 1_000_000,
     "1MB-single-line-newline": b"x" * 1_000_000 + b"\n",
     "2MB-multi-line": (b"y" * 79 + b"\n") * 26_000,
+    "6MB-single-line": b'{"a":"' + b"x" * 6_000_000 + b'"}\n',
+    "6MB-multi-line": b"[\n" + (b'  "' + b"y" * 74 + b'",\n') * 75_000 + b'  "z"\n]\n',
 }
 
 
@@ -187,6 +194,64 @@ def test_helper_reads_exactly_what_cat_reads(name):
     same trailing-newline stripping. Any difference is a regression in a hot path."""
     data = SHAPES[name]
     assert _helper_body(data) == _cat_body(data), f"helper and $(cat) disagree on {name!r}"
+
+
+def test_helper_reads_a_redirected_file_exactly_what_cat_reads(tmp_path):
+    """A file is seekable, so bash reads it differently from a pipe."""
+    data = b'{"a":"' + b"x" * 1_000_000 + b'"}\n'
+    f = tmp_path / "record.json"
+    f.write_bytes(data)
+    r = subprocess.run(
+        [BASH, "-c", 'source "$1"; stdin_body_read probe.sh < "$2"; printf "%s" "$STDIN_BODY"',
+         "_", HELPER.as_posix(), f.as_posix()],
+        capture_output=True, timeout=60, env=_env(),
+    )
+    assert (r.returncode, r.stdout) == (0, _cat_body(data)), r.stderr
+
+
+def _paced(argv, *steps, cwd=None, env=None):
+    """argv on a pipe its producer writes to in (pause_s, bytes) steps, then closes.
+    A pause is what a loaded box does to a long line, without needing a long line or a load.
+
+    The clock starts when the reader writes R to stderr just before its bounded read, not
+    at spawn (guard-3063). On a loaded box bash can take a second to get there (1.09 s for
+    a whole helper call at 100% CPU, 2026-11-07), and a pause timed from spawn then falls
+    inside the bound: the refusal test goes red on working code, and the read-whole test
+    stays green on the broken probe."""
+    p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env or _env())
+    os.read(p.stderr.fileno(), 1)   # the R, or b"" when the reader died before it
+    for pause, data in steps:
+        time.sleep(pause)
+        try:
+            p.stdin.write(data)
+            p.stdin.flush()
+        except OSError:
+            break   # the reader refused and left
+    out, err = p.communicate(timeout=60)
+    return p.returncode, out, err
+
+
+def _paced_helper(*steps):
+    """stdin_body_read under _paced."""
+    return _paced([BASH, "-c",
+                   'source "$1"; printf R >&2; stdin_body_read probe.sh; printf "%s" "$STDIN_BODY"',
+                   "_", HELPER.as_posix()], *steps)
+
+
+def test_a_first_line_still_arriving_at_the_bound_is_read_whole():
+    """: -t bounds a whole read, so a first-line probe came back partial here and
+    the join put a newline inside the record. Only idleness before the FIRST byte is refused."""
+    rc, out, err = _paced_helper((0, b'{"a":"' + b"x" * 1000), (2.6, b"y" * 1000 + b'"}\n'))
+    assert rc == 0, err
+    assert out == b'{"a":"' + b"x" * 1000 + b"y" * 1000 + b'"}'
+
+
+def test_a_first_byte_later_than_the_bound_is_still_refused():
+    """The slow-first-line case: no byte inside the bound is the idle case, whatever follows."""
+    rc, out, err = _paced_helper((3.0, b'{"a":1}\n'))
+    assert (rc, out) == (2, b""), err
+    assert b"stdin open but idle after 2s" in err
 
 
 def test_helper_refuses_an_idle_stdin_with_exit_2():
@@ -237,11 +302,10 @@ def test_helper_skips_the_read_on_a_terminal():
 
 
 def test_helper_keeps_the_proven_shape():
-    """Outcome 2 of : the guard is pipeline-move.sh's bounded first-line
-    read, NOT a newly invented isatty check (guard-664 forbids a bare isatty guard)."""
+    """Outcome 2 of : the guard is a bounded read, NOT a newly invented isatty
+    check (guard-664 forbids a bare isatty guard), and g-115-12943: of ONE character."""
     txt = HELPER.read_text(encoding="utf-8")
-    assert re.search(r"^\s+IFS= read -r -t 2 first_chunk \|\| rc_read=\$\?", txt, re.M)
-    assert '|| [ -n "$first_chunk" ]' in txt, "single-line input without a trailing newline would be lost"
+    assert re.search(r"^\s+IFS= read -r -N1 -t 2 first_char \|\| rc_read=\$\?", txt, re.M)
     assert re.search(r"^\s+exit 2$", txt, re.M), "the refusal must exit 2 (pinned by every caller's test)"
     code = "\n".join(l for l in txt.splitlines() if not l.lstrip().startswith("#"))
     assert "isatty" not in code, "an isatty-based guard crept into the helper"
@@ -354,6 +418,39 @@ def test_piped_body_reaches_the_daemon_call_unchanged(tmp_path, script, shape):
     assert out.read_bytes() == _cat_body(data), f"{script}: the body was altered in transit"
 
 
+# The four wrappers that keep their own copy of the probe, because an idle stdin means
+# something different to each: board-post.sh refuses, pipeline-move.sh degrades to {},
+# the other two go on with an empty payload. The argv gets each past its own arg checks.
+INLINE_PROBES = {
+    "aspirations-complete-intent.sh": ["asp-999"],
+    "board-post.sh": ["--channel", "probe"],
+    "pipeline-move.sh": ["2026-01-01_probe", "active"],
+    "tree-update.sh": ["--add-child", "probe-parent"],
+}
+PROBE_LINE = re.compile(r"^([ \t]*)(IFS= read -r (?:-N1 )?-t 2 )", re.M)
+
+
+@pytest.mark.parametrize("script", sorted(INLINE_PROBES))
+def test_an_inline_probe_reads_a_line_still_arriving_at_the_bound_whole(tmp_path, script):
+    """ in the four copies of the probe that do not use the helper. The pause
+    falls inside a JSON string, where the first-line probe's join put a raw newline."""
+    victim = _stub_tree(tmp_path, script)
+    # The R that starts _paced's clock, written just before the bounded read.
+    txt, n = PROBE_LINE.subn(r"\1printf R >&2\n\1\2", victim.read_text(encoding="utf-8"))
+    assert n == 1, f"{script}: expected one bounded stdin read, found {n}"
+    victim.write_text(txt, encoding="utf-8", newline="")
+    out = tmp_path / "body.out"
+    head, tail = b'{"key":"probe","summary":"' + b"x" * 1000, b"y" * 1000 + b'"}\n'
+    rc, _, err = _paced([BASH, victim.as_posix()] + INLINE_PROBES[script],
+                        (0, head), (2.6, tail), cwd=str(tmp_path),
+                        env={**_env(), "STUB_BODY_OUT": out.as_posix(), "STUB_PY": sys.executable})
+    assert out.exists(), f"{script}: the daemon call was never reached (rc={rc}): {err!r}"
+    if script == "tree-update.sh":   # its payload travels as the body's "child" object
+        assert json.loads(out.read_bytes())["child"] == json.loads(head + tail)
+    else:
+        assert out.read_bytes() == _cat_body(head + tail), f"{script}: the body was altered in transit"
+
+
 # --- the sink-side census ------------------------------------------------------
 
 def test_the_census_regex_matches_the_historical_defect():
@@ -361,7 +458,7 @@ def test_the_census_regex_matches_the_historical_defect():
     predicate can fire. It must match the exact line that shipped."""
     assert BARE_SLURP.search('# comment\nBODY="$(cat)"\nsource x\n')
     assert BARE_SLURP.search('    PAYLOAD=$(cat)\n')
-    assert not BARE_SLURP.search('STDIN_BODY="$first_chunk"$\'\\n\'"$rest"\n')
+    assert not BARE_SLURP.search('STDIN_BODY="$(printf \'%s\' "$first_char"; cat)"\n')
 
 
 def test_no_add_or_append_wrapper_slurps_stdin_unbounded():
@@ -385,6 +482,24 @@ def test_no_add_or_append_wrapper_slurps_stdin_unbounded():
         f"{offenders} slurp stdin with a bare $(cat): source _stdin_body.sh and call "
         "stdin_body_read (g-115-4765), or add the name to EXEMPT with the reason"
     )
+
+
+# What the next copy of the first-line probe looks like: a timed read with no -N.
+FIRST_LINE_PROBE = re.compile(r"^\s*(?:IFS= )?read\b(?![^\n]*\s-N\s*\d)[^\n|;]*\s-t\s", re.M)
+
+
+def test_the_first_line_probe_census_can_fire():
+    """Positive control: the empty offenders list below proves nothing otherwise."""
+    assert FIRST_LINE_PROBE.search('    IFS= read -r -t 2 first_chunk || rc_read=$?\n')
+    assert FIRST_LINE_PROBE.search('read -t 5 line\n')
+    assert not FIRST_LINE_PROBE.search('    IFS= read -r -N1 -t 2 first_char || rc_read=$?\n')
+
+
+def test_no_script_bounds_its_stdin_by_the_first_line():
+    """ was five copies of one probe. guard-7818 asks that none is added."""
+    offenders = [p.name for p in sorted(SCRIPTS.glob("*.sh"))
+                 if FIRST_LINE_PROBE.search(p.read_text(encoding="utf-8", errors="replace"))]
+    assert not offenders, f"{offenders}: a timed read of a line cuts a long one (g-115-12943)"
 
 
 # --- discrimination proofs -----------------------------------------------------
@@ -430,7 +545,7 @@ def test_reverting_the_helper_reddens_every_wrapper_that_uses_it(tmp_path):
         flags=re.S,
     )
     assert reverted != txt
-    assert not re.search(r"^\s+IFS= read -r -t 2", reverted, re.M), "the bounded read survived the revert"
+    assert not re.search(r"^\s+IFS= read -r -N1 -t 2", reverted, re.M), "the bounded read survived the revert"
     victim = _revert_tree(tmp_path, "reasoning-bank-add.sh", helper_text=reverted)
     with pytest.raises(subprocess.TimeoutExpired):
         _run_with_idle_stdin(victim, [], timeout=8, capture=False, cwd=tmp_path)

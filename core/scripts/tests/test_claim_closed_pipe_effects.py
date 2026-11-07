@@ -186,8 +186,11 @@ def _run(tmp_path: Path, *, mode: str, text: str | None = None, worker: bool = F
         cmd = [BASH, "-c", '"$1" "$2" "$3" 2>&1', "_", BASH, str(wrapper), GOAL]
     else:
         cmd = [BASH, str(wrapper), GOAL]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
-                          cwd=str(tmp_path), env=env)
+    proc = subprocess.run(cmd, capture_output=True, timeout=120, cwd=str(tmp_path), env=env)
+    # Decoded by hand: text=True drops each CR of a Windows wrapper's output, which would
+    # shorten what head cut at HEAD_BYTES.
+    proc.stdout = proc.stdout.decode("utf-8", "replace")
+    proc.stderr = proc.stderr.decode("utf-8", "replace")
     found = {name: _lines(logs / name) for name in (*EFFECTS, "pull-finished")}
     for name in ("checkpoint", "diary"):
         found[name] = [json.loads(ln)["goal_id"] for ln in found[name]]

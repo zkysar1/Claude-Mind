@@ -180,6 +180,14 @@ a property of the adopted commit instead of a race against the loop.
 | `.mind-data` | symlink | on a `.mind-data` deployment `_paths._resolve_tier` skips tiers 2–3 (both gated on the dir existing); with no `local-paths.conf` it returns `None` |
 | `agents/<agent>/session/<working-memory file>` | copy | `test-wm-prune-cadence-protection.sh` dies `cp: cannot stat ...`, rc=1. COPY not symlink: the live loop rewrites it continuously and a scratch suite may write to it, so a symlink would let a verify run mutate the agent-wide working memory — the inverse of `daemon.port`, where staleness is the hazard and mutation is impossible |
 
+A Windows box without the symlink privilege (no Developer Mode, not elevated)
+cannot make either symlink: both rows read `ok: false`, the verify step of the
+adopt report lists them under `bridge`, and the run goes on without them. Turn on
+Developer Mode before an adopt on such a box. There is no link fallback, on
+purpose: `git worktree remove --force` deletes what a directory junction inside
+the worktree points at (measured 2026-11-06, g-115-14313), which here would be the
+live store, and a copied port goes stale.
+
 Read `guard-5253`'s own generalization before extending that table: do not
 memorize the list, ask what NON-GIT state the run reads. Each entry above cost a
 voided run, and every one failed as a plausible catastrophic regression rather

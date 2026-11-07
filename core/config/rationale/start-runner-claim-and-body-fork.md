@@ -292,6 +292,41 @@ re-run the acquire once). The module docstring has the full argument.
      the same box sharing a SID, which the gate cannot see and which the per-session
      dir naming makes self-evident instead.
 
+## Why CW-pre..CW2 are one script call (g-375-223)
+
+The stop hook holds a session only when it has BOTH `binding.yaml` and
+`body-manifest.yaml`; without the first every turn end is ALLOWed as `gate=no-agent`,
+without the second as `gate=no-runner`. When each worker step was its own model step, a
+small model's turn could end between any two of them, and the Body then stopped after
+every turn. Measured 2026-11-04/05 on a ten-box worker fleet (stop-hook decision fields
+and tool-call metadata only): 4 of 5 relaunches with `/clear` and `/start` needed an
+operator note, the stop point varied, and one box's bare `/start` ended before CW0.5 three
+times in a day. The same steps chained into ONE Bash call ran first time on that box:
+binding three seconds in, manifest four minutes in. `start-join-worker.sh` is that chain,
+so the branch costs the model one call and a re-run after a fix is the same call.
+
+**Why the checks come before CW-pre.** The skill reaches CW-pre on the acquire's
+`join-as-worker` verdict. The script can also be run on its own, by an operator or after a
+turn that ended part-way, so it re-proves the precondition read-only first:
+`runner-claim.sh status` must report a live claim held by ANOTHER machine. On the
+reducer's own box, CW-pre would delete the live runner's files, and the stop hook routes
+on them (rb-9643). It also checks that agent-mode is `autonomous` (worker-loop's
+`minimum_mode`) rather than setting it, because only `/start` and `/stop` write the mode.
+
+**Why a 600000 ms timeout.** `init-mind.sh` dominates the run (minutes on a box whose
+tiers are behind), and the shell tool's default timeout is 120 s on both harnesses. The
+script spends at most 570 s of the 600 (`_BUDGET_S`): a step still running then is stopped
+with its whole process group, and the join HALTs with a `RESULT=` line. Otherwise the tool
+would kill the call between the binding and the manifest, the same unheld state, with no
+line to act on. A group kill, not the child's: a grandchild holding the output pipe blocks
+the read past any timeout. Every step is safe to repeat, so the remedy is the same call.
+
+**What it does not fix.** A `/start` turn that ends BEFORE the acquire verdict, for
+example right after the daemon start, still ends unbound: 3 of the 4 stops of 11-04 were
+there. For that case the script is the one-call recovery: run it, then
+`Skill(worker-loop)`. A hold for a `/start` in progress would need the stop hook to know
+the agent before the binding exists; that is still open under g-375-223.
+
 ## Why CW0.6 initializes the box (g-115-13654)
 
 A worker never runs `/boot` (CW3 forbids it), so boot Phase -2's `init-mind.sh`

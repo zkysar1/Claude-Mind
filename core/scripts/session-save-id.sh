@@ -33,31 +33,23 @@
 set -uo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 
-# Warm Python once per session. This is the FIRST hook to fire on a new
-# session, so it pays Windows Python cold-start (py launcher + DLL load).
-# All subsequent hooks (PreToolUse, postcompact-restore) see a warm shim,
-# which keeps them under their per-hook timeout.
-python3 -c "pass" 2>/dev/null || true
-
-# Read full stdin once — need both session_id AND source
+# Read full stdin once — need both session_id AND source. ONE parse yields both,
+# source on the first line and session_id on the second. Windows Python ends each
+# line with CRLF and the substitution trims only the last one, so the CRs are
+# stripped: a SOURCE of "compact\r" would skip the compact path below.
 STDIN_JSON=$(cat 2>/dev/null || echo "{}")
-SID=$(printf '%s' "$STDIN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null || echo "")
-SOURCE=$(printf '%s' "$STDIN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('source',''))" 2>/dev/null || echo "")
+_SS_FIELDS=$(printf '%s' "$STDIN_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('source','')); print(d.get('session_id',''))" 2>/dev/null || echo "")
+_SS_FIELDS="${_SS_FIELDS//$'\r'/}"
+SOURCE="${_SS_FIELDS%%$'\n'*}"
+SID=""
+case "$_SS_FIELDS" in *$'\n'*) SID="${_SS_FIELDS#*$'\n'}" ;; esac
 [ -n "$SID" ] || exit 0
 
-# --- 1. Proactive stale-binding cleanup ---
-# Sessions that exited without triggering Stop or StopFailure (terminal
-# closed, Claude Code crashed, etc.) leave .active-agent-<SID> behind.
-# Without proactive cleanup these accumulate until the next /stop fires —
-# observed: 6 stale files at session 50.
-#
-# The 3-signal delete predicate lives in cleanup-stale-bindings.sh, shared
-# with stop-hook.sh. See that script for the full predicate + the
-# 2026-05-12 spurious-delete trace that motivated the 3-signal design.
-CLEANUP_STALE_CALLER=session-save-id.sh CLEANUP_STALE_CALLER_SID="$SID" bash "$(dirname "$0")/cleanup-stale-bindings.sh" 2>/dev/null || true
+# Stale-binding cleanup runs in the orchestrator's detached tail, Step 1.5
+# (): nothing below reads its result.
 
 # --- Stale compact-pending cleanup ---
-# Mirrors the .active-agent stale-cleanup above. Closes the fail-open residual
+# Mirrors the stale-cleanup of cleanup-stale-bindings.sh. Closes the fail-open residual
 # risk in the 5th-witness fix (/): when precompact-serialize.sh
 # fail-opens at the 60s timeout, the holder file is absent and the breadcrumb
 # iteration falls back to original 4-witness behavior. A stale breadcrumb from
@@ -75,14 +67,11 @@ CLEANUP_STALE_CALLER=session-save-id.sh CLEANUP_STALE_CALLER_SID="$SID" bash "$(
 # the canonical liveness signal (mtime vs runner_heartbeat.stale_minutes,
 # default 30) and correctly returns "stale" for crashed agents and missing-file
 # alike. (Fresh-eyes finding msg-20260502-014409, R1=, R2=.)
-# Phase 2.5.D: agent dirs live under PROJECT_ROOT/agents/. Source _paths.sh
-# to pick up AGENTS_PARENT_DIR — fresh-eyes-code F3 found the bare glob
-# `"$PROJECT_ROOT"/*/session/compact-pending` matched ZERO files post-
-# relocation. Sourcing here is safe even if a parent already sourced it
-# (idempotent). DO NOT revert to the bare glob; downstream consumers of
+# Phase 2.5.D: agent dirs live under PROJECT_ROOT/agents/. The _paths.sh sourced
+# at the top of this file sets AGENTS_PARENT_DIR — fresh-eyes-code F3 found the bare
+# glob `"$PROJECT_ROOT"/*/session/compact-pending` matched ZERO files post-
+# relocation. DO NOT revert to the bare glob; downstream consumers of
 # this stale-cleanup loop silently lose breadcrumb consumption if it does.
-# shellcheck disable=SC1091
-source "$(dirname "$0")/_paths.sh"
 for _CP in "$PROJECT_ROOT/$AGENTS_PARENT_DIR"/*/session/compact-pending; do
     [ -f "$_CP" ] || continue
     [ -z "$(find "$_CP" -maxdepth 0 -mmin +1440 2>/dev/null)" ] && continue

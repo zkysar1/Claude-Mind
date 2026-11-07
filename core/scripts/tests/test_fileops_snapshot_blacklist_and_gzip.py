@@ -289,6 +289,39 @@ def test_utilization_blacklist_widening_is_exactly_two_names(sandbox, meta_sandb
 
 
 @with_sandbox
+def test_save_history_skips_the_per_box_changelog_sinks_world(sandbox, meta_sandbox, _fileops):
+    """A per-box changelog sink takes no .history snapshot (). Rotation
+    rewrites the whole sink and only ever adds rows, so a snapshot per rotation would
+    pay a growing file's size each time for a copy the current file already contains.
+    """
+    name = "telemetry/changelog/box-2026-11-archive.jsonl"
+    target = sandbox / name
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps({"i": 1}) + "\n", encoding="utf-8")
+    _fileops.save_history(str(target), str(sandbox), "test-agent", summary="sink rotation")
+    assert_true(not (sandbox / ".history" / name).exists(),
+                f"{name} must not snapshot on a rotation")
+
+    # SSOT pin: the name the registry really rotates into, not this test's copy of it.
+    import sys as _sys
+    _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    import jsonl_hygiene
+    templates = [e["archive_path"] for e in jsonl_hygiene._load_registry()["stores"]
+                 if "{machine}" in (e.get("archive_path") or "")]
+    assert_true(templates, "the registry must name a per-box sink for this pin to bite")
+    for template in templates:
+        rel = template.split("/", 1)[1].replace("{machine}", "box").replace("{month}", "2026-11")
+        assert_true(_fileops._is_snapshot_blacklisted(sandbox, rel),
+                    f"the registered sink {rel} must be blacklisted")
+
+    # Negative controls, both directions.
+    assert_true(not _fileops._is_snapshot_blacklisted(sandbox, "telemetry/bench-runs.jsonl"),
+                "only the sinks: the rest of telemetry/ keeps its snapshots")
+    assert_true(not _fileops._is_snapshot_blacklisted(meta_sandbox, name),
+                "world entry must not bleed into the meta base")
+
+
+@with_sandbox
 def test_save_history_does_not_skip_same_name_in_wrong_base(sandbox, meta_sandbox, _fileops):
     """gate-firings.jsonl pattern is META-only; a same-name file under WORLD must snapshot.
 
@@ -776,6 +809,7 @@ TESTS = [
     # this addition — pytest said 22 passed while main() said 20/20.
     test_save_history_skips_blacklisted_utilization_sidecars_world,
     test_utilization_blacklist_widening_is_exactly_two_names,
+    test_save_history_skips_the_per_box_changelog_sinks_world,
     test_save_history_does_not_skip_same_name_in_wrong_base,
     test_capture_eviction_archive_blacklisted_under_agent_base,
     test_save_history_writes_gzip_compressed_snapshot,

@@ -59,6 +59,13 @@ E2E_RC = {
 }
 
 # A stdin read that has no file operand: `$(cat)`, `"$(cat)" || exit 1`, `$(cat 2>/dev/null)`, `$(cat 2>/dev/null || echo "{}")`.
+# A Windows pipe read cannot be interrupted, so on MSYS the helper deliberately runs the plain
+# `$(cat)` with no bound (_hook_stdin.sh): these cases have no subject there. A socketpair
+# descriptor cannot be handed to a child on Windows either.
+BOUNDED_HOSTS_ONLY = pytest.mark.skipif(
+    os.name == "nt", reason="the helper runs no bound on MSYS: a Windows pipe read cannot be interrupted"
+)
+
 BARE_STDIN_CAT = re.compile(r"\$\(\s*cat\s*(?:2>\s*/dev/null\s*)?(?:\|\|[^)]*)?\)")
 
 
@@ -191,7 +198,8 @@ PAYLOADS = [
 
 @pytest.mark.parametrize("payload", PAYLOADS, ids=lambda p: "len%d" % len(p))
 def test_eof_payload_is_byte_identical_to_the_command_substitution_it_replaces(tmp_path, payload):
-    rc, _elapsed, got, err = _run_driver(tmp_path, "closed", payload)
+    # ${#V} counts characters only in a UTF-8 locale; the host's default may be C.
+    rc, _elapsed, got, err = _run_driver(tmp_path, "closed", payload, LC_ALL="C.UTF-8")
     reference = subprocess.run(
         [BASH, "-c", 'V=$(cat); printf %s "$V"'], input=payload, capture_output=True, timeout=60
     ).stdout
@@ -200,6 +208,7 @@ def test_eof_payload_is_byte_identical_to_the_command_substitution_it_replaces(t
     assert "WARN" not in err and "RC=0 LEN=%d AFTER" % len(reference.decode("utf-8")) in err
 
 
+@BOUNDED_HOSTS_ONLY
 @pytest.mark.parametrize(
     "kind,payload",
     [
@@ -224,6 +233,7 @@ def test_stdin_that_never_reaches_eof_degrades_to_empty_inside_the_bound(tmp_pat
     assert elapsed < 20
 
 
+@BOUNDED_HOSTS_ONLY
 @pytest.mark.parametrize(
     "cap,env_value,used",
     [(8, "1", 1), (3, "2", 2), (1, "60", 1), (1, "0", 1), (1, "abc", 1)],
@@ -240,6 +250,7 @@ def _log_path(tmp_path):
     return log_dir / "hook-stdin-timeouts.jsonl"
 
 
+@BOUNDED_HOSTS_ONLY
 def test_a_trip_appends_one_line_in_the_python_twins_shape(tmp_path):
     log = _log_path(tmp_path)
     _run_driver(
@@ -256,6 +267,7 @@ def test_a_trip_appends_one_line_in_the_python_twins_shape(tmp_path):
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", rec["ts"])
 
 
+@BOUNDED_HOSTS_ONLY
 def test_the_log_line_stays_valid_json_for_hostile_or_missing_identity(tmp_path):
     log = _log_path(tmp_path)
     _run_driver(tmp_path, "socket-idle", HOOK_STDIN_TIMEOUT_S="1", HOOK_STDIN_TIMEOUT_LOG=str(log), CLAUDE_HOOK_NAME='a"b\\c')
@@ -263,13 +275,18 @@ def test_the_log_line_stays_valid_json_for_hostile_or_missing_identity(tmp_path)
     assert rec["hook"] == "abc" and rec["sid"] is None and rec["agent"] is None
 
 
+@BOUNDED_HOSTS_ONLY
 def test_a_missing_log_directory_costs_the_log_line_and_nothing_else(tmp_path):
     missing = tmp_path / "no-such-dir" / "x.jsonl"
     rc, _elapsed, got, err = _run_driver(tmp_path, "socket-idle", HOOK_STDIN_TIMEOUT_S="1", HOOK_STDIN_TIMEOUT_LOG=str(missing))
     assert rc == 0 and got == b"" and "did not reach EOF" in err and not missing.parent.exists()
 
 
-@pytest.mark.parametrize("kind,payload", [("closed", b'{"a": 1}\n'), ("socket-idle", b"")], ids=["eof", "trip"])
+@pytest.mark.parametrize(
+    "kind,payload",
+    [("closed", b'{"a": 1}\n'), pytest.param("socket-idle", b"", marks=BOUNDED_HOSTS_ONLY)],
+    ids=["eof", "trip"],
+)
 def test_the_helper_fails_open_under_set_e_and_an_err_trap(tmp_path, kind, payload):
     prelude = "set -Eeuo pipefail\ntrap 'echo ERRTRAP >&2; exit 9' ERR"
     rc, _elapsed, _got, err = _run_driver(tmp_path, kind, payload, prelude=prelude, HOOK_STDIN_TIMEOUT_S="1")
@@ -277,6 +294,8 @@ def test_the_helper_fails_open_under_set_e_and_an_err_trap(tmp_path, kind, paylo
 
 
 def test_without_a_timeout_binary_the_read_is_the_plain_substitution(tmp_path):
+    if os.name == "nt":
+        pytest.skip("a lone cat cannot run apart from its MSYS runtime, and MSYS takes this branch on every read")
     bindir = tmp_path / "onlycat"
     bindir.mkdir()
     os.symlink(shutil.which("cat"), bindir / "cat")
@@ -296,8 +315,9 @@ def _fake_timeout(tmp_path):
 
 def test_any_nonzero_timeout_status_degrades_to_empty(tmp_path):
     bindir, marker = _fake_timeout(tmp_path)
+    # The bounded branch is off on an MSYS host, so name a host where it is on.
     rc, _elapsed, got, err = _run_driver(
-        tmp_path, "closed", b'{"a": 1}', PATH=str(bindir) + os.pathsep + os.environ["PATH"]
+        tmp_path, "closed", b'{"a": 1}', prelude="OSTYPE=linux-gnu", PATH=str(bindir) + os.pathsep + os.environ["PATH"]
     )
     assert marker.exists(), "the fake timeout was never called, so this test did not exercise the bounded branch"
     assert rc == 0 and got == b"" and "rc=99" in err and "RC=0 LEN=0 AFTER" in err
@@ -423,6 +443,7 @@ def _hook_env(tmp_path, log):
     )
 
 
+@BOUNDED_HOSTS_ONLY
 @pytest.mark.parametrize("script", sorted(E2E_RC))
 def test_real_hook_returns_inside_the_bound_on_an_open_idle_socket(tmp_path, script):
     log = _log_path(tmp_path)
@@ -435,6 +456,7 @@ def test_real_hook_returns_inside_the_bound_on_an_open_idle_socket(tmp_path, scr
     assert elapsed < 30
 
 
+@BOUNDED_HOSTS_ONLY
 def test_the_wedged_hook_discards_a_whole_payload_whose_pipe_never_closes(tmp_path):
     """owncloud-push-on-write.sh with the rb-1568 signature: every byte delivered, EOF withheld.
 

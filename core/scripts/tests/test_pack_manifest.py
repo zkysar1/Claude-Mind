@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 import pack_manifest as pm
+from _bash_helpers import BASH
 
 FAMILY_A = "kp-" + "a" * 32
 FAMILY_B = "kp-" + "b" * 32
@@ -175,8 +176,8 @@ def test_pack_hash_matches_the_spec_shell_command(tmp_path):
     (root / "nodes-extra").mkdir()  # '-' sorts before '/', so path order differs from walk order
     (root / "nodes-extra" / "x.md").write_text("x\n", encoding="utf-8")
     shell = subprocess.run(
-        "find . -type f | sed 's|^\\./||' | LC_ALL=C sort | xargs sha256sum | sha256sum",
-        shell=True, cwd=root, capture_output=True, text=True, check=True).stdout.split()[0]
+        [BASH, "-c", "find . -type f | sed 's|^\\./||' | LC_ALL=C sort | xargs sha256sum --text | sha256sum"],
+        cwd=root, capture_output=True, text=True, check=True).stdout.split()[0]
     assert pm.build_manifest([root])["packs"][0]["pack_sha256"] == shell
 
 
