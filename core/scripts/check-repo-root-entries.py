@@ -126,8 +126,8 @@ def main(argv: list[str]) -> int:
     print("  The repo root is not a place to invent directories. Route instead:", file=sys.stderr)
     print(f"    domain code / scripts / their tests -> {hint}/ (tests under {hint}/tests/)",
           file=sys.stderr)
-    print("    scratch, drafts, logs, evidence      -> agents/<agent>/temp/ or "
-          "agents/<agent>/sessions/<SID>/scratch/", file=sys.stderr)
+    print("    scratch, drafts, logs, evidence      -> agents/<agent>/temp/ (session "
+          "scratch: agents/<agent>/temp/scratch/<SID>/)", file=sys.stderr)
     print("    framework code                       -> core/scripts/, core/config/, "
           ".claude/skills/, .claude/rules/", file=sys.stderr)
     print("  A copy at the root of something the world already carries becomes a "

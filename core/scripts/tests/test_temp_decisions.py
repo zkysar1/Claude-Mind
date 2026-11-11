@@ -101,7 +101,7 @@ def test_valid_item_name_accepts_plain_names(name):
     assert td.valid_item_name(name)
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", ".hidden", "drained", "a/b", "a\\b",
+@pytest.mark.parametrize("name", ["", ".", "..", ".hidden", "drained", "scratch", "a/b", "a\\b",
                                   "tab\there", "nl\nx", "del\x7f", "lone\udcff", None, 3])
 def test_valid_item_name_refuses_names_the_purge_cannot_round_trip(name):
     assert not td.valid_item_name(name)
@@ -157,6 +157,7 @@ def test_decide_accepts_one_record_per_line(temp, capsys, monkeypatch):
     ({"item": ".a.log", "decision": "keep", "why": "w"}, "top-level name"),
     ({"item": "sub/a.log", "decision": "keep", "why": "w"}, "top-level name"),
     ({"item": "drained", "decision": "keep", "why": "w"}, "top-level name"),
+    ({"item": "scratch", "decision": "discard", "why": "w"}, "top-level name"),
     ("not-an-object", "not an object"),
 ])
 def test_decide_refuses_an_invalid_record(temp, capsys, monkeypatch, record, needle):
@@ -279,8 +280,9 @@ def test_discard_of_a_receipted_folder_is_refused(temp, capsys, monkeypatch, mar
 
 
 def test_a_receipt_lookalike_does_not_protect_a_folder(temp, capsys, monkeypatch):
-    _write(temp, "scratch/old-receipt-notes.txt")
-    rc, _ = _decide(temp, [{"item": "scratch", "decision": "discard", "why": "w"}], capsys, monkeypatch)
+    # Not named scratch/: that is a managed dir now (one temp home, 2026-11-09).
+    _write(temp, "notes/old-receipt-notes.txt")
+    rc, _ = _decide(temp, [{"item": "notes", "decision": "discard", "why": "w"}], capsys, monkeypatch)
     assert rc == 0
 
 
@@ -454,6 +456,7 @@ def test_pressure_counts_the_review_population(temp, capsys, monkeypatch):
     _write(temp, "arc/RECEIPT.md")
     _write(temp, ".dotfile")
     _write(temp, "drained/x.md")
+    _write(temp, "scratch/sid-1/run.log")       # session scratch: lane S's, never reviewed
     _write(temp, "kept.md")
     _write(temp, "gone.log")
     assert _decide(temp, [{"item": "kept.md", "decision": "keep", "why": "w"},

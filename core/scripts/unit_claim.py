@@ -51,6 +51,7 @@ needed here either.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -234,6 +235,47 @@ def decide(records, *, goal_id, unit, my_sid, now, lease_hours):
     return {"verdict": "held", "holder": holder}
 
 
+def goal_closed(rows):
+    """Is the GOAL itself closed? A closed goal has no unit left to start.
+
+    ``decide()`` reads only the board's unit markers, so on its own it grants a unit
+    of a goal that is already completed. Measured 2026-11-09 on g-374-1592: a worker
+    Body released it with progress at 01:11:05, another session completed it at
+    01:51:03, and the first Body unit-claimed it again at 02:03:16 -- rc 0, since
+    the board's unit markers held nothing to refuse it. The worker loop's Phase 3.4 asks this
+    question after a pause; nothing asked it at the moment a unit starts.
+
+    ``rows`` is ``{store: goal record}`` from the per-goal query, or None when it
+    could not be read. Only CLEAN rows count: a row carrying ``read_from`` came from
+    a peer mirror and can lag the store of record (the rule
+    ``goal-store-resolve.py --completed-elsewhere`` applies).
+
+    Returns ``(verdict, evidence)``:
+      ``terminal`` -- every clean row's status is terminal: refuse.
+      ``open``     -- at least one clean row is not terminal.
+      ``unknown``  -- no clean row (the query failed or matched nothing, or only
+                      mirror rows came back). An unread status is no evidence
+                      either way, so it cannot refuse: the caller decides as it
+                      did before this check existed, and says so.
+    """
+    from aspirations import TERMINAL_GOAL_STATUSES  # the store's own set, not a copy
+
+    clean = {s: r for s, r in sorted((rows or {}).items())
+             if isinstance(r, dict) and not r.get("read_from")}
+    if not clean:
+        return "unknown", {}
+    statuses = {s: str(r.get("status") or "").strip().lower() for s, r in clean.items()}
+    evidence = {"goal_status": statuses}
+    for r in clean.values():
+        if r.get("completed_at"):
+            evidence["completed_at"] = r.get("completed_at")
+            evidence["completed_by_sid"] = r.get("completed_by_sid")
+            break
+    if all(st in TERMINAL_GOAL_STATUSES for st in statuses.values()):
+        return "terminal", evidence
+    return "open", evidence
+
+
 # --------------------------------------------------------------------------
 # I/O
 # --------------------------------------------------------------------------
@@ -392,6 +434,23 @@ def _post(verb, goal_id, unit, note):
     return proc.stdout.strip()
 
 
+def _goal_rows(goal_id):
+    """``{store: goal record}`` for ``goal_id`` from goal-store-resolve.py's per-goal
+    query -- that read's one implementation, loaded by path for its hyphenated name.
+    ``{}`` when the query answered nothing and None when the reader could not be
+    built; ``goal_closed`` reads both as ``unknown``."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "goal_store_resolve", HERE / "goal-store-resolve.py")
+        resolver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(resolver)
+        return resolver._query_holders(goal_id)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        print(f"[unit-claim] goal record reader unavailable "
+              f"({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+
+
 def _describe(rec, now):
     ts = _parse_ts(rec.get("timestamp"))
     age = "unknown age" if ts is None else f"{(now - ts).total_seconds() / 60:.0f} min ago"
@@ -422,6 +481,31 @@ def main(argv=None):
     now = datetime.now()
     lease = load_lease_hours()
     my_sid = os.environ.get("MIND_SID", "").strip()
+
+    if args.command == "acquire" and not args.force:
+        closed, evidence = goal_closed(_goal_rows(args.goal_id))
+        if closed == "terminal":
+            states = ", ".join(f"{s} {st}" for s, st in evidence["goal_status"].items())
+            when = (f", completed {evidence['completed_at']} by session "
+                    f"{evidence.get('completed_by_sid') or '(unstamped)'}"
+                    if evidence.get("completed_at") else "")
+            print(
+                f"REFUSED: {args.goal_id} is CLOSED ({states}{when}). A closed goal "
+                f"has no unit left to start. DO NOT START THIS UNIT, and do not pick "
+                f"another unit of this goal: release your goal claim if you hold one "
+                f"and go back to selection. If the goal was re-opened after this "
+                f"read, re-run with --force \"<justification>\".",
+                file=sys.stderr)
+            if args.json:
+                print(json.dumps({"verdict": "terminal", "acquired": False,
+                                  "goal_id": args.goal_id, "unit": args.unit,
+                                  **evidence, "lease_hours": lease}, indent=2))
+            return 1
+        if closed == "unknown":
+            print(f"[unit-claim] {args.goal_id}'s own record could not be read, so "
+                  f"whether the goal is closed was NOT checked; deciding from the "
+                  f"board's unit markers alone.", file=sys.stderr)
+
     records = _read_board(lease, fresh=(args.command != "release"))
 
     if args.command == "status":

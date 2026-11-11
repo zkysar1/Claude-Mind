@@ -74,7 +74,7 @@ UNREADABLE_MEANS = {
 
 # The canonical capture: no `|| echo 0` / `|| date` tail, so a failure is EMPTY.
 CAPTURE_RE = re.compile(
-    r'^\s*(?P<var>\w+)="?\$\(stat -c %Y (?P<arg>"[^"]+") 2>/dev/null'
+    r'^\s*(?P<var>\w+)="?\$\(stat -c (?P<fmt>[\x27"]?%[^\s\x27"]*[\x27"]?) (?P<arg>"[^"]+") 2>/dev/null'
     r' \|\| stat -f %m (?P=arg) 2>/dev/null\)"?\s*$'
 )
 

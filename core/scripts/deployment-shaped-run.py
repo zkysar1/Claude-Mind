@@ -133,7 +133,9 @@ def reshape(wt, skel, strategy_src):
     agents = wt / "agents"
     agents.mkdir(exist_ok=True)
     for d in agents.iterdir():
-        shutil.rmtree(d) if d.is_dir() else d.unlink()
+        # Tracked agent files run to 223 characters, so under a session-scratch --out they pass
+        # Windows MAX_PATH: an extended-length root reaches every child, a plain one fails (WinError 3).
+        shutil.rmtree("\\\\?\\" + os.path.abspath(d) if os.name == "nt" else d) if d.is_dir() else d.unlink()
     world, meta, work = skel / "world", skel / "meta", skel / "work"
     (world / "config").mkdir(parents=True, exist_ok=True)
     meta.mkdir(parents=True, exist_ok=True)
@@ -274,9 +276,10 @@ def main(argv=None):
     if not targets:
         ap.error("name the test files or a directory to run")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from _paths import AGENT_NAME, PROJECT_ROOT, agent_session_dir
+    from _paths import AGENT_NAME, PROJECT_ROOT, agent_dir
     repo = Path(PROJECT_ROOT)
-    out = a.out or (agent_session_dir(AGENT_NAME, os.environ["MIND_SID"]) / "scratch"
+    # Default: the one session-scratch home, agents/<agent>/temp/scratch/<SID>/ (temp-store.md).
+    out = a.out or (agent_dir(AGENT_NAME) / "temp" / "scratch" / os.environ["MIND_SID"]
                     / ("deployment-shaped-%d" % time.time()) if os.environ.get("MIND_SID") else None)
     if not out:
         ap.error("no MIND_SID in the environment: pass --out")

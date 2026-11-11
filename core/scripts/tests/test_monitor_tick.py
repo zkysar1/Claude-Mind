@@ -15,6 +15,8 @@ import json
 import os
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parent.parent
 
 
@@ -27,6 +29,21 @@ def _load(modname, filename):
 
 TICK = _load("monitor_tick", "monitor-tick.py")
 CONV = _load("monitor_finding_convert", "monitor-finding-convert.py")
+
+
+@pytest.fixture(autouse=True)
+def _scratch_deployment(tmp_path_factory, monkeypatch):
+    """convert_finding checks a probe's target_asp against the deployment's live aspirations
+    (g-374-1157). Point it at a scratch world holding the aspiration these tests name, so no
+    test reads (or depends on) the box's real queue."""
+    root = tmp_path_factory.mktemp("deployment")
+    (root / "world").mkdir()
+    (root / "world" / "aspirations.jsonl").write_text(
+        json.dumps({"id": "asp-115", "title": "t", "status": "active", "goals": []}) + "\n",
+        encoding="utf-8")
+    for name, value in (("CORE_ROOT", root / "core"), ("WORLD_DIR", root / "world"),
+                        ("AGENT_DIR", root / "agent")):
+        monkeypatch.setattr(CONV, name, value)
 
 
 # ---- registry helpers ------------------------------------------------------

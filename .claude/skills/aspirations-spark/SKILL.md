@@ -241,7 +241,10 @@ doubt between framework and domain, pick domain.
         # on a key with 499 distinct values, so a zero usually means the CATEGORY is
         # empty, not that the lesson is novel. A zero-BYTE reply is a malfunction,
         # not a result (guard-3707); the add-time near-dup advisory does NOT block
-        # (guard-4090) -- read its text, never its rc. Applies to all 5 sites below.
+        # (guard-4090) -- read its text, never its rc, and read it BEFORE the write:
+        # `py -3 core/scripts/store_dupe_warn.py --store <store> < draft.json` prints the
+        # same advisory with no write (g-115-10181: it named the twin at 0.849 that six
+        # retrieve shapes missed). Applies to all 5 sites below.
         # ONE QUERY IS NOT THE CHECK EITHER (guard-6927): run a SECOND retrieve phrased
         # as the MECHANISM (structural shape, surface it lives on, how it fails) -- a
         # subject query misses mechanism-indexed entries and the tell is a FULL set of
@@ -1037,7 +1040,7 @@ When sq-009 (or sq-c09 experiential variant) fires, it creates a hypothesis goal
         It said temp/ is MACHINE-LOCAL, citing temp-store.md. temp-store.md
         says the OPPOSITE: temp/ is own-cloud S3-synced, NOT in _EXCLUDE_DIRS,
         resumed by pull_temp at /start (lines 11-16 and the Cross-machine row,
-        54); session/scratch/ is the machine_local store. guard-3422 says it
+        54); temp/scratch/ is the machine-local store. guard-3422 says it
         outright — "agents/<agent>/temp/ is a FLEET-SYNCED surface, not local
         scratch — under own-cloud every file written there propagates to every
         box and every agent" — so the original claim contradicted a LIVE

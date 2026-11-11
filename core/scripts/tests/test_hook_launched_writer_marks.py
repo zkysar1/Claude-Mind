@@ -156,9 +156,12 @@ SITES = [
     ("recovery-gate/recorder", "recovery-gate.sh", "SessionStart",
      r'python3\s+"\$SCRIPT_DIR/stop-reason-record\.py"',
      r'env\s+\$\{SESSION_ID:\+"MIND_SID=\$SESSION_ID"\}\s+python3\s+"\$SCRIPT_DIR/stop-reason-record\.py"', 2),
+    # MIND_AGENT rides along since 2026-11-09 (one temp home): lane S sweeps the
+    # bound agent's scratch, and a SessionStart hook inherits no MIND_* env.
     ("sessionstart-orchestrator/housekeeping-tick", "sessionstart-orchestrator.sh", "SessionStart",
      r'python3\s+"\$_hk"\s+--tick',
-     r'env\s+\$\{_hk_sid:\+"HK_FILER_SID=\$_hk_sid"\}\s+python3\s+"\$_hk"\s+--tick', 1),
+     r'env\s+\$\{_hk_sid:\+"HK_FILER_SID=\$_hk_sid"\}\s+\$\{_hk_agent:\+"MIND_AGENT=\$_hk_agent"\}'
+     r'\s+python3\s+"\$_hk"\s+--tick', 1),
 ]
 
 

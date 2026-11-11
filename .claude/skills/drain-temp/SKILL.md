@@ -341,7 +341,7 @@ Record in batches, with a quoted heredoc (stdin-json-inputs.md):
    {"item": "design-notes.md", "decision": "encode", "where": "<node-key>", "why": "design decisions encoded into the node"}]
   EOF
   A batch over ~6 KB will not fit on one command line: Write the JSON array to
-  agents/<agent>/sessions/<SID>/scratch/decisions.json and redirect it in
+  agents/<agent>/temp/scratch/<SID>/decisions.json and redirect it in
   (`decide < <that path>`).
 → {"recorded": N}, rc=0.
   rc=1: something in the batch is invalid and NOTHING was recorded. `errors`

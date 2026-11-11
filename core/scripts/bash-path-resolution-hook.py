@@ -81,10 +81,15 @@ from _path_roots import (  # noqa: E402
     cross_agent_owner,
     is_harness_scratchpad,
     is_new_toplevel,
+    is_system_temp,
     is_under,
     is_write_exempt_sink,
     norm_path,
+    one_home_deny_reason,
     read_paths_conf,
+    retired_scratch_redirect,
+    scratch_home,
+    scratch_home_for,
     scratchpad_deny_reason,
 )
 
@@ -607,14 +612,13 @@ def main():
     # categorically out of bounds, so the deny must fire even in an unbound
     # session, and every check below fails open when no agent resolves.
     #
-    # ORDER IS THE WHOLE FIX, not the predicate. Branch 3 below consults
-    # is_write_exempt_sink(), and /tmp + /var/tmp are on that exempt list — so a
-    # scratchpad redirect was not merely unreached, it was AFFIRMATIVELY
+    # ORDER MATTERS. Until 2026-11-09 branch 3 below EXEMPTED /tmp + /var/tmp,
+    # so a scratchpad redirect was not merely unreached, it was AFFIRMATIVELY
     # APPROVED by an exemption whose own comment justified itself by saying
-    # CLAUDE.md sanctions the scratchpad. no-scratchpad.md overrode that on
-    # 2026-08-21 and the exemption outlived its rationale. Running this test
-    # first is what carves the scratchpad out while leaving the temp tree
-    # exempt; moving it below branch 3 silently restores the bypass.
+    # CLAUDE.md sanctions the scratchpad (no-scratchpad.md overrode that on
+    # 2026-08-21). Branch 3 now refuses system temp too, but only for a bound
+    # agent with local-paths.conf; running this check first is what keeps the
+    # scratchpad refused in an unbound session as well.
     #
     # Reuses extract_targets — the WRITE-INTENT set (redirect / tee / cp / mv
     # destinations, mkdir / touch operands, sed -i, heredoc sinks), already
@@ -633,9 +637,18 @@ def main():
         _sp_targets = extract_targets(cmd)
     except Exception:
         _sp_targets = []          # fail-open: an unparseable command approves
+    _sid = data.get("session_id", "") or ""
     for _verb, _target in _sp_targets:
         if is_harness_scratchpad(_target):
-            emit_deny(scratchpad_deny_reason(f"Bash ({_verb})", _target))
+            emit_deny(scratchpad_deny_reason(f"Bash ({_verb})", _target,
+                                             scratch_home_for(_sid)))
+        # One temp home (user directive 2026-11-09): the retired session-scratch
+        # homes are refused here too, unbound included, naming the same file in
+        # the one home. Same predicate and wording as the Write/Edit hook.
+        _redirect = retired_scratch_redirect(_target, _sid)
+        if _redirect:
+            emit_deny(one_home_deny_reason(f"Bash ({_verb})", _target, _redirect,
+                                           "retired"))
 
     project_root = os.environ.get("PROJECT_ROOT", "")
     if not project_root:
@@ -807,9 +820,9 @@ def main():
                     f"  (b) Ask the user where the new entry should live; once "
                     f"the dir exists this command will succeed on retry.\n"
                     f"  (c) For ephemeral files, use "
-                    f"{agent}/session/ (cross-session) or "
-                    f"agents/{agent}/sessions/<bound-SID>/ (per-session "
-                    f"scratch — L1-sanctioned).\n"
+                    f"{scratch_home(agent, sid)} (session scratch, the one "
+                    f"temp home) or agents/{agent}/temp/ (working files that "
+                    f"drain).\n"
                     f"See: .claude/rules/path-resolution.md "
                     f"\"L1 Cruft Prevention\" section."
                 )
@@ -841,6 +854,13 @@ def main():
             continue
         if any(is_under(target_norm, root) for _, root in allowed_roots):
             continue
+        # One temp home (user directive 2026-11-09): system temp is refused like
+        # any other out-of-root target, but with the exact path to write to
+        # instead. After the allowed-roots test, so a root that itself lives in
+        # system temp (a test fixture's tmp dir) still approves.
+        if is_system_temp(target_norm):
+            emit_deny(one_home_deny_reason(f"Bash ({verb})", raw_path,
+                                           scratch_home(agent, sid), "system-temp"))
         # DENY — restored by  after the two false-positive classes
         # that forced the advisory downgrade were bounded by the span rule in
         # extract_targets() (see its docstring for the design and the rejected
@@ -872,9 +892,10 @@ def main():
             f"  write target: {raw_path}\n"
             f"{chr(10).join(f'  {label} = {root}' for label, root in allowed_roots)}\n"
             f"The Write/Edit hook REFUSES this same target. If this is a real "
-            f"local write, redirect it under a configured root — for scratch use "
-            f"agents/{agent}/temp/. System temp (/tmp, /var/tmp) and device sinks "
-            f"(/dev, /proc) are exempt. For a product repo, add the root to "
+            f"local write, redirect it under a configured root — session scratch "
+            f"goes to {scratch_home(agent, sid)}, working files to "
+            f"agents/{agent}/temp/. Device sinks (/dev, /proc) are exempt. For a "
+            f"product repo, add the root to "
             f"AGENT_WRITE_PATH in <agent>/local-paths.conf (user-authorized).\n"
             f"If this is command TEXT rather than a local write (a remote-exec "
             f"wrapper argument, or prose in a quoted flag), it should already be "

@@ -811,7 +811,20 @@ def _stem_forms(path):
     return forms
 
 
-OPEN_STATUSES = ("pending", "in-progress")
+# Every NON-terminal status (). A goal no Body selects yet -- an
+# unreviewed candidate, a blocked goal -- still owns the red it names, and a new
+# filing would duplicate it. Measured 2026-11-07: candidate  named a
+# red in its title, and the join, reading pending and in-progress alone, offered
+# only a partial match elsewhere. The candidate read costs about 20 s here
+# (2026-11-08: 2,290 goals, 14.2 MB). COMPLETED stays out: see _owning_goals.
+OPEN_STATUSES = ("pending", "in-progress", "candidate", "blocked")
+
+# Printed beside an exact owner in a status no Body selects, so that "owner:"
+# does not read as work in hand.
+OWNER_NOT_SELECTABLE = {
+    "candidate": "an unreviewed candidate: no Body selects it until it is promoted",
+    "blocked": "blocked: no Body selects it until its blocker clears",
+}
 
 # One --full read per open status. 120 s dropped the pending queue on a Windows
 # dev box (2026-10-22: that read took 160 s and returned 29.7 MB, 3,940 goals),
@@ -870,7 +883,7 @@ def _read_open_queues(root):
 
 
 def _owning_goals(path, root, tests=(), queues=None):
-    """Open goals in EITHER queue that name this test, in ANY narrative field.
+    """Open goals in ANY open queue that name this test, in ANY narrative field.
 
     SEARCHING TITLES ALONE IS NOT ENOUGH, and this cost a near-duplicate filing
     on this feature's first live use (2026-07-31, echo). Two genuine reds
@@ -1208,7 +1221,9 @@ def _print_ownership(path, root, indent="      ", tests=()):
     elif owners:
         for gid, status, title, strength in owners:
             if strength == "exact":
-                print("%sowner: %s [%s] %s" % (indent, gid, status, title))
+                waiting = OWNER_NOT_SELECTABLE.get(status)
+                print("%sowner: %s [%s] %s%s" % (indent, gid, status, title,
+                                                 "  <- %s" % waiting if waiting else ""))
             elif strength == "partial":
                 print("%scandidate: %s [%s] %s  <- names the FILE or a test, "
                       "not the failing node id; verify, not ownership"

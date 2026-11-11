@@ -175,9 +175,10 @@ The CLI ships as a single compiled binary. To re-check after an upgrade:
 
 ```bash
 B=$(readlink -f "$(command -v claude)")
-strings -n 6 "$B" > /tmp/cc-strings.txt        # ~2 min, ~550k lines
-grep -n 'conditionalRule' /tmp/cc-strings.txt  # the two-pass loader
-grep -n 'claudemd_rule_globs' /tmp/cc-strings.txt
+S=agents/$MIND_AGENT/temp/scratch/$MIND_SID; mkdir -p "$S"
+strings -n 6 "$B" > "$S/cc-strings.txt"        # ~2 min, ~550k lines
+grep -n 'conditionalRule' "$S/cc-strings.txt"  # the two-pass loader
+grep -n 'claudemd_rule_globs' "$S/cc-strings.txt"
 ```
 
 Avoid `grep -o -E '.{300}<pat>.{300}'` directly against the binary — it does not

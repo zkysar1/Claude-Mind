@@ -496,12 +496,13 @@ processes reset accumulated handles per chunk; a single process cannot recover
 them.
 
 ```bash
-ls core/scripts/tests/test_*.py | sort > /tmp/all-tests.txt
-split -n l/4 -d /tmp/all-tests.txt /tmp/chunk-
+S=agents/$MIND_AGENT/temp/scratch/$MIND_SID; mkdir -p "$S"
+ls core/scripts/tests/test_*.py | sort > "$S/all-tests.txt"
+split -n l/4 -d "$S/all-tests.txt" "$S/chunk-"
 for c in 00 01 02 03; do
-  STORAGE_BACKEND=local python -m pytest $(cat /tmp/chunk-$c | tr '\n' ' ') \
-    -q -m "not daemon_integration" > /tmp/chunk-$c.log 2>&1
-  tail -1 /tmp/chunk-$c.log
+  STORAGE_BACKEND=local python -m pytest $(cat "$S/chunk-$c" | tr '\n' ' ') \
+    -q -m "not daemon_integration" > "$S/chunk-$c.log" 2>&1
+  tail -1 "$S/chunk-$c.log"
 done
 ```
 

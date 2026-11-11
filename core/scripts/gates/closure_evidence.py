@@ -587,8 +587,10 @@ def refusal_text(goal_id: str, result: dict, note_source: str,
 # ─── the session-scratch advisory () ──────────────────────────────
 #
 # A per-session dir (agents/<agent>/sessions/<SID>/) never syncs: its dirname is
-# in owncloud_sync._EXCLUDE_DIRS. So a note that cites a suite log, probe output
-# or census file there cites evidence that only the closing box can open. A
+# in owncloud_sync._EXCLUDE_DIRS. Nor does the one session-scratch home that
+# replaced its scratch/ on 2026-11-09, agents/<agent>/temp/scratch/<SID>/
+# (owncloud_sync._is_machine_local). So a note that cites a suite log, probe output
+# or census file in either cites evidence that only the closing box can open. A
 # reviewer on any other box has to re-derive the claim or record it unverified.
 # Measured 2026-09-27: 14 of the first 39 close reviews flagged it, and
 # guard-7485 is the behavioural rule: keep the path as a pointer, inline the
@@ -611,13 +613,14 @@ PARAGRAPH_RE = re.compile(r"\n[ \t\r]*\n")
 
 
 def session_path_re(sessions_dirname: str) -> "re.Pattern[str]":
-    """A path that runs through <sessions_dirname>/<SID>/ into something below
-    it. The SID must be hex, 8+ characters with dashes allowed, so a product
-    repo's src/sessions/handlers/ does not match. path_tokens() has already
-    dropped placeholders such as <SID>, so a note describing the convention
-    does not match either."""
-    return re.compile(r"(?:^|[\\/])" + re.escape(sessions_dirname)
-                      + r"[\\/][0-9A-Fa-f]{8}[0-9A-Fa-f-]*[\\/][^\\/]")
+    """A path that runs through <sessions_dirname>/<SID>/, or through the one
+    session-scratch home temp/scratch/<SID>/, into something below it. The SID
+    must be hex, 8+ characters with dashes allowed, so a product repo's
+    src/sessions/handlers/ does not match. path_tokens() has already dropped
+    placeholders such as <SID>, so a note describing the convention does not
+    match either."""
+    return re.compile(r"(?:^|[\\/])(?:" + re.escape(sessions_dirname)
+                      + r"|temp[\\/]scratch)[\\/][0-9A-Fa-f]{8}[0-9A-Fa-f-]*[\\/][^\\/]")
 
 
 def has_excerpt(text: str) -> bool:

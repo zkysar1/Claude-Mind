@@ -498,6 +498,9 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None):
     project_dir = environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(_HERE))
     env = dict(environ)
     env.setdefault("CLAUDE_PROJECT_DIR", project_dir)
+    # run_child writes the payload and closes the pipe, so every child's stdin ends there. Hooks that cannot bound a pipe read
+    # on Windows read to EOF when they see this (stop-signal-relay.sh, iteration-close-reminder.sh; ).
+    env["HOOK_DISPATCHER_STDIN_EOF"] = "1"
     default_timeout = DEFAULT_TIMEOUT[semantics]
     if semantics == "parallel":
         merged, anomalies, stderr = run_parallel(event, payload_bytes, children, project_dir, env, default_timeout)

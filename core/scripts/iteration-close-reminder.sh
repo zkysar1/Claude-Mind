@@ -25,10 +25,14 @@
 # _hook_eval.sh, and a bound that fires ends the hook quietly, as the body does on its own timeout. The bound has to sit HERE: this read
 # comes before the body, so the body's own bounded read cannot reach a `cat` that is already blocked. Where `timeout` is missing, or the
 # host is MSYS/Cygwin (a Windows pipe read cannot be interrupted, so `timeout` bounds nothing there), or `timeout` cannot run `cat`,
-# nothing is read here and the call goes down the unchanged path. stderr goes to /dev/null first so a NUL byte in the payload (bash
-# warns on it) stays as silent as the body's stderr was. Pinned by test_post_bash_hooks_fast_path.py.
+# nothing is read here and the call goes down the unchanged path. Under the hook dispatcher an MSYS/Cygwin host reads here as well: the
+# dispatcher closes each child's stdin after the payload and says so in HOOK_DISPATCHER_STDIN_EOF=1 (). stderr goes to
+# /dev/null first so a NUL byte in the payload (bash warns on it) stays as silent as the body's stderr was. Pinned by
+# test_post_bash_hooks_fast_path.py.
 exec 2>/dev/null
-case "${OSTYPE:-}" in
+_icr_os=${OSTYPE:-}
+[ "${HOOK_DISPATCHER_STDIN_EOF:-}" = 1 ] && _icr_os=dispatched
+case "$_icr_os" in
     msys*|cygwin*) ;;
     *)
         _icr_tmo=${ITERATION_CLOSE_REMINDER_STDIN_TIMEOUT_S:-10}
@@ -47,6 +51,7 @@ case "${OSTYPE:-}" in
         esac
         unset _icr_payload _icr_rc _icr_tmo ;;
 esac
+unset _icr_os
 
 # Source _paths.sh + _platform.sh: required on Windows so `python3` resolves
 # to core/scripts/.python-shim/python3 (dispatches to `py`) AND so PROJECT_ROOT

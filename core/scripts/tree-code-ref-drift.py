@@ -80,6 +80,10 @@ except Exception:  # pragma: no cover - _paths is always importable in-tree
     PROJECT_ROOT = Path(__file__).resolve().parents[2]
     WORLD_DIR = PROJECT_ROOT / "world"
 
+# Agent dirs come from the helper, never a literal (guard-604). No fallback: an
+# index that silently kept scratch would read most refs as ambiguous.
+from _paths import CORE_ROOT, SESSIONS_DIRNAME, SESSION_DIRNAME, agents_root  # type: ignore  # noqa: E402
+
 # Code extensions only. Prose refs (`state.md:105`) are a different drift class
 # with different repair rules, so they stay out unless asked for explicitly.
 CODE_EXTS = (
@@ -98,6 +102,27 @@ SKIP_DIRS = {
     ".venv", "venv", ".gradle", ".idea", ".mypy_cache", ".pytest_cache",
     "vendor", "coverage", ".next", ".cache",
 }
+
+# Scratch never enters the index ( outcome 2;  candidate
+# (d)). Scratch holds whole copies of the framework and product repos, so each
+# basename in it shadows the real file and its refs read "ambiguous" instead of
+# resolving: on one box (2026-11-10) 2,282 of 2,461 ambiguous refs had a
+# candidate under agents/*/sessions/, and 242 under the new home. Pruned by
+# POSITION, so a product repo's own temp/, sessions/ or logs/ package stays
+# indexed:
+#   agents/<agent>/temp/             the one scratch home (temp/scratch/<SID>/),
+#                                    plus temp's archives and staging files
+#   agents/<agent>/sessions/         per-session state and a retired scratch home
+#   agents/<agent>/session/scratch/  the other retired scratch home
+#   <PROJECT_ROOT>/core/logs/        box-local runtime output, never cited code,
+#                                    and it holds scratch in transit: the scratch
+#                                    sweep's graveyard (kept 7 days) and older
+#                                    stale-sessions/ copies. Measured with the
+#                                    agent prune alone: 562 ambiguous refs still
+#                                    had a candidate in the graveyard.
+AGENT_PRUNE = frozenset({"temp", SESSIONS_DIRNAME})
+SESSION_PRUNE = frozenset({"scratch"})
+CORE_PRUNE = frozenset({"logs"})
 
 # Identifier shapes worth checking: CamelCase, snake_case with an underscore,
 # or a call/attribute chain. Bare lowercase words are prose far more often than
@@ -159,12 +184,37 @@ def default_repo_roots():
     return out
 
 
+def _forms(p):
+    """`p` normcased, both plain and resolved: a walk from a resolved root yields
+    resolved dirpaths, and one from a plain root yields plain ones."""
+    return {os.path.normcase(os.path.abspath(p)), os.path.normcase(os.path.realpath(p))}
+
+
+def _pruned_names(dirpath, agents_dirs, core_dirs):
+    """The subdirectory names build_index prunes under `dirpath` (AGENT_PRUNE
+    above). `agents_dirs` and `core_dirs` are _forms of agents_root() and
+    CORE_ROOT."""
+    here = os.path.normcase(os.path.abspath(dirpath))
+    if here in core_dirs:                              # here is <PROJECT_ROOT>/core
+        return CORE_PRUNE
+    up = os.path.dirname(here)
+    if up in agents_dirs:                              # here is agents/<agent>
+        return AGENT_PRUNE
+    if (os.path.basename(here) == os.path.normcase(SESSION_DIRNAME)
+            and os.path.dirname(up) in agents_dirs):   # here is agents/<agent>/session
+        return SESSION_PRUNE
+    return frozenset()
+
+
 def build_index(roots):
-    """basename -> [abs paths]. One walk per root; the corpus is ~200k files."""
+    """basename -> [abs paths]. One walk per root; the corpus is ~200k files.
+    Scratch is left out (AGENT_PRUNE above)."""
+    agents_dirs, core_dirs = _forms(agents_root()), _forms(CORE_ROOT)
     index = {}
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            prune = _pruned_names(dirpath, agents_dirs, core_dirs)
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and d not in prune]
             for fn in filenames:
                 index.setdefault(fn, []).append(os.path.join(dirpath, fn))
     return index

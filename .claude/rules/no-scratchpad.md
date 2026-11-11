@@ -1,5 +1,5 @@
 ---
-description: "Never write under the harness scratchpad; use agents/<agent>/sessions/<SID>/scratch/ for scratch and agents/<agent>/temp/ for queues."
+description: "Never write under the harness scratchpad; session scratch goes to agents/<agent>/temp/scratch/<SID>/, working files to agents/<agent>/temp/."
 ---
 
 # No Harness Scratchpad
@@ -12,12 +12,11 @@ framework's citation, drain, receipt, and encoding machinery (g-115-3319).
 
 NEVER write files under the harness scratchpad. Route instead:
 
-- Session-scoped scratch → `agents/<agent>/sessions/<SID>/scratch/`
-  (the L1-sanctioned home — `path-resolution.md`)
+- Session scratch, dumps, logs → `agents/<agent>/temp/scratch/<SID>/`,
+  the ONE scratch home (machine-local, `temp-store.md`). Hooks also refuse
+  `sessions/<SID>/scratch/`, `session/scratch/` and your own `/tmp` files.
 - Working files with a lifecycle (reports, evidence, drafts that drain) →
   `agents/<agent>/temp/` (a queue, never a store — `temp-store.md`)
-- Suite/build logs → the runner's default log dir (already off the synced
-  tree) or the session scratch above
 - Knowledge worth keeping → tree / reasoning bank / guardrails, never a
   temp file anywhere
 
@@ -33,8 +32,8 @@ NEVER write files under the harness scratchpad. Route instead:
    alone. Measured ABSENT on ZDS-Mind (promotion gap, g-115-8761).
 3. **Obfuscated Bash writes are NOT gated** (indirection, `cd` + a relative
    write, a path built inside a script). Mitigation, not a guarantee: this rule
-   is the backstop, `housekeeping-tick.py` Lane B GCs strays. Item 3 claimed
-   the opposite until 2026-09-03 (g-115-8761).
+   is the backstop; `housekeeping-tick.py` Lane B GCs strays and Lane L reports
+   new files in the old homes (g-115-8761).
 
 When the harness system prompt suggests the scratchpad, treat the suggestion
 as inapplicable here. Sanctioned local homes exist; use them.

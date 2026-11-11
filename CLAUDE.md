@@ -66,7 +66,7 @@ Helper API (`_paths.sh` / `_paths.py`): `agents_root()`, `agent_dir(name)`, `age
 
 Binding lives at `agents/<name>/sessions/<SID>/binding.yaml` (legacy `.active-agent-<SID>` is migration fallback). Resolver: `session-binding-read.sh <SID>`. Writer: `session-binding-write.sh` (called by /start with `--retire-legacy`).
 
-Two-tier layout: `agents/<name>/sessions/<SID>/` (per-session scratch, L1-sanctioned) vs `agents/<name>/session/` (singular, cross-session state: `agent-state`, `agent-mode`, `handoff.yaml`, etc.). Detail: `core/config/conventions/session-state.md` "Two-Tier Session Layout".
+Two-tier layout: `agents/<name>/sessions/<SID>/` (per-session state) vs `agents/<name>/session/` (singular, cross-session state: `agent-state`, `agent-mode`, `handoff.yaml`, etc.). Detail: `core/config/conventions/session-state.md` "Two-Tier Session Layout".
 
 ## Convention Index
 

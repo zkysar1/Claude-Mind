@@ -53,9 +53,14 @@ from _path_roots import (  # noqa: E402
     cross_agent_owner,
     is_harness_scratchpad,
     is_new_toplevel,
+    is_system_temp,
     is_under,
     norm_path,
+    one_home_deny_reason,
     read_paths_conf,
+    retired_scratch_redirect,
+    scratch_home,
+    scratch_home_for,
     scratchpad_deny_reason,
 )
 
@@ -68,8 +73,9 @@ AGENTS_PARENT_DIR = "agents"
 
 # --- Per-session dirs (Phase 2.6) ---
 # Sync invariant with core/scripts/_paths.py (SESSIONS_DIRNAME / SESSION_DIRNAME).
-# Used by Task 2.6.G to sanction agents/<name>/sessions/<SID>/scratch/ as
-# the L1-approved scratch home.
+# Task 2.6.G sanctioned writes under agents/<name>/sessions/<SID>/. Its scratch/
+# subdir is retired since 2026-11-09 (one temp home, refused near the top of
+# main); session scratch lives in agents/<name>/temp/scratch/<SID>/.
 SESSIONS_DIRNAME = "sessions"
 SESSION_DIRNAME = "session"
 
@@ -156,9 +162,9 @@ def script_owned_session_basename(target, agent_dir_norm):
     """Return the basename if `target` is a script-owned session file.
 
     Fires ONLY for a DIRECT child of <agent>/session/ or of
-    <agent>/sessions/<sid>/ — a nested path such as
-    sessions/<sid>/scratch/notes.md stays the sanctioned scratch home it is
-    (path-resolution.md L1). Returns None when nothing matches, so every
+    <agent>/sessions/<sid>/ — a nested path such as sessions/<sid>/notes/x.md
+    is not a script-owned file (and sessions/<sid>/scratch/ is refused before
+    this runs, one temp home). Returns None when nothing matches, so every
     caller falls through to today's behavior.
     """
     if not agent_dir_norm:
@@ -360,7 +366,7 @@ def main():
     # every other agent and to the citation/drain/receipt/encoding machinery
     # (measured 2026-08-21: 1,854 dead project dirs + 440 aged session dirs
     # on one box — knowledge nobody could find). Sanctioned homes instead:
-    # agents/<name>/sessions/<SID>/scratch/ and agents/<name>/temp/.
+    # agents/<name>/temp/scratch/<SID>/ (session scratch) and agents/<name>/temp/.
     # See .claude/rules/no-scratchpad.md (behavioral layer) and
     # core/config/conventions/temp-store.md.
     #
@@ -377,7 +383,17 @@ def main():
     # Write was denied. That is the same tool-surface asymmetry 
     # consolidated norm_path/is_under to end, one predicate later.
     if is_harness_scratchpad(file_path):
-        emit_deny(scratchpad_deny_reason(tool_name, file_path))
+        emit_deny(scratchpad_deny_reason(
+            tool_name, file_path, scratch_home_for(data.get("session_id", ""))))
+
+    # --- One temp home (user directive 2026-11-09) ---
+    # The retired session-scratch homes, sessions/<SID>/scratch/ and
+    # session/scratch/, are refused the same way and for the same reason as the
+    # scratchpad: before agent resolution, needing only the path. The refusal
+    # names the same file in the one home, agents/<name>/temp/scratch/<SID>/.
+    _redirect = retired_scratch_redirect(file_path, data.get("session_id", ""))
+    if _redirect:
+        emit_deny(one_home_deny_reason(tool_name, file_path, _redirect, "retired"))
 
     # --- Owner-PII write gate (guard-4061, ) ---
     # A write that ADDS the owner's personal address in full is refused. Like the
@@ -673,15 +689,13 @@ def main():
                     f"sanctioned creation path)."
                 )
                 emit_deny(project_root_cruft_reason)
-            # Phase 2.6 scratch sanction: writes under
-            # agents/<name>/sessions/<SID>/ are explicitly permitted as
-            # the per-session scratch home. The user authorized this
-            # explicitly ("session folders are the approved spot for
-            # cruft and temp files"). Bypasses the agent-dir new-toplevel
-            # check below, so paths like
-            # agents/alpha/sessions/abc-123/scratch/notes.md or
-            # agents/alpha/sessions/abc-123/experiment-2026-05-19/log.txt
-            # land without friction.
+            # Phase 2.6 sanction: writes under agents/<name>/sessions/<SID>/
+            # are permitted, bypassing the agent-dir new-toplevel check below
+            # (the user's 2026-05 words: "session folders are the approved spot
+            # for cruft and temp files"). Its scratch/ subdir was the scratch
+            # home until 2026-11-09 and is now refused above (one temp home:
+            # session scratch goes to agents/<name>/temp/scratch/<SID>/); the
+            # rest of the SID dir holds the framework's per-session state.
             #
             # The per-session dir itself was created at /start time by
             # session-binding-write.py — its existence is the explicit-
@@ -713,7 +727,7 @@ def main():
                         f"  (b) If it refuses, satisfy what it names (that "
                         f"refusal is the diagnostic).\n"
                         f"  (c) For scratch, write under "
-                        f"{agent}/sessions/$MIND_SID/scratch/ — still allowed."
+                        f"{scratch_home(agent, sid)}."
                     )
                 sessions_root = agent_dir_norm + "/sessions"
                 if is_under(target, sessions_root) and target != sessions_root:
@@ -781,7 +795,7 @@ def main():
                     f"(working docs that drain to the knowledge tree) -> "
                     f"{agent}/temp/\n"
                     f"  - Per-session IO buffers / probe dumps -> "
-                    f"{agent}/session/scratch/\n"
+                    f"{scratch_home(agent, sid)}\n"
                     f"  - Reusable knowledge -> the knowledge tree "
                     f"(world/knowledge/tree/) via /tree add\n"
                     f"  - A genuinely new registered location -> ask the user to "
@@ -821,6 +835,10 @@ def main():
     # than denying blindly.
     if not conf_present:
         approve_no_mutation()
+    # System temp gets the one-temp-home refusal, which names where to write.
+    if is_system_temp(file_path):
+        emit_deny(one_home_deny_reason(tool_name, file_path,
+                                       scratch_home(agent, sid), "system-temp"))
     root_list = "\n".join(f"  {label} = {root}" for label, root in allowed_roots)
     reason = (
         f"Path-resolution hook (L1) blocked {tool_name} to:\n"

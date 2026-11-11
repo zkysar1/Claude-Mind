@@ -56,6 +56,19 @@ heuristic MUST be paired with an evidence gate before it acts):
      signal-gated goal whose signal is chronically absent files a HIGH Unblock
      forever, and the design this reads (cadence_signals.py) targets 8
      signal-gate + 33 hybrid goals against the 4 wired today.
+  4. DEFERRED-PARKED — a recurring goal whose `deferred_until` is still in the
+     future is parked by a structural time gate: `goal-selector.collect_candidates`
+     drops it while now < deferred_until, so it cannot fire, and `lastAchievedAt`
+     against `interval_hours` describes nothing the selector did. Reasons 2 and 3
+     cannot see this: the date is neither a verification precondition nor a
+     `cadence_signal`, and `defer_reason` is null, which is the one field a
+     routing probe reads. The selector's gate is mirrored through the shared
+     `_deferred_until.has_future_deferred_until`, so the readers cannot disagree.
+     A date already PAST gates nothing and the goal is reported again: the
+     discriminator is the date, never the field's presence. MEASURED (g-001-183,
+     2026-11-09): g-001-10 read 38.31x its declared 4.0h while parked to
+     2026-12-11 by the owner-approved triage, and the Unblock filed from it
+     asserted "No blocker, no defer, no claim". Counted as `deferred_parked`.
 
 Deliberately NOT keyed on selector rank: measured across three consecutive runs
 on identical inputs, g-115-817's rank swung 4 -> 56 -> 8, because
@@ -108,6 +121,7 @@ import _paths  # noqa: E402
 import _rt  # noqa: E402  canonical Python -> daemon client
 from predicate import evaluate_all  # noqa: E402
 from cadence_signals import evaluate_cadence_signal  # noqa: E402  ()
+from _deferred_until import has_future_deferred_until  # noqa: E402  ()
 
 DEFAULT_MULTIPLIER = 3.0
 BASIS_WINDOW = 5
@@ -401,6 +415,7 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
     """Return (starved_rows, stats). Pure enough to unit-test via `breaks`."""
     starved: list = []
     stats = {"examined": 0, "shelved": 0, "cadence_parked": 0,
+             "deferred_parked": 0,
              "gates_unevaluatable": 0,
              "no_interval": 0, "basis_suppressed": 0,
              "unreadable_anchor": 0, "sources_seen": 0, "sources_unreadable": 0,
@@ -501,6 +516,15 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
                     # starved. Counted so the suppression is visible, never
                     # invisible (same posture as basis_suppressed above).
                     stats["cadence_parked"] += 1
+                    continue
+
+                if has_future_deferred_until(goal):
+                    # Parked by a future deferred_until: the selector filters
+                    # the goal out of COLLECT while now < deferred_until, so it
+                    # is not starved (:  was parked to
+                    # 2026-12-11 by the owner-approved triage and reported
+                    # starved). Counted so the suppression stays visible.
+                    stats["deferred_parked"] += 1
                     continue
 
                 shelved, gate_type = _is_shelved(goal)
@@ -1092,6 +1116,7 @@ def main() -> int:
     print(f"[recurring-starvation] {len(starved)} starved of {stats['examined']} "
           f"examined (shelved={stats['shelved']} "
           f"cadence_parked={stats.get('cadence_parked', 0)} "
+          f"deferred_parked={stats.get('deferred_parked', 0)} "
           f"gates_unevaluatable={stats.get('gates_unevaluatable', 0)} "
           f"basis_suppressed={stats['basis_suppressed']} N={args.multiplier} "
           f"basis_sources={stats.get('sources_seen', 0)}){caveat}")

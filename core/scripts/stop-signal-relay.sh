@@ -35,7 +35,9 @@ exec 2>/dev/null  # a per-tool-call hook must never produce terminal noise
 # rb-1568): `timeout N cat`, the idiom of _hook_eval.sh, because a stdin that never reaches EOF must not hold this hook, or leave a
 # process behind, for longer than the body would. Where `timeout` is missing, or the host is MSYS/Cygwin (a Windows pipe read cannot
 # be interrupted, so `timeout` bounds nothing there), the fast path is not taken and the call goes down the unchanged path, whose body
-# bounds its own read. _APD is a by-hand copy of AGENTS_PARENT_DIR: a registered sync site of check-agents-parent-dir-sync.py
+# bounds its own read. Under the hook dispatcher an MSYS/Cygwin host takes the fast path as well: the dispatcher closes each child's
+# stdin after the payload and says so in HOOK_DISPATCHER_STDIN_EOF=1, so the read ends at EOF (). _APD is a by-hand copy of
+# AGENTS_PARENT_DIR: a registered sync site of check-agents-parent-dir-sync.py
 # (core/config/conventions/agent-dir-resolution.md), which is why the assignment stays at the start of its line.
 # Pinned by test_post_bash_hooks_fast_path.py.
 _APD="agents"
@@ -50,7 +52,9 @@ for _ssr_f in "$_ssr_base"/*/session/stop-requested "$_ssr_base"/*/session/loop-
 done
 shopt -u dotglob
 if [ "$_ssr_pending" = 0 ]; then
-    case "${OSTYPE:-}" in
+    _ssr_os=${OSTYPE:-}
+    [ "${HOOK_DISPATCHER_STDIN_EOF:-}" = 1 ] && _ssr_os=dispatched
+    case "$_ssr_os" in
         msys*|cygwin*) ;;
         *)
             if command -v timeout >/dev/null; then
@@ -61,7 +65,7 @@ if [ "$_ssr_pending" = 0 ]; then
             fi ;;
     esac
 fi
-unset _APD _ssr_dir _ssr_base _ssr_pending _ssr_f
+unset _APD _ssr_dir _ssr_base _ssr_pending _ssr_f _ssr_os
 
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh" 2>/dev/null || exit 0
 source "$CORE_ROOT/scripts/_platform.sh" 2>/dev/null || true

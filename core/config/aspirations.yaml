@@ -324,6 +324,13 @@ housekeeping_tick:
                                         # NOT gated by `shadow`, which ships true: this is the
                                         # registry's own policy, archive-first or behind the
                                         # recovery-layer gate. 0 turns it off.
+  scratch_leak_window_hours: 24         # lane L: files written this recently where session
+                                        # scratch may no longer land (sessions/<SID>/scratch,
+                                        # session/scratch, the harness scratchpad) file ONE
+                                        # Investigate. Report-only. 0 turns it off. Lane S (the
+                                        # scratch sweep) has no key here: it follows `shadow`,
+                                        # or a box arms it per agent in the box-local
+                                        # core/logs/housekeeping-armed.json.
 
 # --- STALE-SENTINEL CANARY () ---
 # Defense-in-depth for Cat C sentinels (bash writer + SKILL-only consumer).
@@ -3215,7 +3222,7 @@ candidate_tier:
                    user_directive, user_directed, decomposition, insight_trigger]
   auto_promote_batch: 5     # starvation fail-safe promotion size
   groom_bite: 20            # candidates per grooming firing
-  promote_cap_per_firing: 3
+  promote_cap_per_firing: 10  # raised from 3 on 2026-11-07 (owner in chat, loosen the cap and promote faster); each promote still needs its premise read
   promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
   coverage_target_days: 14  # metric (d)

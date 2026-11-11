@@ -93,11 +93,13 @@ def _atomic_write_text(target: Path, content: str) -> None:
 
     os.replace is atomic on POSIX and on NTFS since Vista. The temp file
     lives in the same directory so the rename stays within one filesystem.
+    Written as bytes: Path.write_text writes CR LF on Windows, and
+    _hook_eval.sh refuses a port with a CR on it (guard-1688, g-115-14502).
     """
     assert_not_cruft(target.parent, "mkdir (_atomic_write_text)")
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
+    tmp.write_bytes(content.encode("utf-8"))
     os.replace(tmp, target)
 
 

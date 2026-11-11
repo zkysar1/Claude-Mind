@@ -218,7 +218,9 @@ which hooks are registered, for which tool, or which scripts they run reads
    event and tool.
 3. Run them: all at once (parallel) or in list order (sequential), each in its
    own process group with its own timeout. A timed-out child's whole tree is
-   killed.
+   killed. Each child is handed the payload on a pipe that is then closed, and
+   `HOOK_DISPATCHER_STDIN_EOF=1` in its environment, so a hook that cannot bound
+   a pipe read (Windows) may read to EOF instead (g-115-14502).
 4. Fold their answers into one JSON document on stdout and exit 0. In the
    parallel reading the children's stderr is forwarded, prefixed with the script
    name.

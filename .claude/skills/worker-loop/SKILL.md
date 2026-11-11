@@ -107,20 +107,9 @@ Bash: bash core/scripts/heartbeat-tick.sh
 # UNIT THAT LAUNCHED IT. --no-push suppresses the PUSH, never the merge.
 Bash: bash core/scripts/iteration-push.sh --no-push
 # Fail-soft by contract (exits 0, logs loudly): never branch on this rc. BRANCH ON ITS STDOUT for
-# the ESCALATION directives: a repeating CONFLICT (g-306-315) or integrate DEFER on a dirty shared
-# file (g-115-6934) never clears by retrying. It prints ONCE per streak.
+# the ESCALATION directives:
 IF stdout contains "— ESCALATION REQUIRED (g-":
-    IF headline "g-306-315" (content CONFLICT):
-        Bash: bash core/scripts/worker-own-merge.sh start
-        # rc=0 CLEAN → continue. rc=1 REFUSED. rc=2 RESOLVE → follow its output, git add, then
-        # worker-own-merge.sh continue (rc=0 DONE; rc=3 fix+retry once; rc=1 resolve+retry).
-        IF own-merge not fully resolved:
-            Bash: bash core/scripts/worker-own-merge.sh abort
-    IF not resolved by own-merge above, or headline "g-115-6934":
-        board-post.sh … escalation merge-wedge,<g-id> body=paths,behind=N,host (guard-997)
-        sq-013 → spark_capture WM; reducer Unblock.
-    Never git-merge or clear files by hand outside own-merge.
-    Do NOT stop the loop or re-escalate; once per streak.
+    Read: core/config/conventions/worker-loop-rare-branches.md   # run its "Merge escalation" section
 
 # Phase -0.25 — PULL LATEST PRODUCT REPOS (g-306-370).
 Bash: py -3 core/scripts/product-repo-freshness.py --pull
@@ -145,45 +134,13 @@ Bash: bash core/scripts/trigger-firings-flush.sh
 Bash: py -3 core/scripts/worker_reducer_liveness.py
 # rc 0 = CONTINUE to SELECT — even when this Body is PARKED. The poll does NOT resume it; a CLAIM
 #   does (Phase 2; guard-4184). A restart seen while parked returns rc 0 on the spot.
-# rc 1 = PARK, which is a WIND-DOWN AND NOT A CLOSE (g-306-291). The JSON on stdout carries
-#   {verdict, reason, rc, consecutive_errors}: quote `reason` in the stop message.
+# rc 1 = PARK, which is a WIND-DOWN AND NOT A CLOSE (g-306-291).
 # Rationale (WHY park rather than close, the terminal shapes): core/config/rationale/worker-park.md
-#
-# THE PARK SEQUENCE (rc=1 here; Phase 1 re-enters it on no eligible goal with its own reason and
-# tags). Post FIRST, then park, record, arm, STOP:
-#   Bash: py -3 core/scripts/body-manifest.py park --sid "$MIND_SID" --agent "$MIND_AGENT" --cause reducer-gone
-#     `parked` = first park; `already-parked` = idempotent re-park, ORIGINAL parked_at preserved.
-#     POST ON THE FIRST PARK ONLY (`already-parked` is the tell):
-#   Bash: echo "<reason>, this Body PARKED awaiting reducer (re-poll on the park orbit)" \
-#           | bash core/scripts/board-post.sh \
-#           --channel coordination --type finding --tags reducer-stall,body-parked
-#   Bash: python3 core/scripts/stop-reason-record.py --path worker-body-parked \
-#           --reason "<the poll's reason field>" --agent "$MIND_AGENT"
-#     NOT optional: without it the fleet sweeper emails the user this box is DEAD.
-#   Bash: py -3 core/scripts/recovery_yank.py check --agent "$MIND_AGENT"
-#     rc=0 = RECOVERY-YANK: recovery-gate.sh demoted the reducer, no user did
-#     (g-357-51 part 3). ESCALATE ONCE per yank (escalated_before=false): post
-#     the finding (tags recovery-yank,escalation), then
-#     Notify the user about the recovery yank. (Check world/forged-skills.yaml
-#     for a skill whose triggers match "notify the user" and invoke it with a
-#     short subject and message. If no matching skill is registered, fall back
-#     to a `participants: [agent, user]` goal via aspirations-add-goal.sh. Never
-#     block on notification failure.) Then `--mark-escalated`. rc=1 (user-stop)
-#     / rc=2 (none): park quietly.
-#   Phase 0.5's FIRST park only (`parked`; never Phase 1's): Bash, run_in_background,
-#     timeout 7200000 (the 30-min default kills it), nothing appended
-#     (guard-1150), so the reducer's return wakes this Body (g-375-103):
-#     py -3 core/scripts/body-manifest.py rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"
-#   Tool (not Bash): ScheduleWakeup(prompt="Parked worker Body: re-enter
-#     /worker-loop at Phase -0 (manifest: parked = RESUMABLE), re-run the
-#     Phase 0.5 poll; SELECT on rc 0 (a claim resumes); rc 1 re-parks.",
-#     delaySeconds=3600, noop=false, reason="park re-poll")
-# and NOTHING after it — that wakeup IS the auto-resume; a park turn that forgets to arm is
-# indistinguishable from a close. DO NOT STAGE THE WM. Say PARKED, not "winding down". Fail-open: a
-# failed post must never block the park. ON RE-ENTRY Phase -0 owns it: park-due, then this poll.
-# THE PARK IS CAPPED at body-manifest.PARK_MAX_HOURS (60h), whichever trigger parked it: when
-# `py -3 core/scripts/body-manifest.py park-expired --sid ... --agent ...` exits 0, stop re-parking
-# and take the GENUINE close in Phase 1. NEVER-PROMOTE: no rc yields "become the reducer".
+IF rc 1: Read: core/config/conventions/worker-loop-rare-branches.md   # run its THE PARK SEQUENCE
+  RETURN: it ENDS THE TURN on its wakeup (an expired park takes Phase 1's close instead).
+# THE PARK PROMPT: "Parked worker Body: re-enter /worker-loop at Phase -0 (manifest: parked =
+#   RESUMABLE), re-run the Phase 0.5 poll; SELECT on rc 0 (a claim resumes); rc 1 re-parks."
+# NEVER-PROMOTE: no rc yields "become the reducer".
 
 # Phase 1 — SELECT (reducer's scorer, g-375-06; one-call walk, g-375-53)
 Bash: py -3 core/scripts/worker_execute.py select-walk --top 10
@@ -201,24 +158,11 @@ partner's in_flight OR in_flight_bodies — a WORKER is in the LATTER ONLY (g-30
 Bash: py -3 core/scripts/worker_execute.py goal-eligible --role <executable_by_role> --source <source> --agent <agent> <skill, verbatim>
 IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
   NOT a close (g-353-73). A worker with no work is WAITING, not finished.
-    Bash: py -3 core/scripts/body-manifest.py park-expired --sid "$MIND_SID" --agent "$MIND_AGENT"
-  rc=0 (parked past the cap) -> GENUINE close. Record it, write the body-closing
-  sentinel so the stop-hook (Phase-2B producer) marks this Body
-  closed-pending-merge for the reducer to merge at generalize-down, then STOP on
-  a Bash echo:
-    Bash: python3 core/scripts/stop-reason-record.py --path worker-park-expired \
-            --reason "parked <N>h (no reducer / no supply); cap reached" --agent "$MIND_AGENT"
-    Bash: touch "agents/$MIND_AGENT/sessions/$MIND_SID/body-closing"
-  rc=1 (not parked, or parked under the cap) -> run THE PARK SEQUENCE of Phase
-  0.5, its park call as `park --supply-gap` plus `--decline <goal-id>=<why>`
-  for each row of your latest view, released ones too. EXIT 5 = REFUSED, nothing
-  parked: stderr names every open row — claim one, or decline it with a reason.
-  Reason "SELECT returned no eligible goal; parked awaiting supply" plus the
-  census line park prints, board tags `supply-gap,body-parked` (first park
-  only), and the same 3600s wakeup as the LAST call.
+    Read: core/config/conventions/worker-loop-rare-branches.md   # run its "Park awaiting supply" section
+    RETURN: it ENDS THE TURN (the close's echo, the park's wakeup); only an EXIT 5 claim goes on.
 
   THE CLOSE CONDITION IS EXHAUSTIVE — THERE IS EXACTLY ONE, and it is the only
-  place in this file that writes the sentinel: an EXPIRED park, from either
+  path that writes the sentinel: an EXPIRED park, from either
   trigger. A user stop is the other path and is not yours to initiate. Anything
   else is an INVENTED stop condition (guard-3479).
   ** CONTEXT PRESSURE IS NEITHER A CLOSE NOR A PARK CONDITION. ** Not "context is
@@ -318,10 +262,8 @@ Bash: echo '{"goal_id":"<goal-id>","category":"<goal.category>","execution_summa
 # verbatim_anchors matters most: exact strings die with the session that saw them.
 
 # Phase 3.65 — HYPOTHESIS-EVIDENCE CAPTURE (g-306-200). CONDITIONAL: ONLY when execution surfaced
-# evidence bearing on a hypothesis that ALREADY EXISTS in world/pipeline.jsonl. Never invent one to
-# fill the slot. THE WORKER DOES NOT RESOLVE. hypothesis_id MUST name a real pipeline.jsonl record:
-# check before writing.
-Bash: echo '{"goal_id":"<goal-id>","hypothesis_id":"<YYYY-MM-DD_slug from world/pipeline.jsonl>","evidence_summary":"<what execution actually showed, in enough detail for the reducer to resolve from without this session>","surprise_level":<0-10>,"confirms_or_contradicts":"<confirms|contradicts|partial>","suggested_resolution":"<your read, explicitly NON-binding — the reducer runs the full protocol>"}' | bash core/scripts/wm-append.sh hyp_capture
+# evidence bearing on a hypothesis that ALREADY EXISTS in world/pipeline.jsonl. THE WORKER DOES NOT RESOLVE.
+IF it did: Read: core/config/conventions/worker-loop-rare-branches.md   # run its "Hypothesis-evidence capture" section
 
 # Phase 3.66 — ENCODING CAPTURE (g-306-202): a FACT about THE WORLD (3.5 is a lesson about how to
 # work). "The producer's count is not the consumer's enumeration" is a spark. "InboxWatch counts one
@@ -416,9 +358,9 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #     write the structured defer in the SAME step, never a release alone —
 #     g-115-5177: it re-arms finished work at rank 1 on fresh metadata:
 #       Bash: bash core/scripts/aspirations-update-goal.sh --source <world|agent> <goal-id> defer_reason "precondition_unmet: <the gate, short>"
-#     THE PREFIX IS NOT THE STRUCTURE: ALSO write a machine-evaluable predicate into
-#     verification.preconditions (predicate.py owns the types; after_time for an elapsed
-#     window), evaluable on ANY box (guard-4306). If the gate is not machine-checkable,
+#     THE PREFIX IS NOT THE STRUCTURE: ALSO store the gate as a predicate on ANY box
+#     (guard-4306); update-goal refuses dotted fields, so echo '<entry>' | bash
+#     core/scripts/goal-precondition-set.sh <goal-id> --entry-stdin. Not machine-checkable:
 #     SAY SO in the defer text. Rationale: core/config/rationale/worker-defer-predicate.md
 #     And if Phase 3.7 returned rc 1 (STRANDED): leave the goal in-progress and SKIP 4a.
 #     --outcome: routine for a presence-check / cadence unit, deep for anything

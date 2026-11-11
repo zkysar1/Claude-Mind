@@ -156,6 +156,37 @@ def _load_probe_aliases():
     return aliases if isinstance(aliases, dict) else {}
 
 
+def _load_probe_excludes():
+    """Return the probe-script names that answer a different contract (WORLD overlay).
+
+    A script named ``probe-<name>.sh`` is an infra-health probe only if it obeys
+    this file's contract: exit 0 AND a JSON object on stdout (see _run_probe_script).
+    A precondition probe, whose exit code is the verdict and whose stdout is prose,
+    shares the filename namespace. Enrolled by filename it recorded status=failed
+    ("invalid JSON") on every healthy run, so last_success stayed null while its
+    streak walked to the owner alert about a check that worked (rb-7783). When its
+    answer is a fact about the box that runs it, a world-shared component record
+    was wrong even for valid JSON: it would flap with whichever box probed last.
+
+    ``probe_exclude`` in world/config/infra-health-probe-aliases.yaml lists the
+    ``<name>`` (the part after ``probe-``, before any alias) of each such script.
+    Preferred form is a mapping ``<name>: <reason>`` so every exclusion carries its
+    reason; a plain list is accepted. The names live in the overlay so
+    deployment-specific script names stay out of this framework script, the same
+    pattern as _load_probe_aliases. Empty set when the overlay or the key is
+    missing or malformed, so discovery is unchanged where nothing is excluded.
+    Honored by _discover_probe_components and probe_component. (g-249-58.)
+    """
+    overlay = _load_world_config(
+        "infra-health-probe-aliases",
+        default={"probe_aliases": {}},
+    )
+    excluded = overlay.get("probe_exclude") or {}
+    if not isinstance(excluded, (dict, list)):
+        return set()
+    return {name for name in excluded if isinstance(name, str) and name}
+
+
 def _load_monitor_probe_stems():
     """Return the script stems registered as MONITOR probes (excluded from discovery).
 
@@ -227,13 +258,16 @@ def _discover_probe_components():
     any file matching the glob. A script registered in core/config/monitor-probes.yaml
     obeys the incompatible monitor-probe contract and is skipped here — see
     _load_monitor_probe_stems for why enrollment by filename recorded healthy
-    components as failed.
+    components as failed. The overlay's probe_exclude list scopes the set the same
+    way for scripts that answer a precondition contract instead (g-249-58, see
+    _load_probe_excludes).
     """
     probe_dir = WORLD_DIR / "scripts"
     if not probe_dir.is_dir():
         return set()
     aliases = _load_probe_aliases()
     monitor_stems = _load_monitor_probe_stems()
+    excluded = _load_probe_excludes()
     discovered = set()
     for script in probe_dir.glob("probe-*.sh"):
         stem = script.stem
@@ -245,7 +279,9 @@ def _discover_probe_components():
             continue
         if stem.startswith("probe-"):
             name = stem[len("probe-"):]
-            if name:
+            # Listed under probe_exclude: it answers a precondition contract,
+            # and enrolling it would record its prose as invalid JSON ().
+            if name and name not in excluded:
                 discovered.add(aliases.get(name, name))
     return discovered
 
@@ -355,6 +391,15 @@ def _run_probe_script(script_path, component):
 
 def probe_component(component):
     """Probe a component using its plugin script, or return no_probe if none exists."""
+    if component in _load_probe_excludes():
+        # The script exists but answers another contract (see _load_probe_excludes).
+        # check-all also probes every component already stored in the health file,
+        # so excluding it from discovery alone would leave a stored record failing.
+        return {
+            "status": "no_probe",
+            "error": (f"probe-{component}.sh answers another contract (listed under "
+                      "probe_exclude in the probe overlay); it is not a component probe."),
+        }
     script = _find_probe_script(component)
     if script:
         return _run_probe_script(script, component)

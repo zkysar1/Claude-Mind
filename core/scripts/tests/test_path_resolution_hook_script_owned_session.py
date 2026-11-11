@@ -112,24 +112,23 @@ def test_binding_yaml_under_a_bound_sid_is_refused():
 # --------------------------- STILL ADMITS ----------------------------------
 
 def test_sanctioned_session_scratch_still_lands():
-    """The L1-sanctioned scratch home must be untouched (path-resolution.md)."""
-    sid = _live_sid()
-    if sid is None:
-        pytest.skip("no existing sessions/<sid> dir on this box")
-    r = invoke_hook(f"{PR}/agents/{AGENT}/sessions/{sid}/scratch/notes.md")
+    """The one session-scratch home must be untouched. Since 2026-11-09 that is
+    agents/<agent>/temp/scratch/<SID>/, not sessions/<SID>/scratch/ (retired and
+    refused, test_bash_path_hook_out_of_root.TestOneTempHome)."""
+    r = invoke_hook(f"{PR}/agents/{AGENT}/temp/scratch/test-session/notes.md")
     assert r["decision"] != "deny", (
         f"scratch write was refused — the fence over-reached. reason={r['reason'][:200]}"
     )
 
 
 def test_nested_path_that_merely_ends_in_a_owned_basename_still_lands():
-    """The rule is DIRECT children only; a deeper path is scratch, not the artifact."""
+    """The rule is DIRECT children only; a deeper path is not the artifact."""
     sid = _live_sid()
     if sid is None:
         pytest.skip("no existing sessions/<sid> dir on this box")
-    r = invoke_hook(f"{PR}/agents/{AGENT}/sessions/{sid}/scratch/agent-state")
+    r = invoke_hook(f"{PR}/agents/{AGENT}/sessions/{sid}/notes/agent-state")
     assert r["decision"] != "deny", (
-        f"a nested scratch file was refused. reason={r['reason'][:200]}"
+        f"a nested file was refused. reason={r['reason'][:200]}"
     )
 
 

@@ -30,6 +30,14 @@ Pins, in the order they matter:
               the digest's old `|| true` rendered them identically (guard-2352);
               under own-cloud a `test -f` miss can also mean the file was never
               materialized into this box's read-through cache (guard-980).
+  7. run    — (g-306-643) the producer is told WHICH RUN the draw belongs to, as
+              the environment variable MIND_GOAL_RUN: a recurring goal's
+              achievedCount + 1, a one-off goal's 1. Never as an argument: a
+              producer written before this existed rejects an unknown flag and
+              would draw nothing at all (pin 8 asserts argv is unchanged).
+  8. argv   — the producer's argv is byte-for-byte what it was before pin 7.
+  9. fail-open — a goal the store does not hold yields NO number, but the draw
+              still fires: a run number enriches the record, it never gates it.
 
 Pure stdlib + the shared DaemonFixture — never touches the live world.
 """
@@ -61,15 +69,22 @@ GOAL_TITLE = "distinctive commons hook title token"
 # something to catch. A real producer prints its verdict the same way.
 STUB = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$COMMONS_HOOK_ARGV_LOG"
+printf 'run=[%s]\\n' "${MIND_GOAL_RUN-UNSET}" >> "${COMMONS_HOOK_ENV_LOG:-/dev/null}"
 echo "commons verdict: ok listed=1 drawn=0"
 exit 0
 """
 
 
-def _seed_world(tmp: Path, with_producer: bool) -> Path:
+def _seed_world(tmp: Path, with_producer: bool, goal: "dict | None" = None) -> Path:
     world = tmp / "world"
     (world / "knowledge" / "tree").mkdir(parents=True, exist_ok=True)
     (world / "scripts").mkdir(parents=True, exist_ok=True)
+    if goal is not None:
+        # One aspiration holding the goal the run-number helper will read back.
+        asp = {"id": "asp-hookrun", "title": "hook run-number fixture",
+               "status": "active", "goals": [goal]}
+        (world / "aspirations.jsonl").write_text(json.dumps(asp) + "\n",
+                                                 encoding="utf-8")
     if with_producer:
         hook = world / "scripts" / "commons-retrieve.sh"
         hook.write_text(STUB, encoding="utf-8")
@@ -83,6 +98,9 @@ def _run(df, world: Path, argv_log: Path, extra: list) -> subprocess.CompletedPr
     env["MIND_WORLD"] = str(world)
     env["STORAGE_BACKEND"] = "local"   # guard-955
     env["COMMONS_HOOK_ARGV_LOG"] = str(argv_log)
+    env["COMMONS_HOOK_ENV_LOG"] = str(argv_log.with_name("env.log"))
+    # A run number leaked in from the caller's shell would read as the helper's.
+    env.pop("MIND_GOAL_RUN", None)
     # Pin the SESSION MODE the wrapper reads, not just the world. retrieve.sh
     # auto-injects --read-only when the bound agent's session/agent-mode is
     # reader/assistant (rt_session_mode), and the commons hook never draws
@@ -115,6 +133,22 @@ def _case(extra: list, with_producer: bool = True):
         lines = (argv_log.read_text(encoding="utf-8").splitlines()
                  if argv_log.exists() else [])
         return proc, lines
+
+
+def _case_run(goal: "dict | None"):
+    """Run the wrapper once against a world holding `goal` (or none); return
+    (proc, argv_lines, env_lines) where env_lines are the producer's view of
+    MIND_GOAL_RUN, one `run=[...]` line per invocation."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        tmp = Path(tmpd)
+        world = _seed_world(tmp, True, goal=goal)
+        argv_log = tmp / "argv.log"
+        with DaemonFixture(world) as df:
+            proc = _run(df, world, argv_log,
+                        ["--goal", GOAL_ID, "--goal-title", GOAL_TITLE])
+        read = lambda p: (p.read_text(encoding="utf-8").splitlines()  # noqa: E731
+                          if p.exists() else [])
+        return proc, read(argv_log), read(argv_log.with_name("env.log"))
 
 
 def test_hook_fires_for_goal_scoped_retrieval():
@@ -183,6 +217,43 @@ def test_absent_producer_emits_diagnostic_not_silence():
     assert "commons-retrieval" in proc.stderr and "no producer" in proc.stderr, (
         "absent producer went silent — that is the g-335-666 failure shape. "
         "stderr=%r" % proc.stderr[-800:])
+
+
+def test_recurring_goal_draw_is_told_its_run_number():
+    """Pin 7 — a recurring goal that has completed 4 runs is drawing for its 5th."""
+    goal = {"id": GOAL_ID, "title": GOAL_TITLE, "status": "in-progress",
+            "recurring": True, "achievedCount": 4, "category": CATEGORY}
+    proc, lines, env_lines = _case_run(goal)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert len(lines) == 1, "producer did not fire; pin 7 would be vacuous"
+    assert env_lines == ["run=[5]"], (env_lines, proc.stderr[-800:])
+
+
+def test_one_off_goal_draw_is_run_one_and_argv_is_unchanged():
+    """Pins 7 and 8 — a one-off goal is run 1, and the number rides the
+    environment: no `--run` appears in the producer's argv."""
+    goal = {"id": GOAL_ID, "title": GOAL_TITLE, "status": "in-progress",
+            "category": CATEGORY}
+    proc, lines, env_lines = _case_run(goal)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert len(lines) == 1, "producer did not fire; pins 7 and 8 would be vacuous"
+    assert env_lines == ["run=[1]"], (env_lines, proc.stderr[-800:])
+    assert "--run" not in lines[0], lines[0]
+    assert lines[0].split() == [
+        "--goal-id", GOAL_ID, "--category", CATEGORY,
+        "--title", *GOAL_TITLE.split(), "--draw-top", "2"], lines[0]
+
+
+def test_goal_missing_from_the_store_still_draws_without_a_run_number():
+    """Pin 9 — fail-open. The helper cannot read a goal the store does not hold;
+    the draw must still fire, with the variable present and EMPTY (never UNSET,
+    which would leave a stale value from the caller's shell in force)."""
+    proc, lines, env_lines = _case_run(None)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert len(lines) == 1, "the draw was gated on the run number (it must not be)"
+    assert env_lines == ["run=[]"], (env_lines, proc.stderr[-800:])
+    assert "goal-run-number" in proc.stderr, (
+        "the helper's WARN must stay visible, not vanish: %r" % proc.stderr[-800:])
 
 
 if __name__ == "__main__":

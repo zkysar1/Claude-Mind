@@ -432,6 +432,14 @@ def _is_machine_local(basename: str, prefix: str, *, full_path=None, root_path=N
         # never reaches here — it is walk-pruned via _EXCLUDE_DIRS.
         if len(rel_parts) >= 2 and rel_parts[1] == "session":
             return _session_file_machine_local(basename, rel_parts)
+        # One temp home (user directive 2026-11-09): session scratch lives at
+        # <agent>/temp/scratch/<SID>/ and is machine-local, like session/scratch.
+        # It holds files a running job is still writing, and the sync replaces
+        # files under live writers (guard-6416). Scoped by PATH, not by adding
+        # "scratch" to _EXCLUDE_DIRS, so a world/ or meta/ dir that happens to be
+        # named scratch still syncs (rb-1450). The sweep walk prunes the same dir.
+        if len(rel_parts) > 3 and rel_parts[1:3] == ("temp", "scratch"):
+            return True
     return False
 
 
@@ -2846,6 +2854,12 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
             # itself IS walked now (sync-by-default per the manifest).
             if prefix == "agents" and os.path.basename(dirpath) == "session":
                 dirnames[:] = [d for d in dirnames if d != "scratch"]
+            # One temp home (2026-11-09): prune <agent>/temp/scratch/ too — the
+            # same scope _is_machine_local gives it (exactly <agent>/temp, never a
+            # deeper dir that happens to be named temp).
+            if (prefix == "agents" and os.path.basename(dirpath) == "temp"
+                    and os.path.dirname(os.path.dirname(dirpath)) == top):
+                dirnames[:] = [d for d in dirnames if d != "scratch"]
             # Per file, one lstat answers both the symlink test and the mtime, and
             # the key comes from the walk's own strings: dirpath is `top` plus
             # separator-joined names, so the slice is relative_to(root_path).
@@ -3782,6 +3796,11 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
     for name in children:
         if name.endswith(".md") or name.endswith(".json"):
             root_names.append(name)
+        elif name == "scratch":
+            # Machine-local session scratch (_is_machine_local, 2026-11-09): never
+            # pushed, so a remote temp/scratch/ is a pre-exclusion leftover, and
+            # pulling it would resurrect what lane S deleted locally.
+            continue
         else:
             try:
                 for dname in be.list_dir(temp_dir / name):

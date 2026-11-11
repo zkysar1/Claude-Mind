@@ -29,7 +29,9 @@ Six things are pinned, because any one alone proves little:
     ITERATION_CLOSE_REMINDER_STDIN_TIMEOUT_S, default 10 s; rb-1568, g-115-1382, g-115-1578). A stdin that is held open and never
     reaches EOF ends the hook with rc 0 at the bound, through `timeout N cat`. The bound is the body's variable, and a value `timeout`
     would read as "no bound" (0) or cannot parse falls back to 10. Where no bound can be had (an MSYS or Cygwin host, no `timeout` on
-    PATH, a `timeout` that cannot run `cat`) the call takes the unchanged path with stdin intact. The first version of this fast path
+    PATH, a `timeout` that cannot run `cat`) the call takes the unchanged path with stdin intact. The hook dispatcher is the exception
+    on MSYS and Cygwin: it closes each child's stdin after the payload and sets HOOK_DISPATCHER_STDIN_EOF=1, and that value, and no
+    other, takes the fast path there (g-115-14502). The first version of this fast path
     drained and read with a bare `cat`: the body's bound sits BEHIND that read, and the existing orphaned-stdin test runs the .py
     body directly, so nothing in the suite could see the difference.
   * MUTANTS. Each load-bearing line is broken in a copy; the corpus must go red for every one.
@@ -554,6 +556,33 @@ def fallback_problems(st: Stage, hooks=None) -> list:
     return problems
 
 
+def marker_problems(st: Stage, hooks=None) -> list:
+    """Under the hook dispatcher a child's stdin always reaches EOF, and HOOK_DISPATCHER_STDIN_EOF=1 says so (): on an
+    MSYS or Cygwin host that value, and no other, takes the fast path, so a quiet call starts no interpreter there either."""
+    problems = []
+    for sname in FALLBACK_SCENARIOS:
+        s = BY_NAME[sname]
+        if hooks is not None and s.hook not in hooks:
+            continue
+        for host in ("msys", "cygwin"):
+            for marker, lifted in (("1", True), ("0", False), ("yes", False)):
+                st.reset()
+                if s.setup:
+                    s.setup(st)
+                extra = {"PATH": st.path_for("logging"), "OSTYPE": host, "MIND_SKIP_PY_SHIM": "1", "HOOK_DISPATCHER_STDIN_EOF": marker}
+                got = st.run_hook(s.hook, s.payload(st), extra_env=extra)
+                tag = f"{s.name} / {host} host, marker {marker!r}"
+                if got.rc != 0:
+                    problems.append(f"{tag}: rc {got.rc}")
+                want = ["10"] if lifted and (s.hook == REMINDER or s.quiet) else []
+                called = st.timeout_log.read_text().split()
+                if called != want:
+                    problems.append(f"{tag}: timeout was given {called}, wanted {want}")
+                if lifted and s.quiet and got.launches:
+                    problems.append(f"{tag}: a quiet call started {got.launches} interpreter(s)")
+    return problems
+
+
 @pytest.mark.parametrize("case", HOLD_CASES, ids=[c[0] for c in HOLD_CASES])
 def test_a_stdin_that_never_closes_ends_the_hook_at_the_bound(stage, case):
     assert not hold_case_problems(stage, case)
@@ -565,6 +594,10 @@ def test_the_bound_is_the_bodys_variable_with_ten_as_the_default(stage):
 
 def test_where_no_bound_can_be_had_the_unchanged_path_runs(stage):
     assert not fallback_problems(stage)
+
+
+def test_under_the_dispatcher_an_msys_host_takes_the_fast_path(stage):
+    assert not marker_problems(stage)
 
 
 # =============================================================================================================================
@@ -607,6 +640,11 @@ MUTANTS = {
     "relay takes the fast path with no timeout": {RELAY: [("if command -v timeout >/dev/null; then", "if true; then")]},
     "reminder gives up when timeout cannot run": {REMINDER: [("            000)", "            *)")]},
     "reminder carries on after the bound fires": {REMINDER: [("124) exit 0 ;;", "124) ;;")]},
+    # the dispatcher's marker (): its exact value, and nothing else, lifts the MSYS exclusion
+    "relay ignores the dispatcher's marker": {RELAY: [('[ "${HOOK_DISPATCHER_STDIN_EOF:-}" = 1 ] && _ssr_os=dispatched', ":")]},
+    "relay takes any marker value": {RELAY: [('"${HOOK_DISPATCHER_STDIN_EOF:-}" = 1 ]', '-n "${HOOK_DISPATCHER_STDIN_EOF:-}" ]')]},
+    "reminder ignores the dispatcher's marker": {REMINDER: [('[ "${HOOK_DISPATCHER_STDIN_EOF:-}" = 1 ] && _icr_os=dispatched', ":")]},
+    "reminder takes any marker value": {REMINDER: [('"${HOOK_DISPATCHER_STDIN_EOF:-}" = 1 ]', '-n "${HOOK_DISPATCHER_STDIN_EOF:-}" ]')]},
 }
 
 
@@ -618,7 +656,7 @@ def test_mutant_is_caught(tmp_path, name):
     red = [s.name for s in SCENARIOS if s.hook in hooks and check(st, s)]
     # cheapest evidence first: the held-open runs take seconds each and only the mutants of the bound need them
     for probe in (lambda: drain_problems(st), lambda: bound_problems(st, hooks), lambda: fallback_problems(st, hooks),
-                  lambda: hold_problems(st, hooks)):
+                  lambda: marker_problems(st, hooks), lambda: hold_problems(st, hooks)):
         if red:
             break
         red = probe()

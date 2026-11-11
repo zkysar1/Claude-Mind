@@ -4,7 +4,8 @@
 Implements world/conventions/goal-intake-management.md §5-6 (BINDING) and the §9
 kill switch. Four subcommands, each fronted by a thin wrapper:
 
-  bite     groom-bite.sh     the <= groom_bite oldest candidates this agent owns
+  bite     groom-bite.sh     the <= groom_bite candidates this agent owns, focus
+                             lanes first, then unread before kept, then oldest
   verdict  groom-verdict.sh  ONE ledgered verdict on ONE candidate
   ledger   groom-ledger.sh   read / sample the §5 verdict ledger (oversight, I4)
   drain    drain-candidates-to-pending.sh
@@ -46,6 +47,25 @@ cap while its lane is starved or shallow, and is held only while the lane is
 full AND deep. A closing lane relieves its closing work and nothing else. The
 firing's own cap still binds a relieved promote, and a focus that cannot be read
 leaves the queue-wide cap in force.
+
+FOCUS LANES FIRST IN THE BITE. Relief lifts a cap, but a candidate only meets a
+cap once it is in a bite, and an oldest-first bite of 20 showed a focus lane's
+newer candidates to no groomer while hundreds of older ones queued ahead of them
+(a live bite held 0 of 20 while three focus lanes parked 93). So the bite sorts a
+focus lane's candidates first, then tier, age and id as before, pressured or not.
+Each row says whether it is a focus-lane row and the bite names the lanes it read.
+A focus that cannot be read leaves the old order, with one stderr line.
+
+UNREAD BEFORE KEPT IN THE BITE (g-353-13514). A keep leaves the goal a candidate, and the sweeps
+run every 24 h, so every goal a groomer kept had left the 20 h touch fence by its next claim and
+sorted back to the front by age: on 2026-11-07, 99 of 100 bite rows at the next claim already
+carried a stamp while 89% of the candidates had never been read, and a first read left the tier
+61.8% of the time against 13.1% for a re-read. So, inside the focus-lane split, a candidate
+with no groom_touched_at sorts ahead of one that has it, above tier, age and id. The focus lane
+stays the first key: a lane the owner boosts is shown first, kept rows included. A candidate
+the verdict door refuses as in flight (verdict_refusal: a claim held, a close stamped) is left
+out and counted in skipped_in_flight: it can never take a stamp, so unread-first would pin it
+to the front of every bite.
 
 WHERE THE AUDIT BLOCK GOES. A verdict that leaves the goal OPEN (promote, and the
 drain) writes its block to progress_note, appended in the same status write; every
@@ -96,7 +116,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import _rt  # noqa: E402  canonical Python -> daemon client
 from _dt import parse_naive_iso  # noqa: E402
 from _paths import AGENT_NAME, META_DIR, WORLD_DIR  # noqa: E402
-from _sweep_write_guard import PROV_LOCAL_MIRROR, stale_candidate_reason  # noqa: E402
+from _sweep_write_guard import PROV_AUTHORITATIVE, PROV_LOCAL_MIRROR, stale_candidate_reason  # noqa: E402
 from gates import candidate_transition as ct  # noqa: E402
 from gates import intake_route  # noqa: E402
 import intake_pressure  # noqa: E402
@@ -207,6 +227,18 @@ def reread(source, goal_id):
     from _team_state import _is_owncloud_backend
     return reread_goal_authoritative(source, goal_id, read_aspirations=read_aspirations,
                                      is_owncloud=_is_owncloud_backend, label="groom")
+
+
+def verdict_refusal(goal, provenance):
+    """Why a verdict on this candidate exits 4 (STALE), else None. The one judgment the verdict
+    door and the bite both use, so the bite never offers a row the door refuses. An
+    intake-stamped outcome_class alone made every verdict, keep included, exit 4 on that id;
+    it is masked unless a close stamp stands beside it (g-353-177, it332)."""
+    view = goal
+    if (goal and goal.get("status") == "candidate" and goal.get("outcome_class")
+            and not any(goal.get(f) for f in CLOSE_STAMPS)):
+        view = {k: v for k, v in goal.items() if k != "outcome_class"}
+    return stale_candidate_reason(view, provenance, open_statuses=("candidate",))
 
 
 def live_copies(asps, goal_id):
@@ -368,9 +400,10 @@ def _age(goal):
     return goal.get("created_at") or goal.get("created")
 
 
-def build_bite(asps, agent, roster, mults, cfg, now, relief=None):
+def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=()):
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
-    picked, total, visible, touched = [], 0, 0, 0
+    focus = set(focus)
+    picked, total, visible, touched, in_flight = [], 0, 0, 0, 0
     for asp in asps:
         for goal in asp.get("goals") or []:
             if not isinstance(goal, dict) or goal.get("status") != "candidate":
@@ -384,11 +417,18 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None):
             if touched_at is not None and touched_at > stale_before:
                 touched += 1  # another groomer (or this one) holds it this firing
                 continue
-            # "~" sorts after every digit: an undated candidate is never "oldest"
-            picked.append((tier, str(_age(goal) or "~"), str(goal.get("id")), asp, goal))
-    picked.sort(key=itemgetter(0, 1, 2))  # tier, then age, then id
+            if verdict_refusal(goal, PROV_AUTHORITATIVE):
+                in_flight += 1  # the verdict door exits 4 and stamps nothing: it would lead every bite
+                continue
+            # "~" sorts after every digit: an undated candidate is never "oldest". A stamp that
+            # outlived the fence marks a kept goal, and False sorts first, so unread leads.
+            picked.append((asp.get("id") not in focus, touched_at is not None, tier,
+                           str(_age(goal) or "~"), str(goal.get("id")), asp, goal))
+    # focus lane first, then unread before kept (above tier: below it the key would only break
+    # ties inside one tier), then tier, age, id
+    picked.sort(key=itemgetter(0, 1, 2, 3, 4))
     rows = []
-    for tier, _created, _gid, asp, goal in picked[:cfg["groom_bite"]]:
+    for _rest, _kept, tier, _created, _gid, asp, goal in picked[:cfg["groom_bite"]]:
         row = {
             "goal_id": goal.get("id"),
             "aspiration_id": asp.get("id"),
@@ -397,6 +437,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None):
             "intended_agent": goal.get("intended_agent"),
             "created": _age(goal),  # the stamp the bite sorted on
             "tier": TIER_NAMES[tier],
+            "focus_lane": asp.get("id") in focus,
             "product_outcome": bool(goal.get("product_outcome")),
             "recurring": bool(goal.get("recurring")),
             "moves_on_touch": (asp.get("id") == LEGACY_INBOX_ASP
@@ -410,7 +451,8 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None):
     promote_order = ([r["goal_id"] for r in rows if r["product_outcome"]]
                      + [r["goal_id"] for r in rows if not r["product_outcome"]])
     return {"bite": rows, "promote_order": promote_order, "candidates_total": total,
-            "visible_to_agent": visible, "skipped_fresh_touch": touched}
+            "visible_to_agent": visible, "skipped_fresh_touch": touched,
+            "skipped_in_flight": in_flight}
 
 
 def cmd_bite(args):
@@ -429,7 +471,14 @@ def cmd_bite(args):
     asps = read_aspirations(args.source)
     pressure = pressure_state(now)
     relief = relief_verdicts(asps, pressure, now)
-    out.update(build_bite(asps, agent, roster, mults, cfg, now, relief))
+    try:
+        focus = focus_lanes()
+    except Exception as e:  # noqa: BLE001 - the order is the extension; the old order the base
+        print(f"[groom] focus lanes unreadable ({type(e).__name__}: {e}): the bite orders "
+              f"by tier then age", file=sys.stderr)
+        focus = []
+    out["focus_lanes"] = sorted(focus)
+    out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus))
     out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief)
     print(json.dumps(out, indent=2))
     return RC_OK
@@ -713,13 +762,7 @@ def cmd_verdict(args):
     if provenance == PROV_LOCAL_MIRROR:  # a plumbing fault, not a stale bite (guard-5093)
         raise GroomError(RC_ERROR, f"{goal_id}: store of record unreachable; the local "
                                    f"mirror cannot prove the goal is still a candidate")
-    # An intake-stamped outcome_class alone made every verdict, keep included, exit 4 on
-    # that id; mask it only when no close stamp stands beside it (, it332).
-    view = goal
-    if (goal and goal.get("status") == "candidate" and goal.get("outcome_class")
-            and not any(goal.get(f) for f in CLOSE_STAMPS)):
-        view = {k: v for k, v in goal.items() if k != "outcome_class"}
-    why = stale_candidate_reason(view, provenance, open_statuses=("candidate",))
+    why = verdict_refusal(goal, provenance)
     if why:
         raise GroomError(RC_STALE, f"{goal_id}: {why}")
 

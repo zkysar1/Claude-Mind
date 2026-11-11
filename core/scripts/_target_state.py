@@ -1159,8 +1159,11 @@ def _scan_root_for_co_occurrence(root_resolved, id_patterns, max_files,
                 continue
             scanned += 1
             file_stem = os.path.splitext(f)[0]
+            # : a whole-word hit needs the identifier as a substring, and
+            # the substring test is a C-level scan, so the regex (still the arbiter
+            # of word boundaries) runs only on files that hold the text.
             hits = {i for i, pat in id_patterns.items()
-                    if i != file_stem and pat.search(content)}
+                    if i != file_stem and i in content and pat.search(content)}
             if len(hits) >= _INFER_MIN_IDENTIFIERS:
                 file_hits.append((p, len(hits)))
             if scanned >= max_files:

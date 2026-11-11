@@ -48,6 +48,7 @@ import functools
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1631,7 +1632,7 @@ def supply_gap_refusals(census, declines, now=None) -> "list[str]":
             for r in rows if r.get("goal_id") not in declines]
 
 
-def worker_view(rows, n, agent=None, pace=None):
+def worker_view(rows, n, agent=None, pace=None, box=None):
     """The first N ranked rows a WORKER may take: filter BEFORE the cut ().
 
     `rows` is the selector's ranking in its own order. Reducer-only rows are
@@ -1656,15 +1657,39 @@ def worker_view(rows, n, agent=None, pace=None):
     lists every HIGH verdict in walk order, counts the yields and says whether
     the scorer's top was one, the second sanction the claim gate reads. The
     reducer's pick applies the same forecast (pace_forecast.reducer_view).
+
+    `box` (g-115-11081) is this box's name as the release writer records it,
+    socket.gethostname() when not given. A row whose `locus_release_boxes` names
+    it is dropped before the cut: this box released that goal with kind locus
+    inside the window. An empty or 'unknown' box drops nothing (fails open).
     """
+    if box is None:
+        try:
+            box = socket.gethostname()
+        except OSError:
+            box = ""
+    here = str(box or "").strip()
+    if here.lower() == "unknown":
+        here = ""
     kept, skipped, walked, takeable = [], 0, 0, 0
-    role_released = []
+    role_released, locus_released = [], []
     top_dropped = top_yielded = False
     forecasts = []
     for row, word in eligibility_walk(rows, agent=agent):
         walked += 1
         if word == "reducer-only":
             skipped += 1
+            if walked == 1:
+                top_dropped = True
+            continue
+        # : THIS box released the row with kind=locus inside the window (it
+        # lacks the tool or host the goal needs), and the next walk here offered it
+        # straight back (two Bodies re-claimed  18 and 6 min after releasing
+        # it, 2026-11-09). Per box: another box may hold the tool. A worker-eligible stamp
+        # does not keep it: that stamp says a worker may run it, not that this box can.
+        boxes = row.get("locus_release_boxes")
+        if here and isinstance(boxes, list) and here in boxes:
+            locus_released.append(row.get("goal_id"))
             if walked == 1:
                 top_dropped = True
             continue
@@ -1698,6 +1723,7 @@ def worker_view(rows, n, agent=None, pace=None):
               "undetermined": words.count("undetermined"),
               "reducer_only_skipped": skipped,
               "role_released_skipped": role_released,
+              "locus_released_skipped": locus_released,
               "scorer_top": rows[0].get("goal_id") if rows else None,
               "scorer_top_dropped": top_dropped,
               "scorer_top_yielded": top_yielded,
@@ -2451,6 +2477,10 @@ def _main(argv=None) -> int:
             print(f"[select-walk] dropped too, released on role grounds in the last 24 h "
                   f"(g-375-258): {' '.join(map(str, census['role_released_skipped']))}",
                   file=sys.stderr)
+        if census["locus_released_skipped"]:
+            print(f"[select-walk] dropped too, released by THIS box with kind locus in the "
+                  f"last 24 h (g-115-11081): "
+                  f"{' '.join(map(str, census['locus_released_skipped']))}", file=sys.stderr)
         if pace is not None and pace.basis is not None:
             # The walk met a HIGH row, so the forecast ran: say what it decided and why,
             # and record the basis beside the yields it produced ().

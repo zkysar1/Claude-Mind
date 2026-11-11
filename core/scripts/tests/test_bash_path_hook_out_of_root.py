@@ -36,6 +36,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -48,9 +49,11 @@ AGENT = os.environ.get("MIND_AGENT") or "zeta"
 sys.path.insert(0, str(SCRIPTS))
 from _path_roots import (  # noqa: E402
     compute_allowed_roots,
+    is_system_temp,
     is_write_exempt_sink,
     norm_path,
     read_paths_conf,
+    retired_scratch_redirect,
 )
 
 
@@ -58,10 +61,13 @@ def _conf_present():
     return (PROJECT_ROOT / "agents" / AGENT / "local-paths.conf").is_file()
 
 
-def _run(hook, payload):
+def _run(hook, payload, agent=AGENT):
+    """agent=None runs the hook UNBOUND (no MIND_AGENT, no resolvable binding)."""
     env = dict(os.environ)
     env["PROJECT_ROOT"] = str(PROJECT_ROOT)
-    env["MIND_AGENT"] = AGENT
+    env.pop("MIND_AGENT", None)
+    if agent:
+        env["MIND_AGENT"] = agent
     p = subprocess.run(
         [sys.executable, str(hook)],
         input=json.dumps(payload),
@@ -97,6 +103,15 @@ def edit_verdict(file_path):
                               "tool_input": {"file_path": file_path,
                                              "content": "x"}})
     return "deny" if out else "approve"
+
+
+def deny_reason(hook, payload, agent=AGENT):
+    """The refusal text, or "" when the hook approved."""
+    out, _ = _run(hook, payload, agent)
+    if not out:
+        return ""
+    return json.loads(out).get("hookSpecificOutput", {}).get(
+        "permissionDecisionReason", "")
 
 
 OUT_OF_ROOT = "/opt/definitely-not-a-configured-root/g1153338.txt"
@@ -310,28 +325,20 @@ class TestOutOfRootRefusal(unittest.TestCase):
                 self.assertEqual(bash_verdict(cmd), "approve")
 
     def test_exempt_sinks_are_approved(self):
-        """Device sinks and the system temp tree carry ~26pp of the measured
-        false-positive mass, so both stay exempt.
+        """Device sinks carry essentially all of the measured ~26pp
+        false-positive mass (`> /dev/null` ends nearly every wrapper call), so
+        they stay exempt.
 
-        The scratchpad case that used to sit in this list moved to
-        ``test_harness_scratchpad_write_is_denied`` below (g-115-8761). It was
-        justified here by a docstring calling the scratchpad "sanctioned",
-        which was true when written and was overridden on 2026-08-21 by
-        .claude/rules/no-scratchpad.md. The pin is not weakened — the temp tree
-        is still exempt and the four cases that carry the FP mass are
-        untouched; only the one case whose REQUIREMENT changed moved, and it
-        moved to an assertion rather than being deleted.
+        Two kinds of case left this list, each MOVED to an assertion rather
+        than deleted, because their REQUIREMENT changed: the scratchpad
+        (``test_harness_scratchpad_write_is_denied``, g-115-8761, after
+        no-scratchpad.md overrode its "sanctioned" status on 2026-08-21) and
+        the rest of system temp (``TestOneTempHome``, user directive
+        2026-11-09 — refused with the one home named instead).
         """
         for cmd in (
             "bash core/scripts/team-state-read.sh --json > /dev/null",
             "echo x >> /dev/null",
-            "echo x > /tmp/scratch-g1153338.json",
-            "echo x > /var/tmp/probe.txt",
-            # The framework's OWN temp artifacts must keep working: run-full-suite
-            # defaults its logs here precisely to keep them off the synced tree
-            # (). A bare-/tmp deny would refuse the remedy another
-            # guardrail prescribes — this is the case that bounds the carve-out.
-            "echo x > /tmp/ayoai-suite-run-alpha/chunk-00.log",
         ):
             with self.subTest(cmd=cmd):
                 self.assertEqual(bash_verdict(cmd), "approve")
@@ -341,7 +348,7 @@ class TestOutOfRootRefusal(unittest.TestCase):
 
         Before this, the Write tool refused the target and a Bash redirect to
         the byte-identical path was approved — not merely unreached, but
-        AFFIRMATIVELY approved by the /tmp write-exempt sink above. Every write
+        AFFIRMATIVELY approved by what was then a /tmp write-exempt sink. Every write
         verb extract_targets knows is covered, because the bypass is the shape
         the agent reaches for, not the one the test author imagines.
         """
@@ -490,15 +497,141 @@ class TestOutOfRootRefusal(unittest.TestCase):
                 self.assertEqual(bash_verdict(cmd), "deny")
 
 
+class TestOneTempHome(unittest.TestCase):
+    """One temp home (user directive 2026-11-09): session scratch lives ONLY in
+    agents/<agent>/temp/scratch/<SID>/. Both L1 hooks refuse the homes it
+    replaced and, in a bound session, an agent's own write into system temp,
+    each refusal naming the exact path to use, so one retry lands right.
+
+    Both directions are pinned (guard-6278): the one home, reads, quoted remote
+    commands, device sinks, and moving files OUT of a retired home must stay
+    approved, or the next agent to meet a false refusal disables the gate.
+    """
+    SID = "sid-test"
+
+    def _bash(self, cmd, agent=AGENT):
+        return deny_reason(BASH_HOOK, {"tool_name": "Bash", "session_id": self.SID,
+                                       "tool_input": {"command": cmd}}, agent)
+
+    def _edit(self, path, agent=AGENT):
+        return deny_reason(EDIT_HOOK, {"tool_name": "Write", "session_id": self.SID,
+                                       "tool_input": {"file_path": path,
+                                                      "content": "x"}}, agent)
+
+    def test_retired_homes_are_refused_naming_the_same_file_in_the_one_home(self):
+        pr = PROJECT_ROOT.as_posix()
+        own = f"agents/{AGENT}/temp/scratch/{self.SID}/"
+        for cmd, home in (
+            # The plural form keeps its own SID; the singular takes this session's.
+            (f"echo x > agents/{AGENT}/sessions/S1/scratch/a.log",
+             f"agents/{AGENT}/temp/scratch/S1/a.log"),
+            (f"echo x >> {pr}/agents/{AGENT}/sessions/S1/scratch/a.log",
+             f"agents/{AGENT}/temp/scratch/S1/a.log"),
+            (f"mkdir -p agents/{AGENT}/session/scratch", own),
+            (f"tee agents/{AGENT}/session/scratch/t.txt", own + "t.txt"),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIn(home, self._bash(cmd))
+        for path, home in (
+            (f"{pr}/agents/{AGENT}/sessions/S1/scratch/a.log",
+             f"agents/{AGENT}/temp/scratch/S1/a.log"),
+            (f"{pr}/agents/{AGENT}/session/scratch/a.log", own + "a.log"),
+        ):
+            with self.subTest(path=path):
+                self.assertIn(home, self._edit(path))
+
+    def test_retired_homes_are_refused_in_an_unbound_session_too(self):
+        """Like the scratchpad deny it needs only the path, so it runs before
+        agent resolution, below which an unbound session fails open."""
+        pr = PROJECT_ROOT.as_posix()
+        self.assertIn("agents/alpha/temp/scratch/S1/a.log",
+                      self._bash("echo x > agents/alpha/sessions/S1/scratch/a.log",
+                                 agent=None))
+        self.assertIn("agents/alpha/temp/scratch/S1/a.log",
+                      self._edit(f"{pr}/agents/alpha/sessions/S1/scratch/a.log",
+                                 agent=None))
+
+    def test_the_one_home_reads_and_moves_out_of_a_retired_home_are_approved(self):
+        for cmd in (
+            f"echo x > agents/{AGENT}/temp/scratch/{self.SID}/a.log",
+            f"mkdir -p agents/{AGENT}/temp/scratch/{self.SID}",
+            # Draining a retired home: only the DESTINATION is a write target.
+            f"mv -n agents/{AGENT}/sessions/S1/scratch/a.log "
+            f"agents/{AGENT}/temp/scratch/S1/",
+            f"cat agents/{AGENT}/session/scratch/old.log > /dev/null",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self._bash(cmd), "")
+        self.assertEqual(self._edit(
+            f"{PROJECT_ROOT.as_posix()}/agents/{AGENT}/temp/scratch/{self.SID}/a.log"), "")
+
+    @unittest.skipUnless(_conf_present(),
+                         "local-paths.conf absent — hooks fail open by design")
+    def test_system_temp_writes_are_refused_naming_the_one_home(self):
+        own = f"agents/{AGENT}/temp/scratch/{self.SID}/"
+        for cmd in (
+            "echo x > /tmp/scratch-g1153338.json",
+            "echo x > /var/tmp/probe.txt",
+            # Exempt until 2026-11-09 as the remedy for logging off the synced tree
+            # (). The runner still writes its own default log dir unseen
+            # by any hook; an agent's OWN redirect now goes to the one home, which
+            # never syncs either, so the remedy survives the refusal.
+            "echo x > /tmp/ayoai-suite-run-alpha/chunk-00.log",
+            "bash -c 'echo x > /tmp/y.txt'",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIn(own, self._bash(cmd))
+        self.assertIn(own, self._edit(
+            os.path.join(tempfile.gettempdir(), "zz-one-home-probe.txt")))
+
+    @unittest.skipUnless(_conf_present(),
+                         "local-paths.conf absent — hooks fail open by design")
+    def test_system_temp_stays_open_where_nothing_local_is_written(self):
+        for cmd in (
+            'bash world/scripts/efs-ssh.sh "echo x > /tmp/y"',  # remote: quoted span
+            "cat /tmp/x.log > /dev/null",                        # a read
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self._bash(cmd), "")
+        # Unbound: no agent, so no one home to name, and none is invented.
+        self.assertEqual(self._bash("echo x > /tmp/y.txt", agent=None), "")
+
+
 class TestPathRootsHelper(unittest.TestCase):
     """The shared module is the SSOT both hooks now import."""
 
     def test_exempt_sink_membership(self):
-        for p in ("/dev/null", "/dev/fd/2", "/proc/self/fd/1",
-                  "/tmp/x.json", "/tmp/claude-0/s/scratch/n.md", "/var/tmp/y"):
+        for p in ("/dev/null", "/dev/fd/2", "/proc/self/fd/1"):
             self.assertTrue(is_write_exempt_sink(p), p)
-        for p in ("/devious/x", "/tmpfoo/y", "/opt/other/z", "", "/"):
+        # System temp left this list 2026-11-09: refused (is_system_temp), not exempt.
+        for p in ("/devious/x", "/tmpfoo/y", "/opt/other/z", "", "/",
+                  "/tmp/x.json", "/tmp/claude-0/s/scratch/n.md", "/var/tmp/y"):
             self.assertFalse(is_write_exempt_sink(p), p)
+
+    def test_system_temp_membership(self):
+        for p in ("/tmp", "/tmp/x.json", "/var/tmp/y",
+                  os.path.join(tempfile.gettempdir(), "x.txt")):
+            self.assertTrue(is_system_temp(p), p)
+        for p in ("/tmpfoo/y", "/var/tmpx/y", "/opt/tmp/z", "", "/"):
+            self.assertFalse(is_system_temp(p), p)
+
+    def test_retired_scratch_redirect(self):
+        for src, want in (
+            ("agents/alpha/sessions/S1/scratch/a.log", "agents/alpha/temp/scratch/S1/a.log"),
+            ("agents/alpha/sessions/S1/scratch", "agents/alpha/temp/scratch/S1/"),
+            ("agents/alpha/session/scratch/sub/b.txt",
+             "agents/alpha/temp/scratch/SID9/sub/b.txt"),
+            ("/repo/agents/alpha/session/scratch", "/repo/agents/alpha/temp/scratch/SID9/"),
+        ):
+            self.assertEqual(retired_scratch_redirect(src, "SID9"), want, src)
+        self.assertEqual(retired_scratch_redirect("agents/a/session/scratch/x", None),
+                         "agents/a/temp/scratch/<SID>/x")
+        for p in ("agents/alpha/temp/scratch/S1/a.log",   # the one home itself
+                  "agents/alpha/sessions/S1/notes.md",     # session state, not scratch
+                  "agents/alpha/session/scratchpad/x",     # a sibling name
+                  "agents/alpha/sessionsX/S1/scratch/x",
+                  "xagents/alpha/session/scratch/x", "", None):
+            self.assertIsNone(retired_scratch_redirect(p, "SID9"), p)
 
     def test_multi_root_agent_write_path_splits(self):
         roots = compute_allowed_roots(

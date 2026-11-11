@@ -142,7 +142,7 @@ things, and no writer can repair that in place:
 | The new predicate counts | What to do |
 |---|---|
 | LOWER | Land the measuring code on every box before any box records (guard-6633). The first box to record sinks the shared floor and pins every un-upgraded peer at `regressed`. |
-| HIGHER | Start a NEW metric key in the same change, named for the predicate generation. It seeds on its first run and is MIN-merged only against readings of the same predicate; the old key stays as history. Re-seeding the SAME key holds only while no peer still carries the old entry; a peer that does merges it back to the lower baseline (`experience_orphan_traces` was re-seeded on 2026-09-15, its entry now starting at a `seeded` row of 422, and has held). A new key has no old entry to merge against. It has been used once on this file: `goal_field_distinct_keys` became `goal_field_undeclared_names` in g-115-8691 (commit 4784d47465, 2026-10-03). The new key seeded at 3 on 2026-10-03T10:11:25 and its 15 rows through 19:07:22 are one `seeded` and 14 `stable`; the old key stayed in the file, its last row at 10:54:55, until a reset dropped it in October; it is archived and was not restored, because nothing reads or writes it. |
+| HIGHER | Start a NEW metric key in the same change, named for the predicate generation. It seeds on its first run and is MIN-merged only against readings of the same predicate; the old key stays as history. Re-seeding the SAME key holds only while no peer still carries the old entry; a peer that does merges it back to the lower baseline (`experience_orphan_traces` was re-seeded on 2026-09-15, its entry now starting at a `seeded` row of 422, and has held). A new key has no old entry to merge against. It has been used twice on this file. First: `goal_field_distinct_keys` became `goal_field_undeclared_names` in g-115-8691 (commit 4784d47465, 2026-10-03). The new key seeded at 3 on 2026-10-03T10:11:25 and its 15 rows through 19:07:22 are one `seeded` and 14 `stable`; the old key stayed in the file, its last row at 10:54:55, until a reset dropped it in October; it is archived and was not restored, because nothing reads or writes it. Second: `human_blocked_goals` became `human_blocked_work_goals` in g-115-13265 (2026-11-09), when open owner questions were counted apart (reported as `owner_questions_open`, with no key of their own). Judge HIGHER against the STORED FLOOR, not against the last reading: the new predicate read 16 where the old one read 26, which looks LOWER, but the floor stored for the old key was 9, so the old key could only read `regressed` against a floor that cannot rise. The new key seeded at 16 on 2026-11-09T22:37:22 and read `stable` on the next run; the old key stays in the file with its floor of 9 and nothing on the new code writes it. |
 | DIFFERENT PER BOX for a reason other than drift (each box's checkout, an uncommitted edit) | Measure something every box computes identically (rb-6062). Otherwise the floor is the lowest reading any box ever took, from whatever tree it had. |
 
 ## Restoring keys a reset dropped
@@ -189,6 +189,18 @@ and a presence check on that key is false. Repair it in this order:
    the path (guard-7748), and the deletion record `world_delete.py` writes covers the world root alone, so a `meta/`
    removal has none. Re-count a day later (`ls "$META_PATH" | grep -c race-test-backup`); a non-zero count is a
    returned copy, and the archive already holds it.
+
+**Survival is a separate claim from repair.** Steps 5 and 6 prove the restore landed. They cannot prove it outlives the
+fleet's writes, because a write that read back clean can be undone later by a peer's stale copy (rb-3632). Measure
+survival by pre-registering it: after N days, read the store of record (`backend-cat.sh cat meta/audit-baselines.yaml`,
+not the mirror) and test that each restored key is a dict with `baseline` at or under its restored floor AND a history
+row carrying the `recorded_at` and hostname the recorder wrote on its first run after the restore. The fingerprint row
+is the load-bearing half: the floor alone passes a re-seed that lands at or under it, and the row does not. Add the
+ratchet's own `--dry-run --json` as a second, independent read. Measured once: the 2026-10-31 restore of
+`tree_unaccounted_files` and `tree_unlinked_files` held about 7 d 13 h across seven further readings from five hosts,
+none of them `seeded` (hypothesis `2026-10-31_restored-census-keys-keep-continuity-7d`, CONFIRMED at 0.55, g-115-13074).
+Not read: whether the writer that dropped the keys in October ran again inside that window (no new `*.race-test-backup.*`
+copy appeared, but a clean run deletes its own), so the one instance shows survival under ordinary fleet writes only.
 
 Never copy an archived file over the live one, and never copy it back into `meta/` under its stranded name.
 

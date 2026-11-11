@@ -44,8 +44,8 @@ entry point.
 
 **If a payload is too complex to inline** (rare — encoding records are
 almost always < 2 KB), the only sanctioned scratch home is
-`agents/<name>/sessions/<SID>/scratch/` (Phase 2.6 — see
-`.claude/rules/path-resolution.md` "L1 Cruft Prevention"). Two prohibitions:
+`agents/<name>/temp/scratch/<SID>/` (see
+`core/config/conventions/temp-store.md`). Two prohibitions:
 
 - **NEVER `PROJECT_ROOT/.scratch-encode-session/`** or any other
   invented top-level dir at the repo root. The L1 hook only governs
@@ -56,8 +56,8 @@ almost always < 2 KB), the only sanctioned scratch home is
   encodings landed successfully.
   **EXCEPT a receipted dir** — keep it, say so:
   `bash core/scripts/receipted-dir.sh <dir>` exits 0 keep, 1 delete, 2 keep.
-  Idle 24h, a session dir is moved aside, then deleted 7 days on, each
-  RECEIPT's size and sha256 logged (`session-state.md`). guard-6001.
+  Move a kept one to `agents/<name>/temp/` (its purge spares receipted
+  dirs); scratch idle 7 days is reclaimed (lane S, `temp-store.md`). guard-6001.
 
 The 2026-05-20 incident that motivated this policy: alpha session
 materialized 8 JSON payloads under `PROJECT_ROOT/.scratch-encode-session/`,
@@ -922,7 +922,7 @@ untracked file (`?? <name>` with no slash) matching session-temp shapes
 (temp*, tmp*, scratch*, list_*, *ground_truth*) — or any root file this
 session itself created — gets ONE Proposals entry naming the files, the
 sanctioned homes (`agents/<agent>/temp/` for lifecycle files,
-`agents/<agent>/sessions/<SID>/scratch/` for scratch —
+`agents/<agent>/temp/scratch/<SID>/` for scratch —
 `.claude/rules/no-scratchpad.md`), and the proposed move/delete. PROPOSE
 ONLY — never auto-delete (`archive-before-delete.md`; the user may want one
 kept).

@@ -133,6 +133,21 @@ L4 RECURRING HEALTH: overdue-by list from Phase 1. A stopped recurring has
    TWO distinct causes needing OPPOSITE fixes (guard-2004): cadence fiction
    (interval smaller than reality → widen, with the overdue evidence) vs
    execution wedge (goal broken → file Unblock, do NOT widen to hide it).
+   Classify from the goal record itself (guard-4732, guard-5039): average
+   achieved gap = (lastAchievedAt - created_at) / achievedCount; fiction =
+   that gap ÷ interval_hours; stale = hours since lastAchievedAt ÷ that gap.
+   Never from experience-read, a sparse per-agent archive (guard-4732: pruned
+   by archive-sweep; measured 2026-11-09: 8 records across all five agents
+   against achievedCount 64, newest 76 days behind lastAchievedAt). A
+   delegate brief for this lane names those goal fields as its evidence.
+   Before any widen, apply the guard-4035 sign test (declared vs the average
+   gap) and rule out what mimics fiction: STARVATION (a goal buried in its
+   routed agent's selector shows the starved rate, rb-12375; a rank alone
+   does not predict pickup either way, guard-3746, so confirm against the
+   fleet's measured closes), the drain lane's admission multiple (a
+   streak-break median of 5.5-6.6x declared moves with the interval,
+   guard-7369) and candidacy loss (raising interval_hours drops the goal
+   from the candidate list until it elapses, guard-3426).
 
 L5 RECLAIM ROUTED WORK (.claude/rules/reclaim-routed-work.md — both axes:
    premise AND rule):
@@ -191,7 +206,7 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
      re-query the REAL id via --title-contains (never parse ids out of
      echoed descriptions). After routing writes, read back intended_agent.
   4. Ledger EVERY write (OK/FAIL + note) to a JSONL in the session scratch
-     dir (agents/<agent>/sessions/<SID>/scratch/). Retry lock-contention
+     dir (agents/<agent>/temp/scratch/<SID>/). Retry lock-contention
      FAILs once; document unresolved FAILs in the plan.
   5. Every closure's outcome_note names where the work lives now, is
      written in the SAME apply step as the status change, and is read back

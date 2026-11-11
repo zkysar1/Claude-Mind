@@ -334,7 +334,10 @@ GATES = {
             ("touch /tmp/claude-0/p/s/scratchpad/y", True),
             ("echo hi\n> /tmp/claude-0/p/s/scratchpad/z", True),
             ("echo x\u00a0> /tmp/claude-0/p/s/scratchpad/x", True),
-            ("echo x > /tmp/ok.txt", False),
+            # A redirect that reaches the body and is approved bound or unbound. Not
+            # /tmp: a bound agent's own /tmp write is refused since 2026-11-09, and
+            # the body here runs without PROJECT_ROOT, so it never sees the binding.
+            ("echo x > /dev/null", False),
             ("ls -la", False),
             ("git log --oneline", False),
         ],

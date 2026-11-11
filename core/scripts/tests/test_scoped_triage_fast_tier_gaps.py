@@ -155,6 +155,7 @@ def test_with_no_agents_parent_dir_nothing_is_taken_for_the_loops_state(repo, mo
 def _owned_by_everyone():
     class _Rfs:
         _UNSEARCHED_STATUSES = []
+        OWNER_NOT_SELECTABLE = {}
 
         def _read_open_queues(self, root):
             return [[{"goal_id": "g-1"}]], []

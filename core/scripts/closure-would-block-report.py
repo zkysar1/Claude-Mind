@@ -20,9 +20,14 @@ How to read it:
                reopen foreign goals by design) and unattributed (no claim session on
                the record) are listed so the exclusion is visible, never silent.
   gated        The close has a closure-evidence-gate firing for the same goal in the
-               hours before it, so the real gate judged it. UNGATED closes are the
-               ones nothing judged, and the rate that matters is would-block among
-               them.
+               hours before it that JUDGED it (decision pass, block or override).
+               UNGATED closes are the ones nothing judged, and the rate that matters
+               is would-block among them. A `noop` firing (nothing to evidence: a
+               recurring goal, which closes through complete-by, or a goal with no
+               verification outcomes) or a `fail_open` firing (the gate faulted and
+               the close proceeded) judged nothing, so it does not gate the close; the
+               report keeps it as its own field (gated_sanity.unjudged_by), never
+               folded into the judged count (guard-4178).
   would-block  The structural half of the closure-evidence verdict only (a table
                exists, every outcome has a row, MET carries a value, NOT MET names a
                carrier). A LOWER BOUND on what the full gate would refuse.
@@ -57,6 +62,12 @@ from _gate_log import firings_paths  # noqa: E402
 
 LEDGER_ID = "closure-would-block"
 REAL_GATE_ID = "closure-evidence-gate"
+
+# Decisions the real gate STORES when it judged NOTHING (): closure_evidence.evaluate returns
+# "noop" for a recurring goal or a goal with no verification outcomes, and the gate emits
+# "error" when it faulted and failed open, which _gate_log coerces to "fail_open" (it is not
+# a valid decision). A firing with one of these does not gate a close.
+NOT_A_JUDGMENT = ("noop", "fail_open")
 
 # The real gate runs before the status write, and a close that runs the domain suite
 # between them can take a while; the join looks this far back for the gate's firing.
@@ -149,13 +160,17 @@ def build_report(rows, *, window_start, now, malformed=0):
         if ex.get("event") != "close" or r["_ts"] < window_start:
             continue
         h, ts = r.get("payload_hash"), r["_ts"]
-        real = [(t, d) for t, d in gate_by_hash.get(h, []) if timedelta(0) <= ts - t <= GATE_LOOKBACK]
+        firings = sorted(((t, d) for t, d in gate_by_hash.get(h, []) if timedelta(0) <= ts - t <= GATE_LOOKBACK),
+                         key=lambda td: td[0])
+        real = [(t, d) for t, d in firings if d not in NOT_A_JUDGMENT]
         stamp = sorted((t, c) for t, c in stamps_by_hash.get(h, []) if timedelta(0) <= t - ts <= STAMP_WINDOW)
         closes.append({
             "closure_path": ex.get("closure_path") or "?",
             "population": ex.get("population") or "?",
             "gated": bool(real),
-            "real_decision": sorted(real)[-1][1] if real else None,
+            "real_decision": real[-1][1] if real else None,
+            "unjudged_by": None if real else (firings[-1][1] if firings else "no_firing"),
+            "note_chars": ex.get("note_chars"),
             "would_block": bool(ex.get("would_block")),
             "no_table": bool(ex.get("no_table")),
             "has_outcomes": bool(ex.get("has_outcomes")),
@@ -194,7 +209,10 @@ def build_report(rows, *, window_start, now, malformed=0):
         "holder": _rates(overall),
         "gated_sanity": {
             "gated_would_block": overall["would_block_gated"],
+            "gated_would_block_empty_note": sum(
+                1 for c in holder if c["gated"] and c["would_block"] and c["note_chars"] == 0),
             "real_decisions": dict(Counter(c["real_decision"] for c in holder if c["gated"])),
+            "unjudged_by": dict(Counter(c["unjudged_by"] for c in holder if not c["gated"])),
         },
         **groups,
     }
@@ -213,16 +231,19 @@ def render_text(rep):
            "POPULATION (only holder counts toward a rate; the rest is listed, not hidden):"]
     for k, n in rep["populations"].items():
         out.append(f"  {k:<28} {n:>6}")
-    h = rep["holder"]
+    h, san = rep["holder"], rep["gated_sanity"]
+    unjudged = ", ".join(f"{k} {n}" for k, n in sorted(san["unjudged_by"].items())) or "none"
     out += ["",
             "HOLDER CLOSES: %d | judged by the real gate: %d | UNGATED: %d (%d carry verification outcomes)"
             % (h["closes"], h["gated"], h["ungated"], h["ungated_with_outcomes"]),
+            "  UNGATED = nothing judged the close; the gate's own firing was: %s" % unjudged,
             "  would-block among ungated: %d = %s of ungated, %s of ungated-with-outcomes "
             "(the figure comparable to the 73%% fear); %d of them had NO table at all"
             % (h["would_block_ungated"], _fmt_rate(h["rate_ungated"]).strip(),
                _fmt_rate(h["rate_ungated_with_outcomes"]).strip(), h["no_table_ungated"]),
-            "  sanity: gated closes the structural verdict would refuse: %d (expected ~0; a --summary-only "
-            "close lands its note after the status write)" % rep["gated_sanity"]["gated_would_block"],
+            "  sanity: judged closes the structural verdict would refuse: %d (expected ~0); %d of them had an "
+            "empty outcome_note at the status write (a --summary-only close lands its note after it)"
+            % (san["gated_would_block"], san["gated_would_block_empty_note"]),
             ""]
     for title, key in (("BY PATH", "by_path"), ("BY OUTCOME CLASS", "by_outcome_class"),
                        ("BY VERIFICATION", "by_has_outcomes"), ("BY CLOSER ROLE", "by_closer_role"),

@@ -559,7 +559,10 @@ cleanup_stray_dirs() {
   if [ "$#" -gt 3 ]; then
     shift 3
     for _n in "$@"; do
-      case "$_n" in ''|.|..|drained|*/*) continue ;; esac
+      # drained/ and scratch/ are framework-owned (temp_decisions.MANAGED_DIRS,
+      # guard-130 twin): scratch/ entries are deleted only by housekeeping-tick's
+      # scratch lane, by age, never by a review decision.
+      case "$_n" in ''|.|..|drained|scratch|*/*) continue ;; esac
       list="${list}${temp_dir}/${_n}"$'\n'
     done
   fi

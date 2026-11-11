@@ -17,6 +17,7 @@ tool call.
 """
 
 import os
+import re
 
 # --- Write-exempt sinks (measured carve-out, ) --------------------
 #
@@ -27,18 +28,18 @@ import os
 #   /dev   — device / pseudo-file sinks (`> /dev/null`, `/dev/stderr`,
 #            `/dev/fd/N`). Nothing is created; nothing persists.
 #   /proc  — procfs control writes. Same reasoning.
-#   /tmp, /var/tmp — the system temp tree. NOTE the scratchpad carve-out
-#            below: this exemption covers the temp tree EXCEPT the Claude Code
-#            session scratchpad, which is denied by is_harness_scratchpad().
-#            This clause used to read that the temp tree "CONTAINS the Claude
-#            Code session scratchpad (/tmp/claude-*/…) that CLAUDE.md
-#            explicitly sanctions for temporary files" — that was true when
-#            written and was invalidated on 2026-08-21 by
-#            .claude/rules/no-scratchpad.md, which OVERRIDES the harness
-#            instruction (the scratchpad is invisible to every other agent and
-#            to the citation/drain/receipt/encoding machinery). The exemption
-#            outlived its own rationale, which is the defect class 
-#            was filed about: a stale claim about a safety layer.
+#
+# /tmp and /var/tmp WERE on this list until 2026-11-09. One temp home (user
+# directive that day): an agent's own file in system temp is invisible to every
+# other agent and to the framework's cleanup, and a Git Bash /tmp path does not
+# resolve the same way twice (guard-750). Its reason for being exempt, keeping
+# runner logs off the fleet-synced tree (), is met by the one home,
+# agents/<agent>/temp/scratch/<SID>/, which never syncs. So an agent's literal
+# write there is now refused with that redirect (SYSTEM_TEMP_PREFIXES below);
+# temp files a tool makes for itself (pytest, mktemp inside a script,
+# run-full-suite's own log dir) never pass through a hook and are unaffected.
+# The scratchpad carve-out below () predates this and still runs
+# first, so a scratchpad write keeps its own, more specific refusal.
 #
 # MEASURED, not assumed. Over 11,559 real Bash tool calls drawn from two
 # independent sessions, the per-call false-positive rate of the refusal is:
@@ -57,7 +58,9 @@ import os
 # because nearly every wrapper invocation in the loop ends in some form of
 # `> /dev/null`. An allowlist built from the pre-mortem alone would have been
 # measured at ~26% and the whole approach abandoned as unworkable.
-WRITE_EXEMPT_PREFIXES = ("/dev", "/proc", "/tmp", "/var/tmp")
+WRITE_EXEMPT_PREFIXES = ("/dev", "/proc")
+#: The system temp tree; see is_system_temp. Refused, not exempt, since 2026-11-09.
+SYSTEM_TEMP_PREFIXES = ("/tmp", "/var/tmp")
 
 # --- Harness-scratchpad carve-out () -------------------------------
 # ONE predicate, shared by BOTH L1 hooks. path-resolution-hook.py (Write/Edit/
@@ -69,14 +72,14 @@ WRITE_EXEMPT_PREFIXES = ("/dev", "/proc", "/tmp", "/var/tmp")
 # THE CARVE-OUT IS NEARLY FREE, and this file's own measurement says so. The
 # WRITE_EXEMPT table above shows /tmp + /var/tmp account for 0.484pp of the
 # false-positive rate while /dev carries essentially all of it, so denying a
-# narrow subtree of /tmp costs a small fraction of that half-point. The temp
-# tree stays exempt; only the scratchpad is denied.
+# narrow subtree of /tmp costs a small fraction of that half-point. (The rest of
+# the temp tree stayed exempt until 2026-11-09; the same half-point is why
+# refusing it too was affordable.)
 #
-# DO NOT widen these prefixes to bare "/tmp". The framework deliberately puts
-# its own artifacts in the system temp tree — run-full-suite.sh defaults its
-# logs to <tmpdir>/ayoai-suite-run-<agent> precisely to keep them OFF the
-# fleet-synced tree () — and a bare-/tmp deny would refuse the
-# remedy another guardrail prescribes.
+# Keep these prefixes narrow even now that system temp is refused too (see
+# is_system_temp): the scratchpad's refusal names a different reason, and an
+# unbound session gets only this one, because system temp is refused only where
+# an agent's one home exists to redirect to.
 HARNESS_SCRATCHPAD_PREFIXES = (
     "/tmp/claude/",
     "/tmp/claude-",
@@ -128,14 +131,15 @@ def is_harness_scratchpad(target):
     return bool(td) and (sp.startswith(td + "/") or sp.startswith(td + "-"))
 
 
-def scratchpad_deny_reason(surface, path):
+def scratchpad_deny_reason(surface, path, home=None):
     """The refusal text for a scratchpad write, shared by both L1 hooks.
 
     The routing advice must be IDENTICAL whichever door the agent came through
     (Write/Edit vs a Bash redirect) — an agent that learns the sanctioned homes
     from one refusal should not meet different wording at the other. `surface`
     names the door only, so the diagnosis stays specific while the remedy stays
-    the same.
+    the same. `home` is this session's one scratch home when the caller could
+    resolve it (scratch_home_for).
     """
     return (
         f"Path-resolution hook (L1) blocked {surface} to:\n"
@@ -146,9 +150,98 @@ def scratchpad_deny_reason(surface, path):
         f"use it (see .claude/rules/no-scratchpad.md), the same way it "
         f"does not use platform auto-memory.\n"
         f"Route instead:\n"
-        f"  - session-scoped scratch -> agents/<agent>/sessions/<SID>/scratch/\n"
+        f"  - session scratch -> {home or 'agents/<agent>/temp/scratch/<SID>/'}\n"
         f"  - working files / evidence with a lifecycle -> agents/<agent>/temp/\n"
         f"  - knowledge worth keeping -> the tree / reasoning bank, not a temp file"
+    )
+
+
+# --- One temp home (user directive 2026-11-09) --------------------------------
+# Session scratch has ONE home, agents/<agent>/temp/scratch/<SID>/: machine-local
+# (owncloud_sync never syncs it) and swept by housekeeping-tick lane S, which
+# archives an entry a durable store cites before deleting it. Both L1 hooks
+# refuse the homes it replaced, and an agent's own write into system temp, with
+# the path to use instead, so the agent retries once and never has to think
+# about where scratch goes. SSOT: core/config/conventions/temp-store.md.
+
+# <agent>/sessions/<SID>/scratch and <agent>/session/scratch, relative or
+# absolute. Group 2 is the agent dir, group 3 the SID of the plural form.
+_RETIRED_SCRATCH_RE = re.compile(
+    r"(^|/)(agents/[^/]+)/(?:sessions/([^/]+)/scratch|session/scratch)(/|$)",
+    re.IGNORECASE)
+
+
+def scratch_home(agent, sid):
+    """The one session-scratch home, relative to PROJECT_ROOT."""
+    return f"agents/{agent or '<agent>'}/temp/scratch/{sid or '<SID>'}/"
+
+
+def scratch_home_for(sid, project_root=None):
+    """scratch_home for this session, for a refusal message: the agent from
+    $MIND_AGENT, else from the session's binding. Placeholders where unknown.
+    Called only on a deny path, so the binding read costs nothing on approval.
+    Never raises."""
+    agent = os.environ.get("MIND_AGENT", "")
+    if not agent and sid:
+        try:
+            from pathlib import Path
+            from _resolve_agent_from_sid import resolve
+            root = project_root or os.environ.get("PROJECT_ROOT", "")
+            agent = resolve(sid, Path(root)) if root else ""
+        except Exception:
+            agent = ""
+    return scratch_home(agent, sid)
+
+
+def retired_scratch_redirect(target, sid=None):
+    """For a write into a retired session-scratch home, the same file rebased into
+    the one home; None for any other path. sessions/<X>/scratch/<rest> keeps its
+    own <X>; session/scratch/<rest> takes this session's `sid`."""
+    t = norm_path(target or "")
+    m = _RETIRED_SCRATCH_RE.search(t)
+    if not m:
+        return None
+    own = m.group(3) or sid or "<SID>"
+    rest = t[m.end() - len(m.group(4)):]
+    return f"{t[:m.start(2)]}{m.group(2)}/temp/scratch/{own}{rest or '/'}"
+
+
+def is_system_temp(target):
+    """True if `target` is in the system temp tree: /tmp, /var/tmp, or this OS's
+    temp dir (on Windows, what Git Bash's /tmp maps to). Fail-safe False."""
+    t = norm_path(target or "").lower()
+    if not t:
+        return False
+    roots = list(SYSTEM_TEMP_PREFIXES)
+    try:
+        import tempfile
+        roots.append(norm_path(tempfile.gettempdir()).lower())
+    except Exception:
+        pass
+    return any(r and (t == r or t.startswith(r + "/")) for r in roots)
+
+
+def one_home_deny_reason(surface, path, home, kind):
+    """The refusal text for a write the one-temp-home rule moves, shared by both
+    L1 hooks. `kind` is "retired" (an old session-scratch home) or "system-temp".
+    `home` is the exact path to write to instead."""
+    why = {
+        "retired": "This is a retired session-scratch home.",
+        "system-temp": ("An agent's own file in system temp is invisible to every "
+                        "other agent and to the framework's cleanup, and a Bash /tmp "
+                        "path does not resolve the same way twice (guard-750)."),
+    }.get(kind, "")
+    return (
+        f"Path-resolution hook (L1) blocked {surface} to:\n"
+        f"  {path}\n"
+        f"{why} Session scratch has ONE home (user directive 2026-11-09):\n"
+        f"  {home}\n"
+        f"Write there instead (in Bash, `mkdir -p` its directory first). It is "
+        f"machine-local and never synced, so a "
+        f"long-running job can log there (guard-5206); housekeeping-tick sweeps "
+        f"what sits untouched for 7 days, archiving anything a durable store cites "
+        f"first. Temp files a tool makes for itself (pytest, mktemp inside a "
+        f"script) are unaffected. See core/config/conventions/temp-store.md."
     )
 
 
@@ -308,7 +401,7 @@ def cross_agent_advisory(surface, path, agent, other, sid, agent_dir):
         f"  {path}\n"
         f"If '{other}' came from a summary or from something you read, your identity "
         f"has drifted: re-read your binding and write under your own directory, "
-        f"{agent_dir} (session scratch: its sessions/<SID>/scratch/). Reach another "
+        f"{agent_dir} (session scratch: its temp/scratch/<SID>/). Reach another "
         f"agent through the board or team-state, never through its files.\n"
         f"ADVISORY ONLY: the write is not blocked."
     )

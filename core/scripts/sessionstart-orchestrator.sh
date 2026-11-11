@@ -194,7 +194,17 @@ _ss_maintenance() {
       # detached worker files goals through the subagent write guard. Its `_add_goal`
       # marks only that one call from this id (; subagent-write-census.md).
       _hk_sid="$(printf '%s' "$STDIN_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null || true)"
-      env ${_hk_sid:+"HK_FILER_SID=$_hk_sid"} python3 "$_hk" --tick --source session-start
+      # MIND_AGENT from this session's binding (Step 2.9's resolver): without it
+      # every session-start tick ran unbound, so its per-agent lanes (A, the temp
+      # purge; S, the scratch sweep) never ran on an assistant box. Never
+      # MIND_SID: that would mark every write of the run as a subagent's, and
+      # the subagent write guard keys on it ().
+      _hk_res="$SCRIPT_DIR/_resolve_agent_from_sid.py"
+      command -v cygpath >/dev/null 2>&1 && _hk_res="$(cygpath -w "$_hk_res" 2>/dev/null || echo "$_hk_res")"
+      _hk_agent=""
+      [ -n "$_hk_sid" ] && _hk_agent="$(python3 "$_hk_res" "$_hk_sid" 2>/dev/null | tr -d '\r' || true)"
+      env ${_hk_sid:+"HK_FILER_SID=$_hk_sid"} ${_hk_agent:+"MIND_AGENT=$_hk_agent"} \
+          python3 "$_hk" --tick --source session-start
     ) >/dev/null 2>&1 || true
     _ss_mark 2.7
 

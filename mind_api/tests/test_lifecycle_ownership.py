@@ -238,6 +238,15 @@ def test_publish_records_this_host(project_root):
     assert lifecycle.foreign_host_hold(project_root) is None   # our own marker holds nothing
 
 
+def test_publish_writes_no_carriage_return(project_root):
+    """Path.write_text writes CR LF on Windows, and _hook_eval.sh refuses a port with a CR on it ()."""
+    lifecycle.write_pid_and_port_atomic(project_root, os.getpid(), 54321, parent_pid=4242)
+
+    assert lifecycle.port_file(project_root).read_bytes() == b"54321\n"
+    for f in _all_four(project_root):
+        assert b"\r" not in f.read_bytes(), f.name
+
+
 def test_clear_preserves_a_live_peer_hosts_files(project_root):
     """THE REGRESSION: the peer's pid reads dead here, and its files must still survive."""
     _publish_as(project_root, PEER_HOST, age_seconds=5)

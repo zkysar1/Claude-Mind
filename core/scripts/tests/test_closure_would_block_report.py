@@ -46,14 +46,17 @@ def _h(goal_id):
 
 def close_row(at, goal_id, *, path="update_goal", population="holder", would_block=False,
               no_table=False, has_outcomes=True, recurring=False, role="", hypothesis=False,
-              origin_kind=""):
-    return {"schema_version": 1, "ts": iso(at), "gate_id": "closure-would-block",
-            "decision": "pass", "payload_hash": _h(goal_id),
-            "extra": {"event": "close", "closure_path": path, "population": population,
-                      "would_block": would_block, "no_table": no_table,
-                      "has_outcomes": has_outcomes, "recurring": recurring,
-                      "closer_role": role, "hypothesis_goal": hypothesis,
-                      "origin_kind": origin_kind}}
+              origin_kind="", note_chars=None):
+    row = {"schema_version": 1, "ts": iso(at), "gate_id": "closure-would-block",
+           "decision": "pass", "payload_hash": _h(goal_id),
+           "extra": {"event": "close", "closure_path": path, "population": population,
+                     "would_block": would_block, "no_table": no_table,
+                     "has_outcomes": has_outcomes, "recurring": recurring,
+                     "closer_role": role, "hypothesis_goal": hypothesis,
+                     "origin_kind": origin_kind}}
+    if note_chars is not None:
+        row["extra"]["note_chars"] = note_chars
+    return row
 
 
 def gate_row(at, goal_id, decision="pass"):
@@ -142,6 +145,57 @@ def test_the_gate_join_is_bounded_in_time_and_in_direction(tmp_path, gate_offset
 def test_a_gate_firing_for_another_goal_does_not_gate_this_close(tmp_path):
     rep = report(tmp_path, gate_row(T - timedelta(minutes=5), "g-004-99"), close_row(T, "g-004-02"))
     assert rep["holder"]["gated"] == 0
+
+
+# ── a firing that judged nothing does not gate the close (guard-4178) ────────
+
+@pytest.mark.parametrize("decision, judged", [
+    ("pass", True), ("block", True), ("override", True),
+    ("noop", False), ("fail_open", False),      # nothing to evidence / the gate faulted open
+])
+def test_only_a_firing_that_judged_the_close_gates_it(tmp_path, decision, judged):
+    rep = report(tmp_path, gate_row(T - timedelta(minutes=5), "g-014-01", decision),
+                 close_row(T, "g-014-01", would_block=True, no_table=True))
+    h = rep["holder"]
+    assert (h["gated"], h["ungated"]) == ((1, 0) if judged else (0, 1))
+    assert h["would_block_ungated"] == (0 if judged else 1)
+
+
+def test_a_recurring_close_the_gate_noopped_on_is_in_the_ungated_rate(tmp_path):
+    """The real gate no-ops every recurring close (it closes through complete-by), so a firing
+    exists and nothing was judged (g-115-5159). Measured 2026-11-08 with this report, --days 30
+    (g-115-5159): 512 of 988 holder closes. Counting them as judged put the headline UNGATED
+    count at 1 while 138 of the 437 unjudged closes with outcomes would have been refused."""
+    rows = []
+    for i in (1, 2, 3):
+        rows += [gate_row(T - timedelta(minutes=2), f"g-015-0{i}", "noop"),
+                 close_row(T, f"g-015-0{i}", path="complete_by", recurring=True,
+                           would_block=(i != 3), no_table=(i != 3))]
+    rows += [gate_row(T - timedelta(minutes=2), "g-015-04", "pass"), close_row(T, "g-015-04"),
+             close_row(T, "g-015-05", has_outcomes=False)]                 # no firing at all
+    rep = report(tmp_path, *rows)
+    h = rep["holder"]
+    assert (h["closes"], h["gated"], h["ungated"], h["ungated_with_outcomes"]) == (5, 1, 4, 3)
+    assert h["would_block_ungated"] == 2 and h["rate_ungated_with_outcomes"] == round(2 / 3, 3)
+    assert rep["by_path"]["complete_by"]["gated"] == 0
+    # guard-4178: the not-applicable outcome is its own field, never folded into the judged count.
+    san = rep["gated_sanity"]
+    assert san["unjudged_by"] == {"noop": 3, "no_firing": 1}
+    assert san["real_decisions"] == {"pass": 1}
+
+
+def test_the_empty_note_skew_is_split_out_of_the_judged_would_block(tmp_path):
+    rep = report(
+        tmp_path,
+        gate_row(T - timedelta(minutes=2), "g-017-01"),
+        close_row(T, "g-017-01", would_block=True, no_table=True, note_chars=0),      # the note lands later
+        gate_row(T - timedelta(minutes=2), "g-017-02"),
+        close_row(T, "g-017-02", would_block=True, no_table=False, note_chars=900),   # a real table defect
+        gate_row(T - timedelta(minutes=2), "g-017-03"),
+        close_row(T, "g-017-03", would_block=True, no_table=True))                   # an older row, no note_chars
+    san = rep["gated_sanity"]
+    assert san["gated_would_block"] == 3
+    assert san["gated_would_block_empty_note"] == 1, "a row that never recorded note_chars is unknown, not empty"
 
 
 # ── outcome_class and the other dimensions ───────────────────────────────────
@@ -244,6 +298,16 @@ def test_json_output_carries_the_same_numbers_as_the_text(tmp_path, capsys):
     assert "HOLDER CLOSES: 2" in text and "UNGATED: 2" in text
 
 
+def test_the_text_says_what_ungated_is_made_of(tmp_path, capsys):
+    meta = write_meta(tmp_path, gate_row(T - timedelta(minutes=2), "g-018-01", "noop"),
+                      close_row(T, "g-018-01", path="complete_by", recurring=True,
+                                would_block=True, no_table=True, note_chars=0))
+    assert rpt.main(["--meta-dir", str(meta), "--now", iso(NOW)]) == 0
+    text = capsys.readouterr().out
+    assert "UNGATED: 1" in text and "the gate's own firing was: noop 1" in text
+    assert "sanity: judged closes the structural verdict would refuse: 0" in text
+
+
 # ── the join key is a contract with the real gate ────────────────────────────
 
 def test_the_real_gate_logs_the_payload_shape_the_join_hashes():
@@ -253,6 +317,25 @@ def test_the_real_gate_logs_the_payload_shape_the_join_hashes():
     assert 'payload={"goal_id": goal_id}' in src
     assert rpt.REAL_GATE_ID == "closure-evidence-gate"
     assert _h("g-000-00") == _gate_log._hash_payload({"goal_id": "g-000-00"})
+
+
+def test_the_gate_still_calls_nothing_to_evidence_a_noop():
+    """NOT_A_JUDGMENT rests on the gate's decision vocabulary. If evaluate() renames "noop",
+    every recurring close would read as judged again and the ungated rate would silently collapse."""
+    src = (CORE_SCRIPTS / "gates" / "closure_evidence.py").read_text(encoding="utf-8")
+    assert src.count('"decision": "noop"') >= 2      # a recurring goal, and no verification outcomes
+    assert "noop" in rpt.NOT_A_JUDGMENT
+
+
+def test_not_a_judgment_names_only_decisions_the_store_can_hold():
+    """The store holds _gate_log's vocabulary, not the words a gate emits: the gate's own "error"
+    is not a valid decision, so _gate_log stores it as "fail_open". A member the store can never
+    hold gates nothing, and the live store read 92 fail_open firings in 30 days (g-115-5159,
+    2026-11-08)."""
+    assert set(rpt.NOT_A_JUDGMENT) <= set(_gate_log._VALID_DECISIONS)
+    assert "error" not in _gate_log._VALID_DECISIONS and "fail_open" in rpt.NOT_A_JUDGMENT
+    gate = (CORE_SCRIPTS / "closure-evidence-gate.py").read_text(encoding="utf-8")
+    assert '_emit("error"' in gate, "the gate still emits error, which is what lands as fail_open"
 
 
 def test_the_daemon_logs_the_same_payload_shape():

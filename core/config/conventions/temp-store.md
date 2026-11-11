@@ -38,7 +38,7 @@ used to scatter across `reports/` and ad-hoc locations.
   (its "Backend delete-propagation" block), which `delete_object()`s each key. The
   flag reads its paths ONLY from stdin and refuses (rc 2, usage message) a
   terminal, an empty feed, or one silent past `PURGE_PROPAGATE_STDIN_TIMEOUT_S`
-  (default 10s) rather than blocking (g-374-44). Three properties worth knowing
+  (default 10s) rather than blocking (g-374-44). Four properties worth knowing
   before relying on it:
   (a) it is **ownership-gated** — a non-owner box refuses every key, so the S3
   half of a purge is an owner-box act, which is also where residue accumulates;
@@ -55,7 +55,14 @@ used to scatter across `reports/` and ad-hoc locations.
   survived and a re-run cannot repair them;
   (c) it is **not retroactive** — the historical backlog is untouched by design
   and is owned separately by g-115-6229, so a still-growing prefix count is
-  expected and is not evidence the fix failed.
+  expected and is not evidence the fix failed;
+  (d) its counters are **head-gated** — `delete_object()` heads each key and
+  returns False for one that is absent, so `deleted` counts only names that were
+  current store objects when removed and `already_absent` counts names already
+  gone. `deleted == requested` with `already_absent == 0` is therefore a
+  before-measurement that every name was live, and no before-list is needed for
+  that reading. A `--dry-run`'s `would_delete` has no existence check: it is a
+  request count and says nothing about liveness (g-115-14365).
   Verified on the owner box by HEAD on a specific key (alpha,
   2026-08-15): present after push → **still present after a local `rm`** (the
   defect, reproduced) → absent after propagate; with `--dry-run` correctly
@@ -80,33 +87,45 @@ script goes to a scripts folder, data worth keeping goes to a receipted
 archive, and the rest is discarded. Nothing in `temp/` is meant to live there
 permanently.
 
-## temp/ vs session/scratch/
+## temp/ and temp/scratch/ — the one temp home (user directive 2026-11-09)
 
-| Property | `temp/` | `session/scratch/` |
+An agent has ONE place for temporary files, `agents/<agent>/temp/`, holding two
+kinds of content:
+
+| Property | `temp/` (top level) | `temp/scratch/<SID>/` |
 |---|---|---|
-| Path | `agents/<agent>/temp/` | `agents/<agent>/session/scratch/` |
-| Scope | Agent-wide (not per-session) | Per-session |
-| Lifetime | Preserved until a review decides it (`/drain-temp`) | Wiped on `/start --recover` and recovery-gate auto-recovery |
-| Recovery | preserve (a recorded review decision is the only deletion path) | clear (`session-manifest.yaml recovery_action: clear`) |
-| Content | Working documents with reuse value that DRAIN to the tree: analyses, briefings, audits, design docs, snapshots | IO buffers with no reuse value: probe dumps, JSON staging, one-shot work files |
+| Content | Working documents with reuse value that DRAIN to the tree: analyses, briefings, audits, design docs, snapshots | Session scratch with no reuse value: probe dumps, redirect targets, JSON staging, suite logs, one-shot work files |
+| Scope | Agent-wide | One session (`$MIND_SID`) |
+| Lifetime | Until a review decides it (`/drain-temp`; § The decision log) | Until housekeeping-tick lane S reclaims it: untouched for 7 days and held by no running process (below) |
 | Drain target | Knowledge tree / reasoning bank / guardrails / experience; scripts to `world/scripts/` or `core/scripts/`; a receipted archive | Nowhere — ephemeral by definition |
-| Git | Gitignored — all of `temp/` except `.gitkeep` (g-115-1765); durability via S3 sync | Gitignored (`**/session/`) |
-| Cross-machine | Synced to S3 — survives an agent moving boxes | `sync_tier: machine_local` — **never leaves this box**; an agent that moves machines loses it outright |
+| Sync | Synced to S3, pull opt-in (above) | **Machine-local**: `owncloud_sync` never pushes or pulls it, so a long-running writer can log there safely (guard-5206) |
+| Git | Gitignored (`agents/*/temp/*`, g-115-1765) | Gitignored (the same rule) |
 
-**Decision rule**: if the content might be worth encoding into the
-knowledge tree later, write to `temp/`. If it is a throwaway IO buffer
-consumed within the current step, write to `session/scratch/`.
+In a Bash call the path is `agents/$MIND_AGENT/temp/scratch/$MIND_SID/`; both
+variables are injected into every agent Bash call. `mkdir -p` it before the
+first write.
 
-**Two traps in the `Lifetime` and `Cross-machine` rows above** (g-335-941):
+**Decision rule**: if the content might be worth encoding into the knowledge
+tree later, write it to `temp/`. If it is consumed within the session, write
+it to `temp/scratch/<SID>/`.
 
-1. `session/` (SINGULAR) is not `sessions/` (PLURAL). The 24h mtime TTL people
-   remember belongs to `cleanup-stale-bindings.sh`, which sweeps
-   `agents/<name>/sessions/<SID>/` — the per-session dirs. `session/scratch/`
-   is swept by a different mechanism entirely. Misreading the two costs you the
-   wrong mental model of when your file dies.
-2. Scratch's clear is an **EVENT, not a timer** — every `/start --recover` and
-   every recovery-gate auto-recovery. There is no deadline you can plan around,
-   which is sharper than a TTL, not softer.
+### The homes it replaced are refused, naming the path to use instead
+
+Both L1 hooks (`path-resolution-hook.py` for Write/Edit, `bash-path-resolution-
+hook.py` for Bash write targets) refuse these, and each refusal names the exact
+one-home path, so one retry lands in the right place:
+
+| Refused write target | When | Since |
+|---|---|---|
+| `agents/<agent>/sessions/<SID>/scratch/` | always, bound or unbound | 2026-11-09 (was the L1 scratch home) |
+| `agents/<agent>/session/scratch/` | always, bound or unbound | 2026-11-09 (still cleared on recovery: `session-manifest.yaml`) |
+| the harness scratchpad (`<system-temp>/claude-<uid>/...`) | always, bound or unbound | 2026-08-21 (`no-scratchpad.md`) |
+| an agent's own file in system temp (`/tmp`, `/var/tmp`, the OS temp dir) | bound session with `local-paths.conf` | 2026-11-09 (was write-exempt) |
+
+Temp files a TOOL makes for itself are unaffected: pytest's `tmp_path`, `mktemp`
+inside a script, `run-full-suite.sh`'s own default log dir. The hooks see only
+what the agent's own command names, and they key on write intent: reading any of
+these paths, and moving files OUT of a retired home, stays allowed.
 
 ### The harness scratchpad is neither (2026-08-21)
 
@@ -124,33 +143,44 @@ holds even in unbound sessions); `housekeeping-tick.py` Lane B GCs legacy
 strays. Everything that instinct would put there goes to the two columns
 above instead.
 
-### Per-session scratch is reclaimed by age, with a receipt (g-115-13702)
+### Scratch is reclaimed by age, and leaks are reported (housekeeping-tick lanes S and L)
 
-`agents/<agent>/sessions/<SID>/scratch/` (plural) is the sanctioned home for iteration
-working files (`.claude/rules/no-scratchpad.md`), and neither mechanism above reaches it:
-`cleanup-stale-bindings.sh` removes whole dead session dirs, and Lane B sweeps the harness
-scratchpad. A LIVE session's scratch grows without bound (25 GiB measured in one, on a disk
-shared by every container on the host). `core/scripts/session-scratch-sweep.py` reclaims it.
-It is a DRY RUN by default (every top-level entry with bytes, file count, age and one verdict)
-and `--apply` is the only flag that changes anything. An entry is touched only when its newest
-mtime-or-ctime is older than `--min-age-days` (default 7), no running process holds it (a
-`/proc` scan), and it is not a symlink. When a durable store NAMES the entry (goal notes,
-experience, journals, world notes), or it holds a git checkout with uncommitted or unpushed
-work, or the citation scan could not be verified, the entry is ARCHIVED first: copied to
-`--archive-to` (an existing directory on ANOTHER device, or the run refuses), every file read
-back by sha256, and only then removed. Uncited entries are removed after `manifest.jsonl`
-records them. Each run leaves `RECEIPT.md`, `SHA256SUMS`, `manifest.jsonl` and `results.jsonl`
-in one directory. Only the invoking agent's own sessions are swept.
+A LIVE session's scratch grows without bound (25 GiB measured in one, on a disk
+shared by every container on the host), and nothing else reclaims it while the
+session lives: `cleanup-stale-bindings.sh` removes whole dead session dirs, and
+Lane B sweeps the harness scratchpad.
 
-### Do not cite a `session/scratch/` path from a durable record
+**Lane S** runs `core/scripts/session-scratch-sweep.py` for the bound agent on each
+housekeeping tick (g-115-13702). It covers `temp/scratch/` and drains the two
+retired homes. Each top-level entry gets one verdict (the sweep's header lists
+them all): kept while its newest mtime-or-ctime is within 7 days or a running
+process holds it; ARCHIVED first when a durable store names it, it holds a git
+checkout with uncommitted or unpushed work, or the citation scan could not be
+verified; otherwise removed. Nothing is removed in place: `--apply` moves each
+entry into `core/logs/scratch-graveyard/<run>/` (kept 7 days), copies archived
+entries into `temp/scratch-archive-<run>/` behind a `RECEIPT.md` written first,
+reads every file back by sha256, and records each move in
+`temp/.temp-decisions.jsonl` (lane `scratch`). The lane is a dry run while the
+box is in shadow. It deletes only where `housekeeping_tick.shadow` is false or the
+box-local `core/logs/housekeeping-armed.json` arms lane S for that agent. Only the
+invoking agent's own scratch is touched.
+
+**Lane L** measures the retired homes and the harness scratchpad, and files ONE
+`Investigate:` goal when files newer than `scratch_leak_window_hours` (default 24)
+appear there. A leak means a writer the hooks cannot see, usually a script,
+still targets an old home.
+
+### Do not cite a scratch path from a durable record
 
 A goal description, tree node, reasoning-bank entry, or convention that names a
-`session/scratch/` path is a durable pointer into a target that will be cleared
-without warning. It WORKS at write time — the file is right there — and the
-failure is silent and delayed. Write the content to `temp/` and cite that, or
-inline the content into the record.
+path under `temp/scratch/` (or a retired scratch home) is a durable pointer into
+a target lane S will reclaim. It WORKS at write time — the file is right there —
+and the failure is silent and delayed. Write the content to `temp/` and cite
+that, or inline the content into the record. (Lane S archives a cited entry
+before removing it, so the content survives; the pointer still dangles.)
 
-**This is a narrow rule, and the narrowness is measured** (echo,
+**This is a narrow rule, and the narrowness is measured** on the old
+`session/scratch/` home (echo,
 `uname -r` 6.8.0-136-generic, 2026-08-06, own-cloud, 1,435 durable
 surfaces — world tree + world conventions + world aspirations/reasoning-bank/
 pipeline/guardrails/pattern-signatures + all 5 agent aspiration queues):
@@ -361,42 +391,33 @@ cannot read it — deletion is downstream of review, never a substitute for it.
 
 **Raw command-output dumps** (redirecting `goal-selector.sh`, `retrieve.sh`, a
 `/tree` summary, or any script's stdout to a file for inspection) are IO buffers
-with no reuse value — per the `temp/ vs session/scratch/` table above they
-belong in `session/scratch/`, not `temp/`. When convenience lands one in `temp/`,
+with no reuse value — per the one-temp-home table above they belong in
+`temp/scratch/<SID>/`, not at the top of `temp/`. When convenience lands one there,
 name it with a `.raw` or `.out` extension (`selector.raw`, NOT `selector.json`)
 so the review's bulk-junk pass **decides it by name**, rather than a reviewer
 having to open a bare `.json` as a possible working doc. The extension is the
 stable bulk-junk marker; a bare-named `.json` dump is reviewed one by one.
 (g-115-2947)
 
-**THE DESTINATION ABOVE IS SAFE FOR SMALL, FAST DUMPS AND UNSAFE FOR LONG OR
-LARGE ONES — and the split is `session/` vs `sessions/`, one character.**
-`session/scratch/` (SINGULAR) sits INSIDE the own-cloud sync walk;
-`sessions/<SID>/scratch/` (PLURAL, the L1 per-session home) is walk-PRUNED, because
-`owncloud_sync._EXCLUDE_DIRS` contains `'sessions'` and does NOT contain `'session'`
-(read from `core/scripts/owncloud_sync.py`, g-115-8914). For a redirect target that difference decides
-whether the bytes survive: the sync layer can REPLACE the file at a new inode while
-the writer still holds an fd on the old one, so the writer trickles into an orphaned
-inode and the caller sees **rc=0 with zero or partial bytes and no error text
-anywhere** — indistinguishable from a genuinely empty result.
-
-Route a dump to `sessions/<SID>/scratch/` (or `tempfile.gettempdir()`) when the
-writer is LONG-RUNNING or the payload is LARGE. Duration is the discriminator, not
-size alone — a fast large write usually survives. Worked example: `goal-selector.sh`
-is a ~23-second writer emitting 2.9–4.8 MB, and the committed A/B (g-115-6409) is the
-same command with the redirect target as the ONLY variable — tree path → 0 bytes at
-rc=0, `gettempdir()` → 129,157 bytes at rc=0.
+**A SYNCED redirect target is unsafe for a LONG or LARGE writer, which is why
+scratch is machine-local.** The sync layer can REPLACE a synced file at a new inode
+while the writer still holds an fd on the old one, so the writer trickles into an
+orphaned inode and the caller sees **rc=0 with zero or partial bytes and no error
+text anywhere** — indistinguishable from a genuinely empty result (guard-5206).
+Duration is the discriminator, not size alone — a fast large write usually
+survives. Worked example: `goal-selector.sh` is a ~23-second writer emitting
+2.9–4.8 MB, and the committed A/B (g-115-6409) is the same command with the
+redirect target as the ONLY variable — synced tree path → 0 bytes at rc=0, an
+unsynced path → 129,157 bytes at rc=0. `temp/scratch/<SID>/` is never synced, so
+every dump, however long its writer runs, goes there. (Before 2026-11-09 the safe
+choice hung on one character: `session/scratch/` sat inside the sync walk while
+`sessions/<SID>/scratch/` was walk-pruned, g-115-8914.)
 
 Two things not to conclude from a quiet run. Non-reproduction is NOT refutation: the
 mechanism needs a sync event to land inside the write window, so a clean A/B is one
 signal about one box at one moment (measured both ways on one box, g-115-8914). And the
 NUL-byte check is ONE-DIRECTIONAL — any NULs mean corruption, but zero NULs is not
 evidence against it, since the common variant has a clean prefix, zero NULs and rc=0.
-
-This does NOT deprecate `session/scratch/`. It is sanctioned by
-`session-state.md` as the manifest-managed home for ordinary ephemera, carries
-`recovery_action: clear`, and is correct for the small fast files that are most of
-what lands there. The caveat is scoped to the redirect-target case only.
 
 **The same rule applies to one-shot command INPUT, and that direction is the one
 that actually accumulates.** Everything above says "output" — dumps, stdout,
@@ -405,7 +426,7 @@ that actually accumulates.** Everything above says "output" — dumps, stdout,
 doc, and the rule above then converts it into permanent residue. An input payload
 is an IO buffer with no reuse value on exactly the same grounds as an output dump:
 once the command has run, the store holds the effect and the buffer holds nothing.
-Name it `.raw` (bulk junk decides it once aged), or write it to `session/scratch/`.
+Write it to `temp/scratch/<SID>/`, or name it `.raw` (bulk junk decides it once aged).
 
 Measured 2026-08-16 (echo, g-001-84): 153 of 209 root files in one temp/
 were one-shot command IO — 84 outputs, correctly `.raw`-named and purgeable, and
@@ -657,7 +678,7 @@ at write time by the Phase-4 hard gate
 | Experience traces (narratives of what happened) | `experience/` |
 | Daily journal entries | `journal/` |
 | Session state (signals, working memory, handoff) | `session/` (registered in `session-manifest.yaml`) |
-| Per-session IO buffers / probe dumps | `session/scratch/` — but a LONG-RUNNING or LARGE redirect goes to `sessions/<SID>/scratch/` (plural, sync-pruned); see the raw-dump rule (g-115-8914) |
+| Per-session IO buffers / probe dumps / long-running logs | `temp/scratch/<SID>/` — machine-local, reclaimed by lane S; the retired `session/scratch/` and `sessions/<SID>/scratch/` are refused (§ the one temp home) |
 | Per-session binding metadata | `sessions/<SID>/` |
 | Operational telemetry / diagnostic time-series (phase-costs) and delta baselines (`last-outcome-snapshot.yaml`) | `session/` — machine-local, never knowledge, regenerable |
 | Completion-report dashboard (latest pointer) | `COMPLETION-REPORT.md` at the agent root (git history is its archive) |
@@ -693,7 +714,7 @@ directory.
 ## Script-owned session files (the Write/Edit fence, g-306-376)
 
 The allowlist above admits the whole `session` dir, and the sessions/<sid>
-branch admits anything under a bound SID dir as sanctioned scratch. So both
+branch admits anything under a bound SID dir (then the scratch home). So both
 surfaces admitted a HAND-AUTHORED write of a file a script owns — right name,
 wrong shape, and every later reader trusts it.
 
@@ -738,9 +759,10 @@ files escapes the fence silently, and nothing else would notice.
 
 Scope is deliberately narrow in two directions, and both are pinned by tests:
 
-- **DIRECT CHILDREN ONLY.** `sessions/<sid>/scratch/agent-state` is scratch and
-  still lands. Widening to any-depth would swallow the L1-sanctioned scratch
-  home (`path-resolution.md`).
+- **DIRECT CHILDREN ONLY.** `sessions/<sid>/notes/agent-state` is not the
+  artifact and still lands. Widening to any-depth would swallow ordinary nested
+  files. (Session scratch, since 2026-11-09 in `temp/scratch/<SID>/`, is outside
+  this fence entirely.)
 - **ONLY THE ENUMERATED SET.** `handoff.yaml`, the working-memory store, and the
   rest of `session/` are untouched. This is not a claim that they are safe to
   hand-write — it is scope discipline. Add a row (and the hook constant) if one

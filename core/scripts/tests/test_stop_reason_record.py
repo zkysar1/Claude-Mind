@@ -436,9 +436,16 @@ def test_worker_loop_skill_actually_wires_both_park_paths():
     """
     skill = (SCRIPTS.parent.parent / ".claude" / "skills" / "worker-loop"
              / "SKILL.md").read_text(encoding="utf-8")
-    assert "stop-reason-record.py" in skill, "worker-loop lost its recorder wiring"
+    # Both recorder calls moved with the park texts to the rare-branches convention ();
+    # the skill reaches each park section by a Read step at its branch.
+    rare_path = "core/config/conventions/worker-loop-rare-branches.md"
+    rare = (SCRIPTS.parent.parent / rare_path).read_text(encoding="utf-8")
+    assert "stop-reason-record.py" in rare, "worker-loop lost its recorder wiring"
     for p in ("worker-body-parked", "worker-park-expired"):
-        assert f"--path {p}" in skill, f"worker-loop no longer records '{p}'"
+        assert f"--path {p}" in rare, f"worker-loop no longer records '{p}'"
+    reads = [ln for ln in skill.splitlines() if f"Read: {rare_path}" in ln]
+    for section in ("THE PARK SEQUENCE", '"Park awaiting supply"'):
+        assert any(section in ln for ln in reads), f"the skill no longer reads the {section} section"
     # Assert the INVOCATION, not the token. `--clear` alone was satisfied by this
     # file's own prose explaining the flag, so mutating the real call to
     # `--NOPE` killed zero mutants — a presence check that passes on

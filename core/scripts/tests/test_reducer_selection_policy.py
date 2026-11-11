@@ -570,6 +570,71 @@ def test_score_goal_emits_role_release_at_only_for_a_recent_role_release():
         assert R.is_role_released_row(row) is False
 
 
+# ---- locus releases, per box () -----------------------------------
+#
+# A Body that claims a goal its box cannot serve releases it with kind locus, and
+# the entry's `box` is the releasing box. score_goal emits the in-window boxes as
+# a SPARSE row key, so a worker's walk on one of THOSE boxes can skip the row.
+
+def test_locus_release_boxes_names_each_in_window_box_once_sorted():
+    negs = [_neg("locus", 2, box="box-b"), _neg("locus", 5, box="box-a"),
+            _neg("locus", 9, box="box-b")]
+    assert R.locus_release_boxes(negs, NOW) == ["box-a", "box-b"]
+
+
+def test_only_kind_locus_counts_for_the_box_list():
+    """A role release says this is not WORKER work; a progress or untyped one says
+    nothing about the box. Neither is a statement that this box lacks a tool."""
+    others = [_neg(k, 1) for k in ("progress", "not-due", "other", "capability", "role")]
+    others.append({"box": "box-b", "at": _ts(1)})       # legacy untyped entry
+    assert R.locus_release_boxes(others, NOW) == []
+    assert R.locus_release_boxes(others + [_neg("locus", 1, box="box-b")], NOW) == ["box-b"]
+
+
+def test_the_locus_window_has_an_edge_and_is_a_parameter():
+    assert R.LOCUS_RELEASE_WINDOW_HOURS == 24.0
+    assert R.locus_release_boxes([_neg("locus", 23.9, box="box-b")], NOW) == ["box-b"]
+    assert R.locus_release_boxes([_neg("locus", 24.1, box="box-b")], NOW) == []
+    assert R.locus_release_boxes([_neg("locus", 2, box="box-b")], NOW, window_hours=1) == []
+
+
+def test_a_locus_entry_with_no_usable_box_or_date_is_skipped_never_counted():
+    """'unknown' is the release writer's fallback when gethostname fails: it names no box."""
+    junk = [_neg("locus", 1, box=""), _neg("locus", 1, box="unknown"),
+            _neg("locus", 1, box=None), _neg("locus", 1, box="  "),
+            {"kind": "locus", "box": "box-b", "at": "not-a-date"},
+            {"kind": "locus", "box": "box-b"}, "prose", None, 7]
+    assert R.locus_release_boxes(junk, NOW) == []
+    for bad in (None, "x", {}, 5):
+        assert R.locus_release_boxes(bad, NOW) == []
+
+
+def test_score_goal_emits_locus_release_boxes_only_for_a_recent_locus_release():
+    """guard-1362: the EMITTER carries the key, and it is sparse."""
+    gs._ACTIVE_DIRECTIVES = []
+    now = datetime.datetime.now()
+    recent = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S")
+    old = (now - datetime.timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def emit(**extra):
+        goal = {"id": "g-x-4", "title": "t", "priority": "HIGH"}
+        goal.update(extra)
+        cand = {"goal": goal, "aspiration": {"id": "asp-x"}, "source": "world"}
+        return gs.score_goal(cand, {}, [], [])
+
+    plain = emit()
+    released = emit(release_negatives=[{"box": "box-a", "agent": "alpha",
+                                        "kind": "locus", "reason": "r", "at": recent}])
+    assert released["locus_release_boxes"] == ["box-a"]
+    assert set(released) - set(plain) == {"locus_release_boxes"}
+    assert set(plain) - set(released) == set()
+
+    for extra in ({},
+                  {"release_negatives": [{"kind": "locus", "box": "box-a", "at": old}]},
+                  {"release_negatives": [{"kind": "role", "box": "box-a", "at": recent}]}):
+        assert "locus_release_boxes" not in emit(**extra), extra
+
+
 # ---- the frozen-clock seam ( follow-up; the time-bomb regression) ----
 
 def test_the_floor_honours_an_injected_clock(monkeypatch):

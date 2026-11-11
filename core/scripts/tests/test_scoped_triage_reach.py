@@ -188,6 +188,7 @@ def test_a_sweep_in_an_imported_module_is_not_followed(tmp_path):
 
 class _FakeRFS:
     _UNSEARCHED_STATUSES = ()
+    OWNER_NOT_SELECTABLE = {}
 
     def _read_open_queues(self, root):
         return [[{"goal_id": "g-1"}]], []

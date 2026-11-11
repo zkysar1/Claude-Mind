@@ -813,18 +813,18 @@ files:
     required_when_idle: false
     required_when_running: false
 
-  # ── Canonical ad-hoc scratch workspace ──────────────────────────────
-  # Single registered home for every ephemeral file an agent makes during
-  # execution: bridge/Studio query outputs, JSON staging for inline edits,
-  # probe dumps, one-shot work files. Contents are cleared on every
-  # /start --recover and on recovery-gate auto-recovery. Agents MUST write
-  # ad-hoc files here instead of repo-root .scratch/ or per-goal
-  # session/work dirs (see core/config/conventions/session-state.md
-  # → "Ad-hoc scratch workspace").
+  # ── Retired ad-hoc scratch workspace ────────────────────────────────
+  # Was the registered home for ephemeral files an agent made during
+  # execution. RETIRED 2026-11-09 (one temp home): session scratch now lives
+  # ONLY in agents/<agent>/temp/scratch/<SID>/, and both L1 path hooks refuse
+  # writes here with that path instead (core/config/conventions/temp-store.md).
+  # Kept registered so /start --recover and recovery-gate auto-recovery still
+  # clear what older writers left; housekeeping-tick lane L reports any file
+  # that lands here new.
   - file: scratch
     type: dir
-    purpose: ad-hoc agent scratch workspace (canonical alternative to repo-root .scratch/ and per-goal session/work dirs); contents cleared on recovery
-    writer: agent (any inline work — query redirections, JSON construction, probe dumps)
+    purpose: RETIRED ad-hoc scratch workspace (session scratch moved to agents/<agent>/temp/scratch/<SID>/ on 2026-11-09); registered only so recovery clears legacy contents
+    writer: none since 2026-11-09 (the L1 hooks refuse it); legacy contents only
     recovery_action: clear
     sync_tier: machine_local
     required_when_idle: false

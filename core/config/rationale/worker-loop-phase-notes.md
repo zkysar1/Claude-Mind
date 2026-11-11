@@ -134,7 +134,7 @@ reproducing Phases 3.9–4.5.
 # READ-ONLY BY CONTRACT: both calls are read wrappers — no counter-bumping flags,
 # no reducer-side writes, no WM mutation. Do not add any.
 # IDENTITY half — once per SESSION. The guard is a sentinel in the per-session dir
-# (L1-sanctioned scratch, path-resolution.md).
+# (the L1-sanctioned sessions/<SID>/, path-resolution.md).
 IF the sentinel EXISTS: skip to Phase -0.4 (the recency slice above ALREADY RAN —
   re-reading identity every unit would pay the cost the session-scoping exists to
   avoid).
@@ -589,7 +589,9 @@ IF the sentinel EXISTS: skip to Phase -0.4 (the recency slice above ALREADY RAN 
 #     So ALSO write a machine-evaluable predicate into verification.preconditions
 #     — the ONLY field precondition-defer-recheck reads (predicate.py owns the
 #     types; after_time for an elapsed window) — and make it evaluable on ANY
-#     box, never only yours (guard-4306). If the gate is not machine-checkable,
+#     box, never only yours (guard-4306). Write it with goal-precondition-set.sh
+#     (g-115-12846): update-goal replaces the whole verification object, so a
+#     hand-built write drops what it did not rebuild. If the gate is not machine-checkable,
 #     SAY SO in the defer text: then no sweep owns it and a reader must.
 #     Rationale: core/config/rationale/worker-defer-predicate.md
 #     And if Phase 3.7 returned rc 1 (STRANDED) it has ALREADY told you to leave

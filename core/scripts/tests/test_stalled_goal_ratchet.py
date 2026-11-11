@@ -41,6 +41,8 @@ _spec = importlib.util.spec_from_file_location(
 sgr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sgr)
 
+import _pending_question_goal as pqg  # noqa: E402  the one place that knows a question goal's shape
+
 NOW = dt.datetime(2026, 9, 4, 13, 0, 0)
 
 
@@ -457,6 +459,189 @@ def test_human_blocked_only_applies_to_blocked_goals():
     assert sgr.census([g], set(), NOW)["human_blocked_total"] == 0
 
 
+# ═══════════ owner questions: counted apart, never dropped () ═══════════
+#
+# Written BEFORE the change, as the goal asked: the anti-laundering argument for the
+# partition IS these tests, and each of the first three fails on a single-bucket module.
+# The decision they pin: a question goal leaves the keyed `human_blocked` count and is
+# reported as its own figure with NO baseline key, and every `human_blocked:` goal lands in
+# exactly one of the two. Why no key: the module docstring, "OWNER QUESTIONS".
+
+def _question(gid, **kw):
+    """A goal as pending-questions-add.sh files it: the writer-stamped origin_signal AND
+    description marker (pqg.is_question_goal wants both) and the human_blocked defer. It
+    carries NO stall clock field at all (measured on the live corpus: created_at only)."""
+    g = _goal(gid, title="Question: x",
+              origin_signal=pqg.ORIGIN_PREFIX + gid,
+              description="QUESTION: x\n\nCONTEXT: y\n\n(%s)" % pqg.DESCRIPTION_MARKER,
+              defer_reason="human_blocked: waiting on the owner's answer",
+              created_at=_iso(5))
+    g.update(kw)
+    return g
+
+
+def test_a_question_goal_is_counted_apart_and_never_dropped():
+    """CONSERVATION, the property that makes the exemption safe to grant.
+
+    Every `human_blocked:` goal lands in exactly one visible figure. The pair sums to what
+    the single pre-split key counted, so splitting questions out cannot lower the total.
+    """
+    plain = _goal("w1", defer_reason="human_blocked: waiting on counsel",
+                  defer_reason_set_at=_iso(20))
+    goals = [plain, _question("q1"), _question("q2")]
+    c = sgr.census(goals, _ids(*goals), NOW)
+    assert (c["human_blocked_total"], c["owner_questions_total"]) == (1, 2)
+    assert c["breakdown"]["human_blocked"] == 1 and c["breakdown"]["owner_question"] == 2
+    assert c["human_blocked_total"] + c["owner_questions_total"] == 3, "a question vanished"
+    assert sum(c["breakdown"].values()) == c["scanned"] == 3
+    assert c["drift_total"] == 0, "neither figure may inflate stalled_goals"
+    assert {r["goal_id"] for r in c["rows"]["owner_question"]} == {"q1", "q2"}
+    assert {r["goal_id"] for r in c["rows"]["human_blocked"]} == {"w1"}
+
+
+def test_relabelling_a_stalled_goal_as_a_question_stays_on_the_keyed_figure():
+    """THE RELABEL CHECK for the exemption. A question's identity is two registered goal
+    fields (origin_signal, description) that an update can rewrite after filing, so identity
+    alone must not earn the carve-out: the goal must also carry NO stall clock. A stalled
+    goal keeps the clock it earned and a sanctioned defer write stamps a fresh one, so the
+    relabel moves debt between two KEYED counters, exactly as before questions were goals.
+    (An earlier draft let the forged goal land in the unkeyed question figure, which is a
+    way out of every ratchet; this test is what pins the difference.)"""
+    before = _goal("g-launder", blocked_since=_iso(30),
+                   defer_reason="precondition_unmet: waiting on something")
+    forged = dict(before, defer_reason="human_blocked: waiting on the owner's answer",
+                  defer_reason_set_at=_iso(0),     # what cmd_update_goal stamps on any defer write
+                  origin_signal=pqg.ORIGIN_PREFIX + "x",
+                  description="d (%s)" % pqg.DESCRIPTION_MARKER)
+    c1 = sgr.census([before], _ids(before), NOW)
+    c2 = sgr.census([forged], _ids(forged), NOW)
+    assert (c1["drift_total"], c1["human_blocked_total"]) == (1, 0)
+    assert (c2["drift_total"], c2["human_blocked_total"], c2["owner_questions_total"]) == (0, 1, 0)
+
+    # A goal with no earlier clock gets one from the defer UPDATE itself, so it lands on the
+    # key too: no UPDATE sequence ends unclocked. A goal CREATED with the exempt shape stays
+    # unclocked (the filer hands defer_reason to the create path, which stamps none): that is
+    # the documented residual, visible as owner_questions_open.
+    bare = _goal("g-bare", defer_reason="human_blocked: x", defer_reason_set_at=_iso(0),
+                 origin_signal=pqg.ORIGIN_PREFIX + "y",
+                 description="d (%s)" % pqg.DESCRIPTION_MARKER)
+    assert sgr.classify(bare, _ids(bare), NOW) == "human_blocked"
+
+
+def test_a_question_carrying_a_stall_clock_stays_on_the_keyed_figure():
+    """The carve-out is for a question nobody has deferred or blocked since it was filed.
+    Any one of the three clock fields disqualifies it, however recent. That is the safe
+    direction, and it is loud: a filer that started stamping would move every question onto
+    the key at once and `owner_questions_open` would read 0."""
+    for field in sgr.STALL_CLOCK_FIELDS:
+        q = _question("q-" + field, **{field: _iso(1)})
+        assert sgr.classify(q, _ids(q), NOW) == "human_blocked", field
+    clean = _question("q-clean")
+    assert sgr.classify(clean, _ids(clean), NOW) == "owner_question"
+
+
+def test_a_plain_human_blocked_goal_still_counts_on_the_keyed_figure():
+    """The other half of the relabel check: the carve-out is for QUESTIONS, not for the
+    prefix. A non-question `human_blocked:` goal, however it was reworded, still counts."""
+    for text in ("human_blocked: waiting on counsel", "HUMAN_BLOCKED: x"):
+        g = _goal("w", defer_reason=text, blocked_since=_iso(40))
+        c = sgr.census([g], _ids(g), NOW)
+        assert (c["human_blocked_total"], c["owner_questions_total"]) == (1, 0), text
+
+
+def test_quoting_the_origin_without_the_writers_marker_is_not_a_question():
+    """pqg.is_question_goal wants BOTH fields. A follow-up goal that shares a question's
+    origin_signal (the all-blocked scan files one) is work parked behind a person, and a
+    description that merely carries the marker has no origin: neither earns the carve-out."""
+    follow_up = _goal("f1", origin_signal=pqg.ORIGIN_PREFIX + "x",
+                      description="Investigate the stale question",
+                      defer_reason="human_blocked: waiting on counsel")
+    marker_only = _goal("m1", description="d (%s)" % pqg.DESCRIPTION_MARKER,
+                        defer_reason="human_blocked: x")
+    for g in (follow_up, marker_only):
+        assert sgr.classify(g, _ids(g), NOW) == "human_blocked", g["id"]
+
+
+def test_a_question_that_is_not_human_blocked_is_aged_like_any_goal():
+    """Being a question buys nothing outside the prefix: the exemption belongs to the
+    `human_blocked:` defer and the partition only splits it. Any other block ages."""
+    q = _question("q-old", defer_reason="precondition_unmet: waiting on a dependency",
+                  blocked_since=_iso(30))
+    assert sgr.classify(q, _ids(q), NOW) == "stalled"
+
+
+def test_a_closed_or_unblocked_question_is_not_counted():
+    assert sgr.classify(_question("q-done", status="completed"), {"q-done"}, NOW) == "terminal"
+    assert sgr.classify(_question("q-live"), set(), NOW) == "executable"
+
+
+def test_the_human_blocked_key_is_a_new_generation_and_the_old_name_is_not_reused():
+    """Series break. The old key's stored floor (9) predates question goals and cannot be
+    raised (the cross-box merge keeps the MIN), and both populations sit above it, so it
+    was pinned REGRESSED, which also made a relabel's rise unreadable. The sanctioned
+    exit is a NEW key (audit-baselines.md, Correcting a baseline). Reusing the old name
+    would reattach the dead floor, so the name is pinned here."""
+    assert sgr.HUMAN_METRIC_KEY == "human_blocked_work_goals"
+    assert sgr.HUMAN_METRIC_KEY != "human_blocked_goals"
+    assert not hasattr(sgr, "QUESTION_METRIC_KEY"), "questions are reported, never ratcheted"
+
+
+def test_main_seeds_the_new_key_leaves_the_old_one_alone_and_reads_stable_second(
+        tmp_path, monkeypatch, capsys):
+    """The proof of repair is the SECOND run saying STABLE, not the first saying SEEDED
+    (rb-7390). The old key is history: not read, not written. Questions get no key."""
+    import yaml
+    import _paths
+    monkeypatch.setattr(_paths, "META_DIR", tmp_path)
+    path = tmp_path / "audit-baselines.yaml"
+    legacy = {"baseline": 9, "last_recorded": "2026-11-09T22:00:26",
+              "last_verdict": "regressed",
+              "history": [{"recorded_at": "2026-11-09T22:00:26", "drift_total": 26,
+                           "verdict": "regressed", "hostname": "h"}]}
+    path.write_text(yaml.safe_dump({"human_blocked_goals": legacy}), encoding="utf-8")
+    goals = [_goal("w1", defer_reason="human_blocked: counsel", defer_reason_set_at=_iso(2)),
+             _question("q1"), _question("q2")]
+    monkeypatch.setattr(sgr, "_load_population", lambda: goals)
+    monkeypatch.setattr(sgr, "_blocked_ids", lambda: {g["id"]: "deferred" for g in goals})
+
+    assert sgr.main([]) == 0
+    out = capsys.readouterr().out
+    stored = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert stored["human_blocked_work_goals"]["baseline"] == 1
+    assert stored["human_blocked_work_goals"]["last_verdict"] == "seeded"
+    assert stored["human_blocked_goals"] == legacy, "the old key must be left as history"
+    assert not [k for k in stored if "question" in k], "questions must not get a baseline key"
+    assert "human_blocked_work_goals=1 owner_questions_open=2" in out
+
+    assert sgr.main([]) == 0
+    capsys.readouterr()
+    stored = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert stored["human_blocked_work_goals"]["last_verdict"] == "stable"
+    assert stored["human_blocked_goals"] == legacy
+
+
+def test_summary_names_owner_questions_and_keeps_them_in_the_denominator(
+        tmp_path, monkeypatch, capsys):
+    """The headline is what readers quote. A question is a blocked goal like the rest, so
+    "of N blocked" still counts it (the figure keeps its meaning across the split), and
+    the line names the question figure so nobody has to re-split the keyed count by hand."""
+    import _paths
+    monkeypatch.setattr(_paths, "META_DIR", tmp_path)    # a dry run still READS the baseline file
+    def real(days_ago):
+        return (dt.datetime.now() - dt.timedelta(days=days_ago)).isoformat(timespec="seconds")
+    goals = [_goal("s1", blocked_since=real(30)),
+             _goal("w1", defer_reason="human_blocked: counsel"),
+             _question("q1"), _question("q2")]
+    reasons = {g["id"]: "deferred" for g in goals}
+    monkeypatch.setattr(sgr, "_load_population", lambda: goals)
+    monkeypatch.setattr(sgr, "_blocked_ids", lambda: reasons)
+    assert sgr.main(["--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "stalled_goals=1 (blocked >14d, of 4 blocked)" in out
+    assert "human_blocked_work_goals=1 owner_questions_open=2" in out
+    assert "scanned=4" in out
+
+
 # ══════════════════════════════ threshold ═════════════════════════════════
 
 def test_threshold_boundary_is_strictly_greater_than():
@@ -561,7 +746,7 @@ def test_real_corpus_mix_reproduces_the_measured_shape():
     blocked = _ids(*goals) - {"g-live"}
     c = sgr.census(goals, blocked, NOW)
     assert c["breakdown"] == {"terminal": 0, "executable": 1, "human_blocked": 1,
-                              "runner_relative": 0, "candidate": 0, "scheduled": 0,
-                              "no_clock": 2, "stalled": 3, "young": 1}
+                              "owner_question": 0, "runner_relative": 0, "candidate": 0,
+                              "scheduled": 0, "no_clock": 2, "stalled": 3, "young": 1}
     assert c["drift_total"] == 3            # stalled only
     assert c["human_blocked_total"] == 1    # its own ratchet

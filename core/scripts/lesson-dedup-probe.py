@@ -296,7 +296,9 @@ def main(argv=None, runner=None):
         description="Batch subject+mechanism dedup for spark-replay lesson candidates "
                     "(g-115-10749); reports, never decides.")
     ap.add_argument("--lessons-file", required=True,
-                    help="JSON: {key: [subject, mechanism]} or an array of lesson objects")
+                    help="JSON: {key: [subject, mechanism]} (NO provenance join) or an array of "
+                         "{key, subject, mechanism, goal_id, item_ts} (goal_id turns the "
+                         "guard-7379 provenance join on)")
     ap.add_argument("--top", type=int, default=3, help="hits per list (default 3)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)

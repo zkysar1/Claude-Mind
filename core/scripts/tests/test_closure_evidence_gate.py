@@ -542,10 +542,15 @@ def test_a_crlf_note_splits_into_the_same_paragraphs():
 
 def test_only_a_path_into_a_real_session_dir_fires():
     fires = (SCRATCH, "agents/charlie/sessions/57c55134-e5b5-429c-bfa2-dbd142b9574d/cycle/run.log",
-             r"C:\mind\agents\charlie\sessions\57c55134e5b5429cbfa2dbd142b9574d\scratch\run.log")
+             r"C:\mind\agents\charlie\sessions\57c55134e5b5429cbfa2dbd142b9574d\scratch\run.log",
+             # the one session-scratch home (2026-11-09), machine-local the same way
+             "agents/charlie/temp/scratch/57c55134-e5b5-429c-bfa2-dbd142b9574d/suite.log",
+             r"C:\mind\agents\charlie\temp\scratch\57c55134e5b5429cbfa2dbd142b9574d\run.log")
     for path in fires:
         assert _cite(f"{GATED}\n\nSee {path} for details."), path
     quiet = ("agents/<agent>/sessions/<SID>/scratch/suite.log",   # the convention, described
+             "agents/<agent>/temp/scratch/<SID>/suite.log",       # the new one, described
+             "agents/charlie/temp/report-g-1-1.md",               # a temp working doc: it syncs
              "agents/charlie/session/handoff.yaml",               # the synced cross-session dir
              "src/app/sessions/handlers/login.ts",                # a product repo
              "agents/charlie/sessions/57c55134e5b5429cbfa2dbd142b9574d/")  # the dir, not evidence

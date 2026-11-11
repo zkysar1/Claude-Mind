@@ -100,10 +100,10 @@ thin (Phase 1 says "generate") while real requests addressed to this agent sit
 unanswered on the board. Consuming demand outranks inventing supply.
 
 ```
-Bash: bash core/scripts/board-read.sh --channel coordination --since 168h --json > /tmp/demand.jsonl
-Bash: bash core/scripts/board-read.sh --channel general --since 168h --json >> /tmp/demand.jsonl
+Bash: S=agents/$MIND_AGENT/temp/scratch/$MIND_SID; mkdir -p "$S" && bash core/scripts/board-read.sh --channel coordination --since 168h --json > "$S/demand.jsonl"
+Bash: bash core/scripts/board-read.sh --channel general --since 168h --json >> "agents/$MIND_AGENT/temp/scratch/$MIND_SID/demand.jsonl"
 Bash: py -3 core/scripts/generation_phase_gate.py demand-check \
-        --posts-file /tmp/demand.jsonl --author "$MIND_AGENT" --json
+        --posts-file "agents/$MIND_AGENT/temp/scratch/$MIND_SID/demand.jsonl" --author "$MIND_AGENT" --json
 # exit 0 = allow (proceed to Phase 1) | exit 1 = defer
 IF exit 1:
     Read `outstanding` from the JSON — those posts ARE this cycle's work.

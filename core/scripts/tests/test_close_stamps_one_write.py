@@ -111,7 +111,9 @@ OLD_PATH_REWRITES = 6
 
 _REGION_HEAD = "_CLOSE_STAMPS=()"
 _FLUSH_IF = "if (( ${#_CLOSE_STAMPS[@]} > 0 )); then"
-_REGION_END = "# g-115-5157: land the verify narrative on the GOAL RECORD."
+# No goal id in the anchor: the seed transform strips goal ids from the script's comments, and
+# one opens this line, so the anchor is the rest of the line, found anywhere in it.
+_REGION_END = "land the verify narrative on the GOAL RECORD."
 
 _RT_STUB = '''\
 import json, os, time
@@ -182,7 +184,7 @@ def _region() -> str:
     """The stamp section of do_verify, from the queue reset to the closure-evidence block."""
     lines = _lines()
     heads = [i for i, ln in enumerate(lines) if ln.strip() == _REGION_HEAD]
-    ends = [i for i, ln in enumerate(lines) if ln.strip().startswith(_REGION_END)]
+    ends = [i for i, ln in enumerate(lines) if _REGION_END in ln]
     assert len(heads) == 1 and len(ends) == 1 and heads[0] < ends[0], (
         f"expected one {_REGION_HEAD!r} before one {_REGION_END!r}; found heads={heads} "
         f"ends={ends}. Re-anchor this test, do not delete it")

@@ -43,12 +43,14 @@ except Exception:  # pragma: no cover - _rt always importable in-tree
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
 try:
     from _paths import AGENT_DIR, CORE_ROOT, WORLD_DIR
-    from _escalation_target import resolve as _resolve_asp, source_flag as _asp_source
+    from _escalation_target import (resolve as _resolve_asp, source_flag as _asp_source,
+                                    _existing_ids as _live_asp_ids)
     ESCALATION_ASP, _ESCALATION_ASP_VIA = _resolve_asp(CORE_ROOT, WORLD_DIR, AGENT_DIR)
     ESCALATION_SOURCE = _asp_source(ESCALATION_ASP, WORLD_DIR, AGENT_DIR)
 except Exception:
     ESCALATION_ASP, _ESCALATION_ASP_VIA, ESCALATION_SOURCE = (
         "asp-115", "fallback:import-failed", "world")
+    AGENT_DIR = CORE_ROOT = WORLD_DIR = _resolve_asp = _asp_source = _live_asp_ids = None
 
 
 def origin_signal_for(probe):
@@ -203,8 +205,29 @@ def _default_filer(target_asp, record, source, origin_signal):
     return gid
 
 
+def resolve_target(requested, source, *, core_root, world_dir, agent_dir):
+    """(aspiration id, source, resolved_via) a tripped probe's goal is filed into ().
+
+    The probe's own target_asp is kept, with the queue it was asked to file into, when
+    that aspiration is LIVE there: a deployment that owns it is unchanged. A target that
+    is absent, retired, archived or completed answers aspiration_not_found (or lands
+    where nothing selects), so the shared escalation resolver names this world's filing
+    home instead and `source_flag` the queue holding it. With nothing live to resolve to
+    the resolver returns its loud fallback and the add refuses visibly: never a silent drop.
+    """
+    if _resolve_asp is None:
+        raise RuntimeError("escalation resolver unavailable (import failed)")
+    requested = (requested or "").strip()
+    store = agent_dir if source == "agent" else world_dir
+    if requested and store and requested in _live_asp_ids(Path(store) / "aspirations.jsonl"):
+        return requested, source, "probe:target_asp"
+    asp, via = _resolve_asp(core_root, world_dir, agent_dir)
+    return asp, _asp_source(asp, world_dir, agent_dir), via
+
+
 def convert_finding(probe, evidence, *, source="world", goals=None,
-                    completed_goals=None, filer=None, dry_run=False):
+                    completed_goals=None, filer=None, dry_run=False,
+                    core_root=None, world_dir=None, agent_dir=None):
     """Convert a tripped probe into ONE deduped goal. Returns a result dict.
 
     Injection seams (hermetic test): `goals` overrides the open-goal corpus
@@ -212,13 +235,16 @@ def convert_finding(probe, evidence, *, source="world", goals=None,
     the completed-goal corpus used for the g-115-3048 EXACT origin_signal
     dedup (default: live read, or [] when `goals` is injected so tests stay
     hermetic); `filer(target_asp, record, source, origin_signal) -> goal_id`
-    overrides the daemon add-goal call. Fail-open: any error yields
-    {"filed": false, "error": ...}, never raises.
+    overrides the daemon add-goal call; `core_root`/`world_dir`/`agent_dir`
+    override the deployment the probe's target_asp is checked against (default:
+    this one, via _paths). The result names the aspiration filed into
+    (`target_asp`, `resolved_via`, and `rerouted_from` when the probe's own was
+    not live). Fail-open: any error yields {"filed": false, "error": ...},
+    never raises.
     """
     osig = origin_signal_for(probe)
     pid = (probe.get("id") or "unknown").strip()
     on_trip = (probe.get("on_trip") or "file_goal").strip()
-    target_asp = (probe.get("target_asp") or ESCALATION_ASP).strip()
     result = {"probe_id": pid, "origin_signal": osig, "on_trip": on_trip,
               "filed": False, "deduped": False, "goal_id": None, "error": None}
 
@@ -245,7 +271,25 @@ def convert_finding(probe, evidence, *, source="world", goals=None,
         result["deduped"] = True
         return result
 
+    # : file under the probe's target_asp only while it is a live aspiration;
+    # resolved AFTER the dedup so a re-tripping probe never re-reads the queues.
+    requested = (probe.get("target_asp") or "").strip()
+    try:
+        target_asp, source, via = resolve_target(
+            requested, source,
+            core_root=CORE_ROOT if core_root is None else core_root,
+            world_dir=WORLD_DIR if world_dir is None else world_dir,
+            agent_dir=AGENT_DIR if agent_dir is None else agent_dir)
+    except Exception as e:  # fail-open: an unreadable queue must not lose the escalation
+        target_asp, via = requested or ESCALATION_ASP, "unchecked:%s" % e
+    result["target_asp"], result["resolved_via"] = target_asp, via
+
     record = build_record(probe, evidence)
+    if requested and target_asp != requested:
+        result["rerouted_from"] = requested
+        record["description"] += (
+            "\n\nRouting: filed into %s (resolved via %s) because the probe's target_asp %s "
+            "is not a live aspiration in this world." % (target_asp, via, requested))
     if dry_run:
         result["record"] = record
         return result

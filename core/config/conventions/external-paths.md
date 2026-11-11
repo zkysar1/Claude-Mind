@@ -313,12 +313,13 @@ write and lists the standard alternatives.
 
 - Writes to existing top-level directories (e.g., `WORLD_PATH/knowledge/...`,
   `WORLD_PATH/board/...`, `agents/<agent>/journal/...`, `agents/<agent>/session/...`)
-- **Phase 2.6 sanctioned scratch**: writes anywhere under
+- **Phase 2.6 sanctioned session dirs**: writes anywhere under
   `agents/<agent>/sessions/<SID>/` where `<SID>` is a bound session
-  (the dir was created by `/start` via `session-binding-write.py`).
-  Per-session dirs are the explicitly-approved spot for ephemeral scratch,
-  experiment outputs, iteration checkpoints, and any other transient files
-  scoped to a single Claude Code session. New sub-paths under a bound
+  (the dir was created by `/start` via `session-binding-write.py`), for
+  per-session framework state such as iteration checkpoints. Its `scratch/`
+  subdir is RETIRED (2026-11-09): session scratch lives in
+  `agents/<agent>/temp/scratch/<SID>/` (`temp-store.md`), and both L1 hooks
+  refuse the old path. New sub-paths under a bound
   session dir do NOT trigger the new-top-level cruft check. Writes to
   `agents/<agent>/sessions/<UNKNOWN-SID>/...` (a SID that was never bound)
   remain refused — silent invention of new SID dirs is the same cruft

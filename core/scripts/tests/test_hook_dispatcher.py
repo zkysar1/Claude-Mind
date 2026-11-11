@@ -66,6 +66,7 @@ BEHAVIORS = {
     "slow": {"sleep": 4},
     "grand": {"sleep": 30, "grandchild": True},
     "ignores": {"drain": False},
+    "marker": {"env_of": "HOOK_DISPATCHER_STDIN_EOF"},
     "baddecision": {"stdout": {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "block",
                                                        "permissionDecisionReason": "r-bad", "additionalContext": "ctx-Y"},
                                "systemMessage": "sm-bad"}},
@@ -391,6 +392,13 @@ def test_a_child_that_never_reads_its_payload_does_not_break_the_dispatcher(rig)
     for semantics in ("sequential", "parallel"):
         code, doc, _, anomalies = run(rig, [("Bash", ["ignores", "ok"])], semantics, tool_input=big)
         assert code == 0 and doc is None and anomalies == []
+
+
+def test_every_child_is_told_its_stdin_ends_after_the_payload(rig):
+    # stop-signal-relay.sh and iteration-close-reminder.sh read this to drain stdin on Windows ()
+    for semantics in ("sequential", "parallel"):
+        _, doc, _, _ = run(rig, [("*", ["marker"])], semantics, event="PostToolUse", tool_response={"stdout": "x"})
+        assert doc["hookSpecificOutput"]["additionalContext"] == "env:1", semantics
 
 
 def test_post_event_exit_2_is_feedback_in_both_readings(rig):

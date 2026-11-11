@@ -95,14 +95,17 @@ OLD_PATH_REWRITES = 3     # the narrative write, the status write, the stamp bat
 WORKER = {"BODY_ROLE": "worker", "MIND_AGENT": "agent-x",
           "MIND_SID": "0123abcd4567ef890123abcd4567ef89"}
 
-_STAGE_HEAD = "# ── Closure narrative rides the status write (g-374-495 Unit 4)"
-_STAGE_END = "# ── Closure-evidence gate (g-375-05)"
+# No goal id in an anchor: the seed transform strips goal ids from the script's comments, so
+# an anchor that carries one matches nothing in a planted deployment. _RECUR_HEAD is the second
+# line of its comment because the first one opens with the id.
+_STAGE_HEAD = "# ── Closure narrative rides the status write"
+_STAGE_END = "# ── Closure-evidence gate"
 _STATUS_HEAD = 'update_cmd=("bash" "$SCRIPT_DIR/aspirations-update-goal.sh"'
-_STATUS_END = "# completed_date: NO separate stamp here (g-358-36)."
-_RECUR_HEAD = "# g-374-495: complete-by carries no companion note"
+_STATUS_END = "# completed_date: NO separate stamp here"
+_RECUR_HEAD = "# no slot here. Reachable only when the producer and the probe above disagree"
 _RECUR_END = 'bash "$SCRIPT_DIR/aspirations-complete-by.sh" --source "$SOURCE" "$GOAL_ID"'
 _GATE_HEAD = 'if [[ "$GOAL_STATUS" == "completed" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then'
-_GATE_END = "# ── Close-review gate (g-357-40)"
+_GATE_END = "# ── Close-review gate"
 
 # Stands in for closure-evidence-gate.py: logs what it was handed and copies the note file as
 # it stood WHEN IT RAN, so a test can tell "the gate judged the staged note" from "the gate
@@ -320,7 +323,7 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
         (scripts / "closure-evidence-write.sh").write_text("#!/usr/bin/env bash\nexit 0\n",
                                                            encoding="utf-8")
     if pre_staged is not None and sid:
-        left = agents / agent / "sessions" / sid / "scratch" / f"closure-note-staged-{GID}.txt"
+        left = agents / agent / "temp" / "scratch" / sid / f"closure-note-staged-{GID}.txt"
         left.parent.mkdir(parents=True, exist_ok=True)
         left.write_text(pre_staged, encoding="utf-8")
     log = tmp_path / "rewrites.log"
@@ -352,6 +355,7 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
         'SUMMARY="one line"; OVERRIDE_CLOSURE_EVIDENCE=""',
         f"PROJECT_ROOT={shlex.quote(root.as_posix())}",
         'agent_session_dir() { printf "%s/%s/sessions/%s" "$T_AGENTS" "$1" "$2"; }',
+        'agent_dir() { printf "%s/%s" "$T_AGENTS" "$1"; }',
     ])
     harness = "\n".join([
         "set -euo pipefail",
@@ -391,7 +395,8 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
     # `bash -c` argument can carry ().
     p = run_bash_text(harness, capture_output=True, text=True, timeout=120, env=env)
     records = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-    staged = agents / agent / "sessions" / (sid or "-") / "scratch" / f"closure-note-staged-{GID}.txt"
+    # The one session-scratch home (temp-store.md), where do_verify stages the note.
+    staged = agents / agent / "temp" / "scratch" / (sid or "-") / f"closure-note-staged-{GID}.txt"
     return p, records, {"riding": riding, "direct": direct, "staged": staged, "log": log,
                         "gate_saw": tmp_path / "gate-saw.txt"}
 

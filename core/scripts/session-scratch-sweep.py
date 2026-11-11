@@ -1,53 +1,76 @@
 #!/usr/bin/env python3
-"""session-scratch-sweep.py - list, archive and reclaim stale iteration scratch
-under agents/<agent>/sessions/<SID>/scratch (g-115-13702).
+"""session-scratch-sweep.py - list, archive and reclaim stale session scratch
+(g-115-13702; one temp home, user directive 2026-11-09).
 
-Per-session scratch is the sanctioned home for iteration working files
-(.claude/rules/no-scratchpad.md) and nothing else reclaims it by age while its
-session lives: housekeeping-tick Lane B sweeps the harness scratchpad, a
-different tree. One live session's scratch reached 25 GiB on a disk shared by
-31 containers.
+Session scratch has ONE home: agents/<agent>/temp/scratch/<SID>/ (temp-store.md).
+It is box-local (the sync skips it) and nothing else reclaims it by age while its
+session lives. One live session's scratch reached 25 GiB on a disk shared by 31
+containers. This sweep reclaims it, and drains the two retired homes the hooks
+now refuse: agents/<agent>/sessions/<SID>/scratch/ and agents/<agent>/session/
+scratch/. housekeeping-tick lane S runs it every tick, as a dry run while the box
+is in shadow. By hand:
 
-  session-scratch-sweep.py                            DRY RUN: list, change nothing
-  session-scratch-sweep.py --archive-to DIR --apply   archive, verify, then delete
+  session-scratch-sweep.py            DRY RUN: list, change nothing
+  session-scratch-sweep.py --apply    archive what needs it, move the rest aside
 
 DRY RUN IS THE DEFAULT (guard-5494, guard-1301). --apply is the only flag that
-changes anything. Each top-level scratch entry gets exactly one verdict, the
-first that holds:
+changes anything. Each top-level entry of a scratch root gets exactly one
+verdict, the first that holds:
 
   keep-symlink / keep-pinned / keep-unreadable   never followed / --keep NAME /
                                                  a subtree could not be read
   keep-young       newest mtime-or-ctime in the tree is inside --min-age-days
                    (ctime too: `cp -a` and `tar x` keep old mtimes on new copies)
   keep-live        a running process has its cwd, an open file or an argv path
-                   inside the entry (/proc scan; no pgrep)
+                   inside the entry (/proc on Linux; psutil cwd+argv on Windows)
   archive-then-delete   old, and the entry is NAMED in a durable store, or holds
                    a git checkout with uncommitted/unpushed work, or the
                    citation scan could not be verified (fail closed)
-  keep-cited-no-archive  the same, with no usable --archive-to: nothing is deleted
+  keep-cited-no-archive  the same, but no archive can be made (temp/ unusable,
+                   or this run's --archive-cap-gib is spent): nothing is touched
   delete           old, uncited, not held, no unsaved git work
 
-Archive-before-delete (.claude/rules/archive-before-delete.md): an archived entry
-is COPIED (never moved) into <archive-to>/<run>/<session>/<name>, every file is
-read back and its sha256, count and bytes compared with the source, and the
-source is removed only if it still equals what was enumerated. The archive must
-sit on a different device than the scratch (--allow-same-device is for tests).
-Uncited entries are deleted after their name, bytes, file count and mtimes are in
-manifest.jsonl. RECEIPT.md sits at the top of the run directory. Without
---archive-to the run directory is core/logs/session-scratch-sweep/ (box-local).
+A symlink or a Windows directory junction inside an entry is counted and removed
+as a link and never walked into, and an archive records a junction without
+copying through it. Python reports a junction as a plain directory, so os.walk
+descends into it even with followlinks=False, and a delete that walked in emptied
+the junction's target (measured 2026-11-10, guard-7858's class). A top-level one
+is keep-symlink.
 
-Not covered: the LIVE session's current iteration directories stay because they
-are young. A process that holds nothing open but reads a path later is invisible.
-Only this agent's sessions are touched (--agent), never another agent's.
+NOTHING IS REMOVED IN PLACE (archive-before-delete.md step 5: move-aside over hard
+delete). --apply MOVES each entry into a box-local graveyard,
+core/logs/scratch-graveyard/<run>/tombstones/<root>/<name>, and deletes graveyard
+runs older than GRAVEYARD_DAYS. The 7 days cover the scan's known blind spot: a
+citation in a goal already evicted from the queue is invisible to it. On Windows
+the move is also the open-file check: Windows refuses to move a directory while
+any file under it is open or is a process's cwd (measured 2026-11-09), and a
+refused move keeps the entry.
+
+An archive-then-delete entry is moved first, then COPIED from its tombstone into
+agents/<agent>/temp/scratch-archive-<run>/<root>/<name>. That folder's RECEIPT.md
+is written before anything else, so the temp purge never takes it, and temp/
+syncs, so the copy also leaves the box. Every file is read back and compared
+(sha256, count, bytes). If the copy fails, the entry is moved back.
+
+Every move is recorded in agents/<agent>/temp/.temp-decisions.jsonl (event
+deleted, lane scratch, item = the entry's path under the agent dir). The run's
+manifest.jsonl, results.jsonl and RECEIPT.md sit at the top of its graveyard dir.
+--apply is refused when the citation scan or the live-process scan cannot be
+verified.
+
+Not covered: a process that holds nothing open but reads a path later is
+invisible. Only this agent's scratch is touched (--agent), never another agent's.
 """
 from __future__ import annotations
 
 import argparse
+import calendar
 import hashlib
 import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -59,6 +82,10 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 DEFAULT_MIN_AGE_DAYS = 7.0
+GRAVEYARD_DAYS = 7.0       # a tombstoned entry stays recoverable this long
+DEFAULT_ARCHIVE_CAP_GIB = 2.0   # per run: archives land in temp/, which syncs off the box
+LOOSE_LABEL = "temp/scratch"    # root for files left directly in temp/scratch/, outside any <SID>
+RUN_RE = re.compile(r"^scratch-sweep-.+-(\d{8}T\d{6})$")
 SNAPSHOT_PY_MIN = 50       # .py files directly inside a core/scripts dir => framework snapshot
 KIND_DEPTH = 5             # how far below an entry kind/git detection looks
 GIT_ROOT_CAP = 5           # git checkouts examined per entry
@@ -84,33 +111,96 @@ def utc_stamp(t: float | None = None) -> str:
 
 # -- enumeration --------------------------------------------------------------
 
-def discover(sessions_root: Path, sids: list[str] | None = None) -> list[tuple[str, str]]:
-    """[(session, scratch_dir)] for each session dir that has a real scratch dir."""
+def _junction(s: os.stat_result) -> bool:
+    """True when an lstat result is a Windows directory junction. Python reports a junction as
+    a plain directory (S_ISDIR true, S_ISLNK and os.path.islink false), so os.walk descends into
+    it even with followlinks=False. Measured 2026-11-10 on the desktop box: walking an entry
+    counted its junction's target as its own, and remove_tree emptied the target. Always False
+    off Windows, where the field does not exist."""
+    return getattr(s, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _is_link(p) -> bool:
+    """A symlink or a junction: recorded or removed as a link, never walked into."""
+    try:
+        s = os.lstat(p)
+    except OSError:
+        return False
+    return stat.S_ISLNK(s.st_mode) or _junction(s)
+
+
+def _real_dir(p: Path) -> bool:
+    return p.is_dir() and not _is_link(p)
+
+
+def discover(adir: Path, sessions_root: Path, state_dir: Path,
+             sids: list[str] | None = None) -> list[tuple[str, str]]:
+    """[(label, scratch_dir)] for every scratch root of one agent. The label is the
+    root's path under the agent dir; it names the root in archives, receipts and
+    the temp decision log. The rest of this file calls it "session".
+
+      temp/scratch/<SID>       the one home
+      temp/scratch             files left directly in it (enumerate_entries skips its dirs)
+      sessions/<SID>/scratch   retired home, drained here
+      session/scratch          retired home, drained here
+
+    --sid narrows to those sessions and skips the two roots that have no session."""
     out: list[tuple[str, str]] = []
-    if not sessions_root.is_dir():
-        return out
-    for sd in sorted(sessions_root.iterdir()):
-        sc = sd / "scratch"
-        if not sd.is_dir() or sd.is_symlink() or sc.is_symlink() or not sc.is_dir():
-            continue
-        if sids and sd.name not in sids:
-            continue
-        out.append((sd.name, str(sc)))
+    home = adir / "temp" / "scratch"
+    if _real_dir(home) and not _is_link(adir / "temp"):
+        for sd in sorted(home.iterdir()):
+            if _real_dir(sd) and (not sids or sd.name in sids):
+                out.append(("temp/scratch/" + sd.name, str(sd)))
+        if not sids:
+            out.append((LOOSE_LABEL, str(home)))
+    if _real_dir(sessions_root):
+        for sd in sorted(sessions_root.iterdir()):
+            sc = sd / "scratch"
+            if _real_dir(sd) and _real_dir(sc) and (not sids or sd.name in sids):
+                out.append(("%s/%s/scratch" % (sessions_root.name, sd.name), str(sc)))
+    if not sids and _real_dir(state_dir) and _real_dir(state_dir / "scratch"):
+        out.append((state_dir.name + "/scratch", str(state_dir / "scratch")))
     return out
 
 
+def _ext_path(path) -> str:
+    """`path` spelled so a walk rooted at it reaches every descendant on Windows.
+
+    A tree under a short root can hold paths past MAX_PATH (260 chars), and with
+    LongPathsEnabled off (measured on the desktop box) os.walk silently skips each
+    directory past it while lstat/open raise WinError 3. The \\\\?\\ extended-length
+    form lifts the limit, and os.walk/scandir join every descendant onto the root's
+    spelling, so the ROOT is what must carry it. _long_path.long_path prefixes only a
+    path that is itself long, which is right for one file and wrong for a walk root
+    (guard-507). Every I/O call on a tree goes through this; paths kept in records,
+    receipts and messages stay plain. No-op off Windows."""
+    s = os.fspath(path)
+    if os.name != "nt" or s.startswith("\\\\?\\"):
+        return s
+    s = os.path.abspath(s)              # the prefix needs absolute, backslashed, no . or ..
+    return "\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s
+
+
+def _disk(s: os.stat_result) -> int:
+    """Bytes a file occupies on disk. Windows stat has no st_blocks: apparent size there,
+    and scandir reports st_nlink 0, so a hard link counts once per name (an over-count)."""
+    blocks = getattr(s, "st_blocks", None)
+    return s.st_size if blocks is None else blocks * 512
+
+
 def walk_entry(path: str) -> dict:
-    """Stats of one top-level scratch entry. Never follows symlinks."""
+    """Stats of one top-level scratch entry. Never follows a symlink or a junction."""
+    path = _ext_path(path)
     st = os.lstat(path)
     w = {"files": 0, "dirs": 0, "other": 0, "bytes": 0, "disk_bytes": 0, "unreadable": 0,
          "newest": max(st.st_mtime, st.st_ctime), "newest_mtime": st.st_mtime,
          "git_roots": [], "core_scripts_py": 0}
-    if stat.S_ISLNK(st.st_mode):
+    if stat.S_ISLNK(st.st_mode) or _junction(st):
         w["other"] = 1
         return w
     if not stat.S_ISDIR(st.st_mode):
         if stat.S_ISREG(st.st_mode):
-            w["files"], w["bytes"], w["disk_bytes"] = 1, st.st_size, st.st_blocks * 512
+            w["files"], w["bytes"], w["disk_bytes"] = 1, st.st_size, _disk(st)
         else:
             w["other"] = 1
         return w
@@ -138,7 +228,7 @@ def walk_entry(path: str) -> dict:
                         and len(w["git_roots"]) < GIT_ROOT_CAP):
                     w["git_roots"].append(os.path.relpath(d, path))
                 m = s.st_mode
-                if stat.S_ISDIR(m):
+                if stat.S_ISDIR(m) and not _junction(s):   # a junction falls to "other", as a symlink does
                     w["dirs"] += 1
                     stack.append((e.path, depth + 1))
                 elif stat.S_ISREG(m):
@@ -149,7 +239,7 @@ def walk_entry(path: str) -> dict:
                         if key in seen:
                             continue
                         seen.add(key)
-                    w["disk_bytes"] += s.st_blocks * 512
+                    w["disk_bytes"] += _disk(s)
                     if e.name.endswith(".py"):
                         py_here += 1
                 else:
@@ -160,7 +250,7 @@ def walk_entry(path: str) -> dict:
 
 
 def kind_of(path: str, w: dict) -> str:
-    if os.path.islink(path):
+    if _is_link(path):
         return "symlink"
     if not os.path.isdir(path):
         return "file"
@@ -180,6 +270,8 @@ def enumerate_entries(roots: list[tuple[str, str]]) -> list[dict]:
             continue
         for name in names:
             p = os.path.join(scratch, name)
+            if session == LOOSE_LABEL and os.path.isdir(p) and not _is_link(p):
+                continue                    # a <SID> dir: a root of its own
             try:
                 w = walk_entry(p)
             except OSError:
@@ -196,6 +288,13 @@ def corpus_plan(world_dir: Path | None, agents_dir: Path | None) -> list[tuple[P
     """[(file, mode, label)]. mode 'plain' = any token hit counts (narrative stores);
     'loose' = a token counts only on a line that also says 'scratch'."""
     plan: list[tuple[Path, str, str]] = []
+    # Knowledge-tree nodes sit past MAX_PATH too (2026-11-10, desktop box: a plain walk skipped
+    # 7 files without a word, in dirs it could not list, and could not open 43 more it listed),
+    # so a citation there never counted. Labels are relative, so they do not change.
+    world_dir = Path(_ext_path(world_dir)) if world_dir else None
+    agents_dir = Path(_ext_path(agents_dir)) if agents_dir else None
+    # Unlike the scratch walkers, these walks follow a junction on purpose: reading more can only
+    # add citations, and a citation keeps an entry, so following is the safe direction here.
 
     def add(path: Path, mode: str, label: str) -> None:
         if path.suffix.lower() in TEXT_EXTS:
@@ -220,15 +319,18 @@ def corpus_plan(world_dir: Path | None, agents_dir: Path | None) -> list[tuple[P
                 for fn in sorted(files):
                     mode = "plain" if (fn in PLAIN_AGENT or parent in PLAIN_AGENT_DIRS) else "loose"
                     add(Path(root) / fn, mode, "agents/" + os.path.relpath(Path(root) / fn, agents_dir))
-            # live state that can still point at a scratch dir: the cross-session dir's files and each
-            # session dir's own top-level files (working memory, binding) - never the scratch trees
-            live_dirs = [adir / "session"]
+            # live state that can still point at a scratch dir: the cross-session dir's files, temp/'s
+            # working docs and each session dir's own top-level files (working memory, binding) - never
+            # the scratch trees
+            live_dirs = [adir / "session", adir / "temp"]
             if (adir / "sessions").is_dir():
                 live_dirs += [sd for sd in sorted((adir / "sessions").iterdir()) if sd.is_dir()]
             for ld in live_dirs:
                 if ld.is_dir():
                     for f in sorted(ld.iterdir()):
-                        if f.is_file():
+                        # never a dotfile: temp/.temp-decisions.jsonl names every entry this sweep
+                        # moved, and reading it would make each of those names look cited forever
+                        if f.is_file() and not f.name.startswith("."):
                             add(f, "loose", "agents/" + os.path.relpath(f, agents_dir))
     return plan
 
@@ -296,19 +398,22 @@ def world_control(world_dir: Path | None) -> str | None:
     return None
 
 
-def live_holders(roots: list[tuple[str, str]]) -> tuple[dict, dict]:
-    """{(session, entry): [pids]} for processes whose cwd, open fd or argv path is
-    inside a scratch root. {'available': False} when /proc cannot be read."""
-    prefixes: dict = {}
-    for s, sc in roots:             # /proc reports resolved paths; argv may carry the unresolved spelling
-        prefixes[os.path.realpath(sc).rstrip("/") + "/"] = s
-        prefixes[os.path.abspath(sc).rstrip("/") + "/"] = s
-    stats = {"available": False, "scanned": 0, "unreadable": 0}
-    holders: dict = {}
+def _norm(p: str) -> str:
+    """A path spelled so two spellings compare equal: Windows case and separators
+    folded, and the /c/... form an MSYS shell puts in argv read as C:/... ."""
+    if os.name == "nt":
+        m = re.match(r"^/([A-Za-z])/(.*)$", p)
+        if m:
+            p = "%s:/%s" % (m.group(1), m.group(2))
+    return os.path.normcase(os.path.normpath(p))
+
+
+def _proc_targets(stats: dict):
+    """Yield (pid, [paths]) from Linux /proc: cwd, every open fd, argv."""
     try:
         pids = [p for p in os.listdir("/proc") if p.isdigit()]
     except OSError:
-        return holders, stats
+        return
     me = os.getpid()
     for pid in pids:
         if int(pid) == me:
@@ -336,14 +441,51 @@ def live_holders(roots: list[tuple[str, str]]) -> tuple[dict, dict]:
         except OSError:
             pass
         stats["scanned"] += 1
+        yield int(pid), targets
+
+
+def _psutil_targets(stats: dict):
+    """Yield (pid, [paths]) from psutil on Windows: cwd and argv only. Listing open
+    files took 58 s per pass on a desktop (2026-11-09); the tombstone move covers
+    them instead, because Windows refuses it while a file under the entry is open.
+    Without psutil nothing is scanned, so --apply is refused (fail closed)."""
+    try:
+        import psutil
+    except ImportError:
+        return
+    me = os.getpid()
+    for p in psutil.process_iter(["cwd", "cmdline"]):
+        if p.pid == me:
+            continue
+        cwd, argv = p.info.get("cwd"), p.info.get("cmdline")
+        if cwd is None and argv is None:          # access denied, or already gone
+            stats["unreadable"] += 1
+            continue
+        stats["scanned"] += 1
+        yield p.pid, ([cwd] if cwd else []) + list(argv or [])
+
+
+def live_holders(roots: list[tuple[str, str]]) -> tuple[dict, dict]:
+    """{(session, entry): [pids]} for processes whose cwd, open fd or argv path is
+    inside a scratch root; the entry name is spelled by _norm. {'available': False}
+    when no process could be read."""
+    prefixes: dict = {}
+    for s, sc in roots:             # processes report resolved paths; argv may carry the unresolved spelling
+        for p in (os.path.realpath(sc), os.path.abspath(sc)):
+            prefixes[_norm(p).rstrip(os.sep) + os.sep] = s
+    stats = {"available": False, "scanned": 0, "unreadable": 0,
+             "source": "psutil" if os.name == "nt" else "/proc"}
+    holders: dict = {}
+    for pid, targets in (_psutil_targets(stats) if os.name == "nt" else _proc_targets(stats)):
         for t in targets:
             if t.endswith(" (deleted)"):
                 t = t[:-10]
+            t = _norm(t)
             for prefix, session in prefixes.items():
                 if t.startswith(prefix):
-                    entry = t[len(prefix):].split("/", 1)[0]
+                    entry = t[len(prefix):].split(os.sep, 1)[0]
                     if entry:
-                        holders.setdefault((session, entry), set()).add(int(pid))
+                        holders.setdefault((session, entry), set()).add(pid)
     stats["available"] = stats["scanned"] > 0
     return {k: sorted(v) for k, v in holders.items()}, stats
 
@@ -381,7 +523,7 @@ def annotate(entries: list[dict], *, now: float, min_age_days: float, keep: set,
     for e in entries:
         e["age_days"] = round((now - e["newest"]) / 86400, 1)
         e["cited_by"] = []
-        e["held_by"] = holders.get((e["session"], e["name"]), [])
+        e["held_by"] = holders.get((e["session"], _norm(e["name"])), [])
         e["git_risk"] = None
         if e["kind"] == "symlink":
             e["verdict"], e["reason"] = "keep-symlink", "top-level symlink is never followed"
@@ -462,9 +604,12 @@ def copy_hash(src: str, dst: str) -> tuple[str, int]:
 
 
 def copy_tree(src: str, dst: str) -> dict:
-    """Copy src to dst. Returns {'files': {rel: (sha, size)}, 'links': {rel: target}, 'dirs': n,
-    'skipped': n}. Symlinks stay symlinks; sockets/fifos/devices are skipped and counted."""
-    out = {"files": {}, "links": {}, "dirs": 1, "skipped": 0}
+    """Copy src to dst. Returns {'files': {rel: (sha, size)}, 'links': {rel: target},
+    'junctions': {rel: target}, 'dirs': n, 'skipped': n}. Symlinks stay symlinks; a junction is
+    recorded and neither followed nor recreated, since its target is not part of the entry;
+    sockets/fifos/devices are skipped and counted."""
+    src, dst = _ext_path(src), _ext_path(dst)
+    out = {"files": {}, "links": {}, "junctions": {}, "dirs": 1, "skipped": 0}
     st = os.lstat(src)
     if not stat.S_ISDIR(st.st_mode):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -486,6 +631,9 @@ def copy_tree(src: str, dst: str) -> dict:
                 dirs.remove(d)
                 os.symlink(os.readlink(sp), os.path.join(base, d))
                 out["links"][os.path.normpath(os.path.join(rel, d))] = os.readlink(sp)
+            elif _is_link(sp):                  # a junction: os.walk lists it as a directory
+                dirs.remove(d)
+                out["junctions"][os.path.normpath(os.path.join(rel, d))] = os.readlink(sp)
             else:
                 os.makedirs(os.path.join(base, d), exist_ok=True)
                 out["dirs"] += 1
@@ -507,6 +655,7 @@ def verify_copy(dst: str, expect: dict) -> dict:
     """Independent read-back of dst against what copy_tree recorded: every file's
     sha256 and size (read from the device, not the page cache), every symlink target,
     and the file, byte, link and directory counts."""
+    dst = _ext_path(dst)
     bad: list[str] = []
     n_files = n_bytes = n_links = 0
     n_dirs = 1
@@ -548,29 +697,39 @@ def verify_copy(dst: str, expect: dict) -> dict:
 
 
 def remove_tree(path: str) -> list[str]:
+    """Delete a tree; return the errors. A symlink or junction in it is unlinked, which removes
+    the link alone, and never walked into. A bottom-up os.walk cannot prune, and it walked into
+    a junction and emptied the junction's target (measured 2026-11-10), so the walk is top-down
+    and the directories go afterwards, deepest first."""
+    path = _ext_path(path)
     errors: list[str] = []
-    if os.path.islink(path) or not os.path.isdir(path):
+    if _is_link(path) or not os.path.isdir(path):
         try:
             os.unlink(path)
         except OSError as exc:
             errors.append(str(exc))
         return errors
-    for root, dirs, files in os.walk(path, topdown=False, followlinks=False):
+    walked: list[str] = []
+    for root, dirs, files in os.walk(path):
+        walked.append(root)
+        for d in list(dirs):
+            p = os.path.join(root, d)
+            if _is_link(p):
+                dirs.remove(d)
+                try:
+                    os.unlink(p)
+                except OSError as exc:
+                    errors.append(str(exc))
         for f in files:
             try:
                 os.unlink(os.path.join(root, f))
             except OSError as exc:
                 errors.append(str(exc))
-        for d in dirs:
-            p = os.path.join(root, d)
-            try:
-                os.unlink(p) if os.path.islink(p) else os.rmdir(p)
-            except OSError as exc:
-                errors.append(str(exc))
-    try:
-        os.rmdir(path)
-    except OSError as exc:
-        errors.append(str(exc))
+    for d in reversed(walked):                  # a top-down walk lists parents first; the root is last
+        try:
+            os.rmdir(d)
+        except OSError as exc:
+            errors.append(str(exc))
     return errors
 
 
@@ -585,114 +744,202 @@ def inside(child: str, parent: str) -> bool:
     return c.startswith(p.rstrip(os.sep) + os.sep)
 
 
-def apply_entry(e: dict, run_dir: Path | None, sums_fh, now_fn=time.time) -> dict:
-    """Archive (when the verdict says so) and delete one entry. Never raises."""
+def _move_back(grave: Path, path: str) -> str:
+    """Return a tombstoned entry to where it was; say what happened."""
+    try:
+        os.rename(_ext_path(grave), _ext_path(path))
+        return "entry moved back to its scratch dir"
+    except OSError as exc:
+        return "entry LEFT IN THE GRAVEYARD at %s (move back failed: %s)" % (grave, exc)
+
+
+def apply_entry(e: dict, run_dir: Path, archive, now_fn=time.time) -> dict:
+    """Move one entry into the graveyard, archiving it from its tombstone first when
+    the verdict says so. `archive` is (archive_dir, sums_fh), or None when this run
+    has no archive. Never raises."""
     res = {"session": e["session"], "name": e["name"], "verdict": e["verdict"],
            "files": e["files"], "bytes": e["bytes"], "disk_bytes": e["disk_bytes"],
            "newest": utc_stamp(e["newest"]), "at": utc_stamp(now_fn()), "outcome": None}
+    grave = part = final = None
     try:
         if not inside(e["path"], e["scratch"]) or os.path.islink(e["path"]):
             res["outcome"] = "refused: path is not a real child of its scratch dir"
             return res
+        if e["verdict"] == "archive-then-delete" and archive is None:
+            res["outcome"] = "refused: this run has no archive"
+            return res
+        fresh = walk_entry(e["path"])
+        if (fresh["files"], fresh["bytes"], fresh["newest"]) != (e["files"], e["bytes"], e["newest"]):
+            res["outcome"] = "kept: changed since enumeration"
+            return res
+        target = run_dir / "tombstones" / e["session"] / e["name"]
+        os.makedirs(_ext_path(target.parent), exist_ok=True)
+        if os.path.lexists(_ext_path(target)):
+            res["outcome"] = "refused: tombstone path already exists"
+            return res
+        try:
+            os.rename(_ext_path(e["path"]), _ext_path(target))   # Windows refuses while anything under it is open or a cwd
+        except OSError as exc:
+            res["outcome"] = "kept: move refused (%s)" % (exc.strerror or exc)
+            return res
+        grave = target
+        res["tombstone"] = str(grave)
         if e["verdict"] == "archive-then-delete":
-            final = run_dir / e["session"] / e["name"]
+            adir, sums_fh = archive
+            final = adir / e["session"] / e["name"]
             part = final.with_name(final.name + ".partial")
-            os.makedirs(final.parent, exist_ok=True)
-            if final.exists() or part.exists():
-                res["outcome"] = "refused: archive path already exists"
+            os.makedirs(_ext_path(final.parent), exist_ok=True)
+            if os.path.exists(_ext_path(final)) or os.path.exists(_ext_path(part)):
+                res["outcome"] = "refused: archive path already exists; " + _move_back(grave, e["path"])
                 return res
-            rec = copy_tree(e["path"], str(part))
+            rec = copy_tree(str(grave), str(part))
             if hasattr(os, "sync"):
                 os.sync()                       # push the copy to the device before it is read back
             ver = verify_copy(str(part), rec)
             res["archive"] = {k: ver[k] for k in ("ok", "files", "bytes", "links", "bad_count")}
             res["archive"]["skipped_special"] = rec["skipped"]
-            if not ver["ok"] or rec["skipped"]:
-                os.replace(part, str(final) + ".FAILED")
-                res["outcome"] = "archive-failed: source kept (%s)" % (
-                    "special files skipped" if ver["ok"] else "read-back mismatch")
+            res["archive"]["junctions"] = rec["junctions"]
+            # The read-back checks the copy against copy_tree's own record. This checks that record
+            # against the enumeration, so a walk that silently left part of the tree out fails here.
+            copied = (len(rec["files"]), sum(v[1] for v in rec["files"].values()))
+            whole = copied == (e["files"], e["bytes"])
+            if not ver["ok"] or rec["skipped"] or not whole:
+                os.replace(_ext_path(part), _ext_path(str(final) + ".FAILED"))
+                why = ("read-back mismatch" if not ver["ok"] else "special files skipped" if rec["skipped"]
+                       else "copy holds %d files, %d bytes; enumerated %d, %d" % (copied + (e["files"], e["bytes"])))
+                res["outcome"] = "archive-failed (%s): %s" % (why, _move_back(grave, e["path"]))
                 return res
-            os.replace(part, final)
-            for rel, (sha, _) in sorted(rec["files"].items()):
-                sums_fh.write(sums_line(sha, "/".join([e["session"], e["name"]] + ([rel] if rel else []))))
+            os.replace(_ext_path(part), _ext_path(final))
+            for rel, (sha, _) in sorted(rec["files"].items()):    # SHA256SUMS paths use "/" on every OS
+                sums_fh.write(sums_line(sha, "/".join(
+                    [e["session"], e["name"]] + ([rel.replace(os.sep, "/")] if rel else []))))
             sums_fh.flush()
             os.fsync(sums_fh.fileno())
-        fresh = walk_entry(e["path"])
-        if (fresh["files"], fresh["bytes"], fresh["newest"]) != (e["files"], e["bytes"], e["newest"]):
-            res["outcome"] = "kept: changed since enumeration"
-            return res
-        errs = remove_tree(e["path"])
-        res["outcome"] = "deleted" if not errs and not os.path.lexists(e["path"]) else "delete-incomplete"
-        if errs:
-            res["errors"] = errs[:3]
+            res["archived_to"] = str(final)
+        res["outcome"] = "deleted"
     except Exception as exc:                      # one entry never stops the run
         res["outcome"] = "error: %s" % str(exc)[:200]
+        if part is not None and os.path.lexists(_ext_path(part)):   # a half copy never keeps a live name
+            try:
+                os.replace(_ext_path(part), _ext_path(str(final) + ".FAILED"))
+                res["outcome"] += "; partial copy renamed %s.FAILED" % final.name
+            except OSError as exc2:
+                res["outcome"] += "; partial copy LEFT at %s (%s)" % (part, exc2)
+        if grave is not None and e["verdict"] == "archive-then-delete":
+            res["outcome"] += "; " + _move_back(grave, e["path"])   # never leave a cited entry unarchived
     return res
 
 
+def _write_text(path: Path, lines: list[str]) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("\n".join(lines), encoding="utf-8")
+    os.replace(tmp, path)
+
+
 def write_receipt(run_dir: Path, header: dict, results: list[dict], status: str) -> None:
+    """RECEIPT.md of a graveyard run: what was moved here, and how to get it back."""
     done = [r for r in results if r["outcome"] == "deleted"]
     arch = [r for r in done if r["verdict"] == "archive-then-delete"]
     other = [r for r in results if r["outcome"] != "deleted"]
-    lines = [
+    _write_text(run_dir / "RECEIPT.md", [
         "# RECEIPT: session scratch sweep",
         "",
         "status: %s" % status,
         "when: %s (UTC) by agent %s, goal %s" % (header["started"], header["agent"], GOAL_ID),
-        "what: stale top-level entries of agents/%s/sessions/<SID>/scratch older than %s days; "
-        "entries named in a durable store were COPIED here first, every file read back "
-        "(sha256, count, bytes) before the source was removed; uncited entries were removed "
-        "after manifest.jsonl recorded them." % (header["agent"], header["min_age_days"]),
+        "what: top-level entries of agents/%s's scratch roots (temp/scratch/<SID>, and the retired "
+        "sessions/<SID>/scratch and session/scratch) untouched for %s days were MOVED into "
+        "tombstones/<root>/<name> here. This whole directory is deleted %s days after the time in "
+        "its name. Entries named in a durable store, or holding unsaved git work, were also copied to "
+        "%s and verified there first." % (header["agent"], header["min_age_days"], GRAVEYARD_DAYS,
+                                          header.get("archive_dir") or "an archive (none this run)"),
         "",
-        "deleted: %d entries, %d files, %.2f GiB on disk (%d archived first: %d files, %.2f GiB)" % (
+        "moved: %d entries, %d files, %.2f GiB on disk (%d archived first: %d files, %.2f GiB)" % (
             len(done), sum(r["files"] for r in done), sum(r["disk_bytes"] for r in done) / GIB,
             len(arch), sum(r["files"] for r in arch), sum(r["disk_bytes"] for r in arch) / GIB),
-        "not deleted: %d (see results.jsonl, field outcome)" % len(other),
+        "not moved: %d (see results.jsonl, field outcome)" % len(other),
+        "every move is also a row in agents/%s/temp/.temp-decisions.jsonl (lane scratch)" % header["agent"],
         "",
-        "files: manifest.jsonl (the plan), results.jsonl (what happened per entry), "
-        "SHA256SUMS (verify: cd <this dir> && sha256sum -c SHA256SUMS), verify.json",
+        "files: manifest.jsonl (the plan), results.jsonl (what happened per entry), verify.json",
         "",
-        "RESTORE: copy <this dir>/<session>/<name> into a NEW directory outside "
-        "agents/*/sessions/*/scratch, then run the sha256sum check above. Do not restore into "
-        "a running session's scratch dir: the next sweep will see it as old again.",
+        "RESTORE (before this directory is deleted): move tombstones/<root>/<name> into a NEW directory "
+        "outside every scratch root. Moving it back into a scratch root only makes the next sweep move "
+        "it again, because it is still old.",
         "",
-    ]
-    tmp = run_dir / "RECEIPT.md.tmp"
-    tmp.write_text("\n".join(lines), encoding="utf-8")
-    os.replace(tmp, run_dir / "RECEIPT.md")
+    ])
 
 
-def dest_check(dest: Path, scratch_dirs: list[str], need: int, same_device_ok: bool) -> str | None:
-    """None when usable, else why not."""
+def write_archive_receipt(adir: Path, header: dict, results: list[dict], status: str) -> None:
+    """RECEIPT.md of a temp/ archive folder. Written before anything else lands in the
+    folder: the temp purge never deletes a folder that carries a RECEIPT."""
+    arch = [r for r in results if r.get("archived_to")]
+    junctions = ["  %s/%s/%s -> %s" % (r["session"], r["name"], rel.replace(os.sep, "/"), target)
+                 for r in arch for rel, target in sorted(r["archive"].get("junctions", {}).items())]
+    _write_text(adir / "RECEIPT.md", [
+        "# RECEIPT: session scratch archive",
+        "",
+        "status: %s" % status,
+        "when: %s (UTC) by agent %s, goal %s" % (header["started"], header["agent"], GOAL_ID),
+        "what: scratch entries untouched for %s days that a durable store names, or that hold "
+        "uncommitted or unpushed git work, copied here before the sweep moved them to %s (box-local, "
+        "deleted after %s days). Every file was read back and compared (sha256, count, bytes)."
+        % (header["min_age_days"], header["run_dir"], GRAVEYARD_DAYS),
+        "",
+        "archived: %d entries, %d files, %.2f GiB" % (
+            len(arch), sum(r["files"] for r in arch), sum(r["bytes"] for r in arch) / GIB),
+        "files: <root>/<name> per entry; SHA256SUMS (verify: cd <this dir> && sha256sum -c SHA256SUMS)",
+        *(["junctions, recorded and not copied (a junction's target is not part of its entry):"]
+          + junctions if junctions else []),
+        "",
+        "KEEP: /drain-temp decides this folder's fate like any other temp item (encode what matters, "
+        "then discard); the purge alone never takes it.",
+        "RESTORE: copy <root>/<name> into a NEW directory outside every scratch root, then run the "
+        "check above.",
+        "",
+    ])
+
+
+def dest_check(dest: Path, scratch_dirs: list[str], need: int) -> str | None:
+    """None when the archive parent is usable, else why not. The archive goes to the
+    agent's temp/: the same device as the scratch, made off-box by the temp sync."""
     if not dest.is_dir():
-        return "archive destination %s does not exist (create it first; a typo must not create a tree)" % dest
+        return "archive destination %s does not exist" % dest
     if not os.access(dest, os.W_OK | os.X_OK):
         return "archive destination is not writable"
     for sc in scratch_dirs:
         if inside(str(dest), sc) or os.path.realpath(str(dest)) == os.path.realpath(sc):
             return "archive destination is inside a scratch dir that this run deletes from"
-    if not same_device_ok:
-        dd = os.stat(dest).st_dev
-        for sc in scratch_dirs:
-            if os.stat(sc).st_dev == dd:
-                return "archive destination is on the same device as the scratch (not off-pool)"
     free = shutil.disk_usage(dest).free
     if free < int(need * 1.1) + 64 * MIB:
         return "archive destination has %.1f GiB free, plan needs %.1f GiB" % (free / GIB, need / GIB)
     return None
 
 
-def run_apply(entries: list[dict], *, agent: str, min_age_days: float, archive_to: Path | None,
-              log_base: Path, limit: int | None, now_fn=time.time) -> tuple[Path, list[dict]]:
+def _log_row(r: dict, kind: str, now_fn) -> dict:
+    """A deletion row for temp/.temp-decisions.jsonl (the temp_decisions shape)."""
+    where = "moved to %s, deleted after %g days" % (r["tombstone"], GRAVEYARD_DAYS)
+    if r.get("archived_to"):
+        where += "; archived to %s" % r["archived_to"]
+    return {"ts": utc_stamp(now_fn()), "item": "%s/%s" % (r["session"], r["name"]), "kind": kind,
+            "event": "deleted", "lane": "scratch", "why": "%s; %s" % (r["reason"], where),
+            "bytes": r["bytes"], "files": r["files"], "by": "session-scratch-sweep",
+            "host": socket.gethostname()}
+
+
+def run_apply(entries: list[dict], *, agent: str, min_age_days: float, graveyard: Path,
+              archive_base: Path | None, temp_dir: Path | None, limit: int | None,
+              now_fn=time.time) -> tuple[Path, list[dict], Path | None]:
+    """Apply every delete / archive-then-delete verdict, oldest first. Returns the
+    graveyard run dir, the per-entry results and the archive folder (None if unused)."""
     todo = sorted((e for e in entries if e["verdict"] in ("delete", "archive-then-delete")),
                   key=lambda e: e["newest"])
     if limit is not None:
         todo = todo[:limit]
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now_fn()))
-    base = archive_to if archive_to is not None else log_base
-    run_dir = base / ("scratch-sweep-%s-%s" % (agent, stamp))
+    run_dir = graveyard / ("scratch-sweep-%s-%s" % (agent, stamp))
     os.makedirs(run_dir)
-    header = {"agent": agent, "started": utc_stamp(now_fn()), "min_age_days": min_age_days}
+    header = {"agent": agent, "started": utc_stamp(now_fn()), "min_age_days": min_age_days,
+              "run_dir": str(run_dir), "archive_dir": None}
+    write_receipt(run_dir, header, [], "IN-PROGRESS")
     with open(run_dir / "manifest.jsonl", "w", encoding="utf-8") as mf:
         for e in todo:
             row = {k: e[k] for k in ("session", "name", "kind", "verdict", "reason", "files", "bytes",
@@ -701,38 +948,90 @@ def run_apply(entries: list[dict], *, agent: str, min_age_days: float, archive_t
             mf.write(json.dumps(row) + "\n")
         mf.flush()
         os.fsync(mf.fileno())
-    write_receipt(run_dir, header, [], "IN-PROGRESS")
+    import temp_decisions                       # the temp decision log's own writer and lock
+    archive = None                              # (archive_dir, sums_fh), made on first need
     results: list[dict] = []
-    with open(run_dir / "SHA256SUMS", "w", encoding="utf-8") as sums, \
-            open(run_dir / "results.jsonl", "w", encoding="utf-8") as rf:
-        for e in todo:
-            r = apply_entry(e, run_dir, sums, now_fn)
-            results.append(r)
-            rf.write(json.dumps(r) + "\n")
-            rf.flush()
+    try:
+        with open(run_dir / "results.jsonl", "w", encoding="utf-8") as rf:
+            for e in todo:
+                if e["verdict"] == "archive-then-delete" and archive is None and archive_base is not None:
+                    adir = archive_base / ("scratch-archive-" + stamp)
+                    os.makedirs(adir)
+                    header["archive_dir"] = str(adir)
+                    write_archive_receipt(adir, header, [], "IN-PROGRESS")   # the sentinel goes in first
+                    # newline="\n": sha256sum -c reads a CR as part of the file name (guard-863)
+                    archive = (adir, open(adir / "SHA256SUMS", "w", encoding="utf-8", newline="\n"))
+                r = apply_entry(e, run_dir, archive, now_fn)
+                r["reason"] = e["reason"]
+                if r["outcome"] == "deleted":
+                    try:
+                        temp_decisions.append_rows(temp_dir, [_log_row(
+                            r, "dir" if os.path.isdir(r["tombstone"]) else "file", now_fn)])
+                        r["logged"] = True
+                    except Exception as exc:        # the move stands; the receipt still records it
+                        r["logged"] = False
+                        r["log_error"] = str(exc)[:200]
+                results.append(r)
+                rf.write(json.dumps(r) + "\n")
+                rf.flush()
+    finally:
+        if archive is not None:
+            archive[1].close()
     bad = [r for r in results if r["outcome"] != "deleted"]
-    write_receipt(run_dir, header, results, "COMPLETE" if not bad else "PARTIAL")
+    status = "COMPLETE" if not bad else "PARTIAL"
+    write_receipt(run_dir, header, results, status)
+    if archive is not None:
+        write_archive_receipt(archive[0], header, results, status)
     (run_dir / "verify.json").write_text(json.dumps({
         "planned": len(todo), "deleted": len(results) - len(bad), "not_deleted": len(bad),
-        "archived_ok": sum(1 for r in results if r.get("archive", {}).get("ok"))}, indent=1) + "\n",
-        encoding="utf-8")
-    return run_dir, results
+        "archived_ok": sum(1 for r in results if r.get("archive", {}).get("ok")),
+        "logged": sum(1 for r in results if r.get("logged"))}, indent=1) + "\n", encoding="utf-8")
+    return run_dir, results, (archive[0] if archive is not None else None)
+
+
+def gc_graveyard(base: Path, now: float, days: float, apply: bool) -> dict:
+    """Delete graveyard runs older than `days`, judged by the UTC stamp in the run
+    dir's name (a move keeps the entry's old mtimes, so mtime cannot say when it
+    arrived). Dry run unless `apply`. Anything not named like a run is left alone."""
+    out = {"runs": 0, "files": 0, "disk_bytes": 0, "errors": 0, "applied": apply}
+    if not _real_dir(base):
+        return out
+    cutoff = now - days * 86400
+    for d in sorted(base.iterdir()):
+        m = RUN_RE.match(d.name)
+        if not m or not _real_dir(d):
+            continue
+        if calendar.timegm(time.strptime(m.group(1), "%Y%m%dT%H%M%S")) >= cutoff:
+            continue
+        w = walk_entry(str(d))
+        out["runs"] += 1
+        out["files"] += w["files"]
+        out["disk_bytes"] += w["disk_bytes"]
+        if apply:
+            out["errors"] += len(remove_tree(str(d)))
+    return out
 
 
 # -- rendering / CLI ----------------------------------------------------------
 
 def render(entries: list[dict], meta: dict, top: int, verdicts: list[str]) -> str:
     t = totals(entries)
+    arch, gy = meta["archive"], meta["graveyard"]
     out = ["session-scratch-sweep %s  agent=%s  min-age=%gd  at %s UTC" % (
         meta["mode"], meta["agent"], meta["min_age_days"], meta["at"]),
-        "scratch: %d session dir(s), %d top-level entries, %.2f GiB on disk (%.2f GiB apparent)" % (
+        "scratch: %d root(s), %d top-level entries, %.2f GiB on disk (%.2f GiB apparent)" % (
             meta["sessions"], len(entries), sum(e["disk_bytes"] for e in entries) / GIB,
             sum(e["bytes"] for e in entries) / GIB),
         "citation corpus: %d files, %.2f GB read, %d unreadable, control %s (%s)" % (
             meta["corpus"]["files"], meta["corpus"]["bytes"] / 1e9, meta["corpus"]["unreadable"],
             meta["corpus"]["control"], {True: "found", False: "NOT FOUND", None: "none"}[meta["corpus"]["control_ok"]]),
-        "live scan: %s, %d processes read, %d unreadable" % (
-            "available" if meta["live"]["available"] else "UNAVAILABLE", meta["live"]["scanned"], meta["live"]["unreadable"]),
+        "live scan (%s): %s, %d processes read, %d unreadable" % (
+            meta["live"].get("source"), "available" if meta["live"]["available"] else "UNAVAILABLE",
+            meta["live"]["scanned"], meta["live"]["unreadable"]),
+        "archive: %s" % ("temp/scratch-archive-<run>/, cap %.1f GiB per run" % arch["cap_gib"] if arch["ok"]
+                         else "UNAVAILABLE (%s)" % arch["why"]),
+        "graveyard: %d run(s) older than %g days, %.2f GiB%s" % (
+            gy["runs"], GRAVEYARD_DAYS, gy["disk_bytes"] / GIB, " deleted" if gy["applied"] else " to delete"),
         "", "%-24s %8s %10s %10s" % ("VERDICT", "ENTRIES", "FILES", "DISK_MiB")]
     for v in ("delete", "archive-then-delete", "keep-cited-no-archive", "keep-live", "keep-young",
               "keep-pinned", "keep-unreadable", "keep-symlink"):
@@ -746,26 +1045,29 @@ def render(entries: list[dict], meta: dict, top: int, verdicts: list[str]) -> st
     out.append("kinds: " + ", ".join("%s %d (%.0f MiB)" % (k, v[0], v[1] / MIB) for k, v in sorted(kinds.items())))
     d = t.get("delete", {}).get("disk_bytes", 0)
     a = t.get("archive-then-delete", {}).get("disk_bytes", 0)
-    out.append("reclaimable now: %.2f GiB deleted outright + %.2f GiB archived first (needs --archive-to)" % (d / GIB, a / GIB))
+    out.append("to move aside now: %.2f GiB outright + %.2f GiB archived first" % (d / GIB, a / GIB))
     rows = [e for e in entries if not verdicts or e["verdict"] in verdicts]
     rows.sort(key=lambda e: -e["disk_bytes"])
     out += ["", "largest %d%s:" % (min(top, len(rows)), " (verdict %s)" % ",".join(verdicts) if verdicts else ""),
-            "%-22s %-13s %6s %8s %9s  %s" % ("NAME", "KIND", "AGE_D", "FILES", "MiB", "VERDICT / REASON")]
+            "%-24s %-22s %-13s %6s %8s %9s  %s" % ("ROOT", "NAME", "KIND", "AGE_D", "FILES", "MiB",
+                                                    "VERDICT / REASON")]
     for e in rows[:top]:
-        out.append("%-22s %-13s %6.1f %8d %9.1f  %s / %s" % (
-            e["name"][:22], e["kind"], e["age_days"], e["files"], e["disk_bytes"] / MIB, e["verdict"], e["reason"][:110]))
+        root = re.sub(r"([0-9a-f]{8})-[0-9a-f-]{27}", r"\1", e["session"])   # a SID shown by its first 8
+        out.append("%-24s %-22s %-13s %6.1f %8d %9.1f  %s / %s" % (
+            root[:24], e["name"][:22], e["kind"], e["age_days"], e["files"], e["disk_bytes"] / MIB,
+            e["verdict"], e["reason"][:110]))
     return "\n".join(out)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="List, archive and reclaim stale iteration scratch. "
+    ap = argparse.ArgumentParser(description="List, archive and reclaim stale session scratch. "
                                  "Dry run unless --apply.")
-    ap.add_argument("--agent", default=os.environ.get("MIND_AGENT"), help="agent whose sessions to sweep (default $MIND_AGENT)")
-    ap.add_argument("--sid", action="append", default=[], help="only this session dir (repeatable)")
+    ap.add_argument("--agent", default=os.environ.get("MIND_AGENT"), help="agent whose scratch to sweep (default $MIND_AGENT)")
+    ap.add_argument("--sid", action="append", default=[], help="only this session's scratch (repeatable)")
     ap.add_argument("--min-age-days", type=float, default=DEFAULT_MIN_AGE_DAYS)
-    ap.add_argument("--archive-to", help="existing directory on ANOTHER device; entries that need an archive go here first")
-    ap.add_argument("--allow-same-device", action="store_true", help="tests only: accept an archive dir on the scratch's own device")
-    ap.add_argument("--apply", action="store_true", help="archive/delete for real (default: list only)")
+    ap.add_argument("--archive-cap-gib", type=float, default=DEFAULT_ARCHIVE_CAP_GIB,
+                    help="most GiB one run copies into temp/ (it syncs off the box); entries past it stay")
+    ap.add_argument("--apply", action="store_true", help="archive and move aside for real (default: list only)")
     ap.add_argument("--limit-entries", type=int, help="with --apply: at most N entries, oldest first")
     ap.add_argument("--keep", action="append", default=[], help="never touch this top-level entry name (repeatable)")
     ap.add_argument("--no-git-check", action="store_true", help="skip the uncommitted/unpushed check of git checkouts (they then count as clean)")
@@ -781,9 +1083,13 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
     if not args.agent:
         print("session-scratch-sweep: no --agent and $MIND_AGENT is unset", file=sys.stderr)
         return 3
-    from _paths import PROJECT_ROOT, WORLD_DIR, agent_sessions_root, agents_root
+    from _paths import (PROJECT_ROOT, WORLD_DIR, agent_dir, agent_sessions_root, agent_state_dir,
+                        agents_root)
     now = now if now is not None else time.time()
-    roots = discover(agent_sessions_root(args.agent), args.sid)
+    adir = agent_dir(args.agent)
+    temp_dir = adir / "temp"
+    graveyard = Path(PROJECT_ROOT) / "core" / "logs" / "scratch-graveyard"
+    roots = discover(adir, agent_sessions_root(args.agent), agent_state_dir(args.agent), args.sid)
     entries = enumerate_entries(roots)
     old = {e["name"] for e in entries if e["newest"] < now - args.min_age_days * 86400}
     world = Path(WORLD_DIR) if WORLD_DIR else None
@@ -791,54 +1097,84 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
     cited, cstats = scan_citations(old, corpus_plan(world, agents_root()), control)
     cited_ok = cstats["files"] > 0 and cstats["control_ok"] is True
     holders, lstats = live_holders(roots)
-    archive_ok = False
-    dest = Path(args.archive_to) if args.archive_to else None
-    if dest is not None:
-        need = sum(e["disk_bytes"] for e in entries if e["name"] in old)
-        why = dest_check(dest, [sc for _, sc in roots], need, args.allow_same_device)
-        if why:
-            print("session-scratch-sweep: REFUSED: " + why, file=sys.stderr)
-            return 3
-        archive_ok = True
-    annotate(entries, now=now, min_age_days=args.min_age_days, keep=set(args.keep), archive_ok=archive_ok,
+    cap = int(args.archive_cap_gib * GIB)
+    need = min(cap, sum(e["disk_bytes"] for e in entries if e["name"] in old))
+    why = dest_check(temp_dir, [sc for _, sc in roots], need)
+    annotate(entries, now=now, min_age_days=args.min_age_days, keep=set(args.keep), archive_ok=why is None,
              cited=cited, cited_ok=cited_ok, holders=holders, live_ok=lstats["available"],
              git_check=None if args.no_git_check else git_risk)
+    spent = 0                                   # the per-run archive cap, oldest first like run_apply
+    for e in sorted(entries, key=lambda x: x["newest"]):
+        if e["verdict"] == "archive-then-delete":
+            spent += e["disk_bytes"]
+            if spent > cap:
+                e["verdict"] = "keep-cited-no-archive"
+                e["reason"] += "; this run's archive cap (%.1f GiB) is spent" % args.archive_cap_gib
+    gc = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=False)
     meta = {"mode": "APPLY" if args.apply else "DRY RUN (nothing changed)", "agent": args.agent,
             "min_age_days": args.min_age_days, "at": utc_stamp(now), "sessions": len(roots),
-            "corpus": cstats, "live": lstats}
+            "corpus": cstats, "live": lstats, "graveyard": gc,
+            "archive": {"ok": why is None, "why": why, "cap_gib": args.archive_cap_gib}}
     if args.manifest:
         with open(args.manifest, "w", encoding="utf-8") as fh:
             for e in sorted(entries, key=lambda x: -x["disk_bytes"]):
                 fh.write(json.dumps(e) + "\n")
-    if args.format == "json":
-        print(json.dumps({"meta": meta, "totals": totals(entries),
-                          "entries": sorted(entries, key=lambda x: -x["disk_bytes"])[: args.top]}))
-    else:
+    doc = {"meta": meta, "totals": totals(entries), "apply": None,
+           "entries": sorted(entries, key=lambda x: -x["disk_bytes"])[: args.top]}
+    as_json = args.format == "json"             # json: ONE document on stdout, printed last
+    if not as_json:
         print(render(entries, meta, args.top, args.verdict))
-    if not args.apply:
-        return 0
-    if not lstats["available"]:
-        print("session-scratch-sweep: REFUSED --apply: the live-process scan is unavailable here", file=sys.stderr)
-        return 3
-    out = sys.stderr if args.format == "json" else sys.stdout
-    if not any(e["verdict"] in ("delete", "archive-then-delete") for e in entries):
-        print("\nnothing to apply: no entry is deletable under this policy", file=out)
-        return 0
-    before = shutil.disk_usage(roots[0][1]) if roots else None
-    run_dir, results = run_apply(entries, agent=args.agent, min_age_days=args.min_age_days, archive_to=dest,
-                                 log_base=Path(PROJECT_ROOT) / "core" / "logs" / "session-scratch-sweep",
-                                 limit=args.limit_entries)
-    after = shutil.disk_usage(roots[0][1]) if roots else None
+    refused = None
+    if args.apply and not lstats["available"]:
+        refused = "the live-process scan is unavailable here"
+    elif args.apply and not cited_ok:
+        refused = "the citation scan could not be verified (control token %s)" % (
+            "not found" if control else "unavailable")
+    if refused or not args.apply:
+        if refused:
+            doc["refused"] = refused
+            print("session-scratch-sweep: REFUSED --apply: " + refused, file=sys.stderr)
+        if as_json:
+            print(json.dumps(doc))
+        return 3 if refused else 0
+    out = sys.stderr if as_json else sys.stdout
+    meta["graveyard"] = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=True)
+    run_dir, results, archive_dir = None, [], None
+    if any(e["verdict"] in ("delete", "archive-then-delete") for e in entries):
+        before = shutil.disk_usage(roots[0][1]) if roots else None
+        run_dir, results, archive_dir = run_apply(
+            entries, agent=args.agent, min_age_days=args.min_age_days, graveyard=graveyard,
+            archive_base=temp_dir if why is None else None, temp_dir=temp_dir,
+            limit=args.limit_entries)
+        after = shutil.disk_usage(roots[0][1]) if roots else None
+    else:
+        print("\nnothing to apply: no entry is movable under this policy", file=out)
     done = [r for r in results if r["outcome"] == "deleted"]
-    print("\napplied: %d of %d planned entries deleted (%d files, %.2f GiB on disk); receipt %s" % (
-        len(done), len(results), sum(r["files"] for r in done), sum(r["disk_bytes"] for r in done) / GIB, run_dir),
-        file=out)
-    for r in results:
-        if r["outcome"] != "deleted":
-            print("  not deleted: %s/%s: %s" % (r["session"][:8], r["name"], r["outcome"]), file=out)
-    if before and after:
-        print("device free GiB: before %.1f, after %.1f (shared device: other writers move this too)" % (
-            before.free / GIB, after.free / GIB), file=out)
+    doc["apply"] = {"run_dir": str(run_dir) if run_dir else None,
+                    "archive_dir": str(archive_dir) if archive_dir else None,
+                    "planned": len(results), "moved": len(done),
+                    "archived": sum(1 for r in done if r.get("archived_to")),
+                    "moved_files": sum(r["files"] for r in done),
+                    "moved_disk_bytes": sum(r["disk_bytes"] for r in done),
+                    "unlogged": sum(1 for r in done if not r.get("logged")),
+                    "not_moved": [{"item": "%s/%s" % (r["session"], r["name"]), "outcome": r["outcome"]}
+                                  for r in results if r["outcome"] != "deleted"]}
+    if run_dir:
+        print("\napplied: %d of %d planned entries moved to the graveyard (%d files, %.2f GiB on disk, %d archived "
+              "first); receipt %s" % (len(done), len(results), doc["apply"]["moved_files"],
+                                      doc["apply"]["moved_disk_bytes"] / GIB, doc["apply"]["archived"], run_dir),
+              file=out)
+        for r in results:
+            if r["outcome"] != "deleted":
+                print("  not moved: %s/%s: %s" % (r["session"], r["name"], r["outcome"]), file=out)
+        if before and after:
+            print("device free GiB: before %.1f, after %.1f (the graveyard is on the same device until it "
+                  "is deleted)" % (before.free / GIB, after.free / GIB), file=out)
+    gy = meta["graveyard"]
+    print("graveyard: %d run(s) older than %g days deleted (%.2f GiB, %d error(s))" % (
+        gy["runs"], GRAVEYARD_DAYS, gy["disk_bytes"] / GIB, gy["errors"]), file=out)
+    if as_json:
+        print(json.dumps(doc))
     return 0 if len(done) == len(results) else 4
 
 

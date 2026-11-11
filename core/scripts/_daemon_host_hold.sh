@@ -49,6 +49,10 @@ daemon_host_hold() {
     # A host that cannot name itself cannot call another one foreign: do not guess.
     [ -n "$me" ] || return 0
     [ "$recorded" != "$me" ] || return 0
+    # Whole seconds on purpose: a 120 s window needs no finer clock. A sub-second version
+    # () read the nine-digit fraction as octal and aborted on a zero-padded one,
+    # needed GNU `date +%N`, and failed the stat-guard lint; a test near the edge needs
+    # margin, not precision ().
     mtime="$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker" 2>/dev/null)"
     case "$mtime" in ''|*[!0-9]*) mtime=0 ;; esac  # unreadable: GNU `stat -f` prints a report, not an mtime
     now="$(date +%s)"

@@ -210,22 +210,12 @@ subshell it never parses.
    staged file.
 
    If the payload is genuinely too large for inline construction AND
-   needs to be on disk: be aware that `agents/<agent>/session/<file>` writes
-   are gated by `core/scripts/session-manifest-write-gate.py` in
-   autonomous mode — only basenames registered in
-   `core/config/session-manifest.yaml` files[] are allowed (the gate
-   filters by `target_parts[-1]` only, so the registered `scratch`
-   dir-type entry at L418 does NOT currently allow files under it via
-   the Write tool — `Apply: honor type:dir entries in the
-   session-manifest write-gate` is queued as `g-115-840`; until it
-   lands, `agents/<agent>/session/scratch/<file>` Write tool calls BLOCK).
-   Workable on-disk staging today: (a) register the specific basename
-   in `session-manifest.yaml` files[] then Write; (b) write to an
-   out-of-scope path (under `<agent>/` but NOT under `session/`, e.g.
-   `agents/<agent>/journal/...`, with awareness that those dirs have their
-   own conventions); (c) author a `.sh` wrapper that does the staging
-   inside its own subshell (heredoc inside `.sh` is allowed per rule
-   5). Always clean up after use.
+   needs to be on disk: stage it in the one session-scratch home,
+   `agents/<agent>/temp/scratch/<SID>/` (`temp-store.md`). The retired
+   homes (`session/scratch/`, `sessions/<SID>/scratch/`) are refused by
+   both L1 hooks. Or author a `.sh` wrapper that does the staging inside
+   its own subshell (heredoc inside `.sh` is allowed per rule 5). Always
+   clean up after use.
 3. New capability that would repeat → author or extend a `.sh` wrapper
    in `core/scripts/` that contains the heredoc. See the reference
    pattern at `core/scripts/test-background-jobs-output-gate.sh:46`:

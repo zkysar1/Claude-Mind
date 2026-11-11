@@ -89,7 +89,12 @@ it by that fixed path.
 
 `selector_skip: true` tells the selector filter to ignore this predicate
 (still re-evaluated at the pre-claim re-check). Use when the command is slow
-enough that evaluating it every selector pass would thrash.
+enough that evaluating it every selector pass would thrash. It does NOT take
+the gate out of the defer sweeps: defer-drift-check and
+precondition-defer-recheck call `evaluate_all(..., include_skippable=True)`, so
+a skipped gate on a deferred goal still runs in those sweeps. A slow gate also
+needs `cache_ttl_minutes` (measured 2026-11-10: a skipped gate took 40 to 52 s
+cold and used up the deferrable battery's 100 s budget on each run, g-115-12792).
 
 `cache_ttl_minutes: N` (optional, default off) reuses this predicate's last
 result for N minutes instead of re-running the command. Use it when the command

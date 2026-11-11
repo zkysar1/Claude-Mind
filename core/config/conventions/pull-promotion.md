@@ -478,9 +478,8 @@ The window check is a conjunction, and BOTH halves are required:
    incoming range would change must not intersect:
 
 ```bash
-git status --porcelain | awk '{print $2}' | sort > /tmp/dirty
-git diff --name-only HEAD..<new-tag> | sort > /tmp/incoming
-comm -12 /tmp/dirty /tmp/incoming     # MUST be empty
+comm -12 <(git status --porcelain | awk '{print $2}' | sort) \
+         <(git diff --name-only HEAD..<new-tag> | sort)     # MUST be empty
 ```
 
 Non-empty intersection ⇒ do not adopt; resolve or stash first. This

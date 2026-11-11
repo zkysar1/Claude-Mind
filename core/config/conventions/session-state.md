@@ -11,7 +11,7 @@ Each agent has **two** session-related directories:
 | Path | Scope | Contents |
 |------|-------|----------|
 | `agents/<agent>/session/` (singular) | **Agent-wide, cross-session** | `agent-state`, `agent-mode`, `persona-active`, `handoff.yaml`, `working-memory.yaml`, `pending-questions.yaml`, `running-session-id`, `latest-session-id`, `runner-token`, `runner-heartbeat`, `iteration-checkpoint.json`, `compact-*`, etc. Everything that must survive across Claude Code session boundaries OR represents an agent-wide pointer (current runner SID, current mode). |
-| `agents/<agent>/sessions/<SID>/` (plural) | **Per-session, self-describing** | `binding.yaml` (agent + mode + started_at + started_by), `session-summary.yaml` (counts written at /stop), scratch files. The dir name IS the SID; counting subdirs = counting sessions. L1 hook sanctions arbitrary writes here as the per-session scratch home (see `.claude/rules/path-resolution.md` "Phase 2.6 sanctioned scratch"). |
+| `agents/<agent>/sessions/<SID>/` (plural) | **Per-session, self-describing** | `binding.yaml` (agent + mode + started_at + started_by), `session-summary.yaml` (counts written at /stop), per-session framework state. The dir name IS the SID; counting subdirs = counting sessions. The L1 hook sanctions writes here except `scratch/`, retired 2026-11-09: session scratch lives in `agents/<agent>/temp/scratch/<SID>/` (`temp-store.md` § the one temp home). |
 
 **Why both:** singular `session/` files survive into NEW Claude Code sessions
 with different SIDs (e.g., compact-checkpoint at autocompact resume). Plural
@@ -394,33 +394,22 @@ crashing the checker.
 
 ---
 
-# Ad-hoc scratch workspace (`agents/<agent>/session/scratch/`)
+# Ad-hoc scratch workspace (retired 2026-11-09)
 
-The canonical home for every ephemeral file an agent creates during
-execution: bridge / Studio query outputs, JSON staging for inline edits,
-probe dumps, one-shot work files. **Use this path, not repo-root
-`.scratch/` and not per-goal `session/work/<goal-id>/` dirs** — those
-were ad-hoc agent habits that accumulated cruft because no recovery
-path knew to clean them.
+`agents/<agent>/session/scratch/` WAS the home for ephemeral files an agent
+made during execution. Session scratch now has ONE home,
+`agents/<agent>/temp/scratch/<SID>/` — machine-local, reclaimed by age, and
+watched for leaks (`temp-store.md` § the one temp home). Both L1 hooks refuse
+new writes to `session/scratch/` and name that path instead. The manifest entry
+stays (`type: dir`, `recovery_action: clear`) only so `/start --recover` and
+`recovery-gate.sh` auto-recovery still clear what older writers left.
 
-## Rules
-
-1. **Path**: write to `agents/<agent>/session/scratch/<anything>`. Per-goal
-   namespacing is encouraged when concurrent goals risk collision —
-   e.g., `agents/<agent>/session/scratch/<goal-id>/<file>`.
-2. **Auto-clear**: the manifest entry for `scratch/` carries
-   `type: dir` + `recovery_action: clear`. `session-manifest-clear.sh`
-   wipes contents (keeps the directory) on `/start --recover` and on
-   `recovery-gate.sh` auto-recovery — exactly the same trigger as the
-   transient signal files.
-3. **Never archive from scratch**: anything that should outlive the
-   session belongs in the proper store — `agents/<agent>/experience/` for
-   experience archives, `agents/<agent>/temp/` for working docs that drain
-   to the tree, `world/knowledge/tree/` for knowledge, `world/conventions/`
-   for reusable schemas, and so on. Scratch is for the IO buffer between
-   "the thing produced output" and "I extracted what mattered."
-4. **No ceremony**: scratch is created by `/start` and by recovery; the
-   agent does NOT need to `mkdir` defensively.
+**Never archive from scratch**: anything that should outlive the session
+belongs in the proper store — `agents/<agent>/experience/` for experience
+archives, `agents/<agent>/temp/` for working docs that drain to the tree,
+`world/knowledge/tree/` for knowledge, `world/conventions/` for reusable
+schemas, and so on. Scratch is for the IO buffer between "the thing produced
+output" and "I extracted what mattered."
 
 ## type: dir manifest entries
 

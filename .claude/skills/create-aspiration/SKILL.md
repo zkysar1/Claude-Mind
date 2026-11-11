@@ -301,9 +301,8 @@ Phase A.0b — Domain-phase + demand gate (from-self only; the `domain-calendar`
     # lanes cannot drift apart in what they consider phase-valid.
 
     # (a) DEMAND FIRST — consuming demand outranks inventing supply.
-    Bash: bash core/scripts/board-read.sh --channel coordination --since 168h --json > /tmp/ca-demand.jsonl
-    Bash: py -3 core/scripts/generation_phase_gate.py demand-check \
-            --posts-file /tmp/ca-demand.jsonl --author "$MIND_AGENT" --json
+    Bash: bash core/scripts/board-read.sh --channel coordination --since 168h --json \
+            | py -3 core/scripts/generation_phase_gate.py demand-check --author "$MIND_AGENT" --json
     IF exit 1 (unconsumed actionable demand outstanding):
         Log: "▸ DEMAND GATE: refusing from-self aspiration creation — N
               unconsumed actionable board post(s) addressed here. Route those

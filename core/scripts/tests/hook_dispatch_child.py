@@ -16,6 +16,8 @@ The spec file is a JSON object {behavior-name: behavior}. A behavior may set:
     drain           false: exit without reading stdin (a hook that ignores its payload)
     grandchild      true: start a long sleep in the background and write its pid to grandchild.pid
                     beside the spec file, then keep going (a hook whose own child must die with it)
+    env_of          a variable name: answer with additionalContext "env:" + its value in the child's
+                    environment, so a test can read what the dispatcher handed its children
 
 Every call appends {name, stdin_md5, tool_input} to calls.jsonl beside the spec file, so a test
 can read the order the children ran in and what each was handed.
@@ -53,6 +55,9 @@ def main():
     if behavior.get("context_of_input"):
         out = {"hookSpecificOutput": {"hookEventName": event,
                                       "additionalContext": "saw:" + json.dumps(tool_input, sort_keys=True)}}
+    if behavior.get("env_of"):
+        out = {"hookSpecificOutput": {"hookEventName": event,
+                                      "additionalContext": "env:%s" % os.environ.get(behavior["env_of"])}}
     if behavior.get("prepend_command") and isinstance(tool_input, dict):
         prefix = behavior["prepend_command"] if isinstance(behavior["prepend_command"], str) else "export INJECTED=1; "
         out = {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "allow",

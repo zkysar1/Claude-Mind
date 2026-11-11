@@ -205,7 +205,7 @@ daemon is present. Enforced by `guard-672`.
 > RESOLVED (g-115-6409): the default log dir moved off the fleet-synced tree to
 > `<tmpdir>/ayoai-suite-run-<agent>`, so you pass nothing. `--print-out-dir` is
 > a **`.py`** flag; on the `.sh` it rides into a REAL run that looks hung. Older
-> builds: `--out /tmp/<non-synced-dir>`.
+> builds: `--out` a scratch-home dir.
 >
 > ⚠ **The NUL-byte check is ONE-DIRECTIONAL. Any NULs ⇒ corruption; ZERO NULs is
 > NOT evidence against it.** The common variant has a clean prefix, zero NULs and
@@ -277,11 +277,11 @@ before you kill a run or file a false "suite hangs" blocker:
    until EOF (notably on Windows). Redirect to a file and Read that file directly,
    since the Read tool shows partial content mid-run. Use unbuffered flushes:
    ```
+   S=agents/$MIND_AGENT/temp/scratch/$MIND_SID; mkdir -p "$S"
    STORAGE_BACKEND=local PYTHONUNBUFFERED=1 python -u -m pytest core/scripts/tests -m "not daemon_integration" \
-     > /tmp/suite-$MIND_AGENT.log 2>&1
+     > "$S/suite.log" 2>&1
    ```
-   Then Read `/tmp/suite-$MIND_AGENT.log` — NEVER a synced path (guard-6416).
-   `-v` gives one line per test.
+   It never syncs (guard-6416). `-v` gives one line per test.
 3. **A backgrounded run persists — don't trust a waiter or empty task-stdout to
    say otherwise.** Set any waiter bound LONGER than the run's measured runtime.
    Never conclude "hung/killed" from a waiter timeout or empty task-stdout alone:

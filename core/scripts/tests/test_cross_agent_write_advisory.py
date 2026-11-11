@@ -8,6 +8,11 @@ evidence. Both L1 hooks approved the write in silence, because every agent-dir
 check keys on the BOUND agent's dir. Now a write under another agent's dir gets
 an advisory naming the binding: allow, never deny.
 
+That home is retired now (one temp home, 2026-11-09): both hooks refuse it and
+name the same file under temp/scratch/<SID>/, so the same slip today lands in
+agents/charlie/temp/scratch/<SID>/, which is what these cases write. The last
+WriteHook case pins that the refusal's redirect still meets this advisory.
+
 Drives both hooks end-to-end: subprocess, a json.dumps payload, PROJECT_ROOT in
 the env (the production shape). One case resolves the agent from the SID's
 binding.yaml with no MIND_AGENT in the env, which is a zakcode Body's hook env.
@@ -24,7 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = PROJECT_ROOT / "core" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-from _path_roots import cross_agent_owner  # noqa: E402
+from _path_roots import cross_agent_owner, norm_path  # noqa: E402
 
 WRITE_HOOK = SCRIPTS / "path-resolution-hook.py"
 BASH_HOOK = SCRIPTS / "bash-path-resolution-hook.py"
@@ -36,7 +41,8 @@ def make_root() -> Path:
     root = Path(tempfile.mkdtemp(prefix="xagent-"))
     for name in ("alpha", "charlie"):
         agent_dir = root / "agents" / name
-        (agent_dir / "sessions" / SID / "scratch").mkdir(parents=True)
+        (agent_dir / "sessions" / SID).mkdir(parents=True)
+        (agent_dir / "temp" / "scratch" / SID).mkdir(parents=True)
         (agent_dir / "local-paths.conf").write_text(
             f"WORLD_PATH={root}/ext-world\nMETA_PATH={root}/ext-meta\n",
             encoding="utf-8")
@@ -68,8 +74,10 @@ def bash(command: str, sid: str = SID) -> dict:
     return {"tool_name": "Bash", "session_id": sid, "tool_input": {"command": command}}
 
 
-CHARLIE = f"agents/charlie/sessions/{SID}/scratch/rca.md"
-OWN = f"agents/alpha/sessions/{SID}/scratch/rca.md"
+CHARLIE = f"agents/charlie/temp/scratch/{SID}/rca.md"
+OWN = f"agents/alpha/temp/scratch/{SID}/rca.md"
+#: Where the measured slip wrote, before that home was retired.
+CHARLIE_RETIRED = f"agents/charlie/sessions/{SID}/scratch/rca.md"
 
 
 class OwnerPredicate(unittest.TestCase):
@@ -118,6 +126,16 @@ class WriteHook(unittest.TestCase):
     def test_unbound_session_is_silent(self):
         payload = write(self.root, CHARLIE, sid="never-bound")
         self.assertIsNone(run(WRITE_HOOK, payload, self.root, agent=None))
+
+    def test_the_measured_slip_is_refused_and_its_redirect_is_advised(self):
+        # The refusal rebases the same file into the one home, so it keeps the
+        # wrong agent; the retry it prompts must still meet the advisory.
+        res = run(WRITE_HOOK, write(self.root, CHARLIE_RETIRED), self.root)
+        self.assertIsNotNone(res)
+        out = res["hookSpecificOutput"]
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn(norm_path(str(self.root / CHARLIE)), out["permissionDecisionReason"])
+        self.assert_advised(run(WRITE_HOOK, write(self.root, CHARLIE), self.root), "Write")
 
 
 class BashHook(unittest.TestCase):

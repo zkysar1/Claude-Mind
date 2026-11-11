@@ -34,8 +34,10 @@ SCRIPTS = PROJECT_ROOT / "core" / "scripts"
 BASH_HOOK = SCRIPTS / "bash-path-resolution-hook.py"
 
 AGENT = "strayprobe"
-# Write-shaped command so the hook's fast filter does not approve early.
-CMD = "mkdir -p /tmp/x && cp a b"
+# Write-shaped command so the hook's fast filter does not approve early. Its
+# absolute target is an exempt sink: /dev, since the hooks refuse an agent's own
+# /tmp writes (one temp home, 2026-11-09).
+CMD = "echo x > /dev/null && cp a b"
 
 
 def run_hook(project_root: str, command: str = CMD) -> dict | None:

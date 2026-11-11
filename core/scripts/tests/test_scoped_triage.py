@@ -397,6 +397,8 @@ def test_signatures_ignore_the_tree_path_but_not_the_failure(tmp_path):
 # ── (ii) ownership, through run-full-suite's join, read once ────────────────
 
 class _FakeRFS:
+    OWNER_NOT_SELECTABLE = {}
+
     def __init__(self, owners=(), scanned=5, unsearched=()):
         self._owners, self._scanned = list(owners), scanned
         self._UNSEARCHED_STATUSES = list(unsearched)
@@ -421,6 +423,36 @@ def test_ownership_is_exact_only_when_the_join_says_so():
     assert ST.ownership(_FakeRFS([], scanned=9), Path("."), node, None)[0] == "none"
     unknown = ST.ownership(_FakeRFS([], 0, ["pending (TimeoutExpired)"]), Path("."), node, None)
     assert unknown[0] == "unknown" and "pending (TimeoutExpired)" in unknown[2]
+
+
+def test_a_candidate_naming_the_red_owns_it_through_the_real_join(monkeypatch):
+    """ at the seam: run-full-suite's own join, the store answering per
+    status. A candidate naming the test owns it, the label says no Body selects it
+    yet, and the red qualifies; a completed goal naming it is never asked for."""
+    rfs = ST.load_full_suite(SCRIPTS.parents[1])
+    asked = []
+    store = {"candidate": [{"goal_id": "g-999-05", "status": "candidate",
+                            "title": "Fix: test_w.py::test_m fails on Windows"}],
+             "completed": [{"goal_id": "g-999-06", "status": "completed",
+                            "title": "Fix: test_w.py::test_m"}]}
+
+    def query(cmd, *a, **k):
+        status = cmd[cmd.index("--goal-status") + 1]
+        asked.append(status)
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps(store.get(status, [])))
+
+    monkeypatch.setattr(rfs.subprocess, "run", query)
+    node = f"{TESTS}/test_w.py::test_m"
+    strength, goals, note = ST.ownership(rfs, Path("."), node, rfs._read_open_queues("."))
+    assert "candidate" in asked and "completed" not in asked
+    assert (strength, goals) == ("exact", ["g-999-05"])
+    assert note == "g-999-05 is " + rfs.OWNER_NOT_SELECTABLE["candidate"]
+    red = {"nodeid": node, "pre_existing": True, "pre_existing_why": "", "references": None,
+           "owner": {"strength": strength, "goals": goals, "note": note}}
+    assert ST.decide([red])[0] is True
+    block = "\n".join(ST.format_block({"reds": [red], "base": "abc", "elapsed_s": 1.0,
+                                       "qualifies": True, "reason": "r"}))
+    assert f"owned by g-999-05 ({note})" in block
 
 
 # ── the decision ────────────────────────────────────────────────────────────
@@ -586,6 +618,29 @@ def test_the_copy_finds_the_live_world_and_gets_no_daemon_port(repo, tmp_path):
     finally:
         ST.remove_base_tree(repo, tree)
     assert not tree.exists()
+
+
+def test_the_copy_holds_every_agent_conf_the_live_tree_holds(repo, tmp_path, monkeypatch):
+    """, measured before the fix: test_tree_sync_check_refused_advisory's
+    red failed in the live tree with six agent confs, PASSED in a copy holding
+    only the running agent's, and failed again with all six copied in. A
+    one-conf copy labelled a standing red as made by the change. A conf outside
+    the tree has nowhere to go in the copy and is left out."""
+    confs = {name: repo / "agents" / name / "local-paths.conf" for name in ("alpha", "bravo")}
+    elsewhere = tmp_path / "elsewhere" / "agents" / "zeta" / "local-paths.conf"
+    for path in (*confs.values(), elsewhere):
+        path.parent.mkdir(parents=True)
+        path.write_text(f"WORLD_PATH=/{path.parent.name}\n", encoding="utf-8")
+    monkeypatch.setattr(ST._paths, "enumerate_agent_confs",
+                        lambda: sorted([*confs.values(), elsewhere]))
+    tree = ST.build_base_tree(repo, _head(repo), confs["alpha"])
+    try:
+        for name in confs:
+            assert (tree / "agents" / name / "local-paths.conf").read_text(
+                encoding="utf-8") == f"WORLD_PATH=/{name}\n"
+        assert not (tree / "agents" / "zeta").exists()
+    finally:
+        ST.remove_base_tree(repo, tree)
 
 
 def test_a_world_path_holding_a_quote_is_refused_before_any_copy(repo):

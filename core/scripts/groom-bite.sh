@@ -3,10 +3,11 @@
 #
 #   groom-bite.sh [--source world|agent] [--roster a,b,c]
 #
-# Prints JSON: the <= groom_bite OLDEST candidates this agent owns by affinity
+# Prints JSON: the <= groom_bite candidates this agent owns by affinity
 # (intended_agent match -> role top-class match -> hash partition), minus any
-# touched within touch_stale_hours; the promote budget left in this firing; and
-# where the config came from. Spec: goal-intake-management.md §5 (BINDING).
+# touched within touch_stale_hours and any a verdict would refuse as in flight,
+# focus-lane candidates first, then unread before kept, then the oldest; the
+# promote budget left in this firing; and where the config came from. Spec: goal-intake-management.md §5 (BINDING).
 # Engine, exit codes and rationale: groom.py.
 set -euo pipefail
 GROOM_HOME="$(cd "$(dirname "$0")" && pwd)"   # not SCRIPT_DIR: _paths.sh rebinds it (guard-5093)

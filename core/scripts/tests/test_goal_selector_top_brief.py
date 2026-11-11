@@ -176,6 +176,15 @@ def test_the_brief_carries_a_role_release_only_where_there_is_one():
     assert "role_release_at" not in plain
 
 
+def test_the_brief_carries_locus_release_boxes_only_where_there_are_some():
+    """: the worker's walk reads only the brief, so a key left out here is
+    a filter that never fires."""
+    released = _row(1, 9.0, locus_release_boxes=["box-a"])
+    (brief, plain) = gs._brief_rows([released, _row(2, 8.0)], 2)
+    assert brief["locus_release_boxes"] == ["box-a"]
+    assert "locus_release_boxes" not in plain
+
+
 def test_long_titles_are_cut_to_the_cap():
     (brief,) = gs._brief_rows([_row(1, 9.0, title_len=366)], 1)
     assert len(brief["title"]) == gs._BRIEF_TITLE_CHARS

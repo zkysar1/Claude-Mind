@@ -6,6 +6,7 @@ nothing, and one that is green in the shape means the harness is blind to that f
 """
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -73,6 +74,27 @@ def test_reshape_refuses_a_main_checkout(tmp_path):
     with pytest.raises(SystemExit):
         dsr.reshape(wt, tmp_path / "skel", strategy)
     assert (wt / "agents" / DEV_AGENT).is_dir()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="MAX_PATH is a Windows limit")
+def test_reshape_removes_an_agent_file_past_max_path(tmp_path):
+    """Tracked agent files run to 223 characters, so a worktree under the session-scratch --out
+    holds agent paths past 260 (MAX_PATH). Measured 2026-11-10 (desktop-host, LongPathsEnabled 0):
+    a plain-rooted rmtree of such a dir fails with WinError 3 and the reshape never finishes."""
+    wt = tmp_path / "wt"
+    strategy = _dev_tree(wt)
+    deep = wt / "agents" / "foxtrot" / "experience"
+    xp = "\\\\?\\" + str(deep)
+    os.makedirs(xp)
+    name = "x" * (270 - len(str(deep))) + ".md"
+    Path(xp, name).write_text("hi", encoding="utf-8")
+    if (deep / name).exists():
+        pytest.skip("long paths are enabled on this box, so the plain path is not past the limit")
+    try:
+        dsr.reshape(wt, tmp_path / "skel", strategy)
+        assert sorted(p.name for p in (wt / "agents").iterdir()) == [dsr.HUSK]
+    finally:
+        shutil.rmtree("\\\\?\\" + str(wt / "agents"), ignore_errors=True)
 
 
 def test_summarize_classifies_failures_and_reads_probe_verdicts(tmp_path):

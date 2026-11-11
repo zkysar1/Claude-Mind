@@ -688,6 +688,7 @@ def test_CONTROL_the_same_goal_with_no_positional_is_still_undetermined(capsys):
 # box. These assert the call site, which is the half that was missing.
 
 WORKER_LOOP_SKILL = CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "worker-loop" / "SKILL.md"
+WORKER_LOOP_RARE_BRANCHES = CORE_SCRIPTS.parent.parent / "core" / "config" / "conventions" / "worker-loop-rare-branches.md"
 
 
 def test_worker_loop_phase_1_consults_the_goal_level_role_declaration():
@@ -730,7 +731,9 @@ def test_worker_loop_claims_first_and_judges_the_role_under_the_claim():
         "after a role release the Body must take the next row it already walked")
     # A released row stays in the walk's census, and supply_gap_refusals counts every
     # census row, so a supply-gap park refuses until that row is declined too.
-    park = src[src.find("park --supply-gap"):]
+    # The supply-gap park moved to the rare-branches convention ().
+    rare = WORKER_LOOP_RARE_BRANCHES.read_text(encoding="utf-8")
+    park = rare[rare.find("park --supply-gap"):]
     assert "released ones too" in park[:park.find("EXIT 5")], (
         "the supply-gap park must tell the Body to decline the rows it released")
     release_line = phase_2_9[phase_2_9.find("aspirations-release.sh <goal-id>"):]

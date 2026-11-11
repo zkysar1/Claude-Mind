@@ -302,8 +302,15 @@ def test_ownership_ignores_goals_that_do_not_name_the_test():
 
 def test_ownership_queries_only_open_statuses():
     """A COMPLETED goal naming the test is not an owner -- it means the test was
-    fixed and has REGRESSED, which is a thing to file, not to suppress."""
-    assert RFS.OPEN_STATUSES == ("pending", "in-progress")
+    fixed and has REGRESSED, which is a thing to file, not to suppress. Every
+    NON-terminal status is read (g-115-14163): a candidate or blocked goal that
+    names the test owns it, and nobody may file a duplicate of it. Pinned against
+    the store's own vocabulary at runtime, not a literal (rb-9405): a status
+    added there and forgotten here turns this red."""
+    import aspirations
+    assert set(RFS.OPEN_STATUSES) == (set(aspirations.VALID_GOAL_STATUSES)
+                                      - set(aspirations.TERMINAL_GOAL_STATUSES))
+    assert len(RFS.OPEN_STATUSES) == len(set(RFS.OPEN_STATUSES))
     assert "completed" not in RFS.OPEN_STATUSES
 
 
@@ -532,12 +539,14 @@ def test_unowned_message_declares_what_it_searched(monkeypatch, capsys):
 
 def _per_status_run(by_status, seen=None):
     """One answer per open status: a list is returned as rows, an exception is
-    raised, a _FakeRun is returned as is (a bad rc or unparseable output)."""
+    raised, a _FakeRun is returned as is (a bad rc or unparseable output). A
+    status with no entry answers as an empty queue, so a test about two queues
+    still means the same when OPEN_STATUSES grows (g-115-14163)."""
     def _run(cmd, *a, **k):
         status = cmd[cmd.index("--goal-status") + 1]
         if seen is not None:
             seen.append((status, k.get("timeout")))
-        got = by_status[status]
+        got = by_status.get(status, [])
         if isinstance(got, BaseException):
             raise got
         if isinstance(got, _FakeRun):
@@ -663,12 +672,62 @@ def test_an_unread_queue_in_a_shared_read_is_unknown_for_every_red(monkeypatch):
     monkeypatch.setattr(RFS.subprocess, "run", _per_status_run(
         {"pending": RFS.subprocess.TimeoutExpired("q", 300), "in-progress": [_OWNER]}))
     rows, unsearched = RFS._read_open_queues(".")
-    assert rows == [[_OWNER]] and unsearched == ["pending (TimeoutExpired)"]
+    # pending went unread; in-progress holds the owner; every later status answered empty
+    assert rows == [[_OWNER]] + [[] for _ in RFS.OPEN_STATUSES[2:]]
+    assert unsearched == ["pending (TimeoutExpired)"]
     for test in ("test_beta", "test_gamma"):
         assert RFS._owning_goals("core/scripts/tests/test_thing.py", ".",
                                  tests=[test], queues=(rows, unsearched)) == ([], 0)
         assert RFS._UNSEARCHED_STATUSES == ["pending (TimeoutExpired)"]
     assert unsearched == ["pending (TimeoutExpired)"], "the shared read was mutated"
+
+
+# ── : a goal no Body selects yet still owns the red it names ─────
+#
+# Measured 2026-11-07 (alpha, desktop-host) on the live queue with this
+# module's own join: test_stop_hook_gate_integration's red was named in the
+# TITLE of candidate , and the join offered only a partial match on
+# an unrelated pending goal, because it read pending and in-progress alone.
+
+_NAMES_ALPHA = {"goal_id": "g-999-03", "title": "Fix: test_thing.py::test_alpha takes 350 s",
+                "description": "filed from a triage"}
+_DONE_ALPHA = {"goal_id": "g-999-04", "status": "completed",
+               "title": "Fix: test_thing.py::test_alpha", "description": "fixed once"}
+
+
+def _store_by_status(*goals):
+    """The query as the store answers it: each status returns its OWN goals, so
+    a status the join never asks about is never seen."""
+    by = {}
+    for g in goals:
+        by.setdefault(g["status"], []).append(g)
+    return lambda cmd, *a, **k: _FakeRun(
+        0, json.dumps(by.get(cmd[cmd.index("--goal-status") + 1], [])))
+
+
+@pytest.mark.parametrize("status", ["candidate", "blocked"])
+def test_a_goal_no_body_selects_yet_owns_the_red_it_names(monkeypatch, capsys, status):
+    monkeypatch.setattr(RFS.subprocess, "run",
+                        _store_by_status(dict(_NAMES_ALPHA, status=status), _DONE_ALPHA))
+    owners, scanned = RFS._owning_goals(
+        "core/scripts/tests/test_thing.py", ".", tests=["test_alpha"])
+    assert [(o[0], o[1], o[3]) for o in owners] == [("g-999-03", status, "exact")]
+    RFS._print_ownership("core/scripts/tests/test_thing.py", ".", tests=["test_alpha"])
+    out = capsys.readouterr().out
+    assert "owner: g-999-03 [%s]" % status in out
+    assert RFS.OWNER_NOT_SELECTABLE[status] in out, (
+        "an owner nobody can pick up yet must say so, or 'owner:' reads as work in hand")
+
+
+def test_a_completed_goal_that_names_the_red_is_not_its_owner(monkeypatch, capsys):
+    """The negative control, from the same store: only a COMPLETED record names
+    the test, and the in-progress goal beside it proves the read answered."""
+    monkeypatch.setattr(RFS.subprocess, "run", _store_by_status(_DONE_ALPHA, *_UNRELATED))
+    assert RFS._owning_goals(
+        "core/scripts/tests/test_thing.py", ".", tests=["test_alpha"]) == ([], 1)
+    assert RFS._print_ownership(
+        "core/scripts/tests/test_thing.py", ".", tests=["test_alpha"]) == []
+    assert "owner: NONE" in capsys.readouterr().out
 
 
 # ── F3: a shared subsystem name is not ownership (guard-1801) ───────────────

@@ -1,4 +1,4 @@
-"""Shared "is deferred_until still in the future?" predicate -- SSOT for three readers.
+"""Shared "is deferred_until still in the future?" predicate -- SSOT for four readers.
 
 A goal's `deferred_until` is a structural time gate, but ONLY while it is in the
 future. Once the date has passed the field holds nothing: a live `defer_reason`
@@ -6,7 +6,7 @@ future. Once the date has passed the field holds nothing: a live `defer_reason`
 clock (`defer_reason_timeout_hours`) or when a sweep clears it because the gate it
 names is satisfied.
 
-Three readers must agree on that precedence, so they share this one function:
+Four readers must agree on that precedence, so they share this one function:
 
   - ``goal-selector.py`` ``collect_candidates`` / ``collect_blocked`` (as
     ``_has_future_deferred_until``): a future date supersedes ``defer_reason``;
@@ -14,6 +14,9 @@ Three readers must agree on that precedence, so they share this one function:
   - ``precondition-defer-recheck.py``: skips a goal only while the date is in the
     future; otherwise it evaluates the structured predicates (g-115-14202).
   - ``defer-recheck.py``: the same, for dependency-type defers (g-115-14202).
+  - ``recurring-starvation-check.py``: a recurring goal whose date is still in the future
+    is parked, not starved, because the selector never offers it; counted as
+    ``deferred_parked`` so the suppression stays visible (g-001-183).
 
 Before g-115-14202 both sweeps skipped any goal that carried the field, past or
 future. A goal whose date had passed was then held by its defer text for up to the
@@ -31,7 +34,7 @@ Semantics, moved verbatim from the selector:
   - a tz-AWARE value                            -> False: comparing it with the naive
     ``now`` raises TypeError. Live values are naive UTC (g-115-2546), so this is
     theoretical today; making the readers tz-tolerant is a change to make HERE, once,
-    for all three.
+    for all four.
 
 ``now`` is injectable so a test can pin the clock.
 """

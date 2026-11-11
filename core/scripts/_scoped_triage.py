@@ -604,10 +604,14 @@ def build_base_tree(root: Path, base: str, conf: Path | None,
     A worktree holds tracked files only (guard-5253), so the copy is pointed at
     the live world and meta the way the live tree finds them. `conf` (the
     agent's local-paths.conf) is copied in: without it WORLD_DIR resolves to
-    None (rb-100154). On a box that keeps them under .mind-data/, `mind_data`
-    ({WORLD_PATH, META_PATH}) goes into the copy's .mind-data/.env.local, which
-    _paths reads before any conf. Only those two keys: the live .env.local is
-    never copied.
+    None (rb-100154). So is every other agent's conf the live tree holds: a test
+    that enumerates the agents answers for a different fleet without them
+    (g-115-14163, measured: a red that failed in the live tree with six confs
+    passed in a one-conf copy and failed again with all six copied in, so the
+    triage labelled a standing red as made by the change). On a box that keeps
+    world and meta under .mind-data/, `mind_data` ({WORLD_PATH, META_PATH}) goes
+    into the copy's .mind-data/.env.local, which _paths reads before any conf.
+    Only those two keys: the live .env.local is never copied.
 
     The daemon.port is deliberately NOT copied, and the runs set
     RT_NO_AUTOSPAWN: a worktree run beside a live daemon has killed it, cause
@@ -630,14 +634,15 @@ def build_base_tree(root: Path, base: str, conf: Path | None,
         _rmtree_long(parent)
         raise TriageError(f"git worktree add failed ({r.stderr.strip()[:200]})")
     try:
-        if conf is not None and conf.is_file():
+        for src in [*([conf] if conf is not None else []), *_paths.enumerate_agent_confs()]:
+            if not src.is_file():
+                continue
             try:
-                dest = tree / conf.resolve().relative_to(root.resolve())
+                dest = tree / src.resolve().relative_to(root.resolve())
             except ValueError:
-                dest = None
-            if dest is not None:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(conf, dest)
+                continue  # not under this tree, so the copy has nowhere to hold it
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
         if mind_data:
             env_local = tree / ".mind-data" / ".env.local"
             env_local.parent.mkdir(exist_ok=True)
@@ -807,7 +812,9 @@ def load_full_suite(root: Path):
 
 def ownership(rfs, root: Path, nodeid: str, queues):
     """(strength, goal ids, note). Only 'exact' -- an open goal names this file
-    AND this test -- is ownership (guard-1801, guard-4560)."""
+    AND this test -- is ownership (guard-1801, guard-4560). An exact owner no
+    Body selects yet (a candidate, a blocked goal) owns the red all the same, and
+    the note says so (g-115-14163)."""
     path_part, _, rest = nodeid.partition("::")
     test = rest.split("::")[-1].split("[", 1)[0]
     owners, scanned = rfs._owning_goals(path_part, root, tests=(test,), queues=queues)
@@ -816,7 +823,10 @@ def ownership(rfs, root: Path, nodeid: str, queues):
         return "unknown", [], f"the open queues did not answer: {unread}"
     if not owners:
         return "none", [], f"no open goal names it ({scanned} scanned)"
-    return owners[0][3], [o[0] for o in owners], ""
+    waiting = rfs.OWNER_NOT_SELECTABLE
+    note = "; ".join(f"{gid} is {waiting[status]}" for gid, status, _, strength in owners
+                     if strength == "exact" and status in waiting)
+    return owners[0][3], [o[0] for o in owners], note
 
 
 # ── the whole triage ─────────────────────────────────────────────────────────
@@ -949,6 +959,8 @@ def format_block(tri) -> list:
             own = r["owner"]
             if own["strength"] == "exact":
                 owner = "owned by " + ", ".join(own["goals"])
+                if own["note"]:
+                    owner += f" ({own['note']})"
             elif own["strength"] in ("partial", "weak"):
                 owner = (f"NOT owned ({', '.join(own['goals'])} names the file or the "
                          "subsystem, not this test: open it)")

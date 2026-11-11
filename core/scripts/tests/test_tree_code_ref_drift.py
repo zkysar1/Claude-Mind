@@ -88,6 +88,63 @@ class TestResolveRef:
 
 
 # ---------------------------------------------------------------------------
+# 2b. Index scope — agent scratch is never a candidate ( outcome 2)
+# ---------------------------------------------------------------------------
+class TestIndexPrunesAgentScratch:
+    """Scratch holds whole repo copies, so one candidate there turns a resolvable
+    ref ambiguous: on one box 2,282 of 2,461 ambiguous refs had a candidate under
+    agents/*/sessions/. agents_root() and CORE_ROOT are pointed at a tmp tree and
+    build_index runs unchanged, so no test-only argument can switch the prune off
+    (rb-10498)."""
+
+    @staticmethod
+    def _touch(*paths):
+        for p in paths:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x\n", encoding="utf-8")
+
+    @staticmethod
+    def _point(monkeypatch, tmp_path):
+        monkeypatch.setattr(drift, "agents_root", lambda: tmp_path / "agents")
+        monkeypatch.setattr(drift, "CORE_ROOT", tmp_path / "core")
+        return tmp_path / "agents"
+
+    def test_scratch_copies_are_not_candidates(self, tmp_path, monkeypatch):
+        agents = self._point(monkeypatch, tmp_path)
+        real = tmp_path / "core" / "scripts" / "Thing.py"
+        graveyard = tmp_path / "core" / "logs" / "scratch-graveyard" / "run" / "tombstones"
+        self._touch(
+            real,
+            agents / "a1" / "temp" / "scratch" / "SID1" / "core" / "scripts" / "Thing.py",
+            agents / "a1" / "temp" / "scratch-archive-run" / "Thing.py",
+            agents / "a1" / "sessions" / "SID2" / "scratch" / "repo" / "Thing.py",
+            agents / "a1" / "sessions" / "SID2" / "Thing.py",
+            agents / "a1" / "session" / "scratch" / "Thing.py",
+            graveyard / "sessions" / "SID3" / "scratch" / "repo" / "core" / "scripts" / "Thing.py",
+        )
+        index = drift.build_index([tmp_path])
+        assert index["Thing.py"] == [str(real)]
+        assert drift.resolve_ref("Thing.py", "Thing.py", index) == (str(real), "resolved")
+
+    def test_same_names_elsewhere_stay_indexed(self, tmp_path, monkeypatch):
+        """The prune is by POSITION under agents_root() and CORE_ROOT: a product
+        repo's own temp/, sessions/ or logs/ package, and an agent's cross-session
+        state, are not scratch."""
+        agents = self._point(monkeypatch, tmp_path)
+        kept = [
+            tmp_path / "repo" / "src" / "sessions" / "Handler.java",
+            tmp_path / "repo" / "temp" / "Fixture.py",
+            tmp_path / "repo" / "logs" / "Logger.java",
+            agents / "a1" / "session" / "state.yaml",
+            agents / "a1" / "experience" / "temp" / "Note.py",
+        ]
+        self._touch(*kept)
+        index = drift.build_index([tmp_path])
+        for p in kept:
+            assert index[p.name] == [str(p)]
+
+
+# ---------------------------------------------------------------------------
 # 3. Symbol acceptance — the false-positive gate
 # ---------------------------------------------------------------------------
 class TestAcceptable:

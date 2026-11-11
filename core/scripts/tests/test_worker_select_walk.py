@@ -135,6 +135,49 @@ def test_a_stamped_worker_row_stays_though_a_body_released_it():
     assert census["role_released_skipped"] == [] and census["scorer_top_dropped"] is False
 
 
+def test_a_row_this_box_released_for_locus_is_dropped_before_the_cut():
+    """: a Body released a goal for locus and its next walk offered it first."""
+    ranked = [_row(0, locus_release_boxes=["box-a"]), _row(1),
+              _row(2, locus_release_boxes=["box-c", "box-a"]), _row(3), _row(4)]
+    kept, census = we.worker_view(ranked, 2, box="box-a")
+    assert [r["goal_id"] for r in kept] == ["g-900-01", "g-900-03"]
+    assert census["locus_released_skipped"] == ["g-900-00", "g-900-02"]
+    assert census["scorer_top"] == "g-900-00" and census["scorer_top_dropped"] is True
+
+
+def test_a_locus_release_from_another_box_keeps_the_row():
+    """Per box: another box may hold the tool this one lacks."""
+    ranked = [_row(0, locus_release_boxes=["box-b"]), _row(1)]
+    kept, census = we.worker_view(ranked, 10, box="box-a")
+    assert [r["goal_id"] for r in kept] == ["g-900-00", "g-900-01"]
+    assert census["locus_released_skipped"] == [] and census["scorer_top_dropped"] is False
+
+
+def test_a_worker_stamp_does_not_keep_a_row_this_box_released_for_locus():
+    """The stamp says a worker may run the goal, not that this box can."""
+    ranked = [_row(0, executable_by_role="worker", locus_release_boxes=["box-a"]), _row(1)]
+    kept, census = we.worker_view(ranked, 10, box="box-a")
+    assert [r["goal_id"] for r in kept] == ["g-900-01"]
+    assert census["locus_released_skipped"] == ["g-900-00"]
+
+
+@pytest.mark.parametrize("box", ["", "unknown", "UNKNOWN", "   "])
+def test_a_box_with_no_usable_name_drops_nothing(box):
+    """Fails open: the release writer records 'unknown' when gethostname fails."""
+    ranked = [_row(0, locus_release_boxes=["unknown", ""]), _row(1)]
+    kept, census = we.worker_view(ranked, 10, box=box)
+    assert len(kept) == 2 and census["locus_released_skipped"] == []
+
+
+def test_the_default_box_is_this_hosts_name(monkeypatch):
+    monkeypatch.setattr(we.socket, "gethostname", lambda: "box-a")
+    _, census = we.worker_view([_row(0, locus_release_boxes=["box-a"]), _row(1)], 10)
+    assert census["locus_released_skipped"] == ["g-900-00"]
+    monkeypatch.setattr(we.socket, "gethostname", lambda: "box-d")
+    _, census = we.worker_view([_row(0, locus_release_boxes=["box-a"]), _row(1)], 10)
+    assert census["locus_released_skipped"] == []
+
+
 def test_the_census_names_the_scorer_top_and_whether_the_walk_dropped_it():
     """Row 0 is the goal the selector's scorer-verdict sidecar records as its top
     pick. Only a drop of THAT row counts; a dropped row below it does not."""

@@ -354,6 +354,12 @@ lcheck "cleanup_stray removed stale-dir w/content" no        "$([ -d "$T2/temp/s
 lcheck "cleanup_stray kept fresh-dir"             yes        "$([ -d "$T2/temp/fresh-dir" ] && echo yes || echo no)"
 lcheck "cleanup_stray refuses drained/ and path names" 0     "$(cleanup_stray_dirs "$T2/temp" 0 1 drained ../temp)"
 lcheck "cleanup_stray never removed drained/"     yes        "$([ -d "$T2/temp/drained" ] && echo yes || echo no)"
+# scratch/ is session scratch (one temp home, 2026-11-09): only housekeeping-tick
+# lane S deletes there, so even a REAL run with the name decided takes nothing.
+mkdir -p "$T2/temp/scratch/sid-1"; : > "$T2/temp/scratch/sid-1/old.log"
+touch -d '40 days ago' "$T2/temp/scratch/sid-1/old.log" "$T2/temp/scratch/sid-1" "$T2/temp/scratch"
+lcheck "cleanup_stray refuses scratch/ (real run)" 0         "$(cleanup_stray_dirs "$T2/temp" 0 0 scratch)"
+lcheck "cleanup_stray never removed scratch/"     yes        "$([ -f "$T2/temp/scratch/sid-1/old.log" ] && echo yes || echo no)"
 lcheck "cleanup_stray empty temp_dir -> 0"        0          "$(cleanup_stray_dirs "" 120 0 stale-dir)"
 
 # Lane 3 archive-before-delete preservation (): a stray dir carrying a

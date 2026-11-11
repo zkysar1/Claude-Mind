@@ -22,6 +22,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 ROOT = SCRIPTS.parent.parent
+RARE_BRANCHES = "core/config/conventions/worker-loop-rare-branches.md"
 sys.path.insert(0, str(SCRIPTS))
 
 import worker_reducer_liveness as wrl  # noqa: E402
@@ -437,9 +438,15 @@ def test_the_waiter_launches_from_the_reducer_gone_park_only():
     """The manifest records no park reason, so the launch site is the discriminator:
     a supply-gap park sits beside a live reducer, and a stopped Body stays stopped."""
     skill = (ROOT / ".claude/skills/worker-loop/SKILL.md").read_text(encoding="utf-8")
-    assert skill.count("rejoin-wait") == 1
-    at = skill.find("rejoin-wait")
-    assert skill.find("THE PARK SEQUENCE") < at < skill.find("# Phase 1 — SELECT")
+    # THE PARK SEQUENCE moved to the rare-branches convention (): the launch sits in that
+    # section, and the skill's Phase 0.5 reaches the section by a Read step before Phase 1's SELECT.
+    rare = (ROOT / RARE_BRANCHES).read_text(encoding="utf-8")
+    assert "rejoin-wait" not in skill and rare.count("rejoin-wait") == 1
+    at = rare.find("rejoin-wait")
+    assert -1 < rare.find("## THE PARK SEQUENCE") < at < rare.find("## Park awaiting supply")
+    step = skill.find("IF rc 1: Read: " + RARE_BRANCHES)
+    assert -1 < skill.find("# Phase 0.5 ") < step < skill.find("# Phase 1 — SELECT")
+    assert "THE PARK SEQUENCE" in skill[step:skill.find("\n", step)]
     for path in (".claude/skills/stop/SKILL.md", "core/scripts/loop-exhaustion-fence.sh"):
         assert "rejoin-wait" not in (ROOT / path).read_text(encoding="utf-8")
 
@@ -718,11 +725,16 @@ def test_the_park_cli_passes_the_cause_and_refuses_it_on_a_supply_gap_park(monke
 
 def test_the_skill_passes_the_cause_arms_the_waiter_for_the_harness_and_acts_on_the_line():
     skill = (ROOT / ".claude/skills/worker-loop/SKILL.md").read_text(encoding="utf-8")
-    park_calls = [ln for ln in skill.splitlines() if "body-manifest.py park " in ln]
+    # The park call and the waiter launch moved with THE PARK SEQUENCE to the rare-branches
+    # convention (); Phase -0's park-due branch stayed in the skill. Count across BOTH
+    # files, so a copy left behind in either one fails.
+    rare = (ROOT / RARE_BRANCHES).read_text(encoding="utf-8")
+    both = skill + "\n" + rare
+    park_calls = [ln for ln in both.splitlines() if "body-manifest.py park " in ln]
     assert len(park_calls) == 1 and f"--cause {bm.REDUCER_GONE_CAUSE}" in park_calls[0], park_calls
-    assert skill.count(f"--cause {bm.REDUCER_GONE_CAUSE}") == 1, "only Phase 0.5's park passes the cause"
-    launch_at = skill.find("rejoin-wait")
-    assert f"timeout {bm.REJOIN_WAITER_TIMEOUT_MS}" in skill[launch_at - 500:launch_at], (
+    assert both.count(f"--cause {bm.REDUCER_GONE_CAUSE}") == 1, "only Phase 0.5's park passes the cause"
+    launch_at = rare.find("rejoin-wait")
+    assert launch_at > 0 and f"timeout {bm.REJOIN_WAITER_TIMEOUT_MS}" in rare[max(0, launch_at - 500):launch_at], (
         "the launch line must pass the Bash maximum, or Claude Code kills the waiter at 30 minutes")
     branch_at = skill.find("body-manifest.py park-due")
     branch = skill[branch_at:branch_at + 1500]
@@ -730,4 +742,4 @@ def test_the_skill_passes_the_cause_arms_the_waiter_for_the_harness_and_acts_on_
         "Phase -0's not-due branch must act on the line park-due prints")
     # the launch line and the line park-due prints carry the same command; the CLI
     # test above asserts this same substring on the printed side
-    assert 'rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"' in skill
+    assert 'rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"' in rare

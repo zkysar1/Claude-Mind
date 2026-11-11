@@ -347,9 +347,17 @@ def test_a_peers_release_under_the_other_spelling_frees_nothing():
     assert verdict(board, sid=BODY_B, unit="unknown-flag-aspirations-read") == "held"
 
 
-def _cli_on_a_memory_board(monkeypatch):
-    """`main()` against an in-memory board. Returns ``(board, run)``; ``run(sid, *argv)`` -> rc."""
+def _cli_on_a_memory_board(monkeypatch, goal_rows=None):
+    """`main()` against an in-memory board. Returns ``(board, run)``; ``run(sid, *argv)`` -> rc.
+
+    ``goal_rows`` is what the goal's own record read returns (``{store: record}``, ``{}``
+    or None); left out, the goal reads OPEN, so no test here reaches the live store."""
     board = []
+    if goal_rows is None:
+        goal_rows = {"world": {"id": GOAL, "source": "world", "status": "in-progress"}}
+    elif goal_rows == "unreadable":
+        goal_rows = None
+    monkeypatch.setattr(unit_claim, "_goal_rows", lambda goal_id: goal_rows)
 
     def fake_post(verb, goal_id, unit, note):
         msg_id = f"msg-{len(board)}"
@@ -407,3 +415,98 @@ def test_the_two_spellings_through_the_cli(monkeypatch):
     assert len(board) == 2                                   # re-entry posts nothing
     assert run(BODY_A, "release", GOAL, "build-x.sh") == 0   # release by the spelling it was told
     assert run(BODY_B, "acquire", GOAL, "build-x") == 0      # so the unit is free again
+
+
+# ---------------------------------------------------------------------------
+# A closed goal has no unit left to start (measured 2026-11-09, )
+# ---------------------------------------------------------------------------
+
+CLOSED_GOAL = "g-374-1592"
+CLOSER = "6a98a167-28f2-40b7-8adb-eeb6f28ff377"
+
+
+def _row(status, *, source="world", **extra):
+    """One goal record as the per-goal query returns it (id, source queue, status, ...)."""
+    return {"id": CLOSED_GOAL, "source": source, "status": status, **extra}
+
+
+def test_a_unit_of_a_completed_goal_is_refused(monkeypatch, capsys):
+    """The incident: another session completed the goal at 01:51:03 and a Body
+    unit-claimed it at 02:03:16 with rc 0, because the board held no live claim."""
+    rows = {"world": _row("completed", completed_at="2026-11-09T01:51:03",
+                          completed_by_sid=CLOSER)}
+    board, run = _cli_on_a_memory_board(monkeypatch, goal_rows=rows)
+    assert run(BODY_B, "acquire", CLOSED_GOAL, "next-unit", "--json") == 1
+    assert board == []                                       # a refusal posts nothing
+    out = capsys.readouterr()
+    assert json.loads(out.out)["verdict"] == "terminal"
+    assert "CLOSED" in out.err and CLOSER in out.err         # names who closed it
+    assert run(BODY_B, "release", CLOSED_GOAL, "next-unit") == 0  # letting go still works
+
+
+def test_the_same_acquire_on_an_open_goal_is_granted(monkeypatch):
+    """Non-vacuity (guard-2435): the refusal above turns on the goal's status alone."""
+    board, run = _cli_on_a_memory_board(monkeypatch, goal_rows={"world": _row("in-progress")})
+    assert run(BODY_B, "acquire", CLOSED_GOAL, "next-unit") == 0
+    assert len(board) == 1
+
+
+def test_every_terminal_status_refuses_and_no_open_one_does():
+    from aspirations import TERMINAL_GOAL_STATUSES
+    assert TERMINAL_GOAL_STATUSES                            # an empty set would pass vacuously
+    for st in sorted(TERMINAL_GOAL_STATUSES):
+        assert unit_claim.goal_closed({"world": _row(st)})[0] == "terminal", st
+    for st in ("pending", "in-progress", "blocked", "candidate", ""):
+        assert unit_claim.goal_closed({"world": _row(st)})[0] == "open", st
+
+
+def test_one_open_copy_keeps_the_goal_open():
+    """Two queues can hold one id: a refusal needs EVERY clean copy closed."""
+    rows = {"world": _row("completed"), "agent": _row("pending", source="agent")}
+    assert unit_claim.goal_closed(rows)[0] == "open"
+
+
+def test_a_peer_mirror_row_is_no_evidence():
+    """`read_from` marks a peer-mirror row, which can lag the store of record."""
+    assert unit_claim.goal_closed({"world": _row("completed", read_from="peer")})[0] == "unknown"
+    rows = {"world": _row("pending"), "agent": _row("completed", source="agent", read_from="peer")}
+    assert unit_claim.goal_closed(rows)[0] == "open"
+
+
+def test_an_unread_goal_decides_from_the_board_and_says_so(monkeypatch, capsys):
+    """No record (the query failed, or the id was evicted) is no evidence either way."""
+    for rows in ("unreadable", {}):
+        board, run = _cli_on_a_memory_board(monkeypatch, goal_rows=rows)
+        assert run(BODY_B, "acquire", CLOSED_GOAL, "next-unit") == 0
+        assert len(board) == 1
+        assert "NOT checked" in capsys.readouterr().err
+
+
+def test_force_still_passes_a_closed_goal(monkeypatch):
+    """The escape hatch stays: a goal re-opened after the read must stay workable."""
+    board, run = _cli_on_a_memory_board(monkeypatch, goal_rows={"world": _row("completed")})
+    assert run(BODY_B, "acquire", CLOSED_GOAL, "next-unit", "--force", "re-opened 02:10") == 0
+    assert len(board) == 1
+
+
+def test_the_goal_read_goes_through_the_per_goal_query(monkeypatch):
+    """Wiring (guard-1943): `_goal_rows` asks the per-goal query for this id, keeps rows by
+    queue, and drops a row whose id is another goal's."""
+    calls = []
+
+    class _Proc:
+        returncode = 0
+        stdout = json.dumps([_row("completed"),
+                             {"id": "g-374-9999", "source": "agent", "status": "pending"}])
+        stderr = ""
+
+    def fake_run(argv, **_k):
+        calls.append([str(a) for a in argv])
+        return _Proc()
+
+    monkeypatch.setattr(unit_claim.subprocess, "run", fake_run)
+    rows = unit_claim._goal_rows(CLOSED_GOAL)
+    assert len(calls) == 1 and calls[0][-4:] == ["--goal-field", "id", CLOSED_GOAL, "--full"]
+    assert any(a.endswith("aspirations-query.sh") for a in calls[0])
+    assert set(rows) == {"world"} and rows["world"]["status"] == "completed"
+    assert unit_claim.goal_closed(rows)[0] == "terminal"

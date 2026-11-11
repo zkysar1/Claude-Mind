@@ -11,6 +11,7 @@ Run: STORAGE_BACKEND=local python -m pytest core/scripts/tests/test_housekeeping
 import datetime as dt
 import importlib.util
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -1716,3 +1717,264 @@ def test_lane_g_counts_only_the_records_a_store_really_moved(tmp_path):
         {"path": "w/held.jsonl", "action": "rotated", "applied": False, "dropped": 9}])
     out = HK.run_lane_g(GCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep(body))
     assert out["records_moved"] == 7, "a report that was not applied moved nothing"
+
+
+# ── Lane S: session scratch sweep (one temp home, 2026-11-09) ───────────────
+
+SCFG = dict(CFG, scratch_leak_window_hours=24)
+SWEEP_DOC = {"meta": {"corpus": {"control_ok": True, "files": 10},
+                      "live": {"available": True, "source": "proc"},
+                      "archive": {"ok": True, "why": None, "cap_gib": 2.0},
+                      "graveyard": {"runs": 0, "files": 0, "disk_bytes": 0,
+                                    "errors": 0, "applied": False}},
+             "totals": {"delete": {"entries": 2, "files": 5, "bytes": 50, "disk_bytes": 64},
+                        "keep-recent": {"entries": 1, "files": 1, "bytes": 1, "disk_bytes": 4}},
+             "apply": None, "entries": []}
+
+
+def _stub_sweep_doc(doc: dict, rc: int = 0) -> list:
+    """A sweep-command stub: prints the canned document and exits rc."""
+    return [sys.executable, "-c",
+            f"import json, sys; print(json.dumps({doc!r})); sys.exit({rc})"]
+
+
+def test_lane_s_reports_the_sweep_totals():
+    out = HK.run_lane_s(True, sweep_cmd=_stub_sweep_doc(SWEEP_DOC))
+    assert out["verdict"] == "ok" and out["dry_run"] is True
+    assert out["totals"]["delete"] == {"entries": 2, "disk_bytes": 64}
+    assert out["citation_control_ok"] is True and out["live_scan"] is True
+    assert out["archive_ok"] is True
+    assert "skipped" not in out
+
+
+def test_lane_s_in_use_entries_are_partial_not_a_skip():
+    out = HK.run_lane_s(False, sweep_cmd=_stub_sweep_doc(dict(SWEEP_DOC, apply={"moved": 1}), rc=4))
+    assert out["verdict"] == "partial"
+    assert "skipped" not in out, "an entry in use waits for the next tick; it is not a skip"
+
+
+def test_lane_s_refused_apply_reads_as_a_skip():
+    why = "the citation scan could not be verified (control token not found)"
+    out = HK.run_lane_s(False, sweep_cmd=_stub_sweep_doc(dict(SWEEP_DOC, refused=why), rc=3))
+    assert out["verdict"] == "refused"
+    assert HK._skip_reasons({"lane_s": out}) == {("lane_s", "skipped"): why}
+
+
+@pytest.mark.parametrize("shape", ["timeout", "spawn-error", "sweep-error"])
+def test_lane_s_a_run_that_measured_nothing_reads_as_a_skip(monkeypatch, shape):
+    cmds = {"timeout": [sys.executable, "-c", "import time; time.sleep(20)"],
+            "spawn-error": ["/no/such/binary-xyz"],
+            "sweep-error": [sys.executable, "-c", "print('not json')"]}
+    monkeypatch.setattr(HK, "LANE_S_TIMEOUT", 1)
+    out = HK.run_lane_s(True, sweep_cmd=cmds[shape])
+    assert out["verdict"] == shape
+    assert HK._skip_reasons({"lane_s": out}) == {("lane_s", "skipped"): shape}
+
+
+def test_lane_s_a_failed_exit_with_a_document_is_still_a_sweep_error():
+    out = HK.run_lane_s(True, sweep_cmd=_stub_sweep_doc(SWEEP_DOC, rc=1))
+    assert out["verdict"] == out["skipped"] == "sweep-error"
+
+
+def test_lane_s_refuses_the_real_sweep_under_pytest(monkeypatch):
+    """PYTEST_CURRENT_TEST pinned, not inherited (guard-4522)."""
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "pinned::test (call)")
+    assert HK.run_lane_s(False) == {"verdict": "skipped-under-pytest"}
+
+
+@pytest.mark.parametrize("shadow, applies", [(True, False), (False, True)])
+def test_lane_s_default_command_applies_only_when_armed(tmp_path, monkeypatch, shadow, applies):
+    argv_file = tmp_path / "argv.json"
+    (tmp_path / "session-scratch-sweep.py").write_text(
+        "import json, sys\n"
+        f"open({str(argv_file)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+        f"print(json.dumps({SWEEP_DOC!r}))\n", encoding="utf-8")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(HK, "SCRIPT_DIR", tmp_path)
+    monkeypatch.setenv("MIND_AGENT", "testagent")
+    out = HK.run_lane_s(shadow)
+    argv = json.loads(argv_file.read_text(encoding="utf-8"))
+    assert argv[:4] == ["--agent", "testagent", "--format", "json"]
+    assert ("--apply" in argv) is applies
+    assert out["verdict"] == "ok"
+
+
+@pytest.mark.parametrize("body, lane, agent, armed", [
+    ({"armed": {"S": ["alpha"]}}, "S", "alpha", True),
+    ({"armed": {"S": ["alpha"]}}, "S", "bravo", False),
+    ({"armed": {"S": ["alpha"]}}, "A", "alpha", False),
+    ({"armed": {"S": ["*"]}}, "S", "bravo", True),
+    ({"armed": {"S": ["*"]}}, "S", None, False),
+    ({"armed": {"S": ["alpha"]}}, "S", "", False),
+    ({"armed": {"S": "alphabet"}}, "S", "alpha", False),
+    ({}, "S", "alpha", False),
+    (["not", "a", "dict"], "S", "alpha", False),
+])
+def test_box_armed_names_the_lane_and_the_agent(tmp_path, body, lane, agent, armed):
+    p = tmp_path / "armed.json"
+    p.write_text(json.dumps(body), encoding="utf-8")
+    assert HK.box_armed(lane, agent, path=p) is armed
+
+
+def test_box_armed_missing_or_garbage_file_arms_nothing(tmp_path):
+    assert HK.box_armed("S", "alpha", path=tmp_path / "absent.json") is False
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+    assert HK.box_armed("S", "alpha", path=tmp_path / "bad.json") is False
+
+
+def _lane_s_run(tmp_path, monkeypatch, agent, cfg=None, armed_for=()):
+    """One do_run with lanes A-C canned. Returns (record, the `shadow` lane S got)."""
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    if agent is None:
+        monkeypatch.delenv("MIND_AGENT", raising=False)
+    else:
+        monkeypatch.setenv("MIND_AGENT", agent)
+    got = []
+    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: (
+        got.append(shadow), {"verdict": "ok"})[1])
+    monkeypatch.setattr(HK, "box_armed",
+                        lambda lane, a, path=None: lane == "S" and a in armed_for)
+    rec = HK.do_run(dict(cfg or SCFG), "test", log_path=tmp_path / "log.jsonl")
+    return rec, got
+
+
+def test_do_run_lane_s_unbound_is_not_applicable(tmp_path, monkeypatch):
+    rec, got = _lane_s_run(tmp_path, monkeypatch, agent=None)
+    assert got == [], "no bound agent means no scratch of its own to sweep"
+    assert rec["lane_s"]["verdict"] == "not-applicable-unbound"
+
+
+def test_do_run_lane_s_box_arming_covers_only_the_named_agent(tmp_path, monkeypatch):
+    rec, got = _lane_s_run(tmp_path, monkeypatch, agent="alpha", armed_for=("alpha",))
+    assert got == [False] and rec["lane_s"]["armed_by"] == "box"
+    assert rec["mode"] == "shadow", "box arming covers lane S only, never lane A"
+
+
+def test_do_run_lane_s_stays_a_dry_run_for_an_agent_the_box_did_not_arm(tmp_path, monkeypatch):
+    # Negative control for the test above: same box file, another agent.
+    rec, got = _lane_s_run(tmp_path, monkeypatch, agent="bravo", armed_for=("alpha",))
+    assert got == [True] and rec["lane_s"]["armed_by"] is None
+
+
+def test_do_run_lane_s_armed_by_config(tmp_path, monkeypatch):
+    rec, got = _lane_s_run(tmp_path, monkeypatch, agent="bravo", cfg=dict(SCFG, shadow=False))
+    assert got == [False] and rec["lane_s"]["armed_by"] == "config"
+
+
+# ── Lane L: scratch leak census ─────────────────────────────────────────────
+
+def _write(p: Path, mtime: float) -> Path:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("x", encoding="utf-8")
+    os.utime(p, (mtime, mtime))
+    return p
+
+
+def _lane_l(tmp_path, now, scratchpad_root=None, since=None):
+    """run_lane_l over tmp_path/agents, its stamp in tmp_path/state. `since`
+    pre-seeds the first-run stamp; None leaves the lane to write it."""
+    agents = tmp_path / "agents"
+    agents.mkdir(exist_ok=True)
+    sp = tmp_path / "state" / "s.json"
+    if since is not None:
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        (sp.parent / HK.MACHINE_STATE_NAME).write_text(json.dumps({
+            "scratch_leak_since": dt.datetime.fromtimestamp(since).strftime("%Y-%m-%dT%H:%M:%S")}),
+            encoding="utf-8")
+    return HK.run_lane_l(SCFG, scratchpad_root, agents_root_fn=lambda: agents,
+                         state_path=sp, now=now)
+
+
+def test_lane_l_first_run_stamps_and_never_counts_older_writes(tmp_path):
+    now = time.time()
+    _write(tmp_path / "agents/a1/sessions/sid1/scratch/old.log", now - 3600)
+    out = _lane_l(tmp_path, now)
+    assert out["verdict"] == "clean" and out["new_files"] == 0
+    state = json.loads((tmp_path / "state" / HK.MACHINE_STATE_NAME).read_text(encoding="utf-8"))
+    assert "scratch_leak_since" in state
+
+
+def test_lane_l_counts_writes_after_the_stamp_in_every_retired_home(tmp_path):
+    now = time.time()
+    for rel in ("agents/a1/sessions/sid1/scratch/run.log",
+                "agents/a2/session/scratch/deep/x.json",
+                f"pad/{HK.project_slug()}/sid9/scratchpad/notes.txt"):
+        _write(tmp_path / rel, now - 600)
+    out = _lane_l(tmp_path, now, scratchpad_root=str(tmp_path / "pad"), since=now - 7200)
+    assert out["verdict"] == "leak" and out["new_files"] == 3
+    assert len(out["where"]) == 3
+
+
+def test_lane_l_does_not_count_the_one_home_session_state_or_older_writes(tmp_path):
+    # Negative control for the test above: the same tree shapes, nothing counts.
+    now = time.time()
+    _write(tmp_path / "agents/a1/temp/scratch/sid1/run.log", now - 600)
+    _write(tmp_path / "agents/a1/sessions/sid1/binding.yaml", now - 600)
+    _write(tmp_path / "agents/a1/sessions/sid1/scratch/before.log", now - 9000)
+    out = _lane_l(tmp_path, now, since=now - 7200)
+    assert out["verdict"] == "clean" and out["new_files"] == 0
+
+
+def test_lane_l_window_bounds_an_old_stamp(tmp_path):
+    now = time.time()
+    _write(tmp_path / "agents/a1/sessions/sid1/scratch/old.log", now - 30 * 3600)
+    _write(tmp_path / "agents/a1/sessions/sid1/scratch/new.log", now - 3600)
+    out = _lane_l(tmp_path, now, since=now - 72 * 3600)
+    assert out["new_files"] == 1
+    assert out["where"][0]["sample"].endswith("new.log")
+
+
+def test_lane_l_disabled_when_window_zero(tmp_path):
+    out = HK.run_lane_l(dict(SCFG, scratch_leak_window_hours=0), None,
+                        agents_root_fn=lambda: tmp_path, state_path=tmp_path / "s.json")
+    assert out == {"verdict": "disabled"}
+
+
+def test_lane_l_refuses_the_real_tree_under_pytest(tmp_path, monkeypatch):
+    """PYTEST_CURRENT_TEST pinned, not inherited (guard-4522)."""
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "pinned::test (call)")
+    assert HK.run_lane_l(SCFG, None) == {"verdict": "skipped-under-pytest"}
+    assert HK.run_lane_l(SCFG, None, agents_root_fn=lambda: tmp_path) == {
+        "verdict": "skipped-under-pytest"}, "naming the tree but not the stamp is not enough"
+
+
+def _lane_l_run(tmp_path, monkeypatch, lane_l):
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_l", lambda cfg, root: lane_l)
+    filed = []
+    rec = HK.do_run(dict(SCFG), "test", log_path=tmp_path / "log.jsonl",
+                    investigate_fn=lambda r, d: (filed.append(r), {"filed": True})[1])
+    return rec, filed
+
+
+def test_do_run_lane_l_leak_files_once_even_in_shadow(tmp_path, monkeypatch):
+    rec, filed = _lane_l_run(tmp_path, monkeypatch, {
+        "verdict": "leak", "new_files": 2, "where": [{"dir": "d", "files": 2}]})
+    assert rec["mode"] == "shadow"
+    assert filed == ["2 new file(s)"] and rec["investigate_lane_l"] == {"filed": True}
+    assert rec["verdict"] == "ok", "lane L reports on its own channel, never lane A's"
+
+
+def test_do_run_lane_l_clean_files_nothing(tmp_path, monkeypatch):
+    rec, filed = _lane_l_run(tmp_path, monkeypatch,
+                             {"verdict": "clean", "new_files": 0, "where": []})
+    assert filed == [] and "investigate_lane_l" not in rec
+
+
+def test_scratch_leak_filer_dedups_on_its_own_signal(monkeypatch):
+    seen = []
+    monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: (seen.append(sig), True)[1])
+    assert HK.file_scratch_leak_investigate("1 new file(s)", "[]")["filed"] is False
+    assert seen == [HK.SCRATCH_LEAK_ORIGIN_SIGNAL]
+
+
+def test_scratch_leak_filer_payload_names_the_one_home(monkeypatch):
+    monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: False)
+    sent = []
+    monkeypatch.setattr(HK, "_add_goal", lambda payload: (sent.append(payload), {"filed": True})[1])
+    HK.file_scratch_leak_investigate("3 new file(s)", "[...]")
+    p = sent[0]
+    assert p["origin_signal"] == HK.SCRATCH_LEAK_ORIGIN_SIGNAL
+    assert p["title"].startswith("Investigate: ") and "3 new file(s)" in p["title"]
+    assert "temp/scratch/<SID>/" in p["description"]

@@ -177,7 +177,10 @@ def _wait_dead(proc: subprocess.Popen, seconds: float = 5.0) -> bool:
     (THIS_HOST, 0, "local"),
     (THIS_HOST.upper(), 0, "local"),        # case-insensitive, like the Python twin
     (PEER, 0, "held"),
-    (PEER, 119, "held"),                    # strictly inside the window
+    # Both clocks the predicate reads are whole seconds, so a row 1 s inside the window flips to
+    # stale whenever the stamp-to-read latency crosses a second boundary (rb-100024; measured
+    # 0.9 to 2.3 s on a loaded box). 89 sits further inside than the run's 30 s timeout.
+    (PEER, 89, "held"),                     # strictly inside the window
     (PEER, 120, "stale"),                   # the edge itself: held only while age < 120, like the Python twin
     (PEER, 121, "stale"),                   # past it
     (PEER, 100000, "stale"),                # a terminated instance's files

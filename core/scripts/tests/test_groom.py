@@ -147,6 +147,8 @@ def daemon(tmp_path, monkeypatch):
         "agent-a": {"framework": 1.5, "research": 1.5, "product": 0.8, "unclassified": 0.3},
         "agent-b": {"product": 1.5, "framework": 1.0},
         "agent-c": {"hygiene": 1.5}})
+    # every bite reads the focus to order on: no focus unless a test names one, and no daemon
+    monkeypatch.setattr(groom, "focus_lanes", lambda: [])
 
     def install(asps):
         d = FakeDaemon(asps, tmp_path)
@@ -514,7 +516,8 @@ def test_the_bite_does_not_mark_a_high_candidate_as_relieved(daemon, monkeypatch
 
 def test_with_relief_off_the_bite_and_the_verdict_are_as_they_were(daemon, monkeypatch, capsys):
     _focus(monkeypatch, ["asp-300"], cfg=dict(RELIEF_CFG, focus_lane_relief={"enabled": False}))
-    monkeypatch.setattr(groom, "focus_lanes", lambda: pytest.fail("relief is off"))
+    # the bite reads the focus to ORDER on (focus lanes first); relief is never computed
+    monkeypatch.setattr(groom.intake_pressure, "predicates", lambda: pytest.fail("relief is off"))
     daemon([_lane(300, 2, pending=1)])
     assert groom.main(["bite", "--roster", ROSTER]) == 0
     out = json.loads(capsys.readouterr().out)
@@ -755,7 +758,8 @@ def test_a_fresh_touch_keeps_a_candidate_out_of_the_bite(daemon, capsys):
         _goal("g-200-03", work_class="framework")]}])
     assert groom.main(["bite", "--roster", ROSTER]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert [r["goal_id"] for r in out["bite"]] == ["g-200-02", "g-200-03"]
+    # the 26 h stamp is out of the fence but still marks a kept goal: the unread one leads ()
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-03", "g-200-02"]
     assert out["skipped_fresh_touch"] == 1
 
 
@@ -816,6 +820,118 @@ def test_created_is_the_fallback_age_and_an_undated_candidate_is_never_oldest(da
     out = json.loads(capsys.readouterr().out)
     assert [r["goal_id"] for r in out["bite"]] == ["g-400-01", "g-300-01", "g-100-01"]
     assert [r["created"] for r in out["bite"]] == ["2026-09-05", "2026-09-20T08:00:00", None]
+
+
+def _pinned_backlog():
+    """Twenty-five candidates pinned to agent-a, all older than any focus-lane one below:
+    enough to fill an oldest-first bite of twenty on their own."""
+    return {"id": "asp-200", "status": "active", "goals": [
+        _goal(f"g-200-{n:02d}", intended_agent=AGENT, created=f"2026-08-{n:02d}")
+        for n in range(1, 26)]}
+
+
+def test_bite_puts_focus_lane_candidates_first_ahead_of_older_and_closer_owned_ones(
+        daemon, capsys, monkeypatch):
+    """An oldest-first bite showed a focus lane's newer candidates to no groomer (a live bite
+    held 0 of 20 while three focus lanes parked 93). The focus lane now sorts first, ahead of
+    a closer affinity tier and of age; inside it, and for the rest, tier, age and id hold."""
+    monkeypatch.setattr(groom, "focus_lanes", lambda: ["asp-300"])
+    daemon([_pinned_backlog(), {"id": "asp-300", "status": "active", "goals": [
+        _goal("g-300-01", work_class="research", created="2026-09-28"),   # role class tier
+        _goal("g-300-02", intended_agent=AGENT, created="2026-09-29")]}])  # intent tier
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    ids = [r["goal_id"] for r in out["bite"]]
+    assert ids[:2] == ["g-300-02", "g-300-01"]
+    assert ids[2:] == [f"g-200-{n:02d}" for n in range(1, 19)]   # then the oldest, as before
+    assert [r["focus_lane"] for r in out["bite"][:3]] == [True, True, False]
+    assert out["focus_lanes"] == ["asp-300"]
+
+
+def test_a_focus_that_cannot_be_read_leaves_the_oldest_first_bite(daemon, capsys, monkeypatch):
+    """Fail open to the old order, never to no bite. This is also the control for the test
+    above: without the focus, the same world's bite is twenty old rows and no focus row."""
+    def boom():
+        raise RuntimeError("daemon down")
+
+    monkeypatch.setattr(groom, "focus_lanes", boom)
+    daemon([_pinned_backlog(), {"id": "asp-300", "status": "active", "goals": [
+        _goal("g-300-01", intended_agent=AGENT, created="2026-09-29")]}])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+    assert [r["goal_id"] for r in out["bite"]] == [f"g-200-{n:02d}" for n in range(1, 21)]
+    assert not any(r["focus_lane"] for r in out["bite"]) and out["focus_lanes"] == []
+    assert "focus lanes unreadable (RuntimeError: daemon down)" in captured.err
+
+
+def _kept_and_unread():
+    """Two goals a groomer kept (stamps older than the 20 h fence) that are the oldest and
+    the closest-owned, and two nobody has read that are newer and no closer."""
+    return [{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", intended_agent=AGENT, created="2026-08-01", groom_touched_at=_stamp_at(26)),
+        _goal("g-200-02", work_class="research", created="2026-08-02", groom_touched_at=_stamp_at(30)),
+        _goal("g-200-03", work_class="research", created="2026-09-20"),
+        _goal("g-200-04", intended_agent=AGENT, created="2026-09-28")]}]
+
+
+def test_bite_offers_an_unread_candidate_before_a_kept_one(daemon, capsys):
+    """. A keep leaves the goal a candidate and its stamp leaves the 20 h fence
+    before the next claim, so an age-ordered bite put every goal the groomer had kept back
+    in front of the goals nobody had read (99 of 100 rows at the next claim, 2026-11-07).
+    Unread leads, ahead of a closer tier and an older age; tier, age and id order each half."""
+    daemon(_kept_and_unread())
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-04", "g-200-03", "g-200-01", "g-200-02"]
+    # control: the same four goals with no stamps come out tier then age, so it is the stamp
+    # that moved  and , not the fixture's ages or tiers
+    unstamped = _kept_and_unread()
+    for goal in unstamped[0]["goals"]:
+        goal.pop("groom_touched_at", None)
+    daemon(unstamped)
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-01", "g-200-04", "g-200-02", "g-200-03"]
+
+
+def test_the_focus_lane_still_leads_and_unread_leads_inside_it(daemon, capsys, monkeypatch):
+    """The focus lane stays the first key (): a kept focus-lane row is offered
+    before an unread row of another lane, because the lane is the owner's boost and a keep
+    there can reopen when the lane's cap does. Inside the lane, unread leads."""
+    monkeypatch.setattr(groom, "focus_lanes", lambda: ["asp-300"])
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+                _goal("g-200-01", intended_agent=AGENT, created="2026-08-01")]},      # unread, no lane
+            {"id": "asp-300", "status": "active", "goals": [
+                _goal("g-300-01", intended_agent=AGENT, created="2026-08-02",
+                      groom_touched_at=_stamp_at(26)),                                # kept, in the lane
+                _goal("g-300-02", intended_agent=AGENT, created="2026-09-20")]}])     # unread, in the lane
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-300-02", "g-300-01", "g-200-01"]
+
+
+def test_the_bite_leaves_out_exactly_what_the_verdict_door_refuses(daemon, capsys):
+    """. Unread first would pin a candidate that can never take a stamp to the front
+    of every bite: a verdict on it exits 4 and writes none. So the bite drops what groom-verdict
+    refuses and counts it, and keeps what the door takes: the five shapes of
+    test_an_intake_stamped_outcome_class_alone_is_not_a_close, offered or left out as the door
+    answers them, in both directions."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", intended_agent=AGENT, outcome_class="deep"),
+        _goal("g-200-02", intended_agent=AGENT, outcome_class="deep"),
+        _goal("g-200-03", intended_agent=AGENT, outcome_class="deep", completed_by="agent-b"),
+        _goal("g-200-04", intended_agent=AGENT, outcome_class="deep", outcome_note="closed elsewhere"),
+        _goal("g-200-05", intended_agent=AGENT, outcome_class="deep",
+              claimed_by="agent-b", claimed_by_sid="sid-1")]}])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-01", "g-200-02"]
+    assert out["visible_to_agent"] == 5 and out["skipped_in_flight"] == 3
+    for gid in ("g-200-01", "g-200-02"):  # what the bite offers, the door takes
+        assert verdict("--goal", gid, "--verdict", "keep") == 0, gid
+    for gid in ("g-200-03", "g-200-04", "g-200-05"):  # what the bite drops, the door refuses
+        assert verdict("--goal", gid, "--verdict", "keep") == groom.RC_STALE, gid
 
 
 def test_either_is_the_routers_no_opinion_value_not_another_agents_pin(daemon, capsys, monkeypatch):

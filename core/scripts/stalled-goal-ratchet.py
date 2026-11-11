@@ -98,7 +98,8 @@ new selector reason must land in the old reported-not-counted bucket, never
 vanish). A CLOCKED goal is aged exactly as before, whatever its reason, so
 routing a stalled goal to a peer cannot lift it out of `stalled_goals`.
 `drift_total` and `human_blocked_total`, the two baseline keys, are unchanged by
-construction. Only the unmeasured remainder is named, and the printed
+construction (as of that change; OWNER QUESTIONS below moves the second key). Only the
+unmeasured remainder is named, and the printed
 "of N blocked" no longer counts the first two buckets.
 
 ═══ `scheduled` — a wait with a KNOWN END is not an unknown age (g-115-9259) ═══
@@ -153,12 +154,69 @@ close, one level up: rewriting a stalled goal's `defer_reason` to start
 `human_blocked:` would drop it out of `drift_total` at no cost, and nothing
 would notice. The MAX-clock defends the age; nothing would defend the bucket.
 
-So `human_blocked_goals` is a SECOND baseline key, ratcheting independently in
-the same file under the same lock. Relabeling now MOVES debt rather than
-deleting it — one counter falls, the other rises, and the rise is a visible
-`regressed`. Read the second key as a QUEUE DEPTH for the operator, not a
+So the human_blocked count is a SECOND baseline key (`human_blocked_work_goals`;
+the next section says why it is no longer `human_blocked_goals`), ratcheting
+independently in the same file under the same lock. Relabeling now MOVES debt
+rather than deleting it — one counter falls, the other rises, and the rise is a
+visible `regressed`. Read the second key as a QUEUE DEPTH for the operator, not a
 defect count: a rise means the human's queue grew, which is worth seeing and is
 nobody's bug. That is why neither key hard-gates by default.
+
+═══ OWNER QUESTIONS — counted apart, reported, never ratcheted (g-115-13265) ═══
+
+A pending question is a goal (g-115-13149): it carries a `human_blocked:` defer and
+NO stall clock field, only `created_at`. When questions became goals the human_blocked
+count jumped (11 -> 24 on 2026-10-24) by a population change, not by new stalls, and the
+key read REGRESSED on every run after. The decision, and why it is not an exit:
+
+1. CONSERVATION. Every `human_blocked:` goal lands in exactly one visible figure:
+   `human_blocked` (keyed) or `owner_question` (reported). The pair sums to what the single
+   key counted, so the split cannot lower the total
+   (`test_a_question_goal_is_counted_apart_and_never_dropped`).
+2. THE CARVE-OUT IS NOT AN EXIT. A question's identity is two registered goal fields
+   (`origin_signal` and the writer's description marker; `pqg.is_question_goal` wants both)
+   that an update can rewrite after filing, so identity alone cannot earn it. The goal must
+   also carry NO stall clock. The filer stamps none (all 10 live questions had created_at
+   only on 2026-11-09), and every sanctioned defer or block write stamps
+   `defer_reason_set_at` or `blocked_since` (`cmd_update_goal`). So a stalled goal
+   re-labelled as a question keeps its clock, stays on the keyed `human_blocked` figure, and
+   the relabel moves debt between two KEYED counters, exactly as it did before questions
+   were goals (`test_relabelling_a_stalled_goal_as_a_question_stays_on_the_keyed_figure`).
+   Erasing the clock first is a further write, and a goal with no clock is the `no_clock`
+   blind spot this module already prints, so the question carve-out is no softer than that.
+   If a filer ever starts stamping a clock, `owner_questions_open` falls to 0 and the keyed
+   figure jumps: loud, and the safe direction. A question that is not
+   `human_blocked:`-deferred ages like any goal, and a non-question `human_blocked:` goal
+   still counts on the key.
+3. WHY THE QUESTION FIGURE HAS NO BASELINE KEY. A one-way ratchet needs a count that
+   improves as items are fixed. The open-question depth is filled by agents and drained
+   by the owner every few days (13 open on 2026-10-24, 10 on 2026-11-09), so a floor at
+   its all-time low reads REGRESSED on every refill: the dead-detector shape (rb-10903,
+   guard-6519). Keying it would rebuild this defect under a new name.
+   The keyed work count (`human_blocked_work_goals`) is fed by inflow too, and stays keyed
+   for a different reason: a relabel has to land on a counter. Read its REGRESSED against the
+   `since last reading` line: REGRESSED with `stalled_goals` unchanged is queue growth, and
+   REGRESSED in the run `stalled_goals` fell is a relabel suspect (a lead, not a verdict).
+   Take its REGRESSED rate after about three days before deciding whether it too becomes
+   report-only (g-115-12469).
+4. THE FILING'S PREMISE, CORRECTED. "The 72 h eviction already bounds them" read two
+   different 72 h figures as one. `_pending_question_goal.EVICTION_WINDOW_HOURS` is the
+   shelf life of a CLOSED goal and bounds nothing still open: 8 of the 10 open questions
+   were older than 72 h on 2026-11-09, the oldest 12.4 days. What reaches the owner is the
+   72 h DIGEST cadence (`user-blocker-escalation-check`), which lists every open question.
+   This ratchet's job here is accounting, not visibility.
+
+SERIES BREAK. The old key `human_blocked_goals` carried a floor of 9, seeded before
+questions were goals. The cross-box merge keeps the MIN, so that floor cannot be raised
+(audit-baselines.md, Correcting a baseline), and both populations sit above it (10
+questions and 16 others on 2026-11-09): the key was pinned REGRESSED. A pinned key also
+cannot show a relabel, since a rise on a key already `regressed` changes no verdict. The
+sanctioned exit is a NEW key named for the predicate generation, seeded on its first run,
+with the old one left in the file as history and no longer written (precedent:
+g-115-8691). Rollout is order-independent: nothing records below an existing floor, so
+guard-6633 does not apply, and a box still on the old code keeps recording the old key
+with the questions inside it. `stalled_goals` is untouched; its own floor is a separate
+matter.
 
 Read-only with respect to the goal queues: this module never writes a goal. Its
 only write is the baseline file, through `locked_modify_yaml`.
@@ -183,13 +241,16 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import _pending_question_goal as pqg  # noqa: E402  (the one place that knows a question goal's shape)
 from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-ISO parse, )
 from _ratchet_delta import box_name, describe, since_last_reading  # noqa: E402
 
 METRIC_KEY = "stalled_goals"
 # Second key, same file, same lock — see the human_blocked section of the module
-# docstring. Its existence is what stops a relabel from erasing debt.
-HUMAN_METRIC_KEY = "human_blocked_goals"
+# docstring. Its existence is what stops a relabel from erasing debt. The NAME is a
+# generation: the first one, `human_blocked_goals`, stays in the file as history (see
+# OWNER QUESTIONS, "SERIES BREAK"). Open question goals have no key, on purpose.
+HUMAN_METRIC_KEY = "human_blocked_work_goals"
 DEFAULT_THRESHOLD_DAYS = 14.0
 
 # Terminal statuses never count: a closed goal is not stalled, it is done.
@@ -273,7 +334,11 @@ def classify(goal, blocked_ids, now, threshold_days=DEFAULT_THRESHOLD_DAYS):
 
     terminal      — closed; never stalled
     executable    — the selector does not consider it blocked
-    human_blocked — non-executable by operator design; reported, not counted
+    human_blocked — non-executable by operator design, and not an unclocked question; not
+                    in `stalled`, counted on its own key
+    owner_question — a `human_blocked:` goal that IS an open pending question and carries
+                    no stall clock; reported apart with NO baseline key (OWNER QUESTIONS in
+                    the module docstring)
     runner_relative — no clock, and blocked only for THIS caller (routed to a peer,
                     lane pin, fresh-session gate); reported, not counted
     candidate     — no clock, and not an active goal yet; reported, not counted
@@ -297,7 +362,13 @@ def classify(goal, blocked_ids, now, threshold_days=DEFAULT_THRESHOLD_DAYS):
     if gid not in blocked_ids:
         return "executable"
     if is_human_blocked(goal):
-        return "human_blocked"
+        # An open question rides the same prefix. It is named apart and never dropped, but only
+        # while it carries no stall clock: the filer stamps none, and every sanctioned defer or
+        # block write does, so a stalled goal re-labelled as a question stays on the keyed figure
+        # (OWNER QUESTIONS, point 2). A clock beats a reason here as it does for every other bucket.
+        clocked = any(goal.get(f) for f in STALL_CLOCK_FIELDS)
+        return ("owner_question" if pqg.is_question_goal(goal) and not clocked
+                else "human_blocked")
     age, basis = stall_age_days(goal, now)
     if age is None or basis == "no_clock":
         reason = blocked_ids.get(gid) if isinstance(blocked_ids, Mapping) else None
@@ -324,15 +395,20 @@ def census(goals, blocked_ids, now, threshold_days=DEFAULT_THRESHOLD_DAYS):
     `human_blocked_total` is returned SEPARATELY and ratchets under its own
     baseline key, so relabeling a stall as `human_blocked:` moves debt between
     two visible counters instead of deleting it.
+    `owner_questions_total` counts the `human_blocked:` goals that ARE open pending
+    questions and carry no stall clock. It is reported with rows and has NO baseline key
+    (OWNER QUESTIONS in the module docstring); the two totals sum to every `human_blocked:`
+    goal.
 
-    Both satisfy the audit-baselines admission rule: non-negative integer counts
-    that monotonically improve as items are fixed. A stalled goal leaves its
-    bucket when it is unblocked, closed, or re-scoped — never by rewording its
+    The two keyed counts satisfy the audit-baselines admission rule: non-negative
+    integer counts that monotonically improve as items are fixed. A stalled goal leaves
+    its bucket when it is unblocked, closed, or re-scoped — never by rewording its
     defer_reason.
     """
     buckets = {k: [] for k in
-               ("terminal", "executable", "human_blocked", "runner_relative",
-                "candidate", "scheduled", "no_clock", "stalled", "young")}
+               ("terminal", "executable", "human_blocked", "owner_question",
+                "runner_relative", "candidate", "scheduled", "no_clock", "stalled",
+                "young")}
     for g in goals:
         if not isinstance(g, dict):
             continue
@@ -352,10 +428,12 @@ def census(goals, blocked_ids, now, threshold_days=DEFAULT_THRESHOLD_DAYS):
     return {
         "drift_total": len(buckets["stalled"]),
         "human_blocked_total": len(buckets["human_blocked"]),
+        "owner_questions_total": len(buckets["owner_question"]),
         "threshold_days": threshold_days,
         "breakdown": {k: len(v) for k, v in buckets.items()},
         "rows": {"stalled": buckets["stalled"], "no_clock": buckets["no_clock"],
-                 "human_blocked": buckets["human_blocked"]},
+                 "human_blocked": buckets["human_blocked"],
+                 "owner_question": buckets["owner_question"]},
         "scanned": sum(len(v) for v in buckets.values()),
     }
 
@@ -530,18 +608,21 @@ def main(argv=None):
     # unclocked runner_relative, candidate and scheduled goals (guard-6445,
     # ): they are blocked for the caller, not active yet, or waiting on a
     # known date, and counting them made "of N blocked" read as stuck work. They
-    # are named in the bracket instead.
+    # are named in the bracket instead. An open question IS a blocked goal, so it stays
+    # in the denominator and the headline keeps its meaning across the split.
     b = result["breakdown"]
-    blocked_pop = (b["stalled"] + b["young"] + b["no_clock"] + b["human_blocked"])
+    blocked_pop = (b["stalled"] + b["young"] + b["no_clock"] + b["human_blocked"]
+                   + b["owner_question"])
     # Under --json the summary goes to STDERR: stdout must stay parseable JSON
     # or the flag is a trap for every caller that pipes it.
     print("%s: %s=%d (blocked >%.0fd, of %d blocked) | %s: %s=%d "
+          "owner_questions_open=%d "
           "[not counted: no_clock=%d, young=%d, runner_relative=%d, "
           "candidate=%d, scheduled=%d] scanned=%d"
           % (str(verdicts[METRIC_KEY]).upper(), METRIC_KEY,
              result["drift_total"], result["threshold_days"], blocked_pop,
              str(verdicts[HUMAN_METRIC_KEY]).upper(), HUMAN_METRIC_KEY,
-             result["human_blocked_total"],
+             result["human_blocked_total"], result["owner_questions_total"],
              b["no_clock"], b["young"], b["runner_relative"], b["candidate"],
              b["scheduled"], result["scanned"]),
           file=sys.stderr if args.json else sys.stdout)

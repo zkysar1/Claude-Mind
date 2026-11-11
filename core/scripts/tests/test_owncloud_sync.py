@@ -326,6 +326,41 @@ def test_sweep_keeps_temp(tmp_path, monkeypatch):
     assert str(tmp) in puts, "temp/ (live working docs) MUST sync to S3"
 
 
+def _aml(*rel):
+    """machine_local? for X:/agents/<rel...>."""
+    return _mod._is_machine_local(rel[-1], "agents", full_path=_SROOT.joinpath(*rel),
+                                  root_path=_SROOT)
+
+
+def test_temp_scratch_is_machine_local_and_the_rest_of_temp_is_not():
+    # One temp home (2026-11-09): per-session scratch lives at
+    # <agent>/temp/scratch/<SID>/ and never syncs; temp/'s working docs and the
+    # sweep's archives (temp/scratch-archive-*) do.
+    assert _aml("alpha", "temp", "scratch", "sid-1", "run.log") is True
+    assert _aml("alpha", "temp", "scratch", "sid-1", "deep", "x.json") is True
+    assert _aml("alpha", "temp", "scratch", "loose.txt") is True
+    assert _aml("alpha", "temp", "design.md") is False
+    assert _aml("alpha", "temp", "scratch-archive-20261109T000000", "RECEIPT.md") is False
+    assert _aml("alpha", "notes", "temp", "scratch", "x.md") is False, "only <agent>/temp"
+    assert "scratch" not in _mod._EXCLUDE_DIRS, "scoped by path, never by name (rb-1450)"
+
+
+def test_sweep_prunes_temp_scratch_but_not_a_deeper_dir_named_temp(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "rt"))
+    agents = tmp_path / "agents"
+    files = {"alpha/temp/scratch/sid-1/run.log": False,      # the one scratch home: pruned
+             "alpha/temp/design.md": True,                    # temp working doc: syncs
+             "alpha/notes/temp/scratch/kept.md": True}        # not <agent>/temp: syncs
+    for rel in files:
+        (agents / rel).parent.mkdir(parents=True, exist_ok=True)
+        (agents / rel).write_bytes(b"x")
+    be = FakeBackend([(agents, "agents")])
+    _mod.sweep(be, only_root="agents", dry_run=False, use_manifest=False, full=True)
+    puts = set(be.puts)
+    for rel, synced in files.items():
+        assert (str(agents / rel) in puts) is synced, rel
+
+
 def test_non_session_agent_file_unaffected():
     # An agent file NOT under session/ (e.g. self.md, aspirations.jsonl) syncs
     # normally — the session policy must not leak into the rest of the agent dir.
@@ -1555,6 +1590,21 @@ def test_pull_temp_drained_subdir_pulled(tmp_path):
     assert stats["pulled"] == 2
     assert set(stats["pulled_files"]) == {"temp/live.md", "temp/drained/2026-05-old.md"}
     assert drained.read_bytes() == b"already-drained doc"
+
+
+def test_pull_temp_never_pulls_session_scratch(tmp_path):
+    """temp/scratch/ is machine-local (one temp home, 2026-11-09): a remote copy is
+    a leftover from before the exclusion, and pulling it would resurrect what
+    housekeeping lane S deleted. Same fixture shape as the drained/ test above."""
+    agents_root = tmp_path / "agents"
+    be = FakeBackend([(agents_root, "agents")])
+    loose = agents_root / "alpha" / "temp" / "scratch" / "old-dump.json"
+    live = agents_root / "alpha" / "temp" / "live.md"
+    be.s3[str(loose)] = b"{}"
+    be.s3[str(live)] = b"live doc"
+    stats = _mod.pull_temp(be, "alpha", _manifest={}, _new_manifest={})
+    assert stats["pulled_files"] == ["temp/live.md"]
+    assert not loose.exists()
 
 
 def test_pull_temp_drained_twin_root_skipped(tmp_path):

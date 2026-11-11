@@ -181,7 +181,16 @@ _commons_draw() {
     [ -z "$READ_ONLY" ] || return 0     # observer safety: never write in reader/assistant
     local hook="${WORLD_DIR:-}/scripts/commons-retrieve.sh"
     if [ -n "${WORLD_DIR:-}" ] && [ -f "$hook" ]; then
-        bash "$hook" --goal-id "$GOAL" --category "$CATEGORY" \
+        # : tell the producer WHICH RUN this draw belongs to, so a later
+        # per-run report can find it. An environment variable, not an argument:
+        # a producer written before this existed rejects an unknown flag and
+        # would draw nothing at all, while an unknown variable is ignored.
+        # Fail-open: no number means nothing is exported as a number (the
+        # helper's own WARN reaches stderr; its stdout is the integer or empty).
+        local _run=""
+        _run="$(bash "$CORE_ROOT/scripts/goal-run-number.sh" --goal "$GOAL" --at draw)" || _run=""
+        case "$_run" in ''|*[!0-9]*) _run="";; esac
+        MIND_GOAL_RUN="$_run" bash "$hook" --goal-id "$GOAL" --category "$CATEGORY" \
              --title "$GOAL_TITLE" --draw-top 2 >&2 || true
     else
         # Do NOT go silent. "No producer on this box" and "ran and drew

@@ -1,9 +1,11 @@
-"""session-scratch-sweep.py - hermetic unit tests ().
+"""session-scratch-sweep.py - hermetic unit tests (; one temp home 2026-11-09).
 
 Every path is injected: a throw-away project under tmp_path stands in for the
 repo, its world dir and its agents dir. `now` is moved 40 days into the future so
-files created by the test are old by ctime (which cannot be back-dated) and an
-entry is made "young" by setting its mtime to one day before that `now`.
+files created by the test are old by ctime (which cannot be back-dated; on Windows
+it is the creation time) and an entry is made "young" by setting its mtime to one
+day before that `now`. Env's scratch is the one home, temp/scratch/<SID>; the
+retired homes have their own tests.
 
 Run: STORAGE_BACKEND=local python -m pytest core/scripts/tests/test_session_scratch_sweep.py -q
 """
@@ -34,7 +36,17 @@ def load_mod():
 
 SW = load_mod()
 NOW = time.time() + 40 * 86400
-HAVE_PROC = os.path.isdir("/proc/self")
+# A live scan exists: /proc on Linux, psutil on Windows.
+HAVE_LIVE = os.path.isdir("/proc/self") or (os.name == "nt" and importlib.util.find_spec("psutil") is not None)
+NOFOLLOW = os.utime in os.supports_follow_symlinks
+LABEL = "temp/scratch/sid-aaa"
+
+
+def _touch(p, t):
+    if NOFOLLOW:
+        os.utime(p, (t, t), follow_symlinks=False)
+    elif not os.path.islink(p):         # Windows: utime would follow the link, so leave links alone
+        os.utime(p, (t, t))
 
 
 def set_age(path, days_ago):
@@ -42,8 +54,8 @@ def set_age(path, days_ago):
     t = NOW - days_ago * 86400
     for root, dirs, files in os.walk(path):
         for n in dirs + files:
-            os.utime(os.path.join(root, n), (t, t), follow_symlinks=False)
-    os.utime(path, (t, t), follow_symlinks=False)
+            _touch(os.path.join(root, n), t)
+    _touch(path, t)
 
 
 class Env:
@@ -51,13 +63,27 @@ class Env:
         self.root = tmp_path / "proj"
         self.world = self.root / "world"
         self.agents = self.root / "agents"
-        self.sessions = self.agents / "alpha" / "sessions"
-        self.scratch = self.sessions / "sid-aaa" / "scratch"
-        self.archive = tmp_path / "archive"
-        for d in (self.world, self.scratch, self.archive):
+        self.adir = self.agents / "alpha"
+        self.sessions = self.adir / "sessions"
+        self.temp = self.adir / "temp"
+        self.scratch = self.temp / "scratch" / "sid-aaa"
+        self.graveyard = self.root / "core" / "logs" / "scratch-graveyard"
+        for d in (self.world, self.scratch):
             d.mkdir(parents=True)
         (self.world / "aspirations.jsonl").write_text(
             json.dumps({"id": "asp-001", "note": "seed"}) + "\n", encoding="utf-8")
+
+    def roots(self, sids=None):
+        return SW.discover(self.adir, self.sessions, self.adir / "session", sids)
+
+    def archive_dir(self):
+        runs = [p for p in self.temp.iterdir() if p.name.startswith("scratch-archive-")]
+        assert len(runs) == 1
+        return runs[0]
+
+    def deletions(self):
+        p = self.temp / ".temp-decisions.jsonl"
+        return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
 
     def entry(self, name, files=None, days_old=20):
         d = self.scratch / name
@@ -141,14 +167,16 @@ def test_ctime_keeps_a_copy_that_preserved_old_mtimes(tmp_path):
 
 # -- citations ----------------------------------------------------------------
 
-def test_cited_entry_needs_an_archive_destination(tmp_path, monkeypatch, capsys):
+def test_cited_entry_is_archived_only_while_temp_is_usable(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     env.entry("it559")
-    env.cite("evidence in agents/alpha/sessions/x/scratch/it559/out.log")
+    env.cite("evidence in agents/alpha/temp/scratch/x/it559/out.log")
     assert env.run(monkeypatch) == 0
-    assert verdicts(capsys.readouterr().out) == {"keep-cited-no-archive": 1}
-    assert env.run(monkeypatch, "--archive-to", str(env.archive), "--allow-same-device") == 0
     assert verdicts(capsys.readouterr().out) == {"archive-then-delete": 1}
+    monkeypatch.setattr(SW, "dest_check", lambda *a: "archive destination is not writable")
+    assert env.run(monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert verdicts(out) == {"keep-cited-no-archive": 1} and "archive: UNAVAILABLE" in out
 
 
 def test_token_match_is_whole_token_only(tmp_path):
@@ -177,11 +205,22 @@ def test_plain_stores_count_any_token_hit(tmp_path):
 def test_unverified_corpus_fails_closed(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     (env.world / "aspirations.jsonl").unlink()                  # no control token can be found
-    env.entry("old-uncited")
+    d = env.entry("old-uncited")
     assert env.run(monkeypatch) == 0
     out = capsys.readouterr().out
-    assert verdicts(out) == {"keep-cited-no-archive": 1}
+    assert verdicts(out) == {"archive-then-delete": 1}          # every old entry counts as cited ...
     assert "citation scan not verified" in out
+    assert env.run(monkeypatch, "--apply") == 3                 # ... and --apply is refused outright
+    assert "citation scan could not be verified" in capsys.readouterr().err and d.exists()
+
+
+def test_the_temp_decision_log_never_counts_as_a_citation(tmp_path):
+    env = Env(tmp_path)
+    (env.temp / ".temp-decisions.jsonl").write_text(json.dumps(
+        {"item": "temp/scratch/sid-old/w2", "event": "deleted", "lane": "scratch"}) + "\n", encoding="utf-8")
+    (env.temp / "report.md").write_text("see temp/scratch/sid-aaa/w3/out.log\n", encoding="utf-8")
+    cited, _ = SW.scan_citations({"w2", "w3"}, SW.corpus_plan(env.world, env.agents), "asp-001")
+    assert set(cited) == {"w3"}                       # a temp working doc cites; the sweep's own log does not
 
 
 def test_names_the_token_regex_cannot_see_use_substring_fallback(tmp_path):
@@ -191,16 +230,37 @@ def test_names_the_token_regex_cannot_see_use_substring_fallback(tmp_path):
     assert "my dir" in cited
 
 
+@pytest.mark.parametrize("shape", ["world-deep-dir", "world-long-file", "agent-deep-dir"])
+def test_a_citation_in_a_file_past_max_path_counts(tmp_path, shape):
+    # Tree nodes sit past MAX_PATH (260) on a Windows box. A plain walk skips a dir it cannot list
+    # without a word and cannot open a long file it does list, so the citation never counted.
+    env = Env(tmp_path)
+    if shape.startswith("world"):
+        base, label = env.world / "knowledge" / "tree", os.path.join("world/knowledge", "tree")
+    else:
+        base, label = env.adir / "journal", os.path.join("agents/alpha", "journal")
+    if shape == "world-long-file":
+        rel = "n" * (275 - len(str(base)) - 4) + ".md"          # the dir is short, the file is not
+    else:
+        rel = deep_rel(base, 280)                                # the deepest dirs are past 260 too
+    os.makedirs(os.path.dirname(xp(base / rel)), exist_ok=True)
+    with open(xp(base / rel), "w", encoding="utf-8") as fh:
+        fh.write("evidence in scratch/it559/out.log\n")
+    cited, stats = SW.scan_citations({"it559"}, SW.corpus_plan(env.world, env.agents), "asp-001")
+    assert cited.get("it559", {}).get("sources") == [os.path.join(label, rel)]
+    assert stats["unreadable"] == 0 and stats["control_ok"] is True
+
+
 # -- live holders, symlinks, kinds -------------------------------------------
 
-@pytest.mark.skipif(not HAVE_PROC, reason="needs /proc")
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
 def test_running_process_inside_an_entry_keeps_it(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     d = env.entry("held")
     env.entry("free")
-    proc = subprocess.Popen(["sleep", "30"], cwd=str(d))
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=str(d))
     try:
-        time.sleep(0.3)
+        time.sleep(1.0)
         assert env.run(monkeypatch) == 0
         assert verdicts(capsys.readouterr().out) == {"keep-live": 1, "delete": 1}
     finally:
@@ -208,12 +268,30 @@ def test_running_process_inside_an_entry_keeps_it(tmp_path, monkeypatch, capsys)
         proc.wait()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="MSYS spellings exist only on Windows")
+def test_norm_reads_msys_and_case_variants_as_one_path():
+    # A made-up folder name. A real workspace name is rewritten by the seed transform in
+    # only one of its spellings, so the plant would ship the other and the two sides differ.
+    assert SW._norm("/c/Work/X/y") == SW._norm("C:\\work\\x\\Y")
+
+
+def try_symlink(target, link):
+    """True when the link was made; Windows without the privilege cannot make one."""
+    try:
+        os.symlink(target, link)
+        return True
+    except (OSError, NotImplementedError):
+        return False
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
 def test_top_level_symlink_is_never_followed(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "precious").write_text("keep me")
-    os.symlink(outside, env.scratch / "link")
+    if not try_symlink(outside, env.scratch / "link"):
+        pytest.skip("symlinks unavailable here")
     assert env.run(monkeypatch, "--apply") == 0
     assert "keep-symlink" in capsys.readouterr().out
     assert (outside / "precious").read_text() == "keep me" and os.path.islink(env.scratch / "link")
@@ -229,6 +307,7 @@ def test_kinds_snapshot_root_git_checkout_and_plain_dir(tmp_path):
     assert kinds == {"snap": "snapshot-root", "co": "git-checkout", "plain": "iteration-dir"}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="scandir reports st_nlink 0 on Windows; disk bytes over-count there")
 def test_hard_links_count_files_twice_but_disk_once(tmp_path):
     d = tmp_path / "hl"
     d.mkdir()
@@ -236,8 +315,111 @@ def test_hard_links_count_files_twice_but_disk_once(tmp_path):
     os.link(d / "a", d / "b")
     w = SW.walk_entry(str(d))
     assert w["files"] == 2 and w["bytes"] == 2 * 8192
-    one = os.stat(d / "a").st_blocks * 512
+    one = SW._disk(os.stat(d / "a"))
     assert w["disk_bytes"] == one
+
+
+# -- junctions (Windows) ------------------------------------------------------
+# Python reports a junction as a plain directory (S_ISDIR, os.path.islink false), so os.walk descends
+# into one even with followlinks=False. Before the fix the walk counted a junction's target as the
+# entry's own and the graveyard delete emptied it (measured 2026-11-10 on the desktop box).
+
+WINDOWS_ONLY = pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
+
+
+def make_junction(target, link):
+    """A junction at `link` -> `target`. Unlike a symlink it needs no privilege, so every Windows
+    box can make one; the target must exist when it is made."""
+    import _winapi
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def outside_dir(tmp_path):
+    """A directory outside every scratch root, holding two files a sweep must never touch."""
+    out = tmp_path / "outside"
+    (out / "sub").mkdir(parents=True)
+    (out / "t1.txt").write_text("precious")
+    (out / "sub" / "t2.txt").write_text("precious")
+    return out
+
+
+def intact(out):
+    return (out / "t1.txt").read_text() == "precious" and (out / "sub" / "t2.txt").read_text() == "precious"
+
+
+def junction_entry(env, tmp_path, name="jx"):
+    """An old entry holding one real file, a junction to outside_dir and a dangling junction. The
+    junctions come after the entry is aged, since set_age walks into a junction; their own times
+    (the real now) are 40 days before NOW, so the entry stays old."""
+    out = outside_dir(tmp_path)
+    d = env.entry(name, {"real.txt": "entry data"})
+    make_junction(out, d / "link")
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    make_junction(gone, d / "gone")
+    gone.rmdir()                                    # leaves d/gone dangling
+    return d, out
+
+
+@WINDOWS_ONLY
+def test_a_junction_counts_as_one_link_and_never_as_its_target(tmp_path):
+    env = Env(tmp_path)
+    d, _ = junction_entry(env, tmp_path)
+    w = SW.walk_entry(str(d))
+    # walked into, the dangling one was also unreadable, which held its entry back for good
+    assert (w["files"], w["bytes"], w["other"], w["unreadable"]) == (1, 10, 2, 0)
+
+
+@WINDOWS_ONLY
+def test_remove_tree_removes_a_junction_and_never_its_target(tmp_path):
+    env = Env(tmp_path)
+    d, out = junction_entry(env, tmp_path)
+    assert SW.remove_tree(str(d)) == []
+    assert not os.path.lexists(d) and intact(out)
+    make_junction(out, tmp_path / "bare")           # a junction handed over as the tree itself
+    assert SW.remove_tree(str(tmp_path / "bare")) == []
+    assert not os.path.lexists(tmp_path / "bare") and intact(out)
+
+
+@WINDOWS_ONLY
+def test_a_junction_root_is_never_swept_and_a_top_level_junction_is_never_walked(tmp_path):
+    env = Env(tmp_path)
+    out = outside_dir(tmp_path)
+    make_junction(out, env.temp / "scratch" / "sid-jjj")      # where a <SID> root would be
+    make_junction(out, env.scratch / "toplink")                # a top-level entry
+    assert "temp/scratch/sid-jjj" not in [label for label, _ in env.roots()]
+    got = {(e["session"], e["name"]): (e["kind"], e["files"]) for e in SW.enumerate_entries(env.roots())}
+    assert got == {("temp/scratch", "sid-jjj"): ("symlink", 0), (LABEL, "toplink"): ("symlink", 0)}
+
+
+@WINDOWS_ONLY
+def test_a_junction_temp_is_never_swept(tmp_path):
+    adir, elsewhere = tmp_path / "agent", tmp_path / "elsewhere"
+    (elsewhere / "scratch" / "sid-q").mkdir(parents=True)
+    adir.mkdir()
+    make_junction(elsewhere, adir / "temp")
+    assert SW.discover(adir, adir / "sessions", adir / "session") == []
+
+
+@WINDOWS_ONLY
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_archived_entry_records_its_junctions_and_the_graveyard_never_empties_a_target(
+        tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d, out = junction_entry(env, tmp_path)
+    env.cite("evidence in scratch/jx/real.txt")
+    assert env.run(monkeypatch, "--apply") == 0
+    assert "applied: 1 of 1 planned entries moved to the graveyard" in capsys.readouterr().out
+    adir = env.archive_dir()
+    assert sorted(os.listdir(adir / LABEL / "jx")) == ["real.txt"]     # recorded, not copied
+    assert sums_ok(adir)
+    receipt = (adir / "RECEIPT.md").read_text()
+    assert "status: COMPLETE" in receipt and "jx/link -> " in receipt and "jx/gone -> " in receipt
+    run = only_run_dir(env.graveyard)
+    res = [json.loads(x) for x in (run / "results.jsonl").read_text().splitlines()]
+    assert res[0]["outcome"] == "deleted" and sorted(res[0]["archive"]["junctions"]) == ["gone", "link"]
+    gc = SW.gc_graveyard(env.graveyard, NOW + 8 * 86400, 7, apply=True)  # the tombstone's link is live
+    assert (gc["runs"], gc["errors"]) == (1, 0) and not run.exists() and intact(out)
 
 
 # -- git risk -----------------------------------------------------------------
@@ -273,7 +455,7 @@ def test_dirty_git_checkout_is_archived_even_when_uncited(tmp_path, monkeypatch,
     _git(d, "init", "-q", "-b", "main")
     (d / "a.txt").write_text("changed")
     set_age(d, 20)
-    assert env.run(monkeypatch, "--archive-to", str(env.archive), "--allow-same-device") == 0
+    assert env.run(monkeypatch) == 0
     assert verdicts(capsys.readouterr().out) == {"archive-then-delete": 1}
 
 
@@ -284,29 +466,117 @@ def test_dest_check_refusals(tmp_path):
     scratch.mkdir()
     ok = tmp_path / "dest"
     ok.mkdir()
-    assert SW.dest_check(tmp_path / "missing", [str(scratch)], 10, True).startswith("archive destination")
-    assert "same device" in SW.dest_check(ok, [str(scratch)], 10, False)
-    assert SW.dest_check(ok, [str(scratch)], 10, True) is None
+    assert SW.dest_check(tmp_path / "missing", [str(scratch)], 10).startswith("archive destination")
+    assert SW.dest_check(ok, [str(scratch)], 10) is None
     inner = scratch / "inner"
     inner.mkdir()
-    assert "inside a scratch dir" in SW.dest_check(inner, [str(scratch)], 10, True)
-    assert "GiB free" in SW.dest_check(ok, [str(scratch)], 10 ** 18, True)
+    assert "inside a scratch dir" in SW.dest_check(inner, [str(scratch)], 10)
+    assert "GiB free" in SW.dest_check(ok, [str(scratch)], 10 ** 18)
 
 
-def test_main_refuses_a_bad_destination_before_touching_anything(tmp_path, monkeypatch, capsys):
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_without_a_usable_temp_cited_entries_stay_and_the_rest_move(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
-    env.entry("old-uncited")
-    before = tree_state(env.root)
-    assert env.run(monkeypatch, "--apply", "--archive-to", str(tmp_path / "nope")) == 3
-    assert "REFUSED" in capsys.readouterr().err and tree_state(env.root) == before
+    cited = env.entry("it559")
+    plain = env.entry("old-uncited")
+    env.cite("scratch/it559")
+    monkeypatch.setattr(SW, "dest_check", lambda *a: "archive destination is not writable")
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    assert cited.exists() and not plain.exists()
+    assert not [p for p in env.temp.iterdir() if p.name.startswith("scratch-archive-")]
+
+
+def test_archive_cap_keeps_what_does_not_fit(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    for name, days in (("big-a", 30), ("big-b", 20)):
+        d = env.scratch / name
+        d.mkdir()
+        (d / "blob.bin").write_bytes(os.urandom(64 * 1024))    # random: no filesystem compresses it away
+        set_age(d, days)
+    env.cite("scratch/big-a and scratch/big-b")
+    one = SW.walk_entry(str(env.scratch / "big-a"))["disk_bytes"]
+    assert env.run(monkeypatch, "--format", "json", "--archive-cap-gib", str(1.5 * one / SW.GIB)) == 0
+    doc = json.loads(capsys.readouterr().out)
+    v = {e["name"]: e["verdict"] for e in doc["entries"]}
+    assert v == {"big-a": "archive-then-delete", "big-b": "keep-cited-no-archive"}   # oldest first
+    assert "archive cap" in [e for e in doc["entries"] if e["name"] == "big-b"][0]["reason"]
+
+
+# -- roots: the one home and the retired ones ---------------------------------
+
+def test_discover_finds_every_root_with_its_label(tmp_path):
+    env = Env(tmp_path)
+    (env.temp / "scratch" / "sid-bbb").mkdir()
+    (env.sessions / "sid-old" / "scratch").mkdir(parents=True)
+    (env.sessions / "sid-none").mkdir()                       # a session dir without scratch is no root
+    (env.adir / "session" / "scratch").mkdir(parents=True)
+    assert [label for label, _ in env.roots()] == [
+        "temp/scratch/sid-aaa", "temp/scratch/sid-bbb", "temp/scratch",
+        "sessions/sid-old/scratch", "session/scratch"]
+    assert [label for label, _ in env.roots(["sid-old", "sid-aaa"])] == [
+        "temp/scratch/sid-aaa", "sessions/sid-old/scratch"]
+
+
+def test_loose_files_in_the_home_are_entries_but_sid_dirs_are_not(tmp_path):
+    env = Env(tmp_path)
+    (env.temp / "scratch" / "stray.log").write_text("x")
+    entries = SW.enumerate_entries(env.roots())
+    assert [(e["session"], e["name"]) for e in entries] == [("temp/scratch", "stray.log")]
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_retired_homes_are_drained_into_the_graveyard(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    old_sess = env.sessions / "sid-old" / "scratch" / "w2"
+    old_state = env.adir / "session" / "scratch" / "probe"
+    for d in (old_sess, old_state):
+        d.mkdir(parents=True)
+        (d / "x.log").write_text("x")
+        set_age(d, 20)
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    assert not old_sess.exists() and not old_state.exists()
+    tomb = only_run_dir(env.graveyard) / "tombstones"
+    assert (tomb / "sessions" / "sid-old" / "scratch" / "w2" / "x.log").exists()
+    assert (tomb / "session" / "scratch" / "probe" / "x.log").exists()
+    assert sorted(r["item"] for r in env.deletions()) == ["session/scratch/probe", "sessions/sid-old/scratch/w2"]
+
+
+def test_graveyard_gc_deletes_only_runs_older_than_the_window(tmp_path):
+    base = tmp_path / "gy"
+
+    def run(t):
+        d = base / ("scratch-sweep-alpha-" + time.strftime("%Y%m%dT%H%M%S", time.gmtime(t)))
+        (d / "tombstones").mkdir(parents=True)
+        (d / "tombstones" / "f").write_text("x" * 10)
+        return d
+    old, young = run(NOW - 8 * 86400), run(NOW - 2 * 86400)
+    other = base / "not-a-run"
+    other.mkdir()
+    dry = SW.gc_graveyard(base, NOW, 7, apply=False)
+    assert (dry["runs"], dry["files"]) == (1, 1) and old.exists()
+    done = SW.gc_graveyard(base, NOW, 7, apply=True)
+    assert (done["runs"], done["errors"]) == (1, 0)
+    assert not old.exists() and young.exists() and other.exists()
 
 
 # -- apply --------------------------------------------------------------------
 
+def xp(p):
+    """p in the \\\\?\\ form on Windows, so the test itself reaches past MAX_PATH (260). Its own
+    copy on purpose: a broken helper in the code under test must not also blind the checks."""
+    s = os.path.abspath(os.fspath(p))
+    return "\\\\?\\" + s if os.name == "nt" else s
+
+
 def sums_ok(run_dir):
-    for line in (run_dir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    raw = (run_dir / "SHA256SUMS").read_bytes()
+    assert b"\r" not in raw                       # sha256sum -c reads a CR as part of the file name
+    for line in raw.decode("utf-8").splitlines():
         sha, rel = line.split("  ", 1)
-        assert hashlib.sha256((run_dir / rel).read_bytes()).hexdigest() == sha
+        with open(xp(run_dir / rel), "rb") as fh:                # an archived file can be past MAX_PATH
+            assert hashlib.sha256(fh.read()).hexdigest() == sha
     return True
 
 
@@ -316,47 +586,96 @@ def only_run_dir(base):
     return runs[0]
 
 
-def test_apply_archives_cited_entry_verifies_then_deletes(tmp_path, monkeypatch, capsys):
+def deep_rel(base, length):
+    """A relative file path that puts its file about `length` characters deep under `base`."""
+    segs = []
+    while len(os.path.join(str(base), *segs, "d00000000", "f.txt")) <= length:
+        segs.append("d%08d" % len(segs))
+    return os.path.join(*segs, "f.txt")
+
+
+def long_name(env):
+    """An entry name that puts its tombstone (about 290 characters) and its archive copy (the
+    graveyard spells an entry 62 characters longer, the archive 37) past MAX_PATH (260), while
+    the entry itself stays inside the 248 a directory may have."""
+    parent = env.graveyard / "scratch-sweep-alpha-20261110T000000" / "tombstones" / LABEL
+    return "n" * max(8, 290 - len(str(parent)) - 1)
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_apply_archives_cited_entry_verifies_then_moves_it_aside(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     d = env.entry("it559", {"a.txt": "alpha", "sub/b.bin": "b" * 5000, "sub/deeper/c.txt": "c"})
     os.makedirs(d / "empty-dir")
-    os.symlink("a.txt", d / "link")
+    have_link = try_symlink("a.txt", d / "link")
     set_age(d, 20)
     env.cite("evidence in scratch/it559/a.txt")
-    assert env.run(monkeypatch, "--apply", "--archive-to", str(env.archive), "--allow-same-device") == 0
+    assert env.run(monkeypatch, "--apply") == 0
     out = capsys.readouterr().out
-    assert "applied: 1 of 1 planned entries deleted" in out
+    assert "applied: 1 of 1 planned entries moved to the graveyard" in out
     assert not d.exists()
-    run = only_run_dir(env.archive)
-    arch = run / "sid-aaa" / "it559"
+    adir = env.archive_dir()
+    arch = adir / LABEL / "it559"
     assert (arch / "a.txt").read_text() == "alpha" and (arch / "sub" / "b.bin").stat().st_size == 5000
-    assert os.readlink(arch / "link") == "a.txt" and (arch / "empty-dir").is_dir()
-    assert sums_ok(run)
+    assert (arch / "empty-dir").is_dir() and (not have_link or os.readlink(arch / "link") == "a.txt")
+    assert sums_ok(adir) and "status: COMPLETE" in (adir / "RECEIPT.md").read_text()
+    assert not list(adir.rglob("*.partial"))
+    run = only_run_dir(env.graveyard)
+    assert (run / "tombstones" / LABEL / "it559" / "a.txt").read_text() == "alpha"
     assert "status: COMPLETE" in (run / "RECEIPT.md").read_text()
     res = [json.loads(x) for x in (run / "results.jsonl").read_text().splitlines()]
-    assert res[0]["outcome"] == "deleted" and res[0]["archive"]["ok"] is True
+    assert res[0]["outcome"] == "deleted" and res[0]["archive"]["ok"] is True and res[0]["logged"] is True
     man = [json.loads(x) for x in (run / "manifest.jsonl").read_text().splitlines()]
     assert man[0]["name"] == "it559" and man[0]["verdict"] == "archive-then-delete"
-    assert not list(run.rglob("*.partial"))
+    rows = env.deletions()
+    assert [(r["item"], r["lane"], r["event"]) for r in rows] == [(LABEL + "/it559", "scratch", "deleted")]
+    assert "archived to" in rows[0]["why"]
 
 
-def test_apply_deletes_uncited_entries_after_writing_the_manifest(tmp_path, monkeypatch, capsys):
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_apply_moves_uncited_entries_aside_and_logs_each(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     old = env.entry("old-uncited")
     fresh = env.entry("fresh", days_old=1)
     assert env.run(monkeypatch, "--apply") == 0
     capsys.readouterr()
     assert not old.exists() and fresh.exists()
-    run = only_run_dir(env.root / "core" / "logs" / "session-scratch-sweep")
+    run = only_run_dir(env.graveyard)
     man = [json.loads(x) for x in (run / "manifest.jsonl").read_text().splitlines()]
     assert [m["name"] for m in man] == ["old-uncited"] and man[0]["files"] == 1 and man[0]["bytes"] == 100
+    assert (run / "tombstones" / LABEL / "old-uncited" / "out.log").stat().st_size == 100
     assert (run / "RECEIPT.md").is_file()
+    assert [r["item"] for r in env.deletions()] == [LABEL + "/old-uncited"]
+    assert not [p for p in env.temp.iterdir() if p.name.startswith("scratch-archive-")]   # none needed
 
 
-def test_failed_read_back_keeps_the_source(tmp_path, monkeypatch, capsys):
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_json_mode_prints_one_document_with_the_apply_summary(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
-    d = env.entry("it559", {"a.txt": "alpha"})
-    env.cite("scratch/it559")
+    env.entry("old-uncited")
+    assert env.run(monkeypatch, "--apply", "--format", "json") == 0
+    doc = json.loads(capsys.readouterr().out)                 # stdout holds exactly one document
+    assert (doc["apply"]["moved"], doc["apply"]["unlogged"], doc["apply"]["not_moved"]) == (1, 0, [])
+    assert doc["meta"]["live"]["available"] is True and doc["meta"]["archive"]["ok"] is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows refuses to move a dir holding an open file; Linux does not")
+def test_an_open_file_makes_windows_refuse_the_move_and_the_entry_stays(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("busy")
+    with open(d / "out.log", "rb"):                           # held open; the psutil scan does not list files
+        assert env.run(monkeypatch, "--apply") == 4
+    out = capsys.readouterr().out
+    assert "kept: move refused" in out and (d / "out.log").exists() and env.deletions() == []
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+@pytest.mark.parametrize("long", [False, True], ids=["short-name", "long-name"])
+def test_failed_read_back_moves_the_entry_back(tmp_path, monkeypatch, capsys, long):
+    env = Env(tmp_path)
+    name = long_name(env) if long else "it559"              # long: the move back starts past MAX_PATH
+    d = env.entry(name, {"a.txt": "alpha"})
+    env.cite("scratch/" + name)
     real = SW.copy_hash
 
     def corrupting(src, dst):
@@ -365,30 +684,129 @@ def test_failed_read_back_keeps_the_source(tmp_path, monkeypatch, capsys):
             fh.write(b"!")                                    # the archive no longer equals the source
         return sha, n
     monkeypatch.setattr(SW, "copy_hash", corrupting)
-    assert env.run(monkeypatch, "--apply", "--archive-to", str(env.archive), "--allow-same-device") == 4
+    assert env.run(monkeypatch, "--apply") == 4
     out = capsys.readouterr().out
-    assert "archive-failed: source kept" in out
+    assert "archive-failed (read-back mismatch): entry moved back" in out
     assert (d / "a.txt").read_text() == "alpha"
-    run = only_run_dir(env.archive)
-    assert (run / "sid-aaa" / "it559.FAILED").is_dir() and not (run / "sid-aaa" / "it559").exists()
-    assert "status: PARTIAL" in (run / "RECEIPT.md").read_text()
+    adir = env.archive_dir()
+    assert os.path.isdir(xp(adir / LABEL / (name + ".FAILED"))) and not os.path.lexists(xp(adir / LABEL / name))
+    assert "status: PARTIAL" in (only_run_dir(env.graveyard) / "RECEIPT.md").read_text()
+    assert env.deletions() == []
 
 
-def test_entry_changed_after_enumeration_is_not_deleted(tmp_path):
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_a_copy_short_of_the_enumeration_is_refused_and_the_entry_moved_back(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("it559", {"a.txt": "alpha", "sub/b.txt": "bravo"})
+    env.cite("scratch/it559")
+    real = SW.copy_tree
+
+    def skipping(src, dst):           # what os.walk does with a directory it cannot list: leaves it out
+        rec = real(src, dst)
+        gone = os.path.join("sub", "b.txt")
+        os.remove(os.path.join(xp(dst), gone))
+        del rec["files"][gone]
+        return rec                    # so the read-back, which checks the copy against rec, agrees
+    monkeypatch.setattr(SW, "copy_tree", skipping)
+    assert env.run(monkeypatch, "--apply") == 4
+    out = capsys.readouterr().out
+    assert "archive-failed (copy holds 1 files, 5 bytes; enumerated 2, 10): entry moved back" in out
+    assert (d / "sub" / "b.txt").read_text() == "bravo"
+    adir = env.archive_dir()
+    assert (adir / LABEL / "it559.FAILED").is_dir() and not (adir / LABEL / "it559").exists()
+    assert env.deletions() == []
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+@pytest.mark.parametrize("long", [False, True], ids=["short-name", "long-name"])
+def test_a_copy_that_raises_leaves_no_partial_and_moves_the_entry_back(tmp_path, monkeypatch, capsys, long):
+    env = Env(tmp_path)
+    name = long_name(env) if long else "it559"              # long: the half copy sits past MAX_PATH
+    d = env.entry(name, {"a.txt": "alpha", "b.txt": "bravo"})
+    env.cite("scratch/" + name)
+    real, calls = SW.copy_hash, []
+
+    def dying(src, dst):              # the second file fails mid-copy, as a long path did live
+        calls.append(src)
+        if len(calls) == 2:
+            raise FileNotFoundError(3, "The system cannot find the path specified", dst)
+        return real(src, dst)
+    monkeypatch.setattr(SW, "copy_hash", dying)
+    assert env.run(monkeypatch, "--apply") == 4
+    out = capsys.readouterr().out
+    assert "partial copy renamed %s.FAILED; entry moved back" % name in out
+    assert (d / "a.txt").read_text() == "alpha" and (d / "b.txt").read_text() == "bravo"
+    adir = env.archive_dir()
+    assert not os.path.lexists(xp(adir / LABEL / (name + ".partial")))
+    assert os.path.isdir(xp(adir / LABEL / (name + ".FAILED")))
+    assert env.deletions() == []
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+@pytest.mark.parametrize("shape", ["deep-tree", "long-name"])
+def test_an_entry_whose_graveyard_and_archive_paths_pass_max_path_is_archived_whole(
+        tmp_path, monkeypatch, capsys, shape):
+    # The graveyard spells an entry 62 characters longer than its scratch dir does, the archive 45.
+    # Each shape sits inside MAX_PATH (260) where it is and passes it there; on Windows the live
+    # copy died of exactly that (WinError 3, 2026-11-10). Off Windows this proves the round trip.
+    env = Env(tmp_path)
+    if shape == "deep-tree":
+        name = "deep"
+        files = {"a.txt": "alpha", deep_rel(env.scratch / name, 240): "the deepest file"}
+    else:
+        name, files = long_name(env), {"a.txt": "alpha"}
+    d = env.entry(name, files)
+    env.cite("evidence in scratch/%s/a.txt" % name)
+    assert env.run(monkeypatch, "--apply") == 0
+    out = capsys.readouterr().out
+    assert "applied: 1 of 1 planned entries moved to the graveyard" in out and not d.exists()
+    adir = env.archive_dir()
+    for rel, data in files.items():
+        with open(xp(adir / LABEL / name / rel), encoding="utf-8") as fh:
+            assert fh.read() == data
+    assert sums_ok(adir) and [p.name for p in (adir / LABEL).iterdir()] == [name]   # no .partial, no .FAILED
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_entry_past_max_path_where_it_sits_is_read_moved_and_its_graveyard_run_removed(
+        tmp_path, monkeypatch, capsys):
+    # On Windows a walk that cannot read past MAX_PATH made such an entry keep-unreadable for
+    # good, and the graveyard delete would stop at the same depth. Off Windows: the round trip.
+    env = Env(tmp_path)
+    d = env.entry("deeper", {"a.txt": "alpha"})
+    rel = deep_rel(d, 300)
+    deep = xp(d / rel)
+    os.makedirs(os.path.dirname(deep))
+    with open(deep, "w", encoding="utf-8") as fh:
+        fh.write("deep")
+    set_age(xp(d), 20)
+    assert env.run(monkeypatch) == 0
+    assert verdicts(capsys.readouterr().out) == {"delete": 1}
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    run = only_run_dir(env.graveyard)
+    with open(xp(run / "tombstones" / LABEL / "deeper" / rel), encoding="utf-8") as fh:
+        assert fh.read() == "deep"
+    gc = SW.gc_graveyard(env.graveyard, NOW + 30 * 86400, 7, apply=True)
+    assert (gc["runs"], gc["errors"]) == (1, 0) and not os.path.lexists(xp(run))
+
+
+def test_entry_changed_after_enumeration_is_not_moved(tmp_path):
     env = Env(tmp_path)
     d = env.entry("racy", {"a.txt": "one"})
-    roots = SW.discover(env.sessions, None)
-    entries = SW.enumerate_entries(roots)
+    entries = SW.enumerate_entries(env.roots(["sid-aaa"]))
     SW.annotate(entries, now=NOW, min_age_days=7, keep=set(), archive_ok=False, cited={}, cited_ok=True,
                 holders={}, live_ok=True, git_check=None)
     assert entries[0]["verdict"] == "delete"
     (d / "a.txt").write_text("two-and-longer")                # a writer arrived after the listing
     os.utime(d / "a.txt", (NOW, NOW))
-    run_dir, results = SW.run_apply(entries, agent="alpha", min_age_days=7, archive_to=None,
-                                    log_base=env.root / "logs", limit=None, now_fn=lambda: NOW)
-    assert results[0]["outcome"] == "kept: changed since enumeration" and d.exists()
+    run_dir, results, adir = SW.run_apply(entries, agent="alpha", min_age_days=7, graveyard=env.graveyard,
+                                          archive_base=None, temp_dir=env.temp, limit=None,
+                                          now_fn=lambda: NOW)
+    assert results[0]["outcome"] == "kept: changed since enumeration" and d.exists() and adir is None
 
 
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
 def test_limit_entries_takes_the_oldest_first(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     env.entry("newer", days_old=10)
@@ -399,6 +817,7 @@ def test_limit_entries_takes_the_oldest_first(tmp_path, monkeypatch, capsys):
     assert sorted(p.name for p in env.scratch.iterdir()) == ["newer"]
 
 
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
 def test_keep_flag_pins_an_entry(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     env.entry("pinned")
@@ -414,16 +833,18 @@ def test_apply_refuses_when_the_live_scan_is_unavailable(tmp_path, monkeypatch, 
     assert "live-process scan is unavailable" in capsys.readouterr().err and old.exists()
 
 
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
 def test_single_file_entry_roundtrip(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     f = env.scratch / "notes.txt"
     f.write_text("single")
     set_age(f, 20)
     env.cite("scratch/notes.txt")
-    assert env.run(monkeypatch, "--apply", "--archive-to", str(env.archive), "--allow-same-device") == 0
+    assert env.run(monkeypatch, "--apply") == 0
     capsys.readouterr()
-    run = only_run_dir(env.archive)
-    assert not f.exists() and (run / "sid-aaa" / "notes.txt").read_text() == "single" and sums_ok(run)
+    adir = env.archive_dir()
+    assert not f.exists() and (adir / LABEL / "notes.txt").read_text() == "single" and sums_ok(adir)
+    assert env.deletions()[0]["kind"] == "file"
 
 
 # -- CLI safety ---------------------------------------------------------------

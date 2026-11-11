@@ -1796,7 +1796,9 @@ do_verify() {
         _nf_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:")
         _nf_stage=""
         if [[ -n "$AGENT" && -n "${MIND_SID:-}" ]]; then
-            _nf_stage="$(agent_session_dir "$AGENT" "$MIND_SID")/scratch/closure-note-staged-$GOAL_ID.txt"
+            # The one session-scratch home (temp-store.md): machine-local, swept by
+            # housekeeping-tick lane S, and watched for leaks everywhere else.
+            _nf_stage="$(agent_dir "$AGENT")/temp/scratch/$MIND_SID/closure-note-staged-$GOAL_ID.txt"
             mkdir -p "$(dirname "$_nf_stage")" && rm -f -- "$_nf_stage"
             _nf_args+=(--stage-file "$_nf_stage")
         fi
@@ -2711,8 +2713,20 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
     # and the slot can never fail the close.
     if [[ ( "$GOAL_STATUS" == "completed" || "$GOAL_STATUS" == "blocked" ) \
           && -n "${WORLD_DIR:-}" && -f "$WORLD_DIR/scripts/post-verify.sh" ]]; then
-        bash "$WORLD_DIR/scripts/post-verify.sh" --goal "$GOAL_ID" --status "$GOAL_STATUS" \
-            --outcome "$OUTCOME" --source "$SOURCE" || true
+        # : hand the slot the RUN this close belongs to (MIND_GOAL_RUN),
+        # the same integer the draw seam (retrieve.sh) gave the draw hook, so a
+        # per-run record is keyed <goal>-r<run> and a recurring goal counts every
+        # run instead of the first only. complete-by has already bumped a
+        # recurring goal's achievedCount by this line, which is why the helper
+        # takes the close status. An environment variable, not an argument: a
+        # slot written before this existed rejects an unknown flag. Fail-open:
+        # no number means nothing is exported as one.
+        local _gr=""
+        _gr="$(bash "$SCRIPT_DIR/goal-run-number.sh" --goal "$GOAL_ID" --at close \
+            --status "$GOAL_STATUS")" || _gr=""
+        case "$_gr" in ''|*[!0-9]*) _gr="";; esac
+        MIND_GOAL_RUN="$_gr" bash "$WORLD_DIR/scripts/post-verify.sh" --goal "$GOAL_ID" \
+            --status "$GOAL_STATUS" --outcome "$OUTCOME" --source "$SOURCE" || true
     fi
 
     # ── Phase-6 spark imperative for NON-recurring deep closes () ──

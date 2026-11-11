@@ -94,7 +94,13 @@ LEDGER_NAME = ".temp-decisions.jsonl"
 # Dotfiles the framework writes on purpose. Twin of temp-drain-purge.sh
 # _DOTFILE_ALLOWLIST_DEFAULT (Lane 0); edit both (guard-130).
 MANAGED_DOTFILES = (".gitkeep", ".archive-marker", LEDGER_NAME, ".temp-decisions.lock")
-DECISIONS = ("discard", "encode", "promote", "archive", "keep")
+# Subdirs the framework owns inside temp/; never items for review. drained/ is
+# the drain's archive. scratch/ holds per-session scratch (one temp home, user
+# directive 2026-11-09): housekeeping-tick's scratch lane deletes its entries by
+# age and records each deletion here with lane "scratch". Twin of the name guard
+# in temp-drain-purge.sh cleanup_stray_dirs; edit both (guard-130).
+MANAGED_DIRS = ("drained", "scratch")
+DECISIONS =("discard", "encode", "promote", "archive", "keep")
 NEEDS_WHERE = ("encode", "promote", "archive")
 KEEP_DAYS = 30
 DEFAULT_AGE_MIN = 120
@@ -161,7 +167,7 @@ def valid_item_name(name):
     separators, undecodable bytes) are refused, so such an item is never
     deleted; it stays pending for a person to rename or decide by hand."""
     if not (isinstance(name, str) and name not in ("", ".", "..")
-            and not name.startswith(".") and name != "drained"
+            and not name.startswith(".") and name not in MANAGED_DIRS
             and not _BAD_NAME.search(name)):
         return False
     try:
@@ -248,14 +254,14 @@ def keep_expired(row, now=None):
 
 def scan(temp_dir):
     """Top-level entries the log governs: (name, kind, path). Dotfiles (incl.
-    the log itself), drained/ and symlinks are excluded; symlinks are counted."""
+    the log itself), MANAGED_DIRS and symlinks are excluded; symlinks are counted."""
     items, links = [], 0
     try:
         entries = sorted(os.scandir(temp_dir), key=lambda e: e.name)
     except FileNotFoundError:
         return items, links
     for e in entries:
-        if e.name.startswith(".") or e.name == "drained":
+        if e.name.startswith(".") or e.name in MANAGED_DIRS:
             continue
         if e.is_symlink():
             links += 1
@@ -759,7 +765,7 @@ def cmd_decide(temp_dir, args):
         why, where = rec.get("why"), rec.get("where")
         tag = f"record {i} ({name!r})"
         if not valid_item_name(name):
-            errors.append(f"{tag}: item must be a top-level name in temp/ (no '/', no dotfile, not drained)")
+            errors.append(f"{tag}: item must be a top-level name in temp/ (no '/', no dotfile, not drained/ or scratch/)")
             continue
         if name in seen:
             errors.append(f"{tag}: listed twice")

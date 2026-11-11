@@ -78,6 +78,18 @@ LANES
      It WRITES, and it is NOT gated by `shadow` (the docstring on run_lane_g says
      why). Gated by the MACHINE stamp alone at local_store_sweep_interval_hours
      (default 24; 0 turns it off).
+  S  session scratch for the BOUND agent (`session-scratch-sweep.py`; user
+     directive 2026-11-09: one temp home). Entries in temp/scratch/<SID>/ and in
+     the two retired homes, untouched for 7 days, move to a graveyard and are
+     deleted 7 days later; cited ones are archived into temp/ first. It deletes,
+     so it IS gated by `shadow` (a dry run until armed). A box can arm it for
+     named agents only in core/logs/housekeeping-armed.json (box_armed), which
+     never syncs, so the fleet default stays shadow.
+  L  report-only leak census: files written recently where session scratch may
+     no longer land (any agent's sessions/<SID>/scratch/ and session/scratch/ on
+     this box, and this project's harness scratchpads). A count files ONE
+     deduped Investigate, in shadow too. scratch_leak_window_hours (default 24;
+     0 turns it off).
 
 One JSONL record per EXECUTED tick → core/logs/housekeeping-<agent>.jsonl
 (not-due ticks write nothing). Self-gating via
@@ -151,6 +163,7 @@ import temp_decisions  # is_receipted_dir: the one receipt predicate ()
 ORIGIN_SIGNAL = "investigate:housekeeping-tick"
 SKIP_STREAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-skip-streak"
 MIND_SEED_STALE_ORIGIN_SIGNAL = "investigate:housekeeping-tick-mind-seed-stale"
+SCRATCH_LEAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-scratch-leak"
 # The string-valued keys a lane uses to say it did NOT do its work, and why.
 SKIP_REASON_KEYS = ("skipped", "sessions_skipped")
 DEDUP_HOURS = 48
@@ -162,6 +175,11 @@ LANE_E_TIMEOUT = int(os.environ.get("HK_LANE_E_TIMEOUT") or 120)
 # The scanner's report ran 50.8 s over 283 processes on a Windows box (2026-11-05).
 LANE_F_TIMEOUT = int(os.environ.get("HK_LANE_F_TIMEOUT") or 300)
 LANE_G_TIMEOUT = int(os.environ.get("HK_LANE_G_TIMEOUT") or 600)
+# Lane S reads the whole citation corpus and walks every scratch root; a first
+# armed pass also copies cited entries.
+LANE_S_TIMEOUT = int(os.environ.get("HK_LANE_S_TIMEOUT") or 1800)
+# The box-local arming file lane S reads (see box_armed).
+ARMING_NAME = "housekeeping-armed.json"
 # The MACHINE-scoped last-fire stamps of lanes D, F and G (); see
 # _machine_state_path.
 MACHINE_STATE_NAME = "housekeeping-tick-machine-state.json"
@@ -189,6 +207,9 @@ DEFAULTS = {
     # A lane whose skip reason is identical on this many consecutive records
     # is flagged (). 0 disables.
     "skip_streak_ticks": 20,
+    # Lane L. Files written to a retired scratch home within this many hours
+    # count as a leak. 0 disables.
+    "scratch_leak_window_hours": 24,
 }
 
 
@@ -1136,6 +1157,157 @@ def run_lane_g(cfg: dict, state_path: Path | None = None,
     return out
 
 
+# ── Lane S: session scratch sweep (one temp home, 2026-11-09) ───────────────
+
+def box_armed(lane: str, agent: str | None, path: Path | None = None) -> bool:
+    """True when THIS box's operator armed `lane` for `agent` in
+    core/logs/housekeeping-armed.json, e.g. {"armed": {"S": ["alpha"]}, "by":
+    ..., "at": ..., "why": ...}; "*" arms the lane for every agent. The file is
+    box-local and never synced or committed, so the fleet config's `shadow`
+    stays the default on every other box. Only lane S reads it today. A missing
+    or unreadable file arms nothing."""
+    p = path or (SCRIPT_DIR.parent / "logs" / ARMING_NAME)
+    try:
+        names = (json.loads(p.read_text(encoding="utf-8")).get("armed") or {}).get(lane) or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    if not isinstance(names, list):             # a bare string would match by substring
+        return False
+    return bool(agent) and (agent in names or "*" in names)
+
+
+def run_lane_s(shadow: bool, sweep_cmd: list[str] | None = None) -> dict:
+    """session-scratch-sweep.py for the BOUND agent: its temp/scratch/<SID>/ entries
+    and the two retired homes, untouched for 7 days, moved to the graveyard
+    (cited ones archived into temp/ first). Under `shadow` it is a dry run whose
+    totals are the soak evidence; armed, it passes --apply. Gated by `shadow`
+    because this lane deletes (guard-5895: the gate matches the risk). A refused
+    --apply (citation or live scan unverified), and every run that measured
+    nothing, records under `skipped`, so the skip-streak detector files when it
+    never clears (the lane G idiom). Never raises."""
+    if sweep_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D-G (): a test that did not ASK for
+        # this lane must never sweep the real scratch.
+        return {"verdict": "skipped-under-pytest"}
+    try:
+        if sweep_cmd is None:
+            sweep_cmd = [sys.executable, str(SCRIPT_DIR / "session-scratch-sweep.py"),
+                         "--agent", os.environ.get("MIND_AGENT", ""), "--format", "json",
+                         *(() if shadow else ("--apply",))]
+        proc = subprocess.run(sweep_cmd, capture_output=True, text=True,
+                              timeout=LANE_S_TIMEOUT, cwd=str(PROJECT_ROOT))
+    except subprocess.TimeoutExpired:
+        return _lane_g_unmeasured("timeout", timeout_s=LANE_S_TIMEOUT)
+    except Exception as exc:
+        return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+    try:
+        doc = json.loads((proc.stdout or "").strip() or "{}")
+        meta = doc["meta"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return _lane_g_unmeasured("sweep-error", rc=proc.returncode,
+                                  stderr=(proc.stderr or "").strip()[-400:])
+    out = {"dry_run": shadow, "rc": proc.returncode,
+           "totals": {v: {"entries": t.get("entries"), "disk_bytes": t.get("disk_bytes")}
+                      for v, t in (doc.get("totals") or {}).items()},
+           "citation_control_ok": meta.get("corpus", {}).get("control_ok"),
+           "live_scan": meta.get("live", {}).get("available"),
+           "archive_ok": meta.get("archive", {}).get("ok"),
+           "graveyard": meta.get("graveyard"), "apply": doc.get("apply")}
+    if doc.get("refused"):
+        out["verdict"], out["skipped"] = "refused", doc["refused"]
+    elif proc.returncode == 4:
+        out["verdict"] = "partial"          # some entries were in use; they stay, and wait for the next tick
+    elif proc.returncode == 0:
+        out["verdict"] = "ok"
+    else:
+        out["verdict"] = out["skipped"] = "sweep-error"
+    return out
+
+
+# ── Lane L: scratch leak census (report-only) ───────────────────────────────
+
+def _new_files(root: Path, cutoff: float) -> tuple[int, float, str | None]:
+    """(files modified after `cutoff`, the newest such mtime, its path) under root.
+    Uses scandir's cached stat, so a big tree costs one listing per directory."""
+    count, newest, sample = 0, 0.0, None
+    stack = [root]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for e in it:
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(Path(e.path))
+                        elif e.is_file(follow_symlinks=False):
+                            m = e.stat(follow_symlinks=False).st_mtime
+                            if m > cutoff:
+                                count += 1
+                                if m > newest:
+                                    newest, sample = m, e.path
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return count, newest, sample
+
+
+def run_lane_l(cfg: dict, scratchpad_root: str | None, agents_root_fn=None,
+               state_path: Path | None = None, now: float | None = None) -> dict:
+    """Where session scratch must no longer land, count the files written since this
+    box first ran the lane and inside scratch_leak_window_hours: every agent's
+    sessions/<SID>/scratch/ and session/scratch/ on this box, and this project's
+    harness scratchpads. Any count is a write path the hooks did not stop.
+
+    REPORT-ONLY and NOT gated by `shadow`: it deletes nothing (lane S drains these
+    homes). The first-run stamp keeps a box's pre-rollout writes out of the
+    count. System temp is not counted: a file there cannot be traced to an
+    agent. Never raises."""
+    window = float(cfg.get("scratch_leak_window_hours") or 0)
+    if window <= 0:
+        return {"verdict": "disabled"}
+    if os.environ.get("PYTEST_CURRENT_TEST") and (agents_root_fn is None or state_path is None):
+        # Same chokepoint as lanes D-G (): a test must name both the
+        # tree this lane walks and the stamp it writes, or the lane stays off.
+        return {"verdict": "skipped-under-pytest"}
+    out: dict = {"verdict": "clean", "new_files": 0, "where": []}
+    try:
+        now_dt = _dt.datetime.fromtimestamp(now) if now is not None else _dt.datetime.now()
+        msp = _machine_state_path(state_path)
+        state = load_state(msp)
+        since = parse_naive_iso(str(state.get("scratch_leak_since") or ""))
+        if since is None:                       # first run on this box: count from now on
+            since = now_dt
+            state["scratch_leak_since"] = since.strftime("%Y-%m-%dT%H:%M:%S")
+            save_state(msp, state)
+        cutoff = max(since, now_dt - _dt.timedelta(hours=window))
+        out["cutoff"] = cutoff.strftime("%Y-%m-%dT%H:%M:%S")
+        roots: list[Path] = []
+        ar = agents_root_fn if agents_root_fn is not None else agents_root
+        if ar is not None:
+            for adir in sorted(Path(ar()).iterdir()):
+                if adir.is_dir():
+                    roots += sorted((adir / "sessions").glob("*/scratch"))
+                    roots.append(adir / "session" / "scratch")
+        if scratchpad_root:
+            roots += sorted((Path(scratchpad_root) / project_slug()).glob("*/scratchpad"))
+        for r in roots:
+            if not r.is_dir() or r.is_symlink():
+                continue
+            n, newest, sample = _new_files(r, cutoff.timestamp())
+            if n:
+                out["new_files"] += n
+                out["where"].append({"dir": str(r), "files": n, "sample": sample,
+                                     "newest": _dt.datetime.fromtimestamp(newest).strftime(
+                                         "%Y-%m-%dT%H:%M:%S")})
+        out["where"] = out["where"][:10]
+        if out["new_files"]:
+            out["verdict"] = "leak"
+    except Exception as exc:
+        out["verdict"] = out["skipped"] = "error"       # skip_streaks reads `skipped`
+        out["error"] = str(exc)[:200]
+    return out
+
+
 # ── record + Investigate ────────────────────────────────────────────────────
 
 def _log_path() -> Path:
@@ -1290,6 +1462,40 @@ def file_mind_seed_stale_investigate(reason: str, detail: str) -> dict:
     return _add_goal(payload)
 
 
+def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
+    """ONE deduped Investigate for a lane L leak, on its own origin signal. It files
+    in shadow too: filing deletes nothing, and every box runs shadow."""
+    if _recent_investigate_exists(SCRATCH_LEAK_ORIGIN_SIGNAL):
+        return {"filed": False, "suppressed": "recent-or-open-duplicate"}
+    filer = _filer_id()
+    return _add_goal({
+        "title": f"Investigate: session scratch written outside its one home "
+                 f"({reason}) — a write path the hooks did not stop",
+        "description": (
+            f"housekeeping-tick.py lane L ({filer}) found files written recently "
+            f"where session scratch must no longer land. Detail: {detail}\n\n"
+            f"Since 2026-11-09 session scratch has one home, "
+            f"agents/<agent>/temp/scratch/<SID>/ (temp-store.md), and the hooks "
+            f"deny Write/Edit and Bash writes to sessions/<SID>/scratch/, "
+            f"session/scratch/ and the harness scratchpad. A new file there is a "
+            f"writer the hooks cannot see: a script that builds the path itself, a "
+            f"Bash write the hook cannot parse, or a job started before the hooks "
+            f"shipped. Triage on {socket.gethostname()}: (1) list the newest files "
+            f"in each named dir; (2) find the writer (grep the framework for the "
+            f"path shape, check running jobs); (3) route it to temp/scratch/<SID>/ "
+            f"or extend the shared predicate in _path_roots.py. Lane S drains the "
+            f"retired homes after 7 idle days either way."
+        ),
+        "priority": "MEDIUM",
+        "participants": ["agent"],
+        "category": "infrastructure",
+        "origin_signal": SCRATCH_LEAK_ORIGIN_SIGNAL,
+        "work_class": "framework",
+        "intended_agent": "either",
+        "tags": ["housekeeping-tick", "scratch", "leak"],
+    })
+
+
 def _add_goal(payload: dict) -> dict:
     try:
         from _runtime_bash import bash_cmd               # guard-580
@@ -1401,11 +1607,13 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
            purge_cmd: list[str] | None = None,
            scratch_root: Path | None = None,
            log_path: Path | None = None,
-           archive_cmd: list[str] | None = None) -> dict:
+           archive_cmd: list[str] | None = None,
+           sweep_cmd: list[str] | None = None) -> dict:
     """Execute the lanes synchronously and append one record."""
     shadow = bool(cfg.get("shadow", True))
     started = time.time()
-    if purge_cmd is None and not os.environ.get("MIND_AGENT"):
+    agent = os.environ.get("MIND_AGENT")
+    if purge_cmd is None and not agent:
         # temp-drain-purge.sh purges ONE agent's temp/ and refuses with no
         # AGENT_DIR, so an unbound tick can never run it: 819 of 819 unbound
         # records were purge-error (). Not a skip key on purpose — the
@@ -1421,6 +1629,15 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     lane_e = run_lane_e(cfg)
     lane_f = run_lane_f(cfg)
     lane_g = run_lane_g(cfg)
+    if sweep_cmd is None and not agent:
+        # Same reason as lane A: the sweep covers ONE agent's scratch.
+        lane_s = {"verdict": "not-applicable-unbound",
+                  "note": "no bound agent, so no scratch to sweep"}
+    else:
+        armed_here = box_armed("S", agent)
+        lane_s = run_lane_s(shadow and not armed_here, sweep_cmd=sweep_cmd)
+        lane_s["armed_by"] = "box" if armed_here else ("config" if not shadow else None)
+    lane_l = run_lane_l(cfg, lane_b.get("root"))
     verdict = lane_a.get("verdict") or "ok"
     record = {
         "ts": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1435,6 +1652,8 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_e": lane_e,
         "lane_f": lane_f,
         "lane_g": lane_g,
+        "lane_s": lane_s,
+        "lane_l": lane_l,
         "duration_s": round(time.time() - started, 2),
     }
     if lane_d.get("verdict") in ("spawn-error", "timeout", "unparseable"):
@@ -1506,6 +1725,21 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
                                       "skipped-under-pytest"):
         print(f"[housekeeping-tick] WARN — lane G verdict={lane_g.get('verdict')}; "
               f"this machine's stores NOT all bounded this run", file=sys.stderr)
+    # Lane S, on its own channel too. `partial` is normal (an entry in use stays
+    # for the next tick); `refused` is carried by its `skipped` key into the
+    # skip-streak detector below; anything else means scratch went unswept.
+    if lane_s.get("verdict") not in ("ok", "partial", "refused", "not-applicable-unbound",
+                                     "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane S verdict={lane_s.get('verdict')}; "
+              f"session scratch NOT swept this run", file=sys.stderr)
+    # Lane L files in shadow too: filing deletes nothing, and every box runs shadow.
+    if lane_l.get("verdict") == "leak":
+        fi = investigate_fn if investigate_fn is not None else file_scratch_leak_investigate
+        record["investigate_lane_l"] = fi(
+            "%d new file(s)" % lane_l["new_files"], json.dumps(lane_l["where"])[:400])
+    elif lane_l.get("verdict") == "error":
+        print(f"[housekeeping-tick] WARN — lane L error={lane_l.get('error')}; "
+              f"scratch leaks UNMEASURED this run", file=sys.stderr)
     # Skip streaks (). Files in SHADOW mode too, unlike lanes A and E:
     # shadow gates DELETERS and filing deletes nothing, and a lane that skips
     # every shadow tick leaves the soak with no evidence to arm from. The WARN

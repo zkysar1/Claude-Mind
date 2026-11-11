@@ -301,7 +301,9 @@ def test_a_timed_out_run_is_unmeasured_and_its_process_tree_is_killed(tmp_path, 
 
 
 @pytest.mark.skipif(os.name != "posix", reason="signals and process groups are the posix path")
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+# Only the names this platform has: pytest builds this list when it imports the file, before the skipif above can skip,
+# and Windows has no SIGHUP, so naming it outright stopped the whole chunk from collecting (guard-7328).
+@pytest.mark.parametrize("sig", [getattr(signal, n) for n in ("SIGTERM", "SIGINT", "SIGHUP") if hasattr(signal, n)])
 def test_a_signalled_verifier_kills_its_pytest_tree_removes_its_snapshot_and_exits_4(tmp_path, repo, sig):
     """A background-task limit killed a verifier mid-run once and left a 221 MB snapshot behind (measured): the
     polite stops are caught, so they unwind through the cleanup and are a fault, never a verdict."""

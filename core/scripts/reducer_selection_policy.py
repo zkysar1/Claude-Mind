@@ -294,3 +294,49 @@ def is_role_released_row(row: dict) -> bool:
     the exact shape it had before g-115-13107.
     """
     return isinstance(row, dict) and bool(row.get("role_release_at"))
+
+
+#: The same day as a role release: it bounds what a WRONG locus release costs (one
+#: day of the goal not being offered to that one box) and lets a box that gains
+#: the tool see the goal again.
+LOCUS_RELEASE_WINDOW_HOURS = ROLE_RELEASE_WINDOW_HOURS
+
+
+def locus_release_boxes(release_negatives, now: datetime.datetime,
+                        window_hours: float = LOCUS_RELEASE_WINDOW_HOURS
+                        ) -> "list[str]":
+    """The boxes that released this goal with `kind: locus` inside the window.
+
+    g-115-11081: a Body that claims a goal its box cannot serve (a host or tool
+    the goal needs is missing) releases it with `--reason-kind locus`, which
+    appends `{box, agent, kind, reason, at}` to `release_negatives`, `box` being
+    the releasing box's socket.gethostname(). Nothing read that record, so the
+    next select walk on the SAME box offered the goal straight back: on
+    2026-11-09 two Bodies each re-claimed g-374-1729 18 and 6 minutes after
+    releasing it for locus.
+
+    PER BOX, NOT PER CLASS. One box's release says nothing about another box,
+    which may hold the tool; a class of boxes is `requires_capability`'s job.
+    Derived and dated like latest_role_release_at, so it ages out. Only `kind`
+    exactly `locus` counts. An entry with no usable `box` (missing, blank or
+    'unknown', the writer's fallback) or an `at` that does not parse is skipped,
+    never counted. Sorted and de-duplicated; [] when there is none. `now` is
+    passed in: this module reads no clock.
+    """
+    if not isinstance(release_negatives, list):
+        return []
+    cutoff = now - datetime.timedelta(hours=float(window_hours))
+    boxes = set()
+    for entry in release_negatives:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("kind") or "").strip().lower() != "locus":
+            continue
+        box = str(entry.get("box") or "").strip()
+        if not box or box.lower() == "unknown":
+            continue
+        ts = _parse_ts(entry.get("at"))
+        if ts is None or ts < cutoff:
+            continue
+        boxes.add(box)
+    return sorted(boxes)

@@ -96,6 +96,7 @@ _hook = _load_hook_functions()
 
 from _path_roots import (  # noqa: E402
     compute_allowed_roots,
+    is_system_temp,
     is_write_exempt_sink,
     norm_path,
     read_paths_conf,
@@ -160,6 +161,11 @@ def triage(cmd, conf_present, allowed_roots):
             if is_write_exempt_sink(target_norm):
                 continue
             if any(_hook.is_under(target_norm, root) for _, root in allowed_roots):
+                continue
+            # One temp home (2026-11-09): main() refuses system temp in its own
+            # branch, by design, naming the scratch home. Not an out-of-root
+            # false-positive candidate, so it stays out of this measurement.
+            if is_system_temp(target_norm):
                 continue
             hits.append((verb, raw_path))
     except Exception:

@@ -5997,6 +5997,10 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # role grounds carries the key, so the other ~4,000 rows keep their shape.
     _role_release_at = reducer_selection_policy.latest_role_release_at(
         goal.get("release_negatives"), datetime.now())
+    # : the boxes that released this goal with kind=locus inside the
+    # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
+    _locus_release_boxes = reducer_selection_policy.locus_release_boxes(
+        goal.get("release_negatives"), datetime.now())
 
     return {
         "goal_id": goal.get("id"),
@@ -6036,6 +6040,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # : where `executable_by_role` is unset, the release record is
         # the only evidence a Body declined the goal on role grounds. Sparse key.
         **({"role_release_at": _role_release_at} if _role_release_at else {}),
+        **({"locus_release_boxes": _locus_release_boxes} if _locus_release_boxes else {}),
         "skill": goal.get("skill"),
         "category": category,
         "tags": _ensure_list(goal.get("tags")),
@@ -8008,6 +8013,8 @@ def _brief_rows(scored, n):
             "why": why,
             # Sparse, as in score_goal. A Body's walk drops such a row ().
             **({"role_release_at": row["role_release_at"]} if row.get("role_release_at") else {}),
+            # The walk reads only this brief: a box named here skips the row ().
+            **({"locus_release_boxes": row["locus_release_boxes"]} if row.get("locus_release_boxes") else {}),
         })
     return brief
 
