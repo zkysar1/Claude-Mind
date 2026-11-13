@@ -181,3 +181,85 @@ def test_gate_landing_ref_falls_back_when_registry_unreadable(
     uw = _load_by_path("uw_gate3", SCRIPTS / "gates" / "uncommitted_work.py")
     assert uw._repo_landing_ref(repo_with_dev) == uw._repo_default_ref(
         repo_with_dev)
+
+
+# ─── 6. a linked worktree is its main checkout; the world path is an argument ─
+#  / . The registry is matched on a checkout's directory
+# name, and a linked worktree's name is arbitrary, so every worktree of a split
+# repo read origin/main while its main checkout read origin/dev. Separately the
+# registry came ONLY from the WORLD_PATH env var although every production
+# caller already holds the world dir.
+
+DEV = "refs/remotes/origin/dev"
+
+
+def _alpha_registry(root: Path, *names: str) -> Path:
+    rows = [f"| `{n}` | YES |" for n in names]
+    return _write_registry(root, "\n".join(
+        ["## Split-Repo Registry", "| Repo | Split? |", "| --- | --- |", *rows]))
+
+
+def _add_worktree(repo: Path, path: Path, branch: str) -> Path:
+    r = _git(repo, "worktree", "add", "-q", str(path), "-b", branch)
+    assert r.returncode == 0, r.stderr
+    assert (path / ".git").is_file()  # the structural fact the gate tests
+    return path
+
+
+def test_gate_landing_ref_judges_a_linked_worktree_by_its_main_checkout(
+        repo_with_dev, tmp_path, monkeypatch):
+    _alpha_registry(tmp_path, "Alpha-App")
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    wt = _add_worktree(repo_with_dev, tmp_path / "wt-feature", "feature")
+    uw = _load_by_path("uw_gate_wt", SCRIPTS / "gates" / "uncommitted_work.py")
+    assert uw._repo_landing_ref(repo_with_dev) == DEV  # positive control
+    assert uw._repo_landing_ref(wt) == DEV
+
+
+def test_gate_landing_ref_worktree_of_an_unlisted_repo_keeps_the_default(
+        repo_with_dev, tmp_path, monkeypatch):
+    """The fix recognises the worktree's MAIN checkout, not 'any worktree'."""
+    _alpha_registry(tmp_path, "Some-Other-Repo")
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    wt = _add_worktree(repo_with_dev, tmp_path / "wt-feature", "feature")
+    uw = _load_by_path("uw_gate_wt2", SCRIPTS / "gates" / "uncommitted_work.py")
+    got = uw._repo_landing_ref(wt)
+    assert got == uw._repo_default_ref(wt)
+    assert got != DEV
+
+
+def test_gate_landing_ref_nested_directory_does_not_borrow_the_enclosing_repo(
+        repo_with_dev, tmp_path, monkeypatch):
+    """guard-5267: `git -C <dir>` searches ANCESTORS, so a plain directory
+    inside a split repo must not inherit that repo's name. Only a checkout
+    whose `.git` is a FILE is resolved through git."""
+    _alpha_registry(tmp_path, "Alpha-App")
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    nested = repo_with_dev / "build" / "out"
+    nested.mkdir(parents=True)
+    assert not (nested / ".git").exists()
+    uw = _load_by_path("uw_gate_wt3", SCRIPTS / "gates" / "uncommitted_work.py")
+    assert uw._repo_landing_ref(nested) != DEV
+
+
+def test_gate_landing_ref_reads_the_registry_from_the_world_dir_it_is_given(
+        repo_with_dev, tmp_path, monkeypatch):
+    world = tmp_path / "world"
+    _alpha_registry(world, "Alpha-App")
+    monkeypatch.delenv("WORLD_PATH", raising=False)
+    uw = _load_by_path("uw_gate_wd", SCRIPTS / "gates" / "uncommitted_work.py")
+    default = uw._repo_default_ref(repo_with_dev)
+    # No env and no world dir: the registry is unreadable, so fail closed.
+    assert uw._repo_landing_ref(repo_with_dev) == default
+    # The same call handing the world dir over, the env still unset.
+    assert uw._repo_landing_ref(repo_with_dev, world_dir=world) == DEV
+    # Explicit means explicit: an env naming a DIFFERENT registry does not win...
+    other = tmp_path / "other-world"
+    _alpha_registry(other, "Some-Other-Repo")
+    monkeypatch.setenv("WORLD_PATH", str(other))
+    assert uw._repo_landing_ref(repo_with_dev, world_dir=world) == DEV
+    # ...and an unreadable world dir fails closed instead of falling back to
+    # an env that WOULD have listed the repo.
+    monkeypatch.setenv("WORLD_PATH", str(world))
+    assert uw._repo_landing_ref(
+        repo_with_dev, world_dir=tmp_path / "missing") == default

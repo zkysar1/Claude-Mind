@@ -214,18 +214,36 @@ PARK_MAX_HOURS = 60.0
 PARK_BACKOFF_BASE_SECONDS = 3600
 PARK_BACKOFF_MAX_SECONDS = 4 * 3600
 
+# STALL PARK (). The loop-exhaustion fence parks a worker Body that keeps ending
+# turns while holding NO claim. That Body is alive and supply usually exists, so the orbit
+# above (built for an absent reducer or absent supply) idled it for hours: a 14-day board
+# census found 24 fence parks, 15 with a later post, lasting 0.94 to 4.30 h (median 2.50 h).
+# A park that records STALL_CAUSE starts its orbit at STALL_REPOLL_SECONDS instead of the
+# base: the cadence of the worker net's own wake (deadman-directive.sh DELAY), so a
+# stall-parked Body wakes no oftener than a live one does. Consecutive stall-parks still
+# double, under the same cap. Reducer-gone, meta-not-ready and supply-gap parks keep the base.
+# Env override: PARK_STALL_REPOLL_SECONDS. Rationale: core/config/rationale/worker-park.md.
+STALL_CAUSE = "fence-stall"
+STALL_REPOLL_SECONDS = 600
 
-def park_backoff_seconds(park_count: int) -> int:
+
+def park_backoff_seconds(park_count: int, cause: str | None = None) -> int:
     """Seconds between full re-polls after `park_count` consecutive parks.
 
     Doubles from the base per consecutive park (1h, 2h, 4h, ...), capped at
-    PARK_BACKOFF_MAX_SECONDS. A count of 0 or less reads as the first park.
+    PARK_BACKOFF_MAX_SECONDS. A count of 0 or less reads as the first park. A park whose
+    `cause` is STALL_CAUSE doubles from STALL_REPOLL_SECONDS (10m, 20m, 40m, ...) under
+    the same cap.
     """
     try:
         base = int(os.environ.get("PARK_BACKOFF_BASE_SECONDS", PARK_BACKOFF_BASE_SECONDS))
         cap = int(os.environ.get("PARK_BACKOFF_MAX_SECONDS", PARK_BACKOFF_MAX_SECONDS))
+        if cause == STALL_CAUSE:
+            base = int(os.environ.get("PARK_STALL_REPOLL_SECONDS", STALL_REPOLL_SECONDS))
     except (TypeError, ValueError):
         base, cap = PARK_BACKOFF_BASE_SECONDS, PARK_BACKOFF_MAX_SECONDS
+        if cause == STALL_CAUSE:
+            base = STALL_REPOLL_SECONDS
     n = max(int(park_count or 0), 1)
     return int(min(base * (2 ** (n - 1)), cap))
 
@@ -797,8 +815,12 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
     workers, so it stamps `supply_seen_at`. The cap measures how long the Body
     has been without work (park_expired), and seeing work ends that condition.
 
-    `cause` (g-375-238): REDUCER_GONE_CAUSE from Phase 0.5's park, None from every
-    other. It is what lets park_due read the claim on a not-due wake.
+    `cause` (g-375-238, g-115-14666): REDUCER_GONE_CAUSE from Phase 0.5's park, which
+    lets park_due read the claim on a not-due wake; STALL_CAUSE from the exhaustion
+    fence's park, which starts the orbit at STALL_REPOLL_SECONDS; None from every
+    other. A park on an already-parked manifest REPLACES the recorded cause with its own:
+    a Phase 0.5 or Phase 1 re-park ends the stall, because the Body re-polled and found
+    no reducer or no work, and the orbit is read from the cause stamped last.
 
     THE ONE THING THIS DELIBERATELY DOES NOT DO IS STAGE THE WM, and the goal's
     own spec asked for the opposite ("the SAME durable handoff as today: board
@@ -821,9 +843,9 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
     if the park EXPIRES the caller runs the ordinary genuine-close path, which
     stages and pushes through the single existing writer.
     """
-    if cause not in (None, REDUCER_GONE_CAUSE):
-        raise ValueError(f"unknown park cause {cause!r}; the only one a caller "
-                         f"passes is {REDUCER_GONE_CAUSE!r}")
+    if cause not in (None, REDUCER_GONE_CAUSE, STALL_CAUSE):
+        raise ValueError(f"unknown park cause {cause!r}; the ones a caller passes "
+                         f"are {REDUCER_GONE_CAUSE!r} and {STALL_CAUSE!r}")
     _, session_dir, _ = _agent_paths(agent, sid, project_root)
     if not (session_dir / _WM_FILENAME).is_file():
         return "no-forked-wm"
@@ -832,7 +854,9 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
     if state == "parked":
         # Idempotent re-park: parked_at is preserved (the cap measures the whole
         # park) but the ORBIT advances — one more consecutive park means the next
-        # full poll is due later ( part 4).
+        # full poll is due later ( part 4). The cause is stamped FIRST: the
+        # orbit reads it ().
+        _stamp_park_cause(data, cause)
         _advance_park_orbit(data)
         # last_parked_at is the MOST RECENT park, where parked_at stays the first.
         # parked-body-gate.py measures an open re-poll and an operator command
@@ -840,7 +864,6 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
         data["last_parked_at"] = _now_iso_local()
         if supply_seen:
             data["supply_seen_at"] = data["last_parked_at"]
-        _stamp_park_cause(data, cause)
         _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
         return "already-parked"
     if state != "active":
@@ -851,8 +874,8 @@ def park_body(sid: str, agent: str, project_root: Path | None = None,
     if supply_seen:
         data["supply_seen_at"] = data["parked_at"]
     data["park_count"] = 0
+    _stamp_park_cause(data, cause)   # before the orbit: it reads the cause ()
     _advance_park_orbit(data)
-    _stamp_park_cause(data, cause)
     _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
     # : this function writes the manifest directly rather than through
     # set_state (it must set `parked_at` in the SAME atomic write), so it needs
@@ -996,14 +1019,19 @@ def park_expired(sid: str, agent: str, project_root: Path | None = None,
 
 
 def _advance_park_orbit(data: dict) -> None:
-    """Bump park_count and stamp park_next_poll_at from the backoff schedule."""
+    """Bump park_count and stamp park_next_poll_at from the backoff schedule.
+
+    Call AFTER _stamp_park_cause: the schedule is read from the cause this park records
+    (g-115-14666), so a stall-park starts at STALL_REPOLL_SECONDS and every other park
+    at the base."""
     try:
         count = int(data.get("park_count") or 0)
     except (TypeError, ValueError):
         count = 0
     count += 1
     data["park_count"] = count
-    due = datetime.datetime.now() + datetime.timedelta(seconds=park_backoff_seconds(count))
+    due = datetime.datetime.now() + datetime.timedelta(
+        seconds=park_backoff_seconds(count, data.get("park_cause")))
     data["park_next_poll_at"] = due.strftime("%Y-%m-%dT%H:%M:%S")
 
 
@@ -1076,6 +1104,87 @@ def open_repoll(sid: str, agent: str, project_root: Path | None = None) -> bool:
     _, session_dir, _ = _agent_paths(agent, sid, project_root)
     _write_atomic(session_dir / _MANIFEST_FILENAME, _render_manifest(data))
     return True
+
+
+def _held_goal_ids(sid: str):
+    """Goal ids this session holds in-progress, or None when the goal store gives no
+    answer: the query select-walk's held-claim branch runs (worker_execute.held_claims).
+    A module-level seam for the tests, like _claim_status."""
+    import worker_execute  # lazy: only a claim-holding reducer-gone park reaches the goal store
+    rows = worker_execute.held_claims(sid)
+    return None if rows is None else [str(r.get("goal_id")) for r in rows]
+
+
+def _reducer_poll(agent: str, sid: str, project_root: Path | None = None) -> dict:
+    """The Phase 0.5 poll, run now: its decide() dict (with `rc`), the poll's own state
+    file written exactly as the poll writes it. A module-level seam for the tests."""
+    import worker_reducer_liveness as wrl
+    return wrl.poll(agent, _agent_paths(agent, sid, project_root)[0], sid, SCRIPT_DIR)
+
+
+def _resume_pair(agent: str, sid: str):
+    """worker-loop Phase 2's two resume lines, the pair every claim path runs
+    (`resume`, then the stop-reason `--clear` after a real resume). Returns the word
+    resume answered, None when it did not run. A module-level seam for the tests."""
+    import worker_execute
+    return worker_execute._resume_if_parked(agent, sid)
+
+
+def resume_held_claim_on_return(sid: str, agent: str,
+                                project_root: Path | None = None) -> tuple[str, str]:
+    """(outcome, detail): a parked Body that HOLDS a goal returns to active once its
+    reducer is back (g-115-14761). The park-due CLI calls it when it answers DUE.
+    'resumed' is the only outcome that writes anything.
+
+    THE GAP. A parked Body is resumed by the thing that ends its wait, and the resume
+    lives at the claim (guard-4184: a resume at the poll would restart the patience clock
+    at every re-poll beside a supply gap). A Body that holds a goal claims nothing, so
+    its resume waited on a model step: park-due opens the park gate, the gate lets work
+    through, and select-walk's held branch (the resume) was never forced. Measured
+    2026-11-10: a Body that parked mid-unit read parked at every logged turn end until
+    13:57Z, at least 4 h after the reducer's claim was live again, and the stop hook's
+    park valve let each of those turn ends go (core/config/rationale/worker-park.md).
+
+    THE RULE. A held claim is the work that ends a park's wait: the evidence select-walk's
+    held branch and the claim wrapper resume on. park-due is the one step the gate forces
+    before any work, so the same resume runs there, once ALL of these read true now:
+      - the park's cause is REDUCER_GONE_CAUSE (an older park carries none and keeps the
+        old path; a supply-gap park holds no claim by construction);
+      - no stop is armed;
+      - the goal store lists an in-progress claim under this session (a store that gives
+        no answer is no answer: the park stands);
+      - the Body's own Phase 0.5 poll, run here, says the reducer is LIVE: rc 0, CONTINUE,
+        no failure counted, and its state persisted.
+
+    WHY THE POLL RUNS FIRST. decide() adopts a same-box reducer restart (a re-minted
+    token fingerprint) only for a Body that is still PARKED; for an active Body the same
+    read is a WIND_DOWN, which Phase 0.5 turns into a re-park. Resuming first and polling
+    second would send the returned Body straight back into the park it just left.
+    """
+    data = read_manifest(sid, agent, project_root)
+    if data.get("body_state") != "parked":
+        return "not-parked", ""
+    if data.get("park_cause") != REDUCER_GONE_CAUSE:
+        return "other-park", f"park_cause is {data.get('park_cause')!r}"
+    _, session_dir, _ = _agent_paths(agent, sid, project_root)
+    if (session_dir / "stop-requested").exists():
+        return "stop-requested", "a user stop stays stopped"
+    held = _held_goal_ids(sid)
+    if held is None:
+        return "claim-read-unknown", "the goal store gave no answer, so the park stands"
+    if not held:
+        return "no-held-claim", "the claim that ends this wait comes at SELECT (guard-4184)"
+    import worker_reducer_liveness as wrl
+    verdict = _reducer_poll(agent, sid, project_root)
+    if not (verdict.get("verdict") == wrl.VERDICT_CONTINUE and verdict.get("rc") == 0
+            and verdict.get("consecutive_errors") == 0 and "state_write_error" not in verdict):
+        return "reducer-not-live", str(verdict.get("reason") or verdict)
+    said = _resume_pair(agent, sid)
+    if said != "resumed":
+        return "resume-refused", f"body-manifest resume answered {said!r}"
+    return "resumed", (f"holds {', '.join(held)} in-progress and the reducer is LIVE again "
+                       f"({verdict.get('reason')}); body_state is active, so the unit "
+                       f"continues with no new claim")
 
 
 def _rejoin_signalled(session_dir: Path, data: dict) -> bool:
@@ -1886,10 +1995,13 @@ def main(argv=None):
             sp.add_argument("--decline", action="append", default=[],
                             metavar="GOAL=REASON",
                             help="a census row this Body cannot take, and why")
-            sp.add_argument("--cause", choices=[REDUCER_GONE_CAUSE], default=None,
+            sp.add_argument("--cause", choices=[REDUCER_GONE_CAUSE, STALL_CAUSE],
+                            default=None,
                             help="why this park waits; Phase 0.5's reducer-gone park "
                                  "passes reducer-gone, which lets park-due read the "
-                                 "claim on a not-due wake (g-375-238)")
+                                 "claim on a not-due wake (g-375-238); the exhaustion "
+                                 "fence's park passes fence-stall, which starts the "
+                                 "orbit at 10 minutes (g-115-14666)")
     args = parser.parse_args(argv)
 
     try:
@@ -1921,14 +2033,14 @@ def main(argv=None):
         elif args.cmd == "park":
             # --supply-gap (): EXIT 5 = refused, and nothing was parked.
             # stdout says `refused`; stderr names each census row still open.
-            # The exhaustion fence passes no flag and is unchanged. The
+            # The exhaustion fence passes --cause fence-stall (). The
             # reducer-gone park (Phase 0.5) passes --cause reducer-gone ().
             summary = ""
             if args.decline and not args.supply_gap:
                 raise ValueError("--decline applies only to a --supply-gap park")
             if args.cause and args.supply_gap:
-                raise ValueError("--cause applies only to a reducer-gone park, "
-                                 "never a --supply-gap one")
+                raise ValueError("--cause applies only to a reducer-gone or fence-stall "
+                                 "park, never a --supply-gap one")
             pace_yielded = 0
             if args.supply_gap:
                 refusals, summary, pace_yielded = supply_gap_check(
@@ -1975,6 +2087,21 @@ def main(argv=None):
                     print(f"body-manifest: re-poll stamp not written: {e}",
                           file=sys.stderr)
             print("due" if due else "not-due")
+            if due:
+                # : a parked Body that HOLDS a goal returns to active here, the
+                # first step the park gate forces, once its reducer is back. The line sits
+                # between the verdict and the seconds; it can change neither the exit code
+                # nor the integer on the last line, and a failure leaves the park as it was.
+                try:
+                    outcome, detail = resume_held_claim_on_return(args.sid, args.agent)
+                except Exception as e:  # noqa: BLE001 -- the verdict must stand
+                    outcome, detail = "error", f"{type(e).__name__}: {e}"
+                if outcome == "resumed":
+                    print(f"resumed: {detail}")
+                elif outcome in ("claim-read-unknown", "reducer-not-live", "resume-refused",
+                                 "error"):
+                    print(f"body-manifest: held-claim resume skipped ({outcome}: {detail})",
+                          file=sys.stderr)
             if not due:
                 # : a reducer-gone park whose waiter is not beating says
                 # so, with the command that starts it. Advisory: it can never

@@ -14,6 +14,7 @@ import os
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -330,6 +331,91 @@ def test_no_log_directory_means_the_writer_wrote_nothing_and_the_zero_is_blind(t
     assert hdl.report(str(root))["verdict"] == "blind_no_dispatcher_evidence"
 
 
+# --------------------------------------------------------------------------- the launch ledger (the denominator of a rate)
+
+
+def _write_launches(root, files, day="2026-11-03"):
+    """The ledger's files named the way the writer names them: {file name: calls}, one byte a call."""
+    folder = root / "core" / "logs" / "hook-launches" / day
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, calls in files.items():
+        (folder / name).write_bytes(b"." * calls)
+
+
+def test_the_ledger_the_real_writer_left_is_read_back_as_calls_and_children_started(tmp_path):
+    root = _checkout(tmp_path)
+    for event, tool, n in [("pre", "Bash", 3)] * 2 + [("pre", "Edit", 2), ("post", "Bash", 1)]:
+        hd._note({"CLAUDE_PROJECT_DIR": str(root)}, event, [], {"tool": tool, "n": n})
+    out = hdl.read_launches(str(root))
+    day = time.strftime("%Y-%m-%d")
+    assert (out["status"], out["days"], out["files"], out["unparsed"]) == ("ok", [day], 3, 0)
+    assert out["by_event"]["pre"] == {"calls": 3, "children_started": 8, "by_tool": {
+        "Bash": {"calls": 2, "children_started": 6, "widths": {"3": 2}},
+        "Edit": {"calls": 1, "children_started": 2, "widths": {"2": 1}}}}
+    assert out["by_event"]["post"] == {"calls": 1, "children_started": 1, "by_tool": {
+        "Bash": {"calls": 1, "children_started": 1, "widths": {"1": 1}}}}
+    assert out["by_day"] == {day: {"pre": {"calls": 3, "children_started": 8}, "post": {"calls": 1, "children_started": 1}}}
+
+
+def test_one_tool_that_started_different_numbers_of_children_keeps_each_width(tmp_path):
+    root = _checkout(tmp_path)
+    _write_launches(root, {"pre.19.Bash": 5, "pre.18.Bash": 2})  # a registry that changed part way through a day
+    bash = hdl.read_launches(str(root))["by_event"]["pre"]["by_tool"]["Bash"]
+    assert bash == {"calls": 7, "children_started": 19 * 5 + 18 * 2, "widths": {"18": 2, "19": 5}}
+
+
+def test_no_ledger_folder_is_an_absent_reading_and_not_a_count_of_zero(tmp_path):
+    root = _checkout(tmp_path)
+    out = hdl.read_launches(str(root))
+    assert out["status"] == "absent" and out["days"] == [] and out["by_event"] == {} and out["by_day"] == {}
+    assert hdl.report(str(root))["launches"]["status"] == "absent"
+
+
+def test_a_name_the_ledger_does_not_write_is_counted_as_unparsed_and_never_added_to_a_count(tmp_path):
+    root = _checkout(tmp_path)
+    _write_launches(root, {"pre.2.Bash": 4, "readme.txt": 3, "pre.x.Bash": 3, "mid.2.Bash": 3, "pre.2.": 3,
+                           "pre.2.a.b": 3, "post.12345.Bash": 3})
+    out = hdl.read_launches(str(root))
+    assert (out["files"], out["unparsed"]) == (1, 6)
+    assert out["by_event"] == {"pre": {"calls": 4, "children_started": 8, "by_tool": {
+        "Bash": {"calls": 4, "children_started": 8, "widths": {"2": 4}}}}}
+
+
+def test_a_day_folder_that_cannot_be_listed_is_unparsed_and_is_not_a_day_read(tmp_path):
+    root = _checkout(tmp_path)
+    _write_launches(root, {"pre.1.Bash": 1}, day="2026-11-03")
+    (root / "core" / "logs" / "hook-launches" / "2026-11-04").write_text("a file where a day folder goes", encoding="utf-8")
+    out = hdl.read_launches(str(root))
+    assert out["days"] == ["2026-11-03"] and out["unparsed"] == 1 and out["by_event"]["pre"]["calls"] == 1
+
+
+def test_since_reads_only_the_days_from_that_day_on(tmp_path):
+    root = _checkout(tmp_path)
+    _write_launches(root, {"pre.2.Bash": 3}, day="2026-11-02")
+    _write_launches(root, {"pre.2.Bash": 5}, day="2026-11-03")
+    out = hdl.read_launches(str(root), since="2026-11-03")
+    assert out["days"] == ["2026-11-03"] and out["by_event"]["pre"]["calls"] == 5
+    assert hdl.read_launches(str(root))["by_event"]["pre"]["calls"] == 8
+    assert hdl.report(str(root), since="2026-11-03")["launches"]["by_event"]["pre"]["calls"] == 5
+
+
+def test_the_report_puts_the_days_gating_timeouts_beside_the_children_the_ledger_says_started(tmp_path):
+    root = _checkout(tmp_path)
+    write_rows(root / "core" / "logs" / "hook-dispatcher.jsonl", [
+        row("timeout", ts="2026-11-03T10:00:00"), row("timeout", ts="2026-11-03T11:00:00", command="bash $D/core/scripts/gate-b.sh"),
+        row("timeout", ts="2026-11-04T00:00:01"),
+        row("timeout", event="post", ts="2026-11-03T12:00:00"),   # the post event is not a gate
+        row("spawn", ts="2026-11-03T13:00:00"),                   # never started: not a timeout, and not in the ledger
+        dict(row("timeout"), ts=None),                            # no day to count it on
+    ])
+    _write_launches(root, {"pre.19.Bash": 10, "pre.13.Edit": 4, "post.7.Bash": 10}, day="2026-11-03")
+    _write_launches(root, {"pre.19.Bash": 2}, day="2026-11-04")
+    out = hdl.report(str(root))
+    assert out["summary"]["gating_timeouts_by_day"] == {"2026-11-03": 2, "2026-11-04": 1}
+    assert out["launches"]["by_day"]["2026-11-03"]["pre"] == {"calls": 14, "children_started": 19 * 10 + 13 * 4}
+    assert out["launches"]["by_day"]["2026-11-04"]["pre"] == {"calls": 2, "children_started": 38}
+
+
 # --------------------------------------------------------------------------- the real dispatcher process
 
 
@@ -612,3 +698,249 @@ def test_the_census_reads_the_rate_as_one_number_where_every_row_has_a_pid_and_n
 
 def test_the_census_known_answer_control_for_the_dispatcher_side_passes(census):
     assert census.dispatcher_check() is True
+
+
+# --------------------------------------------------------------------------- the census reads the launch ledger ( U8b)
+#
+# The ledger is the dispatcher's own count of the children each call started (hook_dispatch._count_launch), the denominator the anomaly
+# log lacks. The census carries its own copy of the reader, because it runs from stdin on a host with no checkout to import from, so the
+# copy is held to the framework reader here. Tests that need U8's reader or writer skip on a tree that does not have them yet.
+
+needs_the_ledger_reader = pytest.mark.skipif(
+    not hasattr(hdl, "read_launches"), reason="this tree's hook_dispatch_log has no launch-ledger reader yet (g-115-13874 U8)")
+needs_the_ledger_writer = pytest.mark.skipif(
+    not hasattr(hd, "_count_launch") or not hasattr(time, "tzset"),
+    reason="this tree's hook_dispatch does not write the launch ledger yet (g-115-13874 U8), or this host cannot move the process clock")
+
+# One live ledger as U8 read it (one box, one day: world audit-reports//u8-launch-ledger-20261110, data/widths-vs-registry.txt).
+# The names are the ledger's and the sizes are its call counts: 129 PreToolUse calls that started 2,248 children, 99 of them Bash calls of 19.
+LIVE_SHAPE = {"pre.19.Bash": 99, "pre.13.Edit": 25, "pre.3.Read": 2, "pre.12.Write": 3,
+              "post.7.Bash": 97, "post.9.Edit": 26, "post.5.Read": 2, "post.9.Write": 3}
+# The rig ids are slugs, so that `-k` can select one. Each reads: live-shape = the ledger above; one-tool-two-widths-three-days-and-a-gap =
+# Bash at widths 19 and 13 over 11-09, 11-10 and 11-12; call-with-no-child-and-an-empty-file = a width of 0 and a zero-length file;
+# names-the-ledger-does-not-write = seven names no writer produces, beside one it does; tool-name-of-80-and-81-characters = the cut;
+# names-that-parse-though-the-writer-would-not-write-them = leading zero, a space, a long mcp name; entries-beside-the-day-folders = a file
+# and four folders that are not days; a-day-that-is-a-file = a day entry that cannot be listed; an-empty-day-folder = a day with no file.
+LEDGER_RIGS = {
+    "live-shape": {"2026-11-10": LIVE_SHAPE},
+    "one-tool-two-widths-three-days-and-a-gap": {"2026-11-09": {"pre.19.Bash": 10, "post.7.Bash": 10},
+                                                 "2026-11-10": {"pre.19.Bash": 40, "pre.13.Bash": 20},
+                                                 "2026-11-12": {"pre.19.Bash": 3}},
+    "call-with-no-child-and-an-empty-file": {"2026-11-10": {"pre.0.Glob": 4, "pre.5.Grep": 0}},
+    "names-the-ledger-does-not-write": {"2026-11-10": {"pre.19.Bash.old": 3, "pre.19.": 3, "pre..Bash": 3, "pre.12345.Bash": 3,
+                                                       "PRE.1.Bash": 3, "stop.1.Bash": 3, "notes": 3, "pre.1.Bash": 1}},
+    "tool-name-of-80-and-81-characters": {"2026-11-10": {"pre.1." + "T" * 80: 2, "pre.1." + "T" * 81: 2}},
+    "names-that-parse-though-the-writer-would-not-write-them": {"2026-11-10": {"pre.01.Bash": 5, "pre.1.Bash": 7, "pre.1.my tool": 2,
+                                                                                "pre.3.mcp__srv__tool-x": 4}},
+    "entries-beside-the-day-folders": {"2026-11-10": {"pre.1.Bash": 1}, "README": "file", "2026-11-1": {"pre.1.Bash": 1},
+                                       "20261110": {"pre.1.Bash": 1}, "2026-11-10.bak": {"pre.1.Bash": 1}},
+    "a-day-that-is-a-file": {"2026-11-10": {"pre.1.Bash": 1}, "2026-11-11": "file"},
+    "an-empty-day-folder": {"2026-11-10": {}, "2026-11-11": {"pre.1.Bash": 1}},
+}
+
+
+def _ledger(root, spec):
+    """Write a launch ledger under <root>/core/logs/hook-launches: {day: {file name: its size in bytes}}, a day given as "file" is a plain file."""
+    base = Path(root) / "core" / "logs" / "hook-launches"
+    base.mkdir(parents=True, exist_ok=True)
+    for day, files in spec.items():
+        if files == "file":
+            (base / day).write_bytes(b"x")
+            continue
+        (base / day).mkdir(parents=True, exist_ok=True)
+        for name, size in files.items():
+            (base / day / name).write_bytes(b"." * size)
+    return base
+
+
+def _as_the_framework_reports(table):
+    """The census reader keeps one table per (day, event, tool); the framework reader reports sums of it. Sum the census's table into
+    the framework's shapes, so the two are compared for equality over everything the framework reports and not by spot checks."""
+    by_day, by_event = {}, {}
+    for day, events in table["by_day_tool"].items():
+        for event, tools in events.items():
+            per_day = by_day.setdefault(day, {}).setdefault(event, {"calls": 0, "children_started": 0})
+            per_event = by_event.setdefault(event, {"calls": 0, "children_started": 0, "by_tool": {}})
+            for tool, t in tools.items():
+                per_tool = per_event["by_tool"].setdefault(tool, {"calls": 0, "children_started": 0, "widths": {}})
+                for bucket in (per_day, per_event, per_tool):
+                    bucket["calls"] += t["calls"]
+                    bucket["children_started"] += t["children_started"]
+                for width, calls in t["widths"].items():
+                    per_tool["widths"][width] = per_tool["widths"].get(width, 0) + calls
+    return {"status": table["status"], "days": table["days"], "files": table["files"], "unparsed": table["unparsed"],
+            "by_day": by_day, "by_event": by_event}
+
+
+def test_the_census_and_this_module_name_the_same_two_events(census):
+    assert census.LAUNCH_EVENTS == hdl.EVENTS == ("pre", "post")
+
+
+@needs_the_ledger_reader
+@pytest.mark.parametrize("rig", sorted(LEDGER_RIGS))
+def test_the_census_copy_of_the_ledger_reader_agrees_with_the_framework_one(census, tmp_path, rig):
+    """Both readers run over one rig on disk. The census copy reports more than the framework (a table per tool and day, `parent_listed`,
+    no `since`), so the comparison is over everything the framework reports. Every rig holds something to read, because two empty readings
+    agree; the first is the shape U8 recorded from a live ledger. Nothing was repaired here: the copy was written beside the reader."""
+    base = _ledger(tmp_path, LEDGER_RIGS[rig])
+    framework = hdl.read_launches(str(tmp_path))
+    assert framework["status"] == "ok" and framework["files"] + framework["unparsed"] > 0
+    assert _as_the_framework_reports(census.read_launch_ledger(str(base))) == {
+        k: framework[k] for k in ("status", "days", "files", "unparsed", "by_day", "by_event")}
+
+
+@needs_the_ledger_reader
+def test_the_census_and_the_framework_agree_that_a_missing_ledger_is_absent_and_a_ledger_that_is_a_file_is_unreadable(census, tmp_path):
+    (tmp_path / "core" / "logs").mkdir(parents=True)
+    ledger = tmp_path / "core" / "logs" / "hook-launches"
+    assert hdl.read_launches(str(tmp_path))["status"] == census.read_launch_ledger(str(ledger))["status"] == "absent"
+    ledger.write_bytes(b"x")
+    assert hdl.read_launches(str(tmp_path))["status"] == census.read_launch_ledger(str(ledger))["status"] == "unreadable"
+
+
+@needs_the_ledger_reader
+def test_the_census_keeps_a_timeout_row_with_no_ts_where_the_framework_summary_leaves_it_out_of_every_day(census, tmp_path):
+    """The one place the two count differently, on purpose. hook_dispatch_log.summarize builds gating_timeouts_by_day from rows that have a
+    ts, so a timeout row without one is in its `rows` and in no day. The census files it under the day `unknown`: a timeout with no day is
+    still a timeout, and a table that leaves it out reads lower than the log. Every other number agrees."""
+    rows = [row(ts="2026-11-10T10:00:00"), row(ts="2026-11-10T10:00:01"), dict(row(), ts=None), row(event="post"), row(kind="spawn")]
+    base = _ledger(tmp_path, {"2026-11-10": {"pre.1.Bash": 3}})
+    days = census.launch_report(str(base), rows)["days"]
+    assert dict(hdl.summarize(rows)["gating_timeouts_by_day"]) == {"2026-11-10": 2}
+    assert {day: d["gating_timeouts"] for day, d in days.items()} == {"2026-11-10": 2, "unknown": 1}
+
+
+def test_the_census_pairs_each_days_gating_timeouts_with_the_calls_and_children_the_dispatcher_counted(census, tmp_path):
+    base = _ledger(tmp_path, {"2026-11-09": {"pre.19.Bash": 10}, "2026-11-10": LIVE_SHAPE,
+                              "2026-11-11": {"pre.19.Bash": 3, "pre.13.Bash": 2}})
+    rows = [row(ts="2026-11-08T08:00:00", pid=1), row(ts="2026-11-09T09:00:00", pid=2),
+            row(ts="2026-11-10T10:00:00", pid=3), row(ts="2026-11-10T10:00:05", pid=4),
+            row(event="post", ts="2026-11-10T10:00:06", pid=3), row(kind="spawn", ts="2026-11-10T10:00:07", pid=5)]
+    report = census.launch_report(str(base), rows)
+    # By hand. 11-10 is U8's live day: 129 calls, 2,248 children, 99 Bash calls of 19 = 1,881. Its two gating timeouts are the two pre rows of
+    # kind timeout (the post row and the spawn row are not), so the rate is 2/2248 children and not 2/129 calls. 11-09: 10 x 19 = 190 children,
+    # one timeout. 11-11: 3 x 19 + 2 x 13 = 83. 11-08 has a row and no folder. The first and the last folder are edges, so 11-10 is the one whole day.
+    none = dict.fromkeys(("pre_calls", "pre_children_started", "pre_bash_calls", "pre_bash_children_started", "pre_bash_widths"))
+    assert report["status"] == "ok" and (report["files"], report["unparsed"]) == (11, 0)  # 1 + 8 + 2 files over the three days
+    assert list(report["days"]) == ["2026-11-08", "2026-11-09", "2026-11-10", "2026-11-11"]
+    assert report["days"]["2026-11-08"] == dict(none, gating_timeouts=1, gating_timeout_rate=None)
+    assert report["days"]["2026-11-09"] == {"pre_calls": 10, "pre_children_started": 190, "pre_bash_calls": 10,
+                                            "pre_bash_children_started": 190, "pre_bash_widths": {"19": 10},
+                                            "gating_timeouts": 1, "gating_timeout_rate": 0.00526}
+    assert report["days"]["2026-11-10"] == {"pre_calls": 129, "pre_children_started": 2248, "pre_bash_calls": 99,
+                                            "pre_bash_children_started": 1881, "pre_bash_widths": {"19": 99},
+                                            "gating_timeouts": 2, "gating_timeout_rate": 0.00089}
+    assert report["days"]["2026-11-11"] == {"pre_calls": 5, "pre_children_started": 83, "pre_bash_calls": 5,
+                                            "pre_bash_children_started": 83, "pre_bash_widths": {"13": 2, "19": 3},
+                                            "gating_timeouts": 0, "gating_timeout_rate": 0.0}
+    assert report["edge_days"] == ["2026-11-09", "2026-11-11"]
+    assert report["whole_days"] == {"n": 1, "days": ["2026-11-10"], "pre_children_started": 2248, "gating_timeouts": 2,
+                                    "gating_timeout_rate": 0.00089}
+    assert "local date" in report["day_axis"] and report["rate_is"] == "gating_timeouts / pre_children_started"
+
+
+def test_the_census_prints_no_whole_day_where_the_ledger_has_fewer_than_three_folders(census, tmp_path):
+    rows = [row(ts="2026-11-10T10:00:00", pid=1)]
+    for days in ({"2026-11-10": {"pre.19.Bash": 4}}, {"2026-11-10": {"pre.19.Bash": 4}, "2026-11-11": {"pre.19.Bash": 4}}):
+        report = census.launch_report(str(_ledger(tmp_path / str(len(days)), days)), rows)
+        # no whole day is no reading: a pooled 0 timeouts over 0 children would read as a clean day
+        assert report["whole_days"] == {"n": 0, "days": [], "pre_children_started": None, "gating_timeouts": None,
+                                        "gating_timeout_rate": None}
+        assert report["edge_days"] == sorted(days)
+
+
+def test_the_census_known_answer_control_for_the_launch_ledger_passes(census, monkeypatch):
+    assert census.ledger_check() is True
+    assert census.instrument_check() is True
+    monkeypatch.setattr(census, "ledger_check", lambda: False)
+    assert census.instrument_check() is False  # the census prints INSTRUMENT_OK=1 only while this control passes
+
+
+def _run_census(census, *args):
+    """Run the census as the desktop route runs it (a script, arguments after it) and return its JSON, the trailer checked."""
+    proc = subprocess.run([sys.executable, "-I", "-B", census.__file__, *args], capture_output=True, text=True, timeout=300)
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr[-400:]
+    body, _, trailer = proc.stdout.partition("\nINSTRUMENT_OK=")
+    assert trailer.startswith("1\n"), "the census's own known-answer controls did not pass"
+    doc = json.loads(body)
+    for part in ("scan", "scan_subagents"):
+        doc.get(part, {}).pop("scan_seconds", None)  # wall time: the one field two runs of the same census never share
+    return doc
+
+
+def _census_rig(root, rows=None, sentinel=False, ledger=None):
+    """A checkout's core/logs as the census reads it: an empty projects directory, optionally the dispatcher's log, its sentinel and a ledger."""
+    root = Path(root)
+    (root / "projects").mkdir(parents=True)
+    logs = root / "core" / "logs"
+    (logs / "hook-fires").mkdir(parents=True)
+    if sentinel:
+        (logs / "hook-fires" / "hook-dispatcher-pre").write_bytes(b"")
+    if rows is not None:
+        write_rows(logs / "hook-dispatcher.jsonl", rows)
+    if ledger is not None:
+        _ledger(root, ledger)
+    return (["--only=scan", str(root / "projects")], "--dispatcher-log=" + str(logs / "hook-dispatcher.jsonl"),
+            "--launch-ledger=" + str(logs / "hook-launches"))
+
+
+def test_the_census_adds_a_launches_section_only_when_asked_for_the_ledger_and_changes_nothing_else(census, tmp_path):
+    rows = [row(ts="2026-11-09T09:00:00", pid=1), row(ts="2026-11-10T10:00:00", pid=2), row(ts="2026-11-10T10:00:05", pid=3),
+            row(event="post", ts="2026-11-10T10:00:06", pid=2)]
+    args, log, ledger = _census_rig(tmp_path, rows=rows, ledger=LEDGER_RIGS["one-tool-two-widths-three-days-and-a-gap"])
+    without = _run_census(census, *args, log)
+    with_it = _run_census(census, *args, log, ledger)
+    assert "launches" not in without and "launches_error" not in without
+    assert {k: v for k, v in with_it.items() if k != "launches"} == without
+    # By hand: 11-10 has Bash at 40 calls of 19 and 20 of 13 = 60 calls and 1,020 children; two gating timeouts; 2/1020 = 0.00196
+    assert with_it["launches"]["days"]["2026-11-10"] == {
+        "pre_calls": 60, "pre_children_started": 1020, "pre_bash_calls": 60, "pre_bash_children_started": 1020,
+        "pre_bash_widths": {"13": 20, "19": 40}, "gating_timeouts": 2, "gating_timeout_rate": 0.00196}
+    assert [with_it["launches"]["days"][d]["gating_timeouts"] for d in ("2026-11-09", "2026-11-12")] == [1, 0]
+    assert with_it["launches"]["whole_days"] == {"n": 1, "days": ["2026-11-10"], "pre_children_started": 1020,
+                                                 "gating_timeouts": 2, "gating_timeout_rate": 0.00196}
+
+
+def test_the_census_prints_no_timeouts_where_the_dispatcher_side_is_blind_and_a_counted_zero_where_it_is_live(census, tmp_path):
+    spec = {"2026-11-09": {"pre.19.Bash": 5}, "2026-11-10": {"pre.19.Bash": 5}}
+    timeouts = lambda doc: [d["gating_timeouts"] for d in doc["launches"]["days"].values()]  # noqa: E731
+    args, log, ledger = _census_rig(tmp_path / "blind", ledger=spec)      # no log and no sentinel: nothing says the dispatcher ran here
+    blind = _run_census(census, *args, log, ledger)
+    assert blind["dispatcher"]["verdict"] == "blind_no_dispatcher_evidence" and timeouts(blind) == [None, None]
+    args, log, ledger = _census_rig(tmp_path / "quiet", sentinel=True, ledger=spec)   # the sentinel says it ran and wrote no row
+    quiet = _run_census(census, *args, log, ledger)
+    assert quiet["dispatcher"]["verdict"] == "quiet_dispatcher_live" and timeouts(quiet) == [0, 0]
+    args, log, ledger = _census_rig(tmp_path / "unasked", sentinel=True, rows=[row(ts="2026-11-10T10:00:00", pid=1)], ledger=spec)
+    assert timeouts(_run_census(census, *args, ledger)) == [None, None]   # the log is not read without --dispatcher-log: unknown, not 0
+    assert timeouts(_run_census(census, *args, log, ledger)) == [0, 1]
+
+
+def test_the_census_reads_a_ledger_that_is_not_there_as_no_reading_and_says_whether_the_path_points_into_a_checkout(census, tmp_path):
+    args, log, _ = _census_rig(tmp_path, rows=[row(pid=1)])
+    ledgers = {"here": tmp_path / "core" / "logs" / "hook-launches", "elsewhere": tmp_path / "no-checkout" / "core" / "logs" / "hook-launches"}
+    for ending in ("", os.sep):  # a path typed with a trailing separator still names the directory above it
+        here, elsewhere = (_run_census(census, *args, log, "--launch-ledger=" + str(ledgers[k]) + ending)["launches"]
+                           for k in ("here", "elsewhere"))
+        assert (here["status"], here["parent_listed"]) == ("absent", True)
+        assert (elsewhere["status"], elsewhere["parent_listed"]) == ("absent", False)
+        assert "days" not in here and "days" not in elsewhere
+
+
+@needs_the_ledger_writer
+def test_the_ledger_day_and_a_log_rows_ts_are_cut_on_the_same_clock(tmp_path, monkeypatch):
+    """The census says a ledger day is cut on the clock of a log row's ts, and joins a day's timeouts to that day's calls on it. Put the
+    process half a day from UTC, in a zone whose date is not UTC's right now, and let the real writer write both."""
+    (tmp_path / "core" / "logs").mkdir(parents=True)
+    monkeypatch.setenv("TZ", "UTC-14" if time.gmtime().tm_hour >= 10 else "UTC+12")
+    time.tzset()
+    try:
+        hd._note({"CLAUDE_PROJECT_DIR": str(tmp_path), "MIND_SID": "s-1"}, "pre",
+                 [{"command": "bash x.sh", "kind": "timeout", "detail": "5.0s"}], {"tool": "Bash", "n": 2})
+        utc_day = time.strftime("%Y-%m-%d", time.gmtime())
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    logged = json.loads((tmp_path / "core" / "logs" / "hook-dispatcher.jsonl").read_text(encoding="utf-8"))
+    days = os.listdir(tmp_path / "core" / "logs" / "hook-launches")
+    assert days == [logged["ts"][:10]]
+    assert days != [utc_day]  # the zone was chosen so that the two dates differ, or this test could not tell the clocks apart

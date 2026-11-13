@@ -116,8 +116,13 @@ def _junction(s: os.stat_result) -> bool:
     a plain directory (S_ISDIR true, S_ISLNK and os.path.islink false), so os.walk descends into
     it even with followlinks=False. Measured 2026-11-10 on the desktop box: walking an entry
     counted its junction's target as its own, and remove_tree emptied the target. Always False
-    off Windows, where the field does not exist."""
-    return getattr(s, "st_reparse_tag", None) == stat.IO_REPARSE_TAG_MOUNT_POINT
+    off Windows, where the field does not exist: the guard below returns before the constant is
+    read, because stat.IO_REPARSE_TAG_MOUNT_POINT exists only on Windows and naming it raises
+    AttributeError on every other platform."""
+    tag = getattr(s, "st_reparse_tag", None)
+    if tag is None:
+        return False
+    return tag == stat.IO_REPARSE_TAG_MOUNT_POINT
 
 
 def _is_link(p) -> bool:

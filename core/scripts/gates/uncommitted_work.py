@@ -55,7 +55,7 @@ from _fileops import locked_append_jsonl  # type: ignore
 # Split-Repo Registry: ONE parse, shared with completed-not-committed-sweep.py
 # (). Same sys.path story as _fileops above — both live in our parent.
 from _spawn_failures import note_child_exit  # type: ignore
-from _split_repo import is_split_repo  # type: ignore
+from _split_repo import is_split_repo, split_repo_names  # type: ignore
 
 
 # Framework-code patterns — paths matching ANY of these regexes block
@@ -316,7 +316,8 @@ def _repo_default_ref(repo: Path) -> Optional[str]:
     return None
 
 
-def _repo_landing_ref(repo: Path) -> Optional[str]:
+def _repo_landing_ref(repo: Path,
+                      world_dir: Optional[Path] = None) -> Optional[str]:
     """The ref correctly-merged work is EXPECTED TO REACH: origin/dev on a
     registry-listed SPLIT repo, else the repo's default branch (g-115-9675).
 
@@ -344,9 +345,24 @@ def _repo_landing_ref(repo: Path) -> Optional[str]:
     OR `refs/remotes/origin/dev` does not exist locally, so a repo listed before
     its dev branch is cut keeps behaving exactly as it does today. Fail-closed:
     an unreadable registry yields the empty set and every repo takes the
-    fallback, which is the pre-g-115-9675 behaviour."""
+    fallback, which is the pre-g-115-9675 behaviour.
+
+    TWO INPUTS ARE EXPLICIT, NOT AMBIENT (g-115-14574, g-115-10710).
+    `world_dir` is the world holding the registry; a caller that holds one
+    passes it, and only a caller with none falls back to the WORLD_PATH env
+    var inside `split_repo_names`. A hand-run without that env var used to read
+    an empty registry and land on origin/main. And a LINKED WORKTREE is judged
+    by its MAIN checkout's name: its own directory name is arbitrary, so every
+    worktree of a split repo read origin/main while the repo read origin/dev."""
     try:
-        if is_split_repo(repo):
+        names = split_repo_names(str(world_dir) if world_dir else None)
+        # Structural test, never the name (guard-7498): a linked worktree's
+        # `.git` is a FILE. Only such a checkout is resolved through git,
+        # because `git -C <dir>` searches ANCESTORS and a plain directory
+        # would borrow the enclosing repo's name (guard-5267).
+        identity = (_main_checkout(str(repo))
+                    if names and (Path(repo) / ".git").is_file() else repo)
+        if is_split_repo(identity, names):
             dev = "refs/remotes/origin/dev"
             rc = subprocess.run(
                 ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet",
@@ -578,7 +594,8 @@ def _landed_by_content(repo: Path, ref: str,
 
 
 def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
-                       goal_id: str = "") -> List[dict]:
+                       goal_id: str = "",
+                       world_dir: Optional[Path] = None) -> List[dict]:
     """The 'built but never connected' probe ( /  class).
 
     For each delivery repo, two ways work can be DONE-looking without having
@@ -638,11 +655,14 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
 
     Fail-open per repo: any git error drops that repo from the result with a
     stderr note. A gate that cannot probe must not veto.
+
+    `world_dir` is the world holding the Split-Repo Registry, handed down to
+    `_repo_landing_ref` (g-115-10710); None keeps the WORLD_PATH env fallback.
     """
     findings: List[dict] = []
     for repo in roots:
         try:
-            finding = _check_one_repo(repo, fresh_hours, goal_id)
+            finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
             if finding is not None and (finding["dirty_tracked"]
                                         or finding["stranded_commits"]):
                 # One retry after a targeted default-branch refresh, so a
@@ -656,7 +676,7 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
                      "--quiet", "--no-tags", "--prune"],
                     capture_output=True, text=True, timeout=30,
                 )
-                finding = _check_one_repo(repo, fresh_hours, goal_id)
+                finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
             if finding is not None and (finding["dirty_tracked"]
                                         or finding["stranded_commits"]
                                         or finding["stale_stranded_commits"]
@@ -670,9 +690,9 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
     return findings
 
 
-def _check_one_repo(repo: Path, fresh_hours: int,
-                    goal_id: str = "") -> Optional[dict]:
-    default_ref = _repo_landing_ref(repo)
+def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
+                    world_dir: Optional[Path] = None) -> Optional[dict]:
+    default_ref = _repo_landing_ref(repo, world_dir)
     if default_ref is None:
         print(f"[uncommitted-gate] {repo}: no origin default ref — skipping",
               file=sys.stderr)
@@ -902,7 +922,7 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
     # --override-uncommitted "PR #N open", which puts the pointer on the audit
     # ledger instead of leaving the stranding silent.
     stranded = get_stranded_repos(_delivery_repo_roots(world_dir),
-                                  goal_id=goal_id or "")
+                                  goal_id=goal_id or "", world_dir=world_dir)
     stranded_blocks = any(f["dirty_tracked"] or f["stranded_commits"]
                           for f in stranded)
     for f in stranded:

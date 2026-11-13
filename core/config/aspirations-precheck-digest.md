@@ -125,7 +125,7 @@ ELSE:
     FOR EACH d in drifted[:5]:
         Output: "    {d.goal_id} ({d.source}): deferred_until={d.deferred_until} {d.hours_past}h past | {d.defer_prefix} | pc={d.precondition_status}"
     IF investigate_filed:
-        Output: "    → filed re-gate Investigate {investigate_filed} (uncovered={len(uncovered_ids)}) — re-gate each by judgment: pc=prose -> re-gate deferred_until to the correct future date from the defer_reason; pc=ready -> clear the defer; pc=still_unmet -> re-gate (route lane-owned goals to their owner, do NOT appropriate)"
+        Output: "    → filed re-gate Investigate {investigate_filed} (uncovered={len(uncovered_ids)}) — re-gate each by judgment, each pc= status has its action in that Investigate (route lane-owned goals to their owner, do NOT appropriate)"
     ELIF uncovered_ids is empty:
         Output: "    → all drifted goals already named by an open re-gate audit (per-member dedup — no duplicate filed)"
     # No LLM filing here — the --apply flag already filed-or-deduped bash-side

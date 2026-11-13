@@ -315,8 +315,8 @@ For each RETIRE decision:
 3. Set `retirement_reason: "{brief explanation}"`
 4. If strategy: append summary to `meta/strategy-archive.yaml` retired section
 5. Log retirement event via `evolution-log-append.sh`:
-   ```json
-   {"date": "{today}", "event": "memory_curation", "details": "retired {type} {id}: {reason}"}
+   ```bash
+   echo '{"date":"<today>","event":"memory_curation","details":"retired {type} {id}: {reason}"}' | bash core/scripts/evolution-log-append.sh
    ```
 
 ## Step 4: Journal Entry + Return Result
@@ -609,9 +609,7 @@ For each COMPLETE decision:
            name test cannot see); record skip in grooming_result.details
     skipped_foreign_sid += 1; CONTINUE
   Bash: aspirations-update-goal.sh --source {asp.source} {goal_id} status completed
-  Bash: evolution-log-append.sh with:
-    {"date": "{today}", "event": "aspiration_grooming",
-     "details": "completed {id}: {reason} (evidence: {refs})"}
+  Bash: echo '{"date":"<today>","event":"aspiration_grooming","details":"completed {id}: {reason} (evidence: {refs})"}' | bash core/scripts/evolution-log-append.sh
 
 For each SKIP decision:
   IF goal.claimed_by is not null AND goal.claimed_by != "$MIND_AGENT":
@@ -628,9 +626,7 @@ For each SKIP decision:
            name test cannot see); record skip in grooming_result.details
     skipped_foreign_sid += 1; CONTINUE
   Bash: aspirations-update-goal.sh --source {asp.source} {goal_id} status skipped
-  Bash: evolution-log-append.sh with:
-    {"date": "{today}", "event": "aspiration_grooming",
-     "details": "skipped {id}: {reason} (evidence: {refs})"}
+  Bash: echo '{"date":"<today>","event":"aspiration_grooming","details":"skipped {id}: {reason} (evidence: {refs})"}' | bash core/scripts/evolution-log-append.sh
 
 For each SCOPE-DOWN decision:
   IF goal.claimed_by is not null AND goal.claimed_by != "$MIND_AGENT":
@@ -647,9 +643,7 @@ For each SCOPE-DOWN decision:
            name test cannot see); record skip in grooming_result.details
     skipped_foreign_sid += 1; CONTINUE
   Bash: aspirations-update-goal.sh --source {asp.source} {goal_id} description "{revised description}"
-  Bash: evolution-log-append.sh with:
-    {"date": "{today}", "event": "aspiration_grooming",
-     "details": "scoped_down {id}: {reason}"}
+  Bash: echo '{"date":"<today>","event":"aspiration_grooming","details":"scoped_down {id}: {reason}"}' | bash core/scripts/evolution-log-append.sh
 
 For each UNBLOCK decision:
   IF goal.claimed_by is not null AND goal.claimed_by != "$MIND_AGENT":
@@ -666,9 +660,7 @@ For each UNBLOCK decision:
            name test cannot see); record skip in grooming_result.details
     skipped_foreign_sid += 1; CONTINUE
   Bash: aspirations-update-goal.sh --source {asp.source} {goal_id} blocked_by "[]"
-  Bash: evolution-log-append.sh with:
-    {"date": "{today}", "event": "aspiration_grooming",
-     "details": "unblocked {id}: {reason}"}
+  Bash: echo '{"date":"<today>","event":"aspiration_grooming","details":"unblocked {id}: {reason}"}' | bash core/scripts/evolution-log-append.sh
 
 # MANDATORY per-reason skip tally (pre-check rule 5) — emit even when every
 # counter is zero. Without it a fail-closed pass and an empty-population pass

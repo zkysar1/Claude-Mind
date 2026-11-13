@@ -17,6 +17,7 @@ on the failing path and then pass.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -1022,3 +1023,59 @@ def test_range_patch_respects_its_commit_and_path_caps(tmp_path, monkeypatch):
         m.setattr(uw, "_RANGE_PATCH_PATH_CAP", 1)
         assert uw._landed_by_content(clone, _REF, shas) == {
             first: "range-patch-equivalent"}
+
+
+def _split_repo_world(tmp_path: Path, roots: list[str], *names: str) -> Path:
+    """A world whose delivery manifest lists `roots` and whose Split-Repo
+    Registry marks `names` as split."""
+    world = _world_with_manifest(tmp_path, roots)
+    conv = world / "conventions"
+    conv.mkdir(exist_ok=True)
+    rows = "".join(f"| `{n}` | YES |\n" for n in names)
+    (conv / "sdlc-environments.md").write_text(
+        "## Split-Repo Registry\n| Repo | Split? |\n| --- | --- |\n" + rows)
+    return world
+
+
+def test_linked_worktree_of_a_split_repo_is_judged_against_dev_without_the_env_var(
+        tmp_path, framework_repo, monkeypatch):
+    """ / , through the literal production call:
+    evaluate() with the world dir and WORLD_PATH unset, the delivery root a
+    LINKED WORKTREE whose directory name is not a registry name. Both halves
+    are needed: the identity of the worktree AND the world path reaching the
+    registry read through every hop (evaluate -> get_stranded_repos ->
+    _check_one_repo -> _repo_landing_ref). A DIRTY checkout blocks, so its
+    finding comes from the post-fetch retry; a checkout holding only a STALE
+    commit blocks nothing, so its finding comes from the first call and the
+    retry never runs. One worktree of each pins both call sites."""
+    monkeypatch.delenv("WORLD_PATH", raising=False)
+    main = _mk_origin_and_clone(tmp_path, "Alpha-App")
+    _git(main, "push", "-q", "origin", "master:dev")
+    _git(main, "fetch", "-q", "origin")
+    wt = tmp_path / "wt-feature"
+    _git(main, "worktree", "add", "-q", str(wt), "-b", "feature")
+    assert (wt / ".git").is_file()
+    # A dirty TRACKED file in each of these makes it emit a finding, and a
+    # finding carries the ref it was judged against.
+    (main / "app.py").write_text("v2 uncommitted in main\n")
+    (wt / "app.py").write_text("v2 uncommitted in the worktree\n")
+    # A months-old local-only commit is reported without a veto (age bound).
+    stale = tmp_path / "wt-stale"
+    _git(main, "worktree", "add", "-q", str(stale), "-b", "ancient")
+    (stale / "app.py").write_text("old stranded\n")
+    _git(stale, "add", "-A")
+    old = "2020-01-01T00:00:00"
+    subprocess.run(["git", "-C", str(stale), "-c", "user.email=t@t",
+                    "-c", "user.name=t", "commit", "-m", "ancient",
+                    "--date", old], capture_output=True, check=True,
+                   env={**os.environ, "GIT_COMMITTER_DATE": old})
+    world = _split_repo_world(
+        tmp_path, [str(main), str(wt), str(stale)], "Alpha-App")
+
+    out = evaluate(goal_id="g-t", override=None, repo_path=framework_repo,
+                   world_dir=world, agent_name="t")
+
+    refs = {f["repo"]: f["default_ref"] for f in out["stranded_repos"]}
+    # The main checkout is the positive control: it was always judged right.
+    dev = "refs/remotes/origin/dev"
+    assert refs == {str(main): dev, str(wt): dev, str(stale): dev}

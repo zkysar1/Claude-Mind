@@ -165,16 +165,16 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5k.8 | hook-slot-contract-check | deferrable | `py -3 core/scripts/hook-slot-contract-check.py` (rc=1 IS a finding) |
 | 0.5k.9 | narrative-clobber-audit | deferrable | `py -3 core/scripts/narrative-clobber-audit.py` |
 | 0.5k.10 | guardrail-pair-audit | deferrable | `bash core/scripts/guardrail-pair-audit.sh` (.sh REQUIRED — guard-3864) |
-| 0.5k.11 | dropped-field-audit | deferrable | `py -3 core/scripts/dropped-field-audit.py` (169s) |
+| 0.5k.11 | dropped-field-audit | deferrable | `py -3 core/scripts/dropped-field-audit.py` (7-20s) |
 | 0.5k.12 | unchecked-write-ratchet | deferrable | `bash core/scripts/unchecked-write-ratchet.sh` (.sh REQUIRED) |
 | 0.5k.13 | tree-last-updated-drift-check | deferrable | `py -3 core/scripts/tree-last-updated-drift-check.py` |
 | 0.5k.14 | goal-field-census-ratchet | deferrable | `bash core/scripts/goal-field-census-ratchet.sh` (.sh REQUIRED) |
 | 0.5k.15 | check-tests-no-live-agent-wm | deferrable | `py -3 core/scripts/check-tests-no-live-agent-wm.py` |
 | 0.5k.16 | embedded-python-audit | deferrable | `py -3 core/scripts/embedded-python-audit.py` |
 | 0.5k.17 | tree-adjudication-scan | deferrable | `py -3 core/scripts/tree-adjudication-scan.py` |
-| 0.5k.18 | displaced-id-audit | deferrable | `py -3 core/scripts/displaced-id-audit.py` (~13s) |
+| 0.5k.18 | displaced-id-audit | deferrable | `py -3 core/scripts/displaced-id-audit.py` (24-38s) |
 | 0.5k.19 | repo-hygiene-sweep | deferrable | `bash core/scripts/repo-hygiene-sweep.sh` HOLD until g-115-8556 lands (guard-5885) |
-| 0.5k.20 | stalled-goal-ratchet | deferrable | `bash core/scripts/stalled-goal-ratchet.sh` (~60s — needs >=120s bound). The only lane bounding TOTAL non-executable time, not one block class. `--dry-run --json` for rows (summary on stderr) |
+| 0.5k.20 | stalled-goal-ratchet | deferrable | `bash core/scripts/stalled-goal-ratchet.sh` (16-44s). The only lane bounding TOTAL non-executable time, not one block class. `--dry-run --json` for rows (summary on stderr) |
 | 0.5k.21 | domain-term-ratchet | deferrable | `bash core/scripts/domain-term-ratchet.sh` (.sh REQUIRED; ~90s). Registry-derived peer ids present in core but NOT blocklisted. Scoped to `environments/id` ON PURPOSE — the whole-census figure (~1358) is ~89% conventions-heading prose and must never be ratcheted. A census yielding ZERO registry ids reports `skipped` and leaves the baseline alone (g-115-10049) |
 | 0.5k.22 | domain-leak-marker-ratchet | deferrable | `bash core/scripts/domain-leak-marker-ratchet.sh` (.sh REQUIRED; ~2s). Tracked files carrying the border-wall opt-out marker. REGRESSED = a new opt-out: fix the leak, never hand-raise the baseline (g-115-10050) |
 | 0.5k.23 | domain-leak-hostname-ratchet | deferrable | `bash core/scripts/domain-leak-hostname-ratchet.sh` (.sh REQUIRED; ~12s). Box-hostname hit lines in the seed-shipped files. REGRESSED = a new hostname in a rule, script, convention or config: genericize it, never hand-raise the baseline |

@@ -79,8 +79,28 @@ count is not a manifest (guard-6946), so the gate walks both trees and compares 
 size and sha256 per file. The archive is read at hook time, which is why the copy and
 the delete cannot share a command.
 
+## Why the Windows branch hangs off a host flag and is tested by injection
+
+Until g-115-14699 the gate split every root and target on `/` alone and called a path
+absolute only when it started with `/`. On a Windows host that read `C:/work/x` as
+RELATIVE (joined onto the cwd) and built `/C:/work/x`, which names nothing, so no target
+ever matched a governed root and the gate refused nothing. Measured under a simulated
+Windows `os.path` with a stubbed filesystem: 5 of 8 spellings were decided wrongly before
+the fix, 0 of 8 after. The fix canonicalises both sides to one spelling (`_win_canon`,
+over the shared `_path_roots.norm_path`) and lower-cases every segment, because Windows
+paths are case-insensitive.
+
+All of it sits behind `Ctx.win` instead of applying everywhere, so a POSIX host runs the
+code it ran before and a backslash in a POSIX file name is never rewritten. `is_windows`
+is a constructor argument so the tests inject the host rather than skip where they do not
+run: a suite is evidence about the branch its tests take (guard-1999), and a
+platform-gated test is skipped on every other box, so nobody notices when it breaks.
+What injection cannot pin is that `os.name`, `os.path.isdir` on a `c:/...` string and the
+hook's own `PROJECT_ROOT` and cwd spellings match this model on a real Windows box; that
+needs a run there.
+
 ## Cross-references
 
 - `core/config/conventions/destructive-op-gate.md` — behavior, schema, limits
 - `.claude/rules/archive-before-delete.md`, guard-939 — the rule
-- guard-2560, guard-5430, guard-5502, guard-3803, guard-6388, guard-6946, rb-9842
+- guard-2560, guard-5430, guard-5502, guard-3803, guard-6388, guard-6946, guard-1999, rb-9842

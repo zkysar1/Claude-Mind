@@ -94,7 +94,16 @@ through Bash is not recorded at all (rb-12572). A compaction clears the manifest
 empty" however well the artifact is cited, until one in-scope file is Read whole
 again. After any compaction re-Read every cited source before the first q4 run,
 and run provenance-check on a file you just Read whole: that is the positive
-control for the instrument.
+control for the instrument. Pick a file INSIDE the recorder's scope for it
+(core/config, .claude/skills, world/knowledge/tree, world/conventions,
+core/scripts). The recorder never sees a source saved under the session scratch
+dir (where `close-review-inputs.py --out-dir` writes below), under
+`world/audit-reports` or under `.claude/rules`, so provenance-check answers NOT
+RETRIEVED for it in every path spelling even after a whole-file Read (measured
+2026-11-12, g-374-2015; guard-6848, rb-100530). That answer says nothing about
+the manifest or about whether you read the source: record in the `--check` that
+the checker cannot see the file, and let the claim-by-claim comparison against
+the fetched text carry citations-MATCH for it.
 
 Never hand over the executing session's context, reasoning, or narrative. The
 review is worth exactly what its independence is worth, and a reviewer primed

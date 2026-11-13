@@ -14,6 +14,12 @@ exact names; anything else is an unanchored regular expression searched in each 
 tool name. The sequential harness answers to more than one spelling of one tool, so its alias
 table is carried here and pinned against its source by test_hook_dispatcher.py.
 
+A hook entry may also carry ``"needles"``: the extended regular expressions its wrapper hands to
+``hook_bash_cannot_fire`` (_hook_bash_cheap.sh), every one a necessary condition of the gate acting.
+A payload that matches none of them cannot make the gate act, so ``can_fire`` says the dispatcher
+need not start it (see "needles" below). It may carry ``"path_needles"`` too: expressions of which the
+call's ``tool_input.file_path`` must match one for the gate to act (see "path needles" below).
+
 Anything that asks which hooks are registered reads ``effective_settings(settings)``, never the
 ``hooks`` key of settings.json directly: once the pair is installed that key names two dispatcher
 slots and the rest of the list lives in the registry.
@@ -113,7 +119,11 @@ def select_children(hooks_obj, event, tool_name, aliases=False):
             if not isinstance(command, str) or not command.strip() or command in seen:
                 continue
             seen.add(command)
-            out.append({"command": command, "timeout": hook.get("timeout")})
+            row = {"command": command, "timeout": hook.get("timeout")}
+            for key in ("needles", "path_needles"):
+                if key in hook:
+                    row[key] = hook[key]
+            out.append(row)
     return out
 
 
@@ -132,6 +142,217 @@ def command_argv(command, project_dir):
 
         argv[0] = BASH
     return argv
+
+
+# --------------------------------------------------------------------------- needles
+
+# `hook_bash_cannot_fire` (_hook_bash_cheap.sh) lets a gate's wrapper approve in silence when the raw payload text matches none of its
+# needles, is not empty and holds no backslash-u. can_fire is that reading made once, in the dispatcher, so the process the wrapper would
+# have been is never created. It is the helper's own rule ported: bash matches in the C locale, so the payload is read as bytes (latin-1)
+# and a bracket class means its C-locale set. A needle outside the subset ere_to_python accepts is refused, and a refused list leaves the
+# hook in: the gate is the safety, the skip only a saving. test_hook_dispatch_needles.py reads every wrapper's real arguments, compares
+# them with the registry, and runs this port against the real helper.
+
+NEEDLE_PAYLOAD_LIMIT = 65536  # past this many bytes no needle is read and every child runs: a payload that long is a heredoc, not a probe
+
+# Path needles. An Edit or Write gate can leave at once, silent and with no effect, for a file_path outside its scope (`_in_scope_hint` in
+# tree-write-fence.sh and its python twin `in_scope`). `path_needles` is that scope as expressions a path must match one of. It is read on
+# the JSON-decoded `tool_input.file_path` with every backslash taken as a slash, which is what the hint does to the path it is given. A
+# Windows path arrives as `C:\\...`, which the wrapper's bash front-end does not serve: the call then pays a python line, a session-binding
+# read and a second python, so there the skip saves the most. Same engine as the raw needles, same rule: what is not decided runs the child.
+PATH_LIMIT = 4096  # past this many characters a path is not read and the child runs: it bounds the backtracking of a `.*` in a needle
+
+_ESCAPABLE = ".[]()*+?{}|^$\\"
+_POSIX_CLASS_RANGES = {
+    "alnum": ((0x30, 0x39), (0x41, 0x5A), (0x61, 0x7A)),
+    "alpha": ((0x41, 0x5A), (0x61, 0x7A)),
+    "blank": ((0x09, 0x09), (0x20, 0x20)),
+    "cntrl": ((0x00, 0x1F), (0x7F, 0x7F)),
+    "digit": ((0x30, 0x39),),
+    "graph": ((0x21, 0x7E),),
+    "lower": ((0x61, 0x7A),),
+    "print": ((0x20, 0x7E),),
+    "punct": ((0x21, 0x2F), (0x3A, 0x40), (0x5B, 0x60), (0x7B, 0x7E)),
+    "space": ((0x09, 0x0D), (0x20, 0x20)),
+    "upper": ((0x41, 0x5A),),
+    "xdigit": ((0x30, 0x39), (0x41, 0x46), (0x61, 0x66)),
+}
+_NEEDLE_CACHE = {}
+
+
+def _bracket(ere, i):
+    """(Python character class, index after the closing ``]``) of the bracket expression that opens at ``ere[i]``."""
+    n = len(ere)
+    i += 1
+    negate = i < n and ere[i] == "^"
+    if negate:
+        i += 1
+    ranges = []
+    first = True
+    while True:
+        if i >= n:
+            raise ValueError("unterminated bracket expression")
+        c = ere[i]
+        if c == "]" and not first:
+            i += 1
+            break
+        first = False
+        if c == "[" and i + 1 < n and ere[i + 1] in ":.=":
+            end = ere.find(":]", i + 2) if ere[i + 1] == ":" else -1
+            if end < 0:
+                raise ValueError("collating symbols, equivalence classes and unterminated classes are not supported")
+            name = ere[i + 2:end]
+            if name not in _POSIX_CLASS_RANGES:
+                raise ValueError("unknown character class [:%s:]" % name)
+            ranges.extend(_POSIX_CLASS_RANGES[name])
+            i = end + 2
+            continue
+        lo = ord(c)
+        if lo > 0x7F:
+            raise ValueError("non-ASCII needle")
+        if i + 2 < n and ere[i + 1] == "-" and ere[i + 2] != "]":  # a backslash is an ordinary member here, as in POSIX
+            hi = ord(ere[i + 2])
+            if ere[i + 2] == "[" or hi > 0x7F or hi < lo:
+                raise ValueError("invalid range")
+            ranges.append((lo, hi))
+            i += 3
+        else:
+            ranges.append((lo, lo))
+            i += 1
+    parts = ["\\x%02x" % lo if lo == hi else "\\x%02x-\\x%02x" % (lo, hi) for lo, hi in sorted(set(ranges))]
+    return "[" + ("^" if negate else "") + "".join(parts) + "]", i
+
+
+def ere_to_python(ere):
+    """Python pattern text (compile it with ``re.DOTALL``) that matches wherever the bash ERE ``ere`` matches in the C locale, or
+    ValueError for anything outside the subset the needles use: literals, ``.``, ``\\`` before a metacharacter, bracket
+    expressions with POSIX classes, groups, ``|``, ``* + ?`` and the ``^`` / ``$`` anchors. Whether a match EXISTS is all the
+    dispatcher asks, and that does not depend on the leftmost-longest rule, so a backtracking engine answers it alike."""
+    out = []
+    i, n, depth = 0, len(ere), 0
+    last = "start"  # start | open | alt | atom | quant | anchor
+    while i < n:
+        c = ere[i]
+        if c == "\\":
+            if i + 1 >= n or ere[i + 1] not in _ESCAPABLE:
+                raise ValueError("unsupported escape at %d" % i)
+            out.append(re.escape(ere[i + 1]))
+            i += 2
+            last = "atom"
+        elif c == "[":
+            cls, i = _bracket(ere, i)
+            out.append(cls)
+            last = "atom"
+        elif c == "(":
+            depth += 1
+            out.append("(?:")
+            i += 1
+            last = "open"
+        elif c == ")":
+            if depth == 0 or last in ("open", "alt"):
+                raise ValueError("unbalanced or empty group at %d" % i)
+            depth -= 1
+            out.append(")")
+            i += 1
+            last = "atom"
+        elif c == "|":
+            if last in ("start", "open", "alt"):
+                raise ValueError("empty alternative at %d" % i)
+            out.append("|")
+            i += 1
+            last = "alt"
+        elif c in "*+?":
+            if last != "atom":
+                raise ValueError("a repetition must follow an atom (at %d)" % i)
+            out.append(c)
+            i += 1
+            last = "quant"
+        elif c == "{":
+            raise ValueError("intervals are not supported")
+        elif c == ".":
+            out.append(".")
+            i += 1
+            last = "atom"
+        elif c == "^":
+            out.append("^")
+            i += 1
+            last = "anchor"
+        elif c == "$":
+            out.append("\\Z")  # POSIX `$` is the end of the string; Python's own also matches before a final newline
+            i += 1
+            last = "anchor"
+        else:
+            if ord(c) > 0x7F:
+                raise ValueError("non-ASCII needle")
+            out.append(re.escape(c))
+            i += 1
+            last = "atom"
+    if depth or last in ("open", "alt"):
+        raise ValueError("unbalanced group or empty alternative")
+    return "".join(out)
+
+
+def compile_needles(needles):
+    """The compiled patterns of a needle list, or None when it is not one this module can read: not a non-empty list of strings, or
+    a string outside the subset ``ere_to_python`` accepts. An empty list is refused on purpose, since it would match nothing and
+    so license leaving the hook out for every payload."""
+    if not isinstance(needles, (list, tuple)) or not needles or not all(isinstance(n, str) for n in needles):
+        return None
+    key = tuple(needles)
+    if key not in _NEEDLE_CACHE:
+        try:
+            _NEEDLE_CACHE[key] = [re.compile(ere_to_python(n), re.DOTALL) for n in key]
+        except (ValueError, re.error):
+            _NEEDLE_CACHE[key] = None
+    return _NEEDLE_CACHE[key]
+
+
+def _lacks_needle(needles, payload):
+    """True only when ``payload`` is one the raw needles can judge and it matches none of them."""
+    if not payload or len(payload) > NEEDLE_PAYLOAD_LIMIT or b"\\u" in payload:
+        return False
+    patterns = compile_needles(needles)
+    if patterns is None:
+        return False
+    text = payload.decode("latin-1")
+    return not any(pattern.search(text) for pattern in patterns)
+
+
+def _lacks_path_needle(path_needles, payload):
+    """True only when ``payload`` is a JSON document whose ``tool_input.file_path`` is a non-empty string of at most PATH_LIMIT
+    characters that, with every backslash read as a slash, matches none of ``path_needles``. The path is decoded as the hooks'
+    own python line decodes it and matched as the bytes bash would hold (UTF-8, read as latin-1), as the raw needles are."""
+    patterns = compile_needles(path_needles)
+    if patterns is None or not isinstance(payload, (bytes, bytearray)) or not payload:
+        return False
+    document = json.loads(payload)
+    tool_input = document.get("tool_input") if isinstance(document, dict) else None
+    path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    if not isinstance(path, str) or not path or len(path) > PATH_LIMIT:
+        return False
+    text = path.replace("\\", "/").encode("utf-8").decode("latin-1")
+    return not any(pattern.search(text) for pattern in patterns)
+
+
+def can_fire(spec, payload):
+    """False only when ``spec`` (a ``select_children`` row) declares needles or path_needles and ``payload`` (the bytes its child
+    would read on stdin) cannot make the hook act. Needles: the payload is not empty, is no longer than NEEDLE_PAYLOAD_LIMIT, holds
+    no backslash-u (a ``\\uXXXX`` escape can spell any character, so the text is not the command) and matches none of them.
+    Path needles: the payload's ``tool_input.file_path`` is a plain path (see ``_lacks_path_needle``) that matches none of them.
+    A hook that declares both is left out when either says it cannot act. Anything this cannot decide, including an error, says
+    True: the child runs."""
+    needles = spec.get("needles") if isinstance(spec, dict) else None
+    path_needles = spec.get("path_needles") if isinstance(spec, dict) else None
+    if needles is None and path_needles is None:
+        return True
+    try:
+        if needles is not None and _lacks_needle(needles, payload):
+            return False
+        if path_needles is not None and _lacks_path_needle(path_needles, payload):
+            return False
+        return True
+    except Exception:  # noqa: BLE001 -- a failure to decide runs the child
+        return True
 
 
 # --------------------------------------------------------------------------- builder

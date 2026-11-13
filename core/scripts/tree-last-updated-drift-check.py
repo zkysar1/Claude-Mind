@@ -40,7 +40,6 @@ Modes:
 """
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -58,27 +57,10 @@ from _fileops import locked_modify_yaml
 
 TREE_PATH = str(WORLD_DIR / "knowledge" / "tree" / "_tree.yaml")
 
-# Front matter is the leading `---\n ... \n---` block of a node .md file.
-FM_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
-
-
-def _fm_last_updated(md_path):
-    """Return (YYYY-MM-DD str or None, error-or-None) from a node .md fm."""
-    try:
-        raw = md_path.read_bytes().decode("utf-8")
-    except Exception:
-        return None, "read_error"
-    m = FM_RE.match(raw.replace("\r\n", "\n"))
-    if not m:
-        return None, "no_front_matter"
-    try:
-        fm = yaml.safe_load(m.group(1)) or {}
-    except Exception:
-        return None, "fm_parse_error"
-    lu = fm.get("last_updated")
-    if lu is None:
-        return None, "no_last_updated_field"
-    return str(lu)[:10], None
+# : the front-matter date reader is shared with the add-child
+# registration paths (tree.py, tree_write.py), so this audit reads a node's date
+# exactly as the writer that registers the node does.
+from _tree_fm_date import fm_last_updated as _fm_last_updated  # noqa: E402
 
 
 def _md_path_for(node_file):

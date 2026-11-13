@@ -191,7 +191,7 @@ def is_ephemeral_root(cited: str) -> bool:
 
     `agents/*/temp/` is the sanctioned scratch store and is drained on a
     cadence; `agents/*/reports/` was abolished outright by the file-model
-    normalization; `agents/*/sessions/<sid>/` is per-session scratch that
+    normalization; `agents/*/sessions/<sid>/` is per-session state that
     cleanup-stale-bindings removes. A goal citing any of them is not
     mis-citing — its referent was legitimately deleted after the goal was
     written.

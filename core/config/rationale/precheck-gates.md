@@ -333,7 +333,8 @@ Tests at `core/scripts/tests/test_defer_drift_check.py` pin the contract
 free-form-defer rejection, no-deferred_until rejection, malformed-date tolerance,
 min-hours-past suppression, all three structured prefixes). See
 `core/scripts/defer-drift-check.py` `_classify_drift` for the eligibility
-ladder and `_precondition_status` for the prose/ready/still_unmet annotation.
+ladder and `_precondition_status` for the prose/ready/still_unmet/skipped_heavy
+annotation (skipped_heavy: a `selector_skip` probe was left unrun, g-115-12860).
 
 ## Why the shape-recurring-trap sweep (Phase 0.5c)
 

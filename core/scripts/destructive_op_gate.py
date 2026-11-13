@@ -156,20 +156,27 @@ class Verdict:
 
 
 class Ctx:
-    """Everything the gate needs from its surroundings; built once per hook call."""
+    """Everything the gate needs from its surroundings; built once per hook call.
 
-    def __init__(self, project_root, agents_root, world_path, meta_path, cwd, env, registry=None):
+    `is_windows` is a test seam, default the host. The Windows spellings only occur on a
+    Windows host while dev and staging are POSIX, so without the seam a green suite would be
+    evidence about the POSIX branch alone (guard-1999)."""
+
+    def __init__(self, project_root, agents_root, world_path, meta_path, cwd, env, registry=None, is_windows=None):
         self.project_root = project_root
+        self.win = os.name == "nt" if is_windows is None else bool(is_windows)
         self.cwd = cwd or project_root
         self.env = dict(env or {})
         self.registry = registry or {}
         self.roots = []  # (label, [segments])
         for label, p in (("an agent directory", agents_root), ("WORLD_PATH", world_path), ("META_PATH", meta_path)):
             if p:
-                self.roots.append((label, _split_abs(p)))
+                self.roots.append((label, _split_abs(p, self.win)))
 
 
-def _split_abs(p):
+def _split_abs(p, win=False):
+    if win:
+        return _abs_segments(p, "", True)
     return [s for s in os.path.normpath(p).replace("\\", "/").split("/") if s]
 
 
@@ -557,13 +564,16 @@ def _walk(text, env, cwd, depth, remote_only, out, created, ctx, notes):
         if base == "cd" and len(words) > 1:
             tgt = _expand(words[1], prefix)[0]
             if UNRES not in tgt:
-                cwd = os.path.normpath(tgt if tgt.startswith("/") else os.path.join(cwd, tgt))
+                if ctx.win:
+                    cwd = _seg_path(_abs_segments(tgt, cwd, True), True)
+                else:
+                    cwd = os.path.normpath(tgt if tgt.startswith("/") else os.path.join(cwd, tgt))
             continue
         if base == "mkdir":
             for w in words[1:]:
                 if not w.startswith("-"):
                     for e in _expand(w, prefix):
-                        created.append(_abs_segments(e, cwd))
+                        created.append(_abs_segments(e, cwd, ctx.win))
         if base in SHELLS:
             script = _shell_script(words)
             if script is not None:
@@ -597,12 +607,35 @@ def _shell_script(words):
 
 # ------------------------------------------------------- classification ----
 
-def _abs_segments(value, cwd):
+_DRIVE_RE = re.compile(r"^[a-z]:(?:/|$)")
+
+
+def _win_canon(p):
+    """A Windows-host path in the one spelling the gate compares: forward slashes, Git Bash's
+    drive form `/c/x` as `c:/x`, a lower-case drive letter, no repeated or trailing separator.
+    `_path_roots.norm_path` is the shared normalizer; it leaves a bare `/c` (the drive root) alone."""
+    from _path_roots import norm_path
+    out = norm_path(p)
+    if len(out) == 2 and out[0] == "/" and out[1].isalpha():
+        out = out[1].lower() + ":"
+    return out
+
+
+def _abs_segments(value, cwd, win=False):
     if value.startswith(UNRES):
         # A variable at the START of a path is almost always an absolute prefix (or empty,
         # which makes it absolute too): the base is unknown, so do not anchor it to cwd.
         return [None] + [None if UNRES in p else p for p in value.split("/")[1:] if p not in ("", ".")]
-    if not value.startswith("/"):
+    if win:
+        # Backslashes, `C:/x` and Git Bash's `/c/x` name one place, and a drive-letter path is
+        # absolute: read as relative it was joined onto cwd, so no target could reach a governed
+        # root and the gate refused nothing. Windows paths are case-insensitive, so every segment
+        # is folded: a payload cwd typed in another case must still meet the configured roots.
+        value, cwd = _win_canon(value), _win_canon(cwd)
+        absolute = value.startswith("/") or _DRIVE_RE.match(value) is not None
+    else:
+        absolute = value.startswith("/")
+    if not absolute:
         value = cwd.rstrip("/") + "/" + value
     segs = []
     for part in value.split("/"):
@@ -612,7 +645,7 @@ def _abs_segments(value, cwd):
             if segs:
                 segs.pop()
             continue
-        segs.append(None if UNRES in part else part)
+        segs.append(None if UNRES in part else part.lower() if win else part)
     return segs
 
 
@@ -646,8 +679,17 @@ def _classify(segs, ctx):
     return None
 
 
-def _seg_path(segs):
+def _seg_path(segs, win=False):
+    if win and segs and _DRIVE_RE.match(segs[0]):
+        return segs[0] + "/" + "/".join(segs[1:])  # `c:/x`: a leading slash would make it `/c:/x`, which names nothing
     return "/" + "/".join(segs)
+
+
+def _native_path(value, cwd, win):
+    """`value` as a path the host can open, joined onto `cwd` when it is relative."""
+    if win:
+        return _seg_path(_abs_segments(value, cwd, True), True)
+    return value if value.startswith("/") else os.path.join(cwd, value)
 
 
 # ---------------------------------------------------------- the proof ----
@@ -827,13 +869,13 @@ def _local_findings(cmd, ctx, created, notes):
         for val in _expand(raw, cmd.env):
             paths = [val]
             if UNRES not in val and any(ch in val for ch in "*?["):
-                full = val if val.startswith("/") else os.path.join(cmd.cwd, val)
+                full = _native_path(val, cmd.cwd, ctx.win)
                 import glob
                 paths = sorted(glob.glob(full))[:200]
                 if not paths:
                     continue
             for p in paths:
-                segs = _abs_segments(p, cmd.cwd)
+                segs = _abs_segments(p, cmd.cwd, ctx.win)
                 label = _classify(segs, ctx)
                 if label is None:
                     if segs and segs[0] is None:
@@ -848,11 +890,11 @@ def _local_findings(cmd, ctx, created, notes):
                         "the target is a variable the gate cannot resolve, and the part it can read puts it inside governed data (" + label + "). An empty variable here would delete the whole parent.",
                         "Name the directory literally in the command so it can be checked against its archive."))
                     continue
-                path = _seg_path(segs)
+                path = _seg_path(segs, ctx.win)
                 if not _is_data_dir(path, p):
                     continue
                 if proof_val:
-                    ok, why = verify_archive(path, proof_val if proof_val.startswith("/") else os.path.join(cmd.cwd, proof_val))
+                    ok, why = verify_archive(path, _native_path(proof_val, cmd.cwd, ctx.win))
                     if ok:
                         notes.append("verified:" + path + ":" + why)
                         continue

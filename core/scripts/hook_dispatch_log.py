@@ -31,6 +31,14 @@ dispatcher's own per-event sentinel (core/logs/hook-fires/hook-dispatcher-pre|po
 call that would have written a row): `quiet_dispatcher_live` is a counted zero, and
 `blind_no_dispatcher_evidence` is no reading at all.
 
+THE LAUNCH LEDGER. A row names a child that gave no verdict, so the rows have no denominator: how many children
+started is in no row. The dispatcher also adds one byte per call to core/logs/hook-launches/<day>/<event>.<n>.<tool>,
+n being the children that call started, so a file's size is a call count and `ls -l` of one day is the whole
+table. `read_launches` and the report's `launches` read it. The dispatcher-side rate of "a gating hook outlived its
+budget" is a day's `gating_timeouts_by_day` over that day's `launches.by_day.<day>.pre.children_started`: take
+whole days, because the first day of a ledger starts part way through. `absent` is a dispatcher that predates the
+ledger or never ran here, and no reading.
+
 usage: hook_dispatch_log.py [--root DIR] [--since YYYY-MM-DD]
 """
 import argparse
@@ -41,6 +49,7 @@ import sys
 import time
 
 LOG_REL = ("core", "logs", "hook-dispatcher.jsonl")
+LAUNCH_REL = ("core", "logs", "hook-launches")
 SENTINEL_REL = ("core", "logs", "hook-fires")
 SENTINEL_PREFIX = "hook-dispatcher-"
 EVENTS = ("pre", "post")
@@ -56,6 +65,9 @@ CHILD_NO_VERDICT = ("timeout", "spawn")
 MAX_READ_BYTES = 8 * 1024 * 1024
 
 _SCRIPT_RE = re.compile(r"([^\s/\\]+\.(?:sh|py|js|ps1|cmd|bat))\b")
+# The launch ledger's names (hook_dispatch._count_launch): a day folder, and <event>.<children started>.<tool> inside it.
+_DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_LAUNCH_NAME_RE = re.compile(r"(%s)\.([0-9]{1,4})\.([^.]{1,80})" % "|".join(EVENTS))
 
 
 def child_name(command):
@@ -144,6 +156,57 @@ def sentinels(root):
     return out
 
 
+def read_launches(root, since=None):
+    """The launch ledger (hook_dispatch._count_launch): how many calls started how many children, by day, event and
+    tool. Counts only, read by stat: a file's size is its call count and its name carries the rest.
+
+    `status` is `ok`, `absent` (no ledger directory: a dispatcher that predates it, or one that never ran here, which
+    is no reading and not a count of zero) or `unreadable`. A file inside a day folder whose name is not the ledger's,
+    and a day folder that cannot be listed, are counted in `unparsed` and never dropped; an entry beside the day
+    folders that is not a day is not looked at. A call the harness killed before the dispatcher answered writes
+    nothing, and two dispatchers appending in the same instant on Windows may lose a byte (inferred, not measured on
+    a Windows host), so a count is a minimum by that much."""
+    base = os.path.join(root, *LAUNCH_REL)
+    out = {"status": "ok", "days": [], "files": 0, "unparsed": 0, "by_day": {}, "by_event": {}}
+    try:
+        days = sorted(d for d in os.listdir(base) if _DAY_RE.fullmatch(d) and (not since or d >= since))
+    except FileNotFoundError:
+        out["status"] = "absent"
+        return out
+    except OSError:
+        out["status"] = "unreadable"
+        return out
+    found = []
+    for day in days:
+        try:
+            names = os.listdir(os.path.join(base, day))
+        except OSError:
+            out["unparsed"] += 1
+            continue
+        out["days"].append(day)
+        for name in names:
+            m = _LAUNCH_NAME_RE.fullmatch(name)
+            try:
+                calls = os.path.getsize(os.path.join(base, day, name)) if m else None
+            except OSError:
+                calls = None
+            if calls is None:
+                out["unparsed"] += 1
+            else:
+                found.append((day, m.group(1), int(m.group(2)), m.group(3), calls))
+    for day, event, n, tool, calls in sorted(found):
+        out["files"] += 1
+        started = calls * n
+        per_event = out["by_event"].setdefault(event, {"calls": 0, "children_started": 0, "by_tool": {}})
+        per_tool = per_event["by_tool"].setdefault(tool, {"calls": 0, "children_started": 0, "widths": {}})
+        per_day = out["by_day"].setdefault(day, {}).setdefault(event, {"calls": 0, "children_started": 0})
+        for bucket in (per_event, per_tool, per_day):
+            bucket["calls"] += calls
+            bucket["children_started"] += started
+        per_tool["widths"][str(n)] = per_tool["widths"].get(str(n), 0) + calls
+    return out
+
+
 def _atom(value):
     """A JSON value as part of a key: a scalar as it is, an array or an object by its text. A row may carry any
     JSON in a field (parse_lines asks only for an object with a string kind), and a key that cannot be hashed
@@ -198,6 +261,7 @@ def summarize(rows):
         "by_day_rows": _count(str(r.get("ts"))[:10] for r in rows if r.get("ts")),
         "gating_children_expired": _count(child_name(r.get("command")) for r in gating if r["kind"] == "timeout"),
         "gating_children_not_started": _count(child_name(r.get("command")) for r in gating if r["kind"] == "spawn"),
+        "gating_timeouts_by_day": _count(str(r["ts"])[:10] for r in gating if r["kind"] == "timeout" and r.get("ts")),
         "whole_registry_skipped": sum(1 for r in rows if r["kind"] in WHOLE_REGISTRY),
         "calls_that_lost_a_hook": len({call_key(r) for r in losing}),
         "calls_that_lost_a_gating_hook": len({call_key(r) for r in losing if r.get("event") == "pre"}),
@@ -232,6 +296,7 @@ def report(root, since=None):
         "since": since,
         "verdict": verdict(status, len(rows), marks),
         "summary": summarize(rows),
+        "launches": read_launches(root, since),
     }
 
 

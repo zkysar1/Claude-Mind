@@ -48,87 +48,145 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-path-resolution-hook.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "mkdir|touch|tee|cp|mv|sed|install|dd",
+              "[[:space:]]>|\\\\[nrt]>",
+              "[^[:print:][:space:]]"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bare-bash-authoring-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "-c|<<"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/gradle-tests-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "--tests"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/xtrace-credential-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "xtrace",
+              "BASH_XTRACEFD",
+              "-[A-Za-z]*x"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/full-suite-imperative-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "pytest|run-full-suite|gradlew"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/batch-offload-bypass-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "run-full-suite"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/trailing-echo-exit-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "run_in_background\"[[:space:]]*:[[:space:]]*true"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/silent-zero-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "\\|([[:space:]]|\\\\[tnr])*(grep|wc|jq|py|python)",
+              "[^[:print:][:space:]]"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/leading-wildcard-grep-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "\"command\".*\\.jsonl"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/git-hook-bypass-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "git"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/git-restore-uncommitted-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "checkout|restore"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-store-write-guard.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "aspirations\\.jsonl|aspirations-archive\\.jsonl|pipeline\\.jsonl|experience\\.jsonl|journal\\.jsonl|reasoning-bank\\.jsonl|guardrails\\.jsonl|pattern-signatures\\.jsonl|spark-questions\\.jsonl|meta-log\\.jsonl|evolution-log\\.jsonl|gate-firings\\.jsonl|changelog\\.jsonl|override-bypass-ledger\\.jsonl|execution-diary\\.jsonl|working-memory\\.yaml|team-state\\.yaml|_tree\\.yaml|board/",
+              "[dD][eE][lL][eE][tT][eE]|[rR][eE][mM][oO][vV][eE]|[pP][uU][rR][gG][eE]|[dD][eE][sS][tT][rR][oO][yY]|[tT][eE][rR][mM][iI][nN][aA][tT][eE]|[dD][rR][oO][pP]|[sS][yY][nN][cC]|[tT][rR][uU][nN][cC][aA][tT][eE]|[wW][iI][pP][eE]|[eE][rR][aA][sS][eE]|[pP][rR][uU][nN][eE]",
+              "(^|[^[:alnum:]_-]|\\\\[nrtbf])([rR][mM]|[rR][bB]|[rR][mM][dD][iI][rR]|[uU][nN][lL][iI][nN][kK]|[sS][hH][rR][eE][dD])([^[:alnum:]_-]|$)"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/embedded-block-extraction-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "sed|awk|head"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/mutation-proof-hand-roll-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "cp|stash"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/backgrounded-assignment-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "\\$.*&|&.*\\$"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/merge-hold-advisory-gate.sh",
-            "timeout": 30
+            "timeout": 30,
+            "needles": [
+              "merge|push"
+            ]
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/pgrep-pkill-wait-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "needles": [
+              "pgrep|pkill|(while|until).*sleep"
+            ]
           }
         ]
       },
@@ -188,7 +246,10 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check",
-            "timeout": 10
+            "timeout": 10,
+            "path_needles": [
+              "knowledge/tree.*\\.md$"
+            ]
           },
           {
             "type": "command",
@@ -253,7 +314,10 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check",
-            "timeout": 10
+            "timeout": 10,
+            "path_needles": [
+              "knowledge/tree.*\\.md$"
+            ]
           },
           {
             "type": "command",
@@ -318,7 +382,10 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check",
-            "timeout": 10
+            "timeout": 10,
+            "path_needles": [
+              "knowledge/tree.*\\.md$"
+            ]
           },
           {
             "type": "command",
@@ -363,7 +430,7 @@
         ]
       },
       {
-        "matcher": "^(?!(Bash|bash)$)",
+        "matcher": "^(?!(Bash|bash|Read|read_file|Edit|MultiEdit|edit_file|Write|write_file|NotebookEdit|Glob|glob|Grep|grep|LS|list_dir|TodoWrite|update_plan|TodoRead|plan_recall|ToolSearch|Skill|use_skill|ScheduleWakeup|schedule_wakeup)$)",
         "hooks": [
           {
             "type": "command",

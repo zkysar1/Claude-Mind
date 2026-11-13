@@ -17,6 +17,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from _bash_helpers import BASH
+
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "core" / "scripts" / "permissions-add.py"
 WORLD = "C:/example/world"
@@ -133,3 +136,26 @@ def test_tracked_settings_json_carries_no_dead_verb_path_rules():
     perms = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]
     for key in ("allow", "deny", "ask"):
         assert dead(perms.get(key) or []) == [], key
+
+
+def test_audit_paths_canonical_allowlist_carries_no_dead_verb_path_rules():
+    """audit-paths.sh audits the same allow list, and its --apply REWRITES
+    permissions.allow to its canonical set. A canonical set holding
+    Write(root/**) or MultiEdit(root/**) re-grows the startup warnings this
+    writer stopped generating, and its dry run reports those dead rules as
+    missing. Read-only: --json exits before anything is written."""
+    if not settings_file(REPO).exists():
+        pytest.skip("no .claude/settings.local.json in this checkout (machine-local)")
+    r = subprocess.run(
+        [BASH, (REPO / "core" / "scripts" / "audit-paths.sh").as_posix(), "--json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+    canonical = json.loads(r.stdout)["canonical"]
+    # Positive control: the project root always yields a path rule.
+    assert any(rule.startswith("Edit(") for rule in canonical), canonical
+    assert dead(canonical) == []

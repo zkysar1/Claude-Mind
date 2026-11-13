@@ -1151,7 +1151,7 @@ then live, so it blocked this gate on every run. The three fields above were ver
    - **Before acting on any flag, run the guard-4715 history check** (`history-list.sh` + `history-field.sh`, per its action_hint): grew ⇒ calibrate; fell or `(dropped)` ⇒ hold.
 2. For flagged patterns: propose specific condition changes
 3. Update `validation_status` based on current stats
-4. Log changes to pattern calibration via `echo '<json>' | bash core/scripts/evolution-log-append.sh`
+4. Log changes to pattern calibration via `echo '{"date":"<today>","event":"pattern_calibration","details":"{signature id}: {condition change} -> validation_status {status}"}' | bash core/scripts/evolution-log-append.sh`
 
 ### Gate Retirement Evaluation (during evolve or weekly)
 Phase 5 of the gate audit/retirement plan — gate-side parallel of Pattern

@@ -35,7 +35,7 @@ own budget plus kill latency.
 WHO STARTS FIRST, AND WHAT IS NOT STARTED (g-115-13278, g-115-13877, g-115-14112). Slowest-first
 alone starved the same tail every run: on a 4-slot box the slow lanes held three slots to the
 deadline and the ~28 quick lanes behind them were never started (control: those 28 lanes
-alone finished in 25 s). Two rules now decide the start. (1) ROTATION: a lane dropped over
+alone finished in 25 s). Three rules decide the start. (1) ROTATION: a lane dropped over
 budget in the runs just before leads group B, most runs in a row first, then the CHEAPEST
 first among the rest (cheapest by what each NEEDS, rule 2). A lane not reached in one run is
 first in line in the next, whatever it needs, and a run where a lane got a slot (executed, or
@@ -76,6 +76,26 @@ a kill ended the streak and changed nothing else, so the lane was started mid-qu
 and killed again (pooled over five logs, in 163 budget-bound runs: dropped-field-audit
 killed 57 times, hand-command-audit 60).
 
+RESERVED START (rule 3, g-115-12860). The lead fixes the ORDER inside group B, not the TIME
+group B is left, and that time kept the three slowest audits dark after their own code was made
+fast: group A had left them 21 to 71 s of the 100 s in the five budget-bound runs read, and rule
+2 refuses a lane that needs 30 to 70 s with 20 s left. Nor can the figure rule 2 reads heal: a
+lane that is NOT STARTED records no `lane_ms`, so a need read off rows from before its code was
+fixed keeps the lane dark until those rows leave the `_ROTATION_ROWS` window. So a lane FLAGGED
+`reserve` in the registry that has been dropped over budget since it last got a slot (counted as
+the rotation counts, `_RESERVE_AFTER`) is RESERVED: it starts at once, beside group A, with the
+whole budget ahead of it, tested against its registry `est_s` alone and not against what the box
+measured. What rule 2 is for still holds (never start a lane the time left cannot cover: at the
+start the time left is the whole budget). A flagged lane that truly needs more than the whole
+budget is the one exception to "never starts here at all" above: it is killed at the deadline
+and read BLIND, which ends its streak, and the next run drops it by its kill window, so it
+alternates a kill and a drop and wants its own cadence with the flag off. A reserved lane takes
+slots as a lead does, from the same `jobs`, so its cost is the census's to read: lanes executed
+per row, quick lanes dropped, kills beside a reserved start. stalled-goal-ratchet reads the
+selector's `blocked[]`, which group A's `--apply` lanes can change: reserved, it may read it a
+few goals before they are cleared, and a count read a few goals high never raises its baseline.
+Whether group B as a whole may start beside group A is NOT decided here (g-115-12792).
+
 OUTPUT IS BOUNDED TOO. One lane (hardcoded-scope-audit) overflowed a 300 KB capture
 cap and came back as unparseable JSON, blinding the whole hand-run. Each lane's stdout
 is read up to `_OUT_CAP` bytes; a truncated JSON lane is BLIND with the cause named, and
@@ -111,7 +131,7 @@ Output (guard-424 fail-loud-on-stderr; guard-614 structured on EVERY exit path):
       [deferrable-battery] N finding / M lanes (mode=apply, completeness=complete, ...)
   --json  -- {checked_at, mode, status, completeness, lanes_registered, budget_s, jobs,
               host, kernel, elapsed_ms, findings, blind, dropped, held, uninterpreted, executed,
-              lanes, witness_failed, sigs, sig_diff, prev_checked_at?, skipped?, error?}
+              reserved, lanes, witness_failed, sigs, sig_diff, prev_checked_at?, skipped?, error?}
 
 `status` and `completeness` stay ORTHOGONAL (guard-4093): `status` is whether anything
 was found; `completeness` is whether every lane that was supposed to run was seen. A lane
@@ -146,6 +166,9 @@ row carries the dropped / blind / held lanes WITH reasons, the executed names, t
   the start rule skips rows that name another host.
 * `start_rule` -- which start rule decided the run (`_START_RULE`). A row without it was
   decided by `est_s` alone; the lane census splits its before/after on this field.
+* `reserved` -- the flagged lanes this run started at once beside group A (rule 3). Their
+  outcome is in `executed`, `blind` or `dropped` like any lane's; this names the ones the start
+  test did NOT measure, so a verdict a reserved lane earned reads apart from one it was given.
 * the CLASSIFIER (classify_shortfall) reads stored data ALONE -- a `precheck-end` row
   plus the newest `deferrable-battery-end` row -- and explains any apply where
   tail_considered > tail_executed and sweeps_dropped == 0 (the 2026-10-07T01:08:22
@@ -202,12 +225,18 @@ _ROTATION_ROWS = 24
 # The share of a lane's own recent finish times that must fit in the window it is given
 # (): with it the lane finished in the window on 9 of its 10 recent runs.
 _NEED_QUANTILE = 0.9
+# A registry lane flagged `reserve` that has been dropped over budget since it last got a slot
+# is RESERVED: it starts at once, beside group A, on its `est_s` alone (; rule 3 of
+# WHO STARTS FIRST in the module docstring). One drop is the same count that makes a lane lead
+# group B, so a flagged lane waits at most one budget-bound run without a slot.
+_RESERVE_AFTER = 1
 # Stamped into every end row, so the rows this start rule decided can be told from the rows
 # an earlier one decided (the census splits its before/after on this field). Bump it when the
 # order or the test changes: `measured-need-1` ordered group B heaviest need first behind the
-# streak lead, `measured-need-2` cheapest need first (); a row with no value
-# predates the field and is from the `est_s`-only rule.
-_START_RULE = "measured-need-2"
+# streak lead, `measured-need-2` cheapest need first (), `measured-need-3` also
+# starts a reserved lane at once beside group A on its `est_s` alone (); a row with
+# no value predates the field and is from the `est_s`-only rule.
+_START_RULE = "measured-need-3"
 # Bytes of one lane's stdout the battery will PARSE. hardcoded-scope-audit's body measured
 # 398 KB here (144 KB in the digest's day, 300 KB overflowed a hand-runner's capture), so
 # the cap sits well above the largest measured lane; a lane over it is BLIND with the cause
@@ -241,6 +270,11 @@ _IDS_SHOWN = 8
 #              recent runs measured (). The need orders group B (cheapest first,
 #              after the rotation)
 #   hold       the lane is registered and named but NOT run; the reason is printed
+#   reserve    group B only: the lane STARTS AT ONCE, beside group A, once it has been dropped
+#              over budget since it last got a slot (`_RESERVE_AFTER`), tested against `est_s`
+#              alone. Its need is more than group A leaves group B, and the measured need that
+#              kept it dark can only be refreshed by a run (). Set it for a lane
+#              measured that way, not by default
 #   covers     tier-table rows this lane accounts for when it is not 1:1 (cadence)
 #
 # est_s PROVENANCE (). Measured 2026-10-28 on one fleet box (its hostname is in that
@@ -264,9 +298,28 @@ _IDS_SHOWN = 8
 # 7.0 s (19), role-multiplier-coverage-audit 7.9 s (21), blocked-signal-resolution-check 4.7 s (24).
 # The figure is a FLOOR for a box with no history: `_lane_needs` raises a lane's need to what its
 # own recent runs on THIS box measured, so a slower box is not trusted to match these.
+#
+# : the three slowest lanes after their own code was fixed, and why est_s stayed.
+# One box (its hostname is in this goal's outcome note; `uname -r` 6.8.0-142-generic, 20 CPUs),
+# 2026-11-10, each lane alone.
+# dropped-field-audit 7.3 s against 57.9 s before (898 files, in-process; an unused whole-tree
+# walk per `.get` call), 17.9 and 20.0 s at load 38-43. displaced-id-audit 23.6 s at load 13
+# against 56.2 and 63.2 s before (its id alternation became a trie), 37.6 s at load 36.
+# stalled-goal-ratchet --dry-run 16.2 s at load 7, 44.0 s at load 43 (92-96% of it is the
+# selector's `blocked` call, unchanged). Four lanes at once, two runs, at load 34-42 -- NOT the
+# 9-14 of : dropped-field-audit 27.3 and 30.0 s, displaced-id-audit 53.0 and 58.8 s,
+# stalled-goal-ratchet 70.1 and 54.3 s, hand-command-audit 17.7 and 16.8 s. est_s did not move:
+# displaced-id-audit already read 7% over its 55 s floor there, and a floor under what a loaded
+# box measures turns a load spike into a deadline kill that `_lane_needs` then keeps as the
+# lane's need. defer-drift-check (group A) no longer runs `selector_skip` probes: 111.7 s before
+# (94.9 of 101.0 profiled seconds in three command probes), 7.2 s after at load 34.
+# The first reading after that code reached the reducer found the three lanes dark anyway
+# ( progress note, block u2): group B was left 21 to 71 s in the five budget-bound
+# runs read, against needs of 30 to 70 s, and the needs the start test read were figures from
+# before the fix. They are flagged `reserve`, which starts them beside group A (rule 3).
 def _lane(name, phase, script, *args, group="B", timeout=120, est_s=3,
           apply_args=(), dry_args=(), apply_only=False, hold=None, covers=None,
-          meter=True):
+          meter=True, reserve=False):
     return {
         "name": name, "phase": phase, "script": script, "args": tuple(args),
         "group": group, "timeout": timeout, "est_s": est_s,
@@ -274,6 +327,7 @@ def _lane(name, phase, script, *args, group="B", timeout=120, est_s=3,
         "apply_only": apply_only, "hold": hold,
         "covers": tuple(covers) if covers else (name,),
         "meter_name": name if meter else None,
+        "reserve": reserve,
     }
 
 
@@ -346,7 +400,7 @@ LANES = (
     _lane("guardrail-pair-audit", "0.5k.10", "guardrail-pair-audit.sh",
           timeout=90, est_s=12),
     _lane("dropped-field-audit", "0.5k.11", "dropped-field-audit.py",
-          timeout=170, est_s=70),
+          timeout=170, est_s=70, reserve=True),
     _lane("unchecked-write-ratchet", "0.5k.12", "unchecked-write-ratchet.sh",
           apply_only=True),
     _lane("tree-last-updated-drift-check", "0.5k.13", "tree-last-updated-drift-check.py",
@@ -357,12 +411,13 @@ LANES = (
           timeout=90, est_s=15),
     _lane("embedded-python-audit", "0.5k.16", "embedded-python-audit.py"),
     _lane("tree-adjudication-scan", "0.5k.17", "tree-adjudication-scan.py"),
-    _lane("displaced-id-audit", "0.5k.18", "displaced-id-audit.py", timeout=90, est_s=55),
+    _lane("displaced-id-audit", "0.5k.18", "displaced-id-audit.py", timeout=90, est_s=55,
+          reserve=True),
     _lane("repo-hygiene-sweep", "0.5k.19", "repo-hygiene-sweep.sh", est_s=60,
           hold="held until g-115-8556 lands (guard-5885); the table Invocation is the "
                "manual path"),
     _lane("stalled-goal-ratchet", "0.5k.20", "stalled-goal-ratchet.sh",
-          timeout=150, est_s=25, dry_args=("--dry-run",)),
+          timeout=150, est_s=25, dry_args=("--dry-run",), reserve=True),
     _lane("domain-term-ratchet", "0.5k.21", "domain-term-ratchet.sh",
           timeout=150, est_s=60, apply_only=True),
     _lane("domain-leak-marker-ratchet", "0.5k.22", "domain-leak-marker-ratchet.sh",
@@ -1020,6 +1075,7 @@ def _persist_battery_end(report, env, errors):
         "host": report.get("host"),
         "kernel": report.get("kernel"),
         "start_rule": _START_RULE,
+        "reserved": report.get("reserved") or [],
         "status": report["status"],
         "completeness": report["completeness"],
         "budget_s": report.get("budget_s"),
@@ -1136,7 +1192,8 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
         "lanes_registered": len(LANES), "budget_s": budget, "jobs": n_jobs,
         "host": platform.node(), "kernel": platform.release(),
         "findings": [], "blind": [], "dropped": [], "held": [], "uninterpreted": [],
-        "executed": [], "lanes": [], "witness_failed": [], "sigs": {}, "sig_diff": None,
+        "executed": [], "reserved": [], "lanes": [], "witness_failed": [], "sigs": {},
+        "sig_diff": None,
     }
     if _is_worker_body(env):
         report["skipped"] = ("worker Body — the deferrable tier is reducer-side (its apply "
@@ -1186,6 +1243,15 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
     group_b = sorted((l for l in to_run if l["group"] == "B"),
                      key=lambda l: (-streaks.get(l["name"], 0),
                                     _start_need(l, needs.get(l["name"]))[0]))
+    # RESERVED (): a flagged group B lane that has been dropped over budget since it
+    # last got a slot starts NOW, beside group A, tested against its registry `est_s` alone (no
+    # measured need is passed for it below). `group_b` is already in lead order, so `reserved`
+    # keeps it.
+    reserved = [l for l in group_b
+                if l["reserve"] and streaks.get(l["name"], 0) >= _RESERVE_AFTER]
+    reserved_names = {l["name"] for l in reserved}
+    queued = [l for l in group_b if l["name"] not in reserved_names]
+    report["reserved"] = [l["name"] for l in reserved]
 
     def _record(lane, res):
         row = {"name": lane["name"], "state": res["state"]}
@@ -1242,22 +1308,27 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
             report["uninterpreted"].append({"name": lane["name"], "phase": lane["phase"],
                                             "sig": verdict["sig"]})
 
-    for lane in group_a:
-        _record(lane, _exec_lane(lane, runner, apply, deadline, clock,
-                                 needs.get(lane["name"])))
-    if group_b:
-        with _cf.ThreadPoolExecutor(max_workers=n_jobs) as pool:
-            futures = {pool.submit(_exec_lane, l, runner, apply, deadline, clock,
-                                   needs.get(l["name"])): l
-                       for l in group_b}
-            for fut in _cf.as_completed(futures):
-                lane = futures[fut]
-                try:
-                    res = fut.result()
-                except Exception as exc:  # a crashed worker thread is a BLIND lane
-                    res = {"state": "ran", "rc": None, "out": "", "stderr": "",
-                           "err": f"{lane['script']}: worker raised {exc}", "ms": 0}
-                _record(lane, res)
+    with _cf.ThreadPoolExecutor(max_workers=n_jobs) as pool:
+        # The reserved lanes go into the pool FIRST, before group A runs on this thread, so
+        # they start with the whole budget ahead of them. `measured=None`: the registry floor is
+        # their whole start test, because the measured need is the figure that kept them dark
+        # and only a run can refresh it. They share the same `n_jobs` slots as every lead does.
+        futures = {pool.submit(_exec_lane, l, runner, apply, deadline, clock, None): l
+                   for l in reserved}
+        for lane in group_a:
+            _record(lane, _exec_lane(lane, runner, apply, deadline, clock,
+                                     needs.get(lane["name"])))
+        futures.update({pool.submit(_exec_lane, l, runner, apply, deadline, clock,
+                                    needs.get(l["name"])): l
+                        for l in queued})
+        for fut in _cf.as_completed(futures):
+            lane = futures[fut]
+            try:
+                res = fut.result()
+            except Exception as exc:  # a crashed worker thread is a BLIND lane
+                res = {"state": "ran", "rc": None, "out": "", "stderr": "",
+                       "err": f"{lane['script']}: worker raised {exc}", "ms": 0}
+            _record(lane, res)
 
     # Verify the loop by ATTEMPTED count against the registry, never by failure count: a
     # lane whose command ate the loop's stdin once left a summary that looked complete.

@@ -92,6 +92,14 @@ reported it fired).
                    → file/raise the scorer-fix goal; do NOT hand-reorder
                    around it every sprint (the scorer-sovereignty gate's own
                    message: tune the scorer, don't route around it)
+   JOINS A VERDICT MUST SURVIVE before it is posted, and every delegate
+   brief carries them (a delegate verdict that skipped one was refuted by
+   the store, rb-13168): EXECUTABLE =
+   status pending AND absent from `goal-selector.sh blocked` AND not a
+   recurring goal that is not yet due, so a precondition-held goal is
+   neither invisible nor exhausted (guard-6723); a CLOSING SET = the
+   aspiration's closing_set joined to archived_census.evicted_ids, so an
+   id missing from the active read is evicted, not open (guard-4024).
 ```
 
 ## Phase 3: Hygiene Lanes (bounded, analysis only — no writes yet)
@@ -128,6 +136,9 @@ L3 PRIORITY: mismatch-detector flags + directive alignment + severity
    inversions (silent-data-loss defects at LOW, tail-work at HIGH). Metric
    honesty per guard-2829: EXCLUDE single-goal cross-world import wrappers
    from any completion-ratio evidence.
+   Read the goal's progress_note before raising a severity on its title: a
+   title can overstate the defect (g-353-04 firing 22: "silently drops" was
+   a refused duplicate in a test).
 
 L4 RECURRING HEALTH: overdue-by list from Phase 1. A stopped recurring has
    TWO distinct causes needing OPPOSITE fixes (guard-2004): cadence fiction
@@ -140,6 +151,9 @@ L4 RECURRING HEALTH: overdue-by list from Phase 1. A stopped recurring has
    by archive-sweep; measured 2026-11-09: 8 records across all five agents
    against achievedCount 64, newest 76 days behind lastAchievedAt). A
    delegate brief for this lane names those goal fields as its evidence.
+   Before proposing an Unblock for a wedge, run aspirations-query.sh
+   --title-contains on the goal id: one may exist already, even completed
+   with outcome NOT MET (a delegate's "no Unblock" was wrong that way).
    Before any widen, apply the guard-4035 sign test (declared vs the average
    gap) and rule out what mimics fiction: STARVATION (a goal buried in its
    routed agent's selector shows the starved rate, rb-12375; a rank alone
@@ -153,11 +167,15 @@ L5 RECLAIM ROUTED WORK (.claude/rules/reclaim-routed-work.md — both axes:
    premise AND rule):
    Q: pending-questions — answer with evidence where possible; an answered
       question is TERMINAL, never batch-close without evidence per question.
+      OPEN means a status other than resolved or superseded; superseded rows
+      were migrated to goals, so a close proposal against one is moot.
    P: participants:[...user] goals — capability checklist per
       capability-before-user.md; drop the user leg ONLY on a verified agent
       path; NEVER auto-drop on a fuzzy/prose match (under-match; removing
       the human is the irreversible direction). Record user_leg_scope on
-      keeps.
+      keeps. A token in VALID_USER_LEG_SCOPES is not thereby a valid routing
+      reason: read the standing-grant table first (a grant can retire a token
+      for a whole class of yes/no decisions).
    B: deferred/blocked — re-derive, don't re-read; a well-written
       defer_reason is not evidence it is still correct.
 

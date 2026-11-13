@@ -536,6 +536,39 @@ def _query_goals(field, value, timeout=20):
     return rows if isinstance(rows, list) else None
 
 
+#: How long each ask of the claim store may take in the awaiting-runner valve's
+#: `--claim-held` check: the first is `_query_goals`'s own bound, the second is shorter
+#: on purpose. A first read has run past 20 s and the same call answered in 0.32 s and
+#: 0.10 s right after (; a cold daemon is the plausible reason, inferred and
+#: not verified), so the second ask only has to find a store that has since warmed. It
+#: must not multiply the cost of a store that is down: stop-hook.sh is cancelled at 60 s
+#: (.claude/settings.json), a cancelled hook's BLOCK never lands, and when the valve
+#: fails the BLOCK path's worker fence (loop-exhaustion-fence.sh) asks this store once
+#: more at `_query_goals`'s 20 s. 20 + 10 + 20 = 50 s of the 60, pinned by
+#: test_the_asks_fit_inside_the_stop_hook_timeout.
+CLAIM_HELD_ASK_TIMEOUTS = (20, 10)
+
+
+def query_claim_rows(sid):
+    """Rows of `claimed_by_sid == sid`, asking again when an ask gets no answer.
+
+    None only when every ask went unanswered (timeout, non-zero rc, non-JSON), which
+    `claim_held` reads as unreadable, so the valve fails closed and the BLOCK stands.
+    An empty list is an ANSWER (nobody holds a claim) and is returned at once. Each
+    unanswered ask leaves a timestamped line on stderr, which stop-hook.sh appends to
+    its log, so a rescued cold read is a countable row and not an inference from the
+    absence of a BLOCK (g-115-14646).
+    """
+    for ask, timeout in enumerate(CLAIM_HELD_ASK_TIMEOUTS, 1):
+        rows = _query_goals("claimed_by_sid", sid, timeout=timeout)
+        if rows is not None:
+            return rows
+        print("%s claim-held: ask %d of %d for sid=%s got no answer" % (
+            datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), ask,
+            len(CLAIM_HELD_ASK_TIMEOUTS), sid), file=sys.stderr)
+    return None
+
+
 def evaluate_worker(sid, log_path, *, query=_query_goals, now=None, **thresholds):
     """Read both stores and decide. The claim is checked first, so a Body that
     holds one never pays for the second query or the log read."""
@@ -579,7 +612,8 @@ def main(argv=None):
     # stop-hook.sh's worker-net awaiting-runner valve () asks ONE
     # question of the claim store: does --sid hold a live claim. Exit 0 only on a
     # positive answer; False, None (unreadable) and a missing --sid all exit 1, so
-    # a store that cannot answer leaves the net's BLOCK standing.
+    # a store that cannot answer leaves the net's BLOCK standing. A read that gets no
+    # answer is asked once more first (query_claim_rows, ).
     p.add_argument("--claim-held", action="store_true")
     p.add_argument("--budget-zone", default=None)
     p.add_argument(
@@ -600,7 +634,7 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     if args.claim_held:
-        held = claim_held(_query_goals("claimed_by_sid", args.sid), args.sid) if args.sid else None
+        held = claim_held(query_claim_rows(args.sid), args.sid) if args.sid else None
         print(json.dumps({"claim_held": held}))
         return 0 if held else 1
 

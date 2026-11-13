@@ -489,10 +489,13 @@ for _ASR in "$(_agents_root)"/*; do
         # caller's `touch -c` does not help either — it refreshes only its OWN
         # binding, never a co-resident partner's.
         #
-        # Test the NEWEST FILE anywhere in the per-session dir instead. The dir is
-        # the L1-sanctioned scratch home, so a session doing anything keeps a file
-        # fresh, in EVERY mode — a per-session signal, not a per-agent one, and
+        # Test the NEWEST FILE anywhere in the per-session dir instead. The
+        # tool-call hooks write into it in EVERY mode: heartbeat-tick.sh touches
+        # body-heartbeat on each tool call (a closed Body skips it), and the Read
+        # recorder appends body-context-reads.txt. So a session doing anything
+        # keeps a file fresh — a per-session signal, not a per-agent one, and
         # purely local (no network read; the IRREDUCIBLY LOCAL annotation holds).
+        # Scratch moved to temp/scratch/<SID>/ and is not part of this signal.
         #
         # `-type f` IS LOAD-BEARING: a directory's mtime is refreshed by entry
         # create/delete (and by mkdir at fixture-setup time), so matching the dir

@@ -1,5 +1,6 @@
 ---
-description: "After any infrastructure interaction check error alerts, never trust superficial success; fix inline first, else file a CREATE_BLOCKER."
+description: "After a deploy or a remote or production service call, check its error alerts; fix inline, else CREATE_BLOCKER."
+alwaysApply: true
 ---
 
 # Error Response Imperative

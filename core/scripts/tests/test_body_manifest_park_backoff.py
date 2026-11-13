@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -145,3 +146,106 @@ def test_park_due_cli_contract(monkeypatch, capsys):
     assert bm.main(["park-due", "--sid", SID, "--agent", AGENT]) == 0
     out = capsys.readouterr().out.strip().splitlines()
     assert out[0] == "due" and out[-1] == "0"
+
+
+# --- the stall-park cause () ---------------------------------------
+# The loop-exhaustion fence parks a Body that holds NO claim while supply exists. On the
+# generic orbit (1h, 2h, 4h; built for an absent reducer or absent supply) 15 such parks
+# measured 0.94 to 4.30 h on the board (median 2.50 h). A park that records the stall
+# cause re-polls at the worker net's own wake cadence instead.
+
+def _stall_parked(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr(bm, "_meta_tier_ready", lambda: True)
+    pr = _project(tmp_path)
+    bm.write_manifest(SID, AGENT, project_root=pr, role="worker")
+    assert bm.park_body(SID, AGENT, project_root=pr, cause=bm.STALL_CAUSE) == "parked"
+    return pr
+
+
+def test_stall_cause_starts_the_orbit_at_ten_minutes_and_doubles_to_the_cap(monkeypatch):
+    for var in ("PARK_BACKOFF_BASE_SECONDS", "PARK_BACKOFF_MAX_SECONDS",
+                "PARK_STALL_REPOLL_SECONDS"):
+        monkeypatch.delenv(var, raising=False)
+    assert [bm.park_backoff_seconds(n, bm.STALL_CAUSE) for n in (0, 1, 2, 3, 4, 5, 6, 9)] == [
+        600, 600, 1200, 2400, 4800, 9600, 14400, 14400]
+    # no cause, and every other cause, keep the base schedule
+    for cause in (None, bm.REDUCER_GONE_CAUSE, bm.META_NOT_READY_CAUSE):
+        assert [bm.park_backoff_seconds(n, cause) for n in (1, 2, 3, 9)] == [
+            3600, 7200, 14400, 14400], cause
+    monkeypatch.setenv("PARK_STALL_REPOLL_SECONDS", "30")
+    assert bm.park_backoff_seconds(1, bm.STALL_CAUSE) == 30
+    assert bm.park_backoff_seconds(1) == 3600, "the stall override moves only the stall schedule"
+    monkeypatch.setenv("PARK_STALL_REPOLL_SECONDS", "junk")
+    assert bm.park_backoff_seconds(1, bm.STALL_CAUSE) == bm.STALL_REPOLL_SECONDS
+
+
+def test_a_stall_park_is_due_in_ten_minutes_where_a_plain_park_waits_an_hour(tmp_path, monkeypatch):
+    pr = _stall_parked(tmp_path, monkeypatch)
+    d = bm.read_manifest(SID, AGENT, project_root=pr)
+    assert d["park_cause"] == bm.STALL_CAUSE and int(d["park_count"]) == 1
+    due, remaining = bm.park_due(SID, AGENT, project_root=pr)
+    assert due is False and 540 < remaining <= 600, remaining
+    plain = _parked(tmp_path / "plain")
+    assert 3500 < bm.park_due(SID, AGENT, project_root=plain)[1] <= 3600
+
+
+def test_a_re_park_replaces_the_stall_cause_and_the_orbit_follows_the_cause(tmp_path, monkeypatch):
+    """The park command on an ALREADY-parked manifest rewrites the cause (the 2026-11-07
+    zc-12 Body ran `park --cause reducer-gone` on its fence park and the next park-due
+    called it a reducer-gone park). Pinned here as the design: the stall ends when the
+    Body re-polls and finds no reducer or no work, and the orbit is read from the cause
+    stamped LAST, with park_count carrying across."""
+    pr = _stall_parked(tmp_path, monkeypatch)
+
+    def state():
+        d = bm.read_manifest(SID, AGENT, project_root=pr)
+        return d.get("park_cause"), int(d["park_count"]), bm.park_due(SID, AGENT, project_root=pr)[1]
+
+    # the fence parking the same Body again keeps the cause and doubles the interval
+    assert bm.park_body(SID, AGENT, project_root=pr, cause=bm.STALL_CAUSE) == "already-parked"
+    cause, count, remaining = state()
+    assert (cause, count) == (bm.STALL_CAUSE, 2) and 1100 < remaining <= 1200, remaining
+    # Phase 0.5's park (the reducer is gone) replaces it, and the base orbit applies
+    assert bm.park_body(SID, AGENT, project_root=pr, cause=bm.REDUCER_GONE_CAUSE) == "already-parked"
+    cause, count, remaining = state()
+    assert (cause, count) == (bm.REDUCER_GONE_CAUSE, 3) and 14000 < remaining <= 14400, remaining
+    # Phase 1's park (no work) drops it
+    assert bm.park_body(SID, AGENT, project_root=pr) == "already-parked"
+    cause, count, remaining = state()
+    assert (cause, count) == (None, 4) and 14000 < remaining <= 14400, remaining
+    # and a resume clears it with the rest of the park's stamps
+    assert bm.resume_body(SID, AGENT, project_root=pr) == "resumed"
+    assert "park_cause" not in bm.read_manifest(SID, AGENT, project_root=pr)
+
+
+def test_a_stall_park_never_reads_the_reducer_claim_on_a_not_due_wake(tmp_path, monkeypatch):
+    """Only the reducer-gone cause reads the claim (): a stall-park sits beside a
+    live reducer, where the same read would fire at once and loop."""
+    pr = _stall_parked(tmp_path, monkeypatch)
+    # RECORD the call, never raise from the stub: park_due swallows an exception from the
+    # probe (the schedule must stand), so a raising stub passes against the broken code.
+    calls = []
+    monkeypatch.setattr(bm, "_probe_rejoin", lambda *a, **k: calls.append(a) or (False, None))
+    due, remaining = bm.park_due(SID, AGENT, project_root=pr)
+    assert due is False and 0 < remaining <= 600
+    assert calls == [], "a stall-park must not probe the reducer claim"
+
+
+def test_the_stall_repoll_is_the_worker_nets_own_wake_cadence():
+    """The 600 s is not a free number: it is the cadence deadman-directive.sh arms for every
+    live worker Body, so a stall-parked Body wakes no oftener than a live one."""
+    src = (SCRIPTS / "deadman-directive.sh").read_text(encoding="utf-8")
+    m = re.search(r"^DELAY=(\d+)", src, re.MULTILINE)
+    assert m, "deadman-directive.sh no longer declares DELAY=<seconds>"
+    assert int(m.group(1)) == bm.STALL_REPOLL_SECONDS
+
+
+def test_the_park_cli_passes_the_stall_cause(monkeypatch):
+    seen = {}
+
+    def fake_park(sid, agent, project_root=None, supply_seen=False, cause=None):
+        seen["cause"] = cause
+        return "parked"
+    monkeypatch.setattr(bm, "park_body", fake_park)
+    assert bm.main(["park", "--sid", SID, "--agent", AGENT, "--cause", bm.STALL_CAUSE]) == 0
+    assert seen["cause"] == bm.STALL_CAUSE

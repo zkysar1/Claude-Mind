@@ -219,8 +219,12 @@ def _journal_validate(ctx, rec, *, skip_id: bool = False) -> None:
 
     if not skip_id:
         if not isinstance(rec["session"], int) or rec["session"] < 1:
+            # : the bare refusal named the rule and no way out, and the 2 fresh-world writes of session 0
+            # in  were never re-sent under another number. Name the number to send.
             raise ValueError(
-                f"Invalid session: {rec['session']} (must be a positive integer)")
+                f"Invalid session: {rec['session']} (must be a positive integer). A world's first session is 1: "
+                "send the current session's number, or 1 when the world has no session yet, in this record "
+                "and in any journal-merge call for it")
 
     if not _JOURNAL_DATE_RE.match(rec["date"]):
         raise ValueError(f"Invalid date format: {rec['date']} (expected YYYY-MM-DD)")

@@ -105,7 +105,8 @@ the feed with `gh api repos/<owner>/<staging-repo>/contents/RELEASES.json -H 'Ac
 application/vnd.github.raw' > <file>` and cut with `RELEASE_SEED_URL=file://<abs file>
 release.sh ...`; never `--force-release` (g-115-12793 met the same 404). (3) After the push,
 require `git merge-base --is-ancestor vX.Y.Z origin/main` rc 0 and the peeled remote tag
-(`git ls-remote origin 'refs/tags/vX.Y.Z^{}'`) equal to remote `refs/heads/main`.
+(`git ls-remote origin 'refs/tags/vX.Y.Z^{}'`) equal to remote `refs/heads/main` (under the tested-ref
+cut below: equal to the local release commit, with main past it).
 
 **Before the cut, run the deployment shape (g-358-244).** The dev suite is green where a
 downstream deployment is red: tests read the dev world's goal ids, capability catalog and agent
@@ -168,10 +169,24 @@ Run `git diff --name-only <tested-sha>..origin/main` before deciding anything. D
 (`agents/<name>/` dirs, readings ledgers such as `world/readings/strategic-scan-readings.md`): merge
 and cut on the tested result (v2.12.101: 11 files, ten agent-data files and that one ledger). Any
 framework code in the gap (`core/scripts`, `mind_api`, `.claude`, other `core/config` files): re-run
-at least the files it touches, never a silent cut. The cut commit is the tested ref plus that gap
-plus the release commit; say so in the release summary. (The v2.12.101 cut stopped a 40-minute run
-at 95% and restarted it after the gap grew; this classification is the step that decides whether
-a restart is owed.)
+at least the files it touches, or cut at the tested ref (next paragraph), never a silent cut. The cut
+commit is the tested ref plus that gap plus the release commit; say so in the release summary. (The
+v2.12.101 cut stopped a 40-minute run at 95% and restarted it after the gap grew; this classification
+is the step that decides whether a restart is owed.)
+
+**When the gap is framework code and the fleet keeps landing, cut at the tested ref (v2.12.115, 2026-11-11).**
+origin/main went 489 commits (38 framework files) past the tested ref in 1.5 h; the gap's scoped selection
+was 181 files, 3 to 4 hours on that box, by which time more had landed, so the merge-then-rerun loop does
+not converge (guard-5631). Cut `release.sh` at the tested ref, merge origin/main AFTER the release commit
+(`--no-ff`, the fleet's ordinary shape), and push both with `git push --atomic origin main vX.Y.Z`; read
+back `merge-base --is-ancestor vX.Y.Z origin/main` rc 0 and the peeled remote tag equal to the release
+commit. The hop's HEAD==tag and clean-tree checks read the worktree pinned at the tag (Phase 3), so main
+past the release commit leaves them satisfied (measured at the v2.12.115 hop). The gap rides the next
+release, and the release summary says so with its size. Fold a gap commit into the cut only when it
+protects the release's own hop or recipe output (rb-1466: a `.gitignore` rule the hop's clean-tree check
+needs). Run seed-preflight at the tested tree first: its one external-store check (forged-skill tagging,
+guard-5583) reports a registry entry the tree lacks as a WARN since 08e45d34a7, not a refusal, so read the
+WARN for the skill it names.
 
 **The scoped selection cannot see a repo-census test, so run the rest of the population before the cut (v2.12.114, 2026-11-07).**
 `run-scoped-suite.sh --since <tag>` selects a test only when the test names a changed file, and it drops `.md` and
@@ -191,6 +206,23 @@ three pytest-invisible files red at both). Two traps: a `deployment-shaped-run.p
 `.sh` hands pytest no file argument, so pytest runs the whole testpath set (name one pytest file present at both refs
 beside them); and `pkill -f <name>` matches the shell command line that carries the name (kill by PID).
 
+**On a loaded Windows box a whole-population shaped run is a ten-hour job, and four harness traps read as test
+results (v2.12.115, 2026-11-10/11).** Measured on one 4-core box pinned at 100% by a peer session: core legs of
+about 230 files took 3 to 8 hours each, against the 12 minutes above on a Linux container. (1) Pass
+`-o faulthandler_timeout=3600` and a harness `--timeout` well above the leg's runtime from the first leg. Two
+of ten legs lost their whole junit to the 600 s default (a real plant inside `test_live_plant_round_trip.py`;
+180 bash launches inside one test of `test_self_assess_and_decide.py`): pytest killed by its faulthandler
+writes no junit, so the leg reads rc 2, no verdict, not reds. (2) Three runner defects, shared by both arms of
+an A/B, so the differential holds while the absolute red counts carry harness reds: the husk conf holds
+backslash paths and the husk has no `temp/` (g-115-14786); an interrupted collection reads as vacuous PASSes
+from the invisible runner and a module-level skip as a vacuous RED (g-115-12476); `stop_daemons()` reads
+`/proc` and stops nothing, so before removing a leg worktree match leftover `mind_api.src` processes by CWD as
+well as by command line (g-115-14797, rb-7489). (3) Take the pytest-invisible population from
+`run-invisible-suites.sh --list`, never a `*.sh` glob: the two runners in the glob made `--files` refuse a
+whole leg, 8 NO-VERDICTs beside a green CONTROL. (4) When a rehearsal init needs a daemon, give `RUNTIME_DIR`
+and `RT_DIR` to the init only, never to pytest: a lifecycle test read the inherited dir's live pid as its own
+and superseded that daemon.
+
 **Rehearse the plant's confidentiality scan before the release number is spent (v2.12.108, 2026-11-02).**
 The scan is `seed-transplant.sh` Step 12.4 and it runs only under `--commit`, after the cut and the push,
 so a finding refuses the hop with the version already immutable on origin: v2.12.108 stopped at exit 12 on
@@ -205,11 +237,13 @@ fixture, and a look-alike-domain string. The allowlist is documentation domains 
 `.example`, `.invalid`, `example.com`, `.org` and `.net` under `example`) with no in-file exemption: split the
 literal into adjacent string pieces or build it from fragments, AST-compare the file's string constants
 against HEAD (no value may change), and never spell the shape out in a comment or doc line that ships
-(that line is a finding itself). If origin moves between the tag and the push, do not merge on top of the
-tag (the hop asserts HEAD==tag, and the tag must stay at main's tip): `agents/` paths alone leave the planted
-tree unchanged, but a framework path means dropping the unpushed cut (`git tag -d`, reset to the pre-cut
-merge), merging, re-running the gap's files in the shape and the rehearsal, and cutting again (one such
-commit landed five minutes after the first v2.12.109 cut).
+(that line is a finding itself). If origin moves between the tag and the push, merge it past the release
+commit and push both atomically, as in the tested-ref cut above: the hop's HEAD==tag check reads the worktree
+pinned at the tag, so main past the release commit leaves it satisfied (v2.12.115). The merge does not put the
+gap in the tag: `agents/` paths alone leave the planted tree unchanged, and a framework path rides the next
+release unless you drop the unpushed cut (`git tag -d`, reset to the pre-cut merge), merge, re-run the gap's
+files in the shape and the rehearsal, and cut again (one such commit landed five minutes after the first
+v2.12.109 cut).
 
 **Run the plant's added test files on the same rehearsed tree (v2.12.111, 2026-11-03).** The rehearsal is
 the plant minus the release commit, so Phase 5 item 8's "Run every test file the plant ADDS" belongs here:
@@ -218,7 +252,10 @@ the three testpaths (64 at v2.12.110 and v2.12.111; the transplant sits untracke
 Run them once per rehearsal tree, per test tree, after a fail-loud init, because the run leaves runtime
 state behind. A red found after the cut costs a version number: v2.12.109 and v2.12.110 each reached the
 hop with new-file reds that nothing had run, and v2.12.111 was cut only after this run read 2898 tests,
-0 red (2886 passed, 12 skipped).
+0 red (2886 passed, 12 skipped). Run the release's MODIFIED test files there too: the shaped run reads dev
+text and the added-file run reads only new files, so a test whose string anchors on a goal id that the seed
+strips from its subject's comments (G13) is red only at the plant. The v2.12.115 rehearsal found it in 12
+tests of one new file and in 6 of two older ones, all fixed before the cut (guard-7889).
 
 ### Who cuts, and WHEN (g-373-82, decided 2026-09-15 — this was previously unowned)
 
@@ -609,7 +646,12 @@ Run every item; each is a one-liner and each has caught a real defect:
      functional content differs between the tag and the planted tree (AST equality
      for `.py`, comment-stripped lines for the rest; a test file the plant ADDS has
      nothing to differ from and is run separately: see the new-file bullet below), normalize the two systematic
-     transforms (`MIND_` to `MIND_`, goal-id strip), and run what still differs at
+     transforms (`MIND_` to `MIND_`, goal-id strip) with the seed's own rule code
+     (`_seed_transforms.apply_global_regex` over the manifest's G2 and G13 dicts), never a
+     blanket regex: G13 treats a `#`-led line inside a fixture string as a comment, so the
+     strip can change what a test feeds its subject, and a blanket normalization calls that
+     file identical (v2.12.114: `test_close_stamps_one_write.py`, the one file where the
+     strip changed code). Run what still differs at
      the tag worktree and at an isolated clone of the dest at the plant commit
      (`STORAGE_BACKEND=local`, `-m "not daemon_integration"`, `MIND_*` mirrored from
      the `MIND_*` env), about 15 minutes wall clock. Diff the failing ids, then run

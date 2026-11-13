@@ -26,6 +26,7 @@ guard-1742). ``_drive`` builds its root at ``<tmp>/hookroot`` before calling
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import pathlib
@@ -38,6 +39,7 @@ import yaml
 SCRIPTS = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
+import hook_registry  # noqa: E402
 import loop_exhaustion_fence as lef  # noqa: E402
 from test_stop_hook_in_flight_integration import (  # noqa: E402
     AGENT,
@@ -297,7 +299,10 @@ def test_claim_held_flag_exits_zero_only_on_a_held_claim(monkeypatch, capsys, ro
                         lambda field, value, timeout=20: calls.append((field, value)) or rows)
     assert lef.main(["--claim-held", "--sid", BODY_SID]) == rc
     assert json.loads(capsys.readouterr().out) == {"claim_held": verdict}
-    assert calls == [("claimed_by_sid", BODY_SID)], "the flag must ask the claim store once, by sid"
+    # An answer (even `[]`) is asked for once; only a read that got NO answer is asked
+    # for again (), so an unreadable store costs exactly two asks.
+    asks = 2 if rows is None else 1
+    assert calls == [("claimed_by_sid", BODY_SID)] * asks, "the flag must ask the claim store by sid"
 
 
 def test_claim_held_flag_without_a_sid_asks_nothing_and_fails_closed(monkeypatch, capsys):
@@ -305,3 +310,156 @@ def test_claim_held_flag_without_a_sid_asks_nothing_and_fails_closed(monkeypatch
                         lambda *a, **k: pytest.fail("queried the claim store with no sid"))
     assert lef.main(["--claim-held", "--sid", ""]) == 1
     assert json.loads(capsys.readouterr().out) == {"claim_held": None}
+
+
+# ── the second ask: a cold first read is an unanswered ask, not "no claim" () ──
+#
+# A first read of the claim store can run past the ask's bound (observed in :
+# 20.07 s, then 0.32 s and 0.10 s for the same call; a cold daemon is the plausible
+# reason, inferred and not verified). That one timeout read as "unreadable", the valve
+# failed closed, and a Body waiting behind a registered runner was BLOCKed. An
+# unanswered ask is now asked once more.
+
+HELD_ROWS = [{"claimed_by_sid": BODY_SID, "status": "in-progress"}]
+HELD_JSON = json.dumps([{"id": "g-1", "claimed_by_sid": BODY_SID, "status": "in-progress"}])
+#: Seconds of the Stop hook's timeout kept for its own work outside the claim reads. The
+#: valve is preceded by a handful of local process starts and no daemon read: the whole
+#: hook ran in 0.3-0.5 s in this harness with instant claim reads (alpha, 2026-11-10),
+#: so 5 s leaves ten times that for a real world's larger state.
+STOP_HOOK_STARTUP_MARGIN = 5
+
+
+def _ask_log(monkeypatch, answers):
+    """Stand in for `_query_goals`: each ask gets the next of `answers` and is logged as
+    (field, value, timeout). An ask beyond `answers` fails the test, so "no third ask"
+    and "no needless second ask" are pinned rather than assumed."""
+    asks = []
+
+    def fake(field, value, timeout=20):
+        asks.append((field, value, timeout))
+        if len(asks) > len(answers):
+            pytest.fail(f"the claim store was asked {len(asks)} times; this case allows {len(answers)}")
+        return answers[len(asks) - 1]
+
+    monkeypatch.setattr(lef, "_query_goals", fake)
+    return asks
+
+
+@pytest.mark.parametrize("answers,rows", [
+    ([HELD_ROWS], HELD_ROWS),
+    ([[]], []),
+    ([None, HELD_ROWS], HELD_ROWS),
+    ([None, []], []),
+    ([None, None], None),
+], ids=["warm", "empty-is-an-answer", "cold-then-held", "cold-then-nobody", "cold-twice"])
+def test_query_claim_rows_asks_again_only_when_the_ask_is_unanswered(monkeypatch, answers, rows):
+    asks = _ask_log(monkeypatch, answers)
+    assert lef.query_claim_rows(BODY_SID) == rows
+    assert len(asks) == len(answers)
+    assert {(field, value) for field, value, _t in asks} == {("claimed_by_sid", BODY_SID)}
+    assert [t for _f, _v, t in asks] == list(lef.CLAIM_HELD_ASK_TIMEOUTS)[:len(asks)], (
+        "every ask must carry its own bound, the retry's shorter than the first's")
+
+
+def test_claim_held_flag_rescues_a_cold_first_ask_and_says_so(monkeypatch, capsys):
+    """The flag exits 0 on the second ask's answer, and the unanswered first ask is
+    left in the hook log (stderr), so the rescue is a countable row and not an
+    inference from the absence of a BLOCK."""
+    asks = _ask_log(monkeypatch, [None, HELD_ROWS])
+    assert lef.main(["--claim-held", "--sid", BODY_SID]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"claim_held": True}
+    assert len(asks) == 2
+    assert f"claim-held: ask 1 of 2 for sid={BODY_SID} got no answer" in captured.err
+
+
+def test_the_asks_fit_inside_the_stop_hook_timeout():
+    """A Stop hook that outlives its timeout is cancelled, and its BLOCK never lands.
+    When the valve fails, the BLOCK path's worker fence (loop-exhaustion-fence.sh) asks
+    the same store once more at `_query_goals`'s own bound, so on a store that never
+    answers the worst case is every valve ask running out its bound PLUS that one, with
+    no sleep between them. That sum and the hook's startup work must stay under the
+    configured timeout. Raising any of the numbers fails here instead of at a turn-end
+    nobody is watching."""
+    settings = hook_registry.effective_settings(json.loads(
+        (SCRIPTS.parents[1] / ".claude" / "settings.json").read_text(encoding="utf-8")))
+    timeouts = [h["timeout"] for group in settings["hooks"]["Stop"] for h in group["hooks"]
+                if "stop-hook.sh" in h.get("command", "") and "timeout" in h]
+    if not timeouts:
+        pytest.skip("this deployment sets no timeout on its stop-hook.sh entry")
+    fence_ask = inspect.signature(lef._query_goals).parameters["timeout"].default
+    worst = sum(lef.CLAIM_HELD_ASK_TIMEOUTS) + fence_ask
+    assert worst <= min(timeouts) - STOP_HOOK_STARTUP_MARGIN, (
+        f"valve asks {lef.CLAIM_HELD_ASK_TIMEOUTS} + the worker fence's {fence_ask} s = {worst} s "
+        f"leaves under {STOP_HOOK_STARTUP_MARGIN} s of the Stop hook's {min(timeouts)} s timeout")
+
+
+def _claim_store(tmp_path, *, cold_asks, then):
+    """A root_edit that replaces aspirations-query.sh with a stand-in whose first
+    `cold_asks` claimed_by_sid reads fail the way a daemon that has not warmed does
+    (nothing on stdout, rc 1) and whose later reads print `then`. Returns that edit and
+    the file that gains one line per claimed_by_sid read, so a test can say how many
+    asks the valve made."""
+    asks = tmp_path / "claim-asks"
+    stub = ("#!/usr/bin/env bash\n"
+            'if [ "$1" = "--goal-field" ] && [ "$2" = "claimed_by_sid" ]; then\n'
+            f'  echo ask >> "{asks}"\n'
+            f'  if [ "$(wc -l < "{asks}")" -le {cold_asks} ]; then echo "daemon not ready" >&2; exit 1; fi\n'
+            f"  printf '%s\\n' '{then}'\n"
+            "else\n"
+            "  printf '[]\\n'\n"
+            "fi\n")
+
+    def stand_in(root):
+        (root / "core" / "scripts" / "aspirations-query.sh").write_text(stub, encoding="utf-8")
+
+    return stand_in, asks
+
+
+def _ask_count(asks) -> int:
+    return len(asks.read_text(encoding="utf-8").splitlines()) if asks.exists() else 0
+
+
+def _unanswered(root) -> int:
+    """How many asks the VALVE made that got no answer, counted from the note each one
+    leaves in the hook log. The stand-in's own count cannot say: when the valve fails,
+    the BLOCK path's worker fence reads the same store once more."""
+    return _hook_log(root).count("claim-held: ask ")
+
+
+def test_a_cold_first_claim_read_does_not_block_a_legitimate_wait(tmp_path):
+    """OUTCOME 1. The first read gets no answer, the second answers that the claim is
+    held, and the claim holder behind a registered wait is ALLOWed. Before the second
+    ask the one unanswered read fell through to the BLOCK."""
+    stand_in, asks = _claim_store(tmp_path, cold_asks=1, then=HELD_JSON)
+    proc, root = _run(tmp_path, [_job()], root_edit=stand_in)
+    _assert_allowed(proc, root)
+    assert _ask_count(asks) == 2, "expected the cold ask and exactly one more"
+    assert f"claim-held: ask 1 of 2 for sid={BODY_SID} got no answer" in _hook_log(root)
+
+
+def test_a_warm_claim_read_is_asked_once(tmp_path):
+    stand_in, asks = _claim_store(tmp_path, cold_asks=0, then=HELD_JSON)
+    proc, root = _run(tmp_path, [_job()], root_edit=stand_in)
+    _assert_allowed(proc, root)
+    assert _ask_count(asks) == 1, "an answered read must not be asked for again"
+    assert _unanswered(root) == 0
+
+
+def test_a_cold_first_read_then_no_claim_keeps_the_block(tmp_path):
+    """OUTCOME 2, the negative control on the new path: the second ask turns an
+    unanswered read into an ANSWER, and when that answer is that nobody holds a claim
+    the claimless Body is still BLOCKed. Only a held claim opens the valve."""
+    stand_in, _asks = _claim_store(tmp_path, cold_asks=1, then="[]")
+    proc, root = _run(tmp_path, [_job()], root_edit=stand_in)
+    _assert_blocked(proc, root)
+    assert _unanswered(root) == 1, "the valve should have asked again once, and then had its answer"
+
+
+def test_a_claim_store_that_stays_cold_keeps_the_block_after_two_asks(tmp_path):
+    """The retry is bounded: a store that never answers costs the valve two asks and
+    then the BLOCK stands, exactly as it did after one ask before."""
+    stand_in, _asks = _claim_store(tmp_path, cold_asks=99, then=HELD_JSON)
+    proc, root = _run(tmp_path, [_job()], root_edit=stand_in)
+    _assert_blocked(proc, root)
+    assert _unanswered(root) == 2, "the valve must stop asking after its second unanswered ask"

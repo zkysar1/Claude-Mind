@@ -249,6 +249,38 @@ def test_carrier_entries_are_copied_verbatim(tmp_path, monkeypatch):
         f"entry was mutated in transit: {set(merged) ^ set(original)}")
 
 
+def test_an_evicted_unflagged_relay_reaches_the_reducer_through_the_fast_lane(
+        tmp_path, monkeypatch, _hermetic_world):
+    """, END TO END. The REAL producer (`record_evicted_relay`) writes the carrier
+    line from an UNFLAGGED lane entry, the carrier travels as the store's bytes (the Body is on
+    another box), and the REAL consumer (`fast_lane`) merges it into the reducer's WM.
+
+    The control is the point: the same relay in a carrier line WITHOUT the flag is not offered,
+    so the first half passes only because the producer set `load_bearing` on the copy.
+    """
+    relay = {"goal_id": "g-20", "observation": "a filing request", "sq_trigger": "sq-013",
+             "_item_ts": "2026-08-16T10:00:00"}
+    unit = "evicting-body"
+    root = _mk_root(tmp_path)
+    wm_file = root / "agents" / AGENT / "sessions" / unit / "working-memory.yaml"
+    wm_file.parent.mkdir(parents=True)
+    path = bcc.record_evicted_relay(wm_file, "spark_capture", relay, world_dir=_hermetic_world)
+    assert path is not None
+    monkeypatch.setattr(bmg, "_get_backend",
+                        lambda: DivergingBackend({f"{unit}-fastlane.jsonl": path.read_bytes()}))
+
+    summary = cfl.fast_lane(AGENT, project_root=root)
+
+    assert summary["merged"] == 1 and summary["carrier_merged"] == 1, summary
+    assert _reducer_slots(root)["spark_capture"] == [{**relay, "load_bearing": True}]
+
+    control = _mk_root(tmp_path / "control")
+    monkeypatch.setattr(bmg, "_get_backend", lambda: DivergingBackend(
+        {f"{unit}-fastlane.jsonl": _carrier_bytes(unit, [("spark_capture", relay)])}))
+    assert cfl.fast_lane(AGENT, project_root=control)["merged"] == 0, (
+        "an unflagged relay in a carrier is not offered: that is why the copy is flagged")
+
+
 def test_rerunning_the_lane_does_not_double_append(tmp_path, monkeypatch):
     """Same carrier, two passes, one copy."""
     root = _mk_root(tmp_path)

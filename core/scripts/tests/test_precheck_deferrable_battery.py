@@ -598,13 +598,151 @@ def test_in_a_short_budget_every_cheap_lane_starts_and_the_heavy_lane_is_a_count
     assert {d["name"]: d["consecutive"] for d in rep["dropped"]} == {n: 1 for n in names[3:]}
 
 
+# -- a flagged lane the last run dropped starts at once, beside group A () --------
+
+_FLAGGED = ("dropped-field-audit", "displaced-id-audit", "stalled-goal-ratchet")
+
+
+def _over(name):
+    """A drop the way the last run wrote it: over budget, so it counts toward the streak."""
+    return {"name": name, "phase": "x", "consecutive": 1,
+            "reason": "over budget (100s) — not started"}
+
+
+def test_exactly_the_three_slow_audits_are_flagged_reserve_and_all_are_group_b():
+    assert {l["name"] for l in db.LANES if l["reserve"]} == set(_FLAGGED)
+    assert all(BY_NAME[n]["group"] == "B" and not BY_NAME[n]["hold"] for n in _FLAGGED)
+    assert db._RESERVE_AFTER == 1
+
+
+def _beside_group_a(capsys, ag, drop_last_run):
+    """One group A lane and one flagged lane. The group A lane's runner waits for the flagged
+    lane's runner to START: it reads True only if the flagged lane ran BESIDE group A, and a
+    wait that times out is a flagged lane that waited for group A to finish."""
+    flagged, first = BY_NAME["stalled-goal-ratchet"], BY_NAME["parent-supersession-sweep"]
+    assert first["group"] == "A" and flagged["reserve"]
+    started, seen = threading.Event(), {}
+    if drop_last_run:
+        _seed_log(ag, [_end_row(dropped=[_over(flagged["name"])])])
+
+    def during_group_a(argv):
+        seen["beside"] = started.wait(timeout=3 if drop_last_run else 0.3)
+        return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
+
+    def the_flagged_lane(argv):
+        started.set()
+        return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
+
+    rec = Rec(agent_dir=ag, responses={first["script"]: during_group_a,
+                                       flagged["script"]: the_flagged_lane})
+    rep = _run(capsys, apply=True, runner=rec, only={first["name"], flagged["name"]}, jobs=1,
+               env={"MIND_AGENT_DIR": str(ag)})
+    return seen["beside"], rep
+
+
+def test_a_flagged_lane_the_last_run_dropped_starts_beside_group_a_not_after_it(capsys, tmp_path):
+    """. The lead orders group B but group B still starts only when group A is done,
+    and group A left the three slow audits 21 to 71 s of 100. A flagged lane the last run
+    dropped over budget starts at once. The control is the same two lanes with no drop in the
+    last run: the flagged lane then waits for group A like any group B lane, so the probe
+    cannot read True for a run that never overlapped."""
+    beside, rep = _beside_group_a(capsys, tmp_path / "dropped", drop_last_run=True)
+    assert beside is True and rep["reserved"] == ["stalled-goal-ratchet"]
+    assert "stalled-goal-ratchet" in rep["executed"] and rep["blind"] == []
+    beside, rep = _beside_group_a(capsys, tmp_path / "fresh", drop_last_run=False)
+    assert beside is False and rep["reserved"] == []
+    assert "stalled-goal-ratchet" in rep["executed"]
+
+
+def test_a_reserved_lane_is_tested_against_its_floor_alone_and_an_unflagged_lane_is_not(
+        capsys, tmp_path):
+    """A lane whose last three finishes were 120 s needs 120 s by rule 2, which is more than the
+    whole 100 s budget: it can never start, and it records nothing that would lower the figure.
+    Reserved, it starts on its registry floor. The controls: the same history with no drop in
+    the last run (not reserved) refuses it, and an UNFLAGGED lane with the same history and the
+    same drop is refused too, so it is the flag that grants the floor-only test."""
+    lane, plain = BY_NAME["dropped-field-audit"], BY_NAME["locus-sweep"]
+    assert lane["reserve"] and not plain["reserve"] and plain["est_s"] == db._MIN_START_S
+
+    def run(name, drop):
+        ag = tmp_path / f"{name}-{'drop' if drop else 'fresh'}"
+        rows = [_end_row(executed=[name], lane_ms={name: 120_000}) for _ in range(3)]
+        _seed_log(ag, rows + ([_end_row(dropped=[_over(name)])] if drop else []))
+        return _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={name}, jobs=1,
+                    clock=lambda: 0.0, budget_s=100, env={"MIND_AGENT_DIR": str(ag)})
+
+    rep = run(lane["name"], drop=True)
+    assert rep["reserved"] == [lane["name"]] and rep["executed"] == [lane["name"]]
+    assert rep["dropped"] == [] and rep["blind"] == []
+    for name, drop in ((lane["name"], False), (plain["name"], True)):
+        rep = run(name, drop)
+        [d] = rep["dropped"]
+        assert d["name"] == name and "p90 finish 120s exceeds the 100s left" in d["reason"]
+        assert rep["reserved"] == [] and rep["executed"] == []
+
+
+def test_a_reserved_lane_still_needs_its_registry_floor_in_the_time_left(capsys, tmp_path):
+    lane = BY_NAME["dropped-field-audit"]
+    ag = tmp_path / "alpha"
+    _seed_log(ag, [_end_row(dropped=[_over(lane["name"])])])
+    rep = _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
+               clock=lambda: 0.0, budget_s=lane["est_s"] - 1, env={"MIND_AGENT_DIR": str(ag)})
+    [d] = rep["dropped"]
+    assert rep["reserved"] == [lane["name"]] and d["consecutive"] == 2
+    assert (d["need_s"], d["need_src"]) == (lane["est_s"], "est_s")
+    assert f"est_s {lane['est_s']}s exceeds the {lane['est_s'] - 1}s left" in d["reason"]
+
+
+def test_reserved_lanes_share_the_jobs_slots_so_no_extra_worker_is_started(capsys, tmp_path):
+    """A reserved lane is a lead that starts earlier, not extra concurrency: with `jobs` slots
+    no more than `jobs` lanes run at once. The probe counts lanes in flight, and the jobs=2
+    run is its positive control (it must see two, or it could not see a third worker)."""
+    flagged, plain = [BY_NAME[n] for n in _FLAGGED], BY_NAME["locus-sweep"]
+    lock, state = threading.Lock(), {"now": 0, "peak": 0}
+
+    def slow(argv):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.05)
+        with lock:
+            state["now"] -= 1
+        return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
+
+    def peak(jobs):
+        ag = tmp_path / f"jobs-{jobs}"
+        _seed_log(ag, [_end_row(dropped=[_over(l["name"]) for l in flagged])])
+        state.update(now=0, peak=0)
+        rep = _run(capsys, apply=True,
+                   runner=Rec(agent_dir=ag, responses={l["script"]: slow for l in flagged + [plain]}),
+                   only={l["name"] for l in flagged} | {plain["name"]}, jobs=jobs,
+                   env={"MIND_AGENT_DIR": str(ag)})
+        assert set(rep["reserved"]) == set(_FLAGGED)
+        return state["peak"]
+
+    assert peak(2) == 2
+    assert peak(1) == 1
+
+
+def test_the_end_row_names_the_lanes_it_reserved(capsys, tmp_path):
+    lane = BY_NAME["displaced-id-audit"]
+    ag = tmp_path / "alpha"
+    _seed_log(ag, [_end_row(dropped=[_over(lane["name"])])])
+    _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
+         env={"MIND_AGENT_DIR": str(ag)})
+    row = [r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT][-1]
+    assert row["reserved"] == [lane["name"]] and row["start_rule"] == "measured-need-3"
+    assert lane["name"] in row["executed"]
+
+
 def test_the_end_row_names_its_box_and_the_start_rule_that_decided_the_run(capsys, tmp_path):
     ag = tmp_path / "alpha"
     rep = _run(capsys, apply=True, runner=Rec(agent_dir=ag), env={"MIND_AGENT_DIR": str(ag)})
     row = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
     assert row["host"] == platform.node() and row["kernel"] == platform.release()
     assert row["host"] and row["kernel"], "a blank box name is no provenance"
-    assert row["start_rule"] == db._START_RULE == "measured-need-2"
+    assert row["start_rule"] == db._START_RULE == "measured-need-3"
+    assert row["reserved"] == [] and rep["reserved"] == []
     assert (rep["host"], rep["kernel"]) == (row["host"], row["kernel"])
 
 

@@ -82,7 +82,9 @@ Each drifted goal is annotated with its structured-precondition status (when
 structured preconditions exist, evaluate_all distinguishes "ready" — gate is
 merely stale, a clear candidate — from "still_unmet" — genuine drift to
 re-gate; prose-only defers are reported "prose" since the condition is
-unverifiable here).
+unverifiable here). A `selector_skip` probe (too heavy for a hot path) is NOT run
+here (g-115-12860): with one left unrun and nothing else failing, the status is
+"skipped_heavy", never "ready".
 
 Reporting tool — NEVER mutates existing goal state. --apply ADDS at most one
 audit Investigate goal (the filing is a new record, never an edit of the
@@ -310,10 +312,21 @@ def _precondition_status(goal):
       "prose"        — no structured (dict+type) preconditions: the condition
                        lives in free text, unverifiable here. Re-gate by
                        judgment (the canonical g-304-11 shape).
-      "ready"        — has structured preconditions AND all pass: the gate is
-                       merely stale, the goal is actually ready (clear candidate).
-      "still_unmet"  — has structured preconditions, >=1 fails: genuine drift.
+      "ready"        — has structured preconditions AND every one ran and passed:
+                       the gate is merely stale, the goal is actually ready
+                       (clear candidate).
+      "still_unmet"  — has structured preconditions, >=1 that ran fails: genuine
+                       drift.
+      "skipped_heavy" — nothing that ran failed, but >=1 precondition is marked
+                       `selector_skip` and was NOT run here. Never "ready": an
+                       unrun probe says nothing. precondition-defer-recheck runs
+                       it and owns the clearing.
       "uncheckable"  — has structured preconditions but evaluate_all unavailable.
+
+    `selector_skip` probes stay unrun on purpose (g-115-12860): this lane runs in
+    the reducer's deferrable battery under one shared 100 s budget, and the
+    drifted goals' command probes were 94.9 of its 101.0 profiled seconds,
+    which starved every lane queued behind it.
     """
     pcs_raw = (goal.get("verification") or {}).get("preconditions") or []
     struct_pcs = [p for p in pcs_raw if isinstance(p, dict) and "type" in p]
@@ -322,10 +335,12 @@ def _precondition_status(goal):
     if evaluate_all is None:
         return "uncheckable"
     try:
-        results = evaluate_all(struct_pcs, mode="all", include_skippable=True)
+        results = evaluate_all(struct_pcs, mode="all", include_skippable=False)
     except Exception:
         return "uncheckable"
-    return "ready" if all(r.passed for r in results) else "still_unmet"
+    if not all(r.passed for r in results):
+        return "still_unmet"
+    return "ready" if len(results) == len(struct_pcs) else "skipped_heavy"
 
 
 def _classify_drift(goal, now, min_hours_past=0.0, on_schedule_window_days=1):
@@ -459,8 +474,10 @@ def _build_investigate(entries):
         f"the exact future date lives in the defer_reason prose): "
         f"pc=prose -> re-gate deferred_until to the correct future date from "
         f"the defer_reason; pc=ready -> the gate is merely stale, clear the "
-        f"defer; pc=still_unmet -> re-gate. Route lane-owned goals to their "
-        f"owning agent's vertical rather than appropriating them."
+        f"defer; pc=still_unmet -> re-gate; pc=skipped_heavy -> a heavy probe "
+        f"was not run here, so run it before clearing and re-gate if it "
+        f"fails. Route lane-owned goals to their owning agent's vertical "
+        f"rather than appropriating them."
     )
     return {
         "title": (f"Investigate: re-gate {len(entries)} drifted defer(s) "

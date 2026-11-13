@@ -794,6 +794,31 @@ def warn_if_body_absent(node_key, file_field, context):
     return False
 
 
+# : the front-matter date reader is shared with the daemon writer
+# (mind_api/src/world/tree_write.py _apply_add_child) and the drift audit.
+from _tree_fm_date import registration_last_updated as _registration_last_updated  # noqa: E402
+
+
+def registered_node_last_updated(file_field):
+    """The index `last_updated` for a node being registered by add-child.
+
+    The node's own front-matter date when its file is already on disk (the
+    single source of truth, g-001-67), else today. A file written earlier and
+    registered later otherwise reads index-AHEAD for good: last_updated is a
+    NEWER-wins merge field, so no backward repair survives a peer merge
+    (rb-7277). Mirrored by tree_write._apply_add_child; both read the date
+    through _tree_fm_date. Fail-open: an unreadable date means today.
+    """
+    md = None
+    try:
+        p = str(file_field or "").replace("\\", "/")
+        if p.startswith("world/"):
+            md = Path(WORLD_DIR) / p[len("world/"):]
+    except Exception:
+        md = None
+    return _registration_last_updated(date.today().isoformat(), md_path=md)
+
+
 def get_all_leaves(tree):
     """Return all leaf nodes (empty children list)."""
     nodes = tree.get("nodes", {})
@@ -1351,6 +1376,21 @@ def get_distill_candidates(tree, include_skipped=False, *,
             # uncertainty (it moves children, it does not destroy content), which
             # is why the early trigger is the right default here.
             recommended_action = "regroup" if crit3_readcap else "distill"
+            # : why the debt FLOOR does not count this row (None = it
+            # counts). crit3/crit3_readcap fire at token_ratio of the cap, so a
+            # row still BELOW the cap itself is an early flag, not an unreadable
+            # node: a recorded distill exemption is the coherence judgment that a
+            # rollup would destroy it, an unexempt row is a pre-emptive flag. At
+            # or above the cap it counts, exempt or not (the exemption speaks to
+            # the wrong action, see crit3_readcap above). `<` not `<=`: est runs
+            # high by up to ~5.7% (READ-SITE CAVEAT), so the cap itself and the
+            # UNKNOWN band above it stay counted. KNOWN LIMIT: est runs LOW on
+            # dense nodes, so an under-cap row can be over the real cap; see
+            # core/config/rationale/tree-debt-floor-unowned.md.
+            floor_excluded = None
+            if (crit3 or crit3_readcap) and est_tokens < token_cap:
+                floor_excluded = ("exempt_under_cap" if is_distill_exempt
+                                  else "proactive_under_cap")
             candidates.append({
                 "key": key,
                 "utility_ratio": ur,
@@ -1363,6 +1403,9 @@ def get_distill_candidates(tree, include_skipped=False, *,
                 "file": file_path,
                 "trigger": trigger,
                 "recommended_action": recommended_action,
+                #  (the label above): None, "exempt_under_cap" or
+                # "proactive_under_cap". Emitted on every row, like `trigger`.
+                "floor_excluded": floor_excluded,
                 # Filled in AFTER the loop for read-cap rows only (see the
                 # annotation block below). Present on every row so the emitted
                 # schema is stable for consumers — `trigger` and
@@ -1520,6 +1563,42 @@ def owned_open_distill_count(candidates):
         and c.get("owner_match") == "title"
         and c.get("owner_open") is True
     )
+
+
+def floor_excluded_distill_counts(candidates):
+    """Count the actionable distill rows the debt FLOOR does not count
+    (g-115-13422), per group.
+
+    get_distill_candidates stamps each row's `floor_excluded` label
+    ("exempt_under_cap" | "proactive_under_cap" | None) beside the facts it is
+    decided from; this counts the labelled rows. A row that
+    owned_open_distill_count already reports is skipped here, so owned_by_open
+    and the two groups PARTITION the rows (each reported once) and
+    total = owned_by_open + the two groups + unowned_actionable. A row with no
+    label (an older producer, a hand-built row) is not excluded: the floor's
+    fail direction is toward firing.
+
+    Returns {"exempt_under_cap", "proactive_under_cap", "max_est_tokens"};
+    max_est_tokens is the largest est_tokens among the excluded rows (None when
+    there are none), the leading indicator the exclusion would otherwise hide.
+    `candidates` accepts the same shapes as actionable_distill_count; the input
+    is not mutated.
+    """
+    if isinstance(candidates, dict):
+        candidates = candidates.get("candidates", [])
+    out = {"exempt_under_cap": 0, "proactive_under_cap": 0,
+           "max_est_tokens": None}
+    for c in candidates:
+        group = c.get("floor_excluded")
+        if group not in ("exempt_under_cap", "proactive_under_cap"):
+            continue
+        if owned_open_distill_count([c]):
+            continue  # citable already: reported once, under owned_by_open
+        out[group] += 1
+        est = c.get("est_tokens") or 0
+        if out["max_est_tokens"] is None or est > out["max_est_tokens"]:
+            out["max_est_tokens"] = est
+    return out
 
 
 def get_children(tree, key):
@@ -2497,10 +2576,20 @@ def cmd_read(args):
         # firing). The Phase 8.8 debt-floor arm compares against
         # `unowned_actionable`; `total`, the backlog predicate and
         # post_run_debt are unchanged.
+        # : `excluded_*` take two more groups out of
+        # `unowned_actionable`: proactive read-cap rows still BELOW the cap
+        # (exempt by a recorded distill judgment, or not) are early flags, not
+        # unreadable nodes, and the cadence arm still sweeps them. Rows at or
+        # above the cap count whether exempt or not. total = owned_by_open +
+        # excluded_exempt_under_cap + excluded_proactive_under_cap +
+        # unowned_actionable; each group is its own count and `total` keeps
+        # the full population.
         distill_c = get_distill_candidates(tree)
         decompose_c = get_decompose_candidates(tree)
         actionable = actionable_distill_count(distill_c)
         owned_open = owned_open_distill_count(distill_c)
+        excl = floor_excluded_distill_counts(distill_c)
+        excluded = excl["exempt_under_cap"] + excl["proactive_under_cap"]
         threshold = yaml.safe_load(
             (CONFIG_DIR / "tree.yaml").read_text(encoding="utf-8")
         )["tree_debt_check"]["debt_threshold"]
@@ -2513,7 +2602,11 @@ def cmd_read(args):
                 "distill_low_utility": len(distill_c) - actionable,
             },
             "owned_by_open": owned_open,
-            "unowned_actionable": actionable + len(decompose_c) - owned_open,
+            "excluded_exempt_under_cap": excl["exempt_under_cap"],
+            "excluded_proactive_under_cap": excl["proactive_under_cap"],
+            "excluded_max_est_tokens": excl["max_est_tokens"],
+            "unowned_actionable": (
+                actionable + len(decompose_c) - owned_open - excluded),
             "threshold": threshold,
             "backlog_trigger": threshold * 3,
             "backlog_armed": actionable + len(decompose_c) > threshold * 3,
@@ -3052,7 +3145,9 @@ def cmd_add_child(args):
         child_node = apply_defaults(child_node)
         # Stamp creation date so freshness/recency scoring has a real signal
         # on day 1 rather than waiting for the first content edit to backfill it.
-        child_node["last_updated"] = date.today().isoformat()
+        # : a node whose file is already on disk takes ITS front-matter
+        # date, not today's (see registered_node_last_updated).
+        child_node["last_updated"] = registered_node_last_updated(child_node["file"])
         # origin_goal_id (): record the EXECUTING goal that created this
         # node, for the Gate D SPILL-1 spillover analysis. Caller-wins (an explicit
         # value copied above is preserved); otherwise auto-inject from team-state
@@ -3501,7 +3596,9 @@ def cmd_batch(args):
                     if parent_cl:
                         child_node["capability_level"] = parent_cl
                 child_node = apply_defaults(child_node)
-                child_node["last_updated"] = date.today().isoformat()
+                # : mirror cmd_add_child — a node whose file is already
+                # on disk takes ITS front-matter date, not today's.
+                child_node["last_updated"] = registered_node_last_updated(child_node["file"])
                 # origin_goal_id auto-inject ( / ): mirror
                 # cmd_add_child — caller-wins (an explicit value copied above is
                 # preserved); otherwise auto-inject from team-state in_flight.

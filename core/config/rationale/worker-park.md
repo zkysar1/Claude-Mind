@@ -49,7 +49,9 @@ alive" and then re-parked on "no goal", every poll would restart the clock and a
 supply park could never expire. So the poll never resumes: rc=0 means "continue
 to SELECT", and the Body is resumed by the thing that ends the wait — a
 successful claim in Phase 2. Until a claim lands the Body IS still idle, so the
-reason file (below) correctly keeps reading EXPECTED_IDLE.
+reason file (below) correctly keeps reading EXPECTED_IDLE. (A Body that already HOLDS
+a goal is not idle and has no claim to land: `park-due` resumes it, see "A parked Body
+that holds a goal resumes at its re-poll (g-115-14761)".)
 
 The resume runs INSIDE `aspirations-claim.sh` (`_post_claim_effects`), with the
 reason-file `--clear` beside it, so no claim path depends on a prose step
@@ -319,6 +321,103 @@ cause and keeps the old behaviour until its next park rewrites the manifest. The
 full-poll orbit (1h, 2h, 4h) is unchanged, and the field measurement (g-375-103
 O3) is still open.
 
+## A parked Body that holds a goal resumes at its re-poll (g-115-14761)
+
+The resume lives at the claim (guard-4184), so a Body that already HOLDS an in-progress
+goal had no claim to trigger it. Its resume rested on a model step: run `park-due`, then run
+select-walk, whose held-claim branch (g-115-13227, g-375-213) resumes. Nothing forced the
+second step. `park-due` answering DUE opens the park gate, the gate then lets all work
+through, and the stop hook's park valve lets a parked Body's turn end whether or not it holds
+a goal, so a Body that went straight back to its held unit kept a parked manifest for the
+whole unit.
+
+Measured 2026-11-12 over the 7 days before, taken before the change (world
+audit-reports/g-115-14761/README.md, with its instrument limits): the Body that held
+g-374-1740 through the 2026-11-10 reducer return was still parked at 13:57Z, at least 4 h
+after the return; another was parked at least 42 min after its rejoin signal and finished
+its held goal 85 min later. The goal's own mechanism, "never returns to active", is false for
+a Body that runs the walk: the held branch has resumed it since late October.
+
+`resume_held_claim_on_return` is the fix, and the `park-due` CLI runs it when it answers DUE,
+the one step the gate forces before any work. It resumes through the pair every claim path
+runs (`worker_execute._resume_if_parked`: `resume`, then the stop-reason `--clear` only after
+a real resume) once ALL of these read true in that call:
+
+1. the Body is parked with `park_cause: reducer-gone`. An older park carries no cause and
+   keeps the old path; a supply-gap park holds no claim by construction; the stall park is
+   for a Body with NO claim.
+2. no `stop-requested` is armed: a user stop stays stopped.
+3. the goal store lists an in-progress claim under this session (`worker_execute.held_claims`,
+   the query select-walk's held branch runs). A store that gives no answer leaves the park as
+   it was.
+4. the Body's own Phase 0.5 poll, run in that call, answers rc 0, CONTINUE, no failure
+   counted, its state persisted.
+
+It does not contradict guard-4184. That rule keeps the poll from resuming because a resume on
+"reducer alive" followed by a re-park on "no goal" restarts the patience clock every hour. A
+held claim is not "no goal": it is the work that ends the wait, the evidence the claim wrapper
+and the held branch resume on, and a Body that holds one is not idle. A Body that holds
+nothing is untouched, and its resume is still its claim.
+
+The poll runs BEFORE the resume. `decide()` adopts a same-box reducer restart (a re-minted
+token fingerprint) only for a Body that is still parked; for an active Body the same read is a
+WIND_DOWN, which Phase 0.5 turns into a re-park. The waiter's verdict and the wake-time read
+never write the poll's state, so a resume on the signal alone would send the returned Body
+straight back into the park it had just left. The poll runs first and persists its adoption.
+`test_the_poll_adopts_a_restarted_reducer_before_the_resume_so_the_body_is_not_wound_down_again`
+runs the real poll against a re-minted fingerprint, then reads the same restart as an active
+Body, which winds down.
+
+Cost. A not-due answer reads only the manifest, as before. A DUE answer on a park without the
+reducer-gone cause reads only the manifest. A DUE answer on a reducer-gone park adds one
+goal-store query (under a second) and, only when it lists a claim, one poll. The re-poll
+stamp (`repoll_opened_at`) is written BEFORE the resume is tried, so a resume that does not
+happen leaves the Body where it was. A failure prints one stderr line and changes neither the
+exit code nor the integer on the last line; a resume prints one stdout line between `due` and
+the seconds.
+
+Unchanged: the claim-time resume in `aspirations-claim.sh` and select-walk (an active Body is
+a no-op there), the waiter, the wake-time read, the orbit, the park cap, and SKILL.md Phase -0.
+Open: the goal's outcome 3, the live check: the next reducer-gone park of a Body that holds a
+goal reads `active` at its first re-poll after the rejoin signal.
+
+## A stall-park re-polls on the net's cadence (g-115-14666)
+
+The loop-exhaustion fence parks a worker Body that keeps ending turns while it holds
+NO claim (worker-net BLOCK #10, count-keyed). That Body is alive and supply usually
+exists, yet the park took the orbit above, which was built for an absent reducer or
+absent supply: its first poll was an hour away, and the Phase -0 branch for a
+not-due park is "re-arm and end the turn", so the Body sat. The coordination board
+shows 24 such parks in the 14 days to 2026-11-10 (10 boxes, at most 0.064 per
+Body-day). The 15 with a later post by their session lasted 0.94 to 4.30 h (median
+2.50 h, total 37.05 h); 9 have none, so those lengths are a floor. The same method
+reproduces three of the four fence parks of 2026-11-07 that the g-115-14495 pass read
+from transcripts, to within 15 s (evidence: `world audit-reports/g-115-14666/fence-census-20261110/`).
+What it did NOT measure is whether an operator note reached each Body inside its park.
+
+The change is one cause and one number. The fence's park records `park_cause:
+fence-stall`; `park_backoff_seconds(count, cause)` starts that cause's orbit at
+`STALL_REPOLL_SECONDS` (600s) and doubles it per consecutive stall-park under the same
+4h cap. 600s is not tuned: it is the cadence `deadman-directive.sh` already arms for
+every live worker Body, so a stall-parked Body wakes no oftener than a live one, and a
+test pins the two numbers equal. `park_due` is unchanged: it reads `park_next_poll_at`,
+which the park stamped from the cause, and so Phase -0 and Phase 0.5 already do the
+right thing with the shorter `park-due` answer (no skill text moved).
+
+What does not change: reducer-gone, meta-not-ready and supply-gap parks keep 1h, 2h,
+4h; the fence trigger stays count-keyed (a goal-count detector fires later on a quiet
+box, and converting it to wall-clock is a separate measurement); a stall-park never
+reads the reducer claim on a not-due wake, because it sits beside a live reducer.
+
+A park command on an ALREADY-parked manifest rewrites the cause, and the orbit follows
+the cause stamped last with `park_count` carrying across: a stall-parked Body that
+re-polls at 10 minutes and finds no reducer re-parks as reducer-gone (count 2, the
+base orbit), and one that finds no work re-parks with no cause (count 2). The stall
+ends at the first re-poll, which is the point. The cause is stamped BEFORE the orbit is
+advanced; stamped after, a first stall-park read the base hour and nothing else changed.
+Not addressed: a Body that text-died while parked arms no wake, so a short interval
+cannot help it.
+
 ## Context pressure is not a close condition — the Phase 1 text, measured
 
 Moved verbatim from worker-loop Phase 1 (the no-goal branch) on 2026-09-23
@@ -379,6 +478,11 @@ IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
   `park-rejoin.json`, `park_due`'s early DUE)
 - g-375-238 — the park cause (`park_cause: reducer-gone`), `park_due`'s wake-time
   claim read, the waiter beat (`park-waiter-beat`) and the `park-waiter:` line
+- g-115-14666 — the stall-park cause (`park_cause: fence-stall`), `STALL_REPOLL_SECONDS`
+  and `park_backoff_seconds(count, cause)`; the fence passes the cause
+- g-115-14761 — a parked Body that holds a goal resumes at `park-due` once its reducer is
+  back (`resume_held_claim_on_return`); guard-7418 — a parked manifest through the resume
+  turn is by design until the Phase 0.5 re-poll succeeds
 - `core/scripts/body-manifest.py` (`park`, `resume`, `park-expired`,
   `PARK_MAX_HOURS`), `core/scripts/stop-reason-record.py` (`NO_NOTIFY_PATHS`),
   `core/scripts/deadman-directive.sh` (resumable branch),

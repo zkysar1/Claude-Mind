@@ -224,7 +224,7 @@ Read core/config/memory-pipeline.yaml (replay_priority_order)
          Determine target aspiration as sq-013 step 2 (current → other active → /create-aspiration)
          Build goal: discovery_type "micro_batch", origin_signal "investigate:micro-batch-<tag>"
          File via aspirations-add-goal.sh --source {asp.source} <target-asp-id>
-         Log: evolution-log-append.sh with event "micro-batch-discovery"
+         Log: echo '{"date":"<today>","event":"micro-batch-discovery","details":"{discovery_type}: {one-line discovery} -> {target-asp-id}"}' | bash core/scripts/evolution-log-append.sh
 
 0.5. Unreflected Hypothesis Sweep:
    Bash: pipeline-read.sh --unreflected
@@ -469,7 +469,7 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
          If the node is listed: Invoke /tree maintain
        # Capability event logging
        IF item.metadata_updates.capability_level crosses threshold:
-           Log capability event via evolution-log-append.sh
+           Log capability event: echo '{"date":"<today>","event":"capability_unlock","details":"{node.key} upgraded from {old_level} to {new_level}"}' | bash core/scripts/evolution-log-append.sh
            Update agents/<agent>/developmental-stage.yaml highest_capability if exceeded
 
 2.25. Knowledge Debt Sweep:

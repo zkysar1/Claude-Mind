@@ -6,11 +6,12 @@ PostToolUse hook companion. Reads JSON payload from stdin
 appends one ~140-byte record to world/presence/<agent>.jsonl via
 locked_append_jsonl.
 
-Also bound to PreToolUse for every tool but Bash (g-375-80; the registry's matcher
-leaves Bash out, because bash-agent-inject ticks a Bash start and this hook returns
-at once for it, g-115-13874). There it only ticks a worker Body's liveness carrier
-and returns, so a long call is ticked when it starts and the presence log still
-records each call once, when it ends.
+Also bound to PreToolUse (g-375-80), for every tool the registry's matcher does not
+leave out. It leaves out Bash, because bash-agent-inject ticks a Bash start and this
+hook returns at once for it, and the tools that end within seconds (Read, Edit, Write,
+Grep, Skill, ...), whose own PostToolUse tick lands inside the call's wall (g-115-13874).
+There it only ticks a worker Body's liveness carrier and returns, so a call that can run
+long is ticked when it starts and the presence log still records each call once, when it ends.
 
 Visibility-only: fail-silent on ALL errors (sys.exit 0 every path).
 Visibility hook MUST NEVER block tool execution.

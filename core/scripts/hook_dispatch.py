@@ -21,6 +21,10 @@ Each child keeps its own exit-code contract, stdout and stderr contract and time
 fails to start, times out or exits oddly is a warning, never a block (both harnesses). A registry
 that cannot be read exits 1 with a message: no gate then runs, and that must be loud.
 
+A child whose registry entry declares ``needles`` that the payload it would read lacks, or ``path_needles``
+that its file_path lacks, is not started (hook_registry.can_fire): its wrapper would approve in silence
+before doing anything.
+
 Usage (from settings.json): bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre|post
         py -3 core/scripts/hook_dispatch.py explain pre|post TOOL_NAME   # which children would run
 Contract, design, known gaps: core/config/conventions/hook-dispatcher.md
@@ -52,6 +56,7 @@ KNOWN_TOP_KEYS = {"hookSpecificOutput", "systemMessage", "decision", "reason", "
 DECISION_RANK = {"allow": 0, "ask": 1, "defer": 2, "deny": 3}  # Claude Code: deny > defer > ask > allow (lab-measured)
 
 _LIVE = []  # children still running, for the termination handler
+_STARTED = []  # the pid of every child this call has started, for the launch ledger (_count_launch)
 
 
 class ChildResult:
@@ -120,6 +125,7 @@ def run_child(command, project_dir, payload, timeout, env):
         res.spawn_error = str(exc)
         return res
     _LIVE.append(proc)
+    _STARTED.append(proc.pid)
     try:
         res.stdout, res.stderr = proc.communicate(payload, timeout=timeout)
         res.code = proc.returncode
@@ -225,6 +231,8 @@ def run_sequential(event, payload, payload_bytes, children, project_dir, env, de
     rewritten = None
     anomalies = []
     for spec in children:
+        if not hook_registry.can_fire(spec, payload_bytes):  # judged on what THIS child would read: an earlier rewrite included
+            continue
         timeout = float(spec["timeout"] if spec["timeout"] else default_timeout)
         res = run_child(spec["command"], project_dir, payload_bytes, timeout, env)
         if res.spawn_error is not None or res.timed_out:
@@ -447,6 +455,7 @@ def encode_parallel(event, merged):
 
 
 def run_parallel(event, payload_bytes, children, project_dir, env, default_timeout):
+    children = [spec for spec in children if hook_registry.can_fire(spec, payload_bytes)]  # every child reads the original payload
     results = [None] * len(children)
 
     def work(i, spec):
@@ -481,8 +490,10 @@ def run_parallel(event, payload_bytes, children, project_dir, env, default_timeo
 # --------------------------------------------------------------------------- orchestration
 
 
-def dispatch(event_key, payload_bytes, registry, environ, semantics=None):
-    """(exit code, stdout bytes, stderr bytes, anomalies) for one tool call."""
+def dispatch(event_key, payload_bytes, registry, environ, semantics=None, launched=None):
+    """(exit code, stdout bytes, stderr bytes, anomalies) for one tool call. When `launched` is a dict it receives
+    `tool` (the call's tool name) and `n` (how many children the call started) once the call has a tool name:
+    what _note writes into the launch ledger. A call without one leaves it empty and counts nowhere."""
     event = EVENT_OF[event_key]
     try:
         payload = json.loads(payload_bytes)
@@ -491,6 +502,8 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None):
     tool_name = payload.get("tool_name") if isinstance(payload, dict) else None
     if not isinstance(tool_name, str):
         return 0, b"", b"", [{"command": "*", "kind": "payload-without-tool-name", "detail": ""}]
+    if launched is not None:
+        launched["tool"], launched["n"] = tool_name, 0
     semantics = semantics or detect_semantics(environ)
     children = hook_registry.select_children(registry, event, tool_name, aliases=(semantics == "sequential"))
     if not children:
@@ -502,6 +515,7 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None):
     # on Windows read to EOF when they see this (stop-signal-relay.sh, iteration-close-reminder.sh; ).
     env["HOOK_DISPATCHER_STDIN_EOF"] = "1"
     default_timeout = DEFAULT_TIMEOUT[semantics]
+    del _STARTED[:]
     if semantics == "parallel":
         merged, anomalies, stderr = run_parallel(event, payload_bytes, children, project_dir, env, default_timeout)
         doc = encode_parallel(event, merged)
@@ -510,6 +524,8 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None):
             event, payload, payload_bytes, children, project_dir, env, default_timeout)
         doc = encode_sequential(event, decision, messages, rewritten, extras)
         stderr = b""
+    if launched is not None:
+        launched["n"] = len(_STARTED)
     stdout = json.dumps(doc).encode("utf-8") if doc else b""
     return 0, stdout, stderr, anomalies
 
@@ -531,8 +547,25 @@ def _read_stdin(timeout):
     return box["data"] if box["done"] else None
 
 
-def _note(environ, event_key, anomalies):
-    """Sentinel and anomaly log. Best effort: a hook that cannot log must still answer."""
+def _count_launch(logs, event_key, tool, n):
+    """The launch ledger: one byte appended to core/logs/hook-launches/<day>/<event>.<n>.<tool>. The file name is the key
+    and its size is the count, so `ls -l` reads it and nothing parses a line: the size is how many calls of that event
+    and tool started n children. The anomaly log names the children that gave no verdict and says nothing of the ones
+    that did, so this is the only record of how many started (g-115-13874). A tool name is cut to a safe file name."""
+    name = "".join(c if c.isascii() and (c.isalnum() or c in "_-") else "_" for c in tool)[:80] or "_"
+    folder = os.path.join(logs, "hook-launches", time.strftime("%Y-%m-%d"))
+    path = os.path.join(folder, "%s.%d.%s" % (event_key, n, name))
+    try:
+        fh = open(path, "ab")
+    except FileNotFoundError:
+        os.makedirs(folder, exist_ok=True)
+        fh = open(path, "ab")
+    with fh:
+        fh.write(b".")
+
+
+def _note(environ, event_key, anomalies, launched=None):
+    """Sentinel, anomaly log and launch ledger. Best effort: a hook that cannot log must still answer."""
     try:
         root = environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(_HERE))
         logs = os.path.join(root, "core", "logs")
@@ -547,6 +580,8 @@ def _note(environ, event_key, anomalies):
                 for a in anomalies:
                     fh.write(json.dumps(dict(a, ts=time.strftime("%Y-%m-%dT%H:%M:%S"), event=event_key,
                                              sid=environ.get("MIND_SID"), pid=os.getpid())) + "\n")
+        if launched and "tool" in launched:  # last, so a ledger that cannot be written never costs a row
+            _count_launch(logs, event_key, launched["tool"], launched["n"])
     except Exception:  # noqa: BLE001
         pass
 
@@ -588,13 +623,14 @@ def main(argv=None, environ=None):
         sys.stderr.write("hook-dispatcher: cannot read the hook registry %s (%s) -- NO hook ran for this call\n" % (path, exc))
         _note(environ, event_key, [{"command": "*", "kind": "registry-unreadable", "detail": str(exc)[:200]}])
         return 1
+    launched = {}
     try:
-        code, stdout, stderr, anomalies = dispatch(event_key, payload_bytes, registry, environ)
+        code, stdout, stderr, anomalies = dispatch(event_key, payload_bytes, registry, environ, launched=launched)
     except Exception as exc:  # noqa: BLE001 -- a dispatcher bug must not wedge the harness; it must be loud
         sys.stderr.write("hook-dispatcher: internal error %s: %s -- NO hook result for this call\n" % (type(exc).__name__, exc))
         _note(environ, event_key, [{"command": "*", "kind": "internal-error", "detail": "%s: %s" % (type(exc).__name__, exc)}])
         return 1
-    _note(environ, event_key, anomalies)
+    _note(environ, event_key, anomalies, launched)
     if stderr:
         os.write(2, stderr)
     if stdout:

@@ -196,7 +196,11 @@ Configured in `core/config/memory-pipeline.yaml` under `working_memory_pruning`:
   copied to `sessions/<unitKey>/capture-evictions-archive.jsonl`, which is staged
   with the Body WM at close and at reap and lands in `world/body-staged-wm/<agent>/`.
   That copy is a RECORD, not a delivery: no process reads it, so nothing replays an
-  archived entry to the reducer (g-115-12905). On a Body WM an UNFLAGGED entry whose
+  archived entry to the reducer (g-115-12905). The one exception is an UNFLAGGED
+  `sq_trigger: "sq-013"` relay in `spark_capture` (a filing request): as it is evicted it
+  is also mirrored into the Body's carrier as a flagged copy
+  (`body_capture_carrier.record_evicted_relay`), so the reducer's fast lane reads it; the
+  lane entry itself is never re-flagged (g-115-14735). On a Body WM an UNFLAGGED entry whose
   `goal_id` is in the top-level `goals_completed_this_session` OR in the Body's claim
   ledger (`sessions/<unitKey>/body-claims`, one goal id per line, appended by
   `body_progress.py stamp claim --goal` at every claim, so a unit in flight or released
@@ -208,7 +212,8 @@ Configured in `core/config/memory-pipeline.yaml` under `working_memory_pruning`:
   (the carrier mirrors them). A failed copy KEEPS the victim, bounded by the same 2x.
   The append response reports `evicted` (popped), `evicted_archived` (null = no archive
   applies), `eviction_deferred` (kept over the cap, g-115-9852) and
-  `eviction_deferred_reason` (`archive_failed`, `readable_protected`, or null); one call
+  `eviction_deferred_reason` (`archive_failed`, `readable_protected`, or null) and
+  `evicted_relays_carried` (relays mirrored to the carrier at eviction, 0 when none); one call
   can both pop and keep, and wm-append.sh prints the two counts side by side.
   The agent-wide WM's append path archives nothing.
   wm-prune's capture evictions archive to `agents/<agent>/capture-evictions-archive.jsonl`
@@ -217,6 +222,8 @@ Configured in `core/config/memory-pipeline.yaml` under `working_memory_pruning`:
   entry to `spark_capture` on a worker **Body WM** returns a `warning` that wm-append.sh
   prints. Only `load_bearing` entries are mirrored to the carrier the reducer reads before
   the Body closes, so an unflagged relay waits for the close, which can be never (guard-6181).
+  A relay its lane evicts before then is carried at eviction (g-115-14735): that closes the
+  loss for the eviction path only.
 - **Item staleness**: Per-slot age thresholds for array items
 - **Protected slots**: `known_blockers` (only prune resolved), `knowledge_debt` (only prune resolved)
 

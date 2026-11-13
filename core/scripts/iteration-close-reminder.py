@@ -189,6 +189,17 @@ INTERVAL_REVIEW_PREFIX = (
 # between them, so a cosmetic change to the rule characters cannot silently
 # re-open the false-fire. `[^\w\n]*` excludes newlines, so the tag on one line
 # cannot pair with the phrase on another.
+#
+# The marker is deliberately NOT anchored at column 0 (). An anchored
+# gate was weighed and rejected: 91 of the 359 genuine-fire commands in the
+# replay kit run `grep -n` over the close's own log and name this banner, so the
+# marker reaches stdout behind a `NNN:` prefix and an anchored gate would drop
+# every one of those real closes. The false fire this gate once let through (a
+# `grep -n` over the close script's SOURCE, whose banner line carries the same
+# words) is refused by the COMMAND gate below instead, because a quoted
+# alternation is not a statement that invokes a close. Pinned both ways by
+# test_recorded_grep_of_the_close_script_source_injects_nothing and
+# test_close_whose_stdout_is_a_grep_n_of_its_own_log_still_fires.
 _ITERATION_COMPLETE_RE = re.compile(
     r"\[(?:iteration|recurring)-close\][^\w\n]*ITERATION COMPLETE"
 )
@@ -213,16 +224,25 @@ def _close_actually_completed(tool_response) -> bool:
 
 # Terminal-script match is two-layered:
 #
-#   Layer 1 — segment split on `[;&|]+`. PreToolUse.Bash (bash-agent-inject.py)
-#   rewrites every command to prepend `export PATH="..."; export MIND_AGENT=...;
-#   export MIND_SID=...; ` — so the actual invocation sits at segment-N, not
-#   at start-of-command. Without the split, an anchored regex over the whole
-#   string would never match in production.
+#   Layer 1 — statement split on `[;&|]+` OUTSIDE quotes. PreToolUse.Bash
+#   (bash-agent-inject.py) rewrites every command to prepend `export PATH="...";
+#   export MIND_AGENT=...; export MIND_SID=...; ` — so the actual invocation
+#   sits at statement-N, not at start-of-command. Without the split, an anchored
+#   regex over the whole string would never match in production. The split used
+#   to be quote-blind (): a quoted grep alternation over a close
+#   script was cut into fragments and one fragment started with the script, so a
+#   plain grep injected the "an iteration just closed" directive (2 of 359
+#   recorded injections). `_statement_segments` is a left-to-right scanner
+#   (guard-1989: never a quote-count parity) that drops heredoc bodies only when
+#   their terminator line exists and recurses into `bash -c '...'` strings. A scan
+#   it cannot trust (a quote or a heredoc left open) falls back to the plain
+#   `[;&|]+` split, so tracker confusion can only reproduce the old verdict and
+#   never lose a real close.
 #
-#   Layer 2 — anchored per-segment regex. Each segment must start (after
-#   optional whitespace + zero-or-more env-var assignments + optional `bash`)
-#   with the target script. Anchoring rejects substrings embedded in `echo`
-#   arguments, `grep` patterns, `cat` targets, etc.
+#   Layer 2 — anchored per-statement regex. Each statement must start (after
+#   optional whitespace + zero-or-more env-var assignments, whose values may be
+#   quoted, + optional `bash`) with the target script. Anchoring rejects
+#   substrings embedded in `echo` arguments, `grep` patterns, `cat` targets, etc.
 #
 # CRITICAL — DO NOT "simplify" to a single un-anchored `re.search` over the
 # full command. That would re-introduce two incidents at once:
@@ -233,7 +253,11 @@ def _close_actually_completed(tool_response) -> bool:
 #       deep inside the command rather than proving that segment IS the
 #       invocation.
 # Both were considered and rejected. Keep the segment-split + anchored match.
-_CMD_PREFIX = r"^\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:bash\s+)?(?:\S*/)?"
+# One shell word: plain characters, backslash escapes, and whole quoted strings, in any
+# mix (`"$D"/run`, `'it'\''s'`). A quote that never closes inside the statement is NOT a
+# word: that is what an old quote-blind split left behind (`OUTCOME="` ahead of the script).
+_ENV_VALUE = r"""(?:[^\s"'\\]|\\.|"[^"]*"|'[^']*')+"""
+_CMD_PREFIX = r"^\s*(?:[A-Z_][A-Z0-9_]*=" + _ENV_VALUE + r"\s+)*(?:bash\s+)?(?:\S*/)?"
 
 ITER_CLOSE_RE = re.compile(
     _CMD_PREFIX + r"iteration-close\.sh\s+(?:[^|&;]*?\s+)?--phase\s+productivity-check\b"
@@ -244,14 +268,128 @@ RECURRING_CLOSE_RE = re.compile(
 _SEGMENT_SEP_RE = re.compile(r"[;&|]+")
 
 
-def _command_invokes_iteration_close(command: str) -> bool:
-    """True iff any command segment invokes iteration-close.sh productivity-check
-    or recurring-close.sh as a standalone command. Segments are split on shell
-    command separators (`;`, `&&`, `||`, `|`) — not a full shell parser, but
-    sufficient for the invocation patterns iteration-close scripts appear in."""
-    for segment in _SEGMENT_SEP_RE.split(command):
+# Heredoc operator: `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\WORD` (the caller
+# excludes the here-string `<<<`). Groups: 1 = `-` (tabs stripped from the terminator
+# line), 2 / 3 = quoted delimiter, 4 = bare delimiter.
+_HEREDOC_OP_RE = re.compile(
+    r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+# `bash -c '...'` / `sh -lc "..."` as a statement's command, optionally behind env
+# assignments and the wrappers agents put in front of it (`(nohup env VAR=1 bash -c
+# '...')`). What follows a match is the opening quote of the command string.
+_SHELL_C_RE = re.compile(
+    r"^[\s(]*(?:(?:nohup|exec|time|setsid|command|env|sudo|nice|ionice|timeout|stdbuf)\s+"
+    r"(?:-\S+\s+|\d\S*\s+)*|[A-Z_][A-Z0-9_]*=" + _ENV_VALUE + r"\s+)*"
+    r"(?:\S*/)?(?:ba|z|da)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c\s+(?=['\"])"
+)
+_MAX_SHELL_C_DEPTH = 2
+
+
+def _statement_segments(command: str):
+    """Split `command` into statements on `;` / `&` / `|` runs that sit OUTSIDE quotes,
+    with heredoc bodies dropped. Returns None when the scan cannot be trusted (a quote
+    or a heredoc operator left open), so the caller can fall back to the plain split."""
+    n = len(command)
+    segments = []
+    buf = []
+    heredocs = []  # (terminator, tabs-stripped) awaiting a body, in operator order
+    i = 0
+    while i < n:
+        ch = command[i]
+        if ch == "\\":
+            buf.append(command[i:i + 2])
+            i += 2
+        elif ch == "'":
+            j = command.find("'", i + 1)
+            if j < 0:
+                return None
+            buf.append(command[i:j + 1])
+            i = j + 1
+        elif ch == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                return None
+            buf.append(command[i:j + 1])
+            i = j + 1
+        elif ch == "\n" and heredocs:
+            buf.append(ch)
+            i += 1
+            for terminator, strip_tabs in heredocs:
+                while True:  # skip body lines up to and including the terminator line
+                    if i >= n:
+                        return None
+                    eol = command.find("\n", i)
+                    line = command[i:] if eol < 0 else command[i:eol]
+                    i = n if eol < 0 else eol + 1
+                    if (line.lstrip("\t") if strip_tabs else line) == terminator:
+                        break
+            heredocs = []
+        elif command.startswith("<<<", i):  # here-string: its word is not a delimiter
+            buf.append("<<<")
+            i += 3
+        elif command.startswith("<<", i):
+            m = _HEREDOC_OP_RE.match(command, i)
+            if m:
+                heredocs.append((m.group(2) or m.group(3) or m.group(4), bool(m.group(1))))
+                buf.append(m.group(0))
+                i = m.end()
+            else:
+                buf.append(ch)
+                i += 1
+        elif ch in ";&|":
+            segments.append("".join(buf))
+            buf = []
+            while i < n and command[i] in ";&|":
+                i += 1
+        else:
+            buf.append(ch)
+            i += 1
+    if heredocs:
+        return None
+    segments.append("".join(buf))
+    return segments
+
+
+def _shell_c_argument(segment: str):
+    """The command string a statement hands to `bash -c` / `sh -c` (through env and
+    wrapper words), else None."""
+    m = _SHELL_C_RE.match(segment)
+    if not m:
+        return None
+    start = m.end()
+    if segment[start] == "'":
+        end = segment.find("'", start + 1)
+        return segment[start + 1:end] if end >= 0 else None
+    end = start + 1
+    while end < len(segment) and segment[end] != '"':
+        end += 2 if segment[end] == "\\" else 1
+    if end >= len(segment):
+        return None
+    return re.sub(r'\\(["\\$`])', r"\1", segment[start + 1:end])
+
+
+def _command_invokes_iteration_close(command: str, _depth: int = 0) -> bool:
+    """True iff any statement of `command` invokes iteration-close.sh productivity-check
+    or recurring-close.sh as a standalone command. Statements are split on shell command
+    separators (`;`, `&&`, `||`, `|`) outside quotes, heredoc bodies are skipped, and a
+    `bash -c '...'` string is searched the same way — not a full shell parser, but
+    sufficient for the invocation patterns iteration-close scripts appear in. Both regexes
+    need the script's literal name, so a command without it cannot match (and skips the scan)."""
+    if "iteration-close.sh" not in command and "recurring-close.sh" not in command:
+        return False
+    segments = _statement_segments(command)
+    if segments is None:
+        segments = _SEGMENT_SEP_RE.split(command)
+    for segment in segments:
         if ITER_CLOSE_RE.match(segment) or RECURRING_CLOSE_RE.match(segment):
             return True
+        if _depth < _MAX_SHELL_C_DEPTH:
+            inner = _shell_c_argument(segment)
+            if inner is not None and _command_invokes_iteration_close(inner, _depth + 1):
+                return True
     return False
 
 

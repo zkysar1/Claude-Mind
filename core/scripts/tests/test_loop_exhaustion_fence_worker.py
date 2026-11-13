@@ -32,6 +32,7 @@ from __future__ import annotations
 import datetime
 import json
 import pathlib
+import re
 import sys
 
 import pytest
@@ -233,6 +234,20 @@ def test_the_wrappers_worker_block_writes_no_stop_signal_and_parks_first():
     assert start < src.index("BUDGET_ZONE=")
 
 
+def test_the_wrappers_park_passes_the_cause_body_manifest_defines():
+    """: the fence parks a Body that holds no claim while supply exists, so the
+    park must carry the stall cause or it takes the 1 h / 2 h / 4 h orbit. The literal in
+    the wrapper is the constant in body-manifest.py; this pins that the two agree."""
+    src = (SCRIPTS / "loop-exhaustion-fence.sh").read_text(encoding="utf-8")
+    start = src.index('if [ "${FENCE_ROLE:-}" = "worker" ]; then')
+    block = src[start:src.index("\nfi\n", start)]
+    call = block[block.index('body-manifest.py" park'):]
+    call = call[:call.index("|| true")]
+    manifest = (SCRIPTS / "body-manifest.py").read_text(encoding="utf-8")
+    declared = re.search(r'^STALL_CAUSE = "([^"]+)"', manifest, re.MULTILINE).group(1)
+    assert f"--cause {declared}" in call, call
+
+
 # ------------------------------------------------------------ end to end
 
 def _executed_by(sid):
@@ -285,6 +300,17 @@ def _body_state(root) -> str:
                 if ln.startswith("body_state:"))
 
 
+def _manifest_field(root, key) -> str:
+    text = (root / "agents" / AGENT / "sessions" / BODY_SID
+            / "body-manifest.yaml").read_text(encoding="utf-8")
+    return next(ln.split(":", 1)[1].strip().strip("'\"") for ln in text.splitlines()
+                if ln.startswith(key + ":"))
+
+
+def _stamp(value) -> datetime.datetime:
+    return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
+
+
 def _coordination_posts(tmp_path) -> list:
     """Every coordination post in the fixture world. The board shards channels
     by date (coordination-YYYY-MM-DD.jsonl), so read every shard."""
@@ -309,6 +335,12 @@ def test_tenth_claimless_block_parks_alerts_and_writes_no_stop_signal(tmp_path):
     reason = _reason(proc)
     assert "WORKER-STALL PARK" in reason and "#10" in reason, reason
     assert _body_state(root) == "parked"
+    # : the park records its cause, and the first re-poll is ten minutes away
+    # (the stall interval), not the hour the base orbit would give a Body that is alive.
+    assert _manifest_field(root, "park_cause") == "fence-stall"
+    gap = (_stamp(_manifest_field(root, "park_next_poll_at"))
+           - _stamp(_manifest_field(root, "parked_at"))).total_seconds()
+    assert 598 <= gap <= 602, gap
     stop_reason = (root / "agents" / AGENT / "session" / "last-stop-reason"
                    ).read_text(encoding="utf-8")
     assert "path=worker-body-stall-parked\n" in stop_reason, stop_reason

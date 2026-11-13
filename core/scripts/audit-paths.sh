@@ -2,7 +2,7 @@
 # audit-paths.sh — Audit and optionally prune .claude/settings.local.json write allowlist.
 #
 # L2 defense (per  / path-resolution.md): generates the canonical set of
-# Write/Edit/MultiEdit permission rules from each agent's local-paths.conf, diffs
+# Edit permission rules from each agent's local-paths.conf, diffs
 # against the current .claude/settings.local.json allowlist, and reports (or applies)
 # changes that remove historical/orphaned path rules.
 #
@@ -55,7 +55,9 @@ for conf in "$(agents_root)"/*/local-paths.conf; do
 done
 shopt -u nullglob
 
-# Build canonical allow entries (Edit/MultiEdit/Write for each root).
+# Build canonical allow entries: one Edit rule per root. An Edit rule covers every
+# file-editing tool; Write(path)/MultiEdit(path) rules are never matched and print a
+# startup warning (guard-6856). permissions-add.py writes the same Edit-only set.
 # Path format matches the existing settings.local.json style: //C:/path/**
 canonical_allow=()
 for root in "${!canonical_roots[@]}"; do
@@ -83,8 +85,6 @@ for root in "${!canonical_roots[@]}"; do
       ;;
   esac
   canonical_allow+=("Edit($norm/**)")
-  canonical_allow+=("MultiEdit($norm/**)")
-  canonical_allow+=("Write($norm/**)")
 done
 
 # Non-path allow rules that should be preserved unchanged.

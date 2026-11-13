@@ -178,6 +178,60 @@ def test_precondition_status_uncheckable_when_evaluator_absent(monkeypatch):
     assert mod._precondition_status(g) == "uncheckable"
 
 
+# ── _precondition_status: heavy probes stay unrun () ────────────
+#
+# A `selector_skip` probe is too heavy for this lane's shared 100 s budget, so it
+# is not run here. The probes below are after_time, which evaluate_all settles
+# with no I/O: anchor 2020 passes, anchor 2999 fails. A failing probe that reads
+# skipped_heavy proves it was left unrun.
+
+def _pc(passes, **extra):
+    anchor = "2020-01-01T00:00:00" if passes else "2999-01-01T00:00:00"
+    return {"type": "after_time", "anchor": anchor, "delay_seconds": 0, **extra}
+
+
+def _goal_with(*pcs):
+    return _goal(verification={"preconditions": list(pcs)})
+
+
+def test_precondition_status_ready_when_every_pc_runs_and_passes():
+    mod = _import()
+    assert mod._precondition_status(_goal_with(_pc(True), _pc(True))) == "ready"
+
+
+def test_precondition_status_still_unmet_when_a_pc_that_ran_fails():
+    mod = _import()
+    assert mod._precondition_status(_goal_with(_pc(True), _pc(False))) == "still_unmet"
+
+
+def test_precondition_status_unrun_heavy_probe_is_skipped_heavy_not_ready():
+    """The heavy probe would FAIL if it ran, and the other pc passes."""
+    mod = _import()
+    g = _goal_with(_pc(True), _pc(False, selector_skip=True))
+    assert mod._precondition_status(g) == "skipped_heavy"
+
+
+def test_precondition_status_all_heavy_runs_nothing_and_is_not_ready():
+    """evaluate_all returns [] and all([]) is True: that vacuous pass must not
+    read ready. The probe passes if it ran, so only a skip gives this status."""
+    mod = _import()
+    g = _goal_with(_pc(True, selector_skip=True))
+    assert mod._precondition_status(g) == "skipped_heavy"
+
+
+def test_precondition_status_a_failure_that_ran_outranks_a_skipped_probe():
+    mod = _import()
+    g = _goal_with(_pc(False), _pc(True, selector_skip=True))
+    assert mod._precondition_status(g) == "still_unmet"
+
+
+def test_investigate_text_names_an_action_for_each_pc_status_it_can_carry():
+    mod = _import()
+    desc = mod._build_investigate([mod._classify_drift(_goal(), NOW)])["description"]
+    for status in ("prose", "ready", "still_unmet", "skipped_heavy"):
+        assert f"pc={status} ->" in desc
+
+
 # ── on-schedule-expiry discrimination () ─────────────────────────
 
 def test_on_schedule_expiry_classified_and_suppressed():

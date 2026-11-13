@@ -15,6 +15,7 @@
 #                                            core/scripts/owncloud_backend.py
 #                                            core/scripts/coordination_merge.py
 #                                            core/scripts/owncloud_sync.py
+#                                            core/scripts/owncloud_sweep_owner.py
 #                                            core/scripts/retrieve.py
 #                                            core/scripts/tree_idf.py
 #                                            core/scripts/trigger_firings.py
@@ -37,6 +38,15 @@
 #                                            core/scripts/context_reads.py
 #                                            core/scripts/lock_lease.py
 #                                            core/scripts/tree_lock.py
+#
+#      owncloud_sweep_owner.py added 2026-11-11 (, worker Body alpha). The per-root
+#      sweep-owner gate: the daemon's own-cloud sync thread (mind_api/src/__main__.py,
+#      _start_owncloud_sync_thread) imports it inside the thread, so the daemon holds it in-process
+#      while its own path was not in the pathspec. A commit touching ONLY owncloud_sweep_owner.py
+#      would have diffed clean, post-commit would have skipped the restart, and the daemon would
+#      have kept the OLD ownership rules (liveness, TTL, fail-open) on every root it sweeps. Caught
+#      by test_daemon_import_surface.py in the scoped run that landed the wiring. The twelfth
+#      instance of guard-7548's shape.
 #
 #      tree_lock.py added 2026-11-07 (, found by the release cut's scoped run and its
 #      A/B against the previous tag). _spawn_failures.py (matched by 'core/scripts/_*.py') imports
@@ -278,6 +288,7 @@ DAEMON_PATHSPEC=(
     core/scripts/owncloud_backend.py
     core/scripts/coordination_merge.py
     core/scripts/owncloud_sync.py
+    core/scripts/owncloud_sweep_owner.py
     core/scripts/retrieve.py
     core/scripts/tree_idf.py
     core/scripts/trigger_firings.py

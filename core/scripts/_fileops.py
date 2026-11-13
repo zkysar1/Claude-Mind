@@ -779,8 +779,36 @@ def _note_changelog_drop(rel_path, action, exc, stage):
         pass  # a broken stderr must not turn a lost audit row into a crash
 
 
+# Session scratch is machine-local and ephemeral by definition (temp-store.md "temp/ and
+# temp/scratch/"): an entry there is reclaimed by age and never synced, so a changelog row naming
+# it is an audit row for nothing. A tool that makes its own temp files lands in scratch whenever
+# TMPDIR points there, which is where no-scratchpad.md sends a suite's temp, and every locked
+# write a test made then appended one row to the agent's REAL store (, measured: one
+# 30-test file appended 73 rows; alpha's committed changelog held 2,431 pytest-temp rows, echo's
+# 2,626). The skip is writer-side because any seat can set TMPDIR. The daemon twin
+# mind_api/src/changelog.py imports this predicate instead of restating it (rb-3733: a restated
+# mirror rots). The homes are the current one and the two it replaced; _path_roots.py names the
+# same homes for the L1 hooks, and test_changelog_scratch_skip pins the two to each other. temp/
+# itself is NOT scratch: its top level holds working documents that drain to the tree, and
+# temp/scratch-archive-*/ holds receipted archives.
+def is_session_scratch_path(rel_path):
+    """True if rel_path (relative to a changelog base dir) lies inside session scratch.
+
+    temp/scratch/<SID>/... is the one home; sessions/<SID>/scratch/... and session/scratch/...
+    are the two it replaced. Either path separator matches.
+    """
+    parts = str(rel_path).replace("\\", "/").split("/")
+    return (
+        parts[:2] == ["temp", "scratch"]
+        or parts[:2] == ["session", "scratch"]
+        or (parts[0] == "sessions" and parts[2:3] == ["scratch"])
+    )
+
+
 def append_changelog(base_dir, agent_name, file_path, action, summary="", lines_changed=0):
     """Append an entry to base_dir/changelog.jsonl.
+
+    A write under session scratch (is_session_scratch_path) appends nothing.
 
     BEST-EFFORT (g-115-7136): lock-acquisition and append failures are counted,
     announced on stderr, and swallowed — never propagated. Every caller invokes
@@ -844,6 +872,11 @@ def append_changelog(base_dir, agent_name, file_path, action, summary="", lines_
         rel_path = str(Path(file_path).resolve().relative_to(base_dir))
     except ValueError:
         rel_path = str(file_path)
+
+    # : session scratch is ephemeral and machine-local — no audit row, and no lock
+    # taken for one (is_session_scratch_path above).
+    if is_session_scratch_path(rel_path):
+        return
 
     entry = {
         "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),

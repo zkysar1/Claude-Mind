@@ -42,6 +42,12 @@ What this file pins:
   C. the prose: digest Phase 8.8's floor arm consumes `unowned_actionable`,
      its cadence arm and the backlog-mode arm keep `total`, Phase 8.7 is
      untouched, and the debt_floor config comment names the field.
+  D. (g-115-13422) the floor also skips PROACTIVE read-cap rows still below
+     the cap itself: the helper's predicate, the --debt groups on a seeded
+     world (an exempt under-cap row and an unexempt under-cap row leave
+     unowned_actionable; an unexempt over-cap row, an exempt over-cap row and
+     a large_mediocre row stay in it), the cap boundary, the partition
+     identity, and the rationale record.
 """
 from __future__ import annotations
 
@@ -50,7 +56,10 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
+
+import yaml
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -59,6 +68,7 @@ TREE_PY = CORE_SCRIPTS / "tree.py"
 
 DIGEST = REPO_ROOT / "core" / "config" / "aspirations-loop-digest.md"
 ASPIRATIONS_YAML = REPO_ROOT / "core" / "config" / "aspirations.yaml"
+RATIONALE = REPO_ROOT / "core" / "config" / "rationale" / "tree-debt-floor-unowned.md"
 
 # ── tree.py import (spec loader, same pattern as the  file) ────
 if str(CORE_SCRIPTS) not in sys.path:
@@ -340,3 +350,250 @@ class TestDigestProse:
             "consumes (unowned_actionable) and this goal, so a reader of the "
             "config does not re-derive the total-vs-unowned split by hand: "
             f"{line[0].strip()[:120]}")
+
+
+# ── D. : the floor skips PROACTIVE rows still BELOW the cap ───
+
+def _tree_cfg() -> dict:
+    return yaml.safe_load(
+        (REPO_ROOT / "core" / "config" / "tree.yaml").read_text(encoding="utf-8"))
+
+
+# The cap the exclusion keys on: the est_tokens of the Read cap itself, NOT the
+# proactive line (distill_token_ratio x cap) that makes a row a candidate.
+READ_CAP_EST = _tree_cfg()["pruning"]["distill_token_cap"]
+
+
+def _body_of_est(est: int, refresh_headings: int = 0) -> str:
+    """A node body whose engine est_tokens is EXACTLY `est`, so the cap
+    boundary can be straddled without trusting a float edge. Dated headings
+    make it append-grown (the oversized_append_grown arm); none leaves the
+    oversized_not_append_grown arm. Both arms are proactive read-cap rows."""
+    ratio = tree_engine.CHARS_PER_TOKEN
+    chars = int(est * ratio)
+    while int(chars / ratio) < est:
+        chars += 1
+    while int((chars - 1) / ratio) >= est:
+        chars -= 1
+    out = "## Architecture overview\n" + "".join(
+        "## Refresh 2026-01-%02d\n" % (i + 1) for i in range(refresh_headings))
+    while len(out) + 24 <= chars:
+        out += "plain payload text line\n"
+    if len(out) < chars:
+        out += "x" * (chars - len(out) - 1) + "\n"
+    assert tree_engine._analyze_node_body(out)[1] == est, (
+        "fixture body must land on the requested est_tokens exactly")
+    return out
+
+
+def _leaf(stem, exempt=False, rc=0, th=0, tn=0, ur=0.0, last=None) -> str:
+    return (
+        "  {0}:\n"
+        "    file: world/knowledge/tree/{0}.md\n"
+        "    summary: {0}\n"
+        "    depth: 1\n"
+        "    parent: root\n"
+        "    children: []\n"
+        "    child_count: 0\n"
+        "    retrieval_count: {1}\n"
+        "    times_helpful: {2}\n"
+        "    times_noise: {3}\n"
+        "    utility_ratio: {4}\n"
+        "{5}{6}"
+    ).format(stem, rc, th, tn, ur,
+             "    last_retrieved: '{}'\n".format(last) if last else "",
+             "    maintain_exempt: [distill]\n" if exempt else "")
+
+
+def _seed_cap_world(base: Path, name: str, nodes, goals=None) -> Path:
+    """`nodes` is a list of (stem, body, _leaf kwargs). Bodies are written as
+    bytes so the char count the engine reads is the one the fixture built."""
+    world = base / name
+    tree_dir = world / "knowledge" / "tree"
+    tree_dir.mkdir(parents=True)
+    leaves = ""
+    for stem, body, kwargs in nodes:
+        (tree_dir / (stem + ".md")).write_bytes(body.encode("utf-8"))
+        leaves += _leaf(stem, **kwargs)
+    (tree_dir / "_tree.yaml").write_text(
+        "nodes:\n"
+        "  root:\n"
+        "    file: null\n"
+        "    summary: Root node\n"
+        "    depth: 0\n"
+        "    children: []\n"
+        "    child_count: 0\n"
+        "    retrieval_count: 2\n"
+        "    times_helpful: 2\n"
+        "    times_noise: 0\n"
+        "    utility_ratio: 0.9\n"
+        + leaves +
+        "last_updated: '2026-01-01'\n"
+        "entity_index: {}\n",
+        encoding="utf-8")
+    if goals is not None:
+        (world / "aspirations.jsonl").write_text(
+            json.dumps({"id": "asp-cap-test", "goals": goals}) + "\n",
+            encoding="utf-8")
+    return world
+
+
+def _read(world: Path, flag: str):
+    proc = _run_cli(world, ["read", flag])
+    assert proc.returncode == 0, (
+        f"tree.py read {flag} failed:\nSTDOUT:\n{proc.stdout}\n"
+        f"STDERR:\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+class TestFloorExcludedDistillCounts:
+    """The helper's predicate on synthetic rows (no files)."""
+
+    @staticmethod
+    def _row(group, est=100, match=None, open_=None):
+        return {"key": "k", "trigger": "oversized_not_append_grown",
+                "est_tokens": est, "floor_excluded": group,
+                "owner_match": match, "owner_open": open_}
+
+    def test_each_group_is_its_own_count_and_the_largest_est_is_reported(self):
+        rows = [
+            self._row("exempt_under_cap", 22000),
+            self._row("exempt_under_cap", 21000),
+            self._row("proactive_under_cap", 23000),
+            self._row(None, 30000),            # counts toward the floor
+        ]
+        assert tree_engine.floor_excluded_distill_counts(rows) == {
+            "exempt_under_cap": 2, "proactive_under_cap": 1,
+            "max_est_tokens": 23000}
+
+    def test_no_excluded_row_reports_no_max(self):
+        out = tree_engine.floor_excluded_distill_counts([self._row(None)])
+        assert out == {"exempt_under_cap": 0, "proactive_under_cap": 0,
+                       "max_est_tokens": None}
+        assert tree_engine.floor_excluded_distill_counts([]) == out
+
+    def test_an_unlabelled_or_unknown_label_row_is_not_excluded(self):
+        # Fail toward firing: a row from an older producer, a hand-built row,
+        # or a label this helper does not know must keep counting.
+        rows = [{"key": "a", "trigger": "oversized_append_grown"},
+                self._row(None), self._row("some-future-label")]
+        out = tree_engine.floor_excluded_distill_counts(rows)
+        assert out == {"exempt_under_cap": 0, "proactive_under_cap": 0,
+                       "max_est_tokens": None}
+
+    def test_a_row_owned_by_an_open_title_goal_is_reported_once(self):
+        # owned_by_open has precedence: the same row in a group too would
+        # subtract it from unowned_actionable twice.
+        rows = [self._row("proactive_under_cap", 24000, "title", True),
+                self._row("proactive_under_cap", 21000)]
+        out = tree_engine.floor_excluded_distill_counts(rows)
+        assert out["proactive_under_cap"] == 1 and out["max_est_tokens"] == 21000
+        assert tree_engine.owned_open_distill_count(rows) == 1
+
+    def test_a_weaker_owner_is_not_citable_so_the_row_stays_in_its_group(self):
+        rows = [self._row("exempt_under_cap", 21000, "description", True),
+                self._row("exempt_under_cap", 22000, "title", False)]
+        out = tree_engine.floor_excluded_distill_counts(rows)
+        assert out["exempt_under_cap"] == 2
+        assert tree_engine.owned_open_distill_count(rows) == 0
+
+    def test_accepts_the_include_skipped_shape_and_never_mutates(self):
+        rows = [self._row("exempt_under_cap", 21000)]
+        snapshot = [dict(r) for r in rows]
+        wrapped = {"candidates": rows, "skipped": []}
+        assert tree_engine.floor_excluded_distill_counts(wrapped)[
+            "exempt_under_cap"] == 1
+        assert rows == snapshot
+
+
+class TestDebtFloorSkipsUnderCapRows:
+    """The real producer -> the real aggregate, on a seeded world."""
+
+    @staticmethod
+    def _pin_world(tmp_path):
+        mediocre = "".join("line %d\n" % i for i in range(60))
+        return _seed_cap_world(tmp_path, "pin", [
+            # the three rows the goal names:
+            ("exempt-under", _body_of_est(22000, refresh_headings=3),
+             {"exempt": True}),                    # exempt, below the cap
+            ("plain-under", _body_of_est(21000), {}),     # unexempt, below
+            ("plain-over", _body_of_est(READ_CAP_EST + 5000), {}),  # over
+            # the clause "while below the read cap": exempt AND over the cap
+            ("exempt-over", _body_of_est(READ_CAP_EST + 5000),
+             {"exempt": True}),
+            # owned by an open goal AND below the cap: reported once
+            ("owned-under", _body_of_est(24000), {}),
+            # actionable but NOT a read-cap row: the label must not reach it
+            ("mediocre", mediocre,
+             {"rc": 20, "th": 7, "tn": 13, "ur": 0.35,
+              "last": date.today().isoformat()}),
+        ], goals=[{"id": "g-cap-owned",
+                   "title": "owned-under node exceeds the read cap",
+                   "description": "", "status": "pending"}])
+
+    def test_the_three_named_rows_get_their_labels(self, tmp_path):
+        rows = {c["key"]: c for c in _read(self._pin_world(tmp_path),
+                                           "--distill-candidates")}
+        assert sorted(rows) == ["exempt-over", "exempt-under", "mediocre",
+                                "owned-under", "plain-over", "plain-under"], (
+            "fixture must yield one candidate per node; a different set means "
+            "a body stopped firing its arm, or the live tree.yaml thresholds "
+            "moved — re-derive the fixture before touching the label")
+        assert rows["mediocre"]["trigger"] == "large_mediocre"
+        assert rows["exempt-under"]["floor_excluded"] == "exempt_under_cap", (
+            "a recorded distill exemption while below the read cap leaves "
+            "the floor")
+        assert rows["plain-under"]["floor_excluded"] == "proactive_under_cap", (
+            "an unexempt proactive row below the read cap leaves the floor")
+        assert rows["plain-over"]["floor_excluded"] is None, (
+            "an unexempt row at or above the read cap is unreadable and "
+            "still counts")
+        assert rows["exempt-over"]["floor_excluded"] is None, (
+            "the exemption is honoured only while BELOW the cap: it speaks "
+            "to the wrong action for a node too big to Read")
+        assert rows["mediocre"]["floor_excluded"] is None, (
+            "large_mediocre is no read-cap row; labelling it would hide every "
+            "such row from the floor, since all of them sit below the cap")
+
+    def test_debt_reports_each_group_and_total_keeps_the_population(self, tmp_path):
+        out = _read(self._pin_world(tmp_path), "--debt")
+        assert out["total"] == 6 and out["distill_actionable"] == 6
+        assert out["raw"] == {"distill": 6, "distill_low_utility": 0}
+        assert out["owned_by_open"] == 1
+        assert out["excluded_exempt_under_cap"] == 1
+        assert out["excluded_proactive_under_cap"] == 1
+        assert out["excluded_max_est_tokens"] == 22000, (
+            "the largest est among the EXCLUDED rows: the owned row (24000) "
+            "is reported under owned_by_open and must not leak in here")
+        assert out["unowned_actionable"] == 3, (
+            "plain-over, exempt-over and the large_mediocre row still count")
+        assert out["total"] == (
+            out["owned_by_open"] + out["excluded_exempt_under_cap"]
+            + out["excluded_proactive_under_cap"] + out["unowned_actionable"]), (
+            "owned_by_open and the two groups PARTITION total with "
+            "unowned_actionable: each row is reported once")
+
+    def test_the_cap_boundary_below_is_excluded_and_at_is_counted(self, tmp_path):
+        world = _seed_cap_world(tmp_path, "edge", [
+            ("edge-below", _body_of_est(READ_CAP_EST - 1), {}),
+            ("edge-at", _body_of_est(READ_CAP_EST), {}),
+        ])
+        out = _read(world, "--debt")
+        assert out["total"] == 2
+        assert out["excluded_proactive_under_cap"] == 1
+        assert out["excluded_max_est_tokens"] == READ_CAP_EST - 1
+        assert out["unowned_actionable"] == 1, (
+            "est == the cap counts: est runs high by up to ~5.7%, so the cap "
+            "itself and the unknown band above it fail toward firing")
+
+
+class TestRationaleRecordsTheChange:
+
+    def test_rationale_names_the_fields_the_cap_and_the_known_limit(self):
+        text = RATIONALE.read_text(encoding="utf-8")
+        for token in ("g-115-13422", "excluded_exempt_under_cap",
+                      "excluded_proactive_under_cap", "excluded_max_est_tokens",
+                      "distill_token_cap", "KNOWN LIMIT"):
+            assert token in text, (
+                f"the floor's rationale file must record the under-cap "
+                f"exclusion; `{token}` is missing")

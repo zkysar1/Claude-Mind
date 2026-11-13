@@ -59,6 +59,7 @@ for _p in (str(CORE_SCRIPTS), str(TESTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import body_capture_carrier as bcc  # noqa: E402
 import wm  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
 from _bash_script import run_bash_text  # noqa: E402
@@ -296,9 +297,13 @@ def _post_append(port: int, slot: str, item: dict, sid: str | None) -> dict:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _daemon_append(seed: list, item: dict, *, body: bool = True, sabotage: bool = False):
+def _daemon_append(seed: list, item: dict, *, body: bool = True, sabotage: bool = False,
+                   carrier_lines: list | None = None):
     """Fresh in-process daemon over a fresh tmp world (rb-659): seed a lane, append
-    once, return (response, lane after, archived rows, every archive file under agents/)."""
+    once, return (response, lane after, archived rows, every archive file under agents/).
+
+    A list passed as `carrier_lines` is extended with every line of the Body's
+    carrier, read before the tmp world goes away (g-115-14735)."""
     from _daemon_fixture import DaemonFixture
 
     with tempfile.TemporaryDirectory() as tmpd:
@@ -323,6 +328,9 @@ def _daemon_append(seed: list, item: dict, *, body: bool = True, sabotage: bool 
             rows = _rows(wm_file.parent / ARCHIVE)
             files = sorted(p.relative_to(df.project_root).as_posix()
                            for p in (df.project_root / "agents").rglob(ARCHIVE) if p.is_file())
+            if carrier_lines is not None:
+                for cp in sorted(world.rglob("*" + bcc.CARRIER_SUFFIX)):
+                    carrier_lines.extend(_rows(cp))
             return resp, lane, rows, files
 
 
@@ -635,3 +643,252 @@ def test_wrapper_reports_archived_unarchived_and_deferred(resp, present, absent)
         assert text in r.stderr, (text, r.stderr)
     for text in absent:
         assert text not in r.stderr, (text, r.stderr)
+
+
+# ─────────────── an evicted UNFLAGGED sq-013 relay is CARRIED () ───────────────
+#
+# The archive above is a record nothing reads, and an unflagged capture is not in the
+# carrier, so an unflagged sq-013 relay (a filing request) that its lane evicted reached no
+# reader at all. The one exception is made at the moment of loss: the relay is mirrored into
+# the Body's carrier as a flagged COPY. Nothing is flagged at append (guard-6181 and
+# worker-relay.md keep the flag a judgement), the lane entry is untouched, and every other
+# victim is archived exactly as before.
+
+def _relay(n: int, **extra) -> dict:
+    """An UNFLAGGED sq-013 relay: a filing request, the one capture the carrier rescues."""
+    return {**_entry(n), "sq_trigger": "sq-013", **extra}
+
+
+def _lesson(n: int) -> dict:
+    """The negative control: same lane, same flag state, but a lesson and not a filing request."""
+    return {**_entry(n), "sq_trigger": None}
+
+
+def _body_wm_file(root: Path) -> Path:
+    d = root / "agents" / "alpha" / "sessions" / SID
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "working-memory.yaml"
+
+
+def _carrier_file(world: Path) -> Path:
+    return world / "body-carriers" / "alpha" / f"{SID}{bcc.CARRIER_SUFFIX}"
+
+
+def test_record_evicted_relay_writes_a_flagged_copy_and_leaves_the_original_alone(tmp_path):
+    world = tmp_path / "world"
+    victim = _relay(7)
+    path = bcc.record_evicted_relay(_body_wm_file(tmp_path), "spark_capture", victim,
+                                    world_dir=world)
+    assert path == _carrier_file(world)
+    lines = _rows(path)
+    assert len(lines) == 1 and lines[0]["unit_key"] == SID and lines[0]["slot"] == "spark_capture"
+    assert lines[0]["entry"] == {**victim, "load_bearing": True}, (
+        "verbatim plus the flag and nothing else: any other key changes the content hash")
+    assert victim["load_bearing"] is False, "the caller's entry must not be mutated"
+
+
+@pytest.mark.parametrize("slot, victim", [
+    pytest.param("exp_capture", _relay(1), id="wrong-lane"),
+    pytest.param("spark_capture", _lesson(2), id="lesson-null-trigger"),
+    pytest.param("spark_capture", {**_entry(3), "sq_trigger": "sq-012"}, id="other-trigger"),
+    pytest.param("spark_capture", _entry(4), id="no-trigger-key"),
+    pytest.param("spark_capture", _relay(5, load_bearing=True), id="already-flagged"),
+    pytest.param("spark_capture", "not a dict", id="not-a-dict"),
+])
+def test_record_evicted_relay_declines_everything_but_an_unflagged_relay(tmp_path, slot, victim):
+    world = tmp_path / "world"
+    assert bcc.record_evicted_relay(_body_wm_file(tmp_path), slot, victim,
+                                    world_dir=world) is None
+    assert not list(world.rglob("*" + bcc.CARRIER_SUFFIX)), "a declined victim writes nothing"
+
+
+def test_record_evicted_relay_does_nothing_on_the_agent_wide_wm(tmp_path):
+    world = tmp_path / "world"
+    agent_wm = tmp_path / "agents" / "alpha" / "session" / "working-memory.yaml"
+    agent_wm.parent.mkdir(parents=True)
+    assert bcc.record_evicted_relay(agent_wm, "spark_capture", _relay(1),
+                                    world_dir=world) is None
+    assert not world.exists()
+
+
+# ---- CLI twin ----
+
+@pytest.fixture
+def carrier_world(hermetic_world, monkeypatch):
+    """The CLI twin resolves its carrier through `_paths.WORLD_DIR` (hermetic_world pins it
+    to tmp) and pushes through the storage backend, so the push is replaced by a recorder."""
+    pushes: list = []
+    monkeypatch.setattr(bcc, "push", lambda p: pushes.append(Path(p)) or True)
+    return SimpleNamespace(world=hermetic_world, pushes=pushes)
+
+
+def test_cli_body_append_carries_an_evicted_unflagged_relay(capsys, carrier_world):
+    cap = _real_cap("spark_capture")
+    with _BodyWM() as b:
+        b.seed("spark_capture", [_relay(0)] + [_entry(i) for i in range(1, cap)])
+        out = _cli_append("spark_capture", _entry(900), capsys)
+        carried = _rows(_carrier_file(carrier_world.world))
+        archived = _rows(b.path.parent / ARCHIVE)
+        assert out.get("evicted") == 1 and out.get("evicted_relays_carried") == 1, out
+        assert [c["entry"] for c in carried] == [{**_relay(0), "load_bearing": True}], carried
+        assert carrier_world.pushes == [_carrier_file(carrier_world.world)], (
+            "the carried relay must be pushed, not only written locally")
+        assert [r["entry"] for r in archived] == [_relay(0)], (
+            "the archive is unchanged: a record of the ORIGINAL, unflagged entry")
+        lane = b.lane("spark_capture")
+        assert "g-115-9852-000" not in [e["goal_id"] for e in lane]
+        assert not any(e.get("load_bearing") for e in lane), "nothing in the lane was re-flagged"
+
+
+def test_cli_body_append_does_not_carry_an_evicted_lesson(capsys, carrier_world):
+    cap = _real_cap("spark_capture")
+    with _BodyWM() as b:
+        b.seed("spark_capture", [_lesson(0)] + [_entry(i) for i in range(1, cap)])
+        out = _cli_append("spark_capture", _entry(900), capsys)
+        assert out.get("evicted") == 1 and out.get("evicted_relays_carried") == 0, out
+        assert not _carrier_file(carrier_world.world).exists()
+        assert carrier_world.pushes == []
+        assert [r["entry"]["goal_id"] for r in _rows(b.path.parent / ARCHIVE)] == [
+            "g-115-9852-000"], "the lesson is still archived, as before"
+
+
+def test_cli_agent_wide_append_carries_nothing(capsys, carrier_world):
+    cap = _real_cap("spark_capture")
+    with _BodyWM(body_shaped=False) as b:
+        b.seed("spark_capture", [_relay(0)] + [_entry(i) for i in range(1, cap)])
+        out = _cli_append("spark_capture", _entry(900), capsys)
+        assert out.get("evicted") == 1 and out.get("evicted_relays_carried") == 0, out
+        assert not _carrier_file(carrier_world.world).exists()
+        assert carrier_world.pushes == []
+
+
+def test_cli_carried_relay_and_flagged_append_share_one_carrier_and_one_push(capsys, carrier_world):
+    cap = _real_cap("spark_capture")
+    with _BodyWM() as b:
+        b.seed("spark_capture", [_relay(0)] + [_entry(i) for i in range(1, cap)])
+        out = _cli_append("spark_capture", _entry(900, load_bearing=True), capsys)
+        carried = _rows(_carrier_file(carrier_world.world))
+        assert out.get("evicted_relays_carried") == 1, out
+        assert [c["entry"]["goal_id"] for c in carried] == ["g-115-9852-000", "g-115-9852-900"], (
+            "the victim left the lane first, so it is first in the carrier")
+        assert all(c["entry"]["load_bearing"] is True for c in carried)
+        assert carrier_world.pushes == [_carrier_file(carrier_world.world)], (
+            "one push carries both lines: the carrier is pushed whole")
+
+
+# ---- the daemon (the LIVE path) ----
+
+def test_daemon_body_append_carries_an_evicted_unflagged_relay():
+    carried: list = []
+    seed = [_relay(0)] + [_entry(i) for i in range(1, SEEDED_CAP)]
+    resp, lane, rows, _ = _daemon_append(seed, _entry(900), carrier_lines=carried)
+    assert resp["evicted"] == 1 and resp["evicted_relays_carried"] == 1, resp
+    assert resp["carrier_pushed"] is True, (
+        f"the carried relay must be PUSHED, not only written locally: {resp}")
+    assert [c["entry"] for c in carried] == [{**_relay(0), "load_bearing": True}], carried
+    assert "g-115-9852-000" not in [e["goal_id"] for e in lane]
+    assert not any(e.get("load_bearing") for e in lane), "nothing in the lane was re-flagged"
+    assert [r["entry"] for r in rows] == [_relay(0)], (
+        "the archive row is still the ORIGINAL, unflagged entry")
+
+
+def test_daemon_does_not_carry_an_evicted_lesson():
+    carried: list = []
+    seed = [_lesson(0)] + [_entry(i) for i in range(1, SEEDED_CAP)]
+    resp, lane, rows, _ = _daemon_append(seed, _entry(900), carrier_lines=carried)
+    assert resp["evicted"] == 1 and resp["evicted_relays_carried"] == 0, resp
+    assert resp["carrier_pushed"] is None, f"no carrier write was attempted: {resp}"
+    assert carried == [], carried
+    assert [r["entry"]["goal_id"] for r in rows] == ["g-115-9852-000"], (
+        "the lesson is still archived, as before")
+
+
+def test_daemon_does_not_carry_an_evicted_relay_that_is_already_flagged():
+    """A flagged entry was mirrored when it was APPENDED, so carrying it again would offer the
+    consumer one entry twice. The lane holds no unflagged entry here, so the victim is the
+    oldest FLAGGED peer."""
+    carried: list = []
+    seed = [_relay(i, load_bearing=True) for i in range(SEEDED_CAP)]
+    resp, lane, rows, _ = _daemon_append(seed, _entry(900, load_bearing=True),
+                                         carrier_lines=carried)
+    assert resp["evicted"] == 1 and resp["evicted_relays_carried"] == 0, resp
+    assert [c["entry"]["goal_id"] for c in carried] == ["g-115-9852-900"], (
+        "only the APPENDED entry is mirrored; the evicted flagged relay was mirrored at its own append")
+    assert [r["entry"]["goal_id"] for r in rows] == ["g-115-9852-000"], "it is still archived"
+
+
+def test_daemon_carried_relay_precedes_the_flagged_append_in_one_carrier():
+    carried: list = []
+    seed = [_relay(0)] + [_entry(i) for i in range(1, SEEDED_CAP)]
+    resp, lane, rows, _ = _daemon_append(seed, _entry(900, load_bearing=True),
+                                         carrier_lines=carried)
+    assert resp["evicted"] == 1 and resp["evicted_relays_carried"] == 1, resp
+    assert resp["carrier_pushed"] is True, resp
+    assert [c["entry"]["goal_id"] for c in carried] == ["g-115-9852-000", "g-115-9852-900"], (
+        "the victim left the lane first, so it is first in the carrier")
+    assert all(c["entry"]["load_bearing"] is True for c in carried)
+
+
+def test_daemon_does_not_carry_a_victim_it_keeps():
+    """A failed archive KEEPS the victim in the lane (under the ceiling), so nothing left it
+    and nothing is carried: a line written now would be written again on the next append."""
+    carried: list = []
+    seed = [_relay(0)] + [_entry(i) for i in range(1, SEEDED_CAP)]
+    resp, lane, rows, _ = _daemon_append(seed, _entry(900), sabotage=True, carrier_lines=carried)
+    assert resp["evicted"] == 0 and resp["eviction_deferred"] == 1, resp
+    assert resp["evicted_relays_carried"] == 0 and carried == [], (resp, carried)
+
+
+def test_daemon_carries_a_relay_the_growth_ceiling_drops_unarchived():
+    """The worst case: the archive keeps failing and the lane passed its growth ceiling, so
+    the victim is removed with NO copy. The carrier is then the only copy there will be."""
+    carried: list = []
+    seed = [_relay(0)] + [_entry(i) for i in range(1, SEEDED_CAP * 2)]
+    resp, lane, rows, _ = _daemon_append(seed, _entry(900), sabotage=True, carrier_lines=carried)
+    assert resp["evicted"] == 1 and resp["evicted_archived"] == 0, resp
+    assert resp["evicted_relays_carried"] == 1, resp
+    assert [c["entry"] for c in carried] == [{**_relay(0), "load_bearing": True}], carried
+
+
+def _record_local_failing_for(goal_id: str):
+    """`bcc.record_local` as it behaves when ONE entry's own carrier write fails (it swallows
+    OSError and returns None); every other entry is written by the real function."""
+    real = bcc.record_local
+
+    def _record_local(wm_path, slot, item, world_dir=None):
+        if isinstance(item, dict) and item.get("goal_id") == goal_id:
+            return None
+        return real(wm_path, slot, item, world_dir)
+    return _record_local
+
+
+def test_cli_still_pushes_a_carried_relay_when_the_appended_entrys_own_write_fails(
+        capsys, carrier_world, monkeypatch):
+    """The relay's line is already in the carrier. Losing the path to it because the LATER
+    write returned None would leave that line local until some other append pushed."""
+    monkeypatch.setattr(bcc, "record_local", _record_local_failing_for("g-115-9852-900"))
+    cap = _real_cap("spark_capture")
+    with _BodyWM() as b:
+        b.seed("spark_capture", [_relay(0)] + [_entry(i) for i in range(1, cap)])
+        out = _cli_append("spark_capture", _entry(900, load_bearing=True), capsys)
+        assert out.get("evicted_relays_carried") == 1, out
+        assert carrier_world.pushes == [_carrier_file(carrier_world.world)], carrier_world.pushes
+
+
+def test_daemon_still_pushes_a_carried_relay_when_the_appended_entrys_own_write_fails(monkeypatch):
+    monkeypatch.setattr(bcc, "record_local", _record_local_failing_for("g-115-9852-900"))
+    carried: list = []
+    seed = [_relay(0)] + [_entry(i) for i in range(1, SEEDED_CAP)]
+    resp, *_ = _daemon_append(seed, _entry(900, load_bearing=True), carrier_lines=carried)
+    assert resp["evicted_relays_carried"] == 1 and resp["carrier_pushed"] is True, resp
+    assert [c["entry"]["goal_id"] for c in carried] == ["g-115-9852-000"], carried
+
+
+def test_wrapper_reports_carried_relays_and_stays_silent_otherwise():
+    shown = _emit_notice({**_resp(2, 2, 0), "evicted_relays_carried": 1})
+    assert shown.returncode == 0 and "NOTICE-RETURNED" in shown.stdout, shown.stderr
+    assert "[wm-append] carried: 1 of the 2 evicted were UNFLAGGED sq-013 relays" in shown.stderr, (
+        shown.stderr)
+    for resp in (_resp(2, 2, 0), {**_resp(2, 2, 0), "evicted_relays_carried": 0}):
+        quiet = _emit_notice(resp)
+        assert quiet.returncode == 0 and "[wm-append] carried:" not in quiet.stderr, quiet.stderr

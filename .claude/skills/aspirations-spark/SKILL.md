@@ -788,7 +788,7 @@ Read active spark questions via script instead of using hardcoded spark question
 Every `evolution_rules.review_interval_sessions` sessions:
 - Retire questions with yield_rate < retire_threshold AND times_asked >= min_asks_before_retire
 - Promote highest-priority candidate to replace retired question
-- Log the change via `echo '<json>' | bash core/scripts/evolution-log-append.sh`
+- Log the change via `echo '{"date":"<today>","event":"spark","details":"spark-question review: retired {id} (yield_rate {rate}); promoted {candidate-id}"}' | bash core/scripts/evolution-log-append.sh`
 
 ```
 Bash: spark-questions-read.sh --active
@@ -1112,7 +1112,7 @@ When sq-009 (or sq-c09 experiential variant) fires, it creates a hypothesis goal
         Set experience_ref on pipeline record:
             bash core/scripts/pipeline-update-field.sh {hypothesis_id} experience_ref "{experience_id}"
 3. Move pipeline file from `discovered/` to `active/` (it's immediately actionable)
-4. Log spark via `echo '<json>' | bash core/scripts/evolution-log-append.sh`
+4. Log spark via `echo '{"date":"<today>","event":"spark","details":"hypothesis spark: formed {hypothesis_id} from {goal.id}: {one-line claim}"}' | bash core/scripts/evolution-log-append.sh`
 
 #### Self-Evolution Spark Handler
 

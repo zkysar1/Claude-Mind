@@ -203,15 +203,28 @@ _emit_notice() {
     # reason that existed before this field did.
     _edr="$(printf '%s\n' "$RESP" \
         | sed -n 's/.*"eviction_deferred_reason"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+    # : how many of the evicted were UNFLAGGED sq-013 relays mirrored
+    # into this Body's carrier before removal. Digits only; a daemon that predates
+    # the field leaves _erc empty and the line below stays silent. (Not `_rc`:
+    # `$rc` is this wrapper's own exit-status variable.)
+    _erc="$(printf '%s\n' "$RESP" \
+        | sed -n 's/.*"evicted_relays_carried"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
     # `if`, never an `&&` chain — the set -e lesson recorded above.
     if [ -n "${_n:-}" ] && [ "$_n" != "0" ] && [ -n "${_ea:-}" ]; then
         if [ "$_ea" != "0" ]; then
-            echo "[wm-append] archived: $_ea of the $_n evicted copied to capture-evictions-archive.jsonl beside this Body's working-memory.yaml before removal. That copy is a RECORD, not a delivery: the file is staged with the Body WM at close and at reap, but no process reads it, so nothing replays those entries to the reducer. Treat an archived entry as NOT delivered. To deliver one the reducer needs, append it with load_bearing set to true (the carrier), or write the experience with experience-add.sh on the box that holds the claim (g-115-12905)." >&2
+            echo "[wm-append] archived: $_ea of the $_n evicted copied to capture-evictions-archive.jsonl beside this Body's working-memory.yaml before removal. That copy is a RECORD, not a delivery: the file is staged with the Body WM at close and at reap, but no process reads it, so nothing replays those entries to the reducer. Treat an archived entry as NOT delivered (an sq-013 relay that a carried: line below reports is the exception: it was also mirrored to the carrier). To deliver one the reducer needs, append it with load_bearing set to true (the carrier), or write the experience with experience-add.sh on the box that holds the claim (g-115-12905)." >&2
         fi
         _un=$(( _n - _ea ))
         if [ "$_un" -gt 0 ]; then
             echo "[wm-append] UNARCHIVED: $_un of the $_n evicted had NO copy written — the archive kept failing and the lane had passed its growth ceiling, so the bound won. Those entries are gone from this Body." >&2
         fi
+    fi
+    # : an UNFLAGGED sq-013 relay is a filing request, and the archive
+    # above is no delivery, so the daemon mirrors it into the carrier as a flagged
+    # COPY while it is evicted. Nothing in the lane was re-flagged. Silent when
+    # none were carried (0 or absent), like every other branch here.
+    if [ -n "${_n:-}" ] && [ "$_n" != "0" ] && [ -n "${_erc:-}" ] && [ "$_erc" != "0" ]; then
+        echo "[wm-append] carried: $_erc of the $_n evicted were UNFLAGGED sq-013 relays, mirrored into this Body's carrier as flagged copies before removal so they reach the reducer through the carrier instead of dying with the archive. Check the carrier: line for whether that push went through: if it reads NOT delivered, these relays are no longer in the working memory, so they wait in the local carrier until a later push succeeds (every later load-bearing or carried append re-pushes the whole file) (g-115-14735)." >&2
     fi
     if [ -n "${_ed:-}" ] && [ "$_ed" != "0" ]; then
         # : `eviction_deferred` counts what was KEPT over the cap, not what

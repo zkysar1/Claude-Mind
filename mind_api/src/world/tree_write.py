@@ -122,6 +122,9 @@ from ..agent_paths import assert_not_cruft
 
 from _fileops import _atomic_write_with_fallback  # noqa: E402
 from _l1_pick import log_l1_pick  # noqa: E402  # S9 SSOT, 
+from _tree_fm_date import (  # noqa: E402  # front-matter date SSOT, 
+    registration_last_updated as _registration_last_updated,
+)
 from _executing_goal import (  # noqa: E402  # per-session origin resolver, 
     read_reducer_sid as _read_reducer_sid,
     resolve_executing_goal_id as _resolve_executing_goal_id,
@@ -867,7 +870,8 @@ def _resolve_origin_goal_id(ctx, world_path: Path, agent: str):
 
 def _apply_add_child(tree: Dict[str, Any], parent_key: str,
                      child_data: Dict[str, Any], world_path: Path,
-                     agent: str, origin_goal_id: Optional[str] = None
+                     agent: str, origin_goal_id: Optional[str] = None,
+                     body_text: Optional[str] = None
                      ) -> Dict[str, Any]:
     nodes = tree["nodes"]
     parent = nodes[parent_key]
@@ -897,7 +901,18 @@ def _apply_add_child(tree: Dict[str, Any], parent_key: str,
         if parent_cl:
             child_node["capability_level"] = parent_cl
     child_node = _apply_defaults(child_node)
-    child_node["last_updated"] = date.today().isoformat()
+    # : a node whose file is already on disk (or whose `body` this
+    # request is about to write) takes ITS front-matter date, not today's — the
+    # index only mirrors it (), and a file written earlier and registered
+    # later otherwise reads index-AHEAD for good (NEWER-wins merge, rb-7277).
+    # Mirrors tree.py registered_node_last_updated; both read the date through
+    # _tree_fm_date. Fail-open: an unreadable date means today.
+    try:
+        _node_md = _resolve_node_md(child_node["file"], world_path)
+    except Exception:
+        _node_md = None
+    child_node["last_updated"] = _registration_last_updated(
+        date.today().isoformat(), md_path=_node_md, body_text=body_text)
     # origin_goal_id (): record the EXECUTING goal that created this
     # node, for the Gate D SPILL-1 spillover analysis. Caller-wins (an explicit
     # value copied above is preserved); otherwise stamp the goal the REQUESTING
@@ -1401,8 +1416,15 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
     world_path = ctx.paths.world
 
     if not path.exists():
-        return Response.error(404, "tree_not_found",
-                              f"_tree.yaml not found at {path}")
+        # : a world with no tree index has nothing to write into, and the bare 404 named a path and no next
+        # step, so the fresh-world writes of  never re-landed. init-world.sh creates the index (/start and
+        # /boot run it). This endpoint must NOT seed it: where the world is synced, a blank index written here can
+        # replace the stored tree (guard-980).
+        return Response.error(
+            404, "tree_not_found",
+            f"_tree.yaml not found at {path}. This world has no tree index yet, so there is nothing to write into: "
+            "initialise the world with init-world.sh (/start and /boot run it), then re-run this write. "
+            "Do not hand-create _tree.yaml; on a synced world a blank index can overwrite the stored tree.")
 
     try:
         with file_locks.locked(path):
@@ -1472,7 +1494,8 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
 
                 child_node = _apply_add_child(
                     tree, parent_key, child, world_path, agent,
-                    origin_goal_id=_resolve_origin_goal_id(ctx, world_path, agent))
+                    origin_goal_id=_resolve_origin_goal_id(ctx, world_path, agent),
+                    body_text=req.get("body"))
 
                 # Optional .md body (daemon-only; CLI add-child writes no .md).
                 md_written = False

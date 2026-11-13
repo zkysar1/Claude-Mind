@@ -29,6 +29,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _paths import WORLD_DIR, AGENT_DIR, CONFIG_DIR, PROJECT_ROOT
 from _long_path import open_long_path
+# libyaml first, the pure scanner on refusal: a call parses ~3,800 documents
+# (every tree node's front matter, _tree.yaml, the config) -- .
+from _yaml_load import safe_load as _yaml_safe_load
 import worker_retrospective as _retro
 
 def load_jsonl(path):
@@ -48,11 +51,10 @@ def load_jsonl(path):
 
 def load_yaml(path):
     """Load a YAML file. Crashes if yaml not installed or file is malformed."""
-    import yaml
     p = Path(path)
     if not p.exists():
         return None
-    return yaml.safe_load(p.read_text(encoding="utf-8"))
+    return _yaml_safe_load(p.read_text(encoding="utf-8"))
 
 
 def build_tree_attribution_map(tree_dir):
@@ -96,7 +98,7 @@ def build_tree_attribution_map(tree_dir):
         if end_idx < 0:
             continue
         try:
-            fm = yaml.safe_load(text[4:end_idx]) or {}
+            fm = _yaml_safe_load(text[4:end_idx]) or {}
         except yaml.YAMLError:
             continue
         if not isinstance(fm, dict):

@@ -121,6 +121,13 @@ def _read_manifest(tmp_path):
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _codec_meta(head):
+    """The user metadata of a HEAD/GET response WITHOUT the writer stamp (: every
+    PUT now carries writer-machine / writer-clone / writer-pid). The codec contract these
+    tests pin is "no codec keys on a plain object", which the stamp does not touch."""
+    return {k: v for k, v in (head.get("Metadata") or {}).items() if not k.startswith("writer-")}
+
+
 def _seed_gzip(cloud, key, plain=PLAIN, *, with_headers=True):
     """Seed S3 with an ENCODED object exactly as the unit-3 writer will emit
     it (put_kwargs), or — with_headers=False — as a foreign copy that lost its
@@ -287,7 +294,7 @@ def test_plain_objects_round_trip_unchanged(cloud):
     assert res.version.strip('"') == PLAIN_MD5
     h = cloud["s3"].head_object(Bucket=BUCKET, Key=b._s3_key(p))
     assert h.get("ContentEncoding") in (None, "")
-    assert not (h.get("Metadata") or {})
+    assert not _codec_meta(h)
     b2 = _backend(cloud)
     assert b2.read_bytes(p, force_fresh=True) == PLAIN
     assert b2.read_authoritative_bytes(p) == PLAIN
@@ -343,7 +350,8 @@ def test_writer_flag_on_encodes_allowlisted_store(cloud, tmp_path, gzip_on):
     res = b.write_bytes(p, V1)                       # S3 absent -> plain _put path
     h = _head(cloud, key)
     assert h["ContentEncoding"] == "gzip"
-    assert h["Metadata"] == {"plain-md5": V1_MD5, "codec": "gzip"}
+    # the codec's own keys, whole; the writer stamp () rides beside them
+    assert _codec_meta(h) == {"plain-md5": V1_MD5, "codec": "gzip"}
     gz = codec.encode(V1)
     assert h["ContentLength"] == len(gz) < len(V1)
     assert _raw(cloud, key) == gz                    # wire bytes are gzip
@@ -366,7 +374,7 @@ def test_writer_flag_on_leaves_non_allowlisted_store_plain(cloud, gzip_on):
     key = b._s3_key(p)
     h = _head(cloud, key)
     assert h.get("ContentEncoding") in (None, "")
-    assert not (h.get("Metadata") or {})
+    assert not _codec_meta(h)
     assert _raw(cloud, key) == body
     assert res.version.strip('"') == hashlib.md5(body).hexdigest()
 
@@ -380,7 +388,7 @@ def test_writer_leaves_board_plain_in_first_flip(cloud, gzip_on):
     b.write_bytes(p, V1)
     key = b._s3_key(p)
     assert _raw(cloud, key) == V1
-    assert not (_head(cloud, key).get("Metadata") or {})
+    assert not _codec_meta(_head(cloud, key))
 
 
 def test_writer_flag_naming_another_env_leaves_this_env_plain(cloud, monkeypatch):
@@ -396,7 +404,7 @@ def test_writer_flag_naming_another_env_leaves_this_env_plain(cloud, monkeypatch
     key = b._s3_key(p)
     h = _head(cloud, key)
     assert h.get("ContentEncoding") in (None, "")
-    assert not (h.get("Metadata") or {})
+    assert not _codec_meta(h)
     assert _raw(cloud, key) == V1
     # ...and a bare legacy boolean enables nothing at all.
     monkeypatch.setenv(codec.FLAG_ENV, "1")
@@ -460,7 +468,7 @@ def test_interop_plain_writer_over_gzip_then_gzip_reader_reads_plain(cloud, monk
     b2.write_bytes(p, _rec(4))                  # merge -> plain PUT of the union
     h = _head(cloud, key)
     assert h.get("ContentEncoding") in (None, "")
-    assert not (h.get("Metadata") or {})
+    assert not _codec_meta(h)
     assert _raw(cloud, key) == V2               # plain bytes now
     assert b2.stat(p).plain_md5 is None
     assert h["ETag"].strip('"') == V2_MD5

@@ -20,11 +20,19 @@ g-115-13259 moved ten more: intake_route.load_config, which parses the 214 KB
 core/config/aspirations.yaml on every add-goal (0.564 s pure-Python against 0.038 s),
 and nine config readers in aspirations_write on the complete, complete-intent, add,
 complete-by and claim paths.
+
+g-115-11949 moved the two readers behind aspiration-trajectory.py's shared-data load:
+load_yaml (the 2.7 MB tree index and the 214 KB config) and the front-matter parse of
+every tree node, 3,825 documents per call. The tree-index and tree-node parses of one
+call took 3.62-5.42 s pure-Python against 0.55-1.03 s through libyaml (alternating
+runs, one box, 2026-11-11), and the two scanners built identical objects for all 3,823
+front matters and both whole files.
 """
 
 from __future__ import annotations
 
 import copy
+import importlib.util
 import io
 import os
 import subprocess
@@ -48,6 +56,12 @@ import _yaml_load  # noqa: E402
 import wm  # noqa: E402
 from gates import aspiration_supply, capability, category_suggest, goal_duplication, intake_route  # noqa: E402
 from mind_api.src.endpoints import aspirations_write, wm_write  # noqa: E402
+
+# aspiration-trajectory.py is hyphenated -> load by path
+_spec_trajectory = importlib.util.spec_from_file_location(
+    "aspiration_trajectory", CORE_SCRIPTS / "aspiration-trajectory.py")
+aspiration_trajectory = importlib.util.module_from_spec(_spec_trajectory)
+_spec_trajectory.loader.exec_module(aspiration_trajectory)
 
 LIBYAML = bool(getattr(yaml, "__with_libyaml__", False))
 needs_libyaml = pytest.mark.skipif(not LIBYAML, reason="this PyYAML has no libyaml binding")
@@ -433,6 +447,19 @@ def _cross_agent_holder_is_live(w, v, mp):
     return _quiet_holder_probe(aspirations_write._cross_agent_holder_is_live, w, mp)
 
 
+def _trajectory_load_yaml(w, v, mp):
+    tree = aspiration_trajectory.load_yaml(w / "knowledge" / "tree" / "_tree.yaml")
+    return tree["nodes"]["widget-node"]["summary"] == v
+
+
+def _trajectory_tree_attribution(w, v, mp):
+    """One tree node whose front matter carries value: the walk parses it once."""
+    node = w / "knowledge" / "tree" / "widget-node.md"
+    node.write_text("---\n" + yaml.dump({"source_goal": "g-1-1", "note": v}, **DUMP_KW) + "---\nbody\n",
+                    encoding="utf-8")
+    return aspiration_trajectory.build_tree_attribution_map(w / "knowledge" / "tree") == {"g-1-1": 1}
+
+
 READERS = {
     "goal_duplication._check_recent_completions": _recent_completions,
     "goal_duplication._check_partner_in_flight": _partner_in_flight,
@@ -442,6 +469,8 @@ READERS = {
     "capability._load_noise_phrases": _noise_phrases,
     "category_suggest._load_tree_cached": _tree_cached,
     "aspiration_supply.load_tree_keys": _tree_keys,
+    "aspiration_trajectory.load_yaml": _trajectory_load_yaml,
+    "aspiration_trajectory.build_tree_attribution_map": _trajectory_tree_attribution,
     "wm.read_yaml": _wm_read_yaml,
     "wm._validate_knowledge_debt_entry": _wm_debt,
     "wm_write._read_yaml": _wm_write_read_yaml,

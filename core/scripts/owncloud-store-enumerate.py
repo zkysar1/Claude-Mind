@@ -83,10 +83,27 @@ Copy is not verification. Run ``diff`` afterwards against a fresh enumeration of
 both sides; the copier's own success count is a claim about what it did, not
 evidence about what is there.
 
+THE DEST-KEY REMAP (``--dest-prefix``, g-380-05). Without it the copy lands each
+object at the SAME key at the destination. Across two stores that is the
+migration; into the SAME bucket it is a zero-move no-op -- the destination IS
+the source, and an "archive" that overlaps its source is no archive at all
+(archive-before-delete.md, the adjacent-backup anti-pattern). With ``--dest-prefix
+P`` an object whose key is ``prefix + rel`` lands at ``P + rel``: the relative
+path is preserved, the root moves. P must sit OUTSIDE the source prefix
+(enforced -- an archive inside its source would be overwritten by the source on
+any later write, and ``diff`` would read the source against itself, guard-4592).
+The resume logic applies unchanged: the HEAD that drives ``skipped`` targets the
+DEST key, so an interrupted remapped copy resumes as well.
+
 Usage:
     enumerate  [--prefix P] [--out FILE] [--bucket B] [--region R] [--allow-empty]
-    copy       --dest-endpoint URL [--source-endpoint URL] [--prefix P]
-               [--dest-bucket B] [--limit N] [--dry-run] [--progress-every N]
+    copy       [--dest-endpoint URL] [--source-endpoint URL] [--prefix P]
+               [--dest-bucket B] [--dest-prefix P] [--limit N] [--dry-run]
+               [--progress-every N]
+
+    Both endpoints default to unset = the incumbent store. A copy into the SAME
+    bucket (the frozen-copy archive, g-380-05) therefore omits --dest-endpoint
+    entirely; with --dest-prefix the archive lands at P+rel beside the source.
     diff       --source A.jsonl --dest B.jsonl
                [--source-strip P] [--dest-strip P] [--deep] [--workers N]
                [--source-endpoint URL] [--dest-endpoint URL]
@@ -324,6 +341,25 @@ def cmd_copy(args) -> int:
     if prefix is None:
         prefix = f"{src._customer_prefix()}{src.env_id}/"
 
+    dest_prefix = args.dest_prefix
+    if dest_prefix:
+        # The archive must not overlap the source in either direction:
+        # dest-inside-source puts the archive inside the source's blast radius
+        # (a later source write or a prefix-scoped delete of the source reaches
+        # it), and source-inside-dest lets an archive key fall back inside the
+        # source subtree. An archive the source can overwrite is no archive
+        # (archive-before-delete.md, the adjacent-backup anti-pattern).
+        if dest_prefix.startswith(prefix) or prefix.startswith(dest_prefix):
+            print(f"FATAL: --dest-prefix {dest_prefix!r} overlaps the source "
+                  f"prefix {prefix!r} (one contains the other). The archive "
+                  "must sit outside the source prefix entirely.",
+                  file=sys.stderr)
+            return 2
+
+    def _dst_key(key: str) -> str:
+        """The destination key for a source key: the remap, or the same key."""
+        return dest_prefix + key[len(prefix):] if dest_prefix else key
+
     started = time.time()
     copied = skipped = failed = 0
     copied_bytes = 0
@@ -346,6 +382,7 @@ def cmd_copy(args) -> int:
 
         botocore clients are thread-safe, so both sides share one client."""
         key, size = obj["Key"], int(obj["Size"])
+        dkey = _dst_key(key)
         etag = _etag(obj.get("ETag", ""))
         src_lm = obj.get("LastModified")
 
@@ -362,7 +399,7 @@ def cmd_copy(args) -> int:
         # snapshot and the deep read -- see ``changed_during_read`` below -- not
         # a same-size rewrite; the same-size case stays real and unmeasured.)
         try:
-            state = _dest_state(dst.s3, dst_bucket, key)
+            state = _dest_state(dst.s3, dst_bucket, dkey)
         except Exception as exc:                                  # noqa: BLE001
             return "failed", 0, {"key": key, "phase": "head",
                                  "error": f"{type(exc).__name__}: {exc}"}
@@ -417,9 +454,9 @@ def cmd_copy(args) -> int:
             if resp.get("Metadata"):
                 extra["Metadata"] = dict(resp["Metadata"])
             if extra:
-                dst.s3.upload_fileobj(body, dst_bucket, key, ExtraArgs=extra)
+                dst.s3.upload_fileobj(body, dst_bucket, dkey, ExtraArgs=extra)
             else:
-                dst.s3.upload_fileobj(body, dst_bucket, key)
+                dst.s3.upload_fileobj(body, dst_bucket, dkey)
             return "copied", size, None
         except Exception as exc:                                  # noqa: BLE001
             return "failed", 0, {"key": key, "phase": "transfer",
@@ -463,7 +500,8 @@ def cmd_copy(args) -> int:
         "mode": "dry-run" if args.dry_run else "copy",
         "source": {"bucket": src_bucket,
                    "endpoint": args.source_endpoint or "(incumbent)"},
-        "dest": {"bucket": dst_bucket, "endpoint": args.dest_endpoint},
+        "dest": {"bucket": dst_bucket, "endpoint": args.dest_endpoint or "(incumbent)",
+                 "prefix": dest_prefix or None},
         "prefix": prefix,
         "multipart_compare": args.multipart_compare,
         "scanned": scanned,
@@ -733,10 +771,19 @@ def main() -> int:
                    help="source bucket (default: STORAGE_S3_BUCKET)")
     c.add_argument("--dest-bucket", default=None,
                    help="destination bucket (default: same name as the source)")
+    c.add_argument("--dest-prefix", default=None,
+                   help="remap destination keys to this prefix: a source key "
+                        "prefix+rel lands at P+rel (the relative path is "
+                        "preserved). Required for an archive into the SAME "
+                        "bucket, where the default (same key) is a zero-move "
+                        "no-op onto the source. P must not overlap the source "
+                        "prefix (refused).")
     c.add_argument("--source-endpoint", default=None,
                    help="source endpoint URL (default: unset = the incumbent store)")
-    c.add_argument("--dest-endpoint", required=True,
-                   help="destination endpoint URL, e.g. http://<host>:9000")
+    c.add_argument("--dest-endpoint", default=None,
+                   help="destination endpoint URL (default: unset = the "
+                        "incumbent store; a same-bucket archive passes neither "
+                        "--source-endpoint nor --dest-endpoint)")
     c.add_argument("--region", default=os.environ.get("AWS_DEFAULT_REGION", "us-east-2"))
     c.add_argument("--prefix", default=None,
                    help="key prefix to copy (default: this environment's subtree)")

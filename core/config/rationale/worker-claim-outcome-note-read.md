@@ -136,6 +136,62 @@ every key whose value is a non-trivial string/list/dict and read those, so a
 field added later is read the first time. `guard-2283` states the general form
 (a document's claim about its own completeness is an unverified claim).
 
+## The release-history line: surfaced at claim, not scored (g-374-85)
+
+The question (filed from a goal put back ten times): the selector does not use
+how often a goal was put back, so should selection penalize it, or should the
+claimer be told? Measured 2026-11-11 on one box through the sanctioned reader
+(`aspirations-query.sh --goal-status pending` and `in-progress`, each saved then
+parsed; schema probe first: `release_negatives` is on 223 of 1,899 open goals,
+every one a list of `{agent, at, box, kind, reason}`):
+
+- **Population.** 104 goals (5.5%) carry 3 or more entries (98 pending, 6
+  in-progress; 69 HIGH, 29 MEDIUM, 6 LOW; 19 recurring). Entry counts run 1: 82,
+  2: 37, 3: 19 up to 20: 16, and 20 is the most the store keeps.
+- **Score spread.** 19 of the 104 are in the selector's ranking (726 rows, one
+  agent's view): scores min 1.46, median 11.17, max 14.59, against min 1.46,
+  median 8.23, max 14.59 for the whole ranking; 16 of the 19 sit above the
+  ranking median and three are in the top 10. The other 85 are deferred, blocked
+  or routed out, so the ranking already hides most of the population.
+- **What the put-backs are.** Over the 954 entries on those 104 goals: progress
+  598 (63%), other 148, not-due 141, role 26, locus 22, capability 11, untyped 8.
+  `progress` is the dominant kind on 69 of the 104 goals; 77 were put back by one
+  agent only; 43 have a put-back from the last 24 hours.
+- **Who they are.** HIGH priority is 205 of the 1,899 open goals (10.8%) and 69 of
+  the 104 (66%).
+
+**Decision: surface at claim, do not score.** A penalty keyed on the count would
+fall mostly on HIGH goals and on goals released with `progress`, which is work in
+installments. The exemplar shows it: `g-373-94` was put back 14 times (progress 8,
+capability 2, locus 1, untyped 3) by four agents and completed on 2026-09-26, and
+its cause was structural, not effort (`rb-11593`). The selector already reads the
+two kinds that name a mismatch between a goal and a Body: `role` and `locus`
+entries, inside a window, through `reducer_selection_policy`. It does not read
+`not-due`, yet a recurring goal with three such entries (g-370-58) ranks 726 of
+726 at 1.46. Selection-time surfacing (a new key on every
+candidate row of the scorer) is not built: the claim response already carries the
+whole field, every claimer, reducer and worker, passes through the claim banner at
+the moment it commits a pass, and a dominant `progress` kind is a reason to claim
+again, not to skip.
+
+What was missing was the print. The banner named the note sizes and nothing about
+put-backs, on `g-373-94` and on this goal's own claim. It now adds one stderr line:
+count (`20+` at the store cap), kind mix, agent and box spread, and the newest
+entry by timestamp with its age and a 160-character reason. From 3 entries up a
+second line gives the `rb-11593` reading: a high count is a diagnosis, not a
+verdict, so name the surface the outcomes are measured on and whether your lane
+reaches it. `test_claim_release_history_banner.py` runs the REAL snippet through
+bash the way production does, because a stray double quote, dollar sign, backtick
+or backslash in that double-quoted `-c` block truncates the code with exit 0 and
+no output (`rb-3607`).
+
+Before and after on `g-373-94`, same record and same bash, HEAD script against the
+edited one: before, the banner read only `READ THESE BEFORE ANALYSING ...
+progress_note 23.7 KB, outcome_note 4.0 KB`; after, it adds `PUT BACK 14 TIME(S)
+... progress 8, untyped 3, capability 2, locus 1 | 4 agent(s), 4 box(es). Newest:
+...` and the diagnosis line. Not measured: whether claimers act differently on the
+line, the same limit the notes banner has.
+
 ## Cross-references
 
 - `g-115-6695` — this goal; relayed from `g-115-6468` by a worker Body
@@ -145,3 +201,6 @@ field added later is read the first time. `guard-2283` states the general form
 - `.claude/rules/retrieve-before-deciding.md` #11 — filing a goal that prescribes
   a fix
 - `core/config/conventions/hot-path-size-budget.md` — why the imperative is terse
+- `g-374-85` — the release-history line above; `guard-6100` (a release row is a
+  stop-and-read signal), `rb-11593` (a high release count is a diagnosis),
+  `rb-3607` (quote characters inside a double-quoted `-c` block)

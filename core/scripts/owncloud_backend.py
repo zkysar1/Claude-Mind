@@ -545,6 +545,26 @@ DEFAULT_RUNNER_STALE_SECONDS = 3900
 # merge handlers arbitrate conflicts. Per-box override: OWNCLOUD_CACHE_TTL.
 DEFAULT_CACHE_TTL_SECONDS = 120
 
+# Writer stamp (g-374-1472). Every whole-object PUT of a governed store carries the box, the
+# clone and the process that made it as user metadata, because a version list names WHEN a key
+# was written and never BY WHOM: the 677-version churn of g-374-1385 was attributed only by
+# joining version times to 17 boxes' sweep logs. HEAD a version (VersionId) to read the stamp.
+# Hyphenated keys (S3 lowercases them), ASCII and bounded because a header value must be; a
+# stamp is evidence for the churn hunt and is never read by the sync itself.
+_WRITER_META_KEYS = ("writer-machine", "writer-clone", "writer-pid")
+
+
+def _make_writer_stamp(machine_id) -> dict:
+    """{writer-machine, writer-clone, writer-pid} for this process: the backend's machine id,
+    the basename of the clone this module runs from, and the pid."""
+    clone = Path(__file__).resolve().parents[2].name
+    out = {}
+    for key, val in zip(_WRITER_META_KEYS, (machine_id, clone, os.getpid())):
+        txt = str(val or "").strip().encode("ascii", "replace").decode("ascii")[:64]
+        if txt:
+            out[key] = txt
+    return out
+
 
 class OwnCloudBackend:
     """StorageBackend over S3 + DynamoDB. Constructed explicitly (tests) or via
@@ -592,6 +612,7 @@ class OwnCloudBackend:
         self._roots = roots
         self.cache_ttl = cache_ttl
         self.machine_id = machine_id
+        self._writer_stamp = _make_writer_stamp(machine_id)
         self.runner_stale_seconds = runner_stale_seconds
         # Explicit transport bounds (g-115-5853). Botocore's DEFAULTS are 60s
         # connect / 60s read, so with max_attempts=3 one operation composed to a
@@ -2610,6 +2631,23 @@ class OwnCloudBackend:
         # the latest remote state, not a stale local cache.
         self._refresh(path, force_fresh=True)
 
+    def forget_fence(self, path: PathLike) -> None:
+        """Drop the in-process fence token for ``path`` so the next ``refresh`` runs
+        the download-or-no_clobber decision instead of returning the local file because
+        the token equals the store's ETag ("unchanged since our last download",
+        _refresh). That shortcut compares the STORE with this process's last view of
+        it and says nothing about the LOCAL bytes, so a mirror edited by a non-backend
+        writer is returned as is. It must stay for every RMW-fence read (a local file
+        ahead of the store is a write waiting to be pushed); the one caller that has
+        been told to discard the local bytes, the ``--adopt-store`` pull
+        (owncloud_sync.pull_continuity), forgets the token for the paths it adopts
+        (g-375-226). Nothing is downloaded or deleted here."""
+        try:
+            key = self._s3_key(path)
+        except ValueError:
+            return                      # git-shipped / out-of-root path: never fenced
+        self._etags.pop(key, None)
+
     def prefetch(self, path: PathLike) -> dict:
         """Warm `_cache_check`/`_etags` for every object under `path` from ONE
         bulk listing, so the reads that follow skip their per-file HEAD.
@@ -2721,6 +2759,15 @@ class OwnCloudBackend:
             return _codec_put_kwargs(body)
         return {"Body": body}
 
+    def _stamped(self, kwargs: dict) -> dict:
+        """`kwargs` with the writer stamp merged into Metadata (g-374-1472). A key the caller
+        already set, the codec's plaintext md5 included, wins, so the stamp can never displace
+        a functional one. getattr: a partial instance built without __init__ stamps nothing."""
+        stamp = getattr(self, "_writer_stamp", None)
+        if not stamp:
+            return kwargs
+        return {**kwargs, "Metadata": {**stamp, **(kwargs.get("Metadata") or {})}}
+
     def _store_put(self, path: PathLike, key: str, body: bytes, kw: dict):
         """The ONE PUT seam of the two write sites (_put, _merge_reconcile_put). `kw` is the
         PUT they began (Bucket, Key, IfMatch or IfNoneMatch: no Body, the codec has not run) and
@@ -2747,7 +2794,7 @@ class OwnCloudBackend:
         segments, each through the codec on its own."""
         rel = self._rel(path)
         if not _composite.should_composite(rel, self.env_id):
-            return self.s3.put_object(**{**kw, **self._body_kwargs(path, body)})
+            return self.s3.put_object(**self._stamped({**kw, **self._body_kwargs(path, body)}))
         plan = None
         if len(body) >= _composite.MIN_RAW_BYTES:
             held = self._composite_heads.get(key)
@@ -2759,7 +2806,7 @@ class OwnCloudBackend:
                     self._composite_warned.add((key, str(exc)))
                     _LOG.warning("owncloud composite: %s goes whole, the layout refused it: %s", key, exc)
         if plan is None:
-            return self.s3.put_object(**{**kw, **self._body_kwargs(path, body)})
+            return self.s3.put_object(**self._stamped({**kw, **self._body_kwargs(path, body)}))
         encode = _codec_should_encode(rel, self.env_id)
         for name, seg in plan.segments.items():
             skw = dict(Bucket=self.bucket, Key=_composite.segment_s3_key(key, name), IfNoneMatch="*")
@@ -2775,7 +2822,7 @@ class OwnCloudBackend:
         hkw = {k: v for k, v in kw.items() if k not in ("Body", "ContentEncoding", "Metadata")}
         hkw["Body"] = head
         hkw["Metadata"] = {_CODEC_META_PLAIN_MD5: hashlib.md5(body).hexdigest()}
-        r = self.s3.put_object(**hkw)
+        r = self.s3.put_object(**self._stamped(hkw))
         self._composite_heads[key] = (r["ETag"], head)
         return r
 

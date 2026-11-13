@@ -226,14 +226,10 @@ def audit_source(text, path_label):
                 return True
         return False
 
-    consumer_reads = {}   # key -> set(function names reading it)  [diagnostic only]
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
-                and n.func.attr == "get" and n.args:
-            k = n.args[0]
-            if isinstance(k, ast.Constant) and isinstance(k.value, str):
-                consumer_reads.setdefault(k.value, set()).add(_enclosing_func(tree, n))
-
+    # No per-read `_enclosing_func` map lives here (): a "key -> reading functions"
+    # diagnostic was built once per `.get("k")` call and read by nothing, and each call walked
+    # the WHOLE tree, so it was 89% of this audit's run time (14,723 calls, 108 M node visits
+    # over the 898 files of core/scripts). `_enclosing_func` runs only to name a live finding.
     findings, rebuilds, projections = [], 0, 0
     for d in all_dicts:
         keys = [_str_key(k) for k in d.keys]
@@ -274,7 +270,6 @@ def audit_source(text, path_label):
         if not missing:
             continue
         # (3) CONSUMER test -- mechanical, not judgement (confound gate (c)).
-        here = _enclosing_func(tree, d)
         # TRUE PART (3): the read must be off the REBUILT dict, established by
         # DATAFLOW, not by the "different function" proxy an earlier revision
         # used. That proxy over-matched in the CORRECTED direction -- measured:
@@ -335,7 +330,7 @@ def audit_source(text, path_label):
         findings.append({
             "file": path_label,
             "line": d.lineno,
-            "function": here,
+            "function": _enclosing_func(tree, d),
             "source_var": src,
             "rebuilt_keys": sorted(rebuilt),
             "dropped_but_consumed": live,

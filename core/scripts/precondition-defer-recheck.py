@@ -50,6 +50,15 @@ through the evaluation below like any other. A past date alone never clears a
 goal — every structured predicate must still pass and the uncovered-gate guard
 still applies.
 
+EVALUATION IS CONCURRENT, APPLYING IS NOT (g-115-11949). The sweep runs in three
+phases: gather the eligible goals, evaluate their predicates up to --workers
+goals at a time, then decide and apply serially in queue order. Evaluating is
+most of the cost (cold predicate caches, 20-core box: an 85.8 s dry run, 71.5 s of
+it the 107 predicates, 58.4 s of those command probes) and one goal's predicates
+never read another's, so the goals can overlap; the details rows, the counters and
+the clears come out as the one-at-a-time loop produced them. The longest single
+goal (36.7 s there) bounds what overlap can save. --workers 1 is that loop.
+
 Dry-run by default; --apply clears via the typed daemon client
 (_rt.aspirations_update_goal), which is the live write path.
 
@@ -92,6 +101,7 @@ import os
 import re
 # import subprocess  # removed with _run/_py ()
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -320,6 +330,65 @@ def _age_hours(ts):
         return None
 
 
+# Goals whose predicates are evaluated at once. Each evaluation is a subprocess or
+# a file read, so the wait overlaps; 4 keeps a 4-core laptop shared with a dozen
+# live worker Bodies from being handed a burst of probe processes it cannot run.
+DEFAULT_WORKERS = 4
+
+
+def _recheck_candidate(g, max_age_hours):
+    """(age_h, pcs_raw, struct_pcs) when the sweep rechecks goal `g`, else None.
+
+    The eligibility filters, in the order the sweep has always applied them (same
+    shape as defer-recheck.py), then the pre-filter: dict-structured predicates
+    only (mirrors goal-selector.py L967-981). String preconditions are
+    LLM-judgment-only; free-form narratives never reach this script's clear path."""
+    reason = g.get("defer_reason") or ""
+    if not reason.startswith("precondition_unmet:"):
+        return None
+    if g.get("status") not in ("pending", "in-progress"):
+        return None
+    if has_future_deferred_until(g):
+        # A FUTURE structured time gate is the authoritative scheduler signal;
+        # defer_reason is parallel narrative until the date arrives. A PAST or
+        # unparseable date holds nothing, so the goal falls through to the
+        # predicate evaluation ().
+        return None
+    age_h = _age_hours(g.get("defer_reason_set_at")
+                       or g.get("started")
+                       or g.get("created_at"))
+    if age_h is None or age_h < max_age_hours:
+        return None
+    pcs_raw = (g.get("verification") or {}).get("preconditions") or []
+    struct_pcs = [p for p in pcs_raw
+                  if isinstance(p, dict) and "type" in p]
+    return age_h, pcs_raw, struct_pcs
+
+
+def _evaluate_goals(pc_lists, workers):
+    """evaluate_all over each goal's structured predicates, results in INPUT order.
+
+    In-process (NOT a subprocess — avoids the exit-code-on-empty vacuous-truth bug
+    AND Windows bash subprocess unreliability). mode="all" returns one result per
+    predicate; the caller wants the full picture for diagnostic reporting on
+    partial-pass cases. An empty list evaluates to [] (the caller's free-form skip
+    never reads it). The goals overlap up to `workers` at a time; each goal's list
+    is evaluated whole and in order by one thread, and an exception from one
+    reaches the caller (nothing is swallowed here).
+    predicate.py is safe to overlap: its command and pr_merged caches already
+    merge-and-swap for concurrent evaluators, and a grep on 2026-11-11 found in it
+    no module-level cache, signal handler, environment write or chdir."""
+    def _one(struct_pcs):
+        if not struct_pcs:
+            return []
+        return evaluate_all(struct_pcs, mode="all", include_skippable=True)
+
+    if workers <= 1 or len(pc_lists) <= 1:
+        return [_one(pcs) for pcs in pc_lists]
+    with ThreadPoolExecutor(max_workers=min(workers, len(pc_lists))) as pool:
+        return list(pool.map(_one, pc_lists))
+
+
 def _clear_defer(source, goal_id):
     """Clear both defer_reason and defer_reason_set_at on a goal.
 
@@ -370,13 +439,26 @@ def main():
                     help=("Path to JSONL metrics log. Default: "
                           "<WORLD_PATH>/precondition-defer-recheck-metrics.jsonl. "
                           "Pass empty string to disable."))
+    ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                    help=("Goals whose predicates are evaluated at once "
+                          "(default %d); 1 evaluates one goal at a time."
+                          % DEFAULT_WORKERS))
     args = ap.parse_args()
     metrics_path = _resolve_metrics_log(args.metrics_log)
 
     all_goals = _read_goals("world") + _read_goals("agent")
 
-    scanned = 0
-    eligible = 0
+    # Gather the eligible goals, evaluate their predicates (overlapped), then
+    # decide and apply below in queue order ().
+    candidates = []
+    for g in all_goals:
+        cand = _recheck_candidate(g, args.max_age_hours)
+        if cand is not None:
+            candidates.append((g,) + cand)
+    pc_results_by_goal = _evaluate_goals([c[3] for c in candidates], args.workers)
+
+    scanned = len(all_goals)
+    eligible = len(candidates)
     evaluated = 0
     skipped_free_form = 0
     skipped_uncovered_gate = 0
@@ -385,34 +467,9 @@ def main():
     would_clear = []
     details = []
 
-    for g in all_goals:
-        scanned += 1
+    for (g, age_h, pcs_raw, struct_pcs), pc_results in zip(candidates,
+                                                             pc_results_by_goal):
         reason = g.get("defer_reason") or ""
-
-        # Eligibility filters (same shape as defer-recheck.py).
-        if not reason.startswith("precondition_unmet:"):
-            continue
-        if g.get("status") not in ("pending", "in-progress"):
-            continue
-        if has_future_deferred_until(g):
-            # A FUTURE structured time gate is the authoritative scheduler signal;
-            # defer_reason is parallel narrative until the date arrives. A PAST or
-            # unparseable date holds nothing, so the goal falls through to the
-            # predicate evaluation below ().
-            continue
-        age_h = _age_hours(g.get("defer_reason_set_at")
-                           or g.get("started")
-                           or g.get("created_at"))
-        if age_h is None or age_h < args.max_age_hours:
-            continue
-        eligible += 1
-
-        # Pre-filter: dict-structured predicates only (mirrors goal-selector.py
-        # L967-981). String preconditions are LLM-judgment-only; free-form
-        # narratives never reach this script's clear path.
-        pcs_raw = (g.get("verification") or {}).get("preconditions") or []
-        struct_pcs = [p for p in pcs_raw
-                      if isinstance(p, dict) and "type" in p]
 
         if not struct_pcs:
             # Vacuous-truth guard: zero structured predicates ≠ "all pass".
@@ -431,12 +488,9 @@ def main():
             })
             continue
 
-        # In-process evaluate_all (NOT a subprocess — avoids exit-code-on-empty
-        # vacuous-truth bug AND avoids Windows bash subprocess unreliability).
-        # mode="all" returns one result per predicate; we want the full picture
-        # for diagnostic reporting on partial-pass cases.
+        # pc_results is this goal's evaluate_all result, computed in
+        # _evaluate_goals above (in-process, mode="all").
         evaluated += 1
-        pc_results = evaluate_all(struct_pcs, mode="all", include_skippable=True)
         failed = [r for r in pc_results if not r.passed]
 
         if failed:

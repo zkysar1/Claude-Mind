@@ -429,6 +429,135 @@ def test_every_anomaly_row_carries_the_pid_of_the_process_that_wrote_it(rig):
     assert [r["pid"] for r in rows] == [os.getpid()] * 2
 
 
+# --------------------------------------------------------------------------- the launch ledger ()
+
+
+def _ledger(rig):
+    """{<day>/<file name>: size} of core/logs/hook-launches. The size of a file is its call count."""
+    base = rig.root / "core" / "logs" / "hook-launches"
+    if not base.exists():
+        return {}
+    return {"%s/%s" % (day.name, f.name): f.stat().st_size for day in base.iterdir() for f in day.iterdir()}
+
+
+def _counted_call(rig, blocks, semantics, tool="Bash", event="PreToolUse"):
+    """One call through dispatch and _note, the way main runs them: (launched, anomalies)."""
+    (rig.root / "core" / "logs").mkdir(parents=True, exist_ok=True)
+    env = {"CLAUDE_PROJECT_DIR": str(rig.root), "PATH": os.environ["PATH"]}
+    key = "pre" if event == "PreToolUse" else "post"
+    raw = json.dumps(payload_for(tool, None, event, cwd=str(rig.root))).encode()
+    launched = {}
+    _, _, _, anomalies = hd.dispatch(key, raw, rig.registry(blocks, event), env, semantics, launched=launched)
+    hd._note(env, key, anomalies, launched)
+    return launched, anomalies
+
+
+def _today():
+    return time.strftime("%Y-%m-%d")
+
+
+def test_a_call_adds_one_byte_to_the_file_named_for_its_event_its_children_started_and_its_tool(rig):
+    blocks = [("Bash", ["ok", "see", "ok2"])]
+    launched, _ = _counted_call(rig, blocks, "parallel")
+    assert launched == {"tool": "Bash", "n": 3}
+    assert _ledger(rig) == {"%s/pre.3.Bash" % _today(): 1}
+    _counted_call(rig, blocks, "parallel")  # the list of started children belongs to one call, not to the process
+    assert _ledger(rig) == {"%s/pre.3.Bash" % _today(): 2}
+
+
+def test_the_ledger_counts_children_started_and_not_children_selected(rig):
+    # a block stops the sequential chain, so the third child is selected and never starts
+    blocks = [("Bash", ["ok", "deny", "ok2"])]
+    assert _counted_call(rig, blocks, "sequential")[0]["n"] == 2
+    assert _counted_call(rig, blocks, "parallel")[0]["n"] == 3
+    assert _ledger(rig) == {"%s/pre.2.Bash" % _today(): 1, "%s/pre.3.Bash" % _today(): 1}
+
+
+def test_a_child_that_cannot_start_is_not_counted_as_started_and_leaves_its_anomaly_row_unchanged(rig):
+    launched, anomalies = _counted_call(rig, [("Bash", ["/nonexistent/hook-a", "ok"])], "parallel")
+    assert launched["n"] == 1 and [a["kind"] for a in anomalies] == ["spawn"]
+    assert _ledger(rig) == {"%s/pre.1.Bash" % _today(): 1}
+    rows = _anomaly_rows(rig)  # the ledger is a file of its own: the anomaly log keeps its seven keys
+    assert set(rows[0]) == {"command", "kind", "detail", "ts", "event", "sid", "pid"}
+
+
+def test_a_call_that_selects_no_child_is_still_a_call_that_started_none(rig):
+    launched, _ = _counted_call(rig, [("Bash", ["ok"])], "parallel", tool="Read")
+    assert launched == {"tool": "Read", "n": 0}
+    assert _ledger(rig) == {"%s/pre.0.Read" % _today(): 1}
+
+
+def test_the_ledger_keeps_the_two_events_apart(rig):
+    _counted_call(rig, [("Bash", ["ok", "ok2"])], "parallel")
+    _counted_call(rig, [("Bash", ["ok"])], "parallel", event="PostToolUse")
+    assert _ledger(rig) == {"%s/pre.2.Bash" % _today(): 1, "%s/post.1.Bash" % _today(): 1}
+
+
+def test_a_call_with_no_tool_name_is_counted_nowhere(rig):
+    (rig.root / "core" / "logs").mkdir(parents=True)
+    env = {"CLAUDE_PROJECT_DIR": str(rig.root)}
+    for raw in (b"not json", json.dumps({"tool_input": {}}).encode(), b"[]"):
+        launched = {}
+        _, _, _, anomalies = hd.dispatch("pre", raw, rig.registry([("Bash", ["ok"])]), env, "parallel", launched=launched)
+        hd._note(env, "pre", anomalies, launched)
+        assert launched == {} and anomalies
+    assert _ledger(rig) == {}
+
+
+@pytest.mark.parametrize("tool,name", [
+    ("Bash", "Bash"),
+    ("mcp__claude-in-chrome__tabs_context", "mcp__claude-in-chrome__tabs_context"),
+    ("../../etc/passwd", "______etc_passwd"),
+    ("my tool\nsecond line", "my_tool_second_line"),
+    ("outil-é", "outil-_"),
+    ("", "_"),
+    ("t" * 200, "t" * 80),
+])
+def test_a_tool_name_becomes_a_file_name_inside_the_day_folder_and_nowhere_else(rig, tool, name):
+    _counted_call(rig, [("NoSuchTool", ["ok"])], "parallel", tool=tool)  # no child is selected, so n is 0 for every name
+    on_disk = sorted(str(p.relative_to(rig.root / "core" / "logs")).replace(os.sep, "/")
+                     for p in (rig.root / "core" / "logs").rglob("*") if p.is_file())
+    assert on_disk == ["hook-launches/%s/pre.0.%s" % (_today(), name)]
+
+
+def test_a_call_with_no_log_folder_writes_no_ledger_and_still_answers(rig):
+    env = {"CLAUDE_PROJECT_DIR": str(rig.root), "PATH": os.environ["PATH"]}
+    launched = {}
+    raw = json.dumps(payload_for(cwd=str(rig.root))).encode()
+    code, _, _, anomalies = hd.dispatch("pre", raw, rig.registry([("Bash", ["ok"])]), env, "parallel", launched=launched)
+    hd._note(env, "pre", anomalies, launched)
+    assert code == 0 and launched["n"] == 1 and not (rig.root / "core").exists()
+
+
+def test_a_ledger_that_cannot_be_written_never_costs_an_anomaly_row(rig):
+    logs = rig.root / "core" / "logs"
+    logs.mkdir(parents=True)
+    (logs / "hook-launches").write_text("a file where the ledger folder goes", encoding="utf-8")
+    hd._note({"CLAUDE_PROJECT_DIR": str(rig.root)}, "pre", [{"command": "x", "kind": "timeout", "detail": "1s"}],
+             {"tool": "Bash", "n": 1})
+    assert [r["kind"] for r in _anomaly_rows(rig)] == ["timeout"]
+
+
+def test_a_call_that_ends_in_an_internal_error_counts_no_launch(rig, monkeypatch):
+    (rig.root / "core" / "logs").mkdir(parents=True)
+    reg = rig.root / "registry.json"
+    reg.write_text(json.dumps(rig.registry([("Bash", ["ok"])])), encoding="utf-8")
+    env = {"CLAUDE_PROJECT_DIR": str(rig.root), "HOOK_DISPATCHER_REGISTRY": str(reg)}
+    monkeypatch.setattr(hd, "_read_stdin", lambda timeout: json.dumps(payload_for(cwd=str(rig.root))).encode())
+
+    def crash(*args, **kwargs):
+        kwargs["launched"].update(tool="Bash", n=0)  # the crash comes after the call had a tool name
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hd, "dispatch", crash)
+    old = signal.getsignal(signal.SIGTERM)  # main installs its own handler and a test must not keep it
+    try:
+        assert hd.main(["pre"], env) == 1
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert [r["kind"] for r in _anomaly_rows(rig)] == ["internal-error"] and _ledger(rig) == {}
+
+
 # --------------------------------------------------------------------------- the wrapper
 
 
@@ -450,6 +579,17 @@ def test_wrapper_runs_the_engine_end_to_end(rig):
     assert doc["hookSpecificOutput"]["updatedInput"] == {"command": "export INJECTED=1; echo hi"}
     assert doc["hookSpecificOutput"]["additionalContext"] == "ctx-A"
     assert doc["systemMessage"] == "heads up"
+
+
+def test_a_real_dispatcher_process_counts_the_children_it_started_in_the_ledger(rig):
+    (rig.root / "core" / "logs").mkdir(parents=True)
+    reg = rig.root / "registry.json"
+    reg.write_text(json.dumps(rig.registry([("Bash", ["ok", "ok2"])])), encoding="utf-8")
+    env = {"CLAUDE_PROJECT_DIR": str(rig.root), "HOOK_DISPATCHER_REGISTRY": str(reg), "HOOK_DISPATCHER_SEMANTICS": "parallel"}
+    for _ in range(2):
+        done = _wrapper(["pre"], env, json.dumps(payload_for(cwd=str(rig.root))).encode())
+        assert done.returncode == 0, done.stderr
+    assert _ledger(rig) == {"%s/pre.2.Bash" % _today(): 2}
 
 
 def test_two_calls_of_one_session_leave_rows_a_reader_can_tell_apart(rig):

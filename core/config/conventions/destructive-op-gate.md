@@ -29,6 +29,16 @@ A governed target the gate cannot resolve (`rm -rf agents/$X` with `$X` unset) i
 **refused**: measuring nothing must never read as nothing wrong (guard-2560). A path
 that STARTS with an unresolved variable is only noted (`unresolved_target:`).
 
+## Path spelling (Windows hosts)
+
+On a Windows host (`os.name == "nt"`; `Ctx.win`, which tests set through the
+`is_windows` constructor argument) the roots and every target are compared in ONE
+spelling: backslashes become `/`, an MSYS `/c/x` becomes `c:/x`, the drive letter and
+every segment are lower-case (Windows paths are case-insensitive), a drive-letter path is
+absolute, and a relative target resolves against the payload cwd as tracked through `cd`.
+The path the gate reports and asks the filesystem about is `c:/...`. A POSIX host reads
+none of this. The tests inject `is_windows=True`, so the Windows branch runs on every box.
+
 ## The proof
 
 ```
@@ -120,7 +130,8 @@ all probe or fixture directories, and with the world registry loaded 1 more (a t
 accepts 400 of 400 sampled commands the gate parsed completely, so the partial parses
 are faithful to bash, not gate losses. 77 mutations over 22 cases are all killed
 (`mutation-partition-proof.sh`, run without a `control_cmd`; every mutation is a
-single-site edit). Method for re-running after a change: iterate the tool_use Bash
+single-site edit). The Windows path branch is held to the same bar: 27 single-site
+mutations over 55 test rows, all killed. Method for re-running after a change: iterate the tool_use Bash
 commands of the transcripts, override `_is_data_dir` to return True, call `evaluate`,
 and assert the controls before trusting the count.
 
@@ -136,6 +147,6 @@ recorded corpus only shows the shapes people happened to type.
 ## Cross-references
 
 - `.claude/rules/archive-before-delete.md` — the rule this enforces
-- `core/scripts/tests/test_destructive_op_gate.py` — 241 cases incl. the real hook entry point
+- `core/scripts/tests/test_destructive_op_gate.py` — 292 cases incl. the real hook entry point and the Windows spellings
 - `core/config/rationale/destructive-op-gate.md` — why the parser is built this way
 - `core/config/conventions/governed-store-write-classes.md` — the store-write half of the same hook

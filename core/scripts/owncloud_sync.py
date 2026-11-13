@@ -2460,7 +2460,7 @@ _SWEEP_STATS_LOG = (Path(__file__).resolve().parents[1] / "logs"
 # forensic signal under heartbeat noise.
 _BORING_STATS = frozenset({"scanned", "in_sync", "skipped_unchanged",
                            "pruned_agents", "pruned_agent_names",
-                           "push_paths"})
+                           "push_paths", "roots_pull_only"})
 
 # Self-trim bounds ( fresh-eyes F2): the live 2-min sweep cadence
 # logs a line for every active-session push heartbeat (~720/day observed
@@ -2749,7 +2749,25 @@ def _own_sid_carrier_path(be):
     return (p, prefix, Path(root_path)) if p.is_file() else None
 
 
-def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
+def _root_gate_allows(root_gate, root_path, prefix) -> bool:
+    """Ask the sweep-owner gate whether this daemon may push `root_path` ().
+    Fail-OPEN: a gate that raises means "sweep", which is what every sweep did before
+    the gate existed — skipping a root silently stops a box's sync, sweeping it twice
+    does not."""
+    try:
+        return bool(root_gate(root_path, prefix))
+    except Exception as e:  # noqa: BLE001
+        _sync_print(f"[sync] WARN: sweep-owner gate failed for {prefix} (sweeping it): {e}",
+                    file=sys.stderr)
+        return True
+
+
+def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_gate=None):
+    # root_gate (): optional callable (root_path, prefix) -> bool, passed ONLY by
+    # the daemon's periodic sweep thread (owncloud_sweep_owner.SweepOwnerGate.allows).
+    # False = another live daemon on this box owns that root's push sweep, so the root is
+    # skipped whole: no walk, no push, and for the agents root no carrier or temp-move pass
+    # either. None (the CLI, the flush endpoint, tests) sweeps every root, as before.
     owned = _owned_agents(be=be)   # H4a: agent dirs this machine owns (None=all)
     # : the tenure stamps come from a SEPARATE call, deliberately, and
     # NOT from a combined `_owned_claims` unpack here. sweep() consulting
@@ -2800,7 +2818,11 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
              # whether the dir they just wrote to is the stranded one
              # (guard-1579). Kept in _BORING_STATS so a healthy pruning sweep
              # does not become "interesting" and log every 2 minutes.
-             "pruned_agent_names": []}
+             "pruned_agent_names": [],
+             # Prefixes of the roots the sweep-owner gate skipped this pass
+             # (). Kept in _BORING_STATS: a pilot clone that never owns
+             # world/meta would otherwise log a row every tick.
+             "roots_pull_only": []}
     # Manifest saves this process lost since its last sweep, through this
     # pass's own save below ().
     stats["manifest_saves_lost"] = _take_manifest_saves_lost()
@@ -2819,6 +2841,9 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
     for root_path, prefix in _roots(be, only_root):
         if not root_path.exists():
             _sync_print(f"[sync] root absent (skipped): {root_path}", file=sys.stderr)
+            continue
+        if root_gate is not None and not _root_gate_allows(root_gate, root_path, prefix):
+            stats["roots_pull_only"].append(prefix)
             continue
         top = os.fspath(root_path)  # every dirpath os.walk yields starts with it
         for dirpath, dirnames, filenames in os.walk(root_path):
@@ -2931,7 +2956,10 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
     # because _cagent does not exist until _own_sid_carrier_path(be) has run;
     # keeping the cheap root check first also lets a world-scoped sweep skip the
     # carrier-path computation entirely.
-    if owned is not None and only_root in (None, "agents"):
+    # : an agents root the sweep-owner gate skipped is not this daemon's to
+    # push, carrier included; the temp-move pass below carries the same test.
+    if (owned is not None and only_root in (None, "agents")
+            and "agents" not in stats["roots_pull_only"]):
         _carrier = _own_sid_carrier_path(be)
         if _carrier is not None:
             _cpath, _cprefix, _croot = _carrier
@@ -2963,9 +2991,12 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
     # with agents narrowed to only_agent as the walk narrows it ().
     if not dry_run:
         scope = None
-        if only_root is not None or only_agent is not None:
+        # : a root the gate skipped was not walked, so its streaks stay.
+        if (only_root is not None or only_agent is not None
+                or stats["roots_pull_only"]):
             scope = [r / only_agent if p == "agents" and only_agent is not None
-                     else r for r, p in _roots(be, only_root)]
+                     else r for r, p in _roots(be, only_root)
+                     if p not in stats["roots_pull_only"]]
         _update_conflict_streaks(stats, scope=scope)
     if not dry_run and use_manifest:
         _commit_manifest(new_manifest, manifest)
@@ -2979,7 +3010,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None):
     # TWIN (guard-130): this root gate is mirrored by the  own-carrier
     # push above (~35 lines up), the other post-walk pass. Both post-walk passes
     # honor only_root + only_agent identically — change one, change the other.
-    if only_root in (None, "agents"):
+    if only_root in (None, "agents") and "agents" not in stats["roots_pull_only"]:
         stats["temp_move_propagation"] = propagate_temp_moves(
             be, dry_run=dry_run, owned=owned, only_agent=only_agent)
     if not dry_run:
@@ -3671,10 +3702,22 @@ def pull_continuity(be, agent: str, *, dry_run: bool = False,
         # first-pull, so persisting the drop here is what makes the lane
         # single-pass -- and it is still not a new overwrite path.
         loaded = dict(manifest)  # the drop is a change only against this copy
+        # A THIRD fence (), in the BACKEND'S PROCESS and checked before either
+        # baseline gate: _refresh returns the local file untouched whenever its
+        # in-process ETag token equals the store's ETag, and the daemon running this
+        # pull holds that token for any version it downloaded or stamped. A mirror that
+        # differs from an unmoved store (the session_start stamp /start writes) is then
+        # "pulled" -- pulled += 1, baseline re-stamped to LOCAL's md5 -- and nothing is
+        # replaced (measured 2026-11-09 on a fleet box). Forget the token with the
+        # baseline: this is the lane told to discard the local bytes, and a plain
+        # refresh keeps the shortcut, which protects a local file ahead of the store.
+        _forget = getattr(be, "forget_fence", None)
         for _n in sorted(adopt_names):
             _k = f"agents/{agent}/session/{_n}"
             manifest.pop(_k, None)
             new_manifest.pop(_k, None)
+            if _forget is not None:
+                _forget(session_dir / _n)
         _commit_manifest(new_manifest, loaded)
     for name in continuity_names:
         full = session_dir / name

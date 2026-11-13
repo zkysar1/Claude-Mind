@@ -237,6 +237,11 @@ Three properties worth not re-deriving:
    prints an advisory to stderr and proceeds. Refusing would strand a claim, which
    is far worse than an untyped row — a release must never fail closed.
 
+**Readers.** The claim banner (`aspirations-claim.sh`, stderr) prints a goal's count,
+kind mix and newest entry to every claimer (g-374-85); the selector reads only
+`role` and `locus` entries, inside a window (`reducer_selection_policy`). The count
+is surfaced, never scored; why: `core/config/rationale/worker-claim-outcome-note-read.md`.
+
 The vocabulary is duplicated in exactly two places, `_REASON_KINDS` in
 `core/scripts/aspirations-release.sh` and `RELEASE_REASON_KINDS` in
 `mind_api/src/endpoints/aspirations_write.py`. They are pinned equal by an

@@ -170,6 +170,14 @@ invoking agent's own scratch is touched.
 appear there. A leak means a writer the hooks cannot see, usually a script,
 still targets an old home.
 
+**Scratch writes are not changelogged.** `_fileops.append_changelog` and its daemon
+twin skip any path under `temp/scratch/<SID>/` or the two retired homes
+(`_fileops.is_session_scratch_path`, g-115-14697). Without the skip, a suite run with
+`TMPDIR` in scratch appended one `changelog.jsonl` row per locked write a test made:
+73 rows from one 30-test file, and 2,431 pytest-temp rows were committed to one
+agent's store. `temp/` itself and `temp/scratch-archive-*/` are not scratch and stay
+logged.
+
 ### Do not cite a scratch path from a durable record
 
 A goal description, tree node, reasoning-bank entry, or convention that names a

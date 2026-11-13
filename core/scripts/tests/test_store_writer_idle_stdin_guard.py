@@ -388,6 +388,11 @@ PIPED_BODIES = {
     "single-line-no-newline": b'{"title":"probe","n":3}',
 }
 
+# : evolution-log-append.sh repairs an event whose date is absent or a placeholder, so a body without
+# one is changed BY DESIGN and would measure that repair, not the guard. These writers get a real date: a
+# complete event must still reach the daemon call byte for byte.
+DATED_WRITERS = {"evolution-log-append.sh"}
+
 
 def _stub_tree(tmp_path, script):
     scripts = tmp_path / "core" / "scripts"
@@ -407,6 +412,8 @@ def test_piped_body_reaches_the_daemon_call_unchanged(tmp_path, script, shape):
     out = tmp_path / "body.out"
     env_extra = {"STUB_BODY_OUT": out.as_posix(), "STUB_PY": sys.executable}
     data = PIPED_BODIES[shape]
+    if script in DATED_WRITERS:
+        data = data.replace(b'"title"', b'"date": "2026-01-02", "title"', 1)
     r = subprocess.run(
         [BASH, victim.as_posix()] + WRITERS[script],
         input=data, capture_output=True, timeout=30, cwd=str(tmp_path),

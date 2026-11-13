@@ -452,6 +452,15 @@ def _verdict(status: int) -> str:
     return {200: "pass", 409: "decline"}.get(status, f"unexpected-{status}")
 
 
+def _declined_form(path) -> bool:
+    """A drive-letter or UNC path, which is what a native-Windows tmp path looks like. hooks_eval declines it by design
+    (409 needs_local_body, the script takes the call) in _evolution_record_post_tool, _context_reads_args and
+    _tree_sync_check_post_tool, so a test that needs the daemon to SERVE a call on it has nothing to observe there.
+    False for every path a POSIX box makes."""
+    p = str(path)
+    return he._is_absolute_path(p) and not p.startswith("/")
+
+
 def _target(work: Path) -> Path:
     path = work / "target.py"
     path.write_text("def f():\n    return 1\n", encoding="utf-8")
@@ -578,6 +587,10 @@ def test_the_daemon_serves_evolution_record_only_where_the_script_would_do_nothi
     work = tmp_path.resolve() / "work"
     work.mkdir()
     payload, planted, expect_daemon, consumed_expected = build(root, work)
+    if (expect_daemon == "pass" and payload["tool_name"] in he._EVOLUTION_TOOLS
+            and _declined_form(payload["tool_input"].get("file_path", ""))):
+        pytest.skip("native-Windows path: hooks_eval declines a drive-letter file_path (409), "
+                    "so the daemon cannot serve this no-op here")
 
     status, body = _post(port, _evo_envelope(payload))
     assert _verdict(status) == expect_daemon, (status, body)
@@ -660,6 +673,10 @@ def test_a_declined_call_has_a_pinned_409_body_and_a_finalized_sidecar_passes_af
     assert rows[0]["agent"] == AGENT and rows[0]["file_path"] == "target.py"
 
     status, body = _post(port, _evo_envelope(payload))
+    if _declined_form(t):
+        assert status == 409, (status, body)      # hooks_eval hands every drive-letter path to the script, sidecar or not
+        pytest.skip("native-Windows path: the legs above ran and passed, but a drive-letter path is always declined, "
+                    "so the silent pass after the sidecar is gone cannot be observed here")
     assert (status, body.decode("utf-8")) == (200, EVO_SILENT)
 
 
@@ -852,7 +869,7 @@ def test_a_record_has_the_scripts_fields_in_the_scripts_order_and_a_changelog_ro
     row = json.loads(_lines((world / "changelog.jsonl").read_text(encoding="utf-8"))[0])
     assert list(row) == ["timestamp", "agent", "file", "action", "summary", "lines_changed"], row
     assert (row["agent"], row["file"], row["action"], row["summary"], row["lines_changed"]) == (
-        "system", _PRESENCE, "edit", "", 1)
+        "system", str(Path(_PRESENCE)), "edit", "", 1)      # native separators, as _fileops.append_changelog writes them
 
 
 def _ctx(root: Path):

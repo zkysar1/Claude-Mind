@@ -16,6 +16,7 @@ import json
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -657,6 +658,9 @@ def test_a_beat_vouches_only_for_its_own_park_and_only_while_fresh(tmp_path):
 def _run_park_due(pr, monkeypatch, capsys, claim):
     monkeypatch.setattr(bm, "_project_root", lambda: pr)
     monkeypatch.setattr(bm, "_claim_status", lambda agent: claim)
+    # : a DUE answer asks the goal store whether this Body holds a goal. These tests
+    # are about the line park-due prints, so the store holds nothing and none is read.
+    monkeypatch.setattr(bm, "_held_goal_ids", lambda sid: [])
     rc = bm.main(["park-due", "--sid", SID, "--agent", AGENT])
     return rc, capsys.readouterr().out.strip().splitlines()
 
@@ -743,3 +747,235 @@ def test_the_skill_passes_the_cause_arms_the_waiter_for_the_harness_and_acts_on_
     # the launch line and the line park-due prints carry the same command; the CLI
     # test above asserts this same substring on the printed side
     assert 'rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"' in rare
+
+
+# ── a parked Body that holds a goal returns to active once its reducer is back () ──
+#
+# The resume lives at the claim (guard-4184), and a Body that already holds a goal claims
+# nothing: it parked mid-unit, park-due opened the park gate, the gate let its work through, and
+# whether it ever ran select-walk's held branch (the resume) was left to the model. Measured
+# 2026-11-10: a Body stayed parked about 4 h past its reducer's return. park-due now runs the
+# resume itself for a reducer-gone park that holds a goal, after the Body's own Phase 0.5 poll
+# has said the reducer is LIVE. Every stub below answers by what it was asked (guard-2220).
+
+def _live_verdict(**over):
+    """What the Phase 0.5 poll answers on a genuine LIVE read (worker_reducer_liveness.decide)."""
+    verdict = {"verdict": wrl.VERDICT_CONTINUE, "rc": 0, "consecutive_errors": 0,
+               "reason": "reducer LIVE on cc-04", "expected_machine": "cc-04",
+               "expected_token_fp": "1f4c0a9b2e6d8035"}
+    verdict.update(over)
+    return verdict
+
+
+def _seams(monkeypatch, pr, held=("g-1-1",), verdict=None):
+    """Stub the goal store, the Phase 0.5 poll and the resume pair; count what each was asked."""
+    calls = {"held": 0, "poll": 0, "resume": 0}
+
+    def held_ids(sid):
+        calls["held"] += 1
+        return None if held is None else list(held)
+
+    def poll(agent, sid, project_root=None):
+        calls["poll"] += 1
+        return _live_verdict() if verdict is None else verdict
+
+    def pair(agent, sid):
+        calls["resume"] += 1
+        return bm.resume_body(sid, agent, project_root=pr)
+    monkeypatch.setattr(bm, "_held_goal_ids", held_ids)
+    monkeypatch.setattr(bm, "_reducer_poll", poll)
+    monkeypatch.setattr(bm, "_resume_pair", pair)
+    return calls
+
+
+def _run_held(pr, monkeypatch, capsys, claim=(4, _stale())):
+    monkeypatch.setattr(bm, "_project_root", lambda: pr)
+    monkeypatch.setattr(bm, "_claim_status", lambda agent: claim)
+    rc = bm.main(["park-due", "--sid", SID, "--agent", AGENT])
+    out = capsys.readouterr()
+    return rc, out.out.strip().splitlines(), out.err
+
+
+def test_a_parked_body_that_holds_a_goal_returns_to_active_when_its_reducer_is_back(
+        tmp_path, monkeypatch, meta_ready):
+    """POSITIVE CONTROL: the two Phase 2 resume lines run with no new claim."""
+    pr = _parked_gone(tmp_path)
+    calls = _seams(monkeypatch, pr)
+    outcome, detail = bm.resume_held_claim_on_return(SID, AGENT, project_root=pr)
+    assert outcome == "resumed", (outcome, detail)
+    assert "g-1-1" in detail and "no new claim" in detail
+    data = _manifest(pr)
+    assert data["body_state"] == "active"
+    assert not {"park_cause", "last_parked_at", "repoll_opened_at", "parked_at"} & set(data), data
+    assert calls == {"held": 1, "poll": 1, "resume": 1}
+
+
+@pytest.mark.parametrize("name, fields, stop, held, verdict, outcome, asked", [
+    # a supply-gap park carries no cause and holds no claim: its resume is the claim at SELECT
+    ("no-cause", {"park_cause": None}, False, ["g-1-1"], None, "other-park", (0, 0)),
+    ("stall-park", {"park_cause": bm.STALL_CAUSE}, False, ["g-1-1"], None, "other-park", (0, 0)),
+    ("user-stop", {}, True, ["g-1-1"], None, "stop-requested", (0, 0)),
+    ("goal-store-silent", {}, False, None, None, "claim-read-unknown", (1, 0)),
+    ("holds-nothing", {}, False, [], None, "no-held-claim", (1, 0)),
+    ("reducer-still-gone", {}, False, ["g-1-1"],
+     _live_verdict(verdict=wrl.VERDICT_WIND_DOWN, rc=4, reason="reducer not live (rc=4)"),
+     "reducer-not-live", (1, 1)),
+    ("takeover-onto-another-box", {}, False, ["g-1-1"],
+     _live_verdict(verdict=wrl.VERDICT_WIND_DOWN, reason="reducer takeover"),
+     "reducer-not-live", (1, 1)),
+    ("failed-read-not-yet-decisive", {}, False, ["g-1-1"],
+     _live_verdict(rc=2, consecutive_errors=1, reason="transient poll failure"),
+     "reducer-not-live", (1, 1)),
+    ("rc0-without-a-live-line", {}, False, ["g-1-1"],
+     _live_verdict(consecutive_errors=1, reason="rc=0 but no LIVE marker parsed"),
+     "reducer-not-live", (1, 1)),
+    ("poll-state-not-persisted", {}, False, ["g-1-1"],
+     _live_verdict(state_write_error="disk full"), "reducer-not-live", (1, 1)),
+])
+def test_every_other_park_stays_parked(tmp_path, monkeypatch, meta_ready, name, fields, stop,
+                                       held, verdict, outcome, asked):
+    """NEGATIVE CONTROLS: each condition of the rule, alone, keeps the Body where it was."""
+    pr = _parked_gone(tmp_path, **fields)
+    if stop:
+        (_session(pr) / "stop-requested").write_text("", encoding="utf-8")
+    calls = _seams(monkeypatch, pr, held=held, verdict=verdict)
+    assert bm.resume_held_claim_on_return(SID, AGENT, project_root=pr)[0] == outcome, name
+    assert _manifest(pr)["body_state"] == "parked"
+    assert (calls["held"], calls["poll"], calls["resume"]) == (*asked, 0), calls
+
+
+@pytest.mark.parametrize("answer", ["not-parked", "no-forked-wm", None])
+def test_a_resume_that_did_not_happen_is_reported_not_claimed(tmp_path, monkeypatch, meta_ready, answer):
+    pr = _parked_gone(tmp_path)
+    _seams(monkeypatch, pr)
+    monkeypatch.setattr(bm, "_resume_pair", lambda agent, sid: answer)
+    outcome, detail = bm.resume_held_claim_on_return(SID, AGENT, project_root=pr)
+    assert outcome == "resume-refused" and repr(answer) in detail
+    assert _manifest(pr)["body_state"] == "parked"
+
+
+def test_a_body_that_is_not_parked_is_left_alone(tmp_path, monkeypatch):
+    pr = _project(tmp_path)
+    bm.write_manifest(SID, AGENT, project_root=pr, role="worker")
+    calls = _seams(monkeypatch, pr)
+    assert bm.resume_held_claim_on_return(SID, AGENT, project_root=pr)[0] == "not-parked"
+    assert calls == {"held": 0, "poll": 0, "resume": 0}
+
+
+def test_park_due_resumes_a_body_that_holds_a_goal_once_the_rejoin_signal_is_in(
+        tmp_path, monkeypatch, capsys, meta_ready):
+    pr = _parked_gone(tmp_path)
+    _signal(pr, _stamp(-30))
+    calls = _seams(monkeypatch, pr)
+    rc, lines, err = _run_held(pr, monkeypatch, capsys)
+    assert rc == 0 and len(lines) == 3, (lines, err)
+    assert lines[0] == "due" and lines[-1] == "0", "the verdict first and the seconds last stay the contract"
+    assert lines[1].startswith("resumed: ") and "g-1-1" in lines[1], lines
+    assert _manifest(pr)["body_state"] == "active"
+    assert calls == {"held": 1, "poll": 1, "resume": 1}
+
+
+def test_park_due_resumes_on_a_clock_due_re_poll_too_with_no_signal_and_no_waiter(
+        tmp_path, monkeypatch, capsys, meta_ready):
+    """The first re-poll after the reducer is back is not always signal-driven: the waiter may
+    be dead, and the clock alone can be what comes due."""
+    pr = _parked_gone(tmp_path, park_next_poll_at=_stamp(-5))
+    assert not _signal_exists(pr)
+    calls = _seams(monkeypatch, pr)
+    rc, lines, err = _run_held(pr, monkeypatch, capsys, claim=(0, _live()))
+    assert rc == 0 and lines[0] == "due" and lines[1].startswith("resumed: ") and lines[-1] == "0", lines
+    assert _manifest(pr)["body_state"] == "active" and calls["resume"] == 1
+
+
+def test_a_not_due_wake_never_reads_the_goal_store(tmp_path, monkeypatch, capsys, meta_ready):
+    pr = _parked_gone(tmp_path)
+    calls = _seams(monkeypatch, pr)
+    rc, lines, err = _run_held(pr, monkeypatch, capsys, claim=(4, _stale()))
+    assert rc == 1 and lines[0] == "not-due" and lines[-1].isdigit(), lines
+    assert calls == {"held": 0, "poll": 0, "resume": 0}
+    assert _manifest(pr)["body_state"] == "parked"
+
+
+def test_a_due_answer_with_the_reducer_still_gone_opens_the_re_poll_and_resumes_nothing(
+        tmp_path, monkeypatch, capsys, meta_ready):
+    """The re-poll stamp is written BEFORE the resume is tried, so a resume that does not
+    happen costs the Body nothing it had without this change."""
+    pr = _parked_gone(tmp_path, park_next_poll_at=_stamp(-5))
+    calls = _seams(monkeypatch, pr, verdict=_live_verdict(
+        verdict=wrl.VERDICT_WIND_DOWN, rc=4, reason="reducer not live (rc=4)"))
+    rc, lines, err = _run_held(pr, monkeypatch, capsys)
+    assert rc == 0 and lines == ["due", "0"], lines
+    assert "held-claim resume skipped (reducer-not-live" in err
+    data = _manifest(pr)
+    assert data["body_state"] == "parked" and data.get("repoll_opened_at"), data
+    assert calls["resume"] == 0
+
+
+def test_a_resume_that_raises_never_changes_the_verdict(tmp_path, monkeypatch, capsys, meta_ready):
+    pr = _parked_gone(tmp_path, park_next_poll_at=_stamp(-5))
+    monkeypatch.setattr(bm, "_held_goal_ids", lambda sid: 1 / 0)
+    rc, lines, err = _run_held(pr, monkeypatch, capsys)
+    assert rc == 0 and lines == ["due", "0"], lines
+    assert "held-claim resume skipped (error: ZeroDivisionError" in err
+    assert _manifest(pr)["body_state"] == "parked"
+
+
+def _claim_reader(stdout, rc=0):
+    """A `subprocess` for worker_reducer_liveness.poll alone: it answers the runner-claim read
+    and refuses any other argv by name, so a second kind of call cannot silently shift answers."""
+    def run(argv, *args, **kwargs):
+        if not any("runner-claim.sh" in str(part) for part in argv):
+            raise AssertionError(f"unexpected subprocess: {argv}")
+        return subprocess.CompletedProcess(argv, rc, stdout=stdout, stderr="")
+    return types.SimpleNamespace(run=run)
+
+
+def test_the_poll_adopts_a_restarted_reducer_before_the_resume_so_the_body_is_not_wound_down_again(
+        tmp_path, monkeypatch, meta_ready):
+    """FLIP-FLOP CONTROL, through the real poll. decide() adopts a same-box reducer restart (a
+    re-minted token fingerprint) only for a Body that is still PARKED; for an ACTIVE one the
+    same read is a WIND_DOWN, which Phase 0.5 turns into a re-park. Resuming first and polling
+    second would send the returned Body straight back into the park it just left."""
+    old_fp, new_fp = "aaaa000011112222", "bbbb333344445555"
+    monkeypatch.setattr(wrl, "subprocess", _claim_reader(_live(machine="cc-02", fp=new_fp)))
+    pr = _parked_gone(tmp_path / "parked")
+    state = _poll_state(pr, consecutive_errors=0, expected_machine="cc-02", expected_token_fp=old_fp)
+    monkeypatch.setattr(bm, "_held_goal_ids", lambda sid: ["g-1-1"])
+    monkeypatch.setattr(bm, "_resume_pair",
+                        lambda agent, sid: bm.resume_body(sid, agent, project_root=pr))
+    outcome, detail = bm.resume_held_claim_on_return(SID, AGENT, project_root=pr)
+    assert outcome == "resumed", (outcome, detail)
+    assert _manifest(pr)["body_state"] == "active"
+    assert json.loads(state.read_text(encoding="utf-8"))["expected_token_fp"] == new_fp
+    # the Body's own next Phase 0.5 poll, now ACTIVE, agrees with what the resume adopted
+    adir = bm._agent_paths(AGENT, SID, pr)[0]
+    assert wrl.poll(AGENT, adir, SID, SCRIPTS)["verdict"] == wrl.VERDICT_CONTINUE
+    # CONTROL: the same restart, read by an ACTIVE Body that never adopted it, winds it down
+    ctl = _project(tmp_path / "active")
+    bm.write_manifest(SID, AGENT, project_root=ctl, role="worker")
+    _poll_state(ctl, consecutive_errors=0, expected_machine="cc-02", expected_token_fp=old_fp)
+    wound = wrl.poll(AGENT, bm._agent_paths(AGENT, SID, ctl)[0], SID, SCRIPTS)
+    assert wound["verdict"] == wrl.VERDICT_WIND_DOWN and "re-minted" in wound["reason"], wound
+
+
+def test_the_resume_pair_returns_what_resume_answered_and_clears_the_reason_only_after_a_real_resume(
+        monkeypatch):
+    """worker_execute._resume_if_parked is the pair every claim path runs; park-due reads its word."""
+    import worker_execute as we
+    seen = []
+
+    def runner(answer):
+        def run(argv, *args, **kwargs):
+            tool = Path(str(argv[1])).name
+            seen.append(tool)
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=(answer + "\n") if tool == "body-manifest.py" else "", stderr="")
+        return types.SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError)
+    monkeypatch.setattr(we, "subprocess", runner("resumed"))
+    assert we._resume_if_parked(AGENT, SID) == "resumed"
+    assert seen == ["body-manifest.py", "stop-reason-record.py"]
+    seen.clear()
+    monkeypatch.setattr(we, "subprocess", runner("not-parked"))
+    assert we._resume_if_parked(AGENT, SID) == "not-parked"
+    assert seen == ["body-manifest.py"], "the reason file is cleared only after a real resume"
+    assert we._resume_if_parked(AGENT, "") is None

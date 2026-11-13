@@ -1582,6 +1582,9 @@ def cmd_append(args):
     # read it on every path — the same NameError trap the _evicted counter
     # documents in the daemon twin.
     _carrier_path = None
+    # : twin of the daemon's `_evicted_relays_carried` — how many
+    # evicted victims were unflagged sq-013 relays mirrored into the carrier.
+    _relays_carried = 0
     #  F6: three-valued, None meaning "no carrier write was attempted".
     # See the daemon twin in wm_write.py::append_slot for why None must stay
     # distinct from False. NOTE the shapes differ BY CONSTRUCTION and that is not
@@ -1728,8 +1731,10 @@ def cmd_append(args):
                 # holds is on file, NOT delivered. An UNFLAGGED entry of a goal
                 # this Body worked is the reducer's to read at close and exists
                 # nowhere else (the carrier mirrors flagged entries only,
-                # guard-6181): it is protected from eviction while the lane is
-                # under EVICTION_ARCHIVE_CEILING x its cap, then the bound wins.
+                # guard-6181; the one exception is an sq-013 relay, carried as it
+                # is evicted, ): it is protected from eviction while
+                # the lane is under EVICTION_ARCHIVE_CEILING x its cap, then the
+                # bound wins.
                 # : "worked" is every goal in the claim ledger (in
                 # flight, released with progress, or completed) plus the rows of
                 # `goals_completed_this_session`. That list is written AFTER a
@@ -1760,15 +1765,30 @@ def cmd_append(args):
                     _g = entry.get("goal_id")
                     return isinstance(_g, str) and _g in _worked
 
+                def _carry(victim):
+                    # : TWIN of the carry in wm_write.py::append_slot,
+                    # the LIVE path. Called only for a victim about to be popped.
+                    # The helper declines all but an unflagged sq-013 relay, which
+                    # it mirrors into the carrier as a flagged copy so the reducer
+                    # can read it; the archive copy stays a record. `_carrier_path`
+                    # is what the post-lock push keys on.
+                    nonlocal _carrier_path, _relays_carried
+                    _rp = _bcc.record_evicted_relay(wm_path(), root_slot, victim)
+                    if _rp is not None:
+                        _carrier_path = _rp
+                        _relays_carried += 1
+
                 def _may_evict(victim):
                     nonlocal _archived, _archive_kept
                     if archive_evicted_capture_local(_archive_file, root_slot,
                                                      victim, "append_array_limit"):
                         _archived += 1
+                        _carry(victim)
                         return True
                     # Keep an unarchivable victim, until the ceiling says the
                     # lane has grown far enough that the bound must win.
                     if len(arr) > limit * EVICTION_ARCHIVE_CEILING:
+                        _carry(victim)
                         return True
                     _archive_kept = True
                     return False
@@ -1813,14 +1833,17 @@ def cmd_append(args):
                 and isinstance(item, dict) and item.get("load_bearing")):
             try:
                 import body_capture_carrier as _bcc
+                # `or _carrier_path`: keep the path an evicted relay set above
+                # (); both name this Body's one carrier file.
                 _carrier_path = _bcc.record_local(
-                    wm_path(), root_slot_for_validation, item)
+                    wm_path(), root_slot_for_validation, item) or _carrier_path
             except Exception:  # noqa: BLE001 — never fail a WM append
-                _carrier_path = None
+                pass
         if _evicted or _deferred:
             _out = {"ok": True, "slot": args.slot, "evicted": _evicted,
                     "evicted_archived": _archived, "eviction_deferred": _deferred,
-                    "eviction_deferred_reason": _deferred_reason}
+                    "eviction_deferred_reason": _deferred_reason,
+                    "evicted_relays_carried": _relays_carried}
             if _healed_int is not None:
                 _out["healed_from"] = f"{type(_healed_int).__name__}:{_healed_int}"
             print(json.dumps(_out),

@@ -275,6 +275,37 @@ def record_local(wm_path, slot: str, item, world_dir=None) -> Path | None:
         return None
 
 
+def record_evicted_relay(wm_path, slot: str, victim, world_dir=None) -> Path | None:
+    """Mirror an UNFLAGGED sq-013 relay into this Body's carrier at the moment its
+    lane EVICTS it (g-115-14735). Returns the carrier path when a line was
+    written, else None.
+
+    An evicted capture's only other copy is a row in capture-evictions-archive.jsonl,
+    which nothing reads. For a relay that row is a lost FILING REQUEST, and
+    g-115-14735 records the loss on five long-lived Bodies. The carrier is the
+    channel the reducer reads before a Body closes, and it mirrors `load_bearing`
+    entries only, so the relay travels as a flagged COPY. The entry in the lane is
+    never re-flagged (it is leaving), and nothing is flagged at APPEND: spending
+    the priority lane on every relay is what guard-6181 and worker-relay.md say not
+    to do. Only a relay that would otherwise be lost is promoted, and only when it
+    is lost.
+
+    The copy is the entry verbatim plus `load_bearing: true` (VERBATIM IS
+    LOAD-BEARING, module docstring). An already-flagged victim was mirrored when it
+    was appended, so it is declined here: a second line would offer the consumer
+    the same entry twice.
+
+    The caller holds the WM lock and, like `record_local`, this does nothing on an
+    agent-wide WM. The lane and the relay predicate are decided HERE because both
+    callers (wm.py, wm_write.py) would otherwise each keep a copy of them. Writes
+    LOCALLY only; the store push is `push()`, after the caller's lock.
+    """
+    if (slot != "spark_capture" or not isinstance(victim, dict)
+            or victim.get("load_bearing") or victim.get("sq_trigger") != "sq-013"):
+        return None
+    return record_local(wm_path, slot, dict(victim, load_bearing=True), world_dir)
+
+
 def record_slot_replace(wm_path, slot: str, before, after,
                         world_dir=None) -> Path | None:
     """Mirror a WHOLE-SLOT replace (wm-set) of a capture slot into this Body's

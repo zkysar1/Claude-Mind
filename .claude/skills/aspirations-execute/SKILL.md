@@ -976,8 +976,12 @@ decisions, outcome, verification, surprises, and verbatim anchors (exact
 technical values — error codes, limits, timeouts, paths+lines+commits,
 latencies, API responses).
 
+# skill_slug: goal.skill without its "/" and params (the Phase 4.28 rule), or "aspirations-execute" when the goal has no skill.
+# No goal field is named skill_name_slug; an empty --skill-slug is refused (400 missing_param) and the trace is lost (g-374-599).
+skill_slug = <goal.skill stripped of "/" and params> OR "aspirations-execute"
+
 echo '<stdin-json>' | bash core/scripts/experience-archive-goal.sh \
-  --goal {goal.id} --skill-slug {goal.skill_name_slug} \
+  --goal {goal.id} --skill-slug {skill_slug} \
   --category {goal.category} --summary "<one-line summary>" \
   --trace-file <trace-path>
 # <stdin-json> may include any subset of:
@@ -986,7 +990,7 @@ echo '<stdin-json>' | bash core/scripts/experience-archive-goal.sh \
 #     utilization_fired, influence}, enabled_by[] (filled by 4.27 — leave []
 #     here), reasoning_chain[], hypothesis_id, temporal_credit.
 # The wrapper moves <trace-path> to canonical
-# agents/<agent>/experience/exp-{goal.id}-{goal.skill_name_slug}.md.
+# agents/<agent>/experience/exp-{goal.id}-{skill_slug}.md.
 
 # Pipe the LIST, not a dict re-naming the key. wm.py cmd_set ends in
 # `parent[key] = value` after resolve_slot(), so a dotted slot stores stdin
@@ -998,7 +1002,7 @@ echo '<stdin-json>' | bash core/scripts/experience-archive-goal.sh \
 # ref from an unrelated goal (measured 3 days stale on box A, 11 days on box B).
 # The rule: pipe the value the dotpath NAMES. A dict goes to the PARENT path
 # (`wm-set.sh active_context`), never to the leaf that already names its key.
-echo '["exp-{goal.id}-{goal.skill_name_slug}"]' | Bash: wm-set.sh active_context.experience_refs
+echo '["exp-{goal.id}-{skill_slug}"]' | Bash: wm-set.sh active_context.experience_refs
 ```
 
 ## Phase 4.26: Context Utilization Feedback

@@ -319,6 +319,42 @@ def test_hard_links_count_files_twice_but_disk_once(tmp_path):
     assert w["disk_bytes"] == one
 
 
+# -- the junction predicate, on every platform --------------------------------
+# stat.IO_REPARSE_TAG_MOUNT_POINT exists only on Windows. _junction named it before it knew the lstat
+# result carried a tag, so off Windows every walk, discover and main call died with AttributeError
+# (measured 2026-11-12 on a Linux box: the sweep never reached its dry run). These tests stand in for
+# the lstat result and for the constant, so each branch runs on whichever platform runs the suite.
+
+MOUNT_POINT_TAG = 0xA0000003        # what Windows reports for a directory junction
+SYMLINK_TAG = 0xA000000C
+
+
+class _Lstat:
+    """An lstat result cut down to the one field _junction reads; with no tag the field is left
+    off, as it is on every platform but Windows."""
+    def __init__(self, tag=None):
+        if tag is not None:
+            self.st_reparse_tag = tag
+
+
+def test_junction_is_false_without_a_reparse_tag_even_when_the_constant_is_absent(monkeypatch):
+    monkeypatch.delattr(SW.stat, "IO_REPARSE_TAG_MOUNT_POINT", raising=False)
+    assert SW._junction(_Lstat()) is False
+
+
+def test_junction_is_false_for_a_real_lstat_of_a_file_and_a_directory(tmp_path):
+    f = tmp_path / "plain.txt"
+    f.write_text("x")
+    assert SW._junction(os.lstat(f)) is False and SW._junction(os.lstat(tmp_path)) is False
+
+
+def test_junction_is_true_only_for_the_mount_point_tag(monkeypatch):
+    monkeypatch.setattr(SW.stat, "IO_REPARSE_TAG_MOUNT_POINT", MOUNT_POINT_TAG, raising=False)
+    assert SW._junction(_Lstat(MOUNT_POINT_TAG)) is True
+    assert SW._junction(_Lstat(SYMLINK_TAG)) is False       # a symlink is _is_link's S_ISLNK branch
+    assert SW._junction(_Lstat(0)) is False                 # a Windows file that is no reparse point
+
+
 # -- junctions (Windows) ------------------------------------------------------
 # Python reports a junction as a plain directory (S_ISDIR, os.path.islink false), so os.walk descends
 # into one even with followlinks=False. Before the fix the walk counted a junction's target as the

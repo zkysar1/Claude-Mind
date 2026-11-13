@@ -106,7 +106,9 @@ def _run_copy(copier, monkeypatch, src_objs, dst_state, mode):
         bucket="b", dest_bucket="b", source_endpoint="http://src:9000",
         dest_endpoint="", region="us-east-2", prefix="ayoai-mind/transcripts/",
         limit=0, dry_run=False, workers=2, progress_every=0,
-        multipart_compare=mode)
+        multipart_compare=mode,
+        # The parser always supplies --dest-prefix (default None: no remap).
+        dest_prefix=None)
     out = io.StringIO()
     monkeypatch.setattr(sys, "stdout", out)
     rc = copier.cmd_copy(args)

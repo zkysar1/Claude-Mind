@@ -382,7 +382,7 @@ logs.log
 # leaving the index staged so every later iteration-push DEFERs under guard-741
 # (measured 2026-09-13, g-326-863 close: 6 of them wedged the committer).
 # Same failure and same remedy as /.platform-memo.sh above.
-# NOTE: three older copies (.merge_file_fcD2ZJ, oNQ5XW, xpL0Rb, 2026-08-29) are
-# ALREADY TRACKED in HEAD, so this pattern does not untrack them — that removal
-# is owned by g-115-9594. Being in HEAD, they do not trip the new-entry gate.
+# NOTE: three older copies (.merge_file_fcD2ZJ, oNQ5XW, xpL0Rb, added 2026-08-29
+# by c7dc54dd26) stayed tracked, because a pattern does not untrack a file.
+# They were removed 2026-11-08 under g-115-11186; git history holds them.
 /.merge_file_*

@@ -120,11 +120,20 @@ Same shape as `settings.json`'s `hooks` object plus a schema marker, read from
   (`SEQUENTIAL_TOOL_ALIASES`, pinned equal to the harness's own tables by a
   test). The parallel reading tests the wire name only.
 - A regex can leave a tool out. presence-tick's PreToolUse block is
-  `^(?!(Bash|bash)$)`: a Bash call's start is ticked by bash-agent-inject and
-  presence-tick returns at once for it, so the call would only pay to spawn it.
-  Name every spelling in an exclusion: the sequential reading selects a hook when
-  ANY spelling of the tool passes the pattern, so `^(?!Bash$)` would still select
-  it for the alias `bash`.
+  `^(?!(Bash|bash|Read|read_file|...)$)` (the registry holds the whole list). A
+  Bash call's start is ticked by bash-agent-inject and presence-tick returns at
+  once for it, so the call would only pay to spawn it. The same holds for a tool
+  that ends within seconds (Read, Edit, Write, Grep, Skill, ScheduleWakeup, ...):
+  its own PostToolUse tick lands inside the call's wall, so a Pre tick adds
+  nothing but a spawn on every such call. What a Pre tick does buy is coverage of
+  a call still running, so only the tools that end within seconds are left out
+  (walls measured for Read, Edit, Write, Skill, ScheduleWakeup and ToolSearch:
+  the longest 131.5 s in 38,668 calls; the other names on the list are local
+  file and state tools of the same class and were not measured). A tool that can
+  run long, and any name nobody has met, still ticks at its start
+  (g-375-80, g-115-13874). Name every spelling in an exclusion: the sequential
+  reading selects a hook when ANY spelling of the tool passes the pattern, so
+  `^(?!Bash$)` would still select it for the alias `bash`.
 - A command is `bash $CLAUDE_PROJECT_DIR/<path> [simple args]`. Claude Code runs
   the string through a shell; the Zak-Code harness substitutes
   `$CLAUDE_PROJECT_DIR` textually and splits it into argv. Only this shape runs
@@ -153,6 +162,85 @@ children's timeouts added up (sequential) or the longest one (parallel),
 whichever is larger. It has to outlast the children, because a harness that
 kills the dispatcher while a child is still inside its own timeout loses every
 other child's answer, a deny included. Live values: Pre 310 s, Post 610 s.
+
+### Needles: leaving out a child that cannot act
+
+A hook entry may carry `"needles"`: bash extended regular expressions, exactly the
+arguments its wrapper hands to `hook_bash_cannot_fire` (`_hook_bash_cheap.sh`).
+Every needle is a necessary condition of the gate acting, so a payload that matches
+none of them, is not empty and holds no backslash-u is one the wrapper approves in
+silence before it reads its path library. `hook_registry.can_fire(spec, payload)`
+makes that reading once, in the dispatcher, and a child it answers False for is not
+started: the process the wrapper would have been is never created. On the Windows
+desktop a process creation was measured at 19.2 ms, and at 35.6 ms with the host
+loaded; this Linux box starts one in 0.13 ms (g-115-13874).
+
+- Where. Parallel reading: once, on the original payload, which every child reads.
+  Sequential reading: before each child, on the bytes THAT child would read, so a
+  rewrite by an earlier child counts.
+- Which hooks. The 17 PreToolUse Bash gates that call the helper. `parked-body-gate.sh`
+  and `bash-agent-inject.sh` declare none and always run. Over 188,004 real Bash
+  payloads from one box's transcripts a call starts 2 to 19 of the 19 Bash children,
+  5.4 on average, median 5 (the 62 payloads holding a backslash-u start all 19).
+- What it will not decide. No needles; an empty or non-list value; a string outside the
+  subset `ere_to_python` reads (literals, `.`, `\` before a metacharacter, bracket
+  expressions with POSIX classes, groups, `|`, `* + ?`, `^`, `$`); an empty payload;
+  one over `NEEDLE_PAYLOAD_LIMIT` (64 KiB); a backslash-u anywhere in it; any error.
+  The child then runs. The gate is the safety and the skip only a saving.
+- The port is bash's own reading. Bash matches in the C locale, so the payload is read
+  as bytes (latin-1), `$` is the end of the string only, `.` crosses a newline and a
+  bracket class means its C-locale set. Python's `re` reads none of that alike, so
+  `test_hook_dispatch_needles.py` compares the port with `[[ $payload =~ $needle ]]`
+  over a matrix of the places the two languages part, and with the real helper over
+  a corpus. On the 188,004 payloads the two agreed on all 4,512,096 payload and needle pairs.
+- The registry and the wrapper hold the same list twice, because a wrapper must stay
+  runnable alone (a per-slot install, a hook run by hand). The test reads the wrapper's
+  real arguments by running it against a stub helper and fails when the two differ, and
+  when a Bash gate calls the helper without declaring its needles. Change a needle in both.
+- The builder writes no needles: `candidate` derives a registry from per-slot settings,
+  which have none. They live in the registry only.
+- Each wrapper touches its own `core/logs/hook-fires/<gate>` sentinel before it checks
+  the helper, so for a declared gate that file now records the last call whose payload
+  held a needle, not the last call. `hook-fire-audit.sh` reads six hooks, none of which declares needles.
+- The Edit and Write gates test the decoded `file_path`, not the raw text: see Path needles, below.
+
+### Path needles: leaving out an Edit or Write gate for a path outside its scope
+
+A hook entry may carry `"path_needles"`: extended regular expressions, one of which the call's
+`tool_input.file_path` must match for the gate to act. `can_fire` reads the payload as JSON, takes the
+path, reads every backslash as a slash (what the gate's own hint does to the path it is given) and
+leaves the child out when none of them matches. It is the engine of `needles` above: the same subset of
+regular expression, the same reading bash gives it (the path as UTF-8 bytes, read as latin-1), the same
+refusals. It reads the DECODED path because a Windows path arrives in the text as `C:\\...`, and the
+same words in an edit's body are not a path.
+
+- Which hooks. The three PreToolUse `tree-write-fence.sh check` entries (Write, Edit, MultiEdit), whose
+  scope is `knowledge/tree.*\.md$`. The wrapper's `_in_scope_hint`, `tree_write_fence.in_scope` and the
+  registry's expression are one predicate three times; `test_hook_dispatch_path_needles.py` compares
+  them over 552 paths (the wrapper's hint run as written, in bash), and all 18,685 real Edit and Write
+  calls in one box's transcripts agreed. The PostToolUse `record` entries of the same wrapper are not
+  declared: the post side belongs to g-115-14502.
+- What it will not decide. An empty or unreadable list; a payload that is not JSON; no
+  `tool_input.file_path`, or one that is not a non-empty string; a path over `PATH_LIMIT` (4096
+  characters, which bounds the backtracking of a `.*`); a lone surrogate. The child then runs. A hook
+  that declares `needles` too is left out when either says it cannot act. A repeated key resolves as
+  the hooks' own python line resolves it (the last wins).
+- Why it saves most on the Windows desktop. The wrapper's bash front-end (`_hook_payload.sh`) serves only
+  a path with no backslash, control or non-ASCII character, and every Windows path has backslashes. An
+  unserved call pays a python line, a session-binding read and a second python before
+  `tree_write_fence.py` answers `not_scoped`: 9 or 10 process creations against 2 for a served path
+  (`strace -f` of the wrapper, one Linux box, counts only). Through the whole dispatcher event for an
+  out-of-scope path, on the registry at `d637abdab5` (13 children for Edit, 12 for Write, presence-tick
+  included; `strace -ff`, five alternations, the same count every time): Edit 77 to 68 creations on an
+  unserved path and 67 to 65 on a served one, Write 69 to 60 and 59 to 57. For a path in scope nothing
+  changes (87, 89, 79, 81 before and after) and the fence still speaks. A registry that runs presence-tick
+  on fewer tools starts fewer children and lowers every total here by presence-tick's launches; the
+  fence's saving is the difference between the two columns.
+- How often. The fence is left out of 18,552 of 18,685 real Edit and Write calls (99.29%) in that box's
+  transcripts; 133 are in scope. The desktop's mix is not measured, and nothing here is a Windows wall time.
+- Not yet declared, each needing its own proof that the gate does nothing for the path:
+  `pre-edit-context-gate.sh` and `retrieval-floor-gate.sh` (a bash `_in_scope_hint` each),
+  `tree-growth-gate.sh` (a raw-text `case` on the payload), and the wrappers that start python at once.
 
 ## Reading the hook list
 
@@ -215,7 +303,8 @@ which hooks are registered, for which tool, or which scripts they run reads
 
 1. Read the payload from stdin, bounded to 8 s (the bound `hook_helpers` uses).
 2. Pick the semantics (below), read the registry, select the children for this
-   event and tool.
+   event and tool. A child whose needles the payload lacks, or whose path needles
+   its file_path lacks, is left out (Needles and Path needles, above).
 3. Run them: all at once (parallel) or in list order (sequential), each in its
    own process group with its own timeout. A timed-out child's whole tree is
    killed. Each child is handed the payload on a pipe that is then closed, and
@@ -235,6 +324,38 @@ which hooks are registered, for which tool, or which scripts they run reads
    bucket of its own and never joined to a call that has a pid. Two residuals remain: a
    pid reused inside one second reads as one call, and `ts` is stamped row by row, so a
    call whose rows straddle a second boundary reads as two.
+6. Count the call in the launch ledger (same `core/logs` condition, and only for a call
+   that has a tool name): add one byte to
+   `core/logs/hook-launches/<day>/<pre|post>.<n>.<tool>`, `n` being the number of children
+   the call started and `<tool>` the tool name cut to `[A-Za-z0-9_-]` and 80 characters.
+   A child that could not start is not one, and a sequential chain stopped by a block
+   counts only the children it reached. The name is the key and the file's size is the
+   count, so `ls -l core/logs/hook-launches/<day>` is the whole table and a host that may
+   only be counted (the owner desktop) is read by names and sizes alone; the reader is
+   `read_launches` in `hook_dispatch_log.py`. The anomaly log names the children that gave
+   no verdict and cannot say how many started, so the ledger is the denominator of its rate:
+   a day's `gating_timeouts_by_day` over that day's `launches.by_day.<day>.pre.children_started`,
+   whole days only (a ledger's first day starts part way through). It is written after the
+   rows, so a ledger that cannot be written never costs a row. A call the harness kills
+   before the dispatcher answers writes nothing, an internal error counts no launch, and
+   two dispatchers appending in the same instant on Windows may lose a byte (inferred, not
+   measured on a Windows host), so a count is a minimum by that much. Nothing prunes it: a
+   day holds one file per distinct (event, width, tool) and a byte per call, and `rm -r` of
+   an old day reclaims it. A child expiry rate for one hook is that hook's expiries over the
+   calls of the tools its matcher selects, taken from the ledger's per-tool counts. That
+   denominator is exact only for a hook that declares neither needles nor path needles: a
+   hook that declares either is left out of a call whose payload matches none of its
+   needles, or whose `file_path` matches none of its path needles (Needles and Path
+   needles, above), so the calls of its tools over-count its launches and a rate read this
+   way is a lower bound. The day's rate above is unaffected, its denominator being
+   children started. The ledger's `widths` no longer say whether the registry held still:
+   on a parallel host a call starts only the selected children that no needle rules out, so
+   a tool's width varies with the payload by design; the history of
+   `core/config/hook-registry.json` says whether the registry changed. A test that runs the
+   dispatcher as a process needs a project dir of its own:
+   the dispatcher writes under the `core/logs` of the project it is given, so a run against
+   the live tree adds its calls to the real counts (the pgrep gate's dispatcher test did, two
+   bytes of `pre.1.Bash` a run, until g-115-13874).
 
 **Semantics** (`detect_semantics`): `HOOK_DISPATCHER_SEMANTICS` =
 `parallel`/`claude-code`/`sequential`/`zakcode` wins; else `CLAUDECODE` set means
@@ -355,6 +476,23 @@ They are one number where every row has a `pid` and the transcripts record no ga
 timeout. They stay an interval where rows lack a `pid`, and where one call can sit in
 both sources (the rows hold no harness tool id to join on). Where its verdict is
 `blind_no_dispatcher_evidence` they are null, because one source makes no interval.
+
+The transcript side also reads the subagent transcripts (g-115-13874 U6). A subagent's tool
+calls fire the same hooks and are recorded only in `<project>/<session>/subagents/*.jsonl`,
+which a read of `<project>/*.jsonl` alone never saw: 7,180 of 24,566 calls (29.2%) on the
+owner desktop in the U5 window (`audit-reports/g-115-13874/u5-census-20261110/README.md`), so
+every rate divided by a short denominator. The census now reads both file sets by default,
+counts a call once by its tool-use id (`scan_subagents.tool_use_ids_also_in_top_level_files`
+is the control and must read 0). `--top-level-only` restores the earlier reading;
+`calls_include_subagents` says which one a result is. With `--dispatcher-log` the `dispatcher`
+section also carries `pretooluse_calls_from_subagents_by_day` (absent under `--top-level-only`)
+and `loss_profile_by_day`: per day, the lossy calls (`lost_calls`, the same number as that day's
+`dispatcher_calls_with_gating_loss_min`), how many lost each focus child (`calls_losing`) or
+lost only that child (`calls_losing_only`), how many lost none of the focus children, and how
+many children a lossy call lost (`children_lost_per_call`). The focus children default to
+`presence-tick.sh` and `tree-write-fence.sh`; `--focus-children=a.sh,b.sh` replaces them. Under
+`blind_no_dispatcher_evidence` the profile is null, because an empty one would read as "no
+lossy calls".
 
 ## Overhead
 

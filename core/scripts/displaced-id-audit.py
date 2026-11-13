@@ -204,6 +204,33 @@ def _sim(a: str, b: str) -> float:
     return len(A & B) / len(A | B) if (A | B) else 0.0
 
 
+def _trie_alternation(words) -> str:
+    """Regex source matching any of `words`, built as a trie ().
+
+    A flat `a|b|c` alternation tries every word at every candidate position: over the 368 MB
+    this audit sweeps, its 101 ids cost 29.6 s (one fleet box, 6.8.0-142-generic). The same
+    ids as a trie -- a shared prefix is matched once, and a word that is the prefix of a longer
+    one ends in an optional group, so the longer is tried first -- cost 6.7 s and returned the
+    same list for every one of 21,782 files. A function rather than inline because
+    test_displaced_id_audit pins that equality on overlapping ids."""
+    root = {}
+    for w in words:
+        node = root
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = True
+
+    def emit(node):
+        branches = [re.escape(ch) + emit(node[ch]) for ch in sorted(k for k in node if k)]
+        if not branches:
+            return ""
+        if len(branches) == 1 and "" not in node:
+            return branches[0]
+        return "(?:" + "|".join(branches) + ")" + ("?" if "" in node else "")
+
+    return emit(root)
+
+
 def _nested_goal_records(rec: dict):
     """Yield the goal dicts nested INSIDE one top-level record.
 
@@ -472,9 +499,7 @@ def main() -> int:
         print("displaced-id-audit: no displacement events found.")
         return 0
 
-    big = re.compile(r"\b(" + "|".join(
-        re.escape(o) for o in sorted(by_old, key=len, reverse=True))
-        + r"|" + re.escape(CONTROL_ID) + r")\b")
+    big = re.compile(r"\b(" + _trie_alternation([*by_old, CONTROL_ID]) + r")\b")
 
     ctrl = nfiles = nbytes = 0
     rec_files = []        # record-surface files: the only lines with a stamp

@@ -39,6 +39,10 @@ drop before the pull makes both fences see an ABSENT baseline, which is exactly
 the S3-authoritative branch each already implements
 (`test_refresh_no_baseline_pulls_s3_authoritative` pins fence 2's half).
 
+A THIRD fence sits in the backend's PROCESS, ahead of both (g-375-226): `_refresh`
+returns the local file untouched when its in-process ETag token equals the store's.
+It is pinned behaviourally in test_owncloud_adopt_store_fence_g375226.py, not here.
+
 RENDERER HALF. The wrapper cannot merely be ABLE to send the flag: the ENDPOINT
 is the contract (guard-2374). A daemon running older code accepts the query
 param, ignores it, and returns a normal no-clobber pull — no `adopted` key, no

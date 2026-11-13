@@ -37,6 +37,10 @@ Its manifest path reached python only as an env value, so the gate answered
 The domain suite inherits it as well, and its units extract embedded blocks
 through extract-embedded-block.sh: the wrapper could not open its own .py, so
 every such unit failed before it tested anything.
+
+So does goal-run-number.sh, which iteration-close.sh do_verify runs to number
+the close for the world's post-verify hook (g-115-11665). The wrapper could not
+open its own .py, so the hook got no run number and reported nothing.
 """
 import json
 import os
@@ -290,3 +294,17 @@ def test_embedded_block_extractor_runs_with_the_variable_inherited(tmp_path, spe
     out = r.stdout + r.stderr
     assert r.returncode == 0, out
     assert r.stdout.strip() == "echo inside-the-block", out
+
+
+def test_goal_run_number_wrapper_opens_its_py_with_the_variable_inherited():
+    # do_verify runs this wrapper with the variable inherited ().
+    # --help is answered by the .py's argparse before any goal read, so the
+    # usage text proves python opened the .py. Unconverted, the wrapper printed
+    # "can't open file" and exited 2.
+    r = subprocess.run([BASH, (SCRIPTS / "goal-run-number.sh").as_posix(), "--help"],
+                       cwd=str(SCRIPTS.parents[1]), capture_output=True, text=True,
+                       timeout=120, env=_inherited_env())
+    out = r.stdout + r.stderr
+    assert "can't open file" not in out, out
+    assert r.returncode == 0, out
+    assert "Print the run ordinal for a goal." in r.stdout, out

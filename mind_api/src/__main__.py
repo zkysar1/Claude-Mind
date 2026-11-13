@@ -89,6 +89,11 @@ _N3_ALLOWED_EXACT = frozenset({
     # carries no additional exposure. Found while fixing the sibling defect on the
     # sync-pause control; test_owncloud_sync_controls.py now pins read⇔loadable.
     "OWNCLOUD_PULL_EVERY_N",
+    # : OWNCLOUD_SWEEP_OWNER=off is the kill switch of the per-root sweep
+    # owner gate (core/scripts/owncloud_sweep_owner.py); unset keeps the gate ON. It is
+    # READ in _start_owncloud_sync_thread, so it is listed here for the read⇔loadable
+    # pin (test_owncloud_sync_controls.py). Non-secret flag, same class as the interval.
+    "OWNCLOUD_SWEEP_OWNER",
     "ENVIRONMENT_ID",
     # FR-4/FR-5 (BRD Shared-State-API): daemon auth token (a secret,
     # loaded like the MIND_AWS_* scoped-credential family) + the opt-in
@@ -552,10 +557,15 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
     except ValueError:
         pull_every = _OWNCLOUD_PULL_DEFAULT_EVERY_N
     pull_every = max(0, pull_every)  # 0 disables the pull half
+    # : one sweeper per governed root per box. OWNCLOUD_SWEEP_OWNER=off restores
+    # the pre-gate behavior (this daemon sweeps every root); read once here, like the interval.
+    sweep_owner_flag = os.environ.get("OWNCLOUD_SWEEP_OWNER", "")
 
     scripts_dir = str(project_root / "core" / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
+
+    _gates: list = []  # the sweep-owner gates _loop built, for _run to release ()
 
     def _loop():
         try:
@@ -596,13 +606,37 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
         # Settle delay: don't fire the periodic PUSH sweep during startup churn.
         if shutdown.wait(timeout=min(interval, 30)):
             return
+        # : claim the roots this daemon sweeps. Two daemons on one box share one
+        # local mirror, so a second pusher only doubles the store traffic (677 versions of
+        # one key in 12.3 h, ). Fail-OPEN: a gate that cannot be built means this
+        # daemon sweeps every root, which is what it did before the gate existed.
+        gate = None
+        try:
+            import owncloud_sweep_owner
+            if owncloud_sweep_owner.enabled(sweep_owner_flag):
+                _be = get_backend()
+                gate = owncloud_sweep_owner.SweepOwnerGate(
+                    store=owncloud_sweep_owner.store_id(_be), interval_s=interval,
+                    clone=project_root.name,
+                    machine=str(getattr(_be, "machine_id", "") or ""),
+                    pid_alive=lifecycle.is_pid_alive,
+                    port=lambda: lifecycle.read_port(project_root))
+                _gates.append(gate)
+            else:
+                print("[owncloud-sweep-owner] disabled (OWNCLOUD_SWEEP_OWNER=off): "
+                      "this daemon sweeps every root", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 — the gate must never stop the sweep
+            gate = None
+            print(f"[owncloud-sweep-owner] gate unavailable, sweeping every root: {e}",
+                  file=sys.stderr)
         cycle = 0
         while not shutdown.is_set():
             t0 = time.monotonic()
             try:
                 stats = owncloud_sync.sweep(
                     get_backend(), only_root=None, dry_run=False,
-                    use_manifest=True, full=False)
+                    use_manifest=True, full=False,
+                    root_gate=gate.allows if gate is not None else None)
                 # Surface diverged_skipped as "conflict-skip" — the persistent
                 # split-brain signal (local AND S3 both changed since baseline, so
                 # the sweep skips forever and the file never reconverges). It is
@@ -699,7 +733,14 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
             if shutdown.wait(timeout=max(1.0, interval - elapsed)):
                 break
 
-    t = threading.Thread(target=_loop, name="owncloud-sync", daemon=True)
+    def _run():
+        try:
+            _loop()
+        finally:
+            for g in _gates:  # a graceful stop hands its roots back at once ()
+                g.release()
+
+    t = threading.Thread(target=_run, name="owncloud-sync", daemon=True)
     t.start()
     print(f"[runtime] own-cloud mirror sweep thread started (interval {interval}s)",
           file=sys.stderr)

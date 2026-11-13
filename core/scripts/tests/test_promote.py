@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -308,11 +309,16 @@ def _setup_promote_source(tmp_path: Path, version: str = "1.0.0", frontier: bool
     # derives its protected terms from this source's registry and exits 13 without it.
     # _world_config.py is REQUIRED since : the scan resolves the world dir through it to read
     # <world>/config/fleet-manifest.yaml (MIND_WORLD pins it, as _run_promote_pr sets), same exit 13 without it.
+    # worktree-teardown.sh + the _runtime.sh it sources are REQUIRED by every --pr run ():
+    # promote's EXIT teardown calls them FAIL-OPEN (a WARNING line, exit code unchanged), so without them
+    # each --pr test still passed and left its promote-wt-* worktree in the system temp dir, orphaned
+    # once pytest pruned the target. 1,269 had piled up on one Windows box. Pinned by
+    # test_pr_worktree_is_torn_down_inside_the_test_tree.
     for name in ("promote-to-upstream.sh", "_paths.sh", "_release_lib.py",
                  "check-releases-current.sh", "promotion-preflight.sh",
                  "promotion-preflight.py", "_python_launcher.sh",
                  "confidentiality-scan.sh", "confidentiality-scan.py", "_peer_registry.py",
-                 "_world_config.py"):
+                 "_world_config.py", "worktree-teardown.sh", "_runtime.sh"):
         shutil.copy(CORE_SCRIPTS / name, src / "core" / "scripts" / name)
     (src / "core" / "config" / "environments").mkdir(parents=True)
     (src / "core" / "config" / "environments" / "local.yaml").write_text(
@@ -398,6 +404,11 @@ def _run_promote_pr(src, target, world, *extra_args, shim_dir=None, gh_capture=N
     for k in ("MIND_AGENT", "MIND_SID", "WORLD_PATH", "META_PATH", "MIND_META", "MIND_GIT_AVAILABLE"):
         env.pop(k, None)
     env["MIND_WORLD"] = str(world)
+    # --pr makes its worktree under ${TMPDIR:-/tmp}. Pin that inside this test's own tmp tree, so a
+    # teardown that ever fails again leaves the dir where pytest deletes it, not in the shared temp dir.
+    tmpdir = src.parent / "tmpdir"
+    tmpdir.mkdir(exist_ok=True)
+    env["TMPDIR"] = tmpdir.as_posix()
     if shim_dir is not None:
         env["PATH"] = str(shim_dir) + os.pathsep + env.get("PATH", "")
     if gh_capture is not None:
@@ -409,6 +420,31 @@ def _run_promote_pr(src, target, world, *extra_args, shim_dir=None, gh_capture=N
          "--target", str(target), "--pr", *extra_args],
         capture_output=True, text=True, env=env, cwd=str(src),
     )
+
+
+@requires_git
+def test_pr_worktree_is_torn_down_inside_the_test_tree(tmp_path):
+    """: a --pr run removes its worktree, and makes it inside the test's tmp tree.
+
+    The teardown is fail-open by design (a WARNING, never a non-zero exit), so the
+    rc-only tests above stayed green while every one of them leaked a worktree. This
+    reads the path promote PRINTS, so it cannot pass on a run that made no worktree."""
+    src = _setup_promote_source(tmp_path, "1.0.0")
+    world = _mk_world(tmp_path, "frontier")
+    tgt, _bare = _mk_target_with_remote(tmp_path, "0.0.1")
+    shim, cap = _mk_gh_shim(tmp_path)
+    r = _run_promote_pr(src, tgt, world, shim_dir=shim, gh_capture=cap)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    m = re.search(r"ISOLATED WORKTREE: (\S+)", out)
+    assert m, f"promote printed no worktree path:\n{out}"
+    wt = Path(m.group(1))
+    assert wt.parent.resolve() == (tmp_path / "tmpdir").resolve(), f"worktree made outside the pin: {wt}"
+    assert "worktree teardown reported a problem" not in out, out
+    assert not wt.exists(), f"worktree survived the run: {wt}"
+    listed = [ln for ln in _git(tgt, "worktree", "list", "--porcelain").stdout.splitlines()
+              if ln.startswith("worktree ")]
+    assert len(listed) == 1, f"worktree still registered in the target: {listed}"
 
 
 @requires_git

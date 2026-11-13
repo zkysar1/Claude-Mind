@@ -54,6 +54,7 @@ Refs:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -576,6 +577,286 @@ def test_orphaned_stdin_does_not_hang_forever(tmp_path):
         except Exception:
             pass
     assert rc == 0, f"hook should fail-open rc=0 on stdin timeout; got rc={rc}"
+
+
+# ── : the COMMAND gate is quote-aware ────────────────────────────
+#
+# `_command_invokes_iteration_close` used to split the command on `[;&|]+` with no
+# regard for quotes, so a quoted grep alternation over a close script was cut into
+# fragments and one fragment began with the script: a plain grep injected the
+# maximally-imperative "an iteration just closed" directive. Measured by replaying
+# 359 recorded genuine injections of one reducer session: 2 were such fragments
+# (a `grep -n "...\|OUTCOME=" recurring-close.sh | head` and a log poll whose
+# `ps | grep -E 'a|recurring-close.sh g-1'` alternation sat inside quotes).
+#
+# The same replay priced the obvious fix. A quote-aware split that does nothing
+# else dropped 17 of the 359 REAL closes: 16 carry a heredoc body (an apostrophe
+# in the body unbalances the quote tracker and hides the close) and 1 runs inside
+# `bash -c '...'`. So every real-close case below is a shape that naive splitter
+# lost, and each one fails when its part of the fix is reverted (guard-1475; the
+# mutation table is in the goal's outcome_note).
+#
+# The OUTCOME gate is deliberately NOT anchored at column 0, and the last two
+# tests pin why: 91 of those 359 real fires ran `grep -n` over the close's own
+# log and named the banner (`close > log 2>&1; grep -n 'ITERATION COMPLETE' log`),
+# so the stdout is the banner behind a `NNN:` prefix.
+
+
+def _load_hook_module():
+    sys.path.insert(0, str(CORE_SCRIPTS))
+    spec = importlib.util.spec_from_file_location("_icr_hook_under_test", HOOK_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_hook = _load_hook_module()
+
+# What PreToolUse[Bash] (bash-agent-inject.py) prepends to every command in
+# production, so the real invocation sits at a later statement.
+INJECTED_PREFIX = (
+    'export PATH="/opt/shims:$PATH"; export MIND_AGENT=alpha; export MIND_SID=sid-0; '
+)
+
+NOT_A_CLOSE = {
+    # The recorded 2026-11-08T09:58:16Z false fire: the quoted alternation ends in a
+    # bare OUTCOME= fragment that the old env-assignment regex read as `OUTCOME=" `.
+    "recorded-grep-alternation-ending-in-OUTCOME=": (
+        r'cd /opt/ayoai-mind && grep -n "ITERATION COMPLETE\|Skill(\|imperative'
+        r'\|NEXT ACTION\|OUTCOME=" core/scripts/recurring-close.sh | head -40 | cut -c1-240'
+    ),
+    "one-pattern-grep-with-a-bar-in-the-pattern": (
+        "grep -E 'a|recurring-close.sh g-1' log"
+    ),
+    "ps-grep-log-poll-alternation": (
+        "ps -eo pid,args | grep -E 'iteration-close.sh --phase|recurring-close.sh g-353-178"
+        "|canary' | grep -v grep | head -3"
+    ),
+    "double-quoted-semicolon-in-an-echo": (
+        'echo "note; bash core/scripts/recurring-close.sh g-1 routine"'
+    ),
+    "single-quoted-alternation-naming-productivity-check": (
+        "grep -n 'x|iteration-close.sh --phase productivity-check' f.log"
+    ),
+    "heredoc-body-quotes-a-close-after-a-semicolon": (
+        "cat > note.txt <<'EOF'\n"
+        "then run it; bash core/scripts/recurring-close.sh g-1 routine\n"
+        "EOF"
+    ),
+    # Escaped quotes inside a `bash -c "..."` string: the inner command is read right only
+    # once the escapes are undone.
+    "escaped-quotes-in-a-bash-c-string-hide-the-close": (
+        r'''bash -c "echo \"note; bash core/scripts/recurring-close.sh g-1 routine\""'''
+    ),
+}
+
+REAL_CLOSE = {
+    "plain": "bash core/scripts/recurring-close.sh g-001-02 routine --source world",
+    "env-assigned": (
+        "MIND_AGENT=alpha bash core/scripts/iteration-close.sh --phase productivity-check"
+        " --source world"
+    ),
+    "quoted-env-value-double": (
+        'SUMMARY="two words; and a semicolon" bash core/scripts/recurring-close.sh g-001-02'
+        " routine"
+    ),
+    "quoted-env-value-single": (
+        "NOTE='a b' bash core/scripts/iteration-close.sh --phase productivity-check"
+    ),
+    # Env values the old `\S+` accepted and a quote-only value grammar would have lost: a
+    # quoted piece with a suffix, and quoted pieces joined by an escaped quote.
+    "env-value-quoted-piece-with-a-suffix": (
+        'LOG_DIR="$D"/run bash core/scripts/recurring-close.sh g-001-02 routine'
+    ),
+    "env-value-quotes-joined-by-an-escaped-quote": (
+        "NOTE='it'\\''s' bash core/scripts/iteration-close.sh --phase productivity-check"
+    ),
+    "and-chained": "cd /opt/ayoai-mind && bash core/scripts/recurring-close.sh g-001-02 deep",
+    "after-a-quoted-semicolon": (
+        'echo "a; b"; bash core/scripts/recurring-close.sh g-001-02 routine'
+    ),
+    # The recorded idiom: note written by heredoc, close on the next line behind a `;`.
+    # The body's apostrophe pairs with the escaped one in the trailing echo for a tracker
+    # that does not drop the body (inside its single-quote state a backslash escapes
+    # nothing). That tracker finishes BALANCED with the close inside a "quoted" region,
+    # so the open-quote fallback never rescues it and the close is lost.
+    "heredoc-body-with-an-apostrophe-before-the-close": (
+        "cat > f <<'EOF'\n"
+        "it's the first line; a | pipe & an ampersand\n"
+        "EOF\n"
+        'wc -c f; bash core/scripts/recurring-close.sh g-001-01 routine --summary "$(cat f)"'
+        "; echo it\\'s done"
+    ),
+    "heredoc-on-the-closes-own-line": (
+        "bash core/scripts/iteration-close.sh --phase productivity-check <<'EOF'\n"
+        "body; it's | here\n"
+        "EOF"
+    ),
+    "bash-c-single-quoted": "bash -c 'bash core/scripts/recurring-close.sh g-001-02 routine'",
+    "bash-c-double-quoted": (
+        'bash -c "bash core/scripts/recurring-close.sh g-001-02 routine --summary \\"x y\\""'
+    ),
+    # The recorded 2026-09-28 shape: a subshell, nohup, env assignments, and the close
+    # as the SECOND statement inside the quoted string.
+    "nohup-env-bash-c-chain": (
+        "L=x.log; (nohup env MIND_AGENT=echo MIND_GOAL_ID=g-1 bash -c "
+        "'bash core/scripts/iteration-close.sh --phase learning-gate --goal g-1; "
+        'echo "LG=$?"; bash core/scripts/iteration-close.sh --phase productivity-check '
+        "--source world' > $L 2>&1 &)"
+    ),
+    # Tracker confusion must reproduce the OLD verdict, never lose a close.
+    "odd-apostrophe-falls-back-to-the-plain-split": (
+        "echo it's; bash core/scripts/recurring-close.sh g-001-02 routine"
+    ),
+    "unterminated-heredoc-falls-back-to-the-plain-split": (
+        "cat <<'EOF'\nno terminator here; bash core/scripts/recurring-close.sh g-001-02 routine"
+    ),
+}
+
+
+@pytest.mark.parametrize("label", sorted(NOT_A_CLOSE))
+def test_text_that_merely_names_a_close_is_not_an_invocation(label):
+    command = NOT_A_CLOSE[label]
+    assert _hook._command_invokes_iteration_close(command) is False, command
+    assert _hook._command_invokes_iteration_close(INJECTED_PREFIX + command) is False, command
+
+
+@pytest.mark.parametrize("label", sorted(REAL_CLOSE))
+def test_every_real_close_shape_is_still_an_invocation(label):
+    command = REAL_CLOSE[label]
+    assert _hook._command_invokes_iteration_close(command) is True, command
+    assert _hook._command_invokes_iteration_close(INJECTED_PREFIX + command) is True, command
+
+
+# `bash -c '...'` is the one quoted place a real close lives, so it is followed through the
+# words that go in front of a command and through the shell and flag spellings.
+SHELL_C_WRAPPERS = (
+    "nohup", "exec", "time", "setsid", "command", "env", "sudo",
+    "nice -n 10", "ionice -c 3", "timeout 600", "stdbuf -oL",
+)
+SHELL_C_SPELLINGS = ("bash -c", "bash -lc", "sh -ec", "zsh -c", "dash -c")
+CLOSE_IN_A_STRING = "bash core/scripts/recurring-close.sh g-001-02 routine"
+
+
+def test_a_close_inside_a_shell_c_string_survives_every_wrapper_and_spelling():
+    for wrapper in ("",) + SHELL_C_WRAPPERS:
+        for spelling in SHELL_C_SPELLINGS:
+            command = f"{wrapper} {spelling} '{CLOSE_IN_A_STRING}'".strip()
+            assert _hook._command_invokes_iteration_close(command) is True, command
+
+
+def test_nested_shell_c_strings_are_followed_two_levels_deep_and_no_further():
+    two = rf'''bash -c "bash -c '{CLOSE_IN_A_STRING}'"'''
+    three = rf'''bash -c "bash -c \"bash -c '{CLOSE_IN_A_STRING}'\""'''
+    assert _hook._command_invokes_iteration_close(two) is True, two
+    assert _hook._command_invokes_iteration_close(three) is False, three
+
+
+def test_commands_that_do_not_name_a_close_skip_the_scan(monkeypatch):
+    """Both close regexes need the script's literal name, so the scan may be skipped for
+    every other command: the hook runs after EVERY Bash call."""
+    def boom(_command):
+        raise AssertionError("scanned a command that names no close script")
+    monkeypatch.setattr(_hook, "_statement_segments", boom)
+    assert _hook._command_invokes_iteration_close("ls -la && echo 'a;b' | head") is False
+
+
+# The scanner contract, asserted on its own output: through the gate alone, the open-quote
+# fallback hides every scanner defect that ends unbalanced (a here-string once read as a
+# heredoc operator went unseen for exactly that reason).
+
+
+def test_scanner_splits_on_separators_outside_quotes_only():
+    assert _hook._statement_segments('echo "a; b"; ls | head && true') == [
+        'echo "a; b"', " ls ", " head ", " true"]
+    assert _hook._statement_segments("echo a\\;b; ls") == ["echo a\\;b", " ls"]
+
+
+def test_scanner_drops_heredoc_bodies_and_keeps_the_text_around_them():
+    assert _hook._statement_segments(
+        "cat > f <<'EOF'\nbody; it's | x\nEOF\nwc -c f; ls"
+    ) == ["cat > f <<'EOF'\nwc -c f", " ls"]
+    # `<<-` strips leading tabs from the terminator line
+    assert _hook._statement_segments("cat <<-EOF\n\tbody\n\tEOF\nls") == ["cat <<-EOF\nls"]
+    # two operators on one line take their bodies in operator order
+    assert _hook._statement_segments("cat <<A <<B\n1\nA\n2\nB\nls") == ["cat <<A <<B\nls"]
+
+
+def test_scanner_reads_a_here_string_as_text_not_a_heredoc():
+    assert _hook._statement_segments('cat <<< "x"\nls') == ['cat <<< "x"\nls']
+
+
+def test_scanner_gives_up_instead_of_guessing():
+    for command in ("echo it's; ls", 'echo "open; ls', "cat <<'EOF'\nno terminator", "cat <<EOF"):
+        assert _hook._statement_segments(command) is None, command
+
+
+ODD_INPUTS = [
+    "echo recurring-close.sh \\",                       # trailing backslash
+    "cat <<",                                           # bare operator, no word
+    "cat <<'EOF'",                                      # operator, no newline, no body
+    "bash -c 'recurring-close.sh",                      # unterminated -c string
+    'bash -c "recurring-close.sh \\',                   # escape at the end of a -c string
+    "echo $'it\\'s' recurring-close.sh; echo '",        # ANSI-C quote the scanner does not know
+    "((((((((((( recurring-close.sh",
+]
+
+
+def test_odd_input_never_raises():
+    for command in ODD_INPUTS:
+        try:
+            result = _hook._command_invokes_iteration_close(command)
+        except Exception as exc:  # the gate must answer a bool for ANY text
+            pytest.fail(f"{type(exc).__name__} on {command!r}")
+        assert isinstance(result, bool), command
+
+
+# ── the outcome gate stays unanchored: end-to-end, both directions ──────────
+
+
+def test_recorded_grep_of_the_close_script_source_injects_nothing(tmp_path):
+    """The recorded false fire, end to end. Its stdout is real `grep -n` output over the
+    close script SOURCE, including the banner's own source line, which satisfies the
+    outcome gate by itself: the command gate is what rejects it."""
+    proj = _build_fake_project(tmp_path, AGENT, SID)
+    payload = _make_payload(
+        NOT_A_CLOSE["recorded-grep-alternation-ending-in-OUTCOME="],
+        {
+            "stdout": (
+                '1009:    echo "[recurring-close] ═══ ITERATION COMPLETE ═══"\n'
+                "1010:    # imperative: Skill(aspirations) with args='loop'\n"
+                '1011:    echo "[recurring-close] OUTCOME=${OUTCOME} — NEXT ACTION REQUIRED"\n'
+            ),
+            "stderr": "",
+            "interrupted": False,
+        },
+    )
+    rc, stdout, stderr = _invoke_hook(payload, proj)
+    assert rc == 0, f"hook exit non-zero: rc={rc}, stderr={stderr[-300:]}"
+    assert stdout.strip() == "", (
+        f"a grep over a close script's source closed nothing; got: {stdout[:400]}"
+    )
+
+
+def test_close_whose_stdout_is_a_grep_n_of_its_own_log_still_fires(tmp_path):
+    """Why the outcome gate is NOT anchored at column 0: this is the shape of 91 of the
+    359 recorded genuine reminders. The close ran (statement 1) and its stdout, as the
+    hook sees it, is the banner behind grep -n's `NNN:` prefix."""
+    proj = _build_fake_project(tmp_path, AGENT, SID)
+    payload = _make_payload(
+        "S=agents/alpha/temp; bash core/scripts/recurring-close.sh g-001-02 routine "
+        "--source world > $S/close.log 2>&1; grep -n 'ITERATION COMPLETE' $S/close.log",
+        {
+            "stdout": "7:[recurring-close] ═══ ITERATION COMPLETE ═══\n",
+            "stderr": "",
+            "interrupted": False,
+        },
+    )
+    rc, stdout, stderr = _invoke_hook(payload, proj)
+    assert rc == 0, f"hook exit non-zero: rc={rc}, stderr={stderr[-300:]}"
+    assert GENERIC_MARKER in _additional_context(stdout), (
+        f"a real close read back through grep -n must still fire; got: {stdout[:400]}"
+    )
 
 
 if __name__ == "__main__":

@@ -21,6 +21,10 @@ from pathlib import Path
 
 from . import file_locks
 
+# file_locks puts core/scripts on sys.path. _fileops owns the one scratch predicate, so this twin
+# imports it rather than restating it (, rb-3733: a restated mirror rots).
+from _fileops import is_session_scratch_path  # noqa: E402
+
 
 def append(base_dir: Path, agent_name: str, file_path: Path,
            action: str, summary: str = "", lines_changed: int = 0) -> None:
@@ -28,7 +32,8 @@ def append(base_dir: Path, agent_name: str, file_path: Path,
 
     Best-effort: write failures (full disk, permission) are swallowed so
     they don't propagate up and mask the underlying user-visible write.
-    Mirrors _fileops.append_changelog's behaviour.
+    Mirrors _fileops.append_changelog's behaviour, including its skip: a write
+    under session scratch (`_fileops.is_session_scratch_path`) appends nothing.
 
     CRITICAL: holds `changelog.lock` across the append (file_locks.locked
     uses path.with_suffix('.lock'), matching _fileops). Two writers — two
@@ -45,6 +50,9 @@ def append(base_dir: Path, agent_name: str, file_path: Path,
         rel_path = str(Path(file_path).resolve().relative_to(base_dir.resolve()))
     except ValueError:
         rel_path = str(file_path)
+
+    if is_session_scratch_path(rel_path):
+        return
 
     entry = {
         "timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),

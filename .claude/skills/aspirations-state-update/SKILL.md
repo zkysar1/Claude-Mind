@@ -518,7 +518,7 @@ IF outcome_class == "routine":
        For each changed ancestor: update .md body text (capability map table in Key Insights)
    - If capability_level threshold crossed (check result.capability_changes):
      a. bash core/scripts/tree-update.sh --set root summary "<updated domain summary>"
-     b. Log capability event via `echo '<json>' | bash core/scripts/evolution-log-append.sh`
+     b. Log capability event via `echo '{"date":"<today>","event":"capability_unlock","details":"{topic} upgraded from {old_level} to {new_level}"}' | bash core/scripts/evolution-log-append.sh`
      c. Announce: "CAPABILITY UNLOCK: {topic} → {new_level}"
      d. Read agents/<agent>/developmental-stage.yaml
      e. If new level > highest_capability → update highest_capability

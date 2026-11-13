@@ -1253,7 +1253,7 @@ maintenance_cadence:
   tree_maintain:
     hours_cadence: 8            # Fire /tree maintain every N hours of wall-clock agent-up time
     tight_zone_skip: false      # Tree maintain runs even in tight zone (too critical to defer)
-    debt_floor: 50              # Force-fire when UNOWNED actionable tree debt exceeds this count: the `unowned_actionable` field from tree-read.sh --debt (g-115-12249) — actionable rows (g-115-5421) a standard /tree maintain pass must ACT on, i.e. NOT citable via owner_match == "title" AND owner_open
+    debt_floor: 50              # Force-fire when UNOWNED actionable tree debt exceeds this count: the `unowned_actionable` field from tree-read.sh --debt (g-115-12249) — actionable rows (g-115-5421) a standard /tree maintain pass must ACT on, i.e. NOT citable via owner_match == "title" AND owner_open, and NOT a proactive read-cap row still below the cap (g-115-13422: the excluded_* fields)
   evolution:
     hours_cadence: 12           # Fire /aspirations-evolve every N hours regardless of goal count
     tight_zone_skip: true       # Skip in tight; normal+ only

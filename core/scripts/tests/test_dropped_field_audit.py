@@ -323,5 +323,57 @@ def test_tree_reports_zero_live_and_unchanged_projection():
     assert all(f["file"] != "close-review-queue.py" for f in findings)
 
 
+# --------------------------------------------------------------------------
+# The cost shape (). `_enclosing_func` walks the WHOLE tree on every call, so it
+# may run only to NAME a live finding. It once also ran per `.get("k")` read (building a map
+# nothing read) and per rebuild before the consumer test: 14,723 calls and 89% of this
+# audit's run time over the 898 files of core/scripts, which kept the lane from fitting the
+# deferrable battery's budget for 17 runs in a row.
+# --------------------------------------------------------------------------
+
+def _count_enclosing_func(monkeypatch):
+    calls = []
+    real = dfa._enclosing_func
+
+    def counting(tree, node):
+        calls.append(node.lineno)
+        return real(tree, node)
+
+    monkeypatch.setattr(dfa, "_enclosing_func", counting)
+    return calls
+
+
+def test_enclosing_func_is_not_walked_per_read(monkeypatch):
+    """40 string-keyed `.get` reads and no rebuild: no whole-tree walk at all."""
+    calls = _count_enclosing_func(monkeypatch)
+    src = "def f(x):\n" + "".join(f"    v{i} = x.get('k{i}')\n" for i in range(40))
+    assert src.count(".get('k") == 40, "the fixture lost the reads this test is about"
+    findings, _rb, _pj, ok = dfa.audit_source(src, "reads.py")
+    assert ok and not findings
+    assert calls == [], (
+        f"_enclosing_func ran {len(calls)} time(s) over a file with 40 reads and no finding: "
+        "a per-read tree walk is back (g-115-12860)")
+
+
+def test_enclosing_func_is_not_walked_for_a_rebuild_with_no_live_finding(monkeypatch):
+    """The collision source holds a rebuild with a dropped key and NO live finding: naming
+    the function is only for a finding, so it must not be computed before the consumer test."""
+    calls = _count_enclosing_func(monkeypatch)
+    findings, rebuilds, _pj, ok = dfa.audit_source(COLLISION_SRC, "collision.py")
+    assert ok and rebuilds >= 1, "the rebuild this test is about was not detected"
+    assert not [f for f in findings if "rows" in f["dropped_but_consumed"]]
+    assert calls == [], (
+        f"_enclosing_func ran {len(calls)} time(s) with no live finding to name (g-115-12860)")
+
+
+def test_enclosing_func_names_each_live_finding_once(monkeypatch):
+    """A live finding still carries its function name, from exactly one walk."""
+    calls = _count_enclosing_func(monkeypatch)
+    findings, _rb, _pj, ok = dfa.audit_source(CANONICAL_SRC, "canonical.py")
+    assert ok and findings, "the canonical live case was not detected"
+    assert len(calls) == len(findings), (len(calls), len(findings))
+    assert all(f["function"] == "classify_stranded" for f in findings), findings
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

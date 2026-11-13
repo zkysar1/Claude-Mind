@@ -507,7 +507,10 @@ Write agents/<agent>/experience/{experience_id}.md with:
     - Extracted strategy or guardrail
     - Contrastive analysis (if applicable)
     - What was learned and why it matters
-echo '<experience-json>' | bash core/scripts/experience-add.sh
+# THEN register it. Required: id, type, category, summary, content_path. The file at content_path must already exist
+# (the Write above comes FIRST) and sit outside any temp/ directory (guard-1373), or the daemon refuses and the record is lost.
+# This minimal body lands (no enclosing goal: drop goal_id, see its note below); the optional fields follow.
+echo '{"id":"exp-reflect-{hypothesis_id}","type":"reflection","category":"{category}","summary":"Reflection on {hypothesis_id}: {key insight}","goal_id":"{goal.id}","content_path":"agents/<agent>/experience/exp-reflect-{hypothesis_id}.md"}' | bash core/scripts/experience-add.sh
 Experience JSON:
     id: "{experience_id}"
     type: "reflection"
@@ -1660,15 +1663,9 @@ IF matched OR new signature created OR contradiction handled OR goals_created_co
         ## Key Takeaway
         {one-liner summary of what was learned}
 
-    echo '<experience-json>' | bash core/scripts/experience-add.sh
-    # JSON: {
-    #   id: experience_id, type: "execution_reflection",
-    #   created: today, category: goal.category,
-    #   summary: "Exec reflection on {goal.title}: {signals} → {outcomes}",
-    #   goal_id: goal.id,
-    #   tree_nodes_related: [node.key if any],
-    #   content_path: "agents/<agent>/experience/{experience_id}.md"
-    # }
+    # The Write above comes FIRST; content_path must exist and sit outside any temp/ directory (guard-1373). A body that lands:
+    echo '{"id":"exp-exec-{goal.id}","type":"execution_reflection","category":"{goal.category}","summary":"Exec reflection on {goal.id}: {signals} -> {outcomes}","goal_id":"{goal.id}","content_path":"agents/<agent>/experience/exp-exec-{goal.id}.md"}' | bash core/scripts/experience-add.sh
+    # Optional, same object: "tree_nodes_related":["{node.key}"] when a node was touched.
 ```
 
 ## Step 5: Journal Entry

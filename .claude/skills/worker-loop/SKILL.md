@@ -399,13 +399,13 @@ Bash: echo '{"goal_id":"<goal-id>","aspiration_id":"<aspiration-id>","recurring"
 - Run consolidation — that is the reducer's job.
 - Generate new aspirations. Goals are NOT a flat prohibition — see the ruling below.
 
-## May a worker file a goal? (RULED 2026-08-06, g-306-250)
+## May a worker file a goal? (g-306-250)
 
-Default: do NOT file. New scope any Body could observe (a framework defect, a stale predicate) is
-RELAYED: `wm-append.sh spark_capture` with `sq_trigger: "sq-013"` (Phase 3.5). A worker files only the
-unfinished remainder of the goal it is closing (case A) or a fact ONLY this box can observe (case C).
-MUST Read core/config/conventions/worker-goal-filing.md BEFORE filing. The reducer files freely.
-Never type your host or sid in a note or filing; scripts add them (g-375-111).
+Default: do NOT file. New scope any Body could observe (a framework defect) is RELAYED:
+`wm-append.sh spark_capture` with `sq_trigger: "sq-013"` (Phase 3.5). A worker files only the rest of
+the goal it is closing (case A, including a Fix or Idea its outcome asks for) or a fact ONLY this box
+can observe (case C). MUST Read core/config/conventions/worker-goal-filing.md BEFORE filing. The
+reducer files freely. Never type your host or sid in a note or filing; scripts add them (g-375-111).
 
 ## Return Protocol
 

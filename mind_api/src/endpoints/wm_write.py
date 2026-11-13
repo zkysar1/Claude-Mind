@@ -1312,6 +1312,9 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
     # : same reason. None = no archive applies to this append (not a
     # capture lane, not a Body WM, or under cap), a different fact from 0 archived.
     _evicted_archived = None
+    # : same reason. How many of `evicted` were unflagged sq-013 relays
+    # mirrored into the carrier before removal; 0 on every path that evicts none.
+    _evicted_relays_carried = 0
     _eviction_deferred = 0
     # : same reason. None = not deferred; else why the lane is over cap.
     _eviction_deferred_reason = None
@@ -1321,7 +1324,8 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
     _carrier_path = None
     #  F6: THREE-VALUED on purpose, and None is a distinct fact — "no
     # carrier write was attempted for this append" (not a capture slot, or the
-    # entry is not load_bearing). Collapsing it into False would make "nothing
+    # entry is not load_bearing and no evicted relay was carried, ).
+    # Collapsing it into False would make "nothing
     # to deliver" byte-indistinguishable from "delivery failed", which is the
     # always-reports-clear defect this field exists to remove, pointed the other
     # way. Same shape as verify-check-eval's all_passed:null (guard-1760) and as
@@ -1496,18 +1500,23 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                 _archive_file = None
                 _protect = None
                 _archive_kept = False
+                _relay_carrier = None
                 if (root_slot in CAPTURE_SLOTS and _sid
                         and _wm_path(ctx) == ctx.paths.body_wm_path(_sid)):
                     _archive_file = _wm_path(ctx).parent / CAPTURE_EVICTION_ARCHIVE
                     _evicted_archived = 0
+                    # : the module that carries an evicted sq-013 relay
+                    # (None degrades to the old behaviour: archived, not carried).
+                    _relay_carrier = _carrier_mod(ctx)
                     # : the archive above has no reader (nothing replays
                     # it; the reducer's merge reads only the Body WM), so a victim
                     # it holds is on file, NOT delivered. An UNFLAGGED entry of a
                     # goal this Body worked is the reducer's to read at close and
                     # exists nowhere else (the carrier mirrors flagged entries
-                    # only, guard-6181): it is protected from eviction while the
-                    # lane is under EVICTION_ARCHIVE_CEILING x its cap, then the
-                    # bound wins.
+                    # only, guard-6181; the one exception is an sq-013 relay,
+                    # carried as it is evicted, ): it is protected from
+                    # eviction while the lane is under EVICTION_ARCHIVE_CEILING x
+                    # its cap, then the bound wins.
                     # : "worked" is every goal in the claim ledger (in
                     # flight, released with progress, or completed) plus the rows
                     # of the top-level `goals_completed_this_session`. That list
@@ -1570,6 +1579,18 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                         elif len(arr) <= limit * EVICTION_ARCHIVE_CEILING:
                             _archive_kept = True
                             break
+                    # : the victim is certain to be popped from here (a
+                    # failed archive that keeps it has already broken out above),
+                    # so an unflagged sq-013 relay is carried NOW or it is on file
+                    # and delivered to no reader. The helper declines everything
+                    # else. `_carrier_path` is what the post-lock push keys on.
+                    if _relay_carrier is not None:
+                        _relay_path = _relay_carrier.record_evicted_relay(
+                            _wm_path(ctx), root_slot, arr[_victim],
+                            world_dir=ctx.paths.world)
+                        if _relay_path is not None:
+                            _carrier_path = _relay_path
+                            _evicted_relays_carried += 1
                     if _victim < _n_unflagged:
                         _n_unflagged -= 1
                     arr.pop(_victim)
@@ -1615,9 +1636,11 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                     and isinstance(item, dict) and item.get("load_bearing")):
                 _cm = _carrier_mod(ctx)
                 if _cm is not None:
+                    # `or _carrier_path`: keep the path an evicted relay set in the
+                    # loop above (); both name this Body's one carrier.
                     _carrier_path = _cm.record_local(
                         _wm_path(ctx), root_slot_for_validation, item,
-                        world_dir=ctx.paths.world)
+                        world_dir=ctx.paths.world) or _carrier_path
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
 
@@ -1664,10 +1687,15 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
     # archive failed, so the lane is over cap by this much) are always present too.
     # : `eviction_deferred_reason` is always present too: null when
     # nothing was deferred, else "archive_failed" or "readable_protected".
+    # : `evicted_relays_carried` is always present too: how many of
+    # `evicted` were unflagged sq-013 relays mirrored into the carrier before
+    # removal (0 when none). When it is non-zero `carrier_pushed` reports THAT push
+    # even though the appended entry itself was not flagged.
     out = {"ok": True, "slot": slot, "evicted": _evicted,
            "evicted_archived": _evicted_archived,
            "eviction_deferred": _eviction_deferred,
            "eviction_deferred_reason": _eviction_deferred_reason,
+           "evicted_relays_carried": _evicted_relays_carried,
            "placement": _placement, "carrier_pushed": _carrier_pushed}
     if _healed_scalar is not None:
         # Surface the heal in the SAME response as the write, never silently:

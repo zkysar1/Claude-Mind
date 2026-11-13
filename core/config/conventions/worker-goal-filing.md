@@ -1,6 +1,7 @@
 # Worker Goal Filing (RULED 2026-08-06, g-306-250)
 
-Read this before a worker Body files a goal. `.claude/skills/worker-loop/SKILL.md` holds the default
+Read this before a worker Body files a goal, and before it releases one because an outcome asks for a
+filing. `.claude/skills/worker-loop/SKILL.md` holds the default
 (do NOT file: relay); this file holds the ruling that default comes from.
 
 This is the ruling; do not re-derive it (its history:
@@ -12,7 +13,7 @@ sentence.
 
 | Case | Example | Ruling |
 |---|---|---|
-| **A. Preserves sanctioned scope** — a successor carrying the unfinished remainder of the goal you are closing | g-335-901 | **FILE.** Filing nothing DROPS work already discovered under work the reducer already approved. That is not a new agenda; it is the same one, unfinished. |
+| **A. Preserves sanctioned scope** — a successor carrying the unfinished remainder of the goal you are closing | g-335-901 | **FILE.** Filing nothing DROPS work already discovered under work the reducer already approved. That is not a new agenda; it is the same one, unfinished. A Fix or Idea goal that the closing goal's own outcome asks for is this case: file it, name its id in the outcome note, and close. Releasing with `progress` instead hands the goal to the next Body, which investigates again (g-374-1014, 2026-11-12: two Bodies met its outcomes 1 and 2 and each released it as "filing is reducer-side"). |
 | **B. New scope, observable by any Body** — a framework defect, a mislabelled field, a stale predicate | the agent-queue claim defect (g-306-238) | **DO NOT FILE. Relay** via `wm-append.sh spark_capture` **with `sq_trigger: "sq-013"`** and a filing-shaped observation (Phase 3.5), and post to the findings board if it is time-sensitive. The reducer's Worker Spark Replay runs the sq-013 handler over sq-013 relays and files the goal at its next iteration (2026-08-16); a relay WITHOUT that trigger reaches only the lesson handlers and never becomes work. The relay can cost the WORK, not just time (below). |
 | **C. New scope, MACHINE-LOCAL** — only observable from this box: its store, filesystem, process table, installed binaries, local git state | the `.history` wiring fix (g-115-644); `unzip` absent on this box (g-335-869) | **FILE.** No reducer and no partner can EVER observe a worker box's local state, so the relay is the ONLY channel and its loss is unrecoverable — nobody can rediscover what only this box can see. |
 

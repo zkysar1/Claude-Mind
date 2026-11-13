@@ -251,12 +251,22 @@ except Exception:
 ' || { echo "[journal-append] WARN: active_context read/parse failed — journal index defaulting to session 1" >&2; echo "1"; })"
 fi
 
+#  — journal-add refuses a session below 1 with a 400, which the swallow below used to hide: the index
+# record was lost while this wrapper printed "ok". Today only an explicit --session can name one (the lookup above
+# lands on 1 in every other case, ), so a 0 or a non-number is the caller's. The first session of a world
+# is 1, so index under it, and say how to name another.
+if ! [[ "$SESSION_NUM" =~ ^[1-9][0-9]*$ ]]; then
+    echo "[journal-append] WARN: session '$SESSION_NUM' is not a positive integer — indexing under session 1 (the first session of a world); pass --session <N> to name another" >&2
+    SESSION_NUM=1
+fi
+
 # Journal index update (merge into today's session or create new entry).
-# Try merge first; if no entry exists, add a new one. Stderr surfaces on
-# failure but the iteration MUST continue — fail-open is mandatory.
+# Try merge first; if no entry exists, add a new one. A failed add is REPORTED on
+# stderr but the iteration MUST continue — fail-open is mandatory.
 if ! echo "{\"goals_completed\":[\"$GOAL_ID\"]}" | bash "$CORE_ROOT/scripts/journal-merge.sh" "$SESSION_NUM" >/dev/null 2>&1; then
-    echo "{\"session\":$SESSION_NUM,\"date\":\"$day\",\"journal_file\":\"$AGENT_NAME/journal/$year/$month/$day.md\"}" | \
-        bash "$CORE_ROOT/scripts/journal-add.sh" >/dev/null 2>&1 || true
+    _ja_add_err="$(echo "{\"session\":$SESSION_NUM,\"date\":\"$day\",\"journal_file\":\"$AGENT_NAME/journal/$year/$month/$day.md\"}" | \
+        bash "$CORE_ROOT/scripts/journal-add.sh" 2>&1 >/dev/null)" || \
+        echo "[journal-append] WARN: journal index add failed for session $SESSION_NUM: $(printf '%s' "$_ja_add_err" | head -c 300)" >&2
 fi
 
 echo "[journal-append] ok: goal=$GOAL_ID outcome=$OUTCOME session=$SESSION_NUM file=$AGENT_NAME/journal/$year/$month/$day.md"

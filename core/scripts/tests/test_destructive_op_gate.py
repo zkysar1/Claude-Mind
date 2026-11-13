@@ -66,7 +66,7 @@ def tree(tmp_path):
 def sub(tree, s):
     for token, value in (("@A@", tree.agents), ("@W@", tree.world), ("@M@", tree.meta),
                          ("@P@", tree.proj), ("@T@", tree.tmp)):
-        s = s.replace(token, str(value))
+        s = s.replace(token, value.as_posix())  # str(WindowsPath) has backslashes, which the lexer unescapes
     return s
 
 
@@ -449,7 +449,7 @@ def test_prefilter(cmd, expected):
 # ------------------------------------------------------------ the proof ----
 
 def run_proof(tree, arch, target="@A@/zeta", extra=""):
-    return ev(tree, "ARCHIVE_COPY=" + str(arch) + " rm -rf " + target + extra)
+    return ev(tree, "ARCHIVE_COPY=" + arch.as_posix() + " rm -rf " + target + extra)
 
 
 def test_proof_dir_archive_allows(tree):
@@ -461,8 +461,8 @@ def test_proof_dir_archive_allows(tree):
 
 def test_proof_assigned_earlier_or_exported_allows(tree):
     arch = archive_of(tree, tree.agents / "zeta")
-    assert not ev(tree, "A=" + str(arch) + "; ARCHIVE_COPY=$A rm -rf @A@/zeta").refuse
-    assert not ev(tree, "export ARCHIVE_COPY=" + str(arch) + "; rm -rf @A@/zeta").refuse
+    assert not ev(tree, "A=" + arch.as_posix() + "; ARCHIVE_COPY=$A rm -rf @A@/zeta").refuse
+    assert not ev(tree, "export ARCHIVE_COPY=" + arch.as_posix() + "; rm -rf @A@/zeta").refuse
 
 
 def test_proof_with_extra_files_and_nested_basename_allows(tree):
@@ -560,9 +560,10 @@ def test_proof_covers_hidden_files_and_symlinks(tree):
 
 def test_proof_multiple_targets_each_need_their_own_archive(tree):
     arch = archive_of(tree, tree.agents / "zeta")
-    v = ev(tree, "ARCHIVE_COPY=" + str(arch) + " rm -rf @A@/zeta @W@/knowledge")
+    v = ev(tree, "ARCHIVE_COPY=" + arch.as_posix() + " rm -rf @A@/zeta @W@/knowledge")
     assert v.refuse
-    assert [f.target for f in v.findings] == [str(tree.world / "knowledge")]
+    # the gate names a Windows target in its one spelling (forward slashes, lower-case): compare folded
+    assert [f.target.lower() for f in v.findings] == [(tree.world / "knowledge").as_posix().lower()]
 
 
 @pytest.mark.parametrize("compress", [False, True], ids=["tar", "tgz"])
@@ -796,7 +797,7 @@ def test_hook_allows_benign_commands(tree, cmd):
 
 def test_hook_allows_a_verified_archive_and_denies_a_diverged_one(tree):
     arch = archive_of(tree, tree.agents / "zeta")
-    cmd = "ARCHIVE_COPY=" + str(arch) + " rm -rf @A@/zeta"
+    cmd = "ARCHIVE_COPY=" + arch.as_posix() + " rm -rf @A@/zeta"
     assert run_hook(tree, cmd)[0] == "allow"
     (arch / "data" / "a.txt").write_text("changed")
     assert run_hook(tree, cmd)[0] == "deny"
@@ -868,3 +869,162 @@ def test_destructive_check_skips_commands_the_prefilter_rejects(tree, monkeypatc
     monkeypatch.setattr(guard_mod, "_log", lambda kind, cmd, hits: logged.append(kind))
     assert guard_mod._destructive_check({"cwd": str(tree.proj)}, "git status") is None
     assert called == [] and logged == []
+
+
+# ------------------------------------------ a Windows host, by injection () ----
+#
+# A Windows spelling only reaches the gate on a Windows host, and dev and staging are POSIX, so a
+# platform-gated test would skip on every box that runs the suite day to day, leaving the suite
+# silent about this branch (guard-1999). The host is injected instead
+# (`Ctx(..., is_windows=True)`) and the filesystem's answer is stubbed: what is under test is
+# string work, and it runs the same on any box. Roots and cwd are NATIVE Windows strings
+# (backslashes, an upper-case drive), the shape os.path.join and abspath hand the gate on a real
+# Windows host. The directory names are fictional.
+
+WIN_PROJECT = "C:\\Work\\mind"
+WIN_AGENTS = "C:\\Work\\mind\\agents"
+BRAVO = "c:/work/mind/agents/bravo"  # the one spelling the gate reports and asks the filesystem about
+
+
+def winctx(cwd=WIN_PROJECT, agents=WIN_AGENTS):
+    return dog.Ctx(WIN_PROJECT, agents, "C:\\Work\\world", "C:\\Work\\meta", cwd, {}, {}, is_windows=True)
+
+
+@pytest.fixture
+def existing(monkeypatch):
+    """Every target 'exists and holds data'; the paths the gate asked the filesystem about are recorded."""
+    asked = []
+    monkeypatch.setattr(dog, "_is_data_dir", lambda path, raw: asked.append(path) or True)
+    return asked
+
+
+WIN_SPELLINGS = [
+    "rm -rf agents/bravo",                                  # relative to the payload cwd
+    r"rm -rf 'agents\bravo'",                               # relative, quoted backslashes
+    "rm -rf C:/Work/mind/agents/bravo",                     # drive letter, forward slashes
+    "rm -rf c:/Work/mind/agents/bravo",                     # ... lower-case drive
+    r"rm -rf 'C:\Work\mind\agents\bravo'",                  # quoted backslash form
+    r'rm -rf "C:\\Work\\mind\\agents\\bravo"',              # ... double-quoted: the shell string holds one backslash
+    "rm -rf /c/Work/mind/agents/bravo",                     # Git Bash drive form
+    "rm -rf C:/WORK/Mind/AGENTS/bravo",                     # case differs: Windows paths are case-insensitive
+    "rm -rf C:/Work/mind/agents/zeta/../bravo",
+    "rm -rf C:/Work//mind/agents/./bravo/",
+    "cd C:/Work/mind/agents && rm -rf bravo",
+    r"cd 'C:\Work\mind' && rm -rf agents/bravo",
+    "cd /c/Work/mind && rm -rf agents/bravo",
+    "D=/c/Work/mind/agents; rm -rf $D/bravo",
+    "bash -c 'rm -rf /c/Work/mind/agents/bravo'",
+]
+WIN_SPELLING_IDS = ["relative", "relative-backslash", "drive-fwd", "drive-lower", "quoted-backslash", "dq-backslash",
+                    "msys", "case", "dotdot", "dupslash-dot", "cd-fwd", "cd-backslash", "cd-msys", "var-msys", "bash-c"]
+
+
+@pytest.mark.parametrize("cmd", WIN_SPELLINGS, ids=WIN_SPELLING_IDS)
+def test_windows_host_refuses_every_spelling_of_an_existing_agent_dir(existing, cmd):
+    v = dog.evaluate(cmd, winctx())
+    assert v.refuse, cmd
+    assert [f.target for f in v.findings] == [BRAVO]
+    assert existing == [BRAVO]  # a path the filesystem can open: `c:/...`, never `/c:/...`
+
+
+@pytest.mark.parametrize("cwd", [WIN_PROJECT, "c:\\work\\MIND\\", "/c/Work/mind"],
+                         ids=["native", "lower-trailing-backslash", "msys"])
+def test_windows_host_relative_target_resolves_from_any_spelling_of_cwd(existing, cwd):
+    assert dog.evaluate("rm -rf agents/bravo", winctx(cwd=cwd)).refuse
+    assert existing == [BRAVO]
+
+
+@pytest.mark.parametrize("agents", [WIN_AGENTS, "C:/Work/mind/agents", "/c/Work/mind/agents", "c:\\WORK\\mind\\agents\\"],
+                         ids=["native", "fwd", "msys", "upper-trailing-backslash"])
+def test_windows_host_roots_configured_in_any_spelling_govern(existing, agents):
+    assert dog.evaluate("rm -rf C:/Work/mind/agents/bravo", winctx(agents=agents)).refuse
+    assert existing == [BRAVO]
+
+
+WIN_ALLOWED = [
+    "rm -rf C:/Other/stuff",
+    r"rm -rf 'D:\Work\mind\agents\bravo'",                   # the same path on another drive
+    "rm -rf /d/Work/mind/agents/bravo",
+    "rm -rf C:/Work/mind-notes/agents/bravo",                # a lookalike sibling project, not this one
+    "rm -rf C:/Work/mind/agentsX/bravo",
+    "rm -rf C:/Work/mind/agents/alpha/temp/t",               # exempt component
+    "rm -rf C:/Work/mind/agents/alpha/TEMP/t",
+    "rm -rf C:/Work/mind/agents/alpha/sessions/SID1/x",      # per-session scratch
+    "rm -rf C:/Work/world/scratch/x",
+    "rm -rf /tmp/x",
+    "rm -rf agents/bravo/../../../elsewhere",                # climbs out of every root
+    "mkdir -p C:/Work/mind/agents/$NEW; rm -rf C:/Work/mind/agents/$NEW",  # a wildcard path this command made itself
+]
+WIN_ALLOWED_IDS = ["other-path", "other-drive-backslash", "other-drive-msys", "lookalike-sibling", "agentsX",
+                   "exempt-temp", "exempt-TEMP", "exempt-sessions", "world-scratch", "tmp", "climbs-out", "mkdir-made"]
+
+
+@pytest.mark.parametrize("cmd", WIN_ALLOWED, ids=WIN_ALLOWED_IDS)
+def test_windows_host_still_allows_what_is_outside_every_governed_root(existing, cmd):
+    v = dog.evaluate(cmd, winctx())
+    assert not v.refuse, (cmd, [f.as_list() for f in v.findings])
+    assert existing == []  # it never classified as governed, so the filesystem was never asked
+
+
+def test_windows_host_relative_target_is_anchored_at_cwd_not_at_the_project(existing):
+    assert not dog.evaluate("rm -rf agents/bravo", winctx(cwd="C:\\Elsewhere")).refuse
+    assert existing == []
+
+
+@pytest.mark.parametrize("cmd", ["rm -rf C:/Work", "rm -rf /c/Work", "rm -rf C:/", "rm -rf /c", "rm -rf /c/", "rm -rf /",
+                                 "rm -rf C:/Work/mind"],
+                         ids=["parent", "msys-parent", "drive-root", "msys-drive", "msys-drive-slash", "fs-root", "project"])
+def test_windows_host_refuses_an_ancestor_of_a_governed_root(existing, cmd):
+    assert dog.evaluate(cmd, winctx()).refuse, cmd
+
+
+def test_windows_host_unresolved_variable_inside_a_governed_prefix_is_refused(existing):
+    v = dog.evaluate("rm -rf C:/Work/mind/agents/$NEWAG", winctx())
+    assert v.refuse and "cannot resolve" in v.findings[0].why
+
+
+def test_windows_host_glob_is_expanded_from_the_canonical_pattern(existing, monkeypatch):
+    import glob
+    seen = []
+    # a Windows glob joins each match with a backslash: the gate must still read it as one path
+    monkeypatch.setattr(glob, "glob", lambda pat: seen.append(pat) or ["c:/work/mind/agents\\bravo", "c:/work/mind/agents\\zeta"])
+    v = dog.evaluate("rm -rf /c/Work/mind/agents/*", winctx())
+    assert seen == ["c:/work/mind/agents/*"]
+    assert [f.target for f in v.findings] == [BRAVO, "c:/work/mind/agents/zeta"]
+    assert existing == [BRAVO, "c:/work/mind/agents/zeta"]
+
+
+@pytest.mark.parametrize("spelling,archive", [
+    ("/c/Work/arch", "c:/work/arch"),
+    ("C:/Work/arch", "c:/work/arch"),
+    (r"'C:\Work\arch'", "c:/work/arch"),
+    ("arch", "c:/work/mind/arch"),  # relative: anchored at the payload cwd
+], ids=["msys", "fwd", "quoted-backslash", "relative"])
+def test_windows_host_archive_path_is_read_like_a_target(existing, monkeypatch, spelling, archive):
+    calls = []
+    monkeypatch.setattr(dog, "verify_archive", lambda target, arch, budget=None: calls.append((target, arch)) or (True, "ok"))
+    v = dog.evaluate("ARCHIVE_COPY=" + spelling + " rm -rf C:/Work/mind/agents/bravo", winctx())
+    assert not v.refuse and calls == [(BRAVO, archive)]
+    assert "verified:" + BRAVO + ":ok" in v.notes
+
+
+def test_windows_host_unverified_archive_still_refuses(existing, monkeypatch):
+    monkeypatch.setattr(dog, "verify_archive", lambda target, arch, budget=None: (False, "no RECEIPT"))
+    v = dog.evaluate("ARCHIVE_COPY=/c/Work/arch rm -rf /c/Work/mind/agents/bravo", winctx())
+    assert v.refuse and "no RECEIPT" in v.findings[0].why
+
+
+def test_posix_host_reads_no_windows_spelling(existing):
+    # The same fixture shape with is_windows=False: a backslash is a file-name character and `C:/x`
+    # a relative path, so nothing here may be re-read as governed. The first command is the control
+    # that proves this context can refuse.
+    ctx = dog.Ctx("/w/p", "/w/p/agents", "/w/world", "/w/meta", "/w/p", {}, {}, is_windows=False)
+    assert dog.evaluate("rm -rf /w/p/agents/bravo", ctx).refuse
+    for cmd in (r"rm -rf 'agents\bravo'", r"rm -rf '/w/p/agents\bravo'", "rm -rf C:/w/p/agents/bravo",
+                "rm -rf /C/w/p/agents/bravo"):
+        assert not dog.evaluate(cmd, ctx).refuse, cmd
+    assert existing == ["/w/p/agents/bravo"]
+
+
+def test_ctx_host_flag_defaults_to_the_host():
+    assert dog.Ctx("/p", "/p/agents", None, None, "/p", {}).win is (os.name == "nt")

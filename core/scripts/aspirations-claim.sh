@@ -641,6 +641,17 @@ except Exception:
     # ~4 B/token prose figure in self.md, which understates tokens ~1.6x here.
     # Combined, not progress_note alone: on 2 of the top 12 the DESCRIPTION
     # dominates, and description is the field a claimer is already told to read.
+    #
+    # RELEASE-HISTORY LINE (), same block, same stderr: the goal's
+    # release_negatives (count, kind mix, newest entry) reaches the claimer here
+    # instead of staying a field it has to think to read (guard-6100). SURFACED,
+    # NOT SCORED: put-backs are mostly installments, not futility, so a count-keyed
+    # penalty would demote work in progress. Measurements and the decision:
+    # Rationale (WHY surface, not score): core/config/rationale/worker-claim-outcome-note-read.md
+    #
+    # The block below sits inside a double-quoted bash string: NO double quote,
+    # dollar sign, backtick or backslash may appear in it. One of them truncates
+    # the code silently, with exit 0 and empty output (rb-3607). The test pins this.
     printf '%s' "$response" | $(rt_python_launcher) -c "
 import json, sys
 try:
@@ -666,6 +677,29 @@ if total >= CAP:
 elif notes > 0:
     print('[aspirations-claim] READ THESE BEFORE ANALYSING (g-115-8461, guard-4576/guard-4499): %s carries progress_note %s, outcome_note %s. Prior work hides there — an empty outcome_note is NOT an untouched goal.'
           % (gid, kb(sizes['progress_note']), kb(sizes['outcome_note'])), file=sys.stderr)
+try:
+    rn = g.get('release_negatives')
+    rn = [e for e in rn if isinstance(e, dict)] if isinstance(rn, list) else []
+    if rn:
+        import collections, datetime
+        n = len(rn)
+        mix = ', '.join('%s %d' % (k, c) for k, c in collections.Counter((e.get('kind') or 'untyped') for e in rn).most_common())
+        last = max(rn, key=lambda e: str(e.get('at') or ''))
+        ago = ''
+        try:
+            t = datetime.datetime.fromisoformat(str(last.get('at'))[:19])
+            hrs = (datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) - t).total_seconds() / 3600.0
+            ago = ' %.1f h ago' % hrs if hrs < 48 else ' %d d ago' % round(hrs / 24.0)
+        except Exception:
+            pass
+        why = ' '.join(str(last.get('reason') or '').split())[:160]
+        print('[aspirations-claim] PUT BACK %d%s TIME(S) (g-374-85, guard-6100): %s | %d agent(s), %d box(es). Newest: %s@%s kind=%s%s: %s'
+              % (n, '+' if n >= 20 else '', mix, len(set(str(e.get('agent')) for e in rn)), len(set(str(e.get('box')) for e in rn)),
+                 last.get('agent') or '?', last.get('box') or '?', last.get('kind') or 'untyped', ago, why or '(no reason recorded)'), file=sys.stderr)
+        if n >= 3:
+            print('    A count of 3 or more is a diagnosis, not a verdict (rb-11593): name the surface its outcomes are measured on and whether your lane reaches it, before spending a pass.', file=sys.stderr)
+except Exception:
+    pass                             # fail-open: a banner must never cost a claim
 " || true
     # ── BOARD-REPLY BANNER () ────────────────────────────────────
     # A reply to an ask this goal names can land between the main loop's triage

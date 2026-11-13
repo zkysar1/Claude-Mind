@@ -156,6 +156,18 @@ CASES = {
 # changelog while it holds the store).
 HELD = {"store": "aspirations.jsonl", "changelog": "changelog.jsonl"}
 
+# The hooks whose handler declines a drive-letter or UNC file_path (409, the script takes the call): hooks_eval.py
+# _evolution_record_post_tool, _context_reads_args and _tree_sync_check_post_tool. A native-Windows tmp path is one, so a case
+# that expects the daemon to SERVE one of these has nothing to observe there: it is skipped with that reason, never passed.
+PATH_GATED = frozenset({"evolution-record", "context-reads-record", "tree-sync-check"})
+
+
+def _skip_if_declined_by_design(lane, case: Case) -> None:
+    path = str(lane.target)
+    if case.status == 200 and case.pair[0] in PATH_GATED and he._is_absolute_path(path) and not path.startswith("/"):
+        pytest.skip("native-Windows path: this hook declines a drive-letter file_path by design (409), "
+                    "so the daemon cannot serve the case here")
+
 
 # --- the hold and the call ---------------------------------------------------------------------------------
 
@@ -227,6 +239,7 @@ def _answer(lane, case: Case):
 def test_each_case_does_its_real_work_when_no_lock_is_held(lane, name):
     """The control: the harness SEES the effect when the handler does its work, so "the same effect" below is evidence."""
     case = CASES[name]
+    _skip_if_declined_by_design(lane, case)
     status, body, _, changed = _answer(lane, case)
     assert status == case.status, (name, status, body)
     assert changed is case.effect, f"{name}: the probe {'did not move' if case.effect else 'moved'} on a free lock"
@@ -236,6 +249,7 @@ def test_each_case_does_its_real_work_when_no_lock_is_held(lane, name):
 @pytest.mark.parametrize("name", list(CASES))
 def test_a_served_pair_answers_inside_the_deadline_while_a_goal_store_lock_is_held(lane, name, held):
     case = CASES[name]
+    _skip_if_declined_by_design(lane, case)
     with _held(lane.world / HELD[held]):
         status, body, seconds, changed = _answer(lane, case)
     assert status is not None, f"{name} queued behind the {held} lock: no answer within {DEADLINE_S} s ({body!r})"

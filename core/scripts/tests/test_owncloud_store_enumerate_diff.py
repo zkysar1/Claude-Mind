@@ -317,8 +317,13 @@ class _FakeDstS3:
         # is the only surface on which the carry is observable: the copy reports
         # success either way ().
         self.upload_extra: dict[str, dict | None] = {}
+        # (Bucket, Key) in call order. Observable surface for WHERE the resume
+        # HEADs go: with --dest-prefix they must target the REMAPPED key, so a
+        # leftover at the source key cannot masquerade as the archive copy.
+        self.head_calls: list[tuple[str, str]] = []
 
     def head_object(self, Bucket, Key):  # noqa: N803
+        self.head_calls.append((Bucket, Key))
         if Key not in self.heads:
             raise _NotFound()
         return self.heads[Key]
@@ -411,3 +416,121 @@ def test_copy_carries_content_encoding_and_metadata_to_the_destination(
     # Metadata map it did not have. Without this arm a fix that always passes
     # ``ExtraArgs={...}`` would satisfy the assertion above.
     assert dst.upload_extra["p/plain"] is None
+
+
+# ---------------------------------------------------------------------------
+# copy: --dest-prefix (the rel-remap, , 2026-10-14)
+# ---------------------------------------------------------------------------
+# Without a remap, copying a prefix into the SAME bucket lands every object on
+# top of its source key: a zero-move no-op, and the "archive" sits on the very
+# keys it must survive (archive-before-delete.md, the adjacent-backup
+# anti-pattern). --dest-prefix P makes prefix+rel land at P+rel.
+
+
+def test_copy_dest_prefix_remaps_keys_and_targets_resume_at_the_remapped_key(
+        tmp_path, monkeypatch, capsys, mod):
+    """P+rel landing AND resume HEADs at P+rel. The leftover at the SOURCE key
+    (identical bytes, size and ETag to the source object) is the trap: if the
+    resume HEAD or the upload targeted the source key, this run would report
+    success with nothing actually archived."""
+    listing = [
+        {"Key": "p/small", "Size": 5, "ETag": '"' + _md5(b"hello") + '"', "LastModified": _T0},
+        {"Key": "p/sub/deep", "Size": 3, "ETag": '"' + _md5(b"abc") + '"', "LastModified": _T0},
+    ]
+    src = _FakeSrcS3(listing, {"p/small": b"hello", "p/sub/deep": b"abc"})
+    dst = _FakeDstS3({
+        # A leftover at the SOURCE key, indistinguishable from the source object.
+        "p/small": {"ContentLength": 5, "ETag": '"' + _md5(b"hello") + '"', "LastModified": _T0},
+    })
+
+    def fake_build(bucket, region):
+        return _FakeBackend(dst if os.environ.get("STORAGE_S3_ENDPOINT_URL") == DEST_URL else src)
+    monkeypatch.setattr(mod, "_build_backend", fake_build)
+    monkeypatch.setattr(sys, "argv", ["owncloud-store-enumerate.py", "copy", "--bucket", "b",
+                                      "--dest-endpoint", DEST_URL, "--prefix", "p/",
+                                      "--dest-prefix", "A/", "--workers", "2", "--progress-every", "0"])
+    monkeypatch.delenv("STORAGE_S3_ENDPOINT_URL", raising=False)
+    rc = mod.main()
+    rep = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert (rep["scanned"], rep["copied"], rep["skipped_already_present"], rep["failed"]) == (2, 2, 0, 0)
+    # Both objects landed at the REMAPPED keys, relative path preserved ...
+    assert sorted(dst.uploads) == ["A/small", "A/sub/deep"]
+    # ... and the resume HEADs went to the remapped keys, never the source key.
+    assert dst.head_calls == [("b", "A/small"), ("b", "A/sub/deep")]
+    # The report names the archive prefix so a later diff/audit can find it.
+    assert rep["dest"]["prefix"] == "A/"
+
+
+def test_copy_omitted_dest_endpoint_means_incumbent_for_the_same_bucket_archive(
+        tmp_path, monkeypatch, capsys, mod):
+    """A same-bucket archive has NO destination endpoint: --dest-endpoint is
+    omitted (required=True predates same-bucket archiving) and BOTH sides must
+    resolve the incumbent store -- the pinned lane shape (scoped pair,
+    STORAGE_S3_ENDPOINT_URL unset). The report must name it (incumbent), never
+    an empty string a later reader cannot interpret. The fakes are routed by
+    CONSTRUCTION ORDER, as the real tool builds src then dst from the same
+    endpoint state."""
+    listing = [
+        {"Key": "p/small", "Size": 5, "ETag": '"' + _md5(b"hello") + '"', "LastModified": _T0},
+    ]
+    src = _FakeSrcS3(listing, {"p/small": b"hello"})
+    dst = _FakeDstS3({})
+    built = []
+    calls = {"n": 0}
+
+    def fake_build(bucket, region):
+        ep = os.environ.get("STORAGE_S3_ENDPOINT_URL")
+        built.append(ep)
+        calls["n"] += 1
+        return _FakeBackend(src if calls["n"] == 1 else dst)
+    monkeypatch.setattr(mod, "_build_backend", fake_build)
+    monkeypatch.setattr(sys, "argv", ["owncloud-store-enumerate.py", "copy", "--bucket", "b",
+                                      "--prefix", "p/", "--dest-prefix", "A/",
+                                      "--workers", "2", "--progress-every", "0"])
+    monkeypatch.delenv("STORAGE_S3_ENDPOINT_URL", raising=False)
+    rc = mod.main()
+    rep = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    # Both backends constructed with the endpoint UNSET (incumbent), dest last.
+    assert built == [None, None]
+    assert rep["source"]["endpoint"] == "(incumbent)"
+    assert rep["dest"]["endpoint"] == "(incumbent)"
+    assert rep["dest"]["prefix"] == "A/"
+    assert dst.uploads == ["A/small"]
+
+
+def test_copy_dest_prefix_refuses_overlap_before_any_transfer(
+        tmp_path, monkeypatch, capsys, mod):
+    """The archive must sit OUTSIDE the source prefix in either direction:
+    dest inside source puts the archive inside the source's blast radius (a
+    later source delete/write reaches it); source inside dest lets an archive
+    key fall back into the source subtree."""
+    listing = [{"Key": "p/small", "Size": 5, "ETag": '"' + _md5(b"hello") + '"', "LastModified": _T0}]
+    src = _FakeSrcS3(listing, {"p/small": b"hello"})
+    dst = _FakeDstS3({})
+
+    def fake_build(bucket, region):
+        return _FakeBackend(dst if os.environ.get("STORAGE_S3_ENDPOINT_URL") == DEST_URL else src)
+    monkeypatch.setattr(mod, "_build_backend", fake_build)
+
+    # dest inside source, and dest identical to source.
+    for dest_prefix in ("p/archive/", "p/"):
+        monkeypatch.setattr(sys, "argv", ["owncloud-store-enumerate.py", "copy", "--bucket", "b",
+                                          "--dest-endpoint", DEST_URL, "--prefix", "p/",
+                                          "--dest-prefix", dest_prefix, "--progress-every", "0"])
+        monkeypatch.delenv("STORAGE_S3_ENDPOINT_URL", raising=False)
+        rc = mod.main()
+        err = capsys.readouterr().err
+        assert rc == 2 and "overlaps" in err, dest_prefix
+        assert dst.uploads == []
+
+    # The other direction: the source prefix inside the dest prefix.
+    monkeypatch.setattr(sys, "argv", ["owncloud-store-enumerate.py", "copy", "--bucket", "b",
+                                      "--dest-endpoint", DEST_URL, "--prefix", "p/sub/",
+                                      "--dest-prefix", "p/"])
+    monkeypatch.delenv("STORAGE_S3_ENDPOINT_URL", raising=False)
+    rc = mod.main()
+    err = capsys.readouterr().err
+    assert rc == 2 and "overlaps" in err
+    assert dst.uploads == []

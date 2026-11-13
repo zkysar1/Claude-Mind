@@ -187,6 +187,9 @@ def lane(running_daemon):
     root, port = running_daemon
     (root / "agents" / AGENT / "session").mkdir(parents=True, exist_ok=True)
     target = root / "work" / "x.txt"
+    if he._is_absolute_path(str(target)) and not str(target).startswith("/"):
+        pytest.skip("native-Windows path: evolution-record declines a drive-letter file_path by design (409), "
+                    "so no call can be served on it here")
     return SimpleNamespace(root=root, port=port, target=str(target))
 
 

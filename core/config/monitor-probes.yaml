@@ -43,6 +43,7 @@
 # breaker, and it points at detection.
 enabled_probes:
   - vinheim-settlement-tick
+  - vinheim-lowbalance-markers
 
 # Probe definitions. A probe is a script that exits 0 when clean and NON-ZERO
 # when it trips; its combined stdout+stderr is captured as the trip evidence.
@@ -137,3 +138,36 @@ probes:
       of the send path. All 10 conditions (7 trips, 2 negative controls, 1
       probe-error) exercised against mutations of a real captured payload,
       2026-09-16.
+
+  - id: vinheim-lowbalance-markers
+    script: world/scripts/probe-vinheim-lowbalance-markers.py
+    interval_hours: 1
+    on_trip: file_goal
+    # asp-374, not asp-369: asp-369 completed 2026-10-20 and names asp-374 as its follow-on.
+    target_asp: asp-374
+    origin_signal_prefix: monitor-probe
+    title: "Unblock: Vinheim low-balance notice — a PROD crossing left no ledger marker"
+    priority: HIGH
+    category: product-infrastructure
+    # 0 = clean, 1 = TRIP (a miss this agent has not reported), 3 = PROBE ERROR. Same contract as
+    # the row above and for the same reason: "I could not read the gateway configuration or the
+    # accounts table" is a fact about the PROBE, never a finding about the notice.
+    clean_exit_codes: [0, 3]
+    error_exit_codes: [3]
+    # false: a probe killed at the 60 s boundary is a logged error. Its two reads take about 2 s.
+    timeout_is_trip: false
+    description: >-
+      g-374-653. Watches the Vinheim low-balance notice that the settlement tick mails a member
+      when a pass takes the balance across $5 and again across $2. It reads the PROD gateway's
+      deployed scope and sender (classes only, never values) and one projected scan of the
+      accounts table (counts only; no member is contacted), rebuilds each PROD settlement pass from
+      the ledger entries, and trips when a crossing that the gateway's own rule owes a marker
+      (opening >= mark and closing < mark; the lower mark only; none at or under the stop) did
+      not leave it. The goal's literal wording (moved, in band, no marker) would trip on a ledger
+      that merely sits in a band, so the probe asks the gateway's question. A scope narrowed to
+      one owner, or an unset sender, is clean by design, and only passes after the probe first saw
+      the scope open with the sender armed are judged. The state file is per agent, the registry
+      files ONE goal per probe, and a completed twin swallows every later episode, so each new miss
+      and the first live fire of each marker kind also post to the findings channel, read first so
+      the fleet posts each once. The first run on an agent is a baseline. Rides the promotion
+      acceptance written at the top of this file.

@@ -128,6 +128,13 @@ def run_block(block, target, branch="promote/v9.9.9", do_pr=1, env=None):
         path = fh.name
     try:
         e = dict(os.environ)
+        # Step 4 makes the worktree under ${TMPDIR:-/tmp}, and EPILOGUE disarms its
+        # teardown, so most tests here leave it behind on purpose. Pin it inside the
+        # test's tmp tree, where pytest deletes it along with the target (:
+        # these tests had left hundreds of orphaned promote-wt-* dirs in the system temp dir).
+        tmpdir = target.parent / "tmpdir"
+        tmpdir.mkdir(exist_ok=True)
+        e["TMPDIR"] = tmpdir.as_posix()
         e.update(env or {})
         return subprocess.run(
             [BASH, Path(path).as_posix()], capture_output=True, text=True, env=e

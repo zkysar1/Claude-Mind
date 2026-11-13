@@ -1923,10 +1923,14 @@ def _resume_if_parked(agent, sid):
     """worker-loop Phase 2: on a parked Body the claim IS the resume, before any
     execution. `body-manifest.py resume` answers 'not-parked' and writes nothing on a
     Body that is not parked; the stop-reason --clear follows only a real resume, as
-    Phase 2 pairs them (the --clear is the half that is easy to drop)."""
+    Phase 2 pairs them (the --clear is the half that is easy to drop).
+
+    Returns the word `resume` answered, or None when it did not run: body-manifest.py
+    park-due resumes a Body that holds a goal through this same pair (g-115-14761)."""
     if not sid:
-        return
+        return None
     here = Path(__file__).resolve().parent
+    said = None
     try:
         proc = subprocess.run([sys.executable, str(here / "body-manifest.py"), "resume",
                                "--sid", sid, "--agent", agent],
@@ -1941,6 +1945,7 @@ def _resume_if_parked(agent, sid):
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"[worker_execute] resume did not finish ({exc}): before executing, run worker-loop "
               f"Phase 2's two resume lines yourself", file=sys.stderr)
+    return said
 
 
 def claim_top(top, agent, sid, dry_run=False) -> int:

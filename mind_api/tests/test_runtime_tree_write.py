@@ -1254,6 +1254,122 @@ def test_byte_compat_batch(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# : registering a file that is ALREADY on disk takes the file's
+# front-matter date for the index last_updated, not the registration day's.
+# ---------------------------------------------------------------------------
+# The 2026-10-22 orphan registration stamped that day on 30 nodes whose files
+# dated 2026-08-24 onward; 14 read index-AHEAD, which no backward write can fix
+# (last_updated is a NEWER-wins merge field, rb-7277). Each test pins the VALUE
+# on both sides as well as the byte equality: a byte-compat assert alone passes
+# when the CLI and the daemon are wrong in the same way.
+
+_AGED_FM_DATE = "2026-08-24"
+_AGED_NODE_MD = (
+    "---\nlast_updated: '" + _AGED_FM_DATE + "'\n---\n\n## Decision Rules\n- x\n")
+
+
+def _seed_node_md(world: Path, key: str, text: str) -> Path:
+    # A child of `intelligence` (file world/knowledge/tree/intelligence.md) is
+    # registered at knowledge/tree/intelligence/<key>.md.
+    p = world / "knowledge" / "tree" / "intelligence" / (key + ".md")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def _index_last_updated(world: Path, key: str) -> str:
+    return str(_read_tree(world)["nodes"][key]["last_updated"])[:10]
+
+
+@pytest.mark.skipif(not _HAS_LIBYAML,
+                    reason="libyaml (CSafeDumper) required for byte-compat")
+@pytest.mark.skipif(not TREE_PY.exists(), reason="core/scripts/tree.py missing")
+def test_byte_compat_add_child_takes_the_files_front_matter_date(tmp_path):
+    from mind_api.src.world import tree_write
+
+    cli_world = _seed_world(tmp_path, "cli")
+    dae_world = _seed_world(tmp_path, "dae")
+    for w in (cli_world, dae_world):
+        _seed_node_md(w, "aged-child", _AGED_NODE_MD)
+
+    child = {"key": "aged-child",
+             "summary": "a node whose file predates its registration"}
+    _run_cli(cli_world, tmp_path / "cli-meta",
+             ["--add-child", "intelligence"], json.dumps(child))
+    tree_write.write(_FakeCtx(dae_world, {
+        "op": "add-child", "parent": "intelligence", "child": child}))
+
+    assert _index_last_updated(cli_world, "aged-child") == _AGED_FM_DATE
+    assert _index_last_updated(dae_world, "aged-child") == _AGED_FM_DATE
+    assert _tree_bytes(dae_world) == _tree_bytes(cli_world)
+
+
+@pytest.mark.skipif(not _HAS_LIBYAML,
+                    reason="libyaml (CSafeDumper) required for byte-compat")
+@pytest.mark.skipif(not TREE_PY.exists(), reason="core/scripts/tree.py missing")
+def test_byte_compat_add_child_without_a_file_stamps_today(tmp_path):
+    """The control: register-then-author (no file yet) keeps stamping today, on
+    both sides. Without it the test above passes for a stamp that is simply
+    never today."""
+    from datetime import date
+    from mind_api.src.world import tree_write
+
+    cli_world = _seed_world(tmp_path, "cli")
+    dae_world = _seed_world(tmp_path, "dae")
+
+    child = {"key": "fresh-child", "summary": "registered before it is authored"}
+    _run_cli(cli_world, tmp_path / "cli-meta",
+             ["--add-child", "intelligence"], json.dumps(child))
+    tree_write.write(_FakeCtx(dae_world, {
+        "op": "add-child", "parent": "intelligence", "child": child}))
+
+    today = date.today().isoformat()
+    assert _index_last_updated(cli_world, "fresh-child") == today
+    assert _index_last_updated(dae_world, "fresh-child") == today
+    assert _tree_bytes(dae_world) == _tree_bytes(cli_world)
+
+
+@pytest.mark.skipif(not _HAS_LIBYAML,
+                    reason="libyaml (CSafeDumper) required for byte-compat")
+@pytest.mark.skipif(not TREE_PY.exists(), reason="core/scripts/tree.py missing")
+def test_byte_compat_batch_add_child_takes_the_files_front_matter_date(tmp_path):
+    from mind_api.src.world import tree_write
+
+    cli_world = _seed_world(tmp_path, "cli")
+    dae_world = _seed_world(tmp_path, "dae")
+    for w in (cli_world, dae_world):
+        _seed_node_md(w, "aged-batch-kid", _AGED_NODE_MD)
+
+    operations = [
+        {"op": "add-child", "key": "intelligence",
+         "child": {"key": "aged-batch-kid",
+                   "summary": "a batch-registered node whose file is older"}},
+    ]
+    _run_cli(cli_world, tmp_path / "cli-meta", ["--batch"],
+             json.dumps({"operations": operations}))
+    tree_write.write(_FakeCtx(dae_world, {"op": "batch", "operations": operations}))
+
+    assert _index_last_updated(cli_world, "aged-batch-kid") == _AGED_FM_DATE
+    assert _index_last_updated(dae_world, "aged-batch-kid") == _AGED_FM_DATE
+    assert _tree_bytes(dae_world) == _tree_bytes(cli_world)
+
+
+def test_add_child_body_front_matter_date_wins_over_today(tmp_path):
+    """The daemon-only `body` field: the md this request writes carries the date
+    the index must mirror (the CLI refuses body-bearing payloads outright)."""
+    from mind_api.src.world import tree_write
+
+    world = _seed_world(tmp_path, "dae")
+    body = "---\nlast_updated: '" + _AGED_FM_DATE + "'\n---\n\ntext\n"
+    tree_write.write(_FakeCtx(world, {
+        "op": "add-child", "parent": "intelligence",
+        "child": {"key": "body-kid", "summary": "registered with an aged body"},
+        "body": body}))
+
+    assert _index_last_updated(world, "body-kid") == _AGED_FM_DATE
+
+
+# ---------------------------------------------------------------------------
 # record-maintenance byte-compat
 # ---------------------------------------------------------------------------
 # The maintenance block stamps wall-clock timestamps (datetime.now()), so the

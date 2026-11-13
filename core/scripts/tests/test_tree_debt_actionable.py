@@ -257,7 +257,13 @@ class TestReadDebtSurface:
             # identity holds trivially (unowned == total) but must still be
             # present, and the seeded case pins the non-trivial values.
             "owned_by_open": 0,
-            "unowned_actionable": 2,
+            # : `huge` is an unexempt PROACTIVE read-cap row still
+            # below the cap, so the floor does not count it; `big`
+            # (large_mediocre) is no read-cap row and still counts.
+            "excluded_exempt_under_cap": 0,
+            "excluded_proactive_under_cap": 1,
+            "excluded_max_est_tokens": tree_engine._analyze_node_body(HUGE_BODY)[1],
+            "unowned_actionable": 1,
             "threshold": 40,
             "backlog_trigger": 120,
             "backlog_armed": False,
@@ -274,7 +280,10 @@ class TestReadDebtSurface:
         # arithmetic identity, pinned explicitly:
         assert out["total"] == out["decompose"] + out["distill_actionable"]
         assert out["raw"]["distill"] == out["distill_actionable"] + out["raw"]["distill_low_utility"]
-        assert out["unowned_actionable"] == out["total"] - out["owned_by_open"]
+        assert out["unowned_actionable"] == (
+            out["total"] - out["owned_by_open"]
+            - out["excluded_exempt_under_cap"]
+            - out["excluded_proactive_under_cap"])
 
     def test_read_debt_via_tree_read_sh(self, tmp_path):
         """tree-read.sh routes --debt to the direct-python path like the

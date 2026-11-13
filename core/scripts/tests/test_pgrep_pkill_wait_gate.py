@@ -306,12 +306,23 @@ def test_the_hook_touches_its_fire_sentinel():
 # --------------------------------------------------------------------------- registration: the dispatcher form
 
 
-def _dispatch(command, registry):
+def _project(tmp_path):
+    """A project dir of the dispatcher's own. It writes a sentinel, an anomaly log and a launch ledger under core/logs of the
+    project it is given, so run against ROOT every call of this test would join the counts of the real ones (g-115-13874).
+    The registry command keeps its $CLAUDE_PROJECT_DIR form and lands on a shim that runs this checkout's gate."""
+    project = tmp_path / "project"
+    (project / "core" / "logs").mkdir(parents=True)
+    (project / "core" / "scripts").mkdir()
+    (project / "core" / "scripts" / "pgrep-pkill-wait-gate.sh").write_bytes(('exec bash "%s"\n' % GATE_SH.as_posix()).encode())
+    return project
+
+
+def _dispatch(command, registry, project):
     payload = {"session_id": "s-1", "cwd": str(ROOT), "hook_event_name": "PreToolUse", "tool_name": "Bash",
                "tool_input": {"command": command}, "tool_use_id": "t-1"}
     env = dict(os.environ)
     env.pop("CLAUDECODE", None)
-    env.update({"CLAUDE_PROJECT_DIR": str(ROOT), "HOOK_DISPATCHER_REGISTRY": str(registry), "HOOK_DISPATCHER_SEMANTICS": "parallel"})
+    env.update({"CLAUDE_PROJECT_DIR": str(project), "HOOK_DISPATCHER_REGISTRY": str(registry), "HOOK_DISPATCHER_SEMANTICS": "parallel"})
     return subprocess.run([BASH, str(SCRIPTS / "hook-dispatcher.sh"), "pre"], input=json.dumps(payload).encode(),
                           capture_output=True, env=env, timeout=60)
 
@@ -320,11 +331,14 @@ def test_the_dispatcher_runs_the_gate_as_a_registry_child(tmp_path):
     registry = tmp_path / "registry.json"
     registry.write_text(json.dumps({"schema": 1, "hooks": {"PreToolUse": [
         {"matcher": "Bash", "hooks": [{"type": "command", "command": GATE_COMMAND, "timeout": 15}]}]}}), encoding="utf-8")
-    denied = _dispatch(ZETA_LOOP_1, registry)
+    project = _project(tmp_path)
+    denied = _dispatch(ZETA_LOOP_1, registry, project)
     assert denied.returncode == 0, denied.stderr
     assert _decision(denied.stdout.decode()) == "deny"
     assert "guard-1238" in denied.stdout.decode()
-    assert _dispatch("pgrep -f pytest", registry).stdout.strip() == b""
+    assert _dispatch("pgrep -f pytest", registry, project).stdout.strip() == b""
+    # both calls are in the project's own ledger, so neither reached the live tree's (a day boundary may split the file)
+    assert sum(p.stat().st_size for p in (project / "core" / "logs" / "hook-launches").glob("*/pre.1.Bash")) == 2
 
 
 def test_the_live_registry_registers_the_gate_once_for_bash_with_a_timeout():

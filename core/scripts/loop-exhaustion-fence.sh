@@ -100,8 +100,12 @@ if [ "${FENCE_ROLE:-}" = "worker" ]; then
       park)
         # Park FIRST: it is the state change that ends the burn, and the alert
         # below must be true when it is sent (recovery-gate.sh's rule).
+        # --cause fence-stall (): this Body is alive and supply usually exists,
+        # so its first re-poll is due in minutes, not on the 1 h / 2 h / 4 h orbit built for
+        # an absent reducer or absent supply. The literal is body-manifest.py STALL_CAUSE;
+        # a test pins that the two agree.
         PARK_RESULT="$("${PYRUN[@]}" "$SCRIPT_DIR/body-manifest.py" park \
-            --sid "$HOOK_SID" --agent "$AGENT" || true)"
+            --sid "$HOOK_SID" --agent "$AGENT" --cause fence-stall || true)"
         if [ "$PARK_RESULT" != "parked" ]; then
             echo "[loop-exhaustion-fence] worker park decided (${W_REASON}) but body-manifest park returned '${PARK_RESULT}'; nothing parked or alerted" >&2
             exit 0
@@ -111,14 +115,14 @@ if [ "${FENCE_ROLE:-}" = "worker" ]; then
         # MIND_SID on both writes below: a Stop hook carries CLAUDECODE but never
         # MIND_SID, so the subagent write guard would refuse them as an unmarked
         # harness writer (; core/config/conventions/subagent-write-census.md).
-        printf '%s\n' "${AGENT} worker Body ${HOOK_SID} on $(uname -n 2>/dev/null) PARKED by the worker loop-exhaustion fence (g-115-11083): ${W_REASON}. Resumable: it re-polls on the park orbit and resumes on its next claim. A stall-park is a defect signal -- the Body kept ending turns while holding no claim." \
+        printf '%s\n' "${AGENT} worker Body ${HOOK_SID} on $(uname -n 2>/dev/null) PARKED by the worker loop-exhaustion fence (g-115-11083): ${W_REASON}. Resumable: its first re-poll is due on the short stall-park interval and it resumes on its next claim. A stall-park is a defect signal -- the Body kept ending turns while holding no claim." \
             | MIND_SID="$HOOK_SID" bash "$SCRIPT_DIR/board-post.sh" --channel coordination --type finding \
                 --tags "worker-stall,body-parked,loop-exhaustion-fence" >&2 \
             || echo "[loop-exhaustion-fence] WARN: board post failed; the stop-reason record still alerts" >&2
         MIND_SID="$HOOK_SID" "${PYRUN[@]}" "$SCRIPT_DIR/stop-reason-record.py" --path worker-body-stall-parked \
             --agent "$AGENT" --reason "Body ${HOOK_SID}: ${W_REASON}" >&2 \
             || echo "[loop-exhaustion-fence] WARN: stop-reason recorder exited non-zero; the park may be unannounced" >&2
-        echo "WORKER-STALL PARK: ${W_REASON}. This fence has PARKED this Body (body_state parked: resumable, never a close) and alerted the user and the coordination board; a script gate decided this, not you. Your next action is Skill('worker-loop'): its Phase -0 reads the parked manifest and takes the park orbit from there. Do NOT answer this with a sleep."
+        echo "WORKER-STALL PARK: ${W_REASON}. This fence has PARKED this Body (body_state parked: resumable, never a close) and alerted the user and the coordination board; a script gate decided this, not you. Your next action is Skill('worker-loop'): its Phase -0 reads the parked manifest, and a stall-park's first re-poll is due within minutes (park-due prints the seconds left). Do NOT answer this with a sleep."
         exit 3
         ;;
       *)

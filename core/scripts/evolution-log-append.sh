@@ -28,6 +28,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --help|-h)
             echo "Usage: bash $0 < record.json   — the record is JSON on STDIN; there are NO field flags." >&2
+            echo "Fields: event and details are required; date is optional (defaults to today, UTC, YYYY-MM-DD)." >&2
             echo "Canonical form: core/config/conventions/stdin-json-inputs.md" >&2
             exit 0;;
         *)
@@ -46,6 +47,53 @@ BODY="$STDIN_BODY"
 # --- Daemon path ----------------------------------------------------------
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"
+
+#  — MEND THE CALL SHAPES THE SKILLS LEAVE IMPLICIT. The record is composed by skill pseudocode
+# (about forty call lines), and the daemon only REFUSES what it cannot parse or validate, so a record that
+# fell short was lost with the refusal as its only trace: 4 of 4 refusals read in the 16 fleet runs of
+#  never re-landed. The repair sits here, at the one chokepoint every call site shares, rather than
+# in each skill line, because pseudocode quality rules do not execute under context pressure (rb-10008):
+#   * `date` absent, empty, a placeholder (<today>, {today}, <date>, ...) or unexpanded command-substitution
+#     text (`$(date +%Y-%m-%d)` inside single quotes reaches us literal)  ->  today, UTC, YYYY-MM-DD;
+#   * an empty body, or data after the first JSON value (two events in one call)  ->  a Usage line, exit 2.
+# Everything else goes to the daemon untouched, so its own refusal still names a missing event/details or a
+# malformed date. Fail-open: if the repair itself cannot run, the body is sent as it arrived.
+_NORM_PY="$(cat <<'PY'
+import datetime, json, re, sys
+USAGE = ('Usage: echo \'{"event":"<name>","details":"<one line>"}\' | bash core/scripts/evolution-log-append.sh'
+         '  (ONE JSON object per call; "date" is optional and defaults to today, UTC, YYYY-MM-DD)')
+PLACEHOLDER = re.compile(r'^\s*(?:|<today>|\{today\}|<date>|\.\.\.)\s*$|\$\(|`', re.I)
+raw = sys.stdin.read()
+if not raw.strip():
+    sys.stderr.write('evolution-log-append.sh: empty body. ' + USAGE + '\n')
+    sys.exit(2)
+text = raw.lstrip()
+try:
+    evt, end = json.JSONDecoder().raw_decode(text)
+except ValueError:
+    sys.stdout.write(raw)            # not JSON: the daemon names the parse error
+    sys.exit(0)
+if text[end:].strip():
+    sys.stderr.write('evolution-log-append.sh: data after the first JSON value; one call writes ONE event, '
+                     'so call it once per event. ' + USAGE + '\n')
+    sys.exit(2)
+if isinstance(evt, dict):
+    d = evt.get('date')
+    if d is None or (isinstance(d, str) and PLACEHOLDER.search(d)):
+        evt['date'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
+        sys.stdout.write(json.dumps(evt, ensure_ascii=False))
+        sys.exit(0)
+sys.stdout.write(raw)
+PY
+)"
+_nrc=0
+# shellcheck disable=SC2086
+_NORM_BODY="$(printf '%s' "$BODY" | $(rt_python_launcher) -c "$_NORM_PY")" || _nrc=$?
+case $_nrc in
+    0) BODY="$_NORM_BODY";;
+    2) exit 2;;
+    *) echo "[evolution-log-append] WARN: body repair could not run (rc=$_nrc) — sending the body as it arrived" >&2;;
+esac
 
 _print_record() {
     # shellcheck disable=SC2086
