@@ -306,6 +306,14 @@ _SNAPSHOT_BLACKLIST = {
         # A directory prefix, not the bare "telemetry/" refused above: nothing else
         # lives under it. No .history subtree to delete (the sinks are new).
         "telemetry/changelog/",
+        # : the commons contribution lane's ledger (commons_lane.py), added WITH
+        # its writer — the guard-2415 pair-decision taken at the same time as the writer,
+        # not after it. A sweep appends its rows in one locked_append_jsonl_many call, which
+        # snapshots the whole file per call, and the lane sweeps on a loop cadence. Restore
+        # value is nil: strictly append-only (it is merge class a for that reason), so the
+        # file IS the history and the changelog still records every write. No .history
+        # subtree to delete alongside this addition: the store is new.
+        "commons-lane-ledger.jsonl",
     ),
     "meta": (
         "gate-firings.jsonl",   # append-only gate-decision audit log (file IS the history)

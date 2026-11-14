@@ -850,6 +850,7 @@ _MAY_READ_RAW = {
     "settings-structural-validator.py": "the anchor: it validates the PROPOSED file, not the installed list",
     "test_hook_dispatcher.py": "tests the accessor against the raw hooks",
     "test_observation_received_hook.py": "reads .zakcode/settings.json (the Zak-Code file), a non-tool event",
+    "test_typed_stop_arm.py": "reads .zakcode/settings.json (the Zak-Code file), a non-tool event",
 }
 
 

@@ -321,10 +321,15 @@ def ledger_path(world_dir: Path) -> Path:
 def append_ledger(world_dir: Path, *, goal_id: str, new_status: str,
                   agent: str = "unknown",
                   verdict: Optional[str] = None,
-                  evidence: Optional[Dict[str, Any]] = None) -> bool:
+                  evidence: Optional[Dict[str, Any]] = None,
+                  from_status: str = CANDIDATE) -> bool:
     """Append one §5-shaped row for an ALLOWED candidate transition.
 
     Row shape (spec §5): {ts, agent, goal_id, verdict, evidence}.
+
+    `from_status` is the row's evidence.from. Every transition the write path
+    ledgers leaves candidate, so it defaults to candidate; the one row that
+    ENTERS the tier, groom.py's demote (pending -> candidate), passes "pending".
 
     FAIL-OPEN by contract: any error (missing dir, lock contention, bad
     world_dir) is logged to stderr and returns False; the caller's
@@ -355,7 +360,7 @@ def append_ledger(world_dir: Path, *, goal_id: str, new_status: str,
         "goal_id": goal_id,
         "verdict": verdict or ALLOWED_TRANSITIONS.get(new_status, "close-moot"),
         "evidence": {
-            "from": CANDIDATE,
+            "from": from_status,
             "to": new_status,
             "rule": "goal-intake-management.md §2 transition table",
             **(evidence or {}),

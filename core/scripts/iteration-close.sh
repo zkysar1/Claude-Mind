@@ -5292,6 +5292,13 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/housekeeping-tick.py")" --tick --source iteration-close \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
+    # Commons-lane tick ( U4a) — the trigger of the commons contribution lane: queue, then
+    # send (--dry-run unless the world's commons-lane.yaml sets tick.send: true). INERT until a world
+    # arms it (tick.agent names this agent), wall-clock cadence, spawns its run DETACHED, fail-open.
+    # Rationale (WHY a tick, one sender, report first): core/config/rationale/commons-lane-tick.md
+    python3 "$(_winpath "$SCRIPT_DIR/commons-lane-tick.py")" --tick --source iteration-close \
+        2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
+
     # Stale-sentinel canary () — defense-in-depth for Cat C sentinels
     # (bash writer + SKILL-only consumer). Detects sentinels set continuously
     # across N canary runs without being cleared (consumer SKILL likely bypassed)

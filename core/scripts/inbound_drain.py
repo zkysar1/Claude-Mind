@@ -656,12 +656,23 @@ def _record_outcome(claimed: Path, record: dict, outcome: dict) -> None:
     A ``.tmp-*`` sibling then ``os.replace``, as the writer does, so a crash leaves the old
     record whole and at worst a ``.tmp-*`` that the stranded scan reports. The mode is
     copied because the temp file is created private, and a reader on the writer's side
-    need not own the record.
+    need not own the record. The owner is copied too, where this pass may give a file away:
+    a pass run as root would otherwise leave the record ``0:0``, unreadable to the account
+    that queued it (g-363-277, g-363-349). Both go onto the open descriptor and not onto the
+    temp name, so a link planted in that name's place is not followed (guard-7754).
     """
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", suffix=".json", dir=claimed.parent)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump({**record, "outcome": outcome}, fh)
-    os.chmod(tmp, stat.S_IMODE(claimed.stat().st_mode))
+        before = os.lstat(claimed)
+        if hasattr(os, "fchown"):  # POSIX: act on the descriptor, so no link is followed and root hands the file back
+            try:
+                os.fchown(fh.fileno(), before.st_uid, before.st_gid)
+            except PermissionError:
+                pass  # a pass that is not root cannot give a file away, and keeps the one mkstemp made
+            os.fchmod(fh.fileno(), stat.S_IMODE(before.st_mode))
+    if not hasattr(os, "fchown"):  # Windows has no fchown: the path-based chmod it always had, where there is no root to be
+        os.chmod(tmp, stat.S_IMODE(before.st_mode))
     os.replace(tmp, claimed)
 
 

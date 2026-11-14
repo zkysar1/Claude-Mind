@@ -1274,6 +1274,56 @@ decision). In-place finalisation of an entry (zeta) still freezes the file: the 
 it rather than guess which version is newer, and the reconcile skill's class (b) procedure
 applies.
 
+### Decision: `world/commons-lane-ledger.jsonl` — class (a), line-union handler (g-306-652, 2026-11-12, alpha, `uname -r` 6.8.0-142-generic)
+
+Recorded per guard-1816 step 4. The store is new with the commons contribution lane
+(`commons-contribution.md`) and every box of a world appends to it, so it was registered before any
+writer ran: it never existed as an unclassified class (b) file.
+
+**Writers enumerated (read 2026-11-13, after the send stage landed).** Two writers, both through
+`_fileops.locked_append_jsonl_many` (the list API, not N single appends: guard-5469):
+`commons_lane.sweep` (one call per sweep: the sweep's rows and one summary row) and
+`commons_send._append` (one call for the run's `duplicate` rows, one per batch of outcome rows, one
+for the run's `send` summary row; a ledger that cannot be written after a contribute is reported and
+the next run resends the same content, which the gateway merges). A grep of `commons-lane-ledger`
+across `core/`, `.claude/` and `mind_api/` finds it named only by the lane (module and wrapper),
+its registration, its snapshot-blacklist entry, their tests and the docs; `commons_send` is
+imported by nothing (a test reads the importers). Nothing rotates, prunes, rewrites or deletes a
+row, so there is no removal path, which is what lets a base-less union stand (guard-1816). A
+retired source entry is retracted by a later tombstone row, never by deleting one (rb-3127).
+The send rows are union-safe for the same reason the sweep's are: each is keyed by `key` and
+chosen by `ts`, and two boxes that send the same record append two equal `contributed` rows.
+Observed: `_fileops.acquire_lock`, which the sender's one-per-world lock rides, delegates to the
+storage backend and `*.lock` files are excluded from the own-cloud sync; not measured in this unit
+is whether an own-cloud backend's lock is held across boxes. Until it is, the lock is per box: two
+boxes of one world that send at once both contribute (the gateway merges identical content) and
+the daily cap can be overshot by one batch until their rows have unioned.
+
+**Why a handler and not the fence.** A sweep takes no decision from what the store holds beyond
+an idempotence check against a read made before the append. Two boxes sweeping the same entries
+append two rows of equal content, which is harmless: the reader keys by `key` and takes the
+latest row by `ts` (`commons_lane.ledger_state`), and the earliest `baseline` row wins. There is
+no in-cycle decision for a fence to protect, unlike a one-row-per-day store. The handler is
+`merge_append_only_jsonl`, the commutative line union (guard-1055). `merge_handler_for(<world
+path>/commons-lane-ledger.jsonl)` returns it (guard-1733, read 2026-11-12), and
+`core/scripts/tests/test_commons_lane.py` pins the registration AND that the operator-edited
+`commons-lane.yaml` beside it is NOT registered (fence-only).
+
+**The config beside it.** `commons-lane.yaml` stays fence-only. Its writers are the operator's hand edits
+and `commons_lane.arm`, which only ever CREATES it: through `_fileops.locked_modify_yaml`, refusing once a
+file is there after the lock is held (`test_commons_lane_arm.py` pins both). No writer rewrites an existing
+config, so there is no in-cycle decision for a handler to protect. Not measured: two boxes arming one world
+in the same moment on an own-cloud backend.
+
+**Snapshot blacklist.** Added to the world `_SNAPSHOT_BLACKLIST` in `_fileops.py`, decision
+recorded in `history.md` (guard-2415): an append-only file IS its own history, and each
+`locked_append_jsonl_many` call would snapshot the whole file.
+`core/scripts/tests/test_fileops_snapshot_blacklist_and_gzip.py` pins the entry.
+
+**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952), like every registration. A
+union keeps no order, so no reader may rely on position (`ledger_state` sorts by `ts`). Equal
+rows from two boxes both persist; every count is by key, not by row.
+
 ## Cross-references
 
 - `core/scripts/coordination_merge.py` — `merge_handler_for` + `_HANDLERS`, the
@@ -1306,5 +1356,8 @@ applies.
   the whole-file newest-wins handler decided above
 - `core/scripts/_readings_ledger_merge.py` + `core/scripts/tests/test_readings_ledger_merge.py`
   — the tail-append union for the six readings ledgers decided above
+- `core/scripts/commons_lane.py` + `core/scripts/tests/test_commons_lane.py` — the sweep writer
+  and the pinned registration of the commons ledger decided above; `core/scripts/commons_send.py` +
+  `core/scripts/tests/test_commons_send.py` — the send writer
 - `g-115-3177` (the meta_yaml cure), `g-115-3295` (this classification),
   `g-115-1899-b` (the correct-but-non-transferable aspirations conclusion)

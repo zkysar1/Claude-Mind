@@ -237,10 +237,14 @@ def _stop_requested_at(agent, project_root=None):
 
     guard-1504 (enumerate every writer before reading an mtime as evidence) is
     satisfied by enumeration, not assumption — the writers are `/stop` and the
-    four authorized callers (productivity-stop-gate, reducer-self-fence,
-    loop-exhaustion-fence, the vessel sidecar). Each writes it EXACTLY ONCE per
-    stop, and loop-exhaustion-fence.sh:33 explicitly declines to re-write it to
-    avoid racing /stop. One write per stop ⇒ the mtime is unambiguous. It is
+    five authorized callers (productivity-stop-gate, reducer-self-fence,
+    loop-exhaustion-fence, typed-stop-arm, the vessel sidecar). Each writes it
+    EXACTLY ONCE per stop, and loop-exhaustion-fence.sh:33 explicitly declines
+    to re-write it to avoid racing /stop. A typed `/stop` is the exception: the
+    hook arms at delivery and `/stop`'s Step 1 then rewrites the file before
+    its idempotent guard, so the mtime is the skill's write and the hook's own
+    time is the first line of session/typed-stop-arm.log. Otherwise one write
+    per stop ⇒ the mtime is unambiguous. It is
     also written-at-entry-and-never-touched, which is precisely the property
     guard-2507 says makes an mtime a valid START time (that guard's warning is
     against reading such a file as LIVENESS, which nothing here does).

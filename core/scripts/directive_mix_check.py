@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _runtime_bash import bash_cmd  # noqa: E402
+import _focus_scope  # noqa: E402  (lane set + scope; the parser goal-selector uses)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -118,7 +119,24 @@ def focus_aspirations(team_state):
         # ALWAYS-RUN precheck lane, which is strictly worse than reporting no
         # directive.
         text = ""
-    return sorted({"asp-" + m for m in ASP_RE.findall(text)}), text
+    return sorted(_focus_scope.parse(text)[0]), text
+
+
+def focus_directive(team_state):
+    """(lanes, scope, text): focus_aspirations plus the lane scope the prose writes as
+    asp-NNN[tag:x] -- parsed by _focus_scope, the parser goal-selector uses, so a scoped
+    lane covers the same goals here as in the boost and the floor."""
+    lanes, text = focus_aspirations(team_state)
+    return lanes, _focus_scope.parse(text)[1], text
+
+
+def _goal_asp(g):
+    """The goal's aspiration id, as mix() and focus_eligibility() derive it."""
+    asp = g.get("asp_id") or g.get("aspiration_id")
+    if not asp:
+        m = re.match(r"^g-(\d+)-", g.get("id") or "")
+        asp = ("asp-" + m.group(1)) if m else None
+    return asp
 
 
 def mix(goals, window_hours, now):
@@ -164,9 +182,9 @@ def mix(goals, window_hours, now):
 _TERMINAL = {"completed", "skipped", "expired", "decomposed", "superseded"}
 
 
-def focus_eligibility(goals, focus):
+def focus_eligibility(goals, focus, scope=None):
     """How many focus-lane goals were ELIGIBLE to be closed, and why the rest
-    were not.
+    were not. A scoped lane (`scope`, _focus_scope) counts only its covered goals.
 
     THE DENOMINATOR THE SHARE WAS MISSING (g-115-8430). `on_directive_pct`
     divides focus-lane closes by TOTAL closes and never asks whether any
@@ -189,11 +207,7 @@ def focus_eligibility(goals, focus):
     blocked = 0
     reasons = {}
     for g in goals:
-        asp = g.get("asp_id") or g.get("aspiration_id")
-        if not asp:
-            m = re.match(r"^g-(\d+)-", g.get("id") or "")
-            asp = ("asp-" + m.group(1)) if m else None
-        if asp not in focus:
+        if not _focus_scope.covers(_goal_asp(g), g.get("tags"), focus, scope):
             continue
         if (g.get("status") or "") in _TERMINAL:
             continue
@@ -214,12 +228,16 @@ def focus_eligibility(goals, focus):
 
 
 def build(team_state, goals, window_hours, now, floor_pct=25.0):
-    focus, text = focus_aspirations(team_state)
+    focus, scope, text = focus_directive(team_state)
     per, total, no_stamp = mix(goals, window_hours, now)
     focus_eligible, focus_blocked, focus_block_reasons = focus_eligibility(
-        goals, focus
+        goals, focus, scope
     )
-    on = sum(n for a, n in per.items() if a in focus)
+    # The covered goals' closes, through the same mix() window, so a scoped lane
+    # counts only the goals the boost and the floor act on.
+    covered = [g for g in goals
+               if _focus_scope.covers(_goal_asp(g), g.get("tags"), focus, scope)]
+    on = sum(mix(covered, window_hours, now)[0].values())
     pct = round(100.0 * on / total, 1) if total else None
     top = sorted(per.items(), key=lambda kv: -kv[1])[:5]
     return {

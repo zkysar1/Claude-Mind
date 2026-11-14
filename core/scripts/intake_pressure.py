@@ -101,6 +101,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from _dt import parse_naive_iso  # noqa: E402
 from _goal_census import TERMINAL_STATUSES  # noqa: E402
+import _focus_scope  # noqa: E402  (a scoped focus lane is measured on its covered goals)
 
 SCHEMA = 1
 READING_RELPATH = ("readings", "intake-pressure.json")
@@ -335,8 +336,11 @@ def closing_work(asp, goal):
     return any(m.group(1).lower() in named for m in _UNBLOCKS_RE.finditer(text))
 
 
-def focus_verdicts(lanes, live, *, now, cfg, ready, active, terminal_dt):
+def focus_verdicts(lanes, live, *, now, cfg, ready, active, terminal_dt, scope=None):
     """{lane id: verdict} for each of `lanes` that is an active aspiration of `live`;
+    A lane `scope` names (strategic_focus asp-NNN[tag:x], _focus_scope) is measured on the
+    goals its scope covers, and its verdict carries `scope_tags` so the caller relieves only
+    those goals' candidates.
     {} while relief is off. Pure, like measure(). A verdict is what a candidate of that
     lane is judged on:
 
@@ -366,13 +370,20 @@ def focus_verdicts(lanes, live, *, now, cfg, ready, active, terminal_dt):
         asp = by_id.get(lane)
         if asp is None:
             continue
+        want = sorted((scope or {}).get(lane) or ())
         closing = asp.get("closing_set")
         if isinstance(closing, list) and closing:
             out[lane] = {"lane": lane, "kind": "closing", "relieved": True,
                          "why": f"closing lane ({len(closing)} in its frozen set): "
                                 f"its closing work promotes"}
+            if want:
+                out[lane]["scope_tags"] = want
             continue
         goals = [g for g in (asp.get("goals") or []) if isinstance(g, dict)]
+        if want:
+            goals = [g for g in goals
+                     if _focus_scope.covers(lane, g.get("tags"), {lane}, {lane: set(want)})]
+            asp = dict(asp, goals=goals)
         executable = _executable(goals, completed_ids, now, ready)
         done = _completions(((False, [asp]),), since, terminal_dt)[0]
         depth = _depth(executable, len(done), cfg["window_hours"])[1]
@@ -389,6 +400,8 @@ def focus_verdicts(lanes, live, *, now, cfg, ready, active, terminal_dt):
         out[lane] = {"lane": lane, "kind": "open", "relieved": relieved,
                      "executable": executable,
                      "depth_days": depth, "lane_floor": floor, "why": why}
+        if want:
+            out[lane]["scope_tags"] = want
     return out
 
 
@@ -399,6 +412,10 @@ def relieves(verdict, asp, goal):
     if (not verdict or not verdict.get("relieved")
             or str(goal.get("priority") or "").upper() == "HIGH"):
         return False
+    want = verdict.get("scope_tags")
+    lane = asp.get("id")
+    if want and not _focus_scope.covers(lane, goal.get("tags"), {lane}, {lane: set(want)}):
+        return False  # a scoped lane relieves only the goals its scope covers
     return closing_work(asp, goal) if verdict["kind"] == "closing" else True
 
 

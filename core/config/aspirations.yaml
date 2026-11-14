@@ -3217,12 +3217,14 @@ composite_gc_tick:
 # box. The dev->staging promotion must carry `enabled: false` until staging's own activation.
 candidate_tier:
   enabled: true             # feature flag — dev world first, then staging, then prod
-  candidate_origins: [investigate, idea, maintain]
+  # insight_trigger moved from exempt to candidate on 2026-11-13 (owner: "tighten these too"):
+  # 17 filed in 72 h, 0 completed, 16 still pending, nearly all LOW "Apply: correction" goals.
+  candidate_origins: [investigate, idea, maintain, insight_trigger]
   exempt_origins: [unblock, alert-email, failing_test, drift_detected,
-                   user_directive, user_directed, decomposition, insight_trigger]
+                   user_directive, user_directed, decomposition]
   auto_promote_batch: 5     # starvation fail-safe promotion size
   groom_bite: 20            # candidates per grooming firing
-  promote_cap_per_firing: 10  # raised from 3 on 2026-11-07 (owner in chat, loosen the cap and promote faster); each promote still needs its premise read
+  promote_cap_per_firing: 5  # owner 2026-11-13 in chat, "make it harder to move things from candidates into goals": lowered from 10 (raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote also names a necessity class (groom.py)
   promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
   coverage_target_days: 14  # metric (d)
@@ -3240,10 +3242,12 @@ candidate_tier:
   # or any problem reading it, means no pressure (I1). Only a literal
   # `enabled: true` turns it on. parent_aspiration is not a park origin:
   # create-aspiration stamps it on the seeds of user-directed aspirations too.
+  # enter/exit lowered from 21/14 on 2026-11-13 on the owner's word in chat ("tighten these
+  # too", on "lower that 21-day threshold"): the queue had grown 14.4 -> 19.2 days in three days.
   pressure:
     enabled: true
-    enter_depth_days: 21
-    exit_depth_days: 14
+    enter_depth_days: 14
+    exit_depth_days: 10
     recompute_hours: 6
     stale_after_hours: 24
     park_origins: [successor, investigation, program-change-proposal]

@@ -219,6 +219,34 @@ def test_save_history_skips_blacklisted_productivity_snapshots_world(sandbox, me
 
 
 @with_sandbox
+def test_save_history_skips_blacklisted_commons_lane_ledger_world(sandbox, meta_sandbox, _fileops):
+    """world/commons-lane-ledger.jsonl must NOT create a .history snapshot (, guard-2415).
+
+    The lane appends a sweep's rows in one locked_append_jsonl_many call, which snapshots the
+    whole file per call, and the ledger is strictly append-only (the file IS the history).
+    Asserted against the sandbox base (which _classify_base resolves to "world"), NOT a bare
+    tmp_path, which classifies as "unknown" and matches an empty tuple. The name is pinned to
+    the writer's own constant so a rename cannot leave the new name snapshotting per append.
+    """
+    import sys as _sys
+    _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    from commons_lane import LEDGER_NAME
+    target = sandbox / LEDGER_NAME
+    target.write_text(json.dumps({"op": "sweep", "ts": "now"}) + "\n", encoding="utf-8")
+    _fileops.save_history(str(target), str(sandbox), "test-agent", summary="sweep append")
+    history_path = sandbox / ".history" / LEDGER_NAME
+    assert_true(not history_path.exists(),
+                f"{LEDGER_NAME} snapshots should be blacklisted; {history_path} unexpectedly exists")
+    assert_true(_fileops._is_snapshot_blacklisted(sandbox, LEDGER_NAME),
+                f"{LEDGER_NAME} must be blacklisted under world")
+    # Negative controls, both directions.
+    assert_true(not _fileops._is_snapshot_blacklisted(sandbox, "commons-lane.yaml"),
+                "the operator-edited config is not an append-only ledger and must keep its snapshots")
+    assert_true(not _fileops._is_snapshot_blacklisted(meta_sandbox, LEDGER_NAME),
+                "world entry must not bleed into the meta base")
+
+
+@with_sandbox
 def test_save_history_skips_blacklisted_utilization_sidecars_world(sandbox, meta_sandbox, _fileops):
     """world/<kind>-utilization.jsonl must NOT create a .history snapshot.
 

@@ -27,10 +27,11 @@ a signal to stop.
    - `productivity-stop-gate.sh` — sets `stop-requested` (script-gated, from `iteration-close.sh`)
    - `reducer-self-fence.sh` — sets `stop-requested` (script-gated, from `heartbeat-tick.sh`)
    - `loop-exhaustion-fence.sh` — sets `stop-requested` (script-gated, from `stop-hook.sh`)
+   - `typed-stop-arm.sh` — sets `stop-requested` (script-gated, from the vessel's OnSkillSelected hook on a typed `/stop`)
    - vessel sidecar (`zakcode`) — sets `stop-requested` (addressed, from served-run end)
    - `recovery-gate.sh` — sets `agent-state` RUNNING->IDLE (script-gated, from SessionStart hook)
    - `recovery-yank-reverse.sh` — sets `agent-state` IDLE->RUNNING (script-gated, from `stop-hook.sh` Gate 1-pre)
-   - vessel recipe (`bootstrap.sh` 3.5/3.5b, out-of-repo) — sets `agent-state` UNINITIALIZED->IDLE at landing; heals RUNNING->IDLE each boot, removing `stop-requested`/`stop-loop` (liveness-gated, g-377-37)
+   - vessel recipe (`bootstrap.sh`, out-of-repo) — sets `agent-state` at landing and each boot, clearing `stop-requested`/`stop-loop` (liveness-gated, g-377-37)
 
    All `stop-requested` writers MUST write `stop-target-mode` ("assistant")
    BEFORE setting the signal. Full catalog with invariants, trigger conditions,
@@ -38,8 +39,7 @@ a signal to stop.
    (`load-conventions.sh stop-signal-writers`).
 
 3. **Context compression is normal** — "The session has been running for a long time" is NOT
-   a reason to stop. Autocompact compresses context to free space. The loop is designed to
-   run indefinitely. Re-enter it.
+   a reason to stop. The loop is designed to run indefinitely. Re-enter it.
 
 4. **Long sessions are not failures** — The loop runs until the user says /stop. A session
    being long, context being compressed, or the agent feeling "done" are not stop conditions.
@@ -49,5 +49,5 @@ a signal to stop.
    doing its job. Do not look for ways around it. Follow the instruction it gives you.
 
 6. **Graceful stop is the normal path** — When `stop-requested` is detected at Phase -1.4,
-   the loop completes in-flight obligations (verify, state-update) before stopping. This is
-   expected behavior, not an error. Do not skip obligations to speed up the stop.
+   the loop completes in-flight obligations (verify, state-update) before stopping.
+   Do not skip obligations to speed up the stop.

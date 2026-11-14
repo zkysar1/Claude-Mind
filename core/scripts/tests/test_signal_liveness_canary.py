@@ -1960,7 +1960,8 @@ _SFI_DIRECTIVE = {"strategic_focus": {"primary": "close asp-901, then asp-902"}}
 # and the banner's first body line. Each mutant asserts its substitution landed, so a
 # drifted source fails loudly instead of testing an unmutated copy.
 _SFI_BANNER_TEST = 'if not lanes or status.get("pool_lane_rows"):'
-_SFI_LANE_ROWS = 'lane_rows = [s for s in scored if s.get("aspiration_id") in lanes]'
+_SFI_LANE_ROWS = ('lane_rows = [s for s in scored\n'
+                  '                 if strategic_focus_covers(s.get("aspiration_id"), s.get("tags"))]')
 _SFI_BANNER_BODY = 'Returns the emitted warnings for tests. Never raises."""'
 
 

@@ -91,9 +91,10 @@ budget is the one exception to "never starts here at all" above: it is killed at
 and read BLIND, which ends its streak, and the next run drops it by its kill window, so it
 alternates a kill and a drop and wants its own cadence with the flag off. A reserved lane takes
 slots as a lead does, from the same `jobs`, so its cost is the census's to read: lanes executed
-per row, quick lanes dropped, kills beside a reserved start. stalled-goal-ratchet reads the
-selector's `blocked[]`, which group A's `--apply` lanes can change: reserved, it may read it a
-few goals before they are cleared, and a count read a few goals high never raises its baseline.
+per row, quick lanes dropped, kills beside a reserved start. stalled-goal-ratchet is that lane
+and is NOT flagged (g-115-12860, unit 3): reserved, it was killed at its deadline in 25 of its 31
+reserved starts across five boxes, because 85% of its time is the selector's `blocked` call and
+that needs more than the whole budget beside other lanes; its own cadence is open there.
 Whether group B as a whole may start beside group A is NOT decided here (g-115-12792).
 
 OUTPUT IS BOUNDED TOO. One lane (hardcoded-scope-audit) overflowed a 300 KB capture
@@ -234,9 +235,10 @@ _RESERVE_AFTER = 1
 # an earlier one decided (the census splits its before/after on this field). Bump it when the
 # order or the test changes: `measured-need-1` ordered group B heaviest need first behind the
 # streak lead, `measured-need-2` cheapest need first (), `measured-need-3` also
-# starts a reserved lane at once beside group A on its `est_s` alone (); a row with
-# no value predates the field and is from the `est_s`-only rule.
-_START_RULE = "measured-need-3"
+# starts a reserved lane at once beside group A on its `est_s` alone (),
+# `measured-need-4` the same with stalled-goal-ratchet no longer reserved (, unit 3);
+# a row with no value predates the field and is from the `est_s`-only rule.
+_START_RULE = "measured-need-4"
 # Bytes of one lane's stdout the battery will PARSE. hardcoded-scope-audit's body measured
 # 398 KB here (144 KB in the digest's day, 300 KB overflowed a hand-runner's capture), so
 # the cap sits well above the largest measured lane; a lane over it is BLIND with the cause
@@ -316,7 +318,8 @@ _IDS_SHOWN = 8
 # The first reading after that code reached the reducer found the three lanes dark anyway
 # ( progress note, block u2): group B was left 21 to 71 s in the five budget-bound
 # runs read, against needs of 30 to 70 s, and the needs the start test read were figures from
-# before the fix. They are flagged `reserve`, which starts them beside group A (rule 3).
+# before the fix. The first two are flagged `reserve`, which starts them beside group A (rule 3);
+# stalled-goal-ratchet is not (see RESERVED START in the module docstring).
 def _lane(name, phase, script, *args, group="B", timeout=120, est_s=3,
           apply_args=(), dry_args=(), apply_only=False, hold=None, covers=None,
           meter=True, reserve=False):
@@ -417,7 +420,7 @@ LANES = (
           hold="held until g-115-8556 lands (guard-5885); the table Invocation is the "
                "manual path"),
     _lane("stalled-goal-ratchet", "0.5k.20", "stalled-goal-ratchet.sh",
-          timeout=150, est_s=25, dry_args=("--dry-run",), reserve=True),
+          timeout=150, est_s=25, dry_args=("--dry-run",)),
     _lane("domain-term-ratchet", "0.5k.21", "domain-term-ratchet.sh",
           timeout=150, est_s=60, apply_only=True),
     _lane("domain-leak-marker-ratchet", "0.5k.22", "domain-leak-marker-ratchet.sh",

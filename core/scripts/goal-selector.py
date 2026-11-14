@@ -131,6 +131,7 @@ import reducer_selection_policy  # noqa: E402  ( reducer selection policy)
 import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT)
 from _dependency_graph import supersession_satisfied_ids  # noqa: E402  ( SSOT, guard-547)
 from _board_paths import channel_paths, read_paths  # noqa: E402  ( reader seam)
+import _focus_scope  # noqa: E402  (strategic_focus lane scope, asp-NNN[tag:x]; one parser for every consumer)
 SKIP_STATUSES = TERMINAL_GOAL_STATUSES | {"in-progress"}              # not selectable
 ABANDONED_STATUSES = TERMINAL_GOAL_STATUSES - {"completed"}            # terminal but not "done"
 
@@ -4804,12 +4805,18 @@ def _get_directives():
 # Only the aspiration ids in the prose are machine-usable; the rest is rationale
 # for humans. Parsing is therefore deliberately narrow (an `asp-NNN` regex), and
 # every failure path yields no boost — the selector must never depend on this.
-_STRATEGIC_FOCUS_ASP_RE = re.compile(r"\basp-\d+\b")
+_STRATEGIC_FOCUS_ASP_RE = _focus_scope.ASP_RE
 _STRATEGIC_FOCUS = None
 
 
 def load_strategic_focus():
-    """-> {"aspirations": set[str], "weight": float}.
+    """-> {"aspirations": set[str], "weight": float, "scope": {asp: set[tag]}}.
+
+    `scope` holds the lanes the prose names as `asp-NNN[tag:a,b]`: the directive
+    covers only those lanes' goals carrying a listed tag (_focus_scope). Every
+    membership test below goes through strategic_focus_covers, never through
+    `aspirations` alone, or the boost, the floor and the banners would cover
+    different goals.
 
     Reads team-state via the run-scoped cache (no extra I/O — handoff liveness
     already loads it). Missing/malformed strategic_focus, or prose naming no
@@ -4839,6 +4846,7 @@ def load_strategic_focus():
     except Exception:  # noqa: BLE001 — advisory input, keep the default
         pass
     asps = set()
+    scope = {}
     try:
         sf = (_load_team_state_cached() or {}).get("strategic_focus")
         if isinstance(sf, dict):
@@ -4846,7 +4854,7 @@ def load_strategic_focus():
             # only present in some deployments.
             text = " ".join(
                 str(sf.get(k) or "") for k in ("primary", "secondary")).strip()
-            asps = set(_STRATEGIC_FOCUS_ASP_RE.findall(text))
+            asps, scope = _focus_scope.parse(text)
             if text and not asps:
                 print(f"[goal-selector] WARN: strategic_focus is set but names "
                       f"no asp-NNN, so it boosts nothing — check the wording "
@@ -4856,12 +4864,20 @@ def load_strategic_focus():
         print(f"[goal-selector] WARN: strategic_focus unreadable "
               f"({type(e).__name__}: {e}); directive boost disengaged",
               file=sys.stderr)
-    _STRATEGIC_FOCUS = {"aspirations": asps, "weight": weight}
+    _STRATEGIC_FOCUS = {"aspirations": asps, "weight": weight, "scope": scope}
     return _STRATEGIC_FOCUS
 
 
-def strategic_focus_boost(asp_id, completion_ratio):
-    """Bounded boost for goals under an aspiration the user's directive names.
+def strategic_focus_covers(asp_id, tags):
+    """True when the standing directive covers a goal of `asp_id` carrying `tags`:
+    its lane is named and, for a scoped lane, the goal carries a scope tag. A
+    loader without a `scope` key (older callers, test pins) covers whole lanes."""
+    sf = load_strategic_focus()
+    return _focus_scope.covers(asp_id, tags, sf["aspirations"], sf.get("scope"))
+
+
+def strategic_focus_boost(asp_id, completion_ratio, tags=None):
+    """Bounded boost for goals the user's directive covers (strategic_focus_covers).
 
     Self-retiring: ANY aspiration the directive names stops being boosted once
     its completion_ratio reaches 1.0, without anyone having to edit team-state,
@@ -4871,7 +4887,7 @@ def strategic_focus_boost(asp_id, completion_ratio):
     if not asp_id:
         return 0.0
     sf = load_strategic_focus()
-    if asp_id not in sf["aspirations"]:
+    if not strategic_focus_covers(asp_id, tags):
         return 0.0
     if completion_ratio is not None and completion_ratio >= 1.0:
         return 0.0  # drained — the directive has satisfied itself here
@@ -5067,7 +5083,7 @@ def emit_strategic_focus_banner(scored, agent_name, agent_dir=None):
     top = mine[0]
     if not top.get("recurring"):
         return []  # top eligible pick is not a sweep -- directive says nothing
-    if top.get("aspiration_id") in lanes:
+    if strategic_focus_covers(top.get("aspiration_id"), top.get("tags")):
         return []  # the sweep IS lane work -- already honoring the directive
     # The nominee must survive every directive exclusion class --
     # lane_nominee_exclusion is the SOURCE of that list (), shared with
@@ -5079,7 +5095,7 @@ def emit_strategic_focus_banner(scored, agent_name, agent_dir=None):
     # deviation for work the directive excludes -- and, at the floor site, would
     # not even need a deviation code.
     _lane_nominees = [s for s in mine
-                      if s.get("aspiration_id") in lanes
+                      if strategic_focus_covers(s.get("aspiration_id"), s.get("tags"))
                       and not lane_nominee_exclusion(s)]
     # The floor's role gate, not a copy of it (): the goal named here
     # must be the goal the floor would hoist for THIS Body, and a banner that
@@ -5641,7 +5657,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # criterion hides its addends from the breakdown, so `raw["directive_boost"] > 0`
     # cannot tell a standing user directive apart from a board directive — and only
     # the former carries the precedence claim that justifies waiving a sibling term.
-    _sf_boost = strategic_focus_boost(asp.get("id", ""), completion_ratio)
+    _sf_boost = strategic_focus_boost(asp.get("id", ""), completion_ratio, goal.get("tags"))
     _dir_boost = directive_boost_score(goal.get("id", ""), category)
     raw["directive_boost"] = _dir_boost + _sf_boost
     # NOTHING MAY SIT BETWEEN THOSE TWO HELPER CALLS AND THIS ASSIGNMENT.
@@ -7298,7 +7314,8 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     if not lanes:
         return None, status  # no standing directive, or prose names no asp-NNN
 
-    lane_rows = [s for s in scored if s.get("aspiration_id") in lanes]
+    lane_rows = [s for s in scored
+                 if strategic_focus_covers(s.get("aspiration_id"), s.get("tags"))]
     status["pool_lane_rows"] = len(lane_rows)
     nominees = [s for s in lane_rows
                 if not lane_nominee_exclusion(s)
@@ -7319,7 +7336,7 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
 
     # Already honored: the scorer's own top eligible pick is lane work.
     mine = [s for s in scored if _strategic_focus_claimable(s, agent_name)]
-    if mine and mine[0].get("aspiration_id") in lanes:
+    if mine and strategic_focus_covers(mine[0].get("aspiration_id"), mine[0].get("tags")):
         # This branch makes no move, so it raises no hoist event: `picked` stays
         # None and a later floor that reads only the pick cannot tell a directive
         # already holding index 0 from no directive at all. Say whether the honor

@@ -10,6 +10,17 @@
           }
         ]
       }
+    ],
+    "OnSkillSelected": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/typed-stop-arm.sh",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }

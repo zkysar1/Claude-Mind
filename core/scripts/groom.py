@@ -10,6 +10,7 @@ kill switch. Four subcommands, each fronted by a thin wrapper:
   ledger   groom-ledger.sh   read / sample the §5 verdict ledger (oversight, I4)
   drain    drain-candidates-to-pending.sh
                              the §9 kill switch: every candidate -> pending
+  demote   groom-demote.sh   park ONE pending goal back in the tier, ledgered
 
 I4 — the LLM chooses verdicts; this script enforces every bound:
   * the promote cap is counted HERE, from the §5 ledger, never taken from the
@@ -74,6 +75,25 @@ completed-not-closed slate admits any open goal with a non-empty outcome_note, s
 promote that wrote one made every promoted goal read as finished work (g-115-12984).
 The groomer's text stays in the §5 row too, as evidence.progress_note.
 
+A PROMOTE NAMES WHY THE GOAL IS NEEDED (owner 2026-11-13: "make it harder to move things
+from candidates into goals ... only make actual goals that we think we actually need"). A
+non-HIGH promote carries --necessity, one class from NECESSITY_CLASSES, and --cites, the ids
+that show it. The list has no class for nice-to-have work on purpose: that stays a candidate
+(keep), folds into a live goal (merge), or closes (close-moot). The class and the ids ride the
+promote's progress_note block as one NECESSITY line, so the §5 row's evidence.progress_note
+carries them too and a reader counts promotes by class without a schema change. HIGH is exempt,
+as it is from the cap (owner 2026-10-28: HIGH is never parked).
+
+DEMOTE IS THE ONE WAY BACK, AND IT IS LEDGERED. §2's table had no pending -> candidate row and
+the write path ledgers only a transition OUT of candidate, so every earlier move back was
+recorded in nothing but its writer's own notes (rb-100525). `demote` parks ONE pending goal and
+appends its own §5 row (verdict demote, from pending), the way keep appends its row. It refuses
+every goal the routing gate would never have parked: a HIGH, recurring or resolve goal, a goal
+on a detection or owner lane (exempt_origins, I3), a goal that waits on the owner, a goal
+someone has claimed, and a goal another open goal waits on (it would wait on a goal no selector
+can see, I7). It refuses outright while the tier is switched off, because then nothing grooms a
+candidate and the goal would be hidden for good (I1).
+
 THE DRAIN (§9) IS NOT A VERDICT AND CARRIES NO CAP. Switching
 candidate_tier.enabled off stops NEW candidates, but the ones already filed stay
 selector-invisible (§2) and reachable only through the groomers' capped promotes,
@@ -120,6 +140,7 @@ from _sweep_write_guard import PROV_AUTHORITATIVE, PROV_LOCAL_MIRROR, stale_cand
 from gates import candidate_transition as ct  # noqa: E402
 from gates import intake_route  # noqa: E402
 import intake_pressure  # noqa: E402
+import _focus_scope  # noqa: E402  (a scoped focus lane relieves only its covered goals)
 
 RC_OK, RC_ERROR, RC_STALE, RC_CAP, RC_INVALID, RC_PARTIAL = 0, 1, 4, 5, 6, 7
 
@@ -131,8 +152,22 @@ VERDICTS = ("promote", "merge", "rb-route", "close-moot", "keep")
 VERDICT_STATUS = {"promote": "pending", "merge": "superseded",
                   "rb-route": "skipped", "close-moot": "skipped"}
 #: statuses a verdict writes that leave the goal OPEN; their block goes to
-#: progress_note, a terminal status keeps outcome_note ()
-OPEN_AFTER = ("pending",)
+#: progress_note, a terminal status keeps outcome_note (). A demote
+#: writes candidate, which is open too.
+OPEN_AFTER = ("pending", "candidate")
+#: the necessity test on a non-HIGH promote (see the module docstring)
+NECESSITY_CLASSES = {
+    "owner": "the owner asked for it, or it delivers an outcome the owner named",
+    "blocker": "a live open goal cannot finish without it (cite that goal)",
+    "defect": "a measured defect that reaches users, money, security, safety or data",
+    "closing": "remaining work of an aspiration being closed (cite the aspiration)",
+    "detection": "restores or adds detection of a failure we cannot see today",
+}
+#: what --cites accepts: goal, aspiration, board-message, rb and guard ids
+CITE_RE = re.compile(r"(g-\d+-\d+(?:-[a-z0-9]+)*|asp-\d+"
+                     r"|msg-\d{8}-\d{6}-[a-z][a-z0-9-]*-\d+|rb-\d+|guard-\d+)\Z")
+#: the one status a demote moves a goal from
+DEMOTE_FROM = "pending"
 #: §8 values, used only while the candidate_tier block is absent (B2 adds it).
 #: promote_window_hours has its own default and no fallback to touch_stale_hours:
 #: a fallback would let a change to the re-entry timer move the budget ().
@@ -332,11 +367,20 @@ def focus_lanes():
     JSON (`json`, mind_api team_state.read): the default answers a dict as YAML and a string
     as bare text, and YAML would read prose as structure. Raises when the focus cannot be
     read: relief_verdicts() is the fail-open edge."""
-    from directive_mix_check import focus_aspirations
+    return focus_directive()[0]
+
+
+def focus_directive():
+    """(lanes, scope): focus_lanes() plus the lane scope the prose writes as asp-NNN[tag:x]
+    (_focus_scope, the selector's parser): a scoped lane covers only its tagged goals."""
+    from directive_mix_check import focus_directive as _focus
     raw = _rt.rt_call("GET", "/v1/team-state/read",
                       query={"field": "strategic_focus", "json": "1"})
     focus = json.loads(raw)
-    return focus_aspirations({"strategic_focus": focus})[0] if isinstance(focus, dict) else []
+    if not isinstance(focus, dict):
+        return [], {}
+    lanes, scope, _text = _focus({"strategic_focus": focus})
+    return lanes, scope
 
 
 def relief_verdicts(asps, pressure, now, lanes=None):
@@ -348,14 +392,15 @@ def relief_verdicts(asps, pressure, now, lanes=None):
     if not _pressured(pressure) or not (cfg.get("focus_lane_relief") or {}).get("enabled"):
         return {}
     try:
-        wanted = set(focus_lanes())
+        focus, scope = focus_directive()
+        wanted = set(focus)
         if lanes is not None:
             wanted &= set(lanes)
         if not wanted:
             return {}
         ready, active, terminal_dt = intake_pressure.predicates()
         return intake_pressure.focus_verdicts(sorted(wanted), asps, now=now, cfg=cfg, ready=ready,
-                                              active=active, terminal_dt=terminal_dt)
+                                              active=active, terminal_dt=terminal_dt, scope=scope)
     except Exception as e:  # noqa: BLE001 - relief is the extension; the cap is the base
         print(f"[groom] focus-lane relief unavailable ({type(e).__name__}: {e}): the "
               f"queue-wide pressure cap holds", file=sys.stderr)
@@ -400,9 +445,12 @@ def _age(goal):
     return goal.get("created_at") or goal.get("created")
 
 
-def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=()):
+def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scope=None):
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
     focus = set(focus)
+
+    def in_focus(asp, goal):  # a scoped lane (asp-NNN[tag:x]) leads with its covered goals only
+        return _focus_scope.covers(asp.get("id"), goal.get("tags"), focus, scope)
     picked, total, visible, touched, in_flight = [], 0, 0, 0, 0
     for asp in asps:
         for goal in asp.get("goals") or []:
@@ -422,7 +470,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=()):
                 continue
             # "~" sorts after every digit: an undated candidate is never "oldest". A stamp that
             # outlived the fence marks a kept goal, and False sorts first, so unread leads.
-            picked.append((asp.get("id") not in focus, touched_at is not None, tier,
+            picked.append((not in_focus(asp, goal), touched_at is not None, tier,
                            str(_age(goal) or "~"), str(goal.get("id")), asp, goal))
     # focus lane first, then unread before kept (above tier: below it the key would only break
     # ties inside one tier), then tier, age, id
@@ -437,7 +485,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=()):
             "intended_agent": goal.get("intended_agent"),
             "created": _age(goal),  # the stamp the bite sorted on
             "tier": TIER_NAMES[tier],
-            "focus_lane": asp.get("id") in focus,
+            "focus_lane": in_focus(asp, goal),
             "product_outcome": bool(goal.get("product_outcome")),
             "recurring": bool(goal.get("recurring")),
             "moves_on_touch": (asp.get("id") == LEGACY_INBOX_ASP
@@ -472,13 +520,14 @@ def cmd_bite(args):
     pressure = pressure_state(now)
     relief = relief_verdicts(asps, pressure, now)
     try:
-        focus = focus_lanes()
+        focus, scope = focus_directive()
     except Exception as e:  # noqa: BLE001 - the order is the extension; the old order the base
         print(f"[groom] focus lanes unreadable ({type(e).__name__}: {e}): the bite orders "
               f"by tier then age", file=sys.stderr)
-        focus = []
+        focus, scope = [], {}
     out["focus_lanes"] = sorted(focus)
-    out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus))
+    out["focus_scope"] = {k: sorted(v) for k, v in scope.items()}
+    out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus, scope))
     out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief)
     print(json.dumps(out, indent=2))
     return RC_OK
@@ -746,6 +795,48 @@ def promote_lock_path(agent):
     return Path(WORLD_DIR) / f"candidate-grooming-promote-{_agent_part(agent)}.lock"
 
 
+def check_necessity(goal, necessity, cites, asps):
+    """The NECESSITY line a promote carries, or None for a HIGH goal that names no class.
+    Raises INVALID when a non-HIGH promote names no class, a class outside the list, no
+    cite or a malformed one, or cites the goal itself; a blocker must cite a live open
+    goal, and a closing promote a live aspiration."""
+    if not necessity:
+        if str(goal.get("priority") or "").upper() == "HIGH":
+            return None
+        listing = "; ".join(f"{k}: {v}" for k, v in NECESSITY_CLASSES.items())
+        raise GroomError(RC_INVALID, f"a promote names why the goal is needed now: --necessity "
+                                     f"<class> --cites <ids>. Classes: {listing}. Work that fits "
+                                     f"none of them is nice-to-have: keep it, merge it into a "
+                                     f"live goal, or close it moot")
+    if necessity not in NECESSITY_CLASSES:
+        raise GroomError(RC_INVALID, f"--necessity {necessity!r} is not one of "
+                                     f"{', '.join(NECESSITY_CLASSES)}")
+    ids = [c.strip() for c in (cites or "").split(",") if c.strip()]
+    if not ids:
+        raise GroomError(RC_INVALID, f"--cites is required with --necessity {necessity}: name "
+                                     f"the goal, aspiration, board message, rb or guard id that "
+                                     f"shows the need")
+    bad = [c for c in ids if not CITE_RE.match(c)]
+    if bad:
+        raise GroomError(RC_INVALID, f"--cites {bad} are not goal, aspiration, board-message, "
+                                     f"rb or guard ids")
+    if goal.get("id") in ids:
+        raise GroomError(RC_INVALID, "a promote cannot cite the goal it promotes")
+    if necessity == "blocker" and not any(
+            g.get("status") in ("pending", "in-progress", "blocked")
+            for c in ids if c.startswith("g-") for _a, g in live_copies(asps, c)):
+        raise GroomError(RC_INVALID, "--necessity blocker cites at least one live open goal "
+                                     "(pending, in-progress or blocked) in this store that "
+                                     "cannot finish without this one")
+    if necessity == "closing":
+        live = {a.get("id") for a in asps
+                if a.get("status") not in DEAD_ASP and not a.get("archived")}
+        if not any(c in live for c in ids):
+            raise GroomError(RC_INVALID, "--necessity closing cites the live aspiration "
+                                         "being closed")
+    return f"NECESSITY {necessity} cites {','.join(ids)}"
+
+
 def cmd_verdict(args):
     cfg, cfg_source = load_config()
     agent = _agent()
@@ -757,6 +848,8 @@ def cmd_verdict(args):
         raise GroomError(RC_INVALID, "--survivor is required for merge, and only merge")
     if (verdict == "rb-route") != bool(args.rb_id):
         raise GroomError(RC_INVALID, "--rb-id is required for rb-route, and only rb-route")
+    if verdict != "promote" and (args.necessity or args.cites):
+        raise GroomError(RC_INVALID, "--necessity and --cites apply only to promote")
 
     goal, provenance = reread(source, goal_id)
     if provenance == PROV_LOCAL_MIRROR:  # a plumbing fault, not a stale bite (guard-5093)
@@ -773,6 +866,10 @@ def cmd_verdict(args):
         validate_survivor(asps, args.survivor, goal_id)
     if verdict == "rb-route":
         validate_rb(args.rb_id)
+    necessity = (check_necessity(goal, args.necessity, args.cites, asps)
+                 if verdict == "promote" else None)
+    if necessity:
+        evidence = f"{necessity}. {evidence}"
     move = plan_rehome(asps, holder, goal, verdict, args.rehome_to)
 
     now = _now()
@@ -780,6 +877,8 @@ def cmd_verdict(args):
     result = {"goal_id": goal_id, "verdict": verdict, "agent": agent, "from_asp": holder,
               "config_source": cfg_source, "rehome": move, "dry_run": args.dry_run,
               "warnings": []}
+    if necessity:
+        result["necessity"] = necessity
 
     if verdict == "keep":
         if not args.dry_run:
@@ -891,6 +990,102 @@ def _finish(result):
     return RC_OK
 
 
+# --- demote -----------------------------------------------------------------
+
+def demote_refusal(goal, asps, exempt_origins):
+    """Why this goal may not be demoted, else None. Pure on its inputs."""
+    if not goal:
+        return "not found at the store of record"
+    if goal.get("status") != DEMOTE_FROM:
+        return f"status is {goal.get('status')!r}: only a pending goal is demoted"
+    if goal.get("claimed_by"):
+        return f"claimed by {goal.get('claimed_by')}: a goal someone holds is not parked"
+    if str(goal.get("priority") or "").upper() == "HIGH":
+        return "priority HIGH: a HIGH goal is never parked (§3a, owner 2026-10-28)"
+    if goal.get("recurring"):
+        return "recurring: a recurring goal never moves"
+    if (goal.get("hypothesis_id")
+            or str(goal.get("skill") or "").split()[:1] == ["/review-hypotheses"]):
+        return "a resolve goal stays visible (g-353-185)"
+    head = str(goal.get("origin_signal") or "").split(":")[0].strip()
+    if head in exempt_origins:
+        return f"origin {head!r} is a lane the routing gate never parks (I3)"
+    if "user" in (goal.get("participants") or []):
+        return "it waits on the owner, and an owner's goal is not parked"
+    gid = goal.get("id")
+    waiting = sorted({str(g.get("id")) for a in asps for g in (a.get("goals") or [])
+                      if isinstance(g, dict) and g.get("id") != gid
+                      and g.get("status") in ("pending", "in-progress", "blocked")
+                      and gid in (list(g.get("blocked_by") or [])
+                                  + list(g.get("depends_on") or []))})
+    if waiting:
+        return (f"open goal(s) {', '.join(waiting[:5])} wait on it, and would then wait on a "
+                f"goal no selector can see (I7)")
+    return None
+
+
+def cmd_demote(args):
+    """Park ONE pending goal back in the candidate tier, with its own §5 row."""
+    agent = _agent()
+    goal_id, source = args.goal, args.source
+    evidence = (args.evidence or "").strip()
+    if not evidence:
+        raise GroomError(RC_INVALID, "--evidence is required for demote (I5): say why the "
+                                     "goal is not needed now")
+    route_cfg = intake_route.load_config(SCRIPT_DIR.parent.parent)
+    if not route_cfg["enabled"]:
+        raise GroomError(RC_INVALID, "candidate_tier.enabled is false: nothing grooms a "
+                                     "candidate while the tier is off, so a demote would hide "
+                                     "the goal for good (I1)")
+    goal, provenance = reread(source, goal_id)
+    if provenance == PROV_LOCAL_MIRROR:
+        raise GroomError(RC_ERROR, f"{goal_id}: store of record unreachable; the local mirror "
+                                   f"cannot prove the goal is still pending")
+    asps = read_aspirations(source)
+    why = demote_refusal(goal, asps, route_cfg.get("exempt_origins") or frozenset())
+    if why:
+        stale = bool(goal) and goal.get("status") != DEMOTE_FROM
+        raise GroomError(RC_STALE if stale else RC_INVALID, f"{goal_id}: {why}")
+    copies = live_copies(asps, goal_id)
+    ts = _stamp(_now())
+    result = {"goal_id": goal_id, "verdict": "demote", "agent": agent,
+              "aspiration_id": copies[0][0].get("id") if copies else None,
+              "dry_run": args.dry_run, "warnings": []}
+    if args.dry_run:
+        return _finish(result)
+    block = note_block("demote", agent, ts, evidence)
+    marker = f"groom-demote-{goal_id}"
+    try:
+        result["warnings"].extend(write_status(goal_id, source, goal, "candidate", block,
+                                               marker=marker))
+    except GroomError as e:
+        # Unlike a promote, whose §5 row the write path appends server-side, a demote's row
+        # is appended HERE, so a transport timeout on a write that committed would leave the
+        # goal parked with no row (measured 2026-11-13 on ). Read it back: the
+        # write landed only if the goal is a candidate carrying this demote's sentinel line.
+        if e.rc != RC_ERROR:
+            raise
+        landed, _prov = reread(source, goal_id)
+        if not (landed and landed.get("status") == "candidate"
+                and _gfa().has_sentinel_line(landed.get("progress_note") or "",
+                                             _gfa().sentinel_for(marker))):
+            raise
+        result["warnings"].append(f"the status write answered with an error but read back "
+                                  f"as landed ({e}); the stamp and the row follow")
+    # a just-judged goal sorts with the kept ones, not ahead of the unread ()
+    try:
+        resp = _rt.aspirations_update_goal(goal_id, "groom_touched_at", ts, source=source)
+        if ((resp or {}).get("goal") or {}).get("groom_touched_at") != ts:
+            result["warnings"].append("groom_touched_at did not read back")
+    except _rt.RtError as e:
+        result["warnings"].append(f"groom_touched_at not written: {e.body or e}")
+    if not ct.append_ledger(Path(WORLD_DIR), goal_id=goal_id, new_status="candidate",
+                            agent=agent, verdict="demote", from_status=DEMOTE_FROM,
+                            evidence={"note": evidence, "groom_touched_at": ts}):
+        result["warnings"].append("demote ledger row was not appended")
+    return _finish(result)
+
+
 # --- drain ------------------------------------------------------------------
 
 def _candidates(source):
@@ -970,12 +1165,22 @@ def build_parser():
     v.add_argument("--rb-id", dest="rb_id", help="rb-route: the reasoning-bank entry")
     v.add_argument("--rehome-to", dest="rehome_to",
                    help="move-on-touch lane target (default: the Triage Inbox)")
+    v.add_argument("--necessity", choices=sorted(NECESSITY_CLASSES),
+                   help="promote: why the goal is needed now (required unless HIGH)")
+    v.add_argument("--cites", help="promote: comma-separated goal, aspiration, board-message, "
+                                   "rb or guard ids that show the need")
     v.add_argument("--source", default="world", choices=("world", "agent"))
     v.add_argument("--dry-run", action="store_true")
 
+    dm = sub.add_parser("demote", help="park ONE pending goal back in the candidate tier")
+    dm.add_argument("--goal", required=True)
+    dm.add_argument("--evidence", help="required: why the goal is not needed now")
+    dm.add_argument("--source", default="world", choices=("world", "agent"))
+    dm.add_argument("--dry-run", action="store_true")
+
     lg = sub.add_parser("ledger", help="read / sample the §5 verdict ledger")
     lg.add_argument("--agent")
-    lg.add_argument("--verdict", choices=VERDICTS)
+    lg.add_argument("--verdict", choices=VERDICTS + ("demote",))
     lg.add_argument("--since", help="ISO timestamp lower bound")
     lg.add_argument("--sample", type=int, default=0,
                     help="deterministic sample of N matching rows (oversight, I4)")
@@ -992,7 +1197,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     handler = {"bite": cmd_bite, "verdict": cmd_verdict, "ledger": cmd_ledger,
-               "drain": cmd_drain}[args.cmd]
+               "drain": cmd_drain, "demote": cmd_demote}[args.cmd]
     try:
         return handler(args)
     except GroomError as e:

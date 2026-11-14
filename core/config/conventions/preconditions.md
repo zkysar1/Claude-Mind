@@ -27,10 +27,15 @@ Every predicate is a dict with `type`, optional `id` (for stable referencing
 in defer-reason strings), optional `description`, plus type-specific fields.
 
 Any predicate may also carry `box_local: true` (a JSON boolean; any other value
-is ignored). It declares that the verdict depends on WHICH box evaluates it — a
-hostname test (`host_is`), a local daemon, a local file tree — so a failure means "this box
-cannot run the goal", not "the goal's clock should reset for the fleet". The
-selector is unaffected: it still keeps the goal out of this box's candidates.
+is ignored). It declares that the verdict depends on WHICH box or WHICH agent evaluates it — a
+hostname test (`host_is`), a local daemon, a local file tree, a command that reads
+`MIND_AGENT` — so a failure means "this box or agent cannot run the goal", not "the goal's
+clock should reset for the fleet". The selector is unaffected: it still keeps the goal out of
+this box's or agent's candidates. A `command_succeeds` that reads `MIND_AGENT` (the selector's
+own environment names the agent it runs for) is how a recusal is expressed ("the agent that
+launched every run waiting to be graded does not grade them"): one goal record, offered to every
+agent but the recused one. Such a command must fail OPEN, because one that cannot run fails for
+every agent (`test_goal_selector_agent_dependent_precondition.py`).
 `recurring-precondition-sweep.py` evaluates box-local predicates before every
 other gate, whatever their list position, and when one fails it leaves the goal
 untouched (no `lastAchievedAt` advance, no shelve trace) instead of shelving a
@@ -176,6 +181,16 @@ which only checks status, not recency.
 Reads `completed_date` (non-recurring) first, falling back to `lastAchievedAt`
 (recurring). Looks up the goal in the live world queue, the archive, and the
 current agent's queue — in that order.
+
+A bare-date `completed_date` (the common shape) is read as 23:59:59 of that day, the
+evaluator does not read `completed_at`, and the 60-second grace of the `after_ref`
+grammar still applies. A cutoff on the completion day, or up to 00:00:59 of the next
+day, therefore passes even when the goal finished before it (measured 2026-11-13 on
+a goal that completed 03:19:35: cutoffs 04:00 and 00:00:59 of the next day passed,
+00:01:00 of the next day failed; the fix is tracked by g-115-11204). Two consequences
+for the author: a same-day cutoff on a goal that has already completed is satisfied
+when written, and a negative control needs a cutoff of 00:01:00 or later on the day
+after the completion.
 
 ### `file_check`
 
@@ -485,6 +500,18 @@ goal on the result.
    `"precondition_unmet:"`, re-evaluate the goal's structured preconditions.
    If all now pass, null out `defer_reason` and `defer_reason_set_at`. The
    goal re-enters the candidate pool on the next selector pass.
+
+## Storing a precondition on an existing goal
+
+`aspirations-update-goal.sh` refuses a dotted path and replaces the whole `verification`
+object, so a hand-written write drops every outcome, check and precondition it did not
+rebuild (guard-2444). Use `bash core/scripts/goal-precondition-set.sh [--source
+world|agent] <goal-id> (--entry-file <path> | --entry-stdin) [--dry-run]` (g-115-12846):
+it evaluates the entry first (refusing one the evaluator cannot evaluate, and reporting
+`holds_now: false` when the entry already passes and so does not withhold the goal),
+adds the entry or replaces the one with the same `id`, and reads back that nothing else
+moved. `--dry-run` also serves as a read-only check of a stored entry (`action:
+unchanged`).
 
 ## Contrast with Other Mechanisms
 

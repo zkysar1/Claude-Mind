@@ -600,7 +600,7 @@ def test_in_a_short_budget_every_cheap_lane_starts_and_the_heavy_lane_is_a_count
 
 # -- a flagged lane the last run dropped starts at once, beside group A () --------
 
-_FLAGGED = ("dropped-field-audit", "displaced-id-audit", "stalled-goal-ratchet")
+_FLAGGED = ("dropped-field-audit", "displaced-id-audit")
 
 
 def _over(name):
@@ -609,24 +609,26 @@ def _over(name):
             "reason": "over budget (100s) — not started"}
 
 
-def test_exactly_the_three_slow_audits_are_flagged_reserve_and_all_are_group_b():
+def test_exactly_the_two_audits_that_finish_beside_group_a_are_flagged_reserve_and_both_are_group_b():
     assert {l["name"] for l in db.LANES if l["reserve"]} == set(_FLAGGED)
+    assert not BY_NAME["stalled-goal-ratchet"]["reserve"]       #  unit 3: killed in 25 of 31
     assert all(BY_NAME[n]["group"] == "B" and not BY_NAME[n]["hold"] for n in _FLAGGED)
     assert db._RESERVE_AFTER == 1
 
 
-def _beside_group_a(capsys, ag, drop_last_run):
-    """One group A lane and one flagged lane. The group A lane's runner waits for the flagged
-    lane's runner to START: it reads True only if the flagged lane ran BESIDE group A, and a
-    wait that times out is a flagged lane that waited for group A to finish."""
-    flagged, first = BY_NAME["stalled-goal-ratchet"], BY_NAME["parent-supersession-sweep"]
-    assert first["group"] == "A" and flagged["reserve"]
+def _beside_group_a(capsys, ag, drop_last_run, lane="displaced-id-audit"):
+    """One group A lane and one group B lane. The group A lane's runner waits for the group B
+    lane's runner to START: it reads True only if that lane ran BESIDE group A, and a wait that
+    times out is a lane that waited for group A to finish. The wait is long only for a lane the
+    registry flags and the last run dropped, the one case that may start beside group A."""
+    flagged, first = BY_NAME[lane], BY_NAME["parent-supersession-sweep"]
+    assert first["group"] == "A"
     started, seen = threading.Event(), {}
     if drop_last_run:
         _seed_log(ag, [_end_row(dropped=[_over(flagged["name"])])])
 
     def during_group_a(argv):
-        seen["beside"] = started.wait(timeout=3 if drop_last_run else 0.3)
+        seen["beside"] = started.wait(timeout=3 if drop_last_run and flagged["reserve"] else 0.3)
         return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
 
     def the_flagged_lane(argv):
@@ -646,12 +648,29 @@ def test_a_flagged_lane_the_last_run_dropped_starts_beside_group_a_not_after_it(
     dropped over budget starts at once. The control is the same two lanes with no drop in the
     last run: the flagged lane then waits for group A like any group B lane, so the probe
     cannot read True for a run that never overlapped."""
+    assert BY_NAME["displaced-id-audit"]["reserve"]
     beside, rep = _beside_group_a(capsys, tmp_path / "dropped", drop_last_run=True)
-    assert beside is True and rep["reserved"] == ["stalled-goal-ratchet"]
-    assert "stalled-goal-ratchet" in rep["executed"] and rep["blind"] == []
+    assert beside is True and rep["reserved"] == ["displaced-id-audit"]
+    assert "displaced-id-audit" in rep["executed"] and rep["blind"] == []
     beside, rep = _beside_group_a(capsys, tmp_path / "fresh", drop_last_run=False)
     assert beside is False and rep["reserved"] == []
-    assert "stalled-goal-ratchet" in rep["executed"]
+    assert "displaced-id-audit" in rep["executed"]
+
+
+def test_stalled_goal_ratchet_dropped_last_run_waits_for_group_a_like_any_unflagged_lane(
+        capsys, tmp_path):
+    """ unit 3. Reserved, the ratchet started beside group A in 31 budget-bound runs
+    on five boxes and was killed at its deadline (95-98 s) in 25: 85% of its time is the
+    selector's `blocked` call, which needs more than the whole budget beside other lanes, and
+    its verdict rate did not rise. Dropped last run, it now waits for group A. The control is
+    the lane that stays flagged, in the same shape and the same run."""
+    assert not BY_NAME["stalled-goal-ratchet"]["reserve"]
+    beside, rep = _beside_group_a(capsys, tmp_path / "ratchet", drop_last_run=True,
+                                  lane="stalled-goal-ratchet")
+    assert beside is False and rep["reserved"] == []
+    assert "stalled-goal-ratchet" in rep["executed"] and rep["blind"] == []
+    beside, rep = _beside_group_a(capsys, tmp_path / "control", drop_last_run=True)
+    assert beside is True and rep["reserved"] == ["displaced-id-audit"]
 
 
 def test_a_reserved_lane_is_tested_against_its_floor_alone_and_an_unflagged_lane_is_not(
@@ -731,7 +750,7 @@ def test_the_end_row_names_the_lanes_it_reserved(capsys, tmp_path):
     _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
          env={"MIND_AGENT_DIR": str(ag)})
     row = [r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT][-1]
-    assert row["reserved"] == [lane["name"]] and row["start_rule"] == "measured-need-3"
+    assert row["reserved"] == [lane["name"]] and row["start_rule"] == "measured-need-4"
     assert lane["name"] in row["executed"]
 
 
@@ -741,7 +760,7 @@ def test_the_end_row_names_its_box_and_the_start_rule_that_decided_the_run(capsy
     row = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
     assert row["host"] == platform.node() and row["kernel"] == platform.release()
     assert row["host"] and row["kernel"], "a blank box name is no provenance"
-    assert row["start_rule"] == db._START_RULE == "measured-need-3"
+    assert row["start_rule"] == db._START_RULE == "measured-need-4"
     assert row["reserved"] == [] and rep["reserved"] == []
     assert (rep["host"], rep["kernel"]) == (row["host"], row["kernel"])
 

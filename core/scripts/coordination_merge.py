@@ -5281,6 +5281,11 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # grant, written only by grant_use.record via locked_append_jsonl. Verified
     # strictly append-only by reading the writer (rb-3153): no prune/rewrite path.
     "grant-use.jsonl": merge_append_only_jsonl,
+    # Commons contribution lane ledger (): one row per queued lesson, per sweep and
+    # per baseline, written only by commons_lane via _fileops.locked_append_jsonl_many. Verified
+    # strictly append-only by reading the writer (rb-3153, guard-1816): no prune, rewrite or
+    # archive path. The reader picks the latest row per key by `ts`, so a line union loses nothing.
+    "commons-lane-ledger.jsonl": merge_append_only_jsonl,
     #  ( remainder): the lower-churn shared append-only
     # stores that could still wedge on both-diverged. EACH verified strictly
     # append-only by reading its writer (rb-245 / rb-3153): merge_append_only_jsonl

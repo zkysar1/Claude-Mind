@@ -894,7 +894,30 @@ inverts each one:
   print nothing with the box's gh token while the bucket is readable: the run log's
   upload lines name it, so take the name from there into a shell variable and keep it
   out of every doc (v2.12.112: the versioned and the latest object both streamed
-  through `sha256sum`, equal to the log line, 21,590,878 bytes).
+  through `sha256sum`, equal to the log line, 21,590,878 bytes). Two more places agree
+  without another bucket read: `gunzip -c <stored object> | git get-tar-commit-id` prints
+  the source commit git wrote into the tarball's own header (it must be the merge
+  commit), and the changelog object's last line carries `source_sha`, `tar_sha256`,
+  `bytes` and `run_url` (v2.12.116: both agreed, 22,062,353 bytes).
+- **A main run that never started is a refusal, not a result** (v2.12.116). Postflight
+  reads `main-run: failure`, `gh run view <id> --json jobs` shows the job `completed` /
+  `failure` with ZERO steps, and `--log-failed` prints nothing. Read the job's check-run
+  annotation (`gh api repos/<owner>/<repo>/check-runs/<job-id>/annotations`): "The job was
+  not started because an Actions budget is preventing further use." is the owner account's
+  budget block. It refuses every job on the account, not this release, and no agent can
+  lift it. Then: (1) take a second signal: rerun the run ONLY while its commit is still
+  the staging tip (guard-7016), expect the same refusal within seconds, and read the
+  platform status page; (2) head the stored seed objects, no download: the versioned key
+  for the merge sha returns 404 and the `latest` key still carries the previous release
+  (size, modified time, ETag); (3) file ONE stored-wait goal that reruns the run, or
+  dispatches the workflow, once a run succeeds again and then closes the cargo check
+  above; (4) say all of it in the Phase 6 handoff, since the workflow's alert job needs a
+  runner too and nothing else reports it. Do not hand-publish: the workflow attests the
+  source sha in its log and assumes its publishing role on the runner. A living Mind
+  adopts through the staging tag, so the hop is delivered; only the seed a fresh cold
+  start takes waits (v2.12.116: the run created at 01:05:59Z was refused, and so was its
+  rerun at 01:16:44Z; the account block had begun by 21:02Z the evening before and had
+  ended by 01:35Z, and a rerun at 01:42:11Z published with the chain equal).
 
 **(b) What the script only DETECTS — you still have to do these.** They are
 printed under their own `LLM OBLIGATIONS` heading precisely so they cannot be

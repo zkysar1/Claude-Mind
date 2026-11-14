@@ -73,10 +73,11 @@ from gates.origin_signal import world_user_context  # noqa: E402
 AGENT = "alpha"
 
 # §3, verbatim.
-SPEC_CANDIDATE = {"investigate", "idea", "maintain"}
+# insight_trigger moved from exempt to candidate on 2026-11-13 (owner in chat, "tighten
+# these too"; goal-intake-management.md §3): 17 filed in 72 h, 0 completed.
+SPEC_CANDIDATE = {"investigate", "idea", "maintain", "insight_trigger"}
 SPEC_EXEMPT = {"unblock", "alert-email", "failing_test", "drift_detected",
-               "user_directive", "user_directed", "decomposition",
-               "insight_trigger"}
+               "user_directive", "user_directed", "decomposition"}
 
 ON = {"enabled": True, "candidate_origins": frozenset(SPEC_CANDIDATE),
       "exempt_origins": frozenset(SPEC_EXEMPT)}
@@ -730,7 +731,8 @@ def test_a_bad_pressure_block_switches_off_pressure_alone_and_says_so(tmp_path, 
     root = _pressure_root(tmp_path, PRESSURE.replace("exit_depth_days: 14", "exit_depth_days: 30"))
     _put_reading(tmp_path / "world", *_test_block())
     cfg = ir.load_config(root, tmp_path / "world")
-    assert cfg["enabled"] is True and cfg["candidate_origins"] == SPEC_CANDIDATE
+    # the fixture's own LISTS, not the repo spec: the two parted on 2026-11-13
+    assert cfg["enabled"] is True and cfg["candidate_origins"] == {"investigate", "idea", "maintain"}
     assert cfg["park_origins"] == frozenset() and cfg["pressured"] is False
     assert "[intake-pressure] WARN" in capsys.readouterr().err
 

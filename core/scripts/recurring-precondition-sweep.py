@@ -25,8 +25,9 @@ Box-local gates (g-115-11190): the world queue is SHARED, so a sweep running
 on a box that can never satisfy a gate (a hostname test, a local daemon, a
 local file tree) used to shelve the goal anyway and restart the clock for the
 one box that can run it. A predicate that declares `box_local: true` says its
-verdict depends on WHICH box evaluates it; when one fails here the goal is
-left untouched. Predicates without the marker keep the shelve behavior.
+verdict depends on WHICH box (or which agent, for a command that reads
+MIND_AGENT) evaluates it; when one fails here the goal is left untouched.
+Predicates without the marker keep the shelve behavior.
 
 Usage:
     py core/scripts/recurring-precondition-sweep.py [--dry-run]

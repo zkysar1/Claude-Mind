@@ -21,8 +21,8 @@
 #   --dir defaults to CWD; --repo/--sha inferred from it when omitted.
 #
 # Output: single-line JSON on stdout:
-#   {"status":"ok|failed|unverified|deploy_skipped|no_ci","repo":...,"sha":...,
-#    "runs":[{"name":...,"conclusion":...,"url":...}],"detail":...}
+#   {"status":"ok|failed|unverified|deploy_skipped|landed_not_live|no_ci","repo":...,
+#    "sha":...,"runs":[{"name":...,"conclusion":...,"url":...}],"detail":...}
 # Exit: 0 = ok or no_ci (nothing to verify: repo has no active workflows)
 #       1 = failed (>=1 run concluded failure/cancelled/timed_out)
 #       2 = unverified (timeout before conclusion, no runs appeared for the
@@ -31,6 +31,8 @@
 #           below). "Did my push break CI" (status failed, exit 1) and "is my
 #           push deployed" (status ok) are different questions, so the status
 #           string tells a skipped deploy apart from an unreadable one.
+#           ALSO landed_not_live: the change landed on its deploy branch but the
+#           platform reports that nothing serves it (LANDED_NOT_LIVE, below).
 #       3 = usage error
 #
 # DEPLOY_SKIPPED (). A run's CONCLUSION is not a deploy verdict: a run
@@ -52,6 +54,17 @@
 # a quiet ok. The platform hook is not consulted for deploy_skipped.
 # world/scripts/gh-actions-fleet-audit.sh carries the SAME rule (its
 # deploy_skipped[] bucket) as a self-contained copy — change them together.
+#
+# LANDED_NOT_LIVE (). The platform hook (below) may answer `landed`: the
+# change reached its deploy branch, and the platform's own read says nothing
+# SERVES it - a state that re-running this probe cannot change. The verdict is
+# exit 2 (plus a stderr warning), never ok, under its OWN status string: "unreadable,
+# re-run it" and "readable, and not live" call for different next steps, and a
+# caller that branched on exit 2 alone would loop on the second one forever.
+# The hook's optional `converge` string (the command that finishes the job) is
+# copied into the payload as `converge`. The platform hook is consulted AFTER a
+# non-failing CI verdict, so a run that failed is still `failed`, exit 1.
+# world/conventions/post-execution.md Step 2.4 carries the caller's branch.
 set -uo pipefail
 # py -3 on Windows, python3 elsewhere: never a bare `py -3` (, guard-1098).
 source "$(dirname "${BASH_SOURCE[0]}")/_python_launcher.sh"
@@ -118,11 +131,14 @@ GH="${GH_BIN-gh}"
 # test_no_hook_verdict_is_unchanged).
 #
 # Hook contract — argv: --repo <owner/name> --sha <40-char>. stdout: one JSON
-# line {"state":"absent|ok|failed|pending|unknown","detail":...}.
+# line {"state":"absent|ok|failed|pending|landed|unknown","detail":...} plus,
+# on `landed` only, an optional "converge":"<command that finishes the job>".
 #   absent  = looked, and this repo has no platform app  -> CI verdict stands
 #   ok      = platform built this commit successfully    -> CI verdict stands
 #   failed  = platform build failed                      -> failed (exit 1)
 #   pending = still building                             -> unverified (exit 2)
+#   landed  = the change is on its deploy branch, nothing -> landed_not_live (exit 2)
+#             serves it, and re-running cannot change that
 #   unknown = could not determine (no CLI, no creds, API error) -> unverified
 # `absent` and `unknown` are deliberately DIFFERENT: "no app here" is a genuine
 # no-op, "I could not see" is not. Collapsing them would rebuild the false
@@ -159,10 +175,12 @@ fi
 PLATFORM_HOOK="${DEPLOY_VERIFY_PLATFORM_HOOK-${WORLD_DIR:-}/scripts/deploy-verify-platform.sh}"
 platform_state=""
 platform_detail=""
+platform_converge=""
 
 probe_platform() {
     platform_state="absent"
     platform_detail=""
+    platform_converge=""
     [ -n "$PLATFORM_HOOK" ] && [ -f "$PLATFORM_HOOK" ] || return 0
 
     # Called DIRECTLY, never as $(probe_platform): this publishes through
@@ -217,9 +235,9 @@ probe_platform() {
         [ -n "$errfile" ] && rm -f "$errfile"
         return 0
     fi
-    # One py call returns "state<TAB>detail"; guard-165 — the value goes
-    # through the environment and the source is single-quoted, never
-    # interpolated.
+    # One py call returns "state<TAB>detail<TAB>converge"; guard-165 — the value
+    # goes through the environment and the source is single-quoted, never
+    # interpolated. `converge` is read for `landed` only ().
     parsed=$(RAW="$raw" $PYLAUNCH -c '
 import json, os, sys
 raw = os.environ.get("RAW", "")
@@ -230,12 +248,15 @@ for cand in raw.splitlines():
 try:
     d = json.loads(line)
     st = str(d.get("state") or "").strip().lower()
-    if st not in ("absent", "ok", "failed", "pending", "unknown"):
+    if st not in ("absent", "ok", "failed", "pending", "landed", "unknown"):
         st = "unknown"
     detail = str(d.get("detail") or "")
+    conv = d.get("converge") if st == "landed" and isinstance(d.get("converge"), str) else ""
 except Exception:
-    st, detail = "unknown", "platform hook emitted no parseable verdict"
-sys.stdout.write(st + "\t" + detail.replace("\t", " ").replace("\n", " "))
+    st, detail, conv = "unknown", "platform hook emitted no parseable verdict", ""
+def one_line(s):
+    return s.replace("\t", " ").replace("\n", " ")
+sys.stdout.write(st + "\t" + one_line(detail) + "\t" + one_line(conv)[:500])
 ' 2>/dev/null) || parsed=""
 
     if [ -z "$parsed" ]; then
@@ -258,7 +279,12 @@ sys.stdout.write(st + "\t" + detail.replace("\t", " ").replace("\n", " "))
     fi
     [ -n "$errfile" ] && rm -f "$errfile"
     platform_state="${parsed%%$'\t'*}"
-    platform_detail="${parsed#*$'\t'}"
+    _rest="${parsed#*$'\t'}"
+    platform_detail="${_rest%%$'\t'*}"
+    case "$_rest" in
+        *$'\t'*) platform_converge="${_rest#*$'\t'}" ;;
+        *)       platform_converge="" ;;
+    esac
 }
 
 # Applies the platform verdict on top of a NON-failing CI verdict, then exits.
@@ -288,6 +314,27 @@ d["detail"] = ("platform build FAILED for this sha (" + ci + "): "
                + " -- the deploy pipeline is blocked; fix before closing the goal")
 print(json.dumps(d))'
             exit 1 ;;
+        landed)
+            # LANDED_NOT_LIVE (): not `ok` (the change is not served), not
+            # `failed` (nothing broke), and not the generic `unverified` (the read
+            # WORKED; re-running cannot change it). Exit 2 like deploy_skipped, the
+            # sibling that answers the same input condition (CI green, change not
+            # live): a caller that only tests for zero still never sees a pass.
+            # Values reach python through the environment (guard-165).
+            CI_JSON="$ci_json" PDETAIL="$platform_detail" PCONVERGE="$platform_converge" $PYLAUNCH -c '
+import json, os
+d = json.loads(os.environ["CI_JSON"])
+ci = "CI passed" if d.get("status") == "ok" else "this repo has no push CI"
+d["status"] = "landed_not_live"
+d["platform_state"] = "landed"
+d["detail"] = (ci + " and the change landed on its deploy branch, but it is NOT live: "
+               + os.environ.get("PDETAIL", "")
+               + " -- re-running this probe will not change that; do not report it as deployed")
+if os.environ.get("PCONVERGE"):
+    d["converge"] = os.environ["PCONVERGE"]
+print(json.dumps(d))'
+            echo "[deploy-verify] WARN: $REPO@${SHA:0:7}: the change landed but is NOT live (status landed_not_live, exit 2) - re-running will not change it" >&2
+            exit 2 ;;
         *)
             CI_JSON="$ci_json" PSTATE="$platform_state" PDETAIL="$platform_detail" $PYLAUNCH -c '
 import json, os

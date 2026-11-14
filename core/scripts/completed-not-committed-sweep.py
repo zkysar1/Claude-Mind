@@ -100,11 +100,13 @@ remedies — push the commit vs merge the pull request. stranded_no_pr is
 report-only (a branch with no PR may still be live work). Without --apply the
 whole sweep is report-only (dry run).
 
-The stranded lane also leaves a HELD DRAFT pull request alone while a COMPLETED
-Investigate under the same key names the pull request's current head sha, so the
-verdict stands until the head moves or the pull request closes instead of being
-re-derived by another Body every sweep (g-115-13847). "investigate_suppressed"
-in the report lists each one with the reason.
+The stranded lane also leaves an OPEN pull request alone, draft or not, while a
+COMPLETED Investigate under the same key names the pull request's current head
+sha and was filed against the same draft state, so the verdict stands until the
+head moves, the pull request closes, merges or changes draft state, or
+HELD_HEAD_LEASE_DAYS pass, instead of being re-derived by another Body every
+sweep (g-115-13847, g-115-14828). "investigate_suppressed" in the report lists
+each one with the reason.
 
 PURE CORE. `extract_commit_shas`, `is_code_deliverable`, `classify_goal`,
 `landed_shas`, and `classify_stranded` are pure (no git, no daemon, no forge) —
@@ -1938,6 +1940,16 @@ def build_goalid_status(goals, candidate_repos, now,
 
 STRANDED_SIGNAL_PREFIX = "investigate:stranded-unmerged-"
 
+# Days a COMPLETED stranded-unmerged Investigate keeps an open, unmoved pull
+# request out of the queue (). A lease without a release path disables
+# the detector for good (guard-3419): the evidence releases it when the head
+# moves, the pull request closes or merges, or its draft state changes, and the
+# age releases it when none of those happen and nobody acts on the verdict. Two
+# weeks: a deliberate hold is not re-judged weekly, and a neglected pull request
+# still comes back. Measured origin: a non-draft pull request was re-filed 7 hours
+# after its Investigate completed.
+HELD_HEAD_LEASE_DAYS = 14
+
 
 def _existing_investigate(goal_id, all_goals,
                           key_prefix="investigate:completed-not-committed-",
@@ -1974,32 +1986,62 @@ def _existing_investigate(goal_id, all_goals,
     return False
 
 
-def _completed_investigate_for_held_head(entry, all_goals):
+def _completed_investigate_for_held_head(entry, all_goals, now=None):
     """Id of a COMPLETED stranded-unmerged Investigate whose verdict still stands
-    for this entry's held draft pull request, else None (g-115-13847).
+    for this entry's open pull request, else None (g-115-13847, g-115-14828).
 
     `_existing_investigate` dedups only on an OPEN Investigate, so once a Body
-    completes one for a draft that is held on purpose, the next sweep files an
+    completes one for a pull request that stays open, the next sweep files an
     identical HIGH Investigate and a Body repeats a full work unit. Matching ANY
     status instead would silence the detector for that goal for good (guard-3419),
     so this is a lease keyed to the evidence the verdict was reached against: it
-    holds only while the pull request is an OPEN DRAFT and its CURRENT head sha is
-    named in the completed Investigate's description. A moved head, a pull request
-    that closed, merged or left draft, and a head the probe could not read all fall
+    holds only while the pull request is OPEN, its CURRENT head sha is named in the
+    completed Investigate's description, the pull request is in the draft state
+    that Investigate was filed against (the remedy forks on it), and the verdict is
+    younger than HELD_HEAD_LEASE_DAYS. A moved head, a pull request that closed,
+    merged, entered or left draft, a verdict past the bound or with no readable
+    completion time, and a head or draft state the probe could not read all fall
     through to a fresh filing. A description that pre-dates the recorded head still
     matches when that head was one of the goal's own stranded commits, which it
     names. Only `completed` counts: a skipped or expired Investigate reached no
-    verdict."""
+    verdict. Each candidate verdict is aged on its own, so a newer completed
+    Investigate keeps the lease past an older one that expired.
+
+    `now` is injectable for tests and defaults to the sweep's own clock."""
     pr = entry.get("pull_request") or {}
     head = pr.get("head_sha")
-    if not (pr.get("draft") is True and pr.get("state") == "OPEN" and head):
+    if not (pr.get("state") == "OPEN" and head):
         return None
+    draft = pr.get("draft")
+    if now is None:
+        now = dt.datetime.now()
     keys = signal_candidates(STRANDED_SIGNAL_PREFIX, entry["goal_id"],
                              entry.get("source") or "world")
     for g in all_goals:
-        if (g.get("origin_signal") in keys and g.get("status") == "completed"
-                and head in (g.get("description") or "")):
-            return g.get("id")
+        desc = g.get("description") or ""
+        if not (g.get("origin_signal") in keys and g.get("status") == "completed"
+                and head in desc):
+            continue
+        # The filing text is the only record of the draft state the verdict was
+        # reached against: _file_investigate writes "is still OPEN as a DRAFT" for
+        # a draft and "is still OPEN" for any other pull request. A pull request
+        # that left or entered draft since is a different situation with a
+        # different remedy, so it is judged again, and an unreadable draft state
+        # (None) equals neither mark. The round-trip tests pin this pair of
+        # strings against the real writer.
+        if ("is still OPEN as a DRAFT" in desc) != draft:
+            continue
+        completed_at = _parse_iso(g.get("completed_at"))
+        if completed_at is None:
+            # Its own branch, not folded into the bound below with `or`
+            # (guard-2024): a verdict whose age cannot be read cannot be shown to
+            # be inside the lease, so it never holds one.
+            continue
+        # Fractional days, not a floored .days count: a floor with a strict bound
+        # releases the lease a day late.
+        if (now - completed_at).total_seconds() > HELD_HEAD_LEASE_DAYS * 86400.0:
+            continue
+        return g.get("id")
     return None
 
 
@@ -2185,7 +2227,9 @@ def _file_investigate(entry):
                 f"{pr.get('age_hours')}h."
                 # : names the tip this finding was reached against, so
                 # _completed_investigate_for_held_head can tell an unchanged held
-                # draft from one that has moved since this Investigate completed.
+                # pull request from one that has moved since this Investigate
+                # completed. It also reads the "is still OPEN as a DRAFT" words
+                # written just above to tell a change of draft state ().
                 f"{' PR head sha: ' + pr['head_sha'] + '.' if pr.get('head_sha') else ''}"
                 f"{' ALSO stranded on: ' + ', '.join('#%s (%s, %s)' % (o['number'], o['state'], o['url']) for o in entry['other_pull_requests']) + ' — merging only the first leaves the rest of this goal invisible.' if entry.get('other_pull_requests') else ''}"
                 # States the OBSERVATION and stops. The old text asserted "the
@@ -2523,19 +2567,25 @@ def main():
                                      STRANDED_SIGNAL_PREFIX,
                                      source=entry.get("source") or "world"):
                 continue
-            # : a held draft whose tip a COMPLETED Investigate already
-            # judged is not re-filed; the report names why, so a quiet sweep is
+            # , : an open pull request whose tip a COMPLETED
+            # Investigate already judged is not re-filed while that verdict is
+            # inside its lease; the report names why, so a quiet sweep is
             # distinguishable from a blind one.
-            done = _completed_investigate_for_held_head(entry, all_goals)
+            done = _completed_investigate_for_held_head(entry, all_goals, now=now)
             if done:
                 pr = entry.get("pull_request") or {}
+                _held_draft = pr.get("draft") is True
                 investigate_suppressed.append({
                     "goal_id": entry["goal_id"],
                     "pull_request": pr.get("number"),
                     "head_sha": pr.get("head_sha"),
+                    "draft": _held_draft,
                     "completed_investigate": done,
-                    "reason": ("held draft pull request: its head is unchanged "
-                               "since a COMPLETED Investigate named it"),
+                    "reason": (("held draft pull request"
+                                if _held_draft else "open pull request")
+                               + ": its head is unchanged since a COMPLETED "
+                               "Investigate named it, inside its "
+                               f"{HELD_HEAD_LEASE_DAYS}-day lease"),
                 })
                 continue
             gid = _file_investigate(entry)
@@ -2638,8 +2688,9 @@ def main():
                   f"the default branch under the rewritten merge commit | "
                   f"off-default={e['shas_off_default']} | {e['title']}")
         for s in investigate_suppressed:
+            _what = "a held draft" if s["draft"] else "an open pull request"
             print(f"  [investigate_suppressed] {s['goal_id']}: PR "
-                  f"#{s['pull_request']} is a held draft whose head "
+                  f"#{s['pull_request']} is {_what} whose head "
                   f"{(s['head_sha'] or '')[:10]} is unchanged since "
                   f"{s['completed_investigate']} completed | not re-filed")
     else:

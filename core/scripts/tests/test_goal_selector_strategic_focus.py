@@ -398,7 +398,9 @@ def test_clause_ii_did_not_leak_into_the_scalar_boost(focus):
     focus({"strategic_focus": {"primary": LIVE_PRIMARY}})
     import inspect
     params = list(inspect.signature(gs.strategic_focus_boost).parameters)
-    assert params == ["asp_id", "completion_ratio"], (
+    # `tags` is the lane SCOPE (asp-NNN[tag:x], _focus_scope): which goals of a lane
+    # the directive covers. It is lane membership, not an exclusion class.
+    assert params == ["asp_id", "completion_ratio", "tags"], (
         f"boost signature changed to {params} -- if `recurring` was threaded in, "
         "clause (ii) has escaped the advisory and now moves the ranking")
     assert gs.strategic_focus_boost("asp-335", 0.5) > 0

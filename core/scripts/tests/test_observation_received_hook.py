@@ -202,7 +202,8 @@ def test_the_tracked_settings_declare_this_hook():
     # The runtime reads .zakcode/settings.json; Claude Code never does, so a Claude Code
     # session in this workspace never meets an event it does not know.
     hooks = json.loads(SETTINGS.read_text(encoding="utf-8"))["hooks"]
-    assert list(hooks) == ["ObservationReceived"]
+    # This event's declaration only: another event's hook (test_typed_stop_arm.py pins the
+    # OnSkillSelected one) is not this test's contract.
     commands = [h["command"] for entry in hooks["ObservationReceived"] for h in entry["hooks"]]
     assert commands == ["bash $CLAUDE_PROJECT_DIR/core/scripts/observation-received-hook.sh"]
     assert HOOK.is_file()

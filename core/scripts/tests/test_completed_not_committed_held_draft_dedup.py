@@ -1,4 +1,4 @@
-"""A held DRAFT pull request is not re-filed while its head is unchanged ().
+"""An open pull request is not re-filed while its head is unchanged (, ).
 
 completed-not-committed-sweep's stranded lane dedups on an OPEN Investigate only
 (`_existing_investigate`: pending / in-progress). When a Body completes that
@@ -12,13 +12,18 @@ while it was open; it was then concluded a false positive; the PR stayed an open
 draft; the next sweep would have re-filed it.
 
 The fix is a lease, not a permanent silence (guard-3419): a COMPLETED Investigate
-under the same key suppresses the re-filing only while the pull request is an
-OPEN DRAFT and its CURRENT head sha is named in that Investigate's description.
-These tests pin both halves: the suppression, and every condition that releases
-it. They drive the production path (probe record -> classify_stranded -> filing
--> dedup -> main) rather than hand-built entries alone, because the same sweep's
-entry["pull_request"] is rebuilt FIELD BY FIELD and a dropped field has made a
-whole fork inert in production twice (g-115-6295, g-306-304; guard-920).
+under the same key suppresses the re-filing only while the pull request is OPEN,
+its CURRENT head sha is named in that Investigate's description, the pull request
+is in the draft state that Investigate was filed against, and the verdict is
+younger than HELD_HEAD_LEASE_DAYS. g-115-13847 built it for held drafts;
+g-115-14828 extended it to every open pull request after one that was not a draft
+was re-filed about 7 hours after its Investigate completed (g-115-14624, then
+g-115-14741). These tests pin both halves: the suppression, and every condition
+that releases it. They drive the production path (probe record ->
+classify_stranded -> filing -> dedup -> main) rather than hand-built entries alone,
+because the same sweep's entry["pull_request"] is rebuilt FIELD BY FIELD and a
+dropped field has made a whole fork inert in production twice (g-115-6295,
+g-306-304; guard-920).
 """
 
 from __future__ import annotations
@@ -95,11 +100,29 @@ def _filed_body(entry, monkeypatch):
     return rt.bodies[0]
 
 
-def _as_goal(body, status, gid="g-115-9001"):
-    """Wrap a filed body as a stored goal carrying the given status."""
-    return {"id": gid, "status": status,
+def _ago(**delta):
+    """A naive ISO timestamp this long before the real clock, as the store writes."""
+    return (datetime.datetime.now() - datetime.timedelta(**delta)).isoformat(
+        timespec="seconds")
+
+
+def _as_goal(body, status, gid="g-115-9001", completed_at=None):
+    """Wrap a filed body as a stored goal carrying the given status. A completed
+    goal carries the completion time the store stamps (an hour old unless the
+    caller says otherwise): the lease ages a verdict off it."""
+    goal = {"id": gid, "status": status,
             "origin_signal": body["origin_signal"],
             "description": body["description"]}
+    if status == "completed":
+        goal["completed_at"] = completed_at or _ago(hours=1)
+    return goal
+
+
+def _non_draft_done(monkeypatch, completed_at=None):
+    """A completed Investigate that the REAL writer filed for a pull request that
+    is not a draft."""
+    return _as_goal(_filed_body(_entry(draft=False), monkeypatch), "completed",
+                    completed_at=completed_at)
 
 
 # ── the suppression, round trip through the real writer ─────────────────────
@@ -179,32 +202,158 @@ def test_the_committed_not_pushed_lane_does_not_suppress(monkeypatch):
     assert cnc._completed_investigate_for_held_head(_entry(), [other_lane]) is None
 
 
+# ── an open pull request that is not a draft is leased the same way () ─
+
+def test_the_writer_marks_a_draft_and_only_a_draft(monkeypatch):
+    """The lease reads the draft state a verdict was reached against off the filing
+    text, so both strings must be the real writer's."""
+    draft_body = _filed_body(_entry(), monkeypatch)
+    plain_body = _filed_body(_entry(draft=False), monkeypatch)
+    assert "is still OPEN as a DRAFT" in draft_body["description"]
+    assert "as a DRAFT" not in plain_body["description"]
+
+
+def test_completed_investigate_suppresses_an_unchanged_non_draft(monkeypatch):
+    done = _non_draft_done(monkeypatch)
+    assert cnc._completed_investigate_for_held_head(
+        _entry(draft=False), [done]) == "g-115-9001"
+
+
+def test_a_non_draft_with_a_moved_head_files_again(monkeypatch):
+    done = _non_draft_done(monkeypatch)
+    assert cnc._completed_investigate_for_held_head(
+        _entry(draft=False, head=MOVED_HEAD), [done]) is None
+
+
+def test_a_closed_or_merged_non_draft_files_again(monkeypatch):
+    done = _non_draft_done(monkeypatch)
+    for state in ("CLOSED", "MERGED"):
+        entry = _entry(draft=False)
+        entry["pull_request"]["state"] = state
+        assert cnc._completed_investigate_for_held_head(entry, [done]) is None, state
+
+
+def test_a_pull_request_that_entered_draft_is_judged_again(monkeypatch):
+    """The other direction of the left-draft pin above: the verdict was reached for
+    a pull request that was ready, and the author has since pulled it back."""
+    done = _non_draft_done(monkeypatch)
+    assert cnc._completed_investigate_for_held_head(_entry(), [done]) is None
+
+
+def test_an_unreadable_draft_state_is_not_suppressed(monkeypatch):
+    """Missing data never silences: with no draft state to compare, neither kind of
+    verdict can be shown to apply."""
+    for done in (_non_draft_done(monkeypatch),
+                 _as_goal(_filed_body(_entry(), monkeypatch), "completed")):
+        assert cnc._completed_investigate_for_held_head(
+            _entry(draft=None), [done]) is None
+
+
+def test_draft_state_survives_the_entry_classify_stranded_builds():
+    """The lease compares entry["pull_request"]["draft"] with the filing text. A
+    rebuild that dropped or coerced it would leave the whole lease inert in
+    production while hand-built entries stayed green (guard-920)."""
+    assert _entry(draft=True)["pull_request"]["draft"] is True
+    assert _entry(draft=False)["pull_request"]["draft"] is False
+
+
+# ── the age bound: a verdict is never permanent silence (guard-3419) ────────
+
+def test_a_verdict_inside_the_lease_holds_and_one_past_it_files_again(monkeypatch):
+    now = datetime.datetime(2026, 11, 20, 12, 0, 0)
+    lease = datetime.timedelta(days=cnc.HELD_HEAD_LEASE_DAYS)
+    body = _filed_body(_entry(draft=False), monkeypatch)
+    cases = (
+        (lease - datetime.timedelta(minutes=1), True),    # inside the bound
+        (lease + datetime.timedelta(minutes=1), False),   # just past it
+        # The floored-day band: .days reads the bound itself there, so a strict
+        # comparison on the floor would keep the lease half a day too long.
+        (lease + datetime.timedelta(hours=12), False),
+    )
+    for age, holds in cases:
+        done = _as_goal(body, "completed",
+                        completed_at=(now - age).isoformat(timespec="seconds"))
+        got = cnc._completed_investigate_for_held_head(
+            _entry(draft=False), [done], now=now)
+        assert (got == "g-115-9001") is holds, age
+
+
+def test_the_age_bound_applies_to_a_held_draft_too(monkeypatch):
+    now = datetime.datetime(2026, 11, 20, 12, 0, 0)
+    old = (now - datetime.timedelta(days=cnc.HELD_HEAD_LEASE_DAYS, hours=12)
+           ).isoformat(timespec="seconds")
+    done = _as_goal(_filed_body(_entry(), monkeypatch), "completed", completed_at=old)
+    assert cnc._completed_investigate_for_held_head(
+        _entry(), [done], now=now) is None
+
+
+def test_a_verdict_with_no_readable_completion_time_never_holds(monkeypatch):
+    """The undefined age has its own branch (guard-2024): it is neither inside the
+    lease nor past it, so it cannot hold one."""
+    body = _filed_body(_entry(draft=False), monkeypatch)
+    for bad in (None, "", "not-a-date", 12345, "absent"):
+        done = _as_goal(body, "completed")
+        if bad == "absent":
+            del done["completed_at"]
+        else:
+            done["completed_at"] = bad
+        assert cnc._completed_investigate_for_held_head(
+            _entry(draft=False), [done]) is None, bad
+
+
+def test_a_newer_completed_investigate_keeps_the_lease_past_an_expired_one(monkeypatch):
+    body = _filed_body(_entry(draft=False), monkeypatch)
+    old = _as_goal(body, "completed", gid="g-115-9001",
+                   completed_at=_ago(days=cnc.HELD_HEAD_LEASE_DAYS + 3))
+    new = _as_goal(body, "completed", gid="g-115-9002", completed_at=_ago(hours=2))
+    for order in ([old, new], [new, old]):
+        assert cnc._completed_investigate_for_held_head(
+            _entry(draft=False), order) == "g-115-9002"
+
+
 # ── an Investigate filed before the head was recorded ───────────────────────
 
-def _legacy_description(shas):
+def _legacy_description(shas, draft=True):
     """The shape the sweep wrote before this change: no 'PR head sha' sentence,
     only the goal's own stranded commits."""
     return (f"completed-not-committed-sweep tier 2 flagged {FLAGGED} "
             f"('privacy controls', source=world, completed 48.0h ago). "
             f"Commit(s) on a remote branch but NOT on the repository's default "
-            f"branch: {shas}. Pull request #539 ({PR_URL}) is still OPEN as a "
-            f"DRAFT after 54.0h. g-115-3471 stranded-on-unmerged-branch class.")
+            f"branch: {shas}. Pull request #539 ({PR_URL}) is still OPEN"
+            f"{' as a DRAFT' if draft else ''} after 54.0h. "
+            f"g-115-3471 stranded-on-unmerged-branch class.")
+
+
+def _legacy_goal(shas, draft=True):
+    """A completed Investigate of that older shape, as the store holds it."""
+    return {"id": "g-115-13533", "status": "completed",
+            "completed_at": _ago(hours=1),
+            "origin_signal": cnc.qualified_signal(
+                cnc.STRANDED_SIGNAL_PREFIX, FLAGGED, "world"),
+            "description": _legacy_description(shas, draft=draft)}
 
 
 def test_a_legacy_description_that_names_the_head_as_a_goal_commit_suppresses():
-    legacy = {"id": "g-115-13533", "status": "completed",
-              "origin_signal": cnc.qualified_signal(
-                  cnc.STRANDED_SIGNAL_PREFIX, FLAGGED, "world"),
-              "description": _legacy_description([HEAD])}
+    legacy = _legacy_goal([HEAD])
     assert cnc._completed_investigate_for_held_head(_entry(), [legacy]) == "g-115-13533"
 
 
 def test_a_legacy_description_that_does_not_name_the_head_files_again():
-    legacy = {"id": "g-115-13533", "status": "completed",
-              "origin_signal": cnc.qualified_signal(
-                  cnc.STRANDED_SIGNAL_PREFIX, FLAGGED, "world"),
-              "description": _legacy_description([GOAL_SHA])}
+    legacy = _legacy_goal([GOAL_SHA])
     assert cnc._completed_investigate_for_held_head(_entry(), [legacy]) is None
+
+
+def test_a_non_draft_legacy_description_that_names_the_head_suppresses():
+    legacy = _legacy_goal([HEAD], draft=False)
+    assert cnc._completed_investigate_for_held_head(
+        _entry(draft=False), [legacy]) == "g-115-13533"
+
+
+def test_a_non_draft_whose_completed_investigate_does_not_name_the_head_files_again():
+    """The same case as the draft one above: the verdict is about another tip."""
+    legacy = _legacy_goal([GOAL_SHA], draft=False)
+    assert cnc._completed_investigate_for_held_head(
+        _entry(draft=False), [legacy]) is None
 
 
 # ── the record shape carries the field everywhere (guard-920 / rb-5235) ─────
@@ -308,6 +457,7 @@ def test_main_does_not_refile_a_held_draft_after_its_investigate_completed(
     row = out["investigate_suppressed"][0]
     assert row["goal_id"] == FLAGGED and row["pull_request"] == 539
     assert row["head_sha"] == HEAD and row["completed_investigate"] == "g-115-9001"
+    assert row["draft"] is True
     assert "held draft" in row["reason"] and "COMPLETED" in row["reason"]
 
 
@@ -322,14 +472,51 @@ def test_main_files_again_once_the_head_moves(monkeypatch, capsys):
     assert f"PR head sha: {MOVED_HEAD}." in second.bodies[0]["description"]
 
 
-def test_main_files_again_for_a_non_draft(monkeypatch, capsys):
+def test_main_does_not_refile_an_open_non_draft_after_its_investigate_completed(
+        monkeypatch, capsys):
+    """The measured case (): the verdict was about seven hours old and
+    the pull request had never been a draft."""
     first = _CapturingRT()
     _run_main(monkeypatch, capsys, [], _pr_record(draft=False), first)
+    done = _as_goal(first.bodies[0], "completed", completed_at=_ago(hours=7))
+    second = _CapturingRT()
+    out = _run_main(monkeypatch, capsys, [done], _pr_record(draft=False), second)
+    assert out["stranded_count"] == 1
+    assert out["investigate_created"] == [] and second.bodies == []
+    assert len(out["investigate_suppressed"]) == 1
+    row = out["investigate_suppressed"][0]
+    assert row["goal_id"] == FLAGGED and row["pull_request"] == 539
+    assert row["head_sha"] == HEAD and row["completed_investigate"] == "g-115-9001"
+    assert row["draft"] is False
+    assert "open pull request" in row["reason"] and "COMPLETED" in row["reason"]
+    assert "held draft" not in row["reason"]
+    # The report says when the suppression ends, so a quiet sweep is not read as
+    # a permanent one.
+    assert f"{cnc.HELD_HEAD_LEASE_DAYS}-day lease" in row["reason"]
+
+
+def test_main_files_again_when_the_pull_request_leaves_draft(monkeypatch, capsys):
+    """A verdict about a held draft does not carry over to the same tip marked
+    ready: the remedy forks on the draft state."""
+    first = _CapturingRT()
+    _run_main(monkeypatch, capsys, [], _pr_record(draft=True), first)
     done = _as_goal(first.bodies[0], "completed")
     second = _CapturingRT()
     out = _run_main(monkeypatch, capsys, [done], _pr_record(draft=False), second)
     assert out["investigate_created"] == ["g-115-9999"]
     assert out["investigate_suppressed"] == []
+
+
+def test_main_files_again_once_the_lease_has_expired(monkeypatch, capsys):
+    for draft in (False, True):
+        first = _CapturingRT()
+        _run_main(monkeypatch, capsys, [], _pr_record(draft=draft), first)
+        done = _as_goal(first.bodies[0], "completed",
+                        completed_at=_ago(days=cnc.HELD_HEAD_LEASE_DAYS, hours=12))
+        second = _CapturingRT()
+        out = _run_main(monkeypatch, capsys, [done], _pr_record(draft=draft), second)
+        assert out["investigate_created"] == ["g-115-9999"], draft
+        assert out["investigate_suppressed"] == [], draft
 
 
 def test_main_still_dedups_on_an_open_investigate(monkeypatch, capsys):
@@ -355,5 +542,19 @@ def test_main_human_report_names_the_suppression(monkeypatch, capsys):
                      output="human")
     line = next(ln for ln in text.splitlines()
                 if ln.startswith("  [investigate_suppressed]"))
+    assert FLAGGED in line and "#539" in line and "a held draft" in line
+    assert HEAD[:10] in line and "g-115-9001" in line and "not re-filed" in line
+
+
+def test_main_human_report_names_an_open_non_draft_as_one(monkeypatch, capsys):
+    """The line must not call a pull request that is not a draft a held draft."""
+    first = _CapturingRT()
+    _run_main(monkeypatch, capsys, [], _pr_record(draft=False), first)
+    done = _as_goal(first.bodies[0], "completed")
+    text = _run_main(monkeypatch, capsys, [done], _pr_record(draft=False),
+                     _CapturingRT(), output="human")
+    line = next(ln for ln in text.splitlines()
+                if ln.startswith("  [investigate_suppressed]"))
+    assert "an open pull request" in line and "held draft" not in line
     assert FLAGGED in line and "#539" in line
     assert HEAD[:10] in line and "g-115-9001" in line and "not re-filed" in line

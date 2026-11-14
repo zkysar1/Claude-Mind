@@ -148,7 +148,7 @@ def daemon(tmp_path, monkeypatch):
         "agent-b": {"product": 1.5, "framework": 1.0},
         "agent-c": {"hygiene": 1.5}})
     # every bite reads the focus to order on: no focus unless a test names one, and no daemon
-    monkeypatch.setattr(groom, "focus_lanes", lambda: [])
+    monkeypatch.setattr(groom, "focus_directive", lambda: ([], {}))
 
     def install(asps):
         d = FakeDaemon(asps, tmp_path)
@@ -162,7 +162,18 @@ def daemon(tmp_path, monkeypatch):
     return install
 
 
+#: a valid necessity for the tests about caps, pressure and relief, which are not about it
+NEED = ("--necessity", "owner", "--cites", "msg-20261001-110000-agent-b-1")
+#: the line that necessity puts at the head of a promote's block
+NEED_LINE = "NECESSITY owner cites msg-20261001-110000-agent-b-1. "
+
+
 def verdict(*argv):
+    """A promote here names an owner necessity unless the test names its own: the tests that
+    are ABOUT the necessity test call groom.main directly."""
+    argv = list(argv)
+    if "promote" in argv and "--necessity" not in argv:
+        argv += NEED
     return groom.main(["verdict", *argv])
 
 
@@ -346,7 +357,7 @@ def _terminal(goal):
 def _focus(monkeypatch, lanes, cfg=RELIEF_CFG):
     """Pressured with relief configured, strategic_focus naming `lanes`, stand-in predicates."""
     _pressure(monkeypatch, dict(PRESSURED, cfg=cfg))
-    monkeypatch.setattr(groom, "focus_lanes", lambda: list(lanes))
+    monkeypatch.setattr(groom, "focus_directive", lambda: (list(lanes), {}))
     monkeypatch.setattr(groom.intake_pressure, "predicates", lambda: (_ready, _active, _terminal))
 
 
@@ -412,7 +423,7 @@ def test_a_closing_lane_promotes_its_closing_work_and_holds_the_rest(daemon, mon
 
 def test_a_high_candidate_never_asks_for_relief(daemon, monkeypatch):
     _focus(monkeypatch, ["asp-300"])
-    monkeypatch.setattr(groom, "focus_lanes", lambda: pytest.fail("a HIGH promote needs no relief"))
+    monkeypatch.setattr(groom, "focus_directive", lambda: pytest.fail("a HIGH promote needs no relief"))
     d = daemon([_lane(300, 2, pending=1, priority="HIGH")])
     assert [_promote("g-300-01"), _promote("g-300-02")] == [0, 0]
     assert _status(d, "g-300-02") == "pending"
@@ -423,7 +434,7 @@ def test_a_high_candidate_never_asks_for_relief(daemon, monkeypatch):
 def test_without_pressure_relief_is_never_asked_and_the_firings_cap_is_unchanged(
         daemon, monkeypatch, state):
     _pressure(monkeypatch, state)
-    monkeypatch.setattr(groom, "focus_lanes", lambda: pytest.fail("no pressure, no relief"))
+    monkeypatch.setattr(groom, "focus_directive", lambda: pytest.fail("no pressure, no relief"))
     daemon([_lane(300, 5, pending=1)])
     assert [_promote(f"g-300-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
 
@@ -535,7 +546,7 @@ def test_relief_that_cannot_be_computed_leaves_the_pressure_cap_in_force(
     def boom(*args, **kwargs):
         raise RuntimeError("daemon down")
 
-    monkeypatch.setattr(*((groom, "focus_lanes") if broken == "focus"
+    monkeypatch.setattr(*((groom, "focus_directive") if broken == "focus"
                           else (groom.intake_pressure, "predicates")), boom)
     d = daemon([_lane(300, 2, pending=1)])
     assert _promote("g-300-01") == groom.RC_CAP
@@ -835,7 +846,7 @@ def test_bite_puts_focus_lane_candidates_first_ahead_of_older_and_closer_owned_o
     """An oldest-first bite showed a focus lane's newer candidates to no groomer (a live bite
     held 0 of 20 while three focus lanes parked 93). The focus lane now sorts first, ahead of
     a closer affinity tier and of age; inside it, and for the rest, tier, age and id hold."""
-    monkeypatch.setattr(groom, "focus_lanes", lambda: ["asp-300"])
+    monkeypatch.setattr(groom, "focus_directive", lambda: (["asp-300"], {}))
     daemon([_pinned_backlog(), {"id": "asp-300", "status": "active", "goals": [
         _goal("g-300-01", work_class="research", created="2026-09-28"),   # role class tier
         _goal("g-300-02", intended_agent=AGENT, created="2026-09-29")]}])  # intent tier
@@ -848,13 +859,30 @@ def test_bite_puts_focus_lane_candidates_first_ahead_of_older_and_closer_owned_o
     assert out["focus_lanes"] == ["asp-300"]
 
 
+def test_a_scoped_focus_lane_leads_the_bite_with_its_covered_candidates_only(
+        daemon, capsys, monkeypatch):
+    """strategic_focus asp-NNN[tag:x] (owner 2026-11-13): an untagged candidate of the lane
+    loses the lead and takes its age place with everything else."""
+    monkeypatch.setattr(groom, "focus_directive",
+                        lambda: (["asp-300"], {"asp-300": {"one-body"}}))
+    daemon([_pinned_backlog(), {"id": "asp-300", "status": "active", "goals": [
+        _goal("g-300-01", intended_agent=AGENT, created="2026-09-29"),
+        _goal("g-300-02", intended_agent=AGENT, created="2026-09-30", tags=["one-body"])]}])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    ids = [r["goal_id"] for r in out["bite"]]
+    assert ids[0] == "g-300-02" and out["bite"][0]["focus_lane"] is True
+    assert ids[1:] == [f"g-200-{n:02d}" for n in range(1, 20)]   #  is not led
+    assert out["focus_scope"] == {"asp-300": ["one-body"]}
+
+
 def test_a_focus_that_cannot_be_read_leaves_the_oldest_first_bite(daemon, capsys, monkeypatch):
     """Fail open to the old order, never to no bite. This is also the control for the test
     above: without the focus, the same world's bite is twenty old rows and no focus row."""
     def boom():
         raise RuntimeError("daemon down")
 
-    monkeypatch.setattr(groom, "focus_lanes", boom)
+    monkeypatch.setattr(groom, "focus_directive", boom)
     daemon([_pinned_backlog(), {"id": "asp-300", "status": "active", "goals": [
         _goal("g-300-01", intended_agent=AGENT, created="2026-09-29")]}])
     assert groom.main(["bite", "--roster", ROSTER]) == 0
@@ -899,7 +927,7 @@ def test_the_focus_lane_still_leads_and_unread_leads_inside_it(daemon, capsys, m
     """The focus lane stays the first key (): a kept focus-lane row is offered
     before an unread row of another lane, because the lane is the owner's boost and a keep
     there can reopen when the lane's cap does. Inside the lane, unread leads."""
-    monkeypatch.setattr(groom, "focus_lanes", lambda: ["asp-300"])
+    monkeypatch.setattr(groom, "focus_directive", lambda: (["asp-300"], {}))
     daemon([{"id": "asp-200", "status": "active", "goals": [
                 _goal("g-200-01", intended_agent=AGENT, created="2026-08-01")]},      # unread, no lane
             {"id": "asp-300", "status": "active", "goals": [
@@ -1069,9 +1097,9 @@ def test_a_promote_writes_its_block_to_progress_note_and_leaves_outcome_note_alo
             gid, d.bodies[gid])
     assert "outcome_note" not in g1 and g2["outcome_note"] == "earlier finding"
     assert g1["progress_note"] == (
-        f"GROOM promote ({STAMP}, {AGENT}): real work\n[appended:groom-promote-g-200-01]")
+        f"GROOM promote ({STAMP}, {AGENT}): {NEED_LINE}real work\n[appended:groom-promote-g-200-01]")
     assert g2["progress_note"] == (
-        f"earlier progress\n\nGROOM promote ({STAMP}, {AGENT}): more work\n"
+        f"earlier progress\n\nGROOM promote ({STAMP}, {AGENT}): {NEED_LINE}more work\n"
         f"[appended:groom-promote-g-200-02]")
     assert groom._gfa().has_sentinel_line(g1["progress_note"], "[appended:groom-promote-g-200-01]")
     # a daemon that took the companion needs no second write
@@ -1131,7 +1159,7 @@ def test_a_daemon_that_ignores_the_companion_gets_the_block_in_a_second_write(da
     assert [c[0] for c in d.calls] == ["update", "append"]
     assert d.calls[1] == ("append", "g-200-01", "groom-promote-g-200-01")
     assert g["progress_note"] == (
-        f"GROOM promote ({STAMP}, {AGENT}): real work\n[appended:groom-promote-g-200-01]")
+        f"GROOM promote ({STAMP}, {AGENT}): {NEED_LINE}real work\n[appended:groom-promote-g-200-01]")
     assert "did not store the progress_note companion" in capsys.readouterr().err
     rows, _ = groom.read_ledger()
     assert "progress_note" not in rows[0]["evidence"]  # the row an older daemon cannot enrich
@@ -1147,7 +1175,7 @@ def test_a_failed_second_write_is_partial_and_the_warning_carries_the_retry(daem
     err = capsys.readouterr().err
     assert ("goal-field-append.sh --source world g-200-01 progress_note "
             "groom-promote-g-200-01 ") in err
-    assert f"GROOM promote ({STAMP}, {AGENT}): real work" in err
+    assert f"GROOM promote ({STAMP}, {AGENT}): {NEED_LINE}real work" in err
 
 
 def test_a_drain_on_an_older_daemon_reports_each_block_it_could_not_store(daemon, capsys):
@@ -1175,9 +1203,12 @@ def test_the_wrappers_exec_the_engine_and_pass_its_exit_code_through(tmp_path):
     led = run("groom-ledger.sh", "--verdict", "keep")
     assert led.returncode == 0, led.stderr
     assert json.loads(led.stdout)["matched"] == 1
-    for wrapper in ("groom-bite.sh", "groom-verdict.sh", "drain-candidates-to-pending.sh"):
+    for wrapper in ("groom-bite.sh", "groom-verdict.sh", "drain-candidates-to-pending.sh",
+                    "groom-demote.sh"):
         assert "usage: groom.py" in run(wrapper, "--help").stdout
     assert run("groom-verdict.sh", "--goal", "g-200-01").returncode == 2  # --verdict missing
+    assert "--evidence" in run("groom-demote.sh", "--help").stdout
+    assert run("groom-demote.sh").returncode == 2  # --goal missing
 
 
 # --- (d) the §9 kill-switch drain () -----------------------------------
@@ -1325,3 +1356,210 @@ def test_the_pointer_wins_the_cross_box_merge_only_because_it_is_newer():
     # pointer that does not out-date the peer loses and the move comes back
     unstamped = dict(POINTER, last_modified="2026-09-29T00:00:00")
     assert coordination_merge._merge_goal(unstamped, stale_peer)["status"] == "candidate"
+
+
+# --- the necessity test on a promote (owner 2026-11-13) -------------------------
+
+def _raw_promote(gid, *extra):
+    return groom.main(["verdict", "--goal", gid, "--verdict", "promote",
+                       "--evidence", "real work", *extra])
+
+
+def test_a_non_high_promote_that_names_no_necessity_is_refused_and_writes_nothing(daemon, capsys):
+    d = daemon(_five())
+    assert _raw_promote("g-200-01") == groom.RC_INVALID
+    err = capsys.readouterr().err
+    assert "nice-to-have" in err and all(k in err for k in groom.NECESSITY_CLASSES)
+    assert d.calls == [] and d.find("g-200-01")[1]["status"] == "candidate"
+    assert groom.read_ledger() == ([], 0)
+
+
+def test_a_high_promote_needs_no_necessity_class(daemon):
+    d = daemon(_five(priority="HIGH"))
+    assert _raw_promote("g-200-01") == 0
+    assert d.find("g-200-01")[1]["status"] == "pending"
+    assert "NECESSITY" not in d.find("g-200-01")[1]["progress_note"]
+
+
+def test_a_promote_carries_its_necessity_on_the_goal_and_on_its_ledger_row(daemon, capsys):
+    d = daemon(_five())
+    assert _raw_promote("g-200-01", "--necessity", "defect",
+                        "--cites", "rb-77,msg-20261001-110000-agent-b-1") == 0
+    line = "NECESSITY defect cites rb-77,msg-20261001-110000-agent-b-1"
+    assert json.loads(capsys.readouterr().out)["necessity"] == line
+    assert line in d.find("g-200-01")[1]["progress_note"]
+    rows, _ = groom.read_ledger()
+    assert rows[-1]["verdict"] == "promote" and line in rows[-1]["evidence"]["progress_note"]
+
+
+def test_a_blocker_promote_must_cite_a_live_open_goal(daemon):
+    world = _five()
+    world[0]["goals"].append(_goal("g-200-08", status="pending"))
+    world[0]["goals"].append(_goal("g-200-09", status="completed"))
+    d = daemon(world)
+    # a candidate, a finished goal and an unknown id are not work waiting on this one
+    for cite in ("g-200-02", "g-200-09", "g-999-01"):
+        assert _raw_promote("g-200-01", "--necessity", "blocker", "--cites", cite) == groom.RC_INVALID
+    assert d.find("g-200-01")[1]["status"] == "candidate"
+    assert _raw_promote("g-200-01", "--necessity", "blocker", "--cites", "g-200-08") == 0
+    assert d.find("g-200-01")[1]["status"] == "pending"
+
+
+def test_a_closing_promote_must_cite_a_live_aspiration(daemon):
+    world = _five() + [{"id": "asp-201", "status": "completed", "goals": []}]
+    d = daemon(world)
+    assert _raw_promote("g-200-01", "--necessity", "closing", "--cites", "asp-201") == groom.RC_INVALID
+    assert _raw_promote("g-200-01", "--necessity", "closing", "--cites", "asp-200") == 0
+    assert d.find("g-200-01")[1]["status"] == "pending"
+
+
+@pytest.mark.parametrize("cites", ["", "see the board", "g-200-01", "rb-1,nonsense"])
+def test_a_missing_malformed_or_self_cite_is_refused(daemon, cites):
+    d = daemon(_five())
+    assert _raw_promote("g-200-01", "--necessity", "owner", "--cites", cites) == groom.RC_INVALID
+    assert d.calls == []
+
+
+def test_an_unknown_necessity_class_is_an_argument_error(daemon):
+    daemon(_five())
+    with pytest.raises(SystemExit) as exc:
+        _raw_promote("g-200-01", "--necessity", "nice-to-have", "--cites", "rb-1")
+    assert exc.value.code == 2
+
+
+def test_necessity_flags_apply_only_to_promote(daemon):
+    d = daemon(_five())
+    assert groom.main(["verdict", "--goal", "g-200-01", "--verdict", "close-moot",
+                       "--evidence", "done elsewhere", "--necessity", "owner",
+                       "--cites", "rb-1"]) == groom.RC_INVALID
+    assert d.calls == []
+
+
+# --- demote: the one ledgered way back (owner 2026-11-13) -----------------------
+
+EXEMPT = frozenset({"unblock", "alert-email", "failing_test", "drift_detected",
+                    "user_directive", "user_directed", "decomposition", "insight_trigger"})
+
+
+@pytest.fixture
+def tier_on(monkeypatch):
+    monkeypatch.setattr(groom.intake_route, "load_config",
+                        lambda root: {"enabled": True, "exempt_origins": EXEMPT})
+
+
+def demote(*argv):
+    return groom.main(["demote", *argv])
+
+
+def _pending_world(**kw):
+    first = {"status": "pending", "origin_signal": "idea:polish", **kw}
+    return [{"id": "asp-200", "status": "active",
+             "goals": [_goal("g-200-01", **first),
+                       _goal("g-200-02", status="pending")]}]
+
+
+def test_a_demote_parks_a_pending_goal_and_ledgers_it(daemon, tier_on, capsys):
+    d = daemon(_pending_world())
+    assert demote("--goal", "g-200-01", "--evidence", "optional polish, no user waits on it") == 0
+    g = d.find("g-200-01")[1]
+    assert g["status"] == "candidate" and g["groom_touched_at"] == STAMP
+    assert "GROOM demote" in g["progress_note"] and "optional polish" in g["progress_note"]
+    assert "outcome_note" not in g  # an open goal never carries one ()
+    rows, _ = groom.read_ledger()
+    assert len(rows) == 1 and rows[0]["verdict"] == "demote" and rows[0]["agent"] == AGENT
+    assert rows[0]["evidence"]["from"] == "pending" and rows[0]["evidence"]["to"] == "candidate"
+    assert json.loads(capsys.readouterr().out)["aspiration_id"] == "asp-200"
+    # the bite then holds it as a just-judged goal, and the ledger reader can filter on it
+    assert groom.main(["ledger", "--verdict", "demote"]) == 0
+
+
+@pytest.mark.parametrize("kw, why", [
+    ({"priority": "HIGH"}, "HIGH"),
+    ({"recurring": True}, "recurring"),
+    ({"claimed_by": "agent-b"}, "claimed"),
+    ({"participants": ["agent", "user"]}, "owner"),
+    ({"hypothesis_id": "2026-10-01_x"}, "resolve goal"),
+    ({"origin_signal": "user_directive:keep it"}, "never parks"),
+    ({"origin_signal": "alert-email:inbox"}, "never parks"),
+])
+def test_a_demote_refuses_what_the_routing_gate_would_never_park(daemon, tier_on, capsys, kw, why):
+    d = daemon(_pending_world(**kw))
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_INVALID
+    assert why in capsys.readouterr().err
+    assert d.calls == [] and d.find("g-200-01")[1]["status"] == "pending"
+    assert groom.read_ledger() == ([], 0)
+
+
+def test_a_demote_refuses_a_goal_another_open_goal_waits_on(daemon, tier_on, capsys):
+    world = _pending_world()
+    world[0]["goals"].append(_goal("g-200-03", status="pending", blocked_by=["g-200-01"]))
+    d = daemon(world)
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_INVALID
+    assert "g-200-03" in capsys.readouterr().err
+    assert d.find("g-200-01")[1]["status"] == "pending"
+    # control: a FINISHED goal that once waited on it does not hold it
+    world[0]["goals"][-1]["status"] = "completed"
+    d = daemon(world)
+    assert demote("--goal", "g-200-01", "--evidence", "x") == 0
+
+
+def test_a_demote_of_a_goal_that_is_no_longer_pending_is_stale(daemon, tier_on):
+    d = daemon([{"id": "asp-200", "status": "active",
+                 "goals": [_goal("g-200-01", status="in-progress"), _goal("g-200-02")]}])
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_STALE
+    assert demote("--goal", "g-200-02", "--evidence", "x") == groom.RC_STALE  # already a candidate
+    assert d.calls == []
+
+
+def test_a_demote_needs_evidence_and_a_live_tier(daemon, monkeypatch):
+    d = daemon(_pending_world())
+    monkeypatch.setattr(groom.intake_route, "load_config",
+                        lambda root: {"enabled": False, "exempt_origins": EXEMPT})
+    assert demote("--goal", "g-200-01") == groom.RC_INVALID
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_INVALID  # tier off (I1)
+    assert d.calls == [] and d.find("g-200-01")[1]["status"] == "pending"
+
+
+def test_a_dry_run_demote_writes_nothing(daemon, tier_on):
+    d = daemon(_pending_world())
+    assert demote("--goal", "g-200-01", "--evidence", "x", "--dry-run") == 0
+    assert d.calls == [] and d.find("g-200-01")[1]["status"] == "pending"
+    assert groom.read_ledger() == ([], 0)
+
+
+def test_a_demote_row_never_spends_a_promote_budget():
+    rows = [{"verdict": "demote", "agent": AGENT, "ts": "2026-10-01T11:00:00"}]
+    assert groom.promotes_in_window(rows, AGENT, NOW - datetime.timedelta(hours=20)) == 0
+
+
+def _timeout_after(d, apply_first):
+    """update-goal that times out on the STATUS write, after (apply_first) or before the
+    store write; every other field writes normally."""
+    real = d.update_goal
+
+    def update(gid, field, value, source="world"):
+        if field != "status":
+            return real(gid, field, value, source)
+        if apply_first:
+            real(gid, field, value, source)
+        raise groom._rt.RtError("daemon transport failure: TimeoutError('timed out')")
+    return update
+
+
+def test_a_demote_whose_write_timed_out_after_it_landed_still_gets_its_row(daemon, tier_on,
+                                                                          monkeypatch):
+    d = daemon(_pending_world())
+    monkeypatch.setattr(groom._rt, "aspirations_update_goal", _timeout_after(d, True))
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_PARTIAL
+    g = d.find("g-200-01")[1]
+    assert g["status"] == "candidate" and g["groom_touched_at"] == STAMP
+    rows, _ = groom.read_ledger()
+    assert [(r["goal_id"], r["verdict"]) for r in rows] == [("g-200-01", "demote")]
+
+
+def test_a_demote_whose_write_never_landed_writes_no_row(daemon, tier_on, monkeypatch):
+    d = daemon(_pending_world())
+    monkeypatch.setattr(groom._rt, "aspirations_update_goal", _timeout_after(d, False))
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_ERROR
+    assert d.find("g-200-01")[1]["status"] == "pending"
+    assert groom.read_ledger() == ([], 0)

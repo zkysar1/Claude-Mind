@@ -14,6 +14,12 @@ and the branch tests need neither, so they run on every runner.
 
 The appliers are the seam, as in test_inbound_drain_engine.py: ``_apply_directive`` is replaced by
 a stub that records the record it was given and returns the verdict the test chooses.
+
+THE RECORD A PASS REWRITES (g-363-349, measured as g-363-277). ``_record_outcome`` writes a temp
+file, so a pass run as root made it ``0:0``, and the record the service account had queued, at 0600
+as the writer queues it, could no longer be read by that account. The last section of this file
+replays that with the same real uids, then a link planted where the temp name was and a platform
+with no ``os.fchown``; those two need no root. ``_apply_knowledge`` is the seam there.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -80,6 +87,18 @@ _CHILD = textwrap.dedent('''\
                                    max_records=0, tmp_age_min=60, spool_root=env.parent)
             out.update(ok=True, processed=res["processed"], unmoved=res["unmoved"],
                        entries=[[e["file"], e.get("unmoved")] for e in res["records"]])
+        elif op == "knowledge":
+            m._handles_provisioned = lambda: True
+            def knowledge(record, *, spool_root, retention_dir=None, report=None):
+                return m.PROCESSED, "applied by the stub"
+            m._apply_knowledge = knowledge
+            res = m._drain_records(env, apply=True, source="world", asp_id="asp-363",
+                                   max_records=0, tmp_age_min=60, spool_root=env.parent)
+            out.update(ok=True, processed=res["processed"], unmoved=res["unmoved"],
+                       errors=[e["outcome_error"] for e in res["records"] if e.get("outcome_error")])
+        elif op == "read":
+            out.update(ok=True, sizes={p.name: len(p.read_bytes())
+                                       for p in sorted((env / "processed").iterdir())})
     except OSError as exc:
         out.update(ok=False, errno=exc.errno, error=type(exc).__name__)
     out["applied"] = applied
@@ -459,3 +478,146 @@ def test_root_takes_the_owners_group_then_user_and_gives_them_back_in_the_other_
     lane = drain._lane(tmp_path, "processed")
     assert lane.is_dir()
     assert calls == [("setegid", 4343), ("seteuid", 4242), ("seteuid", 0), ("setegid", 7)]
+
+
+# --- the record a pass rewrites keeps its owner and its mode () ------------------
+
+posix_only = pytest.mark.skipif(not hasattr(os, "fchown"),
+                                reason="mode bits and descriptor calls are POSIX: nothing to show elsewhere")
+
+
+def queue_knowledge(env, *, owner=None, mode=0o600):
+    """A member's edit as the writer queues it: 0600 unless the test says otherwise."""
+    rec = env / "inbound" / "2026-11-13T09-00-01-know1.json"
+    rec.write_text(json.dumps({"kind": "knowledge", "handle": "h-replay", "op": "edit",
+                               "text": "replay text", "base": "",
+                               "queued_at": "2026-11-13T09:00:01+00:00"}), encoding="utf-8")
+    if owner is not None:
+        os.chown(rec, owner, owner)
+    os.chmod(rec, mode)
+    return rec
+
+
+def the_one_record_in(lane):
+    """The only record a lane holds, and its (uid, gid, mode)."""
+    (record,) = lane.iterdir()
+    st = os.lstat(record)
+    return record, (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode))
+
+
+def test_a_root_pass_hands_the_rewritten_record_back_to_the_account_that_queued_it(spool):
+    """The defect: the temp file is the pass's own, so a root pass left the record 0:0 and the
+    account that queued it, which owns the lane, could no longer read it (g-363-277)."""
+    env = make_env(spool, "env12")
+    queue_knowledge(env, owner=SERVICE_ID, mode=0o600)
+    out = run_as("knowledge", env, root=True)
+    assert out["ok"] and out["euid"] == 0, out
+    assert (out["processed"], out["unmoved"], out["errors"]) == (1, 0, []), out
+    record, who = the_one_record_in(env / "processed")
+    assert who == (SERVICE_ID, SERVICE_ID, 0o600)
+    assert json.loads(record.read_text(encoding="utf-8"))["outcome"]["result"] == "applied"
+    read = run_as("read", env, root=False)
+    assert read["ok"], f"the account that queued the record cannot read it after a root pass: {read}"
+    assert read["sizes"] == {record.name: record.stat().st_size}
+    assert os.listdir(env / "processing") == []
+
+
+def test_a_pass_that_is_not_root_rewrites_a_record_another_account_queued_and_keeps_its_mode(spool):
+    """A pass that is not root cannot give a file away, so the refusal is tolerated: the outcome
+    lands, the mode is kept, and the record belongs to the account that ran the pass, as before."""
+    env = make_env(spool, "env13")
+    queue_knowledge(env, owner=OTHER_ID, mode=0o644)
+    out = run_as("knowledge", env, root=False)
+    assert out["ok"] and out["euid"] == SERVICE_ID, out
+    assert (out["processed"], out["unmoved"], out["errors"]) == (1, 0, []), out
+    record, who = the_one_record_in(env / "processed")
+    assert who == (SERVICE_ID, SERVICE_ID, 0o644)
+    assert json.loads(record.read_text(encoding="utf-8"))["outcome"]["result"] == "applied"
+
+
+def a_claimed_record_and_a_victim(tmp_path, monkeypatch, *, queuer=None):
+    """A claimed record at 0777 (the queuer's choice, which a chmod through a link would copy),
+    a victim file at 0600, and a mkstemp that puts a link to the victim where the temp name was."""
+    claimed = tmp_path / "processing" / "rec.json"
+    claimed.parent.mkdir()
+    claimed.write_text("{}", encoding="utf-8")
+    if queuer is not None:
+        os.chown(claimed, queuer, queuer)
+    os.chmod(claimed, 0o777)
+    guarded = tmp_path / "guarded"
+    guarded.mkdir()
+    os.chmod(guarded, 0o700)
+    victim = guarded / "victim.txt"
+    victim.write_text("not the drain's to touch", encoding="utf-8")
+    os.chmod(victim, 0o600)
+    real = tempfile.mkstemp
+
+    def mkstemp_then_swap(*args, **kwargs):
+        fd, name = real(*args, **kwargs)
+        os.unlink(name)
+        os.symlink(victim, name)
+        return fd, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp_then_swap)
+    return claimed, victim
+
+
+@posix_only
+def test_a_link_planted_where_the_temp_file_was_is_not_followed(tmp_path, monkeypatch):
+    """Runs on every POSIX runner. A path-based chmod on the temp name follows a link put there
+    after mkstemp and changes the file it points at; the open descriptor cannot be redirected
+    (guard-7754). The link is what lands in the lane either way, so the proof is the victim's mode."""
+    claimed, victim = a_claimed_record_and_a_victim(tmp_path, monkeypatch)
+    drain._record_outcome(claimed, {"kind": "knowledge"}, {"result": "applied"})
+    assert os.path.islink(claimed), "the swap did not reach the lane, so this arm proves nothing"
+    assert stat.S_IMODE(os.lstat(victim).st_mode) == 0o600
+
+
+def test_a_root_pass_does_not_give_a_planted_links_target_to_the_account_that_queued_the_record(
+        service, tmp_path, monkeypatch):
+    """The sharper half, and the one the descriptor exists for now that the pass gives files away:
+    a chown by NAME would follow the link and hand a file root owns to the account that queued
+    the record (guard-7754). Needs a root runner, like the arms above that chown."""
+    claimed, victim = a_claimed_record_and_a_victim(tmp_path, monkeypatch, queuer=SERVICE_ID)
+    drain._record_outcome(claimed, {"kind": "knowledge"}, {"result": "applied"})
+    assert os.path.islink(claimed), "the swap did not reach the lane, so this arm proves nothing"
+    st = os.lstat(victim)
+    assert (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (0, 0, 0o600)
+
+
+@pytest.fixture
+def knowledge_env(tmp_path, monkeypatch):
+    env = tmp_path / "spool" / "env-under-test"
+    (env / "inbound").mkdir(parents=True)
+    monkeypatch.setattr(drain, "_handles_provisioned", lambda: True)
+    monkeypatch.setattr(drain, "_apply_knowledge",
+                        lambda record, **kw: (drain.PROCESSED, "applied by the stub"))
+    return env
+
+
+@posix_only
+def test_a_pass_keeps_the_mode_of_the_record_it_rewrites(knowledge_env):
+    """The half of the rewrite that was always there, on whoever runs the suite: the temp file is
+    made private, so a record queued at 0644 only keeps 0644 if the mode is put back."""
+    queue_knowledge(knowledge_env, mode=0o644)
+    res = run_pass(knowledge_env)
+    assert (res["claimed"], res["processed"], res["unmoved"]) == (1, 1, 0)
+    assert "outcome_error" not in res["records"][0], res["records"][0]
+    record, who = the_one_record_in(knowledge_env / "processed")
+    assert who[2] == 0o644
+    assert json.loads(record.read_text(encoding="utf-8"))["outcome"]["result"] == "applied"
+
+
+@posix_only
+def test_a_platform_with_no_fchown_copies_the_mode_by_path_and_the_pass_completes(knowledge_env, monkeypatch):
+    """Windows has neither call. Both are deleted from ``os`` here, as the replay did: the pass
+    must finish, with the outcome in the record, its mode kept and no outcome_error."""
+    monkeypatch.delattr(os, "fchown")
+    monkeypatch.delattr(os, "fchmod")
+    queue_knowledge(knowledge_env, mode=0o640)
+    res = run_pass(knowledge_env)
+    assert (res["claimed"], res["processed"], res["unmoved"]) == (1, 1, 0)
+    assert "outcome_error" not in res["records"][0], res["records"][0]
+    record, who = the_one_record_in(knowledge_env / "processed")
+    assert who[2] == 0o640
+    assert json.loads(record.read_text(encoding="utf-8"))["outcome"]["result"] == "applied"

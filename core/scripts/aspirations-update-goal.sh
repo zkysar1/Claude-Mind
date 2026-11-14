@@ -167,6 +167,17 @@ while [[ $# -gt 0 ]]; do
             # daemon lands both fields in ONE locked RMW (one S3 PUT instead
             # of the measured 2-call close ritual). Only valid with
             # <field>=status; refused otherwise below.
+            # A one-word --flag here is a flag swallowed as the note: on
+            # 2026-11-13 13:52:06Z (, a reducer box) `--outcome-note
+            # --value-stdin` stored the literal '--value-stdin' as the goal's
+            # whole outcome_note (guard-1047, guard-2460). Narrower than
+            # argv_strict_refuse_flaglike_value on purpose: that refuses any
+            # value starting with '-', which would refuse a prose note that
+            # opens with a '- ' bullet.
+            if [[ "${2-}" =~ ^--[A-Za-z][A-Za-z0-9-]*$ ]]; then
+                echo "Error: --outcome-note takes the note TEXT, but was given the flag '${2}'. The note would have been that literal word. Give the text itself, or a file with --outcome-note-file <path>; to append from stdin use goal-field-append.sh --source <s> <goal> outcome_note <marker> --value-stdin." >&2
+                exit 2
+            fi
             OUTCOME_NOTE="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --outcome-note-file)

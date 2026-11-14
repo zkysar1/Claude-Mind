@@ -225,6 +225,36 @@ def collect_context_zone() -> dict:
         return {}
 
 
+def collect_commons_lane() -> dict:
+    """The commons contribution lane (), read only, counts only.
+
+    `not-configured` is every world until its operator writes commons-lane.yaml, and then nothing else
+    runs: the lane module compiles its local screen on import. The ledger counts are the lane's own
+    status(); a key it does not report is omitted, not guessed. The tick block is the world's config
+    plus <agent>/session/commons-lane-tick-state.json (last run, last decision, last result).
+    """
+    if not WORLD_DIR or not (Path(WORLD_DIR) / "commons-lane.yaml").is_file():
+        return {"state": "not-configured"}
+    try:
+        import commons_lane as lane
+        cfg = lane.effective_config(WORLD_DIR)
+        st = lane.status(WORLD_DIR, cfg)
+    except Exception as exc:
+        return {"state": "unreadable", "error": type(exc).__name__}
+    keep = ("queued", "screened", "contributed", "duplicate", "refused", "refused_by_reason", "stale_rules",
+            "last_sweep", "dial", "dial_verdict")
+    tick = dict(cfg["tick"])
+    try:
+        path = Path(AGENT_DIR) / "session" / "commons-lane-tick-state.json" if AGENT_DIR else None
+        saved = json.loads(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
+    except Exception:
+        saved = {}
+    for key in ("last_run", "last_decision", "last_result", "consecutive_failures"):
+        if isinstance(saved, dict) and key in saved:
+            tick[key] = saved[key]
+    return {"state": "configured", **{k: st[k] for k in keep if k in st}, "tick": tick}
+
+
 # ---------------------------------------------------------------------------
 # Composite
 # ---------------------------------------------------------------------------
@@ -262,6 +292,7 @@ def build_status() -> dict:
             "used_pct": ctx.get("used_pct"),
             "pct_to_autocompact": ctx.get("pct_to_autocompact"),
         },
+        "commons_lane": collect_commons_lane(),
     }
 
 
@@ -325,6 +356,23 @@ def render_pretty(s: dict) -> str:
         )
     else:
         lines.append("Context zone:      unknown (no status-line snapshot yet)")
+
+    cl = s.get("commons_lane") or {}
+    if cl.get("state") == "unreadable":
+        lines.append(f"Commons lane:      unreadable ({cl.get('error')})")
+    elif cl.get("state") == "configured":      # a line only for a world that has opted in
+        t = cl.get("tick") or {}
+        if t.get("agent"):
+            tick = f"tick {t['agent']} every {t['every_minutes']}m, {'sending' if t['send'] else 'report-only'}"
+            res = t.get("last_result")
+            if isinstance(res, dict):
+                tick += f"; last {res.get('verdict')} {_fmt_age(_hours_since(res.get('at')))} ago"
+        else:
+            tick = "tick not armed"
+        lines.append(
+            f"Commons lane:      {cl.get('queued', 0)} queued ({cl.get('screened', 0)} screened, "
+            f"{cl.get('contributed', 0)} contributed, {cl.get('refused', 0)} refused); {tick}"
+        )
 
     lines.append("═══════════════════════════════════════════════")
     return "\n".join(lines)

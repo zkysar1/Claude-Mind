@@ -6,7 +6,7 @@ carries the full specification of each authorized caller — invariants, trigger
 conditions, incident traces, and the `stop-requested` writer count. Loaded on
 demand (`load-conventions.sh stop-signal-writers`).
 
-## `stop-requested` writers (3 scripts + 1 out-of-repo sidecar)
+## `stop-requested` writers (4 scripts + 1 out-of-repo sidecar)
 
 Whoever adds a writer must update this count in the same change — an
 authoritative-sounding count that has silently gone stale is worse than no
@@ -100,6 +100,40 @@ above (`zakcode.session.framework_stop`), and ADDRESSED rather than
 discretionary: no `run_stop_agent` configured = no signal, so a non-seed
 workspace is untouched. Rationale, the ruling it enacts, and grace sizing:
 `core/config/rationale/vessel-sidecar-stop-caller.md`.
+
+### 8. `typed-stop-arm.sh` (2026-11-14, g-374-2190)
+
+Invoked only by Zak-Code's `OnSkillSelected` hook, declared in `.zakcode/settings.json`
+(a file Claude Code never reads) and run before the selected skill's page is delivered.
+Authorized to write `stop-target-mode` ("assistant") then set `stop-requested` when a
+person's typed `/stop` reaches the RUNNING runner session of the agent: `data.skill` is
+`stop` and `data.source` is `command`. `tool` is the model's own choice and `harness` the
+loop's; neither arms anything. A served run's ending is such a command: the platform
+queues `/stop <agent>` into the say inbox and the mind reads it as typed. This is the
+`/stop` skill's own first act moved into code (guard-399): the model had to elect to do
+it, and in the one run read line by line it did not.
+
+ADDRESSED, like the sidecar above. The payload carries no arguments, so a bare `/stop`
+(the skill refuses it) or one naming another agent cannot be told from the platform's
+ending line. The hook therefore arms only in a served process whose environment carries
+that line, `ZAKCODE_RUN_STOP_MESSAGE="/stop <agent>"` (Zak-Code ADR-0264; the vessel
+provisioning writes it into the service's EnvironmentFile), and only for the agent it
+names. A workspace with no ending line is untouched.
+
+Same two-write shape, order and revert-on-failure as the siblings above, and idempotent:
+a signal already armed is left alone, so the skill's Step 1 (it rewrites the mode before
+its guard, so a `--reader` flag still lands) and its chain into the loop run as before.
+The trigger is a person's command, so guard-158's ban on budget, count and time triggers
+is untouched. The decision is script-gated in `core/scripts/typed_stop_arm.py::decide`
+(pure, fully branch-tested). It refuses, with a reason, a workspace with no ending line or
+one naming another agent, a worker Body, an observer session, a session id it cannot read,
+an agent that is not RUNNING, and a stop already in progress or armed; every unreadable
+fact reads as refuse. Each typed `/stop` leaves one
+line in `agents/<agent>/session/typed-stop-arm.log`. The payload carries no arguments, so
+the mode written is the default and the skill rewrites it: `stop-target-mode`'s mtime, the
+anchor `_session_telemetry` reads, is then the skill's write, and this hook's own time is
+the log line's. Mechanism, limits and the measurement:
+`core/config/rationale/typed-stop-arming.md`.
 
 ## `agent-state` writers (2 scripts + 1 out-of-repo recipe, outside /start and /stop)
 

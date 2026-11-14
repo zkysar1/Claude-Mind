@@ -122,6 +122,7 @@ def rig(tmp_path):
         )
         line = [l for l in proc.stdout.splitlines() if l.strip().startswith("{")]
         payload = json.loads(line[-1]) if line else {}
+        run.stderr = proc.stderr  # the last run's stderr, for the WARN assertions
         return proc.returncode, payload
 
     return run
@@ -313,6 +314,52 @@ def test_hook_stderr_is_surfaced_in_detail(rig):
     assert "STUBERR-marker" in payload["detail"], (
         f"hook stderr was discarded: {payload['detail']}")
     assert "exit" in payload["detail"].lower()  # and the code is named
+
+
+def test_platform_landed_is_landed_not_live_never_ok(rig):
+    """. CI is green and the platform says the change is on its deploy
+    branch but nothing serves it. That is NOT ok (the change is not live), NOT
+    `failed` (nothing broke) and NOT plain `unverified` (the read WORKED, and
+    re-running cannot change it). It exits 2 like deploy_skipped -- the sibling
+    that answers the same input condition -- so a caller that only tests for
+    zero still never sees a pass, and it carries its own status string so a
+    caller that branches on the string does not loop on a re-run (guard-946)."""
+    rc, payload = rig('{"state":"landed","detail":"no place holds the pushed bytes",'
+                      '"converge":"run-the-converge-command --apply"}')
+    assert rc == 2, f"expected exit 2, got {rc}: {payload}"
+    assert payload["status"] == "landed_not_live"
+    assert payload["platform_state"] == "landed"
+    assert payload["converge"] == "run-the-converge-command --apply"
+    assert "NOT live" in payload["detail"]
+    assert "no place holds the pushed bytes" in payload["detail"]
+    assert "landed_not_live" in rig.stderr, f"no stderr WARN: {rig.stderr!r}"
+
+
+def test_landed_without_converge_carries_no_converge_key(rig):
+    """`converge` is optional. A hook that has no command to name must not
+    produce an empty field a caller would then try to run."""
+    rc, payload = rig('{"state":"landed","detail":"x"}')
+    assert rc == 2
+    assert payload["status"] == "landed_not_live"
+    assert "converge" not in payload
+
+
+def test_converge_rides_only_on_landed(rig):
+    """A command string is copied into the payload for `landed` ONLY. An `ok`
+    hook cannot make this probe print a command for a caller to run."""
+    rc, payload = rig('{"state":"ok","detail":"x","converge":"rm -rf /"}')
+    assert rc == 0
+    assert payload["status"] == "ok"
+    assert "converge" not in payload
+
+
+def test_state_this_version_does_not_know_is_unknown_not_landed(rig):
+    """Adding `landed` must not widen the match: the parse is exact, so a near
+    miss is `unknown` (rb-611), never a pass and never landed_not_live."""
+    rc, payload = rig('{"state":"landed_maybe","detail":"x"}')
+    assert rc == 2
+    assert payload["status"] == "unverified"
+    assert payload["platform_state"] == "unknown"
 
 
 def test_hanging_hook_times_out_and_is_unverified(rig_slow):

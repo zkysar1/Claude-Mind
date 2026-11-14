@@ -44,8 +44,8 @@ checked, the command the break fell inside is dropped (it cannot run), and the v
 carries `partial_parse`.
 
 KNOWN LIMITS (stated so a green run is not read as total coverage): a delete typed inside
-an interpreter program (shutil.rmtree, a cloud SDK call), `find -delete`, `git clean`,
-`xargs rm`, a script that deletes internally, a program fed to a shell by here-string or
+an interpreter program (shutil.rmtree, a cloud SDK call), find -delete, git clean,
+xargs rm, a script that deletes internally, a program fed to a shell by here-string or
 pipe (only a heredoc body is read as code), a variable the gate cannot resolve at the
 START of a path, a `cd` through a variable, and the race between this check and the delete
 itself. The archive's own durability (no retention clock, outside the sync root) is a
