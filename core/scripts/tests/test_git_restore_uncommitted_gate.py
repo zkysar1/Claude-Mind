@@ -165,7 +165,7 @@ def test_fires_via_git_C_with_relative_path(repo):
 
 
 def test_fires_on_whole_tree_pathspec(repo):
-    """`git checkout -- .` is the maximally destructive form."""
+    """'git checkout -- .' is the maximally destructive form."""
     proc = _run(f"cd {_sh(repo)} && git checkout -- .")
     assert _fired(proc)
 

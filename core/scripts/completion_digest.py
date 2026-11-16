@@ -78,6 +78,25 @@ except Exception as _exc:  # noqa: BLE001
 
     _OWNER_DECIDED_LOADED = False
 
+# The owner-reply pointer (): the SAME predicate the 72h escalation digest and the
+# pending-question reader use. On 2026-11-09 this digest listed three questions again 11 h
+# after the owner had answered them by email; a goal or question whose owner reply is
+# already filed as a directive is now LEFT OFF (counted, one line says how many), never
+# closed (guard-5063). GUARDED and announced like the park import above, failing toward
+# LISTING: a dead predicate costs one extra ask, never the report.
+try:
+    from gates.owner_reply_filed import owner_reply_ref  # noqa: E402
+    _OWNER_REPLY_LOADED = True
+except Exception as _exc:  # noqa: BLE001
+    sys.stderr.write(
+        "completion-digest: could not import gates.owner_reply_filed (%s) — "
+        "fail-open, goals with a filed owner reply will be LISTED\n" % (_exc,))
+
+    def owner_reply_ref(goal):  # type: ignore[misc]
+        return None
+
+    _OWNER_REPLY_LOADED = False
+
 TERMINAL = {"completed", "skipped", "expired", "archived", "retired"}
 BATCH_CLOSE_MIN = 30  # >= this many closes by one session inside ~10 min = a batch close
 
@@ -440,6 +459,7 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
     # ---- needs you ----------------------------------------------------------
     pred = load_population_predicate()
     needs = []
+    replied = []  # goals left off because the owner's reply is already filed ()
     seen = set()
     if pred:
         sources = [("world", asp_path)] + [(f.parent.name, f) for f in agent_files]
@@ -454,6 +474,10 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
                 if not gid or gid in seen or pqg.is_question_goal(g):
                     continue
                 seen.add(gid)
+                reply_ref = owner_reply_ref(g)
+                if reply_ref:
+                    replied.append({"id": gid, "ref": reply_ref})
+                    continue
                 created = _ts(g.get("created_at") or g.get("created"))
                 needs.append({"id": gid, "title": g.get("title") or "", "asp": c.get("aspiration_id"),
                               "scope": (g.get("user_leg_scope") or "").strip(),
@@ -471,6 +495,10 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             if (dr.lower().startswith("human_blocked") and g.get("id") not in seen
                     and not pqg.is_question_goal(g)):
                 seen.add(g.get("id"))
+                reply_ref = owner_reply_ref(g)
+                if reply_ref:
+                    replied.append({"id": g.get("id"), "ref": reply_ref})
+                    continue
                 created = _ts(g.get("created_at") or g.get("created"))
                 # An owner-decided park is STILL LISTED — this report is the
                 # status summary the owner asked for, not an unsolicited nag, and
@@ -507,6 +535,7 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
     # agent-completion-report already forbids at its step 10 (720 real board messages
     # reported as 0).
     pqs = []
+    pqs_replied = []  # questions left off because the owner's reply is already filed ()
     pqs_read_ok = False
     r = _bash(str(HERE / "pending-questions-read.sh"), "--all-agents", timeout=90)
     if r and r.returncode == 0 and r.stdout.strip():
@@ -514,6 +543,13 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             rows = json.loads(r.stdout)
             for q in rows:
                 if str(q.get("status", "")).lower() != "pending":
+                    continue
+                if q.get("owner_reply_filed"):
+                    # The reader (_pending_question_goal.entry_from_goal) set this from the
+                    # goal's pointer note. The question stays pending and the census still
+                    # sees it; only THIS owner-facing list stops asking it again.
+                    pqs_replied.append({"id": q.get("id"), "agent": q.get("agent") or "",
+                                        "ref": q.get("owner_reply_filed")})
                     continue
                 d = _ts(q.get("date") or q.get("created"))
                 pqs.append({"id": q.get("id"), "agent": q.get("agent") or "", "age_h": _hours(d, now),
@@ -688,6 +724,12 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
             # Degraded-mode visibility, not a renderer input: presence in the
             # structured output is what makes a dead exemption auditable.
             "owner_decided_predicate_loaded": _OWNER_DECIDED_LOADED,
+            # Goals and questions left off because the owner's reply is already filed
+            # (), with the directive id each one points at: the audit trail
+            # behind the one "Left off this list" line, which gives only a count. The
+            # flag is the same degraded-mode signal as the park flag above.
+            "needs_replied": replied, "pqs_replied": pqs_replied,
+            "owner_reply_predicate_loaded": _OWNER_REPLY_LOADED,
             # ...and the four fail-to-empty reads that had no flag until .
             # `pqs_read_ok` IS a renderer input (it gates the affirmative all-clear);
             # the other three are auditability, same as the predicate flag above.
@@ -824,6 +866,23 @@ def _grant_view(data: dict, max_items: int) -> dict:
             "rest": "grant-use.sh report" + (f" --since {since}" if since else "")}
 
 
+def _left_off_line(data: dict) -> str:
+    """The one line for goals and questions left off because the owner's reply is filed ().
+
+    COUNT AND DIRECTIVE IDS ONLY, in both renderers: naming the items again would be listing
+    them, and their ids are in `needs_replied` / `pqs_replied` of the JSON. Empty when
+    nothing was left off. It offers no reply-to-close: the items stay open and an agent
+    closes them (guard-5063).
+    """
+    items = list(data.get("needs_replied") or []) + list(data.get("pqs_replied") or [])
+    if not items:
+        return ""
+    refs = sorted({str(x["ref"]) for x in items if x.get("ref")})
+    return ("Left off this list: %d item(s) your reply is already filed against (directive %s). "
+            "They stay open, and an agent will write back if anything about them is unclear."
+            % (len(items), ", ".join(refs)))
+
+
 def render(data: dict, *, agent: str, since: datetime | None, now: datetime, notes: str, max_items: int) -> str:
     L = []
     win_h = _hours(since, now) if since else None
@@ -925,6 +984,9 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
                 L.append(f"  default taken: {_clip(q['default_action'], 160)}")
         if len(pqs) > max_items:
             L.append(f"- … +{len(pqs) - max_items} more (`/open-questions`)")
+    if _left_off_line(data):
+        L.append("")
+        L.append(_left_off_line(data))
     L.append("")
 
     # ---- blocked
@@ -1263,6 +1325,8 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
         inner += ('<p style="margin:14px 0 0;font-size:13px;color:#b26a00">⚠ The fleet '
                   'pending-questions read FAILED; any open questions are NOT listed above and '
                   'their count is <b>UNKNOWN</b>, not zero.</p>')
+    if _left_off_line(data):
+        inner += f'<p style="margin:14px 0 0;font-size:12px;color:#666">{_e(_left_off_line(data))}</p>'
     out.append(_card(f"Needs you ({len(needs)} goals, {len(pqs) if _pq_ok else '?'} questions)", inner, "#fd7e14", "#fffaf5"))
 
     # ---- Blocked

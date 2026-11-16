@@ -141,4 +141,8 @@ export MIND_AGENT="$AGENT"
 # restores the reducer's checkpoint. (This comment read "Inert today" while the
 # guard still refused every body.)
 export MIND_SID="$SID"
+# Loop profile (): a game-character Mind is restored onto Skill(character-loop), never the
+# fleet loop. One reader, fleet on any error; same hand-off as stop-hook.sh. Contract:
+# core/config/conventions/character-loop.md.
+export LOOP_PROFILE="$(bash "$CORE_ROOT/scripts/loop-profile-get.sh" "$(agent_dir "$AGENT")" 2>/dev/null || echo fleet)"
 exec python3 "$CORE_ROOT/scripts/postcompact-restore.py"

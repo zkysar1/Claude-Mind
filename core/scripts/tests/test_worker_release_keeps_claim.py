@@ -183,11 +183,11 @@ def test_a_non_worker_release_still_clears_a_claim_it_does_not_hold(role):
 @pytest.mark.parametrize("claimed_by,claimed_by_sid,sid", [
     ("alpha", None, WORKER_SID),   # a same-agent claim with no sid could be this worker's own
     ("alpha", HOLDER_SID, ""),     # a worker that sends no sid cannot be told from the holder
-    (None, None, WORKER_SID),      # an unclaimed goal has no holder to protect
-], ids=["claim-without-sid", "caller-without-sid", "unclaimed"])
+], ids=["claim-without-sid", "caller-without-sid"])
 def test_worker_release_without_the_evidence_still_releases(claimed_by, claimed_by_sid, sid):
-    # Absent evidence keeps the old behaviour, in each of the three cases the
-    # endpoint's docstring names: the release runs as it always has.
+    # Absent evidence keeps the old behaviour, in each of the two cases the
+    # endpoint's docstring names: the release runs as it always has. An
+    # unclaimed goal is no longer one of them (, the test below).
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd), claimed_by=claimed_by, claimed_by_sid=claimed_by_sid)
         with DaemonFixture(world, agent="alpha") as df:
@@ -195,6 +195,22 @@ def test_worker_release_without_the_evidence_still_releases(claimed_by, claimed_
         assert code == 200, resp
         assert "released" not in resp, resp
         assert "claimed_by" not in _goal(world)
+
+
+def test_worker_release_of_an_unclaimed_goal_writes_nothing():
+    # : a goal nobody holds has nothing to release. Running the
+    # release anyway wrote a release_negatives row and set role_release_at,
+    # which held the goal out of worker hoists for 24 h.
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by=None, claimed_by_sid=None)
+        with DaemonFixture(world, agent="alpha") as df:
+            before = (world / "aspirations.jsonl").read_bytes()
+            code, resp = _release(df.port, sid=WORKER_SID, role="worker")
+            after = (world / "aspirations.jsonl").read_bytes()
+        assert code == 200, resp
+        assert resp.get("released") is False, resp
+        assert any("SKIPPED" in w for w in resp.get("warnings") or []), resp
+        assert after == before, "a release of an unclaimed goal must not write the store"
 
 
 # ── wrapper ──────────────────────────────────────────────────────────────────

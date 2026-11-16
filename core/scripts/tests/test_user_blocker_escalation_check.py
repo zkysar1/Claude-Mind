@@ -476,10 +476,12 @@ def test_human_blocked_defer_without_user_joins_the_population(tmp_path):
     # guarded import succeeded, so the exemption is live rather than degraded-open.
     # Asserted by exact dict on purpose — a silently DROPPED loaded-flag is how a
     # degraded sweep passes for a stranger reading only the counts.
+    # `owner_reply_predicate_loaded` joined it with  (the owner-reply pointer).
     assert out["population"] == {"user_participant": 0, "human_blocked_defer": 1,
                                  "human_blocked_only": 1,
                                  "human_blocked_predicate_loaded": True,
-                                 "owner_decided_predicate_loaded": True}
+                                 "owner_decided_predicate_loaded": True,
+                                 "owner_reply_predicate_loaded": True}
     assert out["scanned"] == 1 and out["all_clear"] is False
 
 

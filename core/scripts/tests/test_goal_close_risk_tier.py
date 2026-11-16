@@ -830,11 +830,12 @@ def test_do_verify_runs_the_close_review_gate_AFTER_closure_evidence():
         assert len(hits) == 1, hits
         return hits[0]
 
-    evidence = _at(lambda s: s == 'if [[ "$GOAL_STATUS" == "completed" && -f '
+    evidence = _at(lambda s: s == 'if [[ ( "$GOAL_STATUS" == "completed" || '
+                                  '"$GOAL_STATUS" == "skipped" ) && -f '
                                   '"$SCRIPT_DIR/closure-evidence-gate.py" ]]; then')
     review = _at(lambda s: s == _BLOCK_HEAD)
     # The intent marker's own guard line occurs twice in the file; its comment once.
-    intent = _at(lambda s: s.startswith("# g-284-06 Step 0: Ordered-write intent marker"))
+    intent = _at(lambda s: s.startswith("#") and "Step 0: Ordered-write intent marker" in s)
     assert evidence < review < intent, (evidence, review, intent)
 
 

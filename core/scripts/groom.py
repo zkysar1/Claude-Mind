@@ -5,7 +5,8 @@ Implements world/conventions/goal-intake-management.md §5-6 (BINDING) and the �
 kill switch. Four subcommands, each fronted by a thin wrapper:
 
   bite     groom-bite.sh     the <= groom_bite candidates this agent owns, focus
-                             lanes first, then unread before kept, then oldest
+                             lanes first, then unread before kept, then oldest;
+                             repeat-detected owners lead (g-115-12442, below)
   verdict  groom-verdict.sh  ONE ledgered verdict on ONE candidate
   ledger   groom-ledger.sh   read / sample the §5 verdict ledger (oversight, I4)
   drain    drain-candidates-to-pending.sh
@@ -56,6 +57,20 @@ newer candidates to no groomer while hundreds of older ones queued ahead of them
 focus lane's candidates first, then tier, age and id as before, pressured or not.
 Each row says whether it is a focus-lane row and the bite names the lanes it read.
 A focus that cannot be read leaves the old order, with one stderr line.
+
+REPEAT-DETECTED OWNERS (g-115-12442). The selector's owned-redetection floor hoists an
+owner goal that >= min_agents DISTINCT agents re-detected within window_days (recheck
+markers in its progress_note, recheck_marker.lift_for), but it reads PENDING goals only, so
+an owner at `candidate` met no reader: on 2026-11-14, 13 of 2,659 candidates met the lift,
+none inside any groomer's first 20 rows, and a promote of one was refused by the pressure
+cap. Two gates held them, so this engine opens both. The bite LEADS with them (at most
+groom_bite rows, most agents first, added to the old bite and displacing none of it; a row
+carries recheck_lift), and while pressured a non-HIGH promote of one passes the
+intake-pressure cap as a relieved focus-lane candidate does (the row carries lift_relief;
+the promote names it in its note and its budget). Still required: a non-HIGH promote's
+--necessity and --cites, and the firing's own cap. The knobs are the selector's own
+(owned_redetection in aspirations.yaml); a config that cannot be read switches the lane and
+its relief off with one stderr line, so the pressure cap stays in force.
 
 UNREAD BEFORE KEPT IN THE BITE (g-353-13514). A keep leaves the goal a candidate, and the sweeps
 run every 24 h, so every goal a groomer kept had left the 20 h touch fence by its next claim and
@@ -141,6 +156,7 @@ from gates import candidate_transition as ct  # noqa: E402
 from gates import intake_route  # noqa: E402
 import intake_pressure  # noqa: E402
 import _focus_scope  # noqa: E402  (a scoped focus lane relieves only its covered goals)
+import recheck_marker as rm  # noqa: E402  (the repeat-detection predicate the selector's floor reads)
 
 RC_OK, RC_ERROR, RC_STALE, RC_CAP, RC_INVALID, RC_PARTIAL = 0, 1, 4, 5, 6, 7
 
@@ -174,6 +190,14 @@ DEMOTE_FROM = "pending"
 SPEC_DEFAULTS = {"groom_bite": 20, "promote_cap_per_firing": 3,
                  "touch_stale_hours": 20, "promote_window_hours": 20}
 CONFIG_PATH = SCRIPT_DIR.parent / "config" / "aspirations.yaml"
+#: the selector's own owned-redetection knobs (aspirations.yaml owned_redetection): what counts
+#: as a repeat-detection is decided once. test_goal_selector_owned_redetection pins this equal
+#: to the selector's _OWNED_REDETECTION_DEFAULTS.
+OWNED_REDETECTION_DEFAULTS = {"enabled": True, "min_agents": rm.DEFAULT_MIN_AGENTS,
+                              "window_days": rm.DEFAULT_WINDOW_DAYS}
+#: the `kind` of the relief candidate_relief returns for a repeat-detected owner (a focus-lane
+#: verdict's kind is "closing" or "open")
+LIFT_RELIEF = "owned_redetection"
 #: §4 starvation fail-safe rows, §9 kill-switch drain rows and the priority-raise
 #: rows (a HIGH priority write on a candidate, ) are not grooming
 #: promotes, so none spends a groomer's cap. Separate stamps, not one: metric (e)
@@ -407,14 +431,59 @@ def relief_verdicts(asps, pressure, now, lanes=None):
         return {}
 
 
+def owned_redetection_knobs():
+    """The selector's owned_redetection knobs, read through its own overlay and coerced as its
+    loader coerces them (goal-selector.load_owned_redetection_config), so the bite, the promote
+    door and the floor agree on what a repeat-detection is. An absent block runs on the defaults,
+    as the selector's does. A config that cannot be read switches the lane and its relief OFF and
+    says so: the selector's loader fails open to its floor, but here relief is the extension and
+    the pressure cap the base."""
+    try:
+        import _config_overlay
+        block = _config_overlay.merged_config("aspirations.yaml").get("owned_redetection", {})
+        knobs = dict(OWNED_REDETECTION_DEFAULTS)
+        if isinstance(block, dict):
+            for key, default in OWNED_REDETECTION_DEFAULTS.items():
+                if block.get(key) is not None:
+                    knobs[key] = type(default)(block[key])
+        return knobs
+    except Exception as e:  # noqa: BLE001 - relief is the extension; the cap is the base
+        print(f"[groom] owned_redetection config unreadable ({type(e).__name__}: {e}): the "
+              f"repeat-detection lane and its relief are off", file=sys.stderr)
+        return dict(OWNED_REDETECTION_DEFAULTS, enabled=False)
+
+
+def repeat_detection(goal, now, knobs):
+    """The recheck_marker state of this goal's progress_note when it carries an owned-redetection
+    lift (at least min_agents DISTINCT agents re-detected it within window_days), else None. The
+    selector's floor reads the same predicate on a PENDING owner and never reaches a candidate
+    (collect_candidates keeps pending only), so a candidate owner meets the groomer or no one
+    (g-115-12442)."""
+    note = goal.get("progress_note")
+    if not knobs["enabled"] or not isinstance(note, str):
+        return None
+    state = rm.lift_for(note, now=now.date(), min_agents=knobs["min_agents"],
+                        window_days=knobs["window_days"])
+    return state if state["lift"] else None
+
+
+def _lift_why(state, knobs):
+    return f"{', '.join(state['agents_in_window'])} re-detected within {knobs['window_days']} d"
+
+
 def candidate_relief(asps, holder, goal, pressure, now):
-    """The focus-lane verdict that lifts the pressure cap off this candidate, else None. A
-    HIGH candidate is never capped, so it never asks."""
+    """The relief that lifts the pressure cap off this candidate, else None: its focus lane's
+    verdict, else {"kind": LIFT_RELIEF, "why"} when its own progress_note carries an
+    owned-redetection lift. A HIGH candidate is never capped, so it never asks."""
     if not _pressured(pressure) or str(goal.get("priority") or "").upper() == "HIGH":
         return None
     verdict = relief_verdicts(asps, pressure, now, lanes=[holder]).get(holder)
     asp = next((a for a in asps if a.get("id") == holder), None)
-    return verdict if asp is not None and intake_pressure.relieves(verdict, asp, goal) else None
+    if asp is not None and intake_pressure.relieves(verdict, asp, goal):
+        return verdict
+    knobs = owned_redetection_knobs()
+    state = repeat_detection(goal, now, knobs)
+    return {"kind": LIFT_RELIEF, "why": _lift_why(state, knobs)} if state else None
 
 
 def promote_budget(cfg, agent, now, pressure=None, relief=None):
@@ -445,7 +514,10 @@ def _age(goal):
     return goal.get("created_at") or goal.get("created")
 
 
-def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scope=None):
+def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scope=None,
+               lift=None, pressured=False):
+    """`lift` is the owned_redetection knobs (None: no repeat-detection lane); `pressured` is
+    whether intake pressure holds, which decides which lane rows carry `lift_relief`."""
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
     focus = set(focus)
 
@@ -470,13 +542,22 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
                 continue
             # "~" sorts after every digit: an undated candidate is never "oldest". A stamp that
             # outlived the fence marks a kept goal, and False sorts first, so unread leads.
+            repeat = repeat_detection(goal, now, lift) if lift else None
             picked.append((not in_focus(asp, goal), touched_at is not None, tier,
-                           str(_age(goal) or "~"), str(goal.get("id")), asp, goal))
+                           str(_age(goal) or "~"), str(goal.get("id")), asp, goal, repeat))
     # focus lane first, then unread before kept (above tier: below it the key would only break
     # ties inside one tier), then tier, age, id
     picked.sort(key=itemgetter(0, 1, 2, 3, 4))
+    # : a candidate whose own progress_note carries an owned-redetection lift leads the
+    # bite, whatever that order leaves behind the cut: the selector's floor never sees a candidate
+    # owner, so the groomer is the only reader that can. The lane ADDS rows (at most groom_bite of
+    # them, most agents first) and displaces none.
+    leading = sorted((p for p in picked if p[7]),
+                     key=lambda p: (-len(p[7]["agents_in_window"]), p[4]))[:cfg["groom_bite"]]
+    led = {p[4] for p in leading}
+    cut = leading + [p for p in picked[:cfg["groom_bite"]] if p[4] not in led]
     rows = []
-    for _rest, _kept, tier, _created, _gid, asp, goal in picked[:cfg["groom_bite"]]:
+    for _rest, _kept, tier, _created, _gid, asp, goal, repeat in cut:
         row = {
             "goal_id": goal.get("id"),
             "aspiration_id": asp.get("id"),
@@ -494,6 +575,12 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
         lane = (relief or {}).get(asp.get("id"))
         if intake_pressure.relieves(lane, asp, goal):
             row["lane_relief"] = lane["why"]  # a non-HIGH promote passes the pressure cap
+        if repeat:
+            row["recheck_lift"] = {"agents_in_window": repeat["agents_in_window"],
+                                   "latest": repeat["latest"]}
+            if (pressured and "lane_relief" not in row
+                    and str(goal.get("priority") or "").upper() != "HIGH"):
+                row["lift_relief"] = _lift_why(repeat, lift)  # the same pass, by repeat-detection
         rows.append(row)
     # §5: promote picks product_outcome-bearing candidates first
     promote_order = ([r["goal_id"] for r in rows if r["product_outcome"]]
@@ -527,7 +614,10 @@ def cmd_bite(args):
         focus, scope = [], {}
     out["focus_lanes"] = sorted(focus)
     out["focus_scope"] = {k: sorted(v) for k, v in scope.items()}
-    out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus, scope))
+    lift = owned_redetection_knobs()
+    out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus, scope,
+                          lift=lift if lift["enabled"] else None, pressured=_pressured(pressure)))
+    out["owned_redetection"] = dict(lift, lane_rows=sum("recheck_lift" in r for r in out["bite"]))
     out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief)
     print(json.dumps(out, indent=2))
     return RC_OK
@@ -936,9 +1026,10 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
     """The HARD cap: count, move and write under one per-agent lock, so the
     count a promote is admitted on is the count it is written against. Under
     intake pressure a non-HIGH candidate's cap is promote_cap_under_pressure,
-    unless `relief` (candidate_relief's verdict) lifts it: then only the firing's
-    own cap binds. A HIGH candidate is never capped (owner 2026-10-28), but its
-    promote still counts against the cap every other candidate meets."""
+    unless `relief` (candidate_relief: a focus lane's verdict, or an owned-redetection
+    lift) lifts it: then only the firing's own cap binds. A HIGH candidate is never
+    capped (owner 2026-10-28), but its promote still counts against the cap every
+    other candidate meets."""
     from _fileops import acquire_lock, release_lock
     lock = promote_lock_path(agent)
     acquire_lock(str(lock), timeout=60, stale_seconds=120)
@@ -949,6 +1040,7 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
         cap = cfg["promote_cap_per_firing"]
         high = str(goal.get("priority") or "").upper() == "HIGH"
         held = _pressured(pressure) and not high and not relief
+        by_lift = bool(relief) and relief.get("kind") == LIFT_RELIEF
         if held:
             cap = min(cap, pressure["cap"])
         result["promote_budget"] = {"cap": cap, "used_before": used,
@@ -957,7 +1049,8 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
         if held:
             result["promote_budget"]["pressure"] = pressure["reason"]
         if relief:
-            result["promote_budget"]["focus_lane_relief"] = relief["why"]
+            result["promote_budget"]["owned_redetection_relief" if by_lift
+                                     else "focus_lane_relief"] = relief["why"]
         if high:
             result["promote_budget"]["high_uncapped"] = True
         if used >= cap and not high:
@@ -969,13 +1062,16 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
                 why = (f"; intake pressure ({queued}): a non-HIGH candidate promotes "
                        f"at most {cap} per firing")
             elif relief:
-                why = (f"; focus-lane relief ({relief['lane']}: {relief['why']}) lifted the "
-                       f"intake-pressure cap, so only this firing's own cap binds")
+                what = (f"owned-redetection relief ({relief['why']})" if by_lift
+                        else f"focus-lane relief ({relief['lane']}: {relief['why']})")
+                why = (f"; {what} lifted the intake-pressure cap, so only this firing's own "
+                       f"cap binds")
             raise GroomError(RC_CAP, f"promote cap reached: {used}/{cap} promotes by "
                                      f"{agent} since {_stamp(since)} (this firing){why}")
         if not dry_run:
             if relief:  # rides the goal's progress_note AND the §5 row's evidence.progress_note
-                block = f"{block} Focus-lane relief ({relief['lane']}): {relief['why']}."
+                block = (f"{block} Owned-redetection relief ({relief['why']})." if by_lift
+                         else f"{block} Focus-lane relief ({relief['lane']}): {relief['why']}.")
             _move_then_write(goal_id, source, goal, "pending", block, move, "promote", result)
     finally:
         release_lock(str(lock))

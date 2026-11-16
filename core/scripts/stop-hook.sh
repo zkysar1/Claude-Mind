@@ -1223,10 +1223,19 @@ if [ -n "$HOOK_AGENT" ]; then
         bash "$CORE_ROOT/scripts/context-budget-banner.sh" 2>/dev/null || true)"
 fi
 
+# --- Loop profile () ---------------------------------------------------
+# A Mind whose profile.yaml selects game-character runs Skill('character-loop'),
+# never the aspirations loop, so the refusal below names that skill instead. Only
+# the reason's opening sentence changes; every gate above and every line appended
+# after it is the same for both. loop-profile-get.sh is pure bash and prints fleet
+# on anything it cannot read, which is today's payload.
+# Contract: core/config/conventions/character-loop.md section 6.
+LOOP_PROFILE="$(bash "$CORE_ROOT/scripts/loop-profile-get.sh" "$HOOK_AGENT_DIR" 2>/dev/null || echo fleet)"
+
 HOOK_AGENT_DIR="$HOOK_AGENT_DIR" HOOK_AGENT="$HOOK_AGENT" \
 TTD_MARKER="$TTD_MARKER" TTD_SEVERITY="$TTD_SEVERITY" \
 HOOK_LOG="$LOG" HOOK_SID="$HOOK_SID" STALL_THRESHOLD="${STALL_THRESHOLD:-3}" \
-EXHAUSTION_MSG="$EXHAUSTION_MSG" CTX_MSG="$CTX_MSG" \
+EXHAUSTION_MSG="$EXHAUSTION_MSG" CTX_MSG="$CTX_MSG" LOOP_PROFILE="$LOOP_PROFILE" \
 $PY - <<'PYEOF'
 import datetime, json, os, pathlib
 
@@ -1348,11 +1357,27 @@ exhaustion_msg = (" " + _em) if _em else ""
 _cm = (os.environ.get("CTX_MSG") or "").strip()
 ctx_msg = (" " + _cm) if _cm else ""
 
+if os.environ.get("LOOP_PROFILE") == "game-character":
+    # Skill('character-loop') is the only skill this opening names in the Skill(...)
+    # form: Zak-Code delivers the first such mention and resolves the deadman sentinel
+    # to it (ADR-0187), and its negation test reads only the word right before
+    # "Skill(", so a "does NOT run Skill(x)" would still count as a live mention.
+    opening = (
+        "Turn ended without a character-loop step. Your FIRST action MUST be: "
+        "Skill('character-loop'), then resume its loop with: bash "
+        "core/scripts/character-next.sh (Bash timeout 600000 ms). This Mind does not run "
+        "the aspirations loop."
+    )
+else:
+    opening = (
+        "Turn ended without a Skill(aspirations) re-entry (autocompact OR a text "
+        "summary terminated the turn). Your FIRST action MUST be: Skill('aspirations') "
+        "with args='loop'. Do NOT manually select goals. Do NOT run Bash commands "
+        "first. Call the Skill tool IMMEDIATELY."
+    )
+
 reason = (
-    "Turn ended without a Skill(aspirations) re-entry (autocompact OR a text "
-    "summary terminated the turn). Your FIRST action MUST be: Skill('aspirations') "
-    "with args='loop'. Do NOT manually select goals. Do NOT run Bash commands "
-    "first. Call the Skill tool IMMEDIATELY."
+    opening
     + cp_context
     + f" Agent: {agent}. Prefix all Bash with MIND_AGENT={agent}."
     + compact_msg

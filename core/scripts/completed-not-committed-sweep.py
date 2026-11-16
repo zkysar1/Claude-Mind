@@ -108,6 +108,16 @@ HELD_HEAD_LEASE_DAYS pass, instead of being re-derived by another Body every
 sweep (g-115-13847, g-115-14828). "investigate_suppressed" in the report lists
 each one with the reason.
 
+With --apply every flagged and every stranded goal lands in exactly ONE filing
+disposition in the report, so created + suppressed + owner_open + failed always
+adds up to flagged_count + stranded_count (g-115-6009). "investigate_owner_open"
+names the OPEN Investigate that already owns a goal (a correct skip, listed so the
+arithmetic closes). "investigate_failed" lists each add that produced no goal id,
+with a class: `refused` (a 4xx, nothing was written; the gate's own reason and the
+goals it matched are carried) or `unknown_outcome` (no HTTP answer, a 5xx, or a 2xx
+with no goal id: the add may have LANDED, so read the store back by origin_signal
+before any re-send, guard-7133).
+
 PURE CORE. `extract_commit_shas`, `is_code_deliverable`, `classify_goal`,
 `landed_shas`, and `classify_stranded` are pure (no git, no daemon, no forge) —
 the origin status, default-branch containment and pull-request record for each
@@ -1951,6 +1961,23 @@ STRANDED_SIGNAL_PREFIX = "investigate:stranded-unmerged-"
 HELD_HEAD_LEASE_DAYS = 14
 
 
+def _open_investigate(goal_id, all_goals,
+                      key_prefix="investigate:completed-not-committed-",
+                      source="world"):
+    """The OPEN Investigate (pending or in-progress) that owns this goal, as the
+    stored goal dict, else None. The one predicate behind `_existing_investigate`,
+    which keeps returning a strict bool for its callers; the report names the
+    owner so a goal skipped for want of a new filing is accounted for by the goal
+    that holds it (g-115-6009). Arguments and the key rules are those of
+    `_existing_investigate`."""
+    keys = signal_candidates(key_prefix, goal_id, source)
+    for g in all_goals:
+        if (g.get("origin_signal") in keys
+                and g.get("status") in ("pending", "in-progress")):
+            return g
+    return None
+
+
 def _existing_investigate(goal_id, all_goals,
                           key_prefix="investigate:completed-not-committed-",
                           source="world"):
@@ -1978,12 +2005,7 @@ def _existing_investigate(goal_id, all_goals,
     would suppress every other agent's genuinely-different goal of the same
     id, forever. Matching BOTH forms keeps in-flight Investigates filed under
     the pre-fix legacy key deduping against themselves."""
-    keys = signal_candidates(key_prefix, goal_id, source)
-    for g in all_goals:
-        if (g.get("origin_signal") in keys
-                and g.get("status") in ("pending", "in-progress")):
-            return True
-    return False
+    return _open_investigate(goal_id, all_goals, key_prefix, source) is not None
 
 
 def _completed_investigate_for_held_head(entry, all_goals, now=None):
@@ -2045,14 +2067,117 @@ def _completed_investigate_for_held_head(entry, all_goals, now=None):
     return None
 
 
-def _file_investigate(entry):
+# What a failed add is, for the report ( DEFECT 3). `refused` is a 4xx:
+# the daemon read the request and said no, so nothing was written and re-sending
+# the same body changes nothing. Everything else is `unknown_outcome`: no HTTP
+# answer at all (a read timeout carries no status), a 5xx, a 2xx that names no
+# goal, or an exception raised after the send. The add may have LANDED, and a
+# re-send then files a twin (guard-7133), so the store is read back first. The
+# split mirrors aspirations-file-goalset.py `_error_info`, which classifies the
+# same client error.
+_FILING_NEXT = {
+    "refused": ("the daemon refused the add and wrote nothing: READ each matched "
+                "goal before rewording or overriding; a partner in_flight or "
+                "recent-commit ground is transient, so the next run re-attempts"),
+    "unknown_outcome": ("the add may have LANDED: read the store back by "
+                        "origin_signal before any re-send (a client timeout bounds "
+                        "the client, not the daemon, guard-7133)"),
+}
+
+
+def classify_filing_failure(exc):
+    """Classify one failed add-goal. Pure and duck-typed on `.status` / `.body`
+    (what _rt.RtError carries), so it needs no daemon and no _rt import. Returns
+    {class, error, http_status, failing_checks, matched_goal_ids, detail}: the
+    gate's OWN reason (its failing check names and the goals it matched), never
+    the bare HTTP status, which reads as an outage when a working gate refused
+    (guard-3819)."""
+    status = getattr(exc, "status", None)
+    status = status if isinstance(status, int) else None
+    body = (getattr(exc, "body", None) or "").strip()
+    try:
+        parsed = json.loads(body) if body else None
+    except ValueError:
+        parsed = None
+    parsed = parsed if isinstance(parsed, dict) else {}
+    gate = (parsed.get("gate_output")
+            if isinstance(parsed.get("gate_output"), dict) else {})
+    failing = [c for c in gate.get("checks") or []
+               if isinstance(c, dict) and not c.get("passed", True)]
+    matched = []
+    for c in failing:
+        for m in c.get("matches") or []:
+            mid = m.get("goal_id") if isinstance(m, dict) else None
+            if mid and mid not in matched:
+                matched.append(mid)
+    return {
+        "class": ("refused" if status is not None and 400 <= status < 500
+                  else "unknown_outcome"),
+        "error": str(parsed.get("error") or ""),
+        "http_status": status,
+        "failing_checks": [str(c.get("name")) for c in failing],
+        "matched_goal_ids": matched,
+        "detail": str(gate.get("reason") or parsed.get("detail")
+                      or parsed.get("message") or body or exc)[:300],
+    }
+
+
+def _record_filing_failure(failure, body, record):
+    """Fill the caller's out-parameter with `record` and the filing's
+    origin_signal (the key a read-back looks the goal up by). A no-op when the
+    caller passed none."""
+    if isinstance(failure, dict):
+        failure.update(record)
+        failure["origin_signal"] = body.get("origin_signal")
+
+
+def _owner_open_row(entry, lane, owner):
+    """Report row for a goal skipped because an OPEN Investigate already owns it
+    (g-115-6009). A correct skip, listed so created + suppressed + owner_open +
+    failed adds up to the goals the sweep flagged."""
+    return {
+        "goal_id": entry["goal_id"],
+        "lane": lane,
+        "owner": owner.get("id"),
+        "owner_status": owner.get("status"),
+        "reason": ("an OPEN Investigate already owns this goal; it is not "
+                   "re-filed while that one is pending or in-progress"),
+    }
+
+
+def _failed_row(entry, lane, failure):
+    """Report row for an add that produced no goal id (). `failure` is
+    what _file_investigate filled. An empty one (a filer that returned None
+    without saying why) reads as unknown_outcome, the class that sends the reader
+    to the store before any re-send."""
+    cls = failure.get("class") or "unknown_outcome"
+    return {
+        "goal_id": entry["goal_id"],
+        "lane": lane,
+        "class": cls,
+        "error": failure.get("error") or "",
+        "http_status": failure.get("http_status"),
+        "failing_checks": failure.get("failing_checks") or [],
+        "matched_goal_ids": failure.get("matched_goal_ids") or [],
+        "detail": failure.get("detail") or "",
+        "origin_signal": failure.get("origin_signal"),
+        "next": _FILING_NEXT.get(cls, _FILING_NEXT["unknown_outcome"]),
+    }
+
+
+def _file_investigate(entry, failure=None):
     """File one Investigate goal into the resolved escalation aspiration
     (world/asp-115 upstream). Returns the filed goal
     id or None. Idempotent via _existing_investigate (checked by caller).
 
     Serves both flag classes. The daemon call, escalation-aspiration routing and error
     handling are identical, so only the title / origin_signal / description
-    differ by reason (g-115-3471)."""
+    differ by reason (g-115-3471).
+
+    `failure`, when a dict, is filled on a None return with
+    `classify_filing_failure`'s record plus the filing's origin_signal, so the
+    caller can report WHY nothing was filed (g-115-6009). It is left empty when a
+    goal id comes back."""
     gid = entry["goal_id"]
     # guard-2107 / : qualify the key with the flagged goal's OWNING
     # agent when it came from an agent queue, because these Investigates file
@@ -2268,13 +2393,33 @@ def _file_investigate(entry):
         # aspirations_add_goal(asp_id, record, source=...) — record is the dict
         # itself; the daemon returns the parsed created-goal record (a dict).
         out = _rt.aspirations_add_goal(ESCALATION_ASP, body, source=ESCALATION_SOURCE)
-        if isinstance(out, dict):
-            return out.get("id") or (out.get("goal") or {}).get("id")
-        return None
     except Exception as e:
+        info = classify_filing_failure(e)
+        _why = info["class"]
+        if info["error"]:
+            _why += ": " + info["error"]
+        if info["failing_checks"]:
+            _why += "; failing checks: " + ", ".join(info["failing_checks"])
         print(f"[completed-not-committed-sweep] filing Investigate for {gid} "
-              f"failed: {e}", file=sys.stderr)
+              f"failed: {e} [{_why}]", file=sys.stderr)
+        _record_filing_failure(failure, body, info)
         return None
+    filed = None
+    if isinstance(out, dict):
+        nested = out.get("goal")
+        filed = out.get("id") or (nested.get("id")
+                                  if isinstance(nested, dict) else None)
+    if filed:
+        return filed
+    # A 2xx the daemon took whose response names no goal: whether the add landed
+    # is unknown, and this branch used to print nothing at all.
+    print(f"[completed-not-committed-sweep] filing Investigate for {gid} "
+          f"returned no goal id [unknown_outcome: no_goal_id]", file=sys.stderr)
+    _record_filing_failure(failure, body, {
+        "class": "unknown_outcome", "error": "no_goal_id", "http_status": None,
+        "failing_checks": [], "matched_goal_ids": [],
+        "detail": "the daemon answered but the response carried no goal id"})
+    return None
 
 
 def main():
@@ -2530,16 +2675,29 @@ def main():
 
     investigate_created = []
     investigate_suppressed = []
+    # : the two dispositions this report used to leave out. A goal
+    # skipped because an open Investigate owns it, and a goal whose add produced
+    # no id, each left no row, so a quiet report could not be told from a blind
+    # one. With these, created + suppressed + owner_open + failed accounts for
+    # every goal the sweep flagged.
+    investigate_owner_open = []
+    investigate_failed = []
     if args.apply:
         for entry in real_flagged:
             # source= must mirror what _file_investigate WRITES, or the dedup
             # looks for a key that is never minted and re-files every run.
-            if _existing_investigate(entry["goal_id"], all_goals,
-                                     source=entry.get("source") or "world"):
+            owner = _open_investigate(entry["goal_id"], all_goals,
+                                      source=entry.get("source") or "world")
+            if owner is not None:
+                investigate_owner_open.append(
+                    _owner_open_row(entry, "flagged", owner))
                 continue
-            gid = _file_investigate(entry)
+            failure = {}
+            gid = _file_investigate(entry, failure=failure)
             if gid:
                 investigate_created.append(gid)
+            else:
+                investigate_failed.append(_failed_row(entry, "flagged", failure))
         # stranded_no_pr is deliberately NOT filed, and the reason is OWNERSHIP,
         # not WIP. This note used to read "a commit on a branch with no open PR
         # may simply be a live working branch"; that reason does not survive this
@@ -2563,9 +2721,12 @@ def main():
         # file should scope it to that class — sha resolves in no candidate repo
         # AND no worker ref contains it — rather than to the bucket as a whole.
         for entry in stranded:
-            if _existing_investigate(entry["goal_id"], all_goals,
-                                     STRANDED_SIGNAL_PREFIX,
-                                     source=entry.get("source") or "world"):
+            owner = _open_investigate(entry["goal_id"], all_goals,
+                                      STRANDED_SIGNAL_PREFIX,
+                                      source=entry.get("source") or "world")
+            if owner is not None:
+                investigate_owner_open.append(
+                    _owner_open_row(entry, "stranded", owner))
                 continue
             # , : an open pull request whose tip a COMPLETED
             # Investigate already judged is not re-filed while that verdict is
@@ -2588,9 +2749,12 @@ def main():
                                f"{HELD_HEAD_LEASE_DAYS}-day lease"),
                 })
                 continue
-            gid = _file_investigate(entry)
+            failure = {}
+            gid = _file_investigate(entry, failure=failure)
             if gid:
                 investigate_created.append(gid)
+            else:
+                investigate_failed.append(_failed_row(entry, "stranded", failure))
 
     result = {
         "scanned": scanned,
@@ -2626,11 +2790,19 @@ def main():
         "pr_probe_unavailable": pr_probe_unavailable,
         "investigate_created": investigate_created,
         "investigate_suppressed": investigate_suppressed,
+        "investigate_owner_open": investigate_owner_open,
+        "investigate_failed": investigate_failed,
         "applied": bool(args.apply),
         "now": now.isoformat(timespec="seconds"),
     }
 
     if args.output == "human":
+        # Filing dispositions exist only when something was filed (--apply).
+        _dispositions = (
+            f" created={len(investigate_created)}"
+            f" suppressed={len(investigate_suppressed)}"
+            f" owner_open={len(investigate_owner_open)}"
+            f" failed={len(investigate_failed)}") if args.apply else ""
         print(f"scanned={scanned} flagged={len(real_flagged)} "
               f"stranded={len(stranded)} stranded_no_pr={len(stranded_no_pr)} "
               f"benign_superseded={len(benign_superseded)} "
@@ -2638,7 +2810,8 @@ def main():
               f"stranded_deploy_held={len(deploy_held)} "
               f"misrouted_reachability={len(misrouted)} "
               f"benign_merged_pr={len(merged_pr)} "
-              f"repos={len(candidate_repos)} applied={bool(args.apply)}")
+              f"repos={len(candidate_repos)} applied={bool(args.apply)}"
+              f"{_dispositions}")
         for e in real_flagged:
             print(f"  [{e['reason']}] {e['goal_id']} ({e['source']}): "
                   f"completed {e['age_hours']}h ago | "
@@ -2693,6 +2866,20 @@ def main():
                   f"#{s['pull_request']} is {_what} whose head "
                   f"{(s['head_sha'] or '')[:10]} is unchanged since "
                   f"{s['completed_investigate']} completed | not re-filed")
+        for o in investigate_owner_open:
+            print(f"  [investigate_owner_open] {o['goal_id']} ({o['lane']}): "
+                  f"{o['owner']} ({o['owner_status']}) already owns it | "
+                  f"not re-filed")
+        for f in investigate_failed:
+            _gate = ""
+            if f["failing_checks"]:
+                _gate = " (" + ", ".join(f["failing_checks"])
+                if f["matched_goal_ids"]:
+                    _gate += "; matches " + ", ".join(f["matched_goal_ids"])
+                _gate += ")"
+            print(f"  [investigate_failed] {f['goal_id']} ({f['lane']}): "
+                  f"{f['class']} {f['error'] or f['detail']}{_gate} | "
+                  f"{f['next']}")
     else:
         print(json.dumps(result, indent=2))
     return 0

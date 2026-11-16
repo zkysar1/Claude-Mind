@@ -586,7 +586,7 @@ All data comes from framework scripts — no direct JSONL reads.
         substantive_data[goal_id] = {"hits": hits, "runs": runs,
                                      "last": last_substantive_at, "rate": rate}
     # ALTERNATIVE aggregate/chronic view (ALL recurring goals, not just this
-    # window): `bash core/scripts/cargo-cult-detector.py --audit-all --dry-run`
+    # window): `py -3 core/scripts/cargo-cult-detector.py --audit-all --dry-run`
     # computes the same per-goal lifetime_hit_rate across world+agent queues and
     # flags chronic-low-rate rows. Use it when the report wants the full upkeep
     # track record rather than only this-window goals; parse its markdown table

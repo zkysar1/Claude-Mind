@@ -219,9 +219,16 @@ from the invisible runner and a module-level skip as a vacuous RED (g-115-12476)
 `/proc` and stops nothing, so before removing a leg worktree match leftover `mind_api.src` processes by CWD as
 well as by command line (g-115-14797, rb-7489). (3) Take the pytest-invisible population from
 `run-invisible-suites.sh --list`, never a `*.sh` glob: the two runners in the glob made `--files` refuse a
-whole leg, 8 NO-VERDICTs beside a green CONTROL. (4) When a rehearsal init needs a daemon, give `RUNTIME_DIR`
+whole leg, 8 NO-VERDICTs beside a green CONTROL. Count no file as pytest-invisible that the `--list` omits: a
+file pytest collects but skips at module level contributes no test item (guard-6825), and handed to `--files` by
+hand it reads FAIL (g-115-12476); the v2.12.117 record wrote 2 such commons files up as red invisible files (86
+files, 6 RED, against the 84 and 4 the list gives), and the counts close only as pytest files with items + the
+list + those files (1997 + 84 + 2 = 2083). (4) When a rehearsal init needs a daemon, give `RUNTIME_DIR`
 and `RT_DIR` to the init only, never to pytest: a lifecycle test read the inherited dir's live pid as its own
-and superseded that daemon.
+and superseded that daemon. The converse fails too: `RT_NO_AUTOSPAWN=1` plus a private empty runtime directory
+given to pytest for the `mind_api` tree turned 31 more `test_wrapper_*` tests red on every side (43 red against 12
+at the previous plant, the same 10 files, 24 of the 31 naming an unreachable daemon), because those tests call a
+wrapper that needs its daemon to auto-spawn; give pytest neither (v2.12.117, Linux).
 
 **Rehearse the plant's confidentiality scan before the release number is spent (v2.12.108, 2026-11-02).**
 The scan is `seed-transplant.sh` Step 12.4 and it runs only under `--commit`, after the cut and the push,

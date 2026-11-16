@@ -6,7 +6,7 @@ PR 7a/5 extracted the decision logic + side effects into
 directly (skip ~300ms subprocess startup per CREATE_BLOCKER call). This
 script preserves the legacy argv shape, exit codes, stdout output shape,
 stderr surface, and ledger side-effect — every caller of
-`bash core/scripts/capability-gate.py` is unchanged.
+core/scripts/capability-gate.py is unchanged.
 
 Called by CREATE_BLOCKER (aspirations-execute/SKILL.md Step 2.6) before
 writing `participants: [user]` for an infrastructure blocker. Scans three

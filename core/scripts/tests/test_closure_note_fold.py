@@ -104,7 +104,8 @@ _STATUS_HEAD = 'update_cmd=("bash" "$SCRIPT_DIR/aspirations-update-goal.sh"'
 _STATUS_END = "# completed_date: NO separate stamp here"
 _RECUR_HEAD = "# no slot here. Reachable only when the producer and the probe above disagree"
 _RECUR_END = 'bash "$SCRIPT_DIR/aspirations-complete-by.sh" --source "$SOURCE" "$GOAL_ID"'
-_GATE_HEAD = 'if [[ "$GOAL_STATUS" == "completed" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then'
+_GATE_HEAD = ('if [[ ( "$GOAL_STATUS" == "completed" || "$GOAL_STATUS" == "skipped" ) '
+              '&& -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then')
 _GATE_END = "# ── Close-review gate"
 
 # Stands in for closure-evidence-gate.py: logs what it was handed and copies the note file as

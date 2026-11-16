@@ -32,8 +32,8 @@ import _body_stamp  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 from gates import intake_route, origin_signal  # noqa: E402
 from gates.closure_evidence import (  # noqa: E402
-    advisory_text, classify, deferred_carriers, evaluate, parse_rows, refusal_text, remedy_lines,
-    scratch_citations, timestamps)
+    advisory_text, classify, deferred_carriers, evaluate, open_claims, parse_rows, refusal_text,
+    remedy_lines, scratch_citations, timestamps)
 
 
 def _load_script(name: str):
@@ -810,3 +810,93 @@ def test_iteration_close_runs_the_gate_before_the_status_write_for_every_role():
     # advisory rides it.
     call = src[gate:src.index("|| _ceg_rc=$?", gate)]
     assert ">>" in call and "2>" not in call and "&>" not in call, call
+
+
+# ─── a note that says the goal is still open () ────────────────
+#
+# zc-02 skipped, then zc-01 completed, the owner's goal  on a note whose
+# sixth row said "the goal  itself remains open". The table check passed
+# the completed close (row 1 MET with a digit in it, row 2 deferred to a live goal,
+# rows 3 to 6 past the goal's two outcomes), and no check read the skipped one.
+
+G38321 = {"id": "g-383-21", "verification": {"outcomes": [
+    "the v2 card is live on DEV with a dated effective_from", "settlement reconciles"]}}
+VOID_NOTE = (  # the incident note's shape, abridged
+    "OUTCOME 1: MET \u2014 claimed g-383-21 via Phase 2 claim; read asp-383 into session "
+    "scratch.\n\nOUTCOME 2: NOT MET \u2014 Phase 3 had not begun at this pass boundary; "
+    "deferred to successor g-374-2136 (residual-work carrier).\n\nOUTCOME 6: NOT MET \u2014 "
+    "the goal g-383-21 itself remains open (status=in-progress) and the claim was released "
+    "by design of the loop.\n\nAuto-signed: alpha worker Body 889bf1b4, hostname zc-02.")
+
+
+def test_open_claims_reads_the_incident_note_that_the_table_check_passes():
+    assert [h["match"] for h in open_claims(VOID_NOTE, "g-383-21")] == [
+        "the goal g-383-21 itself remains open"]
+    # the gap: the table check alone passes this note
+    assert _eval(VOID_NOTE, goal=G38321,
+                 carrier_status=lambda gid: "pending")["decision"] == "pass"
+
+
+@pytest.mark.parametrize("said", ["This goal remains open until the PROD leg lands.",
+                                  "The goal has not begun: Phase 3 never ran.",
+                                  "g-383-21 is still in progress on the reducer.",
+                                  "g-383-21's own execution remains open."])
+def test_each_form_of_the_claim_is_read(said):
+    assert open_claims(said, "g-383-21"), said
+
+
+@pytest.mark.parametrize("note", [
+    "Done. The follow-up g-383-20 remains open for the PROD leg.",              # another goal
+    "g-383-210 remains open; deferred to g-383-210.",                           # a longer id
+    "g-383-21-b is still in progress.",                                         # a lettered child
+    'zc-02 wrote "the goal g-383-21 itself remains open", which was wrong.',    # a quote
+    "OUTCOME 2: NOT MET - the goal remains open; deferred to g-1-2\n\n"
+    "OUTCOME 2 (corrected): MET - landed at 12:00:01Z, sha 1a2b3c4d",           # superseded row
+])
+def test_open_claims_ignores_other_goals_quotes_and_superseded_rows(note):
+    assert open_claims(note, "g-383-21") == []
+
+
+def test_a_release_summary_is_history_but_the_same_words_elsewhere_are_not():
+    said = "Released after one unit; the goal stays open: outcome 2 is not met."
+    rows = "OUTCOME 1: MET \u2014 sha 1a2b3c4d green."
+    released = GFA.compose("", said, "released-0123456789ab")  # what _verify_released appends
+    assert open_claims(GFA.compose(released, rows, "closure-1"), "g-1-1") == []
+    other = GFA.compose(GFA.compose("", said, "note-1"), rows, "closure-1")  # not a release
+    assert [h["match"] for h in open_claims(other, "g-1-1")] == ["the goal stays open"]
+
+
+def test_cli_refuses_a_skipped_close_whose_note_says_the_goal_is_open(tmp_path):
+    goal = {**G38321, "outcome_note": VOID_NOTE}
+    rc, doc, err, _ = _cli(tmp_path, goal, "--status", "skipped")
+    assert (rc, doc["decision"], doc["status"]) == (3, "block", "skipped")
+    assert "recorded as skipped" in err and "the goal g-383-21 itself remains open" in err
+    assert "aspirations-release.sh" in err and "--status released" in err
+    assert "--outcome-note-file" in err  # the record's note: the way to replace it
+    # control: a stated reason and no claim that the goal is open; a skip owes no table
+    goal = {**G38321, "outcome_note": "Superseded by g-383-25: its change carries this card."}
+    rc, doc, _, _ = _cli(tmp_path, goal, "--status", "skipped")
+    assert (rc, doc["decision"]) == (0, "pass")
+
+
+def test_cli_refuses_the_completed_close_the_table_check_let_through(tmp_path):
+    carriers = tmp_path / "carriers.json"
+    carriers.write_text(json.dumps({"g-374-2136": "pending"}), encoding="utf-8")
+    rc, doc, err, _ = _cli(tmp_path, {**G38321, "outcome_note": VOID_NOTE},
+                           "--carriers-json", str(carriers))
+    assert (rc, doc["decision"]) == (3, "block") and "recorded as completed" in err
+    assert doc["open_claims"][0]["match"] == "the goal g-383-21 itself remains open"
+    # control: the same note without row 6 passes, so row 6 is what refused it
+    head = VOID_NOTE.split("\n\nOUTCOME 6")[0]
+    rc, doc, _, _ = _cli(tmp_path, {**G38321, "outcome_note": head},
+                         "--carriers-json", str(carriers))
+    assert (rc, doc["decision"]) == (0, "pass")
+
+
+def test_cli_override_lets_an_open_claim_through_and_logs_it(tmp_path):
+    rc, doc, _, _ = _cli(tmp_path, {**G38321, "outcome_note": VOID_NOTE}, "--status", "skipped",
+                         "--override", "the row quotes the peer note it retracts")
+    assert (rc, doc["decision"]) == (0, "override")
+    rows = (tmp_path / "closure-evidence-overrides.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 1 and json.loads(rows[0])["goal_id"] == "g-383-21"
+

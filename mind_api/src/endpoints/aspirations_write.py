@@ -6965,7 +6965,13 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
             # aspirations-release.sh reads it to clear only the worker's own
             # in-flight records.
             kept_for = _worker_release_keeps_claim(ctx, goal)
-            if kept_for is not None:
+            if kept_for == _RELEASE_UNCLAIMED:
+                skip_note = (
+                    f"release of {goal_id} SKIPPED: nobody holds its claim, so "
+                    f"there was nothing to release and nothing was written. Do "
+                    f"not retry the release; move on to your next unit "
+                    f"(g-115-14968).")
+            elif kept_for is not None:
                 skip_note = (
                     f"release of {goal_id} SKIPPED: this worker session "
                     f"(sid={(ctx.query.get('sid') or '').strip()}) does not "
@@ -6974,6 +6980,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     f"and nothing was written. Do not retry the release; your "
                     f"own in-flight records are cleared, so move on to your "
                     f"next unit (g-115-12306).")
+            if kept_for is not None:
                 import sys
                 print(f"[daemon release] WORKER-SKIP: {skip_note}",
                       file=sys.stderr)
@@ -8669,6 +8676,10 @@ def _nonholder_claim_warning(ctx, goal: dict, goal_id: str,
         return None
 
 
+#: _worker_release_keeps_claim's answer when the goal has no holder at all ().
+_RELEASE_UNCLAIMED = "UNCLAIMED (no claimed_by)"
+
+
 def _worker_release_keeps_claim(ctx, goal: dict) -> Optional[str]:
     """Name the holder when a WORKER Body's release would clear a claim it does not hold.
 
@@ -8700,9 +8711,11 @@ def _worker_release_keeps_claim(ctx, goal: dict) -> Optional[str]:
     probe would also fail toward clearing the claim whenever its evidence is
     missing, and clearing it is the harm this exists to stop.
 
-    Absent evidence keeps the old behaviour: with no caller sid, no claim, or
-    a same-agent claim that carries no sid, this returns None and the release
-    runs as it always has.
+    Absent evidence keeps the old behaviour: with no caller sid, or a
+    same-agent claim that carries no sid, this returns None and the release
+    runs as it always has. A goal with no claim at all returns
+    _RELEASE_UNCLAIMED (g-115-14968): there is nothing to release, so
+    release() skips and writes nothing.
     """
     # No try/except, unlike the warning helpers above: an error here should
     # fail the release loudly, never fall through to clearing the claim.
@@ -8711,7 +8724,15 @@ def _worker_release_keeps_claim(ctx, goal: dict) -> Optional[str]:
         return None
     caller_sid = (ctx.query.get("sid") or "").strip()
     holder = goal.get("claimed_by")
-    if not caller_sid or not holder:
+    # : split the two absent-evidence cases.  When the goal has no
+    # holder at all, a worker releasing it is a no-op — nothing to release,
+    # and writing a release_negatives row pollutes the 20-entry window and
+    # sets role_release_at, holding the goal out of worker hoists for 24 h.
+    # Return a label so the skip path fires.  The caller_sid-absent case
+    # keeps the old "absent evidence → proceed" behaviour.
+    if not holder:
+        return _RELEASE_UNCLAIMED
+    if not caller_sid:
         return None
     holder_sid = str(goal.get("claimed_by_sid") or "").strip()
     if holder != _agent_name(ctx):

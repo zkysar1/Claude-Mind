@@ -680,7 +680,7 @@ Reported by `tree-read.sh --redistribute-candidates` with `reason: k_overflow`,
       build/research log) or a grandfathered taxonomy cut that would be
       FRAGMENTED by a regroup — record that one-time judgment so it stops
       re-surfacing every sweep instead of re-deciding "leave it" each pass:
-      `bash core/scripts/tree-update.sh update --set <key> maintain_exempt '["redistribute"]'`.
+      `bash core/scripts/tree-update.sh --set <key> maintain_exempt '["redistribute"]'`.
       `get_redistribute_candidates` then skips it (skip_reason:
       `redistribute_exempt`). Use sparingly — exemption is a durable assertion
       that the node's width is correct by design, NOT a way to silence backlog.

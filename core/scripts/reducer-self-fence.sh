@@ -132,9 +132,11 @@ mkdir -p "$SESSION_DIR" 2>/dev/null || _undecided "session dir not creatable"
 # guard-772: a stderr-only warning is INVISIBLE when the tick runs inside a
 # backgrounded Bash call, which is the normal case. The durable marker is the
 # primary signal; stderr is the convenience copy. Written BEFORE the stop so the
-# evidence survives even if the signal write fails.
-printf 'fenced_at=%s\ntrigger=%s\nreason=%s\n' \
-    "$(date +%Y-%m-%dT%H:%M:%S)" "$TRIGGER" "$REASON" \
+# evidence survives even if the signal write fails. sid= names the fenced
+# session: stop_checkpoint.resume_info skips the resume of the stop that session
+# began, and only that one ().
+printf 'fenced_at=%s\ntrigger=%s\nreason=%s\nsid=%s\n' \
+    "$(date +%Y-%m-%dT%H:%M:%S)" "$TRIGGER" "$REASON" "${MIND_SID:-}" \
     > "$SESSION_DIR/reducer-self-fenced" 2>/dev/null || true
 
 # ORDER CRITICAL — /stop Phase -1.4 reads stop-target-mode with no fallback, so

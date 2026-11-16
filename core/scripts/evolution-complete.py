@@ -311,7 +311,7 @@ def _email_user(entry, event):
             f"Reasoning:\n{reasoning}\n\n"
             f"This is a post-change notification per guard-380 — no approval required. "
             f"If you disagree with this edit, you can roll it back via:\n"
-            f"  bash core/scripts/history.py restore {file_path} <snapshot-name>"
+            f"  bash core/scripts/history-restore.sh {file_path} <snapshot-name>"
         )
         info_type = "Self-Evolution"
         # `decision-needed`, and this is the one classification in the sweep

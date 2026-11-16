@@ -342,7 +342,7 @@ absent values. Forge-skill goals must set `goal_source: forge-skill` explicitly
 - Goal creators pass `"goal_source": "user"` (or any valid enum value) in the
   JSON to `aspirations-add-goal.sh` / `aspirations-add.sh`. Omit to let auto-
   derive fill it.
-- Backfill on existing goals: `bash core/scripts/backfill-goal-source.py
+- Backfill on existing goals: `py -3 core/scripts/backfill-goal-source.py
   --apply` (dry-run by default).
 - Manual update: `aspirations-update-goal.sh <goal-id> goal_source <value>`.
 

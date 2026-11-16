@@ -190,7 +190,7 @@ def _strip_env_prefix(command: str) -> str:
     PROGRAM runs; an execution-controlling variable changes what that program
     then executes, so `PATH=/tmp/evil bash core/scripts/run-full-suite.sh`
     passes a program-name check while running attacker-chosen code. Asserting
-    that `FOO=bar rm -rf /` is still refused does NOT cover this: that tests
+    that 'FOO=bar rm -rf /' is still refused does NOT cover this: that tests
     naming a DIFFERENT program, not REDIRECTING the named one.
 
     An unsafe name is deliberately NOT stripped rather than separately refused —

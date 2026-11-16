@@ -22,7 +22,7 @@ nothing a reader accepts. It reads the STAGED blob (pre-commit) or the blob at t
 MODES:
   --staged                every staged add/modify/rename of a tree index (pre-commit)
   --push-range BASE HEAD  tree indexes whose content differs between BASE and HEAD, read at HEAD
-                          (iteration-push, before `git push`). An index that is broken at HEAD but
+                          (iteration-push, before 'git push'). An index that is broken at HEAD but
                           identical to BASE is not carried by this push, so it is not refused:
                           refusing it would strand every unrelated commit behind a defect this
                           push did not introduce.

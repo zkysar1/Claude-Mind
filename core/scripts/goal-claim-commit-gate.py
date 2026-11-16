@@ -432,7 +432,7 @@ def refusal_text(conflicts, my_sid, trailer=DEFAULT_TRAILER, note="", owners=Non
         "       --channel coordination --tag <goal-id> --since 24h",
         "  2. Work a different goal, and let the holder finish this one.",
         "  3. If the holder is genuinely dead, release the claim rather than",
-        "     bypassing:  bash core/scripts/stranded-claim-sweep.py --help",
+        "     bypassing:  bash core/scripts/stranded-claim-sweep.sh --help",
         "  4. If this commit is correct anyway (a doc fix, a shared dependency,",
         "     a merge of the holder's own work), add a trailer — it is audited to",
         "     world/override-bypass-ledger.jsonl:",

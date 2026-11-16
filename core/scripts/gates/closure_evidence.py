@@ -33,7 +33,7 @@ THE CHECKS ON A MET ROW. Each maps to a measured shape:
   store claim  A row that says the evidence is in the store (own-cloud, S3,
                "the store", backend-cat) needs the store to hold it. A
                machine-local path can never satisfy that. Bare "pushed" is not
-               a store claim, because it usually means `git push`.
+               a store claim, because it usually means 'git push'.
   timing       A row that answers an outcome carrying a time bound ("within
                30s"), or that states an approximate interval ("~5s"), cites at
                least two distinct timestamps (clock, ISO or epoch).
@@ -185,6 +185,135 @@ def parse_rows(note: str) -> Dict[str, list]:
     return {"rows": [r for r in rows if id(r) not in gone],
             "malformed": [m for m in malformed if id(m) not in gone],
             "superseded": superseded}
+
+
+# ─── a note that says the goal it closes is still open () ──────
+#
+# THE DEFECT. Twice in two days a worker Body ended the owner's billing goal
+#  with a closure note that said, in its own words, that the goal was
+# still open. 2026-11-14 03:28Z, one Body, --status skipped: "OUTCOME 6: NOT MET -
+# the goal  itself remains open (status=in-progress) and the claim was
+# released by design of the loop". 2026-11-15 10:29Z, another Body, --status completed,
+# with that same note still on the record. The evidence table passed the
+# completed close: outcome 1 read MET with a digit in it, outcome 2 deferred to a
+# live goal, and rows 3 to 6 index past the goal's two outcomes, which the table
+# check never reads. A close cannot record a goal as finished, or as abandoned,
+# while the note it lands says the goal is still open: that is a RELEASE.
+#
+# WHAT COUNTS. The subject is THIS goal: "this goal", "the goal", its own id, each
+# optionally followed by "itself" or "'s own <word>". The predicate is an open
+# state: "remains open", "is still in progress", "has not begun". Another goal
+# staying open is the normal shape of a deferral and is not matched; nor is an
+# id that only starts with this one (, -b).
+#
+# POLARITY (guard-4049). A prose scan reads a quoted phrase as asserted, so text
+# in double quotes is dropped before matching. So is history: every block the
+# released path appended (each says, correctly at the time, that the goal stayed
+# open), and every row that a later "(corrected)" row supersedes (rb-100137). Any
+# other stale sentence is read; the refusal says how to replace or correct it.
+_OPEN_STATE = (
+    r"(?:remains?|stays?|is\s+(?:still|left)|was\s+left|still)\s+"
+    r"(?:open|in[ -]progress|pending|unfinished|undone|incomplete|"
+    r"not\s+(?:yet\s+)?(?:done|complete[d]?|finished|started|begun))"
+    r"|(?:has|had)\s+not\s+(?:yet\s+)?(?:begun|started|been\s+(?:started|done|completed))")
+_QUOTED_RE = re.compile(r'"[^"\n]{0,600}"|\u201c[^\u201d\n]{0,600}\u201d')
+
+
+def _open_claim_re(goal_id: str) -> "re.Pattern[str]":
+    # No boundary after the id: the whitespace that must follow it already keeps
+    #  and -b out (a mutant that added one survived the tests).
+    own = re.escape(goal_id) if goal_id else ""
+    subject = r"(?:this|the)\s+goal" + (r"(?:\s+" + own + r")?" if own else "")
+    if own:
+        subject = r"(?:" + subject + r"|" + own + r")"
+    subject += r"(?:\s+itself)?(?:'s\s+own\s+[a-z]+)?"
+    return re.compile(r"\b" + subject + r"\s*,?\s+(?:" + _OPEN_STATE + r")\b", re.IGNORECASE)
+
+
+def _drop_superseded(note: str) -> str:
+    """The note without the rows a later corrected row supersedes, found by the
+    walk parse_rows makes, so the two readers agree on which rows stand."""
+    lines = (note or "").splitlines()
+    entries: List[dict] = []
+    cur: Optional[dict] = None
+    for i, line in enumerate(lines):
+        m = ROW_RE.match(line)
+        if m:
+            rest = m.group(2).lstrip("*_ \t:\u2014\u2013-")
+            entry = {"n": int(m.group(1)), "idx": [i],
+                     "corrected": bool(CORRECTED_RE.search(line[:m.start(2)]))}
+            entries.append(entry)
+            cur = entry if STATUS_RE.match(rest) else None
+        elif _ends_row(line):
+            cur = None
+        elif cur is not None:
+            cur["idx"].append(i)
+    last = {e["n"]: e for e in entries}
+    drop = {i for e in entries if last[e["n"]] is not e and last[e["n"]]["corrected"]
+            for i in e["idx"]}
+    return "\n".join(line for i, line in enumerate(lines) if i not in drop)
+
+
+#: The marker iteration-close's released path (_verify_released, ) puts on
+#: the summary it appends to outcome_note: "[appended:released-<sha1[:12]>]".
+RELEASE_SENTINEL = "[appended:released-"
+
+
+def _drop_release_blocks(note: str) -> str:
+    """The note without the blocks the released path appended. Each one is the
+    summary of a pass that ended unfinished and said so, which is history once a
+    later pass closes the goal: measured on g-374-876, completed 2026-11-12 with
+    four MET rows below two release summaries reading "the goal stays open".
+    A block ends at its sentinel line, the boundary goal-field-append.py splits on."""
+    out: List[str] = []
+    buf: List[str] = []
+    for line in (note or "").split("\n"):
+        buf.append(line)
+        if line.startswith("[appended:") and line.rstrip().endswith("]"):
+            if not line.startswith(RELEASE_SENTINEL):
+                out.extend(buf)
+            buf = []
+    out.extend(buf)
+    return "\n".join(out)
+
+
+def open_claims(note: str, goal_id: str) -> List[dict]:
+    """Each place the note says this goal is still open: {"match", "context"}."""
+    text = _QUOTED_RE.sub(" ", _drop_superseded(_drop_release_blocks(note)))
+    hits: List[dict] = []
+    for m in _open_claim_re(goal_id).finditer(text):
+        s, e = max(0, m.start() - 70), min(len(text), m.end() + 70)
+        hits.append({"match": " ".join(m.group(0).split()),
+                     "context": " ".join(text[s:e].split())})
+    return hits
+
+
+def open_claim_text(goal_id: str, status: str, claims: List[dict], note_source: str,
+                    stored: bool = False, source: str = "world") -> str:
+    """The refusal for a close whose note says the goal is still open. The
+    release comes first: it is the honest status for a pass that did not finish
+    the goal (guard-6805), so it is the line a closer should act on."""
+    lines = [f"closure-evidence-gate: REFUSED. {goal_id} status was NOT changed: the note this "
+             f"close would land says the goal itself is still open, so the goal cannot be "
+             f"recorded as {status} (g-115-14972):"]
+    lines += [f"  - \"{h['match']}\" in: ...{h['context']}..." for h in claims[:4]]
+    lines.append(f"  Note checked: {note_source}.")
+    lines.append("  If the goal is NOT finished, release it instead, so the next pass resumes it. "
+                 "This appends your summary and releases the claim through aspirations-release.sh:")
+    lines.append(f"bash core/scripts/iteration-close.sh --phase verify --goal {goal_id} --status "
+                 f"released --source {source} --outcome <deep|routine> --summary \"<what this "
+                 f"pass did and what is left>\"")
+    if stored:
+        lines.append("  If the goal IS finished and that line is stale (an earlier pass wrote it), "
+                     "replace the note: re-run this close with --outcome-note-file <a note that "
+                     "does not say the goal is open>. A row the line sits in can instead be "
+                     "superseded by appending \"OUTCOME <n> (corrected): ...\".")
+    else:
+        lines.append("  If the goal IS finished, re-run this close with a note that does not say "
+                     "the goal is open.")
+    lines.append("  Text in double quotes is not read, so a note may quote another one. For a "
+                 "false refusal, add --override-closure-evidence \"<why>\" (audited).")
+    return "\n".join(lines)
 
 
 def deferred_carriers(text: str) -> List[str]:

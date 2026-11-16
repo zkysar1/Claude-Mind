@@ -637,6 +637,16 @@ def test_aspirations_yaml_declares_the_owned_redetection_block():
         "enabled": True, "min_agents": 2, "window_days": 7}
 
 
+def test_the_grooming_lane_reads_the_selectors_owned_redetection_knobs():
+    """: groom.py leads its bite with a CANDIDATE owner the floor can never see (the
+    selector keeps pending only) and lifts the intake-pressure cap off it. What a
+    repeat-detection IS stays one decision: the same defaults, and on the live config the
+    reader answers what this loader answers."""
+    groom = importlib.import_module("groom")
+    assert groom.OWNED_REDETECTION_DEFAULTS == gs._OWNED_REDETECTION_DEFAULTS
+    assert groom.owned_redetection_knobs() == gs.load_owned_redetection_config()
+
+
 def test_score_goal_projects_progress_note():
     """guard-1362 forward: a floor predicate that reads a field the projection
     omits is a silent zero. score_goal's return dict must carry progress_note

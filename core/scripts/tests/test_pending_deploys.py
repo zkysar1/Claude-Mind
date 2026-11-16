@@ -4,7 +4,7 @@ Verifies the two SG-a artifacts:
   - core/scripts/pending-deploys.py — session-local tracker (add/dedup/list/
     has-pending/clear/resolve), fail-open.
   - core/scripts/deploy-detect-hook.sh — PostToolUse[Bash] hook that registers a
-    deploy-verification obligation on a real `git push` and NOTHING else.
+    deploy-verification obligation on a real 'git push' and NOTHING else.
 
 The hook tests mirror test_bash_edit_record.py: a temp repo whose core/scripts
 holds the real hook + pending-deploys.py + _paths.sh + a .python-shim (execing
@@ -13,7 +13,7 @@ SEPARATE temp product git repo (with a commit + origin remote) to push from.
 
 Detection BIASES TOWARD PRECISION: a false-positive obligation for an unpushed
 sha can never be resolved by deploy-verify (no CI runs -> unverified forever),
-so `git stash push`, `git push --dry-run`, `echo push`, and non-push commands
+so 'git stash push', 'git push --dry-run', 'echo push', and non-push commands
 must all register NOTHING.
 """
 from __future__ import annotations

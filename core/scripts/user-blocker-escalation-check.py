@@ -217,6 +217,25 @@ except Exception as _exc:  # noqa: BLE001
 
     _OWNER_DECIDED_LOADED = False
 
+# The owner-reply pointer (): a goal the owner's filed reply already answers is
+# left off the digest instead of asked again (the 2026-11-09 re-ask of three questions 11 h
+# after the owner answered). Imported, never re-derived: the drain's writer and every
+# reader share ONE module (guard-2275). GUARDED like the park import above, for the same
+# reason: on failure the fallback returns None for every goal, i.e. everything is LISTED,
+# and `owner_reply_predicate_loaded` in the JSON makes the degraded sweep visible.
+try:
+    from gates.owner_reply_filed import owner_reply_ref
+    _OWNER_REPLY_LOADED = True
+except Exception as _exc:  # noqa: BLE001
+    sys.stderr.write(
+        "user-blocker-escalation: could not import gates.owner_reply_filed (%s) — "
+        "fail-open, goals with a filed owner reply will be LISTED this sweep\n" % (_exc,))
+
+    def owner_reply_ref(goal):  # type: ignore[misc]
+        return None
+
+    _OWNER_REPLY_LOADED = False
+
 DEFAULT_CADENCE_HOURS = 72.0  # D2: every 3 days, fixed schedule
 BOARD_TAG = "user-blocker-escalated"   # kept so existing peer greps still match
 DIGEST_TAG = "user-digest-sent"        # the schedule marker — see _read_last_digest_age
@@ -652,7 +671,24 @@ def _compose_detector_section(findings: list) -> list:
     return out
 
 
-def _compose_all_clear_body(cadence_hours: float) -> str:
+def _reply_filed_lines(reply_filed: tuple) -> list:
+    """The one transparency line for goals left off because the owner's reply is filed.
+
+    `reply_filed` is (count, [directive ids]). COUNT AND DIRECTIVE IDS ONLY: naming the
+    goals again would be listing them, which is what leaving them off is for, and their
+    ids ride in the JSON sweep record. The wording offers no reply-to-close (guard-5063,
+    pinned by test_digest_footer_makes_no_reply_to_close_offer): the sentence that says
+    "reply" names no state change, and an agent still closes the goal.
+    """
+    count, directives = reply_filed
+    if not count:
+        return []
+    return ["Left off this list: %d goal(s) your reply is already filed against "
+            "(directive %s)." % (count, ", ".join(directives)),
+            "They stay open, and an agent will write back if anything about them is unclear."]
+
+
+def _compose_all_clear_body(cadence_hours: float, reply_filed: tuple = (0, [])) -> str:
     """The SHORT all-clear (D3). Sent when the list is empty — never skipped.
 
     Deliberately short, because its whole job is to be reassuring at a glance:
@@ -672,6 +708,7 @@ def _compose_all_clear_body(cadence_hours: float) -> str:
     stays clear of those shapes anyway, because a category or transport change
     later must not turn the comfort email into a refused one.
     """
+    extra = _reply_filed_lines(reply_filed)
     return "\n".join([
         "Nothing needs you right now.",
         "",
@@ -681,12 +718,14 @@ def _compose_all_clear_body(cadence_hours: float) -> str:
         "schedule whether the list has items or is empty — so a short note like",
         "this one means the queue is genuinely clear, not that the check was",
         "skipped.",
+        *([""] + extra if extra else []),
         "",
         "Next check-in in about %.0f hours." % cadence_hours,
     ])
 
 
-def _compose_digest_body(batch: list, cadence_hours: float) -> str:
+def _compose_digest_body(batch: list, cadence_hours: float,
+                         reply_filed: tuple = (0, [])) -> str:
     """ONE body covering every goal waiting on the user, oldest first.
 
     ORDER IS THE POINT: the asks come first and the framework background last.
@@ -859,6 +898,9 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
                           "and we will send it.]" % (len(flat) - budget, gid)]
             else:
                 lines += ["   > %s" % clipped]
+    extra = _reply_filed_lines(reply_filed)
+    if extra:
+        lines += [""] + extra
     lines += [
         "",
         "This goes out every %.0f hours on a fixed schedule, whether the list has"
@@ -877,8 +919,12 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
         # outcome_note names the last commit that holds them).
         "TO ANSWER OR ACT ON ANYTHING ABOVE, TELL THE AGENT: reply to this email or",
         "say it in chat. Your reply reaches the fleet as a new request. An agent",
-        "reads it, may write back with a question, and works from your answer. A",
-        "reply changes nothing on this list by itself.",
+        "reads it, may write back with a question, and works from your answer.",
+        # A reply that is filed takes the goals it names off the NEXT list ().
+        # The old sentence here said a reply changes nothing on the list, which stopped
+        # being true then. It still offers no reply-to-close: the goals stay open.
+        "Goals your reply names leave the next list and stay open until an agent has",
+        "worked from your answer.",
         "",
         "--",
         "WHY YOU ARE HEARING ABOUT IT NOW (background, moved below the asks",
@@ -895,7 +941,8 @@ def _compose_digest_body(batch: list, cadence_hours: float) -> str:
 
 
 def _send_digest_email(agent: str, batch: list, cadence_hours: float,
-                       no_email: bool, stalled: list | None = None) -> tuple:
+                       no_email: bool, stalled: list | None = None,
+                       reply_filed: tuple = (0, [])) -> tuple:
     """Deliver ONE digest — or the all-clear when the batch is empty.
 
     Returns (ok, detail). THERE IS NO EARLY RETURN ON AN EMPTY BATCH: D3 makes
@@ -969,8 +1016,8 @@ def _send_digest_email(agent: str, batch: list, cadence_hours: float,
     if no_email:
         return True, "no_email"
 
-    body = (_compose_digest_body(batch, cadence_hours) if batch
-            else _compose_all_clear_body(cadence_hours))
+    body = (_compose_digest_body(batch, cadence_hours, reply_filed) if batch
+            else _compose_all_clear_body(cadence_hours, reply_filed))
     _section = _compose_detector_section(stalled or [])
     if _section:
         body = body + "\n" + "\n".join(_section)
@@ -1195,6 +1242,8 @@ def main() -> int:
     skipped_deliberate = 0
     skipped_owner_decided = 0
     owner_decided_refs = []
+    skipped_owner_reply = 0
+    owner_reply_refs = []
     unknown_age = 0
     batch = []  # every goal waiting on the user — delivered as ONE digest
 
@@ -1275,6 +1324,33 @@ def main() -> int:
                             "age_hours": age})
             continue
 
+        # THE OWNER'S REPLY IS ALREADY FILED (). The drain files an owner reply
+        # as a directive and appends a pointer note to each goal the reply's quoted digest
+        # lists; this branch leaves such a goal off the digest instead of asking again.
+        # On 2026-11-09 three question goals were listed again 11 h after the owner had
+        # answered, and the owner's answer sat 27 h unread.
+        #
+        # LEFT OFF, NEVER CLOSED: the goal stays open and an agent closes it after working
+        # from the reply (guard-5063: inbound mail files goals and never closes one). It is
+        # COUNTED, carries the directive id in the result, and the digest body says how many
+        # were left off, so the omission is visible to the owner and to the sweep's reader
+        # and a silent skip never looks like a clean sweep (guard-3752).
+        #
+        # TESTS THE GOAL, NOT THE CANDIDATE, for the park branch's reason: it must hold in the
+        # degraded case where leg 1 failed and leg 2 re-admitted the same goals. Declared
+        # marker only: the predicate honours a whole `[appended:owner-reply-filed-<id>]`
+        # line, never prose, and every failure of it returns None, i.e. the goal is LISTED.
+        reply_ref = owner_reply_ref(goal)
+        if reply_ref:
+            skipped_owner_reply += 1
+            owner_reply_refs.append({"goal_id": gid, "ref": reply_ref})
+            results.append({"goal_id": gid, "action": "skip",
+                            "reason": "owner_reply_filed",
+                            "owner_reply_directive": reply_ref,
+                            "shape": cand.get("shape"),
+                            "age_hours": age})
+            continue
+
         if age is None:
             # INCLUDED, not skipped. The predecessor dropped these because they
             # could never reach the age threshold; with no threshold there is
@@ -1314,8 +1390,13 @@ def main() -> int:
     mail_detail = board_detail = None
     ok_board = None
     if args.apply and due:
+        # Passed only when a goal WAS left off, so the call keeps the shape every earlier
+        # caller and test double was written against.
+        send_kw = ({"reply_filed": (len(owner_reply_refs),
+                                    sorted({r["ref"] for r in owner_reply_refs}))}
+                   if owner_reply_refs else {})
         ok_mail, mail_detail = _send_digest_email(agent, batch, cadence_hours,
-                                                  args.no_email, stalled)
+                                                  args.no_email, stalled, **send_kw)
         if ok_mail:
             # The board record is the schedule marker, so it is written ONLY on
             # successful delivery: marking the schedule for an email that never
@@ -1368,6 +1449,9 @@ def main() -> int:
             # reason as the line above it: a degraded sweep that looks clean is
             # the failure mode this lane exists to correct.
             "owner_decided_predicate_loaded": _OWNER_DECIDED_LOADED,
+            # False means gates.owner_reply_filed did not import, so EVERY goal with a
+            # filed owner reply was listed this sweep (the safe direction).
+            "owner_reply_predicate_loaded": _OWNER_REPLY_LOADED,
         },
         "scanned": scanned,
         "eligible": eligible,
@@ -1388,12 +1472,17 @@ def main() -> int:
             "board_ok": ok_board,
         },
         "skipped": {"deliberate": skipped_deliberate,
-                    "owner_decided": skipped_owner_decided},
+                    "owner_decided": skipped_owner_decided,
+                    "owner_reply_filed": skipped_owner_reply},
         # The decision record behind each owner-decided suppression, so the
         # skip is auditable from the sweep's own output rather than by
         # re-reading ten defer_reasons (guard-3752: a reported, not-sent item
         # was NOT told to the owner — keep the skip visible with a reason).
         "owner_decided_parks": owner_decided_refs,
+        # The directive behind each goal left off because the owner's reply is filed
+        # (): the goal ids live here and not in the email, which says only
+        # how many were left off, so the audit trail is this record.
+        "owner_reply_filed": owner_reply_refs,
         "unknown_age": unknown_age,
         "results": results,
     }, indent=2))

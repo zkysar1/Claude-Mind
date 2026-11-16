@@ -24,6 +24,19 @@ from __future__ import annotations
 import json
 import re
 
+# The owner-reply pointer (): the ONE predicate the drain's writer and every
+# reader share. GUARDED, and failing toward LISTING the question: this module is imported by
+# the reader, the closer and the digests, and a missing sibling must cost one extra ask,
+# never every consumer (the same posture as the owner-decided park import in the digests).
+try:
+    from gates.owner_reply_filed import owner_reply_ref
+    OWNER_REPLY_PREDICATE_LOADED = True
+except Exception:  # noqa: BLE001
+    def owner_reply_ref(goal):  # type: ignore[misc]
+        return None
+
+    OWNER_REPLY_PREDICATE_LOADED = False
+
 ORIGIN_PREFIX = "pending_question:"
 # Found in the description the writer composes. aspirations-query.sh has no prefix
 # mode for origin_signal, so a query asks for this marker and callers keep a goal
@@ -143,7 +156,14 @@ def entry_from_goal(g):
         ("source_goal", sec.get("RAISED WHILE EXECUTING: ")),
         ("agent", g.get("filed_by_agent")),
     ]
-    if status != "pending":
+    if status == "pending":
+        # The owner's reply to a digest naming this question is filed as a directive
+        # (). The question STAYS pending: this only says the reply exists, so
+        # a reader can tell "answered, owing its close" from "waiting on the owner".
+        reply = owner_reply_ref(g)
+        if reply:
+            e["owner_reply_filed"] = reply
+    else:
         # An answer is only an answer on a completed goal; a withdrawn goal's note
         # says why it was withdrawn.
         note = g.get("outcome_note")

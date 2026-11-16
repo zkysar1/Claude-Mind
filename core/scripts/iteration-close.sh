@@ -1821,16 +1821,19 @@ do_verify() {
     # refuse every close (guard-5430). Any other non-zero rc fails open with the
     # WARN below. It reads the note that will LAND: --outcome-note-file, else
     # the record's, else the summary, which goes on stdin so no argv quoting can
-    # mangle it.
-    if [[ "$GOAL_STATUS" == "completed" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
-        _ceg_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin)
+    # mangle it. A skipped close runs it too, for one check only: a note that says
+    # the goal itself is still open refuses both statuses, since that pass is a
+    # release (: one Body skipped, then another completed, the owner's goal
+    #  on such a note).
+    if [[ ( "$GOAL_STATUS" == "completed" || "$GOAL_STATUS" == "skipped" ) && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
+        _ceg_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --status "$GOAL_STATUS")
         [[ -n "$OUTCOME_NOTE_FILE" ]] && _ceg_args+=(--outcome-note-file "$(_winpath "$OUTCOME_NOTE_FILE")")
         [[ -n "$OVERRIDE_CLOSURE_EVIDENCE" ]] && _ceg_args+=(--override "$OVERRIDE_CLOSURE_EVIDENCE")
         _ceg_rc=0
         printf '%s' "$SUMMARY" | python3 "$(_winpath "$SCRIPT_DIR/closure-evidence-gate.py")" "${_ceg_args[@]}" \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _ceg_rc=$?
         if [[ $_ceg_rc -eq 3 ]]; then
-            echo "[iteration-close] ✖ REFUSED — CLOSURE EVIDENCE (g-375-05): goal $GOAL_ID stays open. Fix the rows named above, then re-run this close." >&2
+            echo "[iteration-close] ✖ REFUSED — CLOSURE EVIDENCE (g-375-05): goal $GOAL_ID was not changed. Fix what is named above, then re-run this close." >&2
             if (( NOTE_STAGED )); then
                 # The gate saw --outcome-note-file, so it names the throwaway staged copy and
                 # tells the closer to replace the record's note. Neither applies ().

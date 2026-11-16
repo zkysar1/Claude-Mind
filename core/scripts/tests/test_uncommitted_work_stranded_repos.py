@@ -1079,3 +1079,84 @@ def test_linked_worktree_of_a_split_repo_is_judged_against_dev_without_the_env_v
     # The main checkout is the positive control: it was always judged right.
     dev = "refs/remotes/origin/dev"
     assert refs == {str(main): dev, str(wt): dev, str(stale): dev}
+
+
+# ── : a checkout left dirty for weeks is reported, not a veto ─────
+# The commit half has been age-bounded since  (fresh_hours); the
+# dirty half had no bound, so one checkout left dirty refused every close on
+# the box. Measured on one fleet box: routine closes of  (2026-10-18) and
+#  refused on two checkouts left dirty 26 and 11 days earlier that the
+# closing goals never touched, and bravo's close of  (2026-10-07)
+# refused on two files staged 12 days earlier.
+# The age is the file's own mtime: a file last written before the window was not
+# written by this close's work.
+
+import time  # noqa: E402
+
+from gates.uncommitted_work import _check_one_repo, refusal_body  # noqa: E402
+
+
+def _last_written(path: Path, hours_ago: float) -> None:
+    t = time.time() - hours_ago * 3600
+    os.utime(path, (t, t))
+
+
+@pytest.mark.parametrize("hours_ago,blocks", [(1, True), (47, True), (49, False), (26 * 24, False)])
+def test_a_dirty_file_blocks_only_while_it_was_written_inside_the_window(tmp_path, hours_ago, blocks):
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    (clone / "app.py").write_text("uncommitted edit\n")
+    _last_written(clone / "app.py", hours_ago)
+    f = _check_one_repo(clone, 48, "g-test-12811")
+    assert f["dirty_tracked"] == (["app.py"] if blocks else []), f
+    assert f["stale_dirty_tracked"] == ([] if blocks else ["app.py"]), f
+
+
+def test_an_old_dirty_checkout_no_longer_refuses_the_close_and_is_still_reported(
+        tmp_path, framework_repo, capsys):
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    (clone / "app.py").write_text("left dirty 26 days ago\n")
+    _last_written(clone / "app.py", 26 * 24)
+    world = _world_with_manifest(tmp_path, [str(clone)])
+    res = evaluate(goal_id="g-test-12811a", override=None,
+                   repo_path=framework_repo, world_dir=world)
+    assert res["stranded_would_block"] is False, res["stranded_repos"]
+    (finding,) = res["stranded_repos"]  # released, never dropped
+    assert finding["stale_dirty_tracked"] == ["app.py"] and finding["dirty_tracked"] == []
+    err = capsys.readouterr().err
+    assert "1 modified tracked file(s) last written before the freshness window" in err
+    assert "app.py" in err
+
+
+def test_a_fresh_edit_beside_an_old_one_still_refuses_the_close(tmp_path, framework_repo):
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    (clone / "new.py").write_text("v1\n")
+    _git(clone, "add", "new.py"); _git(clone, "commit", "-m", "add new.py")
+    _git(clone, "push", "-q", "origin", "master")  # on the default branch: nothing stranded
+    (clone / "app.py").write_text("old edit\n")
+    _last_written(clone / "app.py", 26 * 24)
+    (clone / "new.py").write_text("this close's edit\n")
+    world = _world_with_manifest(tmp_path, [str(clone)])
+    res = evaluate(goal_id="g-test-12811b", override=None,
+                   repo_path=framework_repo, world_dir=world)
+    assert res["stranded_would_block"] is True, res["stranded_repos"]
+    (finding,) = res["stranded_repos"]
+    assert finding["dirty_tracked"] == ["new.py"], finding
+    assert finding["stale_dirty_tracked"] == ["app.py"], finding
+
+
+def test_a_deleted_tracked_file_has_no_age_so_it_keeps_refusing(tmp_path):
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    (clone / "app.py").unlink()
+    f = _check_one_repo(clone, 48, "g-test-12811c")
+    assert f["dirty_tracked"] == ["app.py"] and f["stale_dirty_tracked"] == [], f
+
+
+def test_the_refusal_counts_old_dirty_files_under_not_blocking():
+    finding = {"repo": "/r", "default_ref": "origin/main", "dirty_tracked": ["a.py"],
+               "stale_dirty_tracked": ["b.py", "c.py"], "stranded_commits": [],
+               "stale_stranded_commits": [], "unattributed_unmerged": [],
+               "content_free_stranded_commits": [], "landed_stranded_commits": []}
+    body = refusal_body("g-1-1", {"stranded_repos": [finding]},
+                        describe=lambda repo, sha: {}, main_checkout=lambda repo: repo)
+    assert body["blocking"]["dirty_tracked"] == {"/r": ["a.py"]}
+    assert body["not_blocking"]["stale_dirty_tracked"] == 2

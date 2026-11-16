@@ -329,6 +329,33 @@ def test_agent_operations_lessons_leave_tagged_members_only_and_developer_lesson
         assert len(rec["pattern"]["contributorIds"]) == 1 and rec["distinctSources"] == 1
 
 
+def test_a_developer_tool_lesson_leaves_with_its_topic_words_and_none_of_the_tags_it_was_written_with(lab):
+    """Its tags are public beside its signature and the lesson is not members-only, so an entry's own tags (a skill name, an
+    internal label) are not sent: the gateway receives the topic words of the shared taxonomy and the audience tag."""
+    lab.add("guardrail", dev_guard(tags=["database", "iteration-push", "lane-ledger"]))
+    lab.queue()
+    assert lab.statuses() == {"guardrail:guard-9": "screened"} and lab.latest()["guardrail:guard-9"]["audience"] == "developer-tool"
+    rc, out, err = lab.run()
+    assert rc == 0, err
+    assert [r["pattern"]["tags"] for r in lab.gw.calls[1]["records"]] == [["database", "developer-tool"]]
+    wire = json.dumps(lab.gw.calls)
+    assert "iteration-push" not in wire and "lane-ledger" not in wire
+
+
+def test_a_lesson_about_a_pipeline_is_sent_with_the_ci_topic_word(lab):
+    """`ci` is two letters and the wire check wanted three: every lesson that reached that topic word was skipped for good
+    (`wire_check:tag_shape`), however clean it was."""
+    lab.add("guardrail", dev_guard("guard-5", category="pipeline", trigger_condition="a step reports success",
+                                   rule="A pipeline step that reports success must have its output checked before the next "
+                                        "step relies on it."))
+    lab.queue()
+    assert lab.statuses() == {"guardrail:guard-5": "screened"}
+    rc, out, err = lab.run()
+    assert rc == 0, err
+    assert lab.statuses() == {"guardrail:guard-5": "contributed"}
+    assert [r["pattern"]["tags"] for r in lab.gw.calls[1]["records"]] == [["ci", "developer-tool"]]
+
+
 def test_neither_the_worlds_id_nor_a_declared_name_reaches_the_gateway_in_a_signature_a_tag_or_a_text(lab, monkeypatch):
     """Condition c of the owner's decision of 2026-11-14: Lodestar shows a lesson's signature and tags to anyone, so no
     request may carry the name of the home. The names are looked for in the records the gateway received."""

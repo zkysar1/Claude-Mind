@@ -109,7 +109,60 @@ def decide(rc, reducer_only=False):
     return PROCEED, f"acquire rc={rc} is not a refusal — failing open and proceeding"
 
 
-def main(argv=None):
+def refine_fail_open(verdict, reason, rc, holder_lookup, reducer_only=False):
+    """Second look at a fail-open PROCEED ().
+
+    decide() proceeds on every rc it cannot read as a refusal. That is right
+    for a transient daemon fault on the box that should run the reducer (the
+    incident above) and wrong on a box whose reducer is LIVE elsewhere: a
+    worker box that hits rc=1 takes the reducer path beside the live holder,
+    and only the self-fence stops it, after reducer-only steps have run there.
+
+    ``holder_lookup()`` is asked only on that path (the acquire did not
+    succeed and the verdict is PROCEED). It is
+    ``reducer_self_fence.live_holder_elsewhere``: the machine id of a LIVE
+    claim held by a machine that is NOT this one, else None. Only that
+    positive evidence changes the verdict. None (no live claim, this box holds
+    it, a daemon that cannot answer, another backend) keeps the fail-open
+    PROCEED, so the paid-idleness fix above is untouched.
+    """
+    if verdict != PROCEED:
+        return verdict, reason
+    try:
+        if int(rc) == 0:
+            return verdict, reason
+    except (TypeError, ValueError):
+        pass  # an unreadable rc is not a successful acquire
+    holder = holder_lookup()
+    if not holder:
+        return verdict, reason
+    seen = (f"acquire rc={rc} did not succeed, and runner-claim status reads a LIVE "
+            f"claim held by '{holder}', not this machine")
+    if reducer_only:
+        return REFUSE, f"{seen}, and --reducer-only was passed"
+    return JOIN_AS_WORKER, f"{seen}: joining as a second body, not running beside it"
+
+
+def _live_holder_elsewhere():
+    """refine_fail_open's lookup: one read-only runner-claim status call."""
+    import os
+    agent = (os.environ.get("MIND_AGENT") or "").strip()
+    if not agent:
+        print("[runner-claim-acquire] note: MIND_AGENT is unset, so no live-holder "
+              "check ran and the fail-open verdict stands", file=sys.stderr)
+        return None
+    try:
+        from pathlib import Path
+        from reducer_self_fence import live_holder_elsewhere
+        here = Path(__file__).resolve().parent
+        return live_holder_elsewhere(agent, str(here), here.parents[1] / ".env.local")
+    except Exception as exc:  # the verdict must never die on its second look
+        print(f"[runner-claim-acquire] note: the live-holder check failed ({exc}); "
+              "the fail-open verdict stands", file=sys.stderr)
+        return None
+
+
+def main(argv=None, holder_lookup=None):
     """Print the verdict on stdout and the reason on stderr; exit 0 always.
 
     Exit status deliberately carries NO signal: the verdict is the product,
@@ -123,6 +176,9 @@ def main(argv=None):
     rc = positional[0] if positional else None
 
     verdict, reason = decide(rc, reducer_only=reducer_only)
+    verdict, reason = refine_fail_open(verdict, reason, rc,
+                                       holder_lookup or _live_holder_elsewhere,
+                                       reducer_only=reducer_only)
     print(verdict)
     print(f"[runner-claim-acquire] {verdict}: {reason}", file=sys.stderr)
     return 0

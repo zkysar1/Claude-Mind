@@ -347,7 +347,7 @@ def main():
         f"A parse break here silently disables ALL tree retrieval until the file "
         f"is hand-repaired (the g-115-1067 / g-115-1070 incident class).\n"
         f"Fix options:\n"
-        f"  (a) For a summary change use: bash core/scripts/tree.py update --set "
+        f"  (a) For a summary change use: bash core/scripts/tree-update.sh --set "
         f"<node> summary '<value>' - tree.py's emitter quotes structural markers "
         f"(':' '#') safely so a wrap-then-break shape cannot reach disk.\n"
         f"  (b) For a node body / front-matter change, correct the YAML so it "

@@ -2,7 +2,7 @@
 """PreToolUse[Bash] hook -- refuse a loop that polls a self-matching pgrep/pkill -f,
 and flag a sleep loop with no deadline (goal g-115-3398).
 
-DENY: a loop in the Bash call runs `pgrep -f PAT` / `pkill -f PAT` and PAT, read as a
+DENY: a loop in the Bash call runs 'pgrep -f PAT' / 'pkill -f PAT' and PAT, read as a
 regular expression, matches the call's OWN command text. The shell that runs a Bash
 call carries that text in its argv, so the pattern finds the shell: `while pgrep`
 never ends and `until pgrep` ends at once. The deny message cites guard-1238 and names

@@ -370,6 +370,153 @@ def test_release_agent_queue_goal(running_daemon):
 
 
 # ---------------------------------------------------------------------------
+# : worker release of unclaimed goal writes no release_negatives
+# ---------------------------------------------------------------------------
+
+WORKER_SID = "77777777-aaaa-bbbb-cccc-777777777777"
+
+
+def _make_asp_unclaimed_with_negatives(negatives=None):
+    """An unclaimed goal optionally carrying pre-existing release_negatives."""
+    goal = {
+        "id": "g-001-01", "title": "Unclaimed goal", "status": "pending",
+        "recurring": False,
+    }
+    if negatives is not None:
+        goal["release_negatives"] = negatives
+    return {
+        "id": "asp-001", "title": "Test worker release", "status": "active",
+        "priority": "LOW", "archived": False,
+        "goals": [goal],
+        "progress": {"completed_goals": 0, "total_goals": 1, "recurring_goals": 0},
+    }
+
+
+def test_worker_release_unclaimed_goal_writes_no_negatives(running_daemon):
+    """Five worker releases with a reason against an unclaimed goal must leave
+    release_negatives byte-identical (no row appended, no last_modified bump).
+
+    g-115-14968: the bug is that release_negatives grew on every call.
+    """
+    project_root, port = running_daemon
+    world = project_root / "world"
+    existing_negatives = [
+        {"box": "old-box", "agent": "bravo", "kind": "locus",
+         "reason": "pre-existing row", "at": "2026-11-01T00:00:00"},
+    ]
+    _seed_aspiration(world, _make_asp_unclaimed_with_negatives(existing_negatives))
+
+    # Snapshot the store before any release call.
+    store_before = (world / "aspirations.jsonl").read_bytes()
+
+    for i in range(5):
+        status, body = _post(
+            port, "/v1/aspirations/release",
+            {"id": "g-001-01", "sid": WORKER_SID,
+             "reason": f"worker judge attempt {i}",
+             "reason_kind": "role"},
+            headers={"X-Mind-Body-Role": "worker"},
+        )
+        assert status == 200, f"call {i}: expected 200, got {status}: {body}"
+        resp = json.loads(body)
+        assert resp["ok"] is True
+        assert resp.get("released") is False, (
+            f"call {i}: worker releasing an unclaimed goal must return "
+            f"released=false; got {resp}")
+        assert resp.get("warnings"), (
+            f"call {i}: expected a warning about the unclaimed goal")
+        assert "nobody holds its claim" in resp["warnings"][0], resp["warnings"]
+
+    # The store must be byte-identical to before the five calls.
+    store_after = (world / "aspirations.jsonl").read_bytes()
+    assert store_after == store_before, (
+        "Five worker releases of an unclaimed goal must not alter the store")
+
+
+def test_worker_release_claimed_goal_still_appends_negative(running_daemon):
+    """Positive control: a release by the holder with a reason DOES append a
+    release_negatives row.
+    """
+    project_root, port = running_daemon
+    world = project_root / "world"
+    asp = {
+        "id": "asp-001", "title": "Test release", "status": "active",
+        "priority": "LOW", "archived": False,
+        "goals": [
+            {"id": "g-001-01", "title": "Claimed", "status": "in-progress",
+             "recurring": False, "claimed_by": "alpha",
+             "claimed_at": "2026-11-10T10:00:00",
+             "claimed_by_sid": WORKER_SID},
+        ],
+        "progress": {"completed_goals": 0, "total_goals": 1, "recurring_goals": 0},
+    }
+    _seed_aspiration(world, asp)
+
+    status, body = _post(
+        port, "/v1/aspirations/release",
+        {"id": "g-001-01", "sid": WORKER_SID,
+         "reason": "done with this goal",
+         "reason_kind": "progress"},
+        headers={"X-Mind-Body-Role": "worker"},
+    )
+    assert status == 200, f"Expected 200, got {status}: {body}"
+    resp = json.loads(body)
+    assert resp["ok"] is True
+
+    # Read back and verify a release_negatives row was appended.
+    goal = _read_jsonl(world / "aspirations.jsonl")[0]["goals"][0]
+    negatives = goal.get("release_negatives", [])
+    assert len(negatives) == 1, (
+        f"Expected exactly 1 release_negatives row; got {len(negatives)}: "
+        f"{negatives}")
+    assert negatives[0]["reason"] == "done with this goal"
+    assert negatives[0]["kind"] == "progress"
+
+
+def test_release_no_reason_still_works_for_unclaimed(running_daemon):
+    """Recovery path: a release with no reason param is a no-op for the
+    release_negatives block regardless of had_claim.  This must keep working.
+    """
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _seed_aspiration(world, _make_asp_unclaimed_with_negatives())
+
+    status, body = _post(
+        port, "/v1/aspirations/release",
+        {"id": "g-001-01"},
+    )
+    assert status == 200
+    resp = json.loads(body)
+    assert resp["ok"] is True
+    assert resp["had_claim"] is False
+
+
+def test_release_no_worker_role_still_works_for_unclaimed(running_daemon):
+    """Recovery path: a release with a reason but no worker role header
+    should still proceed (non-worker callers need to release stale claims).
+    """
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _seed_aspiration(world, _make_asp_unclaimed_with_negatives())
+
+    status, body = _post(
+        port, "/v1/aspirations/release",
+        {"id": "g-001-01", "reason": "stale claim sweep",
+         "reason_kind": "other"},
+        # No X-Mind-Body-Role header
+    )
+    assert status == 200
+    resp = json.loads(body)
+    assert resp["ok"] is True
+    # Non-worker callers still write the negative and proceed.
+    goal = _read_jsonl(world / "aspirations.jsonl")[0]["goals"][0]
+    negatives = goal.get("release_negatives", [])
+    assert len(negatives) == 1, (
+        f"Non-worker release with a reason must append a row; got "
+        f"{len(negatives)}")
+
+
+# ---------------------------------------------------------------------------
 # claim tests
 # ---------------------------------------------------------------------------
 

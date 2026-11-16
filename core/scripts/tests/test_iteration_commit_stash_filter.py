@@ -1,6 +1,6 @@
 """test_iteration_commit_stash_filter.py -  regression test.
 
-Verifies iteration-commit.sh's stash-overlap filter: when a `git stash`
+Verifies iteration-commit.sh's stash-overlap filter: when a 'git stash'
 entry contains paths that also appear in the committer's staged set, those
 paths are dropped from the commit and a warning names the stash SHA so the
 original author can recover under their own signature.

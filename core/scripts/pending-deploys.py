@@ -3,8 +3,8 @@
 
 Part of the pending-deploys hard gate (g-115-2688 / SG-a g-115-2688-a). A
 PostToolUse[Bash] hook (deploy-detect-hook.sh) appends an entry on every
-successful `git push` in a CI repo while a goal is in-flight, and on every
-`gh pr merge` that GitHub confirms merged (g-115-6625);
+successful 'git push' in a CI repo while a goal is in-flight, and on every
+'gh pr merge' that GitHub confirms merged (g-115-6625);
 the closure gate
 (iteration-close.sh, SG-b) refuses clean-success goal closure while entries
 exist for the goal; resolution runs deploy-verify.sh (the canonical guard-119

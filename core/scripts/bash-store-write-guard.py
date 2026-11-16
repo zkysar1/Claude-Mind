@@ -40,6 +40,12 @@ judged on the operand's own TEXT: a destination reached through a shell variable
 or through `cd` plus a bare filename, carries no temp marker and is refused
 (g-306-576; the CW1a-adopt archive step types the path literally for that reason).
 
+Also refuses a shell handed a Python source file (bash, sh or source on a .py): bash
+reads the module docstring as shell and runs its backtick spans, which deleted a whole
+Mind checkout on 2026-11-12 (g-115-14909, g-115-14382, guard-156). Predicate and parser
+live in shell_runs_python.py; the deny names py -3 and the .sh wrapper. No override: a
+shell cannot run Python. Logged as kind deny-shell-python.
+
 Fail-open contract (CRITICAL): any parse/IO/logic error -> approve. A broken
 gate is recoverable; a fail-closed one stalls every autonomous loop.
 
@@ -427,7 +433,7 @@ def build_reason(hits) -> str:
         "in_flight row.\n\n"
         f"Use instead ({base}): {writer}.\n"
         "Reading a store to CHECK something is fine. To INSPECT an old version, use "
-        "`history.py diff <file> <version>` (read-only) -- NOT `history.py restore`, "
+        "`bash core/scripts/history-diff.sh <file> <version>` (read-only) -- NOT `history.py restore`, "
         "which is not a read at all: it OVERWRITES the live file and prints only a "
         "one-line confirmation, so a bare call reads as \"returned nothing\" while it "
         "has already reverted the store (guard-4165; twice now -- g-115-5401 via "
@@ -477,9 +483,9 @@ def build_override_refusal(hits, running) -> str:
         "the live loop. The override exists for an operator restoring a snapshot "
         "on a stopped deployment.\n\n"
         f"Use instead ({base}): {writer}.\n"
-        "Restoring from .history: `bash core/scripts/history.py restore ...` (a "
+        "Restoring from .history: `bash core/scripts/history-restore.sh <file> <version>` (a "
         "script call -- it never trips this guard, but it OVERWRITES the live file; "
-        "to only LOOK at an old version use `history.py diff`). If the script cannot express "
+        "to only LOOK at an old version use `bash core/scripts/history-diff.sh <file> <version>`). If the script cannot express "
         f"the write, file `Investigate: {base} write not expressible via its "
         "script: <what>` with aspirations-add-goal.sh and continue."
     )
@@ -549,6 +555,25 @@ def _destructive_check(payload, cmd) -> None:
             break
 
 
+def _shell_python_check(payload, cmd) -> None:
+    """: refuse a shell handed a Python source file (guard-156, guard-350).
+
+    shell_runs_python is imported lazily and every step is fail-open, exactly like
+    _destructive_check: a missing or broken module must never refuse, or stall, an
+    unrelated Bash call."""
+    try:
+        import shell_runs_python as srp
+
+        hits = srp.find(cmd)
+        if not hits:
+            return
+        text = srp.refusal(hits, payload.get("cwd") or "")
+    except Exception:
+        return
+    _log("deny-shell-python", cmd, [list(h) for h in hits])
+    emit_deny(text)
+
+
 def main() -> None:
     try:
         payload = stdin_json_or_approve()
@@ -562,6 +587,7 @@ def main() -> None:
         if not hits:
             parses = direct_store_parses(cmd)
             if not parses:
+                _shell_python_check(payload, cmd)
                 _destructive_check(payload, cmd)
                 approve_no_mutation()
             # No override for a parse: the reader wrapper always exists for a
@@ -574,7 +600,8 @@ def main() -> None:
             if running:
                 _log("override-refused", cmd, hits)
                 emit_deny(build_override_refusal(hits, running))
-            _destructive_check(payload, cmd)  # the override waives the store-write refusal only
+            _shell_python_check(payload, cmd)  # the override waives the store-write refusal only
+            _destructive_check(payload, cmd)
             _log("override", cmd, hits)
             approve_no_mutation()
         _log("deny", cmd, hits)

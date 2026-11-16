@@ -69,7 +69,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 # No fallbacks on these imports (guard-391): one that fails crashes the gate
 # with rc 1, which do_verify reports as a fault and proceeds past.
 from gates.closure_evidence import (  # noqa: E402
-    advisory_text, evaluate, refusal_text, remedy_lines, scratch_citations)
+    advisory_text, evaluate, open_claim_text, open_claims, refusal_text, remedy_lines,
+    scratch_citations)
 from _paths import PROJECT_ROOT, WORLD_DIR, META_DIR, SESSIONS_DIRNAME, agents_root  # noqa: E402
 from _gate_log import log as _gate_log  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580/581: never a bare "bash"
@@ -280,6 +281,9 @@ def main(argv=None) -> int:
     ap.add_argument("--pre-pass", action="store_true",
                     help="do_verify's check before the domain suite (g-115-13103): only a "
                          "refusal prints or logs")
+    ap.add_argument("--status", default="completed", choices=("completed", "skipped"),
+                    help="the status the close writes. skipped runs only the open-goal check "
+                         "(g-115-14972): a skip owes no evidence table")
     args = ap.parse_args(argv)
     # Drain stdin FIRST: do_verify pipes the summary in, and an early return
     # below must not leave the writer on a closed pipe. Bytes decoded as UTF-8:
@@ -305,8 +309,20 @@ def main(argv=None) -> int:
         if args.summary_file:
             summary = Path(args.summary_file).read_text(encoding="utf-8", errors="replace")
         note, note_source = pick_note(goal, args.outcome_note_file, summary)
-        result = evaluate(goal, note, roots=_roots(), probe=store_probe(),
-                          carrier_status=carrier_lookup(args.carriers_json, args.goal_json))
+        # A note that says the goal is still open refuses a completed AND a skipped
+        # close (). It is checked first and refuses on its own, because a
+        # recurring goal or one with no outcomes makes evaluate() a noop.
+        claims = open_claims(note, args.goal)
+        if args.status == "skipped":
+            result = {"decision": "pass", "problems": [], "warnings": [],
+                      "reason": "skipped close: the open-goal check only"}
+        else:
+            result = evaluate(goal, note, roots=_roots(), probe=store_probe(),
+                              carrier_status=carrier_lookup(args.carriers_json, args.goal_json))
+        if claims:
+            result = dict(result, decision="block", problems=[
+                f"the note says the goal itself is still open: \"{h['match']}\""
+                for h in claims] + list(result.get("problems") or []))
     except Exception as e:  # our own fault: never a refusal (guard-142)
         if not args.pre_pass:
             _emit("error", args.goal, reason=f"gate fault: {e}")
@@ -315,7 +331,10 @@ def main(argv=None) -> int:
         return 0  # the run after the suite logs this verdict
 
     fields = {"note_source": note_source, "problems": result.get("problems"),
-              "warnings": result.get("warnings"), "reason": result.get("reason")}
+              "warnings": result.get("warnings"), "reason": result.get("reason"),
+              "status": args.status}
+    if claims:
+        fields["open_claims"] = claims[:4]
     found, advice, advice_error = scratch_advisory(args.goal, note)
     if found:
         fields["scratch_citations"] = found
@@ -339,7 +358,11 @@ def main(argv=None) -> int:
         fields["remedy"], fields["remedy_error"] = [], str(e)
     remedy = fields["remedy"]
     try:
-        text = refusal_text(args.goal, result, note_source, remedy=remedy, stored=stored)
+        if claims:  # the release is the fix, not the table, so it leads ()
+            text = open_claim_text(args.goal, args.status, claims, note_source,
+                                   stored=stored, source=args.source)
+        else:
+            text = refusal_text(args.goal, result, note_source, remedy=remedy, stored=stored)
     except Exception as e:  # guard-3803: a bug in the message must not cancel the refusal
         text = f"{GATE_ID}: REFUSED. {args.goal}: {result.get('problems')} (message failed: {e})"
     print(text, file=sys.stderr)

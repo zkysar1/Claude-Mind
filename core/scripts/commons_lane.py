@@ -92,7 +92,9 @@ CONFIG_NAME = "commons-lane.yaml"
 # It is 2 since the world's own id joined the screen (2026-11-14): the same lesson that named it was screened before.
 # It is 3 since the contributor token went from sixteen letters to fourteen (2026-11-14): a world whose token was a
 # finding of the secret scan had every lesson refused, and the same lesson is screened again.
-RULES_VERSION = 3
+# It is 4 since a developer-tool lesson stopped carrying its entry's own tags (2026-11-14): its tags are public and it is not
+# members-only, and a row screened before holds a content hash made with tags the generalizer no longer makes.
+RULES_VERSION = 4
 SOURCES = ("reasoning-bank", "guardrail", "pattern-signature")
 READERS = {"reasoning-bank": "reasoning-bank-read.sh", "guardrail": "guardrails-read.sh",
            "pattern-signature": "pattern-signatures-read.sh"}
@@ -131,6 +133,9 @@ SIG_BANDS = ((9, 10, "almost every time"), (3, 4, "most of the time"), (3, 5, "m
 # The developer-tool buckets of the shared topic taxonomy (the same word lists in every world,
 # so the same topic lands in one bucket) and the agent-operations vocabulary. A label matches a
 # keyword at a word boundary, with a suffix allowed for keywords of four letters or more.
+# The shared taxonomy has a thirteenth bucket, `agent`; it is not here because its words are
+# OPS_KEYWORDS, which classify a lesson as agent-operations before a topic is looked for.
+# A developer-tool record's tags are these twelve words and its audience tag, and nothing else.
 DEV_TOPICS = [
     ("database", ["database", "dynamodb", "dynamo", "nosql", "sql", "postgres", "mysql", "sqlite", "datastore", "partition", "key-schema", "table"]),
     ("auth", ["auth", "oauth", "cognito", "login", "signin", "jwt", "token", "credential", "rbac", "permission", "identity"]),
@@ -799,7 +804,7 @@ def _cut(text: str, limit: int) -> tuple:
     return head.strip(), True
 
 
-_TAG_OK = re.compile(r"[a-z][a-z-]{1,26}[a-z]")
+_TAG_OK = re.compile(r"[a-z][a-z-]{0,26}[a-z]")        # two to 28 characters: `ci`, a topic word, is two
 _FRAMEWORK_ENUMS = {"framework", "domain", "specific", "any"}
 _MULTIWORD = re.compile(r"[^\W_]+(?:[\s_-]+[^\W_]+)+")          # a name of two or more words, joined by spaces, hyphens or underscores, and nothing else
 
@@ -887,7 +892,12 @@ def generalize(cand: dict, audience: str, cfg: dict, *, env_id: str, now: str = 
 
     title_words = re.findall(r"[a-z0-9]+", cand["lesson"].lower())
     tags = set(topic_buckets(cand["tags"] + [cand["category"]] + title_words))
-    for raw_tag in cand["tags"]:
+    # An agent-operations lesson is members-only, so its entry's own tags stay. A developer-tool lesson's tags are public beside
+    # its signature (Lodestar's pages and topic line show a lesson's tags as stored: the commons' owner's read of the gateway and
+    # web app code and of the live page, 2026-11-14), and an entry's tags are the words of the world that wrote it: a skill name
+    # or an internal label reads as a plain word to every check below. So it keeps the topic words above, the same twelve in
+    # every world, and its audience tag. The entry's tags still decide the topic words.
+    for raw_tag in (cand["tags"] if audience == "agent-operations" else ()):
         t = raw_tag.lower().strip()
         # A tag is kept only when it is plain letters and hyphens and names nothing internal:
         # no agent name, no redacted name, no private term, no world id, even as one part of the tag.
@@ -1075,6 +1085,12 @@ def sweep(world_dir, entries: dict, *, cfg=None, env_id=None, dry_run=False, age
                 row = {**base, "status": "refused", "reason": exc.reason, "detail": exc.detail}
                 refused[exc.reason] += 1
             else:
+                if prev and prev.get("status") == "contributed" and prev.get("content_hash") == gen["content_hash"]:
+                    # Sent, and it would be sent again exactly as it was. A new row would write `screened` over `contributed`
+                    # (the counts then say nothing was contributed, and the next send calls the lesson a duplicate of itself).
+                    # The send stage never sends it twice: it reads every contributed row ever.
+                    stats["unchanged"] += 1
+                    continue
                 row = {**base, "content_hash": gen["content_hash"], "signature": gen["signature"], "notes": gen["notes"]}
                 other = taken.get(gen["content_hash"])
                 if other and other != cand["key"]:
@@ -1116,7 +1132,8 @@ def status(world_dir=None, cfg=None) -> dict:
             "duplicate": by_status["duplicate"], "refused": sum(refused.values()), "refused_by_reason": dict(refused),
             "sent_today": contributed_today(rows, _now()[:10]), "daily_cap": cfg["daily_cap"],
             "last_send": sends[-1].get("ts") if sends else None, "last_tier": sends[-1].get("tier") if sends else None,
-            "stale_rules": sum(1 for r in latest.values() if r.get("rules_hash") != rhash),
+            # A contributed row keeps the rules it was sent under: the sweep leaves it alone when it would be sent as it was.
+            "stale_rules": sum(1 for r in latest.values() if r.get("rules_hash") != rhash and r.get("status") != "contributed"),
             "not_shared_last_sweep": (last or {}).get("not_shared", {}), "last_sweep": (last or {}).get("ts"),
             "dial": dial, "dial_verdict": verdict, "config_present": cfg["present"],
             "baseline": baseline, "cutoff": cutoff[:19] if cutoff else None,

@@ -45,6 +45,7 @@ import datetime as dt
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -606,7 +607,11 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
         Untracked files are deliberately ignored here (unlike the framework
         scan): product repos carry build output (.next/, dist/, venvs) whose
         presence is noise, and a NEW product file that matters is always
-        accompanied by a tracked-file edit wiring it in.
+        accompanied by a tracked-file edit wiring it in. Age-bounded by the
+        same `fresh_hours` window as the commits (g-115-12811): a file last
+        written before it moves to `stale_dirty_tracked` (visibility without a
+        veto), because a checkout left dirty for weeks refused every close on
+        its box. A file with no readable mtime (deleted) keeps blocking.
 
       stranded_commits — the BLOCKING set. Commits younger than `fresh_hours`
         that are off origin's default branch AND are this close's own problem,
@@ -678,6 +683,7 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
                 )
                 finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
             if finding is not None and (finding["dirty_tracked"]
+                                        or finding["stale_dirty_tracked"]
                                         or finding["stranded_commits"]
                                         or finding["stale_stranded_commits"]
                                         or finding["unattributed_unmerged"]
@@ -707,6 +713,25 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
         return None
     dirty = sorted({p for p in (_parse_porcelain_line(l)
                                 for l in st.stdout.splitlines()) if p})
+    # DIRTY AGE (). The commits below are bounded by `since`; the
+    # dirty files had no bound, so one checkout left dirty for weeks refused
+    # every close on its box (measured: files dirty 11 and 26 days in checkouts
+    # the closing goal never touched; bravo's  close refused on two
+    # files staged 12 days earlier). A file last written before the window was
+    # not written by this close's work: it is released into stale_dirty_tracked,
+    # reported, never dropped. lstat ages a tracked symlink by its own write.
+    # No mtime (a deleted path) means the age is unknown, so it keeps blocking:
+    # only a measured age releases. A goal holding its claim past the window
+    # with its own early edit still dirty is released too; the NOTE names it.
+    cutoff = time.time() - fresh_hours * 3600
+    stale_dirty: List[str] = []
+    for p in dirty:
+        try:
+            if (repo / p).lstat().st_mtime < cutoff:
+                stale_dirty.append(p)
+        except OSError:
+            pass
+    dirty = [p for p in dirty if p not in stale_dirty]
 
     def _rev_list(args: List[str]) -> List[str]:
         r = subprocess.run(
@@ -819,6 +844,7 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
         "repo": str(repo),
         "default_ref": default_ref,
         "dirty_tracked": dirty,
+        "stale_dirty_tracked": stale_dirty,
         "stranded_commits": blocking[:20],
         "stale_stranded_commits": stale[:20],
         "unattributed_unmerged": unattributed[:20],
@@ -931,6 +957,16 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
             print(f"[uncommitted-gate] NOTE: {f['repo']} carries "
                   f"{len(f['stale_stranded_commits'])} stranded commit(s) "
                   f"older than the freshness window (reporting, not blocking)",
+                  file=sys.stderr)
+        # . Released by age, and reported every run for the same
+        # reason as the releases below: a veto that stops firing silently is
+        # indistinguishable from a gate someone deleted.
+        if f["stale_dirty_tracked"]:
+            old = f["stale_dirty_tracked"]
+            print(f"[uncommitted-gate] NOTE: {f['repo']} carries {len(old)} "
+                  f"modified tracked file(s) last written before the freshness "
+                  f"window, so not this close's work (reporting, not blocking): "
+                  f"{', '.join(old[:5])}" + (" ..." if len(old) > 5 else ""),
                   file=sys.stderr)
         # Released by the  attribution split. Reported every run so
         # the release is VISIBLE: a stranding that stops blocking silently is
@@ -1118,7 +1154,7 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
                       "--override-uncommitted is ignored and the close stays refused.")
 
     not_blocking: dict = {}
-    for k in ("stale_stranded_commits", "unattributed_unmerged",
+    for k in ("stale_dirty_tracked", "stale_stranded_commits", "unattributed_unmerged",
               "content_free_stranded_commits", "landed_stranded_commits"):
         n = sum(len(f.get(k) or []) for f in repos)
         if n:

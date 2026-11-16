@@ -48,9 +48,15 @@ fi
 # fired once by 04:14 across FOUR observed re-entries, leaving that worker 22
 # commits behind with no path to self-heal short of a restart. Any edit to
 # worker-loop/SKILL.md was unreachable by every running worker.
+#
+# `character-loop` is the game-character loop profile's orchestrator ().
+# The stop hook re-delivers Skill('character-loop') on every turn that ends
+# without a loop step, so it re-enters exactly like the two above; zakcode
+# reports its use_skill tool to this hook as Skill. Contract:
+# core/config/conventions/character-loop.md.
 orchestrator_exempt=0
 case "$skill_name" in
-    aspirations|aspirations-*|worker-loop) orchestrator_exempt=1 ;;
+    aspirations|aspirations-*|worker-loop|character-loop) orchestrator_exempt=1 ;;
 esac
 
 # Resolve the bound agent from session_id for per-agent telemetry ().

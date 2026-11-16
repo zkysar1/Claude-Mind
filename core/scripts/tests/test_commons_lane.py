@@ -235,6 +235,50 @@ def test_developer_tool_lessons_are_not_members_only_and_use_their_own_prefix():
     assert re.fullmatch(r"mind-dev-[a-z]{16}", out["signature"])
 
 
+# --------------------------------------- a developer-tool lesson's tags are public: topic words only --
+# Lodestar shows a lesson's signature and tags to anyone, and a developer-tool lesson (unlike an agent-operations one) is not
+# members-only. An entry's own tags are the words of the world that wrote it: a skill name or an internal label reads as a
+# plain word to every screen, and one went out in 5 of the first 6 developer-tool records a dry run built on 2026-11-14. So
+# such a record keeps the topic words of the shared taxonomy (twelve of its thirteen buckets, the same in every world,
+# naming no one; the thirteenth, `agent`, is the agent-operations vocabulary) and its audience tag.
+
+NEUTRAL_TAGS = ["lane-ledger", "iteration-push", "good-tag"]    # plain letters, no id, no name, no word of the agent-operations
+#                                                                 vocabulary (that would classify the entry as one): every earlier rule kept them
+TOPIC_WORDS = [bucket for bucket, _ in lane.DEV_TOPICS]
+
+
+def dev_tags(entry, source="reasoning-bank"):
+    return gen(entry, source=source, audience="developer-tool")["record"]["pattern"]["tags"]
+
+
+def test_a_developer_tool_record_keeps_only_topic_words_and_its_audience_tag():
+    assert dev_tags(dev_guard(tags=["database", *NEUTRAL_TAGS]), source="guardrail") == ["database", "developer-tool"]
+
+
+@pytest.mark.parametrize("bucket", TOPIC_WORDS)
+def test_each_topic_word_is_kept_however_the_entry_reached_it_and_no_tag_of_the_entry_is(bucket):
+    first, second = dict(lane.DEV_TOPICS)[bucket][:2]           # two words of the topic (a bucket's own name is not always one)
+    assert lane.topic_buckets([first]) == lane.topic_buckets([second]) == [bucket]    # each reaches exactly this topic
+    by_category = ops_rb(category=first, tags=NEUTRAL_TAGS)
+    by_tag = ops_rb(category="verification", tags=[second, *NEUTRAL_TAGS])
+    assert dev_tags(by_category) == dev_tags(by_tag) == sorted([bucket, "developer-tool"])
+
+
+def test_the_same_entry_keeps_its_own_tags_on_an_operations_record_and_loses_them_on_a_developer_tool_one():
+    entry = ops_rb(category="database", tags=["verification", *NEUTRAL_TAGS])
+    assert {"verification", *NEUTRAL_TAGS} <= set(gen(entry, audience="agent-operations")["record"]["pattern"]["tags"])
+    assert dev_tags(entry) == ["database", "developer-tool"]    # members-only keeps its own words; the public record does not
+
+
+def test_a_developer_tool_lesson_is_queued_once_and_a_second_sweep_adds_nothing(world):
+    admitted_world(world)
+    entry = dev_guard(tags=["database", *NEUTRAL_TAGS])
+    first = sweep(world, {"guardrail": [entry]}, T1)
+    assert first["summary"]["screened"] == 1 and entry_rows(world)[0]["audience"] == "developer-tool"
+    again = sweep(world, {"guardrail": [entry]}, T2)
+    assert again["summary"]["unchanged"] == 1 and again["rows"] == []
+
+
 def test_the_same_content_gives_the_same_signature_and_different_content_does_not():
     a, b = gen(ops_rb("rb-1")), gen(ops_rb("rb-2"))
     assert a["signature"] == b["signature"] and a["content_hash"] == b["content_hash"]
@@ -419,6 +463,20 @@ def test_no_world_token_is_a_finding_of_the_gateways_screen():
 def test_the_rules_version_is_past_the_one_whose_token_could_be_a_finding():
     # Lessons refused under an older rule set are screened again once the version has gone up.
     assert lane.RULES_VERSION >= 3
+
+
+def test_the_rules_version_is_past_the_one_that_let_a_developer_tool_record_carry_raw_tags():
+    # A developer-tool row screened before holds a content hash made with tags the generalizer no longer makes. The send stage
+    # refuses such a row as stale, and only a new version has the queue stage screen it again.
+    assert lane.RULES_VERSION >= 4
+
+
+def test_every_topic_word_fits_the_tag_shape_so_a_record_that_carries_one_is_not_refused_for_it():
+    # `ci` is two letters, and a shape that wanted three refused every record the word reached, at the wire check, so a lesson
+    # about a pipeline or a workflow was skipped for good.
+    assert all(lane._TAG_OK.fullmatch(bucket) for bucket in TOPIC_WORDS)
+    shapes = ["c", "ci", "c-i", "a" * 28, "a" * 29, "-ci", "ci-", "Ci", "c1", "c_i"]
+    assert [t for t in shapes if lane._TAG_OK.fullmatch(t)] == ["ci", "c-i", "a" * 28]
 
 
 # ------------------------------------- config typed in another Unicode form than the text it meets --
@@ -1053,6 +1111,42 @@ def test_a_contributed_entry_that_turns_unshareable_is_reported_not_unsent(world
     cfg = cfg_for(never_leave={"categories": ["verification"], "tags": []})
     res = sweep(world, {"reasoning-bank": [ops_rb()]}, T3, cfg=cfg)
     assert res["summary"]["contributed_now_unshareable"] == 1 and res["summary"]["refused"] == {}
+
+
+def mark_contributed(world, key, ts):
+    row = dict(lane.ledger_state(world)[0][key], status="contributed", ts=ts)
+    with open(world / lane.LEDGER_NAME, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+
+def test_a_rules_change_leaves_a_contributed_row_contributed_when_what_it_would_send_is_unchanged(world, monkeypatch):
+    # A re-screen wrote `screened` over `contributed` (measured 2026-11-14 on a tmp world: status went from contributed 1 to 0),
+    # so the counts said nothing had been contributed and the next send called the lesson a duplicate of itself. It was never
+    # sent twice: the send stage reads every contributed row ever. A row that was not sent is still screened again (the control).
+    admitted_world(world)
+    unsent = ops_rb("rb-8", title="Check item number 8 by reading it back after the write",
+                    content="After the write of item 8 the stored copy was stale. Read item 8 back and compare it.")
+    sweep(world, {"reasoning-bank": [ops_rb(), unsent]}, T1)
+    mark_contributed(world, "reasoning-bank:rb-7", T2)
+    monkeypatch.setattr(lane, "RULES_VERSION", lane.RULES_VERSION + 1)
+    res = sweep(world, {"reasoning-bank": [ops_rb(), unsent]}, T3)
+    latest = lane.ledger_state(world)[0]
+    assert latest["reasoning-bank:rb-7"]["status"] == "contributed" and latest["reasoning-bank:rb-7"]["ts"] == T2
+    assert latest["reasoning-bank:rb-8"]["rules_hash"] == lane.rules_hash(cfg_for())       # the control: it was screened again
+    assert res["summary"]["screened"] == 1 and res["summary"]["unchanged"] == 1
+    st = lane.status(world, cfg_for())
+    assert (st["contributed"], st["screened"], st["duplicate"], st["stale_rules"]) == (1, 1, 0, 0)
+    again = sweep(world, {"reasoning-bank": [ops_rb(), unsent]}, "2026-11-12T18:00:00.000001")
+    assert again["summary"]["screened"] == 0 and again["rows"] == []                       # and a second sweep is a no-op
+
+
+def test_a_contributed_lesson_that_was_edited_is_still_queued_again(world):
+    admitted_world(world)
+    sweep(world, {"reasoning-bank": [ops_rb()]}, T1)
+    mark_contributed(world, "reasoning-bank:rb-7", T2)
+    edited = ops_rb(content="After the writer returned success the stored copy was stale. Compare it with the one you wrote.")
+    res = sweep(world, {"reasoning-bank": [edited]}, T3)
+    assert res["summary"]["screened"] == 1 and lane.ledger_state(world)[0]["reasoning-bank:rb-7"]["status"] == "screened"
 
 
 def test_refused_entries_are_recorded_with_their_reason_and_detail_never_dropped(world):

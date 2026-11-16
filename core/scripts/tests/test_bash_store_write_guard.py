@@ -162,7 +162,7 @@ def test_the_override_is_refused_while_an_agent_is_running(tmp_path, command):
     decision, reason, kind = run_in(root, command)
     assert decision == "deny", command
     assert "not honored while an agent is RUNNING (coach)" in reason
-    assert "history.py restore" in reason
+    assert "bash core/scripts/history-restore.sh <file> <version>" in reason  # the wrapper, never bash on history.py ()
     assert "STORE_WRITE_GUARD_OVERRIDE" not in reason
     assert kind == "override-refused"
 

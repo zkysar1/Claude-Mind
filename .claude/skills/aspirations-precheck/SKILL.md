@@ -174,18 +174,18 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5k.17 | tree-adjudication-scan | deferrable | `py -3 core/scripts/tree-adjudication-scan.py` |
 | 0.5k.18 | displaced-id-audit | deferrable | `py -3 core/scripts/displaced-id-audit.py` (24-38s) |
 | 0.5k.19 | repo-hygiene-sweep | deferrable | `bash core/scripts/repo-hygiene-sweep.sh` HOLD until g-115-8556 lands (guard-5885) |
-| 0.5k.20 | stalled-goal-ratchet | deferrable | `bash core/scripts/stalled-goal-ratchet.sh` (16-44s). The only lane bounding TOTAL non-executable time, not one block class. `--dry-run --json` for rows (summary on stderr) |
+| 0.5k.20 | stalled-goal-ratchet | deferrable | `bash core/scripts/stalled-goal-ratchet.sh` (16-50s). The only lane bounding TOTAL non-executable time, not one block class. `--dry-run --json` for rows (summary on stderr) |
 | 0.5k.21 | domain-term-ratchet | deferrable | `bash core/scripts/domain-term-ratchet.sh` (.sh REQUIRED; ~90s). Registry-derived peer ids present in core but NOT blocklisted. Scoped to `environments/id` ON PURPOSE — the whole-census figure (~1358) is ~89% conventions-heading prose and must never be ratcheted. A census yielding ZERO registry ids reports `skipped` and leaves the baseline alone (g-115-10049) |
 | 0.5k.22 | domain-leak-marker-ratchet | deferrable | `bash core/scripts/domain-leak-marker-ratchet.sh` (.sh REQUIRED; ~2s). Tracked files carrying the border-wall opt-out marker. REGRESSED = a new opt-out: fix the leak, never hand-raise the baseline (g-115-10050) |
 | 0.5k.23 | domain-leak-hostname-ratchet | deferrable | `bash core/scripts/domain-leak-hostname-ratchet.sh` (.sh REQUIRED; ~12s). Box-hostname hit lines in the seed-shipped files. REGRESSED = a new hostname in a rule, script, convention or config: genericize it, never hand-raise the baseline |
 
-**0.5k recheck disposal (g-115-11721) — a 0.5k detector (the ratchets 0.5k.12 / .14 / .20 / .21 / .22 above, or any 0.5k lane) re-fired on a finding whose owner goal is OPEN and UNCLAIMED:** do NOT compose a new reading paragraph. Re-derive the number yourself, then append ONE short line to the owner goal's `progress_note` via `goal-field-append.sh` (its idempotency sentinel caps it at one line per agent per day):
+**0.5k recheck disposal (g-115-11721) — a 0.5k detector (any 0.5k lane) re-fired on a finding whose owner goal is OPEN and UNCLAIMED:** do NOT compose a new reading paragraph. Re-derive the number yourself, then append ONE short line to the owner's `progress_note` via `goal-field-append.sh` (its sentinel caps it at one line per agent per day):
 
 ```
 Bash: goal-field-append.sh --source <src> <owner-goal-id> progress_note recheck-<agent>-<YYYYMMDD> "<lane> re-fired [recheck:<agent> <YYYY-MM-DD>]: <one clause — what re-fired, nothing new or the delta>"  # text opens with a word: a leading [ is refused on an empty note (guard-6075)
 ```
 
-The marker line is the selection signal: once ≥2 DISTINCT agents carry a `[recheck:...]` line within 7 days while the owner stays unclaimed, the goal-selector owned-redetection floor hoists the owner goal to the top selection slot and emits a banner — the repeat-detection IS the escalation, and the claim path is ordinary. (The 0.5k lanes have no `## Phase` headers: the table rows ARE the phase.)
+The marker line is the selection signal: once ≥2 DISTINCT agents carry a `[recheck:...]` line within 7 days while the owner stays unclaimed, the owned-redetection floor hoists a PENDING owner to the top slot and emits a banner. The floor reads pending goals only: a CANDIDATE owner leads the groomer's bite, and its non-HIGH promote passes the pressure cap (`--necessity` still required; g-115-12442). (0.5k lanes have no `## Phase` header: the table row IS the phase.)
 
 ▸ Body in `core/config/aspirations-precheck-digest.md` (§ Phase 0.5k) — `bash core/scripts/load-precheck-digest.sh`. g-115-11721.
 

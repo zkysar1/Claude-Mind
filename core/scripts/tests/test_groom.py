@@ -1563,3 +1563,238 @@ def test_a_demote_whose_write_never_landed_writes_no_row(daemon, tier_on, monkey
     assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_ERROR
     assert d.find("g-200-01")[1]["status"] == "pending"
     assert groom.read_ledger() == ([], 0)
+
+
+# --- (a2c) owned-redetection: the repeat-detection lane and its relief () ------------
+#
+# The selector's owned-redetection floor reads PENDING goals only, so a detector's owner that sits
+# at `candidate` is never hoisted however many agents re-detect it. Two independent gates held such
+# an owner at the groomer: the bite (a groom_bite-row cut whose key has no repeat-detection term) and
+# the intake-pressure cap (a non-HIGH promote: 0 per firing while pressured). Measured 2026-11-14
+# before the change: 13 of 2,659 candidates met the lift, none inside any first-20 bite, and a
+# dry-run promote of one returned rc 5, so a fix to one gate alone is inert. These tests pin BOTH,
+# and every ranking assertion names the rows the lane must NOT displace (guard-5632: a ranking test
+# is vacuous until it shows the loser still present).
+
+LIFT_KNOBS = {"enabled": True, "min_agents": 2, "window_days": 7}
+#: two distinct agents inside the 7 days before NOW (2026-10-01): the lift holds
+TWO_AGENTS = (("agent-b", "2026-09-30"), ("agent-c", "2026-10-01"))
+WHY_TWO = "agent-b, agent-c re-detected within 7 d"
+
+
+def _marks(*stamps):
+    """A progress_note carrying one recheck line per (agent, date), as the 0.5k disposal writes them."""
+    return "\n".join(f"lane re-fired [recheck:{a} {d}]: nothing new" for a, d in stamps)
+
+
+def _knobs(monkeypatch, **override):
+    monkeypatch.setattr(groom, "owned_redetection_knobs", lambda: dict(LIFT_KNOBS, **override),
+                        raising=False)
+
+
+def _bite(monkeypatch, capsys, groom_bite=2):
+    """The bite as JSON, cut at `groom_bite` rows (the fixture's own cut is 20)."""
+    monkeypatch.setattr(groom, "load_config",
+                        lambda: (dict(groom.SPEC_DEFAULTS, groom_bite=groom_bite), "test"))
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _repeat_world():
+    """asp-300 is the focus lane with one candidate; asp-200 holds, oldest first, the candidates a
+    2-row bite shows after it, then the owners. g-200-90 and g-200-94 (HIGH) are re-detected by two
+    distinct agents inside the window; the next three are the near misses the lane must refuse."""
+    def owner(gid, created, stamps, **kw):
+        return _goal(gid, created=created, intended_agent=AGENT, progress_note=_marks(*stamps), **kw)
+    return [_lane(300, 1), {"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", created="2026-08-01", intended_agent=AGENT),
+        _goal("g-200-02", created="2026-08-02", intended_agent=AGENT),
+        _goal("g-200-03", created="2026-08-03", intended_agent=AGENT),
+        owner("g-200-90", "2026-09-29", TWO_AGENTS),
+        owner("g-200-91", "2026-09-29", TWO_AGENTS[:1]),                              # one agent
+        owner("g-200-92", "2026-09-29", (("agent-b", "2026-09-20"), ("agent-c", "2026-09-21"))),  # aged out
+        owner("g-200-93", "2026-09-29", (("agent-b", "2026-10-05"), ("agent-c", "2026-10-06"))),  # future-dated
+        owner("g-200-94", "2026-09-30", TWO_AGENTS, priority="HIGH")]}]
+
+
+def test_a_repeat_detected_owner_reaches_the_bite_without_displacing_a_row(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300"])
+    daemon(_repeat_world())
+    # the premise, measured on the same pool: with the lane off the owner is behind the cut, and
+    # the two rows that lead the bite are the ones the lane must leave in place
+    _knobs(monkeypatch, enabled=False)
+    old = [r["goal_id"] for r in _bite(monkeypatch, capsys)["bite"]]
+    assert old == ["g-300-01", "g-200-01"]
+    _knobs(monkeypatch)
+    out = _bite(monkeypatch, capsys)
+    ids = [r["goal_id"] for r in out["bite"]]
+    assert ids == ["g-200-90", "g-200-94"] + old      # the lane leads; every old row stays, in its order
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert rows["g-200-90"]["recheck_lift"] == {"agents_in_window": ["agent-b", "agent-c"],
+                                                "latest": {"agent-b": "2026-09-30",
+                                                           "agent-c": "2026-10-01"}}
+    assert not {"g-200-91", "g-200-92", "g-200-93"} & set(ids)   # one agent, aged out, future-dated
+    assert "recheck_lift" not in rows["g-300-01"] and "recheck_lift" not in rows["g-200-01"]
+    assert out["owned_redetection"] == dict(LIFT_KNOBS, lane_rows=2)
+
+
+def test_the_bite_marks_the_lane_rows_a_pressured_promote_will_pass(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, ["asp-300"])
+    _knobs(monkeypatch)
+    daemon(_repeat_world())
+    rows = {r["goal_id"]: r for r in _bite(monkeypatch, capsys)["bite"]}
+    assert rows["g-200-90"]["lift_relief"] == WHY_TWO
+    assert "lift_relief" not in rows["g-200-94"]        # HIGH is never capped: it asks for nothing
+    assert "recheck_lift" in rows["g-200-94"]           # but it is still a repeat-detection
+
+
+def test_without_pressure_the_lane_still_leads_but_no_row_claims_relief(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, None)
+    _knobs(monkeypatch)
+    daemon(_repeat_world())
+    out = _bite(monkeypatch, capsys)
+    assert [r["goal_id"] for r in out["bite"]][:2] == ["g-200-90", "g-200-94"]
+    assert not any("lift_relief" in r for r in out["bite"]) and "pressure" not in out["promote_budget"]
+
+
+def test_the_lane_is_capped_at_the_bite_and_ordered_by_distinct_agents(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, None)
+    _knobs(monkeypatch)
+    three = TWO_AGENTS + (("agent-d", "2026-09-29"),)
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", intended_agent=AGENT),
+        _goal("g-200-81", intended_agent=AGENT, progress_note=_marks(*TWO_AGENTS)),
+        _goal("g-200-82", intended_agent=AGENT, progress_note=_marks(*three)),
+        _goal("g-200-83", intended_agent=AGENT, progress_note=_marks(*TWO_AGENTS))]}])
+    ids = [r["goal_id"] for r in _bite(monkeypatch, capsys, groom_bite=2)["bite"]]
+    # lane: 3 agents first, then id, cut at the bite ( is out); then the old rows not in it
+    assert ids == ["g-200-82", "g-200-81", "g-200-01"]
+
+
+def test_a_malformed_progress_note_is_no_repeat_detection_and_does_not_break_the_bite(
+        daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, None)
+    _knobs(monkeypatch)
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", intended_agent=AGENT, progress_note=["not", "a", "string"]),
+        _goal("g-200-02", intended_agent=AGENT, progress_note=_marks(*TWO_AGENTS))]}])
+    assert [r["goal_id"] for r in _bite(monkeypatch, capsys)["bite"]] == ["g-200-02", "g-200-01"]
+
+
+@pytest.mark.parametrize("override", [{"enabled": False}, {"min_agents": 3}, {"window_days": 1}])
+def test_the_lane_and_the_relief_follow_the_owned_redetection_knobs(daemon, monkeypatch, capsys,
+                                                                    override):
+    _focus(monkeypatch, ["asp-300"])
+    _knobs(monkeypatch, **override)
+    daemon(_repeat_world())
+    out = _bite(monkeypatch, capsys)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-300-01", "g-200-01"]   # the bite as it was
+    assert not any("recheck_lift" in r for r in out["bite"])
+    assert _promote("g-200-90") == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+
+
+def test_a_repeat_detected_owner_promotes_under_pressure_where_the_same_goal_without_the_lift_is_held(
+        daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, PRESSURED)
+    _knobs(monkeypatch)
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", progress_note=_marks(*TWO_AGENTS)),
+        _goal("g-200-02", progress_note=_marks(*TWO_AGENTS[:1])),
+        _goal("g-200-03")]}])
+    # the controls first: one agent and no marker are held by the very cap the lift passes
+    assert _promote("g-200-02") == groom.RC_CAP and _promote("g-200-03") == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "real work",
+                   "--dry-run") == 0
+    budget = json.loads(capsys.readouterr().out)["promote_budget"]
+    assert budget["cap"] == 3 and budget["owned_redetection_relief"] == WHY_TWO
+    assert "pressure" not in budget and "focus_lane_relief" not in budget and not d.calls
+    assert _promote("g-200-01") == 0 and _status(d, "g-200-01") == "pending"
+
+
+def test_a_relieved_lift_promote_still_meets_the_firings_own_cap(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, PRESSURED)
+    _knobs(monkeypatch)
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal(f"g-200-0{i}", progress_note=_marks(*TWO_AGENTS)) for i in range(1, 5)]}])
+    assert [_promote(f"g-200-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
+    err = _last_error(capsys)
+    assert "promote cap reached: 3/3" in err and f"owned-redetection relief ({WHY_TWO})" in err
+    assert "only this firing's own cap binds" in err and "intake pressure" not in err
+
+
+def test_a_lift_promote_names_its_relief_on_the_goal_and_on_its_ledger_row(daemon, monkeypatch):
+    """The §5 row's evidence.progress_note is what a count of relief-attributed promotes reads, so
+    the sentence rides it; a HIGH promote is never capped and carries none."""
+    _pressure(monkeypatch, PRESSURED)
+    _knobs(monkeypatch)
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", progress_note=_marks(*TWO_AGENTS)),
+        _goal("g-200-02", priority="HIGH", progress_note=_marks(*TWO_AGENTS))]}])
+    assert [_promote("g-200-01"), _promote("g-200-02")] == [0, 0]
+    rows = {r["goal_id"]: r for r in groom.read_ledger()[0]}
+    sentence = f"Owned-redetection relief ({WHY_TWO})."
+    assert sentence in d.find("g-200-01")[1]["progress_note"]
+    assert sentence in rows["g-200-01"]["evidence"]["progress_note"]
+    assert "Owned-redetection relief" not in d.find("g-200-02")[1]["progress_note"]
+    assert "Owned-redetection relief" not in rows["g-200-02"]["evidence"]["progress_note"]
+
+
+def test_a_focus_lane_relief_is_named_before_the_lift(daemon, monkeypatch):
+    _focus(monkeypatch, ["asp-300"])
+    _knobs(monkeypatch)
+    lane = _lane(300, 1, pending=1)
+    lane["goals"][0]["progress_note"] = _marks(*TWO_AGENTS)
+    d = daemon([lane])
+    assert _promote("g-300-01") == 0
+    note = d.find("g-300-01")[1]["progress_note"]
+    assert "Focus-lane relief (asp-300): " in note and "Owned-redetection relief" not in note
+
+
+def test_a_high_candidate_never_asks_for_the_lift(daemon, monkeypatch):
+    _pressure(monkeypatch, PRESSURED)
+    monkeypatch.setattr(groom, "owned_redetection_knobs",
+                        lambda: pytest.fail("a HIGH promote needs no relief"), raising=False)
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01", priority="HIGH")]}])
+    assert _promote("g-200-01") == 0 and _status(d, "g-200-01") == "pending"
+
+
+def test_without_pressure_the_lift_is_never_asked_and_the_firings_cap_is_unchanged(daemon, monkeypatch):
+    _pressure(monkeypatch, None)
+    monkeypatch.setattr(groom, "owned_redetection_knobs",
+                        lambda: pytest.fail("no pressure, no relief"), raising=False)
+    daemon(_five(priority="MEDIUM"))
+    assert [_promote(f"g-200-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
+
+
+def test_the_knobs_read_the_owned_redetection_block_through_the_selectors_overlay(monkeypatch):
+    """The reader answers what goal-selector.load_owned_redetection_config answers: the block of
+    aspirations.yaml, each value coerced to its default's type, an unset (null) key and an absent
+    or non-mapping block on the defaults."""
+    import _config_overlay
+    asked = []
+
+    def overlay(doc):
+        monkeypatch.setattr(_config_overlay, "merged_config", lambda name: asked.append(name) or doc)
+
+    overlay({"owned_redetection": {"enabled": False, "min_agents": "3", "window_days": None}})
+    assert groom.owned_redetection_knobs() == {"enabled": False, "min_agents": 3, "window_days": 7}
+    overlay({"owned_redetection": "not a mapping"})
+    assert groom.owned_redetection_knobs() == {"enabled": True, "min_agents": 2, "window_days": 7}
+    overlay({})   # an absent block runs on the defaults, as the selector's loader does
+    assert groom.owned_redetection_knobs() == {"enabled": True, "min_agents": 2, "window_days": 7}
+    assert set(asked) == {"aspirations.yaml"}
+
+
+def test_an_unreadable_overlay_switches_the_lane_and_the_relief_off_loudly(monkeypatch, capsys):
+    """Relief is the extension and the pressure cap the base: an overlay that cannot be read
+    leaves the cap in force, and says so."""
+    import _config_overlay
+
+    def boom(name):
+        raise OSError("overlay unreadable")
+
+    monkeypatch.setattr(_config_overlay, "merged_config", boom)
+    assert groom.owned_redetection_knobs()["enabled"] is False
+    assert "owned_redetection config unreadable" in capsys.readouterr().err

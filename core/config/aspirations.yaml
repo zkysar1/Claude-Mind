@@ -2660,6 +2660,13 @@ reducer_selection_policy:
 # agents carry a marker within window_days of today -> the owner is hoisted to
 # the top selection slot (yielding to the drain-lane and strategic-focus
 # hoists, outranked by the reducer-only floor).
+#
+# The floor reads PENDING goals only, so it never sees a CANDIDATE owner
+# (). groom.py applies the same predicate to those instead: the
+# bite leads with a candidate owner and a non-HIGH promote of it is let past
+# the intake-pressure cap (--necessity still required, the firing's own cap
+# still binds). It reads these same three knobs; enabled: false turns that
+# off too.
 owned_redetection:
   enabled: true
   # DISTINCT re-detecting agents required. The goal's own verification

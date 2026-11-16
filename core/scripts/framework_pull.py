@@ -1442,7 +1442,7 @@ def rollback(project_root: Path, source_sha: str, restart=None,
     live daemon (g-360-02) -- that goal requires this path be exercised, not
     documented.
 
-    WHY THIS IS NOT `git reset --hard` (g-360-17). The adopting Mind is usually
+    WHY THIS IS NOT 'git reset --hard' (g-360-17). The adopting Mind is usually
     LIVE, and its loop writes its governed stores -- the goal queue, the
     changelog, the journal -- continuously through the ~40-minute C4 suite. A
     whole-tree hard reset discards every one of those uncommitted writes along

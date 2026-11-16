@@ -229,6 +229,71 @@ observed ghosting pattern. Bash heredocs for non-Python use
 and are not in scope. If future evidence shows they do, extend this
 rule.
 
+### 6. NEVER — `bash`, `sh` or `source` a `.py` file (g-115-14909)
+
+A shell does not run Python. Handed a `.py` file it reads the file as a
+shell script, one command at a time, and stops at the first syntax error.
+Before that point it executes every backtick span and every `$(...)`
+that sits inside a double-quoted word, and a module docstring is exactly
+that: the opening `"""` reads as an empty string plus an open double
+quote, so the docstring is one double-quoted word. `bash
+core/scripts/acme-tool.py --help` therefore runs whatever command the
+docstring writer put between backticks, in the caller's working
+directory and with the caller's rights. Measured with a synthetic
+module: `bash` ran its docstring span (marker file created, rc 127);
+`py -3` on the same file did not
+(`core/scripts/tests/test_shell_runs_python.py`, the positive control).
+
+Three incidents of one shape: 2026-10-11 (bash on a module; the
+docstring was read as a command, `rb-13113`), 2026-11-06 (bash on a gate
+script with `--help`; a docstring span started an unpinned test run that
+lasted 134 s, g-115-14382) and 2026-11-12 (bash on a gate script with
+`--help`; a docstring span held a `find` with `-delete` and no path,
+which deleted that box's whole Mind checkout, restored from a sibling
+box, g-115-14909). `guard-156` and `guard-350` already said never to run
+bash on a `.py` file, but they describe the harm as a silent failure
+(syntax errors, no stdout) and omit that bash first executes the
+docstring spans. Both are retrieved by what a Body is working on, not by
+the command it is about to type, so they stopped none of the three.
+
+- **Enforced at the Bash PreToolUse layer.**
+  `core/scripts/shell_runs_python.py`, called from
+  `bash-store-write-guard.py`, refuses a simple command whose program is
+  `bash`, `sh`, `dash`, `zsh` or `ksh` and whose first non-option operand
+  ends in `.py`, or whose program is `source` or `.` with a `.py`
+  operand. It sees the command behind an env prefix, a wrapper such as
+  `sudo` or `timeout`, a substitution, a nested shell string and a
+  heredoc fed to a shell. A shell given a string (`-c`) or told to read
+  stdin (`-s`) has no file operand and is left alone, as is a `.py` that
+  is only data (`echo`, a commit message, a heredoc body, a `grep`
+  pattern). No override: a shell cannot run Python, so there is no
+  legitimate call to carve out.
+- **Do instead:** `py -3 core/scripts/acme-tool.py <args>` (rule 2) or
+  the file's `.sh` wrapper (rule 1); the deny text names both, the
+  wrapper only when it exists. The `bash X.py 2>/dev/null || py -3 X.py`
+  fallback shape is not a middle path: the bash half runs the docstring
+  spans before it fails. A file with neither a wrapper nor a launcher on
+  the host is a gap to file, not a reason to try a shell.
+- **Measured before it shipped** (one box, 145 transcripts, about
+  137,250 unique Bash calls, 2026-08-06 to 2026-11-07): the predicate
+  flagged 39 calls (0.028%), every one a `bash core/scripts/<name>.py`
+  run and none a false positive (all 39 hand-classified), and the
+  production guard on the full untruncated commands refused all 39. The
+  fourth cheap-exit needle (wrapper and registry) lets 0.74% more calls
+  through to the Python guard than the three existing needles did (13.33%
+  baseline). The worst real case was 7 ms of Python over the 40 largest
+  recorded commands (largest 36.5 KB). An artificial 60 KB payload with
+  no command separator takes 0.7 to 3.5 s in the wrapper's regex test
+  and 1 to 8.5 s in the Python port (quadratic in one run of shell
+  words); the hook timeout fails open on it, as the gate and the needle
+  do on every internal fault.
+- **NOT covered**, so a pass is not read as total coverage: a `.py` file
+  with no shebang and the exec bit run directly (the shell then falls
+  back to reading it as a script; one such file is tracked at the time of
+  writing), a program that reaches a shell through `xargs`, `find -exec`,
+  a container exec or any wrapper the parser does not unwrap, and a file
+  with another extension that holds Python.
+
 ## The MIND_AGENT Pipe-LHS-Scope Gotcha (Operator Error)
 
 A `VAR=val cmd` prefix scopes `VAR` to **only** `cmd`. On a pipe, that
@@ -332,6 +397,8 @@ rule and recovery story.
 - `core/scripts/_python_launcher.sh` — `rt_python_launcher`, the launcher
   resolver for `.sh` scripts (rule 3)
 - `core/scripts/tests/test_no_bare_py3_in_scripts.py` — the rule 3 lint
+- `core/scripts/shell_runs_python.py` + `core/scripts/tests/test_shell_runs_python.py`
+  — the rule 6 gate and its tests (the hazard's positive control lives there)
 - `world/guardrails.jsonl` → `guard-335` — fires when the error is seen
 - `world/guardrails.jsonl` → `guard-368` — fires when the agent is about
   to emit a multi-line heredoc in a direct Bash tool call

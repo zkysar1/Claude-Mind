@@ -524,7 +524,7 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
     mirror). Fully defensive: an import failure disables the sweep without
     touching the daemon; every tick is wrapped so a transient S3/credential error
     logs and retries next interval, never killing the thread or the process. The
-    thread is daemon=True (dies with the process) and waits on `shutdown` so a
+    thread is daemon=True (dies with the process) and waits on 'shutdown' so a
     graceful stop ends it promptly. Tune cadence via OWNCLOUD_SYNC_INTERVAL (clamped to >=30s).
 
     TO PARK THE SWEEP (g-115-5968): set OWNCLOUD_SYNC_INTERVAL to a large value in

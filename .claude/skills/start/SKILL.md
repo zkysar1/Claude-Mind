@@ -858,10 +858,11 @@ DONE.
      `agents/<agent>/session/watchdog-prev-state.json`. Cross-platform; no daemon,
      no PID file, no /start spawn. Add new probes to `build_probes()` in
      `core/scripts/agent-watchdog.py`.)
-   - Bash (deterministic hand-off marker — mirrors `iteration-close.sh`'s loop-reentry imperative):
-     `if MIND_AGENT=<agent-name> bash core/scripts/session-signal-exists.sh stop-requested; then echo "═══ /start COMPLETE — <agent-name> STOP PENDING ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(aspirations-graceful-stop) NOW, not Skill(boot) — a stop was raised during /start."; else echo "═══ /start COMPLETE — <agent-name> RUNNING (autonomous) ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(boot) NOW — the non-optional terminal step of autonomous /start. Do NOT summarize what /start did and do NOT ask the user to confirm booting; invoking /start WAS the authorization."; fi`
+   - Bash, with a 600000 ms timeout (deterministic hand-off marker — mirrors `iteration-close.sh`'s loop-reentry imperative):
+     `if MIND_AGENT=<agent-name> bash core/scripts/session-signal-exists.sh stop-requested; then echo "═══ /start COMPLETE — <agent-name> STOP PENDING ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(aspirations-graceful-stop) NOW, not Skill(boot) — a stop was raised during /start."; elif [ "$(MIND_AGENT=<agent-name> bash core/scripts/loop-profile-get.sh)" = game-character ] && MIND_AGENT=<agent-name> bash core/scripts/init-mind.sh <agent-name> && [ "$(MIND_AGENT=<agent-name> bash core/scripts/loop-profile-get.sh)" = game-character ] && MIND_AGENT=<agent-name> bash core/scripts/session-persona-set.sh true; then echo "═══ /start COMPLETE — <agent-name> RUNNING (game-character) ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(character-loop) NOW, not Skill(boot). Do NOT summarize."; else echo "═══ /start COMPLETE — <agent-name> RUNNING (autonomous) ═══"; echo "NEXT ACTION REQUIRED: invoke Skill(boot) NOW — the non-optional terminal step of autonomous /start. Do NOT summarize what /start did and do NOT ask the user to confirm booting; invoking /start WAS the authorization."; fi`
    - **Invoke the Skill the marker names — this turn's terminal action, not an offer.** Autonomous `/start` from IDLE ALWAYS chains into it, unconfirmed (only UNINITIALIZED first-boot gates — `start-phase-c.md` C1.9). Ending on a summary or a question strands the agent RUNNING-but-not-looping, or its stop unhonored.
 # Rationale (WHY it branches): core/config/rationale/start-handoff-stop-route.md
+# Rationale (WHY game-character skips /boot): core/config/rationale/character-loop.md
 
 ### UNINITIALIZED (agent-state doesn't exist or <agent>/ doesn't exist)
 

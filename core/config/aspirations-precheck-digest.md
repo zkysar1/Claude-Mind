@@ -1029,18 +1029,12 @@ lanes have no prose body and none is created here.
 
 ### 0.5k re-fire disposal: owned finding, open unclaimed owner (g-115-11721)
 
-**WHY THIS EXISTS.** Measured 2026-09-30 (omni) and re-measured
-2026-10-02 (alpha): when a 0.5k detector re-fired on a finding whose
-owner goal was already open, every agent's precheck composed a new reading
-paragraph into the owner's `progress_note` — g-115-10165 (goal-field census
-ratchet) accumulated 35 appends / 27,242 chars from five agents in ~2 weeks
-and was never claimed; g-115-8734 16 appends; g-115-5132 9. Each reading is a
-re-measure plus a composed paragraph, repeated by every agent, and every later
-reader of the goal pays for the pile (goal-field-append.py already rotates a
-note past 32,768 bytes — g-115-5920 was rotated 09-23). Detection was fast;
-action did not follow, because NOTHING converted the repeats into work: no
-goal-selector criterion counts appends, and the ratchets had no stated
-disposal for the "REGRESSED and an owner is open" state.
+**WHY THIS EXISTS.** Measured 2026-09-30 (omni) and 2026-10-02 (alpha): a 0.5k detector re-firing on a finding whose
+owner goal was already open drew a new reading paragraph into the owner's `progress_note` from every agent's
+precheck — g-115-10165 took 35 appends / 27,242 chars from five agents in ~2 weeks and was never claimed
+(g-115-8734: 16; g-115-5132: 9), and goal-field-append.py rotates a note past 32,768 bytes (g-115-5920, 09-23).
+Detection was fast; action did not follow, because NOTHING converted the repeats into work: no goal-selector
+criterion counts appends, and the ratchets had no stated disposal for the "REGRESSED and an owner is open" state.
 
 **THE DISPOSAL.** When a 0.5k detector (the ratchets 0.5k.12 / .14 / .20 /
 .21 / .22, or any 0.5k lane) reports a finding whose owner goal is **open and
@@ -1061,22 +1055,24 @@ unclaimed**:
    signal**: `recheck_marker.lift_for` (SSOT, `core/scripts/recheck_marker.py`)
    reads the owner's `progress_note` at selection time, and once ≥2 DISTINCT
    agents carry a marker within 7 days while the owner stays unclaimed, the
-   goal-selector **owned-redetection floor** hoists the owner to the top
+   goal-selector **owned-redetection floor** hoists a PENDING owner to the top
    selection slot (yielding to the drain-lane and strategic-focus hoists;
    outranked by the reducer-only floor) and emits a stderr banner recorded on
-   the verdict sidecar. The repeat-detection IS the escalation — the claim
-   path is then ordinary. Config: `owned_redetection` in
-   `core/config/aspirations.yaml` (min_agents=2, window_days=7 — the goal's
-   own verification threshold).
+   the verdict sidecar; the claim path is then ordinary. The floor reads
+   pending goals only, so a CANDIDATE owner is read by the groomer instead
+   (g-115-12442): `groom.py bite` leads with it (`recheck_lift` on the row)
+   and its non-HIGH promote passes the intake-pressure cap (`lift_relief`;
+   `--necessity` still required, the firing's own cap still binds). Config:
+   `owned_redetection` in `core/config/aspirations.yaml` (min_agents=2,
+   window_days=7), read by both.
 
-**WHY A MARKER LINE AND NOT A PARAGRAPH.** The line is ~60 bytes; the note's
-rotation cap then bounds the pile. The store is append-only under own-cloud
-commutative merge — deletion cannot be encoded, so "update one counter line"
+**WHY A MARKER LINE AND NOT A PARAGRAPH.** The line is ~60 bytes, so the note's
+rotation cap bounds the pile. The store is append-only under own-cloud
+commutative merge (deletion cannot be encoded), so "update one counter line"
 means append one SHORT line; the predicate reads the LATEST date per agent,
-which makes older lines inert without the deletion the store cannot express.
-A paragraph re-measures the same census number and re-derives the same strays
-list — the information content is the date and the delta, which the clause
-carries.
+which makes older lines inert. A paragraph re-measures the same census number
+and re-derives the same strays list — the information is the date and the
+delta, which the clause carries.
 
 **"SOMETHING NEW" MEANS** one of: the re-measured number moved (census count
 changed, a new stray name appeared, a new stalled goal crossed a threshold);

@@ -9,9 +9,12 @@ Full-fidelity restore: includes all WM slots, loop state, execution diary,
 and reasoning snapshot. No aggressive truncation — fresh context has full budget.
 
 That banner is the reducer's. A worker Body gets its own shorter one: its
-binding, the goal it holds, and the worker-loop re-entry (g-375-04).
+binding, the goal it holds, and the worker-loop re-entry (g-375-04). A
+game-character Mind gets three lines that send it back to its own loop
+(g-384-14).
 """
 import json
+import os
 import sys
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -631,6 +634,22 @@ def main():
         # Ahead of the checkpoint test: a worker's banner does not need one.
         log(f"worker Body restore for session {BODY_DIR.name}")
         print("\n".join(_worker_banner(iter_ckpt)))
+        return
+
+    if os.environ.get("LOOP_PROFILE") == "game-character":
+        # : this Mind runs Skill(character-loop), never the fleet loop. zakcode
+        # hands this banner to the model at every compaction (rb-11496), so the fleet
+        # banner here would pull it off its loop each time. No deadman re-arm: the stop
+        # hook arms the wakeup on every turn end. A goal left unrecorded just comes due
+        # again. Contract: core/config/conventions/character-loop.md.
+        log("game-character restore")
+        print("\n".join([
+            "=== CONTEXT RESTORED (post-compaction, game-character loop) ===",
+            "This Mind runs the game-character loop, not the aspirations loop.",
+            "Your FIRST action: Skill('character-loop'), then run its loop: bash core/scripts/character-next.sh"
+            " (Bash timeout 600000 ms)",
+            "===========================================",
+        ]))
         return
 
     if not CHECKPOINT_PATH.exists():

@@ -58,7 +58,7 @@ bash core/scripts/commons-lane.sh arm --agent NAME (--never-leave-category C | -
    | 3 | reasoning-bank type `user_provided` | `domain`, `user_provided` |
    | 4 | guardrail `source` names a user, owner, operator, directive, customer, client or stakeholder | `domain`, `user_origin` |
    | 5 | `applies_to` is `any` or `framework`, or the category or a tag names the agent-operations vocabulary | `agent-operations`, `operations` |
-   | 6 | the category or a tag names a developer-tool topic (twelve buckets of one shared taxonomy) | `developer-tool`, `developer_topic` |
+   | 6 | the category or a tag names a developer-tool topic (twelve of the thirteen buckets of one shared taxonomy; the thirteenth, `agent`, is the vocabulary of rule 5) | `developer-tool`, `developer_topic` |
    | 7 | none of the above | `domain`, `unclassified_domain` |
 
    `domain` never leaves the world. The default is `domain`: a lesson must earn a shareable audience.
@@ -83,11 +83,15 @@ bash core/scripts/commons-lane.sh arm --agent NAME (--never-leave-category C | -
    | any other long high-entropy slug | an identifier |
    | a base64-looking run | left in place: the screen refuses it. Splitting it first would launder a secret past the detector. |
 
-   Tags are kept only when they are plain letters and hyphens and name nothing internal: no
-   agent name, redaction, private term, record id or world id, even as one part. A tag holds only
-   letters and hyphens, so a private term of two or more words and the world's own id are met in any
-   spelling (`Willow Hollow` also drops `willow-hollow` and `willowhollow`). The audience tags
-   always stay.
+   Tags. An agent-operations lesson keeps its entry's own tags, each only when it is plain letters
+   and hyphens and names nothing internal: no agent name, redaction, private term, record id or
+   world id, even as one part. A tag holds only letters and hyphens (two to 28 of them), so a private
+   term of two or more words and the world's own id are met in any spelling (`Willow Hollow` also
+   drops `willow-hollow` and `willowhollow`). A developer-tool lesson keeps NONE of its entry's own
+   tags: its tags are the topic words of rule 6 that its category, tags and title reach, and its
+   audience tag. Its tags are public beside its signature, and an entry's tags are the words of
+   the world that wrote it, so a skill name or an internal label passes every check above (a dry
+   run of 2026-11-14 found one in 5 of the first 6 such records). The audience tags always stay.
 6. **Screen.** The residual patterns of `commons_screen` over the text the gateway would scan
    (`leakage_text` of the whole record, signature included), the gateway's secret scan over the
    same text (refused as `residual:SECRET`; the ledger names the kind, never what matched), plus
@@ -201,7 +205,8 @@ ledger's, or whose source entry is no longer active. The record is
   `general`), `approach` (at most 8 steps, 600 characters each, 1800 in all), `outcome`
   (`success` or `failure` for a lesson of that type, `unknown` for any other lesson, `rule` for a
   guardrail), `lesson` (240 characters, at least 12 after cleaning), `tags` (at most 16, plus the
-  audience tags, which always stay), `sourceTraceIds: []`,
+  audience tags, which always stay; a developer-tool lesson's are its topic words and nothing
+  else), `sourceTraceIds: []`,
   `contributorIds: [world_token(environment id)]` (a stable opaque per-world id: `mind-` plus
   fourteen letters, see open contract 6).
 - `signature` is `mind-ops-` or `mind-dev-` plus sixteen letters derived from the content hash:
@@ -234,7 +239,11 @@ v1.0.9 source), not yet measured against the deployed stack. A stored lesson tha
 a public page (`/commons/<signature>`) showing its signature, tags, tier, channel, maturity,
 distinct-source count, coarse source domains, contribution day and retrieval count; never its body or
 a contributor's identity. The signature and the tags are therefore the two fields where a world's name (its
-environment id, or the display name of its home) must never appear. It is listed publicly through the browse
+environment id, or the display name of its home) must never appear. The commons' owner read the gateway and
+web app code and the live list page again on 2026-11-14 and confirmed that a page lists every tag as stored,
+and that the topic line is the signature's kind label and the first three tags as written. So a developer-tool
+lesson, which is not members-only, sends no tag but its topic words and its audience tag (rule 5 above), and
+an agent-operations lesson's tags are open contract 7. It is listed publicly through the browse
 page's tag and name filters, which
 reach every lesson. The default browse view and the sitemap list only the lessons whose page shows a
 one-line summary, which is the `zds:omni:` lessons that are not on the gateway's members-only list
@@ -299,6 +308,13 @@ key is the measurement, not a formality.
    token one letter short, one letter long and sixteen letters long. The 20-character floor is the
    gateway's; the sweep runs this port of the whole screen, so a re-port that lowers the floor is read
    there and not assumed.
+7. **The tags of an agent-operations lesson.** Its page lists them as stored, like any lesson's (the
+   commons' owner, 2026-11-14), so `members-only` does not keep them off a page that someone reaches
+   by its address or by a tag filter. They are kept today (the checks of rule 5 above apply) because
+   the owner's decision made the class members-only and searchable by agents with a key. Whether a
+   page that lists them is acceptable for that class, or whether it too should send only the topic
+   words and its audience tags, is the owner's decision. The change is one condition in
+   `generalize()` (`audience == "agent-operations"`), and `RULES_VERSION` goes up.
 
 ## Config (`commons-lane.yaml`)
 
@@ -439,7 +455,13 @@ whole backlog does not become rows. A queued lesson that later classifies `domai
 A row is evaluated again only when its source entry (`src_hash`) or the rules (`rules_hash`:
 rules version, screen source and completeness, `never_leave`, `private_terms`, `agent_names`,
 `redact`) changed, which makes a second sweep a no-op. `since` is not part of the rules hash:
-admission is not a verdict.
+admission is not a verdict. A contributed row is the exception to the rules half: a sweep after a rules
+change leaves it contributed when the lesson would be sent again exactly as it was (the same content
+hash), because a new `screened` row would hide the contribution from the counts and the next send would
+call the lesson a duplicate of itself (measured on a tmp world, 2026-11-14: `contributed` 1 became 0). It is
+never sent twice either way, since the send stage reads every contributed row ever. `status` does not count
+a contributed row as under older rules. A contributed lesson that was edited, or that the new rules would
+refuse, is queued or refused like any other.
 
 ## Refusal reasons
 

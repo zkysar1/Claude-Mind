@@ -93,9 +93,12 @@ def read_checkpoint(session_dir: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def write_checkpoint(session_dir: Path, target_mode: str) -> Dict[str, Any]:
+def write_checkpoint(session_dir: Path, target_mode: str,
+                     sid: Optional[str] = None) -> Dict[str, Any]:
     """Write/refresh the checkpoint. Idempotent: preserves stop_started_at and
-    increments resume_count when a checkpoint already exists (re-entry)."""
+    stopping_sid, and increments resume_count, when a checkpoint already exists
+    (re-entry). stopping_sid is the session that BEGAN the stop, kept across
+    resumes by later sessions, so resume_info can tell a self-fenced stop."""
     if target_mode not in VALID_MODES:
         # GS-0 only ever produces assistant/reader, but never crash on a bad
         # value — default to assistant (the post-stop default per CLAUDE.md).
@@ -109,6 +112,7 @@ def write_checkpoint(session_dir: Path, target_mode: str) -> Dict[str, Any]:
         "target_mode": target_mode,
         "last_updated": now,
         "resume_count": int(existing.get("resume_count", 0)) + (1 if is_reentry else 0),
+        "stopping_sid": existing.get("stopping_sid") if is_reentry else ((sid or "").strip() or None),
     }
     session_dir.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / (path.name + ".tmp")
@@ -131,12 +135,38 @@ def clear_checkpoint(session_dir: Path) -> bool:
 def resume_info(session_dir: Path) -> Dict[str, Any]:
     """Compute whether a graceful-stop resume is needed.
 
-    resume_needed is False when no checkpoint exists OR the resume_count
-    breaker has tripped (>= MAX_RESUME_ATTEMPTS) — the latter is surfaced
-    so a persistently-failing stop is escalated rather than auto-looped."""
+    resume_needed is False when no checkpoint exists, when the stop was begun
+    by a session the reducer self-fence stood down, or when the resume_count
+    breaker has tripped (>= MAX_RESUME_ATTEMPTS) — the last is surfaced so a
+    persistently-failing stop is escalated rather than auto-looped.
+
+    SELF-FENCED (g-115-13653). reducer-self-fence.sh stops a box that runs the
+    reducer path while another machine holds the live claim. Its stop is a
+    REDUCER stop (consolidate, reflect, release), so resuming it from the next
+    relaunch runs reducer-only steps on a worker box again (measured on one,
+    2026-10-29: the 19:50Z relaunch resumed the 16:40Z stop, whose trigger the
+    g-115-13653 record infers, without reading it, was the self-fence). The fence
+    marker names the session it fenced (sid=), the checkpoint names the session
+    that began the stop (stopping_sid), and only a MATCH skips the resume: the
+    marker is never cleared, so a later, ordinary stop on the same box (another
+    session) still resumes, and a marker or checkpoint without a session id
+    keeps the old behaviour."""
     cp = read_checkpoint(session_dir)
     if cp is None:
         return {"resume_needed": False, "reason": "no_checkpoint", "checkpoint": None}
+    try:
+        marker = (session_dir / "reducer-self-fenced").read_text(encoding="utf-8")
+    except OSError:
+        marker = ""
+    fields = dict(ln.split("=", 1) for ln in marker.splitlines() if "=" in ln)
+    fenced_sid = fields.get("sid", "").strip()
+    if fenced_sid and str(cp.get("stopping_sid") or "").strip() == fenced_sid:
+        return {
+            "resume_needed": False,
+            "reason": "self_fenced",
+            "fenced_at": fields.get("fenced_at", "").strip() or None,
+            "checkpoint": cp,
+        }
     count = int(cp.get("resume_count", 0))
     if count >= MAX_RESUME_ATTEMPTS:
         return {
@@ -172,7 +202,8 @@ def main(argv=None) -> int:
     session_dir = agent_state_dir(agent)
 
     if args.cmd == "write":
-        rec = write_checkpoint(session_dir, args.target_mode)
+        rec = write_checkpoint(session_dir, args.target_mode,
+                               sid=os.environ.get("MIND_SID"))
         print(json.dumps({"ok": True, "action": "write", **rec}))
         return 0
     if args.cmd == "read":
@@ -181,6 +212,15 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "resume-needed":
         info = resume_info(session_dir)
+        if info["reason"] == "self_fenced":
+            # A dead record: its stop will never be resumed, and left in place it
+            # would be read as a RE-ENTRY by the next stop on this box, which would
+            # inherit its stop_started_at, resume_count and fenced stopping_sid.
+            info["cleared"] = clear_checkpoint(session_dir)
+            print(f"[stop-checkpoint] the stop begun by fenced session "
+                  f"{str(info['checkpoint'].get('stopping_sid'))[:8]} is not resumed "
+                  f"on this relaunch; its checkpoint was cleared (g-115-13653)",
+                  file=sys.stderr)
         info["agent"] = agent
         info["now"] = _now_iso()
         print(json.dumps(info))

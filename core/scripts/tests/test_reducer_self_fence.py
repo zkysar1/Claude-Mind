@@ -599,6 +599,20 @@ def test_a_hold_verdict_writes_nothing(tmp_path):
     assert not (session / "reducer-self-fenced").exists()
 
 
+def test_the_marker_names_the_fenced_session(tmp_path):
+    """: stop_checkpoint.resume_info skips the resume of the stop the
+    FENCED session began, and only that one; the marker's sid= line is the half of
+    that match this script owns."""
+    root, scripts, session = _sandbox(tmp_path)
+    env = {**os.environ, "MIND_AGENT": "ag", "STORAGE_BACKEND": "local",
+           "MIND_SID": "904bb8ab-0000-4000-8000-000000000001"}
+    p = subprocess.run(bash_cmd(str(scripts / "reducer-self-fence.sh")),
+                       capture_output=True, text=True, env=env)
+    assert p.returncode == 0, p.stderr
+    lines = (session / "reducer-self-fenced").read_text(encoding="utf-8").splitlines()
+    assert "sid=904bb8ab-0000-4000-8000-000000000001" in lines, lines
+
+
 # ── F-001: the containment guard (fresh-eyes review, zeta 2026-08-05) ────────
 
 @pytest.mark.parametrize("paths", ["undefined", "escapes"])

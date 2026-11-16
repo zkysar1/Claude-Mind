@@ -359,6 +359,12 @@ GATES = {
             # where a named agent dir exists only in the dev origin. widgets delete-widget is HOOK_WORLD's registry verb.
             ("rm -rf .", True),
             ("acme-cli widgets delete-widget", True),
+            # : a shell run on a Python file names no store and no destructive word, so the fourth needle alone keeps it
+            # reachable. The same shell word with a .py only as an argument of a .sh script passes the needle and the body approves.
+            ("bash core/scripts/acme-tool.py --help", True),
+            ("source core/scripts/acme-tool.py", True),
+            ("bash core/scripts/run-acme.sh core/scripts/tests/test_acme.py", False),
+            ("py -3 core/scripts/acme-tool.py --help", False),
             (f"grep -c g-1 {STORE}/aspirations.jsonl", False),
             ("echo x > /tmp/scratch-note.txt", False),
             ("rm /tmp/cheap-exit-scratch.txt", False),
