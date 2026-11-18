@@ -214,6 +214,29 @@ def test_regression_message_names_a_command_the_audit_accepts(ratchet, monkeypat
         assert flag in helptext, flag
 
 
+def test_regression_message_names_a_revision_once_the_baseline_reading_left_the_window(
+        ratchet, monkeypatch, capsys):
+    """`--new-since baseline` needs a retained history row that read the baseline. A regression
+    left standing for 50 runs pushes that row out and the command refuses, so the REGRESSED line
+    says what to type instead (g-115-14836); while the row is retained it stays silent."""
+    _run(ratchet, _audit(464, 73), monkeypatch)
+    capsys.readouterr()
+    _run(ratchet, _audit(466, 71), monkeypatch)
+    assert "--new-since REV" not in capsys.readouterr().out
+    for _ in range(60):
+        _run(ratchet, _audit(466, 71), monkeypatch)
+    capsys.readouterr()
+    _run(ratchet, _audit(466, 71), monkeypatch)
+    out = capsys.readouterr().out
+    assert "REGRESSED" in out and "--new-since REV" in out, out
+    spec = importlib.util.spec_from_file_location(
+        "unchecked_write_audit_for_window", CORE_SCRIPTS / "unchecked-write-audit.py")
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    with pytest.raises(RuntimeError, match="left the window"):   # the premise the line states
+        audit.baseline_reading(ratchet.BASELINES_PATH)
+
+
 def test_audit_reads_the_baseline_entry_this_ratchet_writes(ratchet):
     """`--new-since baseline` looks the entry up by key; the key lives in both files."""
     spec = importlib.util.spec_from_file_location(

@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.119",
+    "previous_version": "2.12.118",
+    "date": "2026-11-18",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "44 framework commits past v2.12.118 (103 files under core, mind_api, .claude and CLAUDE.md: 11054 insertions, 572 deletions, counted at the tested ref 501195d2ec, which sits 1004 commits past the previous tag; 8 more data-only commits under two agent directories were merged before the release commit; settings.json unchanged): claim take-back that keeps a live holder's claim only while its session works that goal, with a read-only report of how long held goals go without progress; the character loop's failure paths ending in one error row and no longer leaning on its harness (g-374-2369, g-374-2370); own-cloud writes no longer passing a body built on an older copy, a cold read no longer re-stamping a current baseline, and a read-modify-write no longer reading an unreadable mirror as empty (g-115-12764, g-115-15150, g-115-14981); the stalled-goal ratchet on its own tick, and the deferrable battery filing a content fingerprint per finding and running at zone tight (g-115-12860, g-115-14266, g-115-14230); worker-ref-consume drain merging a saved plan's cleared tips (g-306-634); verify-forced-action-dispatch following its callers to the goal door (g-384-24); the commons lane refusing a bare at-domain (g-306-652); docs for ship-product-pr, land-stranded-pr, run-dev-sequencer-seat and the promotion runbook. Gate figures: CONTROL 4/4 seeded probes red on every shaped leg; 45430 tests in 2018 pytest files over three legs, 256 red, 306 skipped; 72 red files, all present at v2.12.118; solo A/B at the cut and at v2.12.118 read 205 and 207 red ids with 204 shared, and the 4 that differ are all in test_daemon_rss_census, which read 0, 2 and 0 red ids at each ref in three paired repeats; invisible leg 85 files, the same 4 red at both refs; rehearsed plant of 4228 files: full-tree leak sweep and confidentiality scan clean, and the 35 added and modified test files read 6 red, all 6 red at the previous plant too.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.118",
     "previous_version": "2.12.117",
     "date": "2026-11-15",

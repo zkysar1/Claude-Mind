@@ -110,12 +110,16 @@ g-115-817 (a recurring inbox sweep, interval 1.19 h) sat claimed by a Body whose
 carrier froze at 01:16:09; the inbox went unswept about 14.7 h and this lane read
 abandoned=0, because it judged row presence, not carrier freshness.
 
-`find_dead_holders` reports that class and is REPORT-ONLY: its rows carry no
-`releasable` field and no `--apply` path reads them. A release there must also clear
-the row, or the goal stays hidden by every agent's partner_held_ids; and a stale
-carrier is also what a LIVE Body with a broken heartbeat writer reads
-(check-team-state-before-silent rule 5), so a wrong release costs the holder's hours
-of work and a duplicate side effect. A claim is reported only when ALL hold:
+`find_dead_holders` reports that class, and since claim take-back change 2
+(2026-11-17) the lane's `--apply` releases the narrower subset it marks
+`releasable`: the carrier is `stale`, the holder's own, read from the store of
+record and at least the row reaper's DEFAULT_REAP_STALE_MINUTES old, on an
+authoritative team-state read. The release also clears the row, or the goal stays
+hidden by every agent's partner_held_ids. A stale carrier is also what a LIVE Body
+with a broken heartbeat writer reads (check-team-state-before-silent rule 5), which
+is why the bound is the reaper's and not the claim threshold, and why each release
+re-reads the claim first and is announced so the holder can re-claim
+(abandoned-claim-check.py). A claim is reported only when ALL hold:
 
   1. the claim records a `claimed_by_sid`, and the `in_flight_bodies` row of the
      claim's own agent under THAT sid names the goal. A row under another sid does
@@ -176,6 +180,15 @@ CARRIER_NOT_LIVE = frozenset({"stale", "absent", "closed", "fresh-wrong"})
 # old carrier for a Body that is beating right now. A LIVE verdict from the same
 # reads still keeps the claim - fresh evidence is evidence of life wherever it came from.
 _NON_AUTHORITATIVE_READS = frozenset({"fallback-local", "systemexit"})
+
+# The dead-holder release (claim take-back change 2) clears the holder's row, so it
+# takes the row reaper's bound for deleting a row, not the claim threshold: the SSOT
+# lives in body_row_reaper (rb-11888: clear a dead holder's row only when its
+# carrier is more than 180 minutes stale).
+try:
+    from body_row_reaper import DEFAULT_REAP_STALE_MINUTES as DEFAULT_REAP_MINUTES
+except Exception:  # noqa: BLE001 — a missing sibling must not break the report
+    DEFAULT_REAP_MINUTES = 180.0
 
 
 def _parse_ts(value: Any) -> datetime | None:
@@ -251,6 +264,10 @@ def _holder_carrier(reader: Any, memo: dict, agent: str, sid: str) -> dict:
             "host": evidence.get("carrier_host"),
             "read_via": evidence.get("read_via"),
             "error": evidence.get("error"),
+            # Set when ANOTHER session wrote this sid's carrier (guard-358): the
+            # reading then says nothing about the holder. Kept for the dead-holder
+            # release rule, which must not act on someone else's carrier.
+            "writer_sid": evidence.get("carrier_sid"),
             # : set only when the live verdict rests on a recorded provider reset.
             "blocked_until": (evidence.get("carrier_blocked_until")
                               if evidence.get("held_by_block") else None),
@@ -387,17 +404,54 @@ def find_abandoned(
     }
 
 
+def _dead_holder_release_blockers(carrier: dict, authoritative: bool,
+                                  reap_minutes: float) -> list[str]:
+    """Why a reported dead holder's claim may NOT be released, or [] when it may.
+
+    Stricter than reporting: the release also deletes the holder's row, so it
+    takes the row reaper's rule (rb-11888). Only a `stale` carrier the holder
+    wrote itself, read from the store of record, at least `reap_minutes` old,
+    on an authoritative team-state read. `absent` may be a carrier that never
+    synced, `closed` and `fresh-wrong` are kept by the reaper too: all three
+    stay leads for a reader.
+    """
+    reasons = []
+    if not authoritative:
+        reasons.append("team-state read was NOT authoritative")
+    verdict = carrier.get("verdict")
+    if verdict != "stale":
+        reasons.append(f"carrier '{verdict}' is report-only: only a stale carrier "
+                       "licenses deleting the holder's row")
+    elif carrier.get("writer_sid"):
+        reasons.append(f"the stale carrier was written by session "
+                       f"{str(carrier['writer_sid'])[:6]}, not the holder (guard-358)")
+    elif carrier.get("read_via") != "authoritative":
+        reasons.append(f"the stale carrier was read via {carrier.get('read_via')!r}, "
+                       "not the store of record")
+    age = carrier.get("age_minutes")
+    if verdict == "stale" and (age is None or age < reap_minutes):
+        how_old = "of unknown age" if age is None else f"{age:.0f}m old"
+        reasons.append(f"carrier {how_old}, under the {reap_minutes:.0f}m row-reap "
+                       "bound")
+    return reasons
+
+
 def find_dead_holders(
     goals: Iterable[dict],
     team_state: dict | None,
     now: datetime,
     threshold_minutes: float = DEFAULT_THRESHOLD_MINUTES,
     carrier_reader: Any = None,
+    authoritative: bool = False,
+    reap_minutes: float | None = None,
 ) -> dict:
     """Report claims whose per-Body in-flight row outlives a holder that is gone.
 
     The class `find_abandoned` cannot see (module docstring, THE SECOND CLASS).
-    Report-only: no row here is releasable, and nothing acts on this list.
+    Each row says whether the lane may release it (`releasable`, with
+    `hold_reasons`): see `_dead_holder_release_blockers`. `authoritative`
+    defaults False, so a caller that does not vouch for its team-state read
+    releases nothing.
 
     `carrier_reader(agent, sid) -> (verdict, evidence)` is the same injected reader
     `find_abandoned` takes. WITHOUT one nothing is evaluated: a dead holder cannot be
@@ -408,6 +462,7 @@ def find_dead_holders(
     had a carrier read; `dead_holder_unread` is the ones whose carrier could not be
     judged from the store of record (silent, but counted).
     """
+    reap = float(DEFAULT_REAP_MINUTES if reap_minutes is None else reap_minutes)
     reducer_held: set[str] = set()
     body_rows: dict[tuple[str, str], str] = {}
     if isinstance(team_state, dict):
@@ -447,6 +502,7 @@ def find_dead_holders(
         if _carrier_hold_reason(carrier, holder_sid) is not None:
             unread += 1
             continue
+        reasons = _dead_holder_release_blockers(carrier, authoritative, reap)
         rows.append(
             {
                 "goal_id": goal_id,
@@ -457,6 +513,8 @@ def find_dead_holders(
                 "title": str(goal.get("title") or "")[:100],
                 "aspiration_id": goal.get("aspiration_id"),
                 "carrier": carrier,
+                "releasable": not reasons,
+                "hold_reasons": reasons,
             }
         )
 
@@ -465,5 +523,7 @@ def find_dead_holders(
         "dead_holder_count": len(rows),
         "dead_holder_examined": examined,
         "dead_holder_unread": unread,
+        "dead_holder_releasable": sum(1 for r in rows if r["releasable"]),
+        "reap_minutes": reap,
         "dead_holders": rows,
     }

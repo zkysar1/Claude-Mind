@@ -23,6 +23,9 @@ Pinned here:
   6. The REAL add-goal endpoint accepts the body with NO gate override. (The
      sibling test_add_goal_filed_by_agent_stamp.py sends override-all, which
      proves nothing about the gates.)
+  7. A decision already acted on is refused with exit 4 and nothing is filed:
+     it belongs on the decisions board (owner, 2026-11-17: "a user should not
+     be in the loop unless absolutely necessary"). The legacy migration is exempt.
 
 The script resolves its siblings from its own directory, so groups 1-5 copy it
 beside stub aspirations-add-goal.sh / aspirations-query.sh (no daemon, no
@@ -92,7 +95,7 @@ class Sandbox:
 
     def run(self, *args, env=None, drop=()):
         e = {k: v for k, v in os.environ.items()
-             if k not in ("MIND_AGENT", "MIND_GOAL_ID", "PY_CMD")
+             if k not in ("MIND_AGENT", "MIND_GOAL_ID", "PY_CMD", "PENDING_QUESTIONS_ADD_MIGRATION")
              and not k.startswith("STUB_")}
         e.update({"MIND_AGENT": "echo", "MIND_GOAL_ID": "g-100-01",
                   "PY_CMD": Path(sys.executable).as_posix()})
@@ -250,6 +253,35 @@ def test_exit_0_without_a_goal_id_is_not_reported_as_filed(sb):
     r = sb.run(*BASE, env={"STUB_ADD_NOID": "1"})
     assert r.returncode == 3
     assert "filed" not in r.stdout
+
+
+# --- 4b. A decision already acted on is refused --------------------------------------
+
+@pytest.mark.parametrize("question,default", [
+    ("Rename L1 'system'?", "Already executed: renamed it"),
+    ("Rename L1 'system'?", "  EXECUTED: renamed it"),
+    ("I renamed L1 'system' because X; override if you disagree", "no-change"),
+])
+def test_a_decision_already_acted_on_is_refused_with_exit_4(sb, question, default):
+    r = sb.run("--id", "pq-x", "--question", question, "--default-action", default)
+    assert r.returncode == 4, (r.returncode, r.stderr)
+    assert "--channel decisions" in r.stderr
+    assert not sb.filed()
+
+
+def test_a_near_miss_default_is_still_filed(sb):
+    # "Executes" is not "Executed": the refusal matches the two prescribed phrasings, not a stem.
+    r = sb.run("--id", "pq-x", "--question", "Run the sweep nightly?",
+               "--default-action", "Executes nightly unless the owner objects")
+    assert r.returncode == 0, r.stderr
+    assert sb.filed()
+
+
+def test_the_legacy_migration_is_exempt_from_the_refusal(sb):
+    r = sb.run("--id", "pq-x", "--question", "q", "--default-action", "Already executed: x",
+               env={"PENDING_QUESTIONS_ADD_MIGRATION": "1"})
+    assert r.returncode == 0, r.stderr
+    assert sb.filed()
 
 
 # --- 5. Nothing is written to pending-questions.yaml ------------------------------

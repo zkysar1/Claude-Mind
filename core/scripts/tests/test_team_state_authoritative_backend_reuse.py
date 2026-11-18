@@ -118,6 +118,11 @@ def test_second_call_restamps_no_manifest(owncloud_world, monkeypatch, tmp_path)
                 {"last_active": "2026-11-02T10:00:00",
                  "in_flight": {"goal_id": "g-" + a, "title": "work"}}, sort_keys=False))
 
+        # : a baseline that is already current is no longer re-stamped, and
+        # the seed writes above stamped them, so the cold pass would measure zero. Start
+        # it from a box with no manifest, where the stamp is needed and the counter sees it.
+        (tmp_path / "_rt" / "owncloud-sync-manifest.json").unlink(missing_ok=True)
+
         stamps = []
         real_stamp = owncloud_world._stamp_manifest_baseline
 

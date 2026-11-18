@@ -82,10 +82,17 @@ def test_clean_repo_equivalence(empty_clean_repo: Path):
 
 
 def test_clean_repo_exit_code(empty_clean_repo: Path):
+    # Pinned like _run_cli: a BOUND agent makes the CLI read its own world and
+    # scan the fleet's real delivery checkouts, so the exit code followed this
+    # box's dirty worktrees instead of the repo under test (red on a worker box
+    # with a dirty checkout, 2026-11-14, ).
+    env = os.environ.copy()
+    env["MIND_AGENT"] = ""
+    env.pop("BODY_ROLE", None)
     proc = subprocess.run(
         [sys.executable, str(CLI), "--goal-id", "g-c-2",
          "--repo-path", str(empty_clean_repo), "--output", "json"],
-        capture_output=True, text=True, check=False,
+        env=env, capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 0
 

@@ -174,6 +174,7 @@ def file_goal(entry, agent, aspiration):
         argv += ["--type", kind]
     env = dict(os.environ)
     env["MIND_AGENT"] = agent          # filed_by_agent is the entry's owner, not the migrating agent
+    env["PENDING_QUESTIONS_ADD_MIGRATION"] = "1"  # converts an entry, decides nothing: exempt from the acted-on refusal
     env.pop("MIND_GOAL_ID", None)      # the goal in flight did not raise this question
     source = str(entry.get("source_goal") or "").strip()
     if GOAL_ID.fullmatch(source):

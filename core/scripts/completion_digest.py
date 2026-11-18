@@ -977,7 +977,7 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
             L.append(f"   - … +{len(rest) - 30} more")
     if pqs:
         L.append("")
-        L.append("Open questions (each was already acted on with the stated default — override if you disagree):")
+        L.append("Open questions (each waits on a step only you can take; the stated default holds meanwhile):")
         for q in pqs[:max_items]:
             L.append(f"- **{q['id']}** ({q['agent']}, {_age_str(q['age_h'])}): {_clip(q['question'], 220)}")
             if q["default_action"]:
@@ -1317,7 +1317,7 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
                           f'{_e(_clip(q["question"], 260))}'
                           + (f'<div style="font-size:12px;color:#2a7d2a;margin-top:2px"><b>Default taken:</b> {_e(_clip(q["default_action"], 200))}</div>' if q["default_action"] else "")
                           + "</li>")
-            inner += (f'<h3 style="margin:14px 0 6px;font-size:14px;color:#444">Open questions ({len(pqs)}) — each already acted on with the stated default; override if you disagree</h3>'
+            inner += (f'<h3 style="margin:14px 0 6px;font-size:14px;color:#444">Open questions ({len(pqs)}) — each waits on a step only you can take; the stated default holds meanwhile</h3>'
                       f'<ul style="margin:0;padding-left:18px;font-size:13px">{"".join(qs)}</ul>')
     if not _pq_ok and needs:
         # There ARE goals to show, so the degraded branch above did not fire — but the

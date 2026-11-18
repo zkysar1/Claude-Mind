@@ -5980,8 +5980,8 @@ class BodyHoldCapProbe(Probe):
                 probe=self.name, event="body_hold_cap", severity="critical",
                 payload={**hold, "goal": goal},
                 summary=("BODY HOLD PAST CAP: %s has held %s for %.1f h (cap %s h) with a "
-                         "live carrier (%.0f min old) on %s; the claim is KEPT, nothing "
-                         "will release it; %s" % (
+                         "live carrier (%.0f min old) on %s; the claim is KEPT while the "
+                         "holder's row or a 24 h post names it; %s" % (
                              hold["holder_sid"], hold["goal_id"], hold["hold_hours"],
                              hold["cap_hours"], hold["carrier_age_minutes"],
                              hold["holder_host"], delivery))))
@@ -6029,9 +6029,13 @@ class BodyHoldCapProbe(Probe):
                     f"WHAT THAT MEANS: gates/body_hold.py keeps a goal with a holder whose "
                     f"carrier is live, however old the claim (g-115-12671: the age cap used "
                     f"to take it back, and on 2026-10-16 took g-369-369 from a Body that "
-                    f"completed it 44 minutes later). So no sibling will take {goal_id} and "
-                    f"nothing else will release it: a Body that heartbeats but never "
-                    f"finishes holds it until someone acts. You are that someone. "
+                    f"completed it 44 minutes later). So no sibling will take {goal_id}. The "
+                    f"holder's own stranded-claim sweep releases a live holder's claim past "
+                    f"its 120-min grace unless the holder's in_flight_bodies row names this "
+                    f"goal or a coordination post in the last 24 h tags it (claim take-back "
+                    f"change 1, 2026-11-17), so a hold still standing has that evidence: a "
+                    f"Body that heartbeats but never finishes while its row names the goal "
+                    f"holds it until someone acts. You are that someone. "
                     f"DECIDE FROM EVIDENCE, NOT FROM THE AGE. (1) Is the holder progressing? "
                     f"Read the goal's progress_note and its execution-diary entries since "
                     f"{hold['claimed_at']}. (2) Progressing: leave the claim, and close this "

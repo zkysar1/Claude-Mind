@@ -143,10 +143,11 @@ they do not stop work to ask permission for every choice.
 
 - Make the best decision you can with available information. Act on it. Continue.
 - For significant decisions (architectural choices, deployment strategies, trade-off
-  calls), log the decision for user review as a user-participant goal
-  (`pending-questions-add.sh`): the decision already executed as `--default-action`,
-  the question framed as "I decided X because Y -- override if you disagree."
-  This is the only mechanism (`.claude/rules/self.md`).
+  calls), log the decision for user review on the decisions board, never as a goal:
+  `echo "I decided X because Y -- override if you disagree" | bash
+  core/scripts/board-post.sh --channel decisions --type decision --tags <goal-id>`.
+  A user-participant goal (`pending-questions-add.sh`) is only for a step the user
+  alone can take (`.claude/rules/self.md`).
 - The user reviews these retroactively. If they disagree, they will tell you.
 - NEVER block on a decision. The cost of a reversible wrong call is far lower
   than the cost of stopping the loop to ask.

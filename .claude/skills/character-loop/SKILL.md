@@ -22,7 +22,8 @@ Contract: `core/config/conventions/character-loop.md`.
 
 ## Iteration 1 (once, right after /start)
 
-1. Bash: `bash core/scripts/character-next.sh --first`
+1. Bash: `bash core/scripts/character-next.sh --first` (if it prints an `error` row instead of the
+   context, go to the loop)
 2. Do what it says: exactly ONE aspire with the Bash tool, then
    `bash core/scripts/character-record.sh --source <source> <goal-id> done "first aspire"`,
    with the source its goal line names.
@@ -40,9 +41,12 @@ one JSON line:
 | `woke` | Something was delivered: answer it first (Urgent first, below), then run character-next.sh again. |
 | `wait` | Nothing came due: run character-next.sh again. Its `held` names any goal waiting on another goal that has not finished (its `blocked_by`), with the goals it waits on. With `until` null and `held` not empty, nothing can come due by itself: those goals wait on goals that cannot finish here. Keep running character-next.sh (a message wakes you; a new goal is read at the next call); never edit a goal's `blocked_by` to free it. |
 | `stop` | Invoke `Skill(aspirations-graceful-stop)`. |
-| `error` | Write the error diary line just below, then run character-next.sh again; it has already paused a minute. |
+| `error` | Run character-next.sh again: it has already paused a minute and written the diary line. |
 
-The error diary line: `echo '{"entry_type":"observation","content":"character-loop error: <error>"}' | bash core/scripts/execution-diary.sh append`
+When `character-record.sh` exits non-zero the record is not confirmed. Its JSON `state` says why:
+`not-sent` (nothing was written), `diary-missing` (the goal is written, its diary line is not) or
+`unknown` (the write may or may not have landed). In every case do not repeat the act and do not
+run the record again: run character-next.sh, which reads the goal as it now stands.
 
 ## Urgent first
 

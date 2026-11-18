@@ -3,10 +3,11 @@
 Referenced from `core/scripts/finding_ledger.py`, the ledger wiring and `--dispose` in
 `core/scripts/iteration-open.py`, the `fp_view` / `fp_ignore` / `fp_off` keys of the lane
 registries in `core/scripts/precheck-always-run-battery.py` and
-`core/scripts/precheck-medium-battery.py`, and the `iteration-open-ledger.json` entry of
+`core/scripts/precheck-medium-battery.py`, the `_FP` table of
+`core/scripts/precheck-deferrable-battery.py`, and the `iteration-open-ledger.json` entry of
 `core/config/session-manifest.yaml`. Explains why a finding is fingerprinted by the lane
 that produced it, what each lane's fingerprint covers and leaves out, and why a recorded
-no-op expires (g-115-12270).
+no-op expires (g-115-12270; the deferrable battery's lanes, g-115-14266).
 
 ## Why a ledger, and why the lane fingerprints and not iteration-open
 
@@ -107,8 +108,8 @@ printed count would be enough to tell this lane's findings apart.
 | defer-scope-coverage | `total_keyable` | `total_keyable`, and per lane `keyable`, `by_token`, `input_caveat` | `total_excluded`, `total_unkeyable`, `unkeyable`, `unkeyable_samples`, `total` | The headline IS a tally of a population nobody lists, so a count is the finding; the per-lane and per-token breakdown stays in, so a shift between lanes at an equal total still changes it |
 | recurring-starvation-check | `file_failures`, `starved` | `starved` members, `file_failures`, `multiplier`, `deduped`, `filed` | `stats`, `ratio`, `declared_ratio`, `selector_excess_ratio` (all three ratios are the age again) | No: `starved` lists the goals |
 
-The sentinel battery, the deferrable battery and the entry checks file no fingerprint, so
-their findings print in full as before.
+The sentinel battery and the entry checks file no fingerprint, so their findings print in full
+as before. The deferrable battery's lanes are in their own table below.
 
 **Evidence status of the left-out keys.** Of the 43 keys on the lists above, 33 were observed
 to move between the three probe passes described below. The other 10 were not observed to move
@@ -120,6 +121,88 @@ not list, beside a key of the same kind that did move. They are `human_blocked_d
 `defers_naming_an_id` and `defers_asserting_a_dependency` (defer-citation-parity-check) and
 `unkeyable_samples` (defer-scope-coverage). If one of them were to define a finding, listing
 it would hide a change; none does in any payload read.
+
+## The deferrable battery's lanes (g-115-14266)
+
+The deferrable battery filed no fingerprint, so `--dispose 'deferrable-battery/<lane>=<reason>'`
+was refused ("did not print it with a fingerprint") and every one of its findings printed in full
+at every entry. Read back from the two survey reports below, which the unchanged battery wrote: 0
+of 8 findings in one and 0 of 9 in the other carried `fp`. It now files one per finding. `_judge`
+takes it over what the finding was read from (`_fp_basis`), and the `_FP` table holds each lane's
+`fp_ignore` and `fp_view`, the keys the other two batteries put on their lane dicts:
+
+- **A JSON lane:** its parsed payload, with `VOLATILE_KEYS` and the lane's `fp_ignore` dropped at
+  every depth and the lane's `fp_view` applied first.
+- **A text lane that prints one JSON object when it fires** (`l1-skew-cadence`): that object, plus
+  its stderr when stderr is not blank, because the lane's finding is `\S` over stdout and stderr.
+- **Any other text lane:** `{rc, text}`, the text being stdout and stderr: what the finding's
+  regexes were matched against. Its `fp_view` is built by `_text_view`. `strip` cuts a counter or
+  an age out of every line. `keep` narrows the report to the lines the lane's finding regexes match,
+  for a lane whose report lists its standing population beside the finding and whose matching lines
+  carry the members. A `keep` that matches nothing hands the whole report back, so a finding raised
+  by rc alone is never fingerprinted over nothing.
+
+A finding read from a body cut at the 4 MB cap files none: what was cut is part of what the lane
+reported, and a fingerprint over the prefix would collapse a finding whose tail changed. (A JSON
+lane over the cap is BLIND; this reaches a text lane only.) A finding whose fingerprint is absent,
+because the helper cannot load or the body was cut, prints in full and cannot be disposed.
+
+| Lane | Reports | Fingerprint covers | Left out | Evidence (survey of g-115-14266) |
+|---|---|---|---|---|
+| defer-drift-check | `drift_count`, `drifted`, `uncovered_ids` | whole payload: `drifted` and `on_schedule_expiry` members, `open_audit_goal_ids` | `scanned` (the population read), `hours_past` (an age) | named: read in one pass, the other was blind |
+| reason-less-blocked-check | `reason_less_count`, `reason_less`, `uncovered_ids` | whole payload | `scanned` | moved: 5153 to 5155 |
+| reclaim-defer-audit | `by_category.c`, `by_category.unknown` | view: the payload minus `total`, minus categories a and b in `by_category` and in `records` | `scanned_at` (a clock), `total`, the a and b counts and records | clock moved: 16:03:03 to 16:13:34. The a and b population was not seen to move; the view follows the lane's own words ("category c is the actionable finding") |
+| hardcoded-scope-audit | `tier_counts.active-scope`, `roots_skipped`, `files_scanned` read as zero | view: the verdict, `roots`, `roots_skipped`, whether any file was read, the active-scope literals by file and text | the other tiers' literals (913 examined, each with a line number), `files_scanned`, the other tier counts | shape: the payload (347,317 B) was identical across both passes. Both passes' finding was `roots_skipped=1`: the survey process had no `$WORLD_PATH`, so the lane skipped `world/conventions` and said so, and a scan that read that root was not measured. The view follows the structure: each of the 913 literals carries a line number, which an edit to a scanned file would move (inferred, not measured) |
+| unblock-parent-status-sweep | `candidates`, `archive_degraded` | whole payload | `details` (a trace of EVERY blocked goal examined, with its parent's status), `scanned`, `eligible`, `archived_ids_resolved` | `details` moved in 18 of 39 rows beyond `age_hours`: the `reason` and `parent_status` prose embeds the parent's elapsed hours ("last fired 231.3h ago" to "231.4h"); the three counters did not move in the window and are populations |
+| abandoned-claim-check | `RELEASABLE` and `DEAD-HOLDER` rows | the matching rows (goal, claimant, title) | the `hold` rows, the carrier lines, the header counters, `age=Nm` | moved: hold rows, header counters and carrier ages changed. No matching row existed in either pass, so the row shape comes from the script's print statement |
+| check-tests-no-live-agent-wm | rc 1 | whole report | the three census lines (`scanned:`, `newly-scanned`, `shell-scanned`) | named: read in one pass, the other was blind |
+| closed-against-own-note-check | `flagged(>=high)=N` | whole report | `scanned=`, `with_note=`, `any_marker=` | moved: 236 to 238, 229 to 231, 77 to 78 |
+| completed-not-closed-cadence | `[cnc-triage]` lines | whole report | the `scanned : N` line | moved: 4811 to 4809 |
+| displaced-id-audit | `DANGLING N`, `STALE CITATIONS ... N` | whole report | the `scanned` and `swept` size lines, and the `evicted goal ids known` census line | named: one partial reading, the stdout kept from the pass that hit the 90 s limit (the other pass dropped the lane over its budget). The per-id citation counts and the class counts are expected to move with the corpus, so this lane is expected to re-open often (inferred, not measured). The census line (g-115-14980) is the size of the evicted-id set, a population the report does not list; it grows with every eviction of any goal, so it is left out on the rule alone, not on a measured move |
+| dropped-field-audit | `live=`, `unparseable=`, `unreadable=` | whole report | `files_offered=`, `files_parsed=`, `rebuilds_found=`, `projections_dropped=` | named: one pass |
+| guardrail-pair-audit | `novel=N` | whole report | `tok=` (a sampled token on each pair line) | moved: five pair lines changed only their `tok=` |
+| hand-command-audit | `handed to the user: N` | whole report | the `scanned N transcript(s), N assistant text block(s)` line | named: one pass; the transcript grows every turn |
+| narrative-clobber-audit | `CLOBBERED=N`, rc 1 | the `CLOBBERED=N` line and the rows marked `<==` | the newest-writes table and the reclassified counts | named: one pass, no clobbered row in hand; the table lists the newest narrative writes whatever their verdict |
+| recurring-precondition-sweep | `skipped_on_error=N` | whole report | `lastAchievedAt -> <clock>` | moved: the dry run prints its own clock |
+
+Lanes with no entry are fingerprinted whole: the payload minus `VOLATILE_KEYS` for a JSON lane, the
+whole report for a text lane. No deferrable lane is `fp_off`. precheck-eval is the lane whose
+count-only line hides a mandated action (guard-7335); the deferrable lane that mandates an action,
+the cadence battery, prints it in the finding itself (`CADENCE FIRE <ritual> (phase N) ->
+<dispatch>`, and an escalation names the dispatch it demands), so a disposition recorded against it
+is a disposition of a line that says what to do. That is a reading of the cadence lane and of
+`_judge_cadence`; whether another lane's count-only line hides a mandated action was not audited
+lane by lane.
+
+**What was measured.** The battery was driven through its own `run()` in report-only mode (no
+`--apply`), the meter stubbed and its end-record log redirected to a scratch agent directory, on
+one fleet box (`uname -r` 6.8.0-142-generic) on 2026-11-16: pass A started 16:00:05Z, pass B 16:07:48Z,
+every lane's stdout and stderr saved. The saved outputs were then replayed through the final
+`_judge` with nothing re-run. Of the 47 registered lanes, 1 is held by decision
+(`repo-hygiene-sweep`) and 4 are apply-only and held in a dry run (`unchecked-write-ratchet`,
+`domain-term-ratchet`, `domain-leak-marker-ratchet`, `domain-leak-hostname-ratchet`); none of the
+five was ever run, so their findings are fingerprinted whole with no rule built from evidence. Pass A
+(300 s budget) read 36 lanes, 2 more hit their time limit and were blind, and 4 were dropped as
+over budget; pass B (600 s budget) read 39 and 3 hit their limit and were blind. 35 lanes were read
+in both. Of those, 7 reported a finding in both passes and 6 held one fingerprint across them. The
+seventh, `l1-skew-cadence`, differed only through a line on stderr: pass B's `wm-set` call timed out
+under that load and the lane printed a diagnostic, which is part of what it reported and so moves
+its fingerprint. Replayed with stderr set aside, both passes give the same fingerprint.
+`scar-tissue-cadence` and `completed-not-closed-cadence` reported a finding in pass B only, and it was the same stderr diagnostic. `stalled-goal-ratchet` was read by
+neither pass.
+
+**What this measurement cannot show.** It is one box in one afternoon. Every rule marked "moved"
+moved between two passes started 7 min 43 s apart; none was measured over hours, so a lane whose
+population counters move slowly (a corpus census, a claim list) is expected to re-open a collapsed
+finding well before the 24 hour bound (inferred, not measured). Six rules (the "named" rows) rest on
+one reading of their lane, and a single reading cannot show what moves. Most lanes reported no
+finding in any pass, so the shape of their finding state was not read; that is why they sit at the
+whole-report default, where a key kept wrongly re-opens a finding early and a key dropped wrongly
+hides one. The survey process had no `$WORLD_PATH`: `hardcoded-scope-audit` reports the root it
+therefore skipped, and no other lane's output was checked for the same effect. Nor has the collapse
+run in a real reducer entry: the ledger is machine-local and reducer-side, and a worker Body's
+iteration-open prints every finding in full (`off_reason: "worker Body"`), so the end-to-end pin
+drives the real battery through iteration-open's own ledger code with the lanes stubbed.
 
 ## Why a recorded no-op expires, and why twice
 
@@ -201,8 +284,10 @@ any of these should refine its list from a measurement.
   safety-sensitive loop decision of its own. Carried by g-378-14174.
 - It does not classify flags into holding and actionable (g-115-7285), and so it does not
   fingerprint precheck-eval.
-- It does not fingerprint the sentinel battery, the deferrable battery or the entry checks.
-  Carried by g-378-14174, which measures which of their lanes repeat before adding any list.
+- It does not fingerprint the sentinel battery or the entry checks. Carried by g-378-14174, which
+  measures which of their lanes repeat before adding any list. The deferrable battery's lanes
+  were the third battery to get one (g-115-14266); their lists come from the single two-pass
+  survey above, and a lane the survey never saw fire sits at the whole-report default.
 - It does not re-measure the per-iteration context cost from the banner. That needs a reducer
   iteration: a worker has no ledger and its banner is not the reducer's. The 50,000-token
   reading stands unmeasured against the new behaviour until one does. Carried by g-378-14173.
@@ -222,6 +307,9 @@ any of these should refine its list from a measurement.
   produced a finding, so a lane that did no work never carries one
 - g-115-7285 - the flag classification that would let precheck-eval collapse
 - `core/scripts/finding_ledger.py` - fingerprint, file format, classification
+- `core/scripts/precheck-deferrable-battery.py` (`_FP`, `_text_view`, `_fp_basis`) - the
+  deferrable battery's per-lane rules and what its fingerprint is taken from
 - `core/scripts/tests/test_finding_ledger.py`, `test_iteration_open.py`,
-  `test_precheck_always_run_battery.py`, `test_precheck_medium_battery.py` - the pins
+  `test_precheck_always_run_battery.py`, `test_precheck_medium_battery.py`,
+  `test_precheck_deferrable_battery.py` - the pins
 - `.claude/rules/rationale-extraction.md` - why this lives here and not inline

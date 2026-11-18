@@ -215,20 +215,22 @@ CLI = SCRIPTS / "abandoned-claim-check.py"
 
 
 def test_release_invocation_passes_reason_alongside_reason_kind():
-    """`--reason-kind` TYPES a reason, it does not replace one."""
-    src = WRAPPER.read_text(encoding="utf-8")
-    calls = [
-        m for m in re.finditer(r"aspirations-release\.sh.*?(?=\n\s*(?:then|2>&1|\)))",
-                               src, re.S)
-    ]
-    assert calls, "no aspirations-release.sh invocation found in the wrapper"
-    for m in calls:
-        call = m.group(0)
-        if "--reason-kind" in call:
-            assert re.search(r"--reason\s+[\"']", call), (
-                "the wrapper passes --reason-kind with no --reason; "
-                "aspirations-release.sh refuses that shape and every release fails"
-            )
+    """`--reason-kind` TYPES a reason, it does not replace one.
+
+    CHANGED 2026-11-17 (claim take-back change 2): the release moved from a wrapper
+    loop over aspirations-release.sh into the CLI, which re-reads the claim first and
+    reads had_claim from the response. So this reads the CLI's release call as it is
+    made, and pins that the wrapper no longer releases on its own."""
+    code = "\n".join(ln for ln in WRAPPER.read_text(encoding="utf-8").splitlines()
+                     if not ln.lstrip().startswith("#"))
+    assert "aspirations-release.sh" not in code, (
+        "the wrapper releases by itself again: that path skips the re-read")
+    goal = _goal("g-369-08")
+    fake = _ApplyRt([goal])
+    report = find_abandoned([goal], _team_state(alpha={}), NOW)
+    cli.apply_releases(report, rt=fake, caller="bravo", caller_sid=None, say=lambda *a: None)
+    (call,) = fake.paths("/v1/aspirations/release")
+    assert call["query"]["reason_kind"] == "progress" and call["query"]["reason"].strip()
 
 
 def test_apply_is_not_gated_on_text_output_mode():
@@ -294,6 +296,50 @@ SID = "2866bd0c-70a0-4c88-8400-3ce8a4c8fe23"
 _SPEC = importlib.util.spec_from_file_location("abandoned_claim_check_ut", CLI)
 cli = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(cli)
+
+
+class _ApplyRt:
+    """The daemon client as apply_releases uses it (claim take-back change 2): it
+    answers the one-goal re-read from `goals`, answers a release the way the route
+    does (had_claim says whether there was a claim to pop, and the pop happens),
+    and records every call in order. `fail` maps a path to the exception it raises;
+    `release_response` replaces the release answer (a lost race)."""
+
+    def __init__(self, goals, *, source="world"):
+        self.goals = {g["id"]: {**g, "source": g.get("source", source)} for g in goals}
+        self.calls = []
+        self.fail = {}
+        self.release_response = None
+        self.row_removed = True
+
+    def paths(self, path):
+        return [c for c in self.calls if c["path"] == path]
+
+    def rt_call(self, method, path, query=None, body=None, headers=None):
+        query = dict(query or {})
+        self.calls.append({"method": method, "path": path, "query": query, "body": body})
+        if path in self.fail:
+            raise self.fail[path]
+        if path == "/v1/aspirations/query":
+            rec = self.goals.get(query["goal_field_value"])
+            return json.dumps([] if rec is None else [dict(rec)])
+        if path == "/v1/aspirations/release":
+            if self.release_response is not None:
+                return json.dumps(self.release_response)
+            rec = self.goals.get(query["id"], {})
+            had = bool(rec.get("claimed_by"))
+            for key in ("claimed_by", "claimed_by_sid", "claimed_at"):
+                rec.pop(key, None)
+            if rec.get("status") == "in-progress":
+                rec["status"] = "pending"
+            return json.dumps({"ok": True, "goal": query["id"], "had_claim": had,
+                               "warnings": []})
+        if path == "/v1/team-state/clear-body-row":
+            return json.dumps({"ok": True, "agent": query["agent"], "sid": query["sid"],
+                               "removed": self.row_removed})
+        if path == "/v1/board/post":
+            return json.dumps({"ok": True, "id": "msg-test-0001"})
+        raise AssertionError(f"unexpected daemon call {method} {path}")
 
 
 def _held_goal(gid, *, sid=SID, age_minutes=252, **kw):
@@ -556,12 +602,19 @@ def test_a_carrier_reader_that_cannot_be_built_holds_every_row_instead_of_releas
 
 
 def test_the_wrapper_counts_five_conditions_and_the_release_reason_names_the_fifth():
-    """The wrapper is the lane's only releaser; what it prints and what it writes
-    into the released goal's notes is what a reader finds afterwards."""
-    src = WRAPPER.read_text(encoding="utf-8")
-    assert "nothing met all five keep-safe conditions" in src
-    assert "nothing met all four" not in src
-    assert "body-heartbeat carrier does not read live" in src
+    """The CLI is the lane's only releaser; what it prints and what it writes
+    into the released goal's notes is what a reader finds afterwards.
+
+    CHANGED 2026-11-17 (claim take-back change 2): these strings moved with the
+    release from the wrapper into the CLI, so they are read from what the CLI says
+    (its source still QUOTES the old "four" message in a comment about the fix)."""
+    said = []
+    cli.apply_releases({"abandoned": [], "dead_holders": []}, rt=_ApplyRt([]),
+                       caller="bravo", caller_sid=None, say=said.append)
+    assert len(said) == 1 and "nothing met all five keep-safe conditions" in said[0]
+    assert "nothing met all four" not in said[0]
+    reason = cli._release_reason("abandoned", {}, 180, 180)
+    assert "body-heartbeat carrier does not read live" in reason
 
 
 # ---- : the second class - the in-flight row OUTLIVES its holder ---------
@@ -596,7 +649,11 @@ def test_a_row_that_outlives_its_dead_holder_is_reported_where_the_first_class_i
     row = report["dead_holders"][0]
     assert (row["goal_id"], row["claimed_by"], row["claimed_by_sid"]) == ("g-115-817", "alpha", SID)
     assert row["age_minutes"] == 600.0 and row["carrier"]["verdict"] == "stale"
-    assert "releasable" not in row, "report-only: nothing may read a dead-holder row as releasable"
+    # CHANGED 2026-11-17 (claim take-back change 2): the row was report-only and
+    # carried no `releasable`. It now does, and a caller that does not vouch for
+    # its team-state read (authoritative defaults False) still releases nothing.
+    assert row["releasable"] is False
+    assert row["hold_reasons"] == ["team-state read was NOT authoritative"]
     assert reader.calls == [("alpha", SID)]
 
 
@@ -727,29 +784,47 @@ def _cli_dead_holder_goal():
     return goal
 
 
-def test_the_cli_prints_a_dead_holder_row_and_keeps_it_out_of_the_release_marker(
+# CHANGED 2026-11-17 (claim take-back change 2), both tests below. They pinned the
+# dead-holder row OUT of the release marker ("report-only"). A stale carrier 223m old,
+# the holder's own, read from the store of record on an authoritative read, now meets
+# the release rule, so the row prints RELEASABLE and the marker names it. The lead
+# text survives for the rows that do not meet the rule (the absent-carrier case).
+
+
+def test_the_cli_prints_a_dead_holder_row_and_marks_it_releasable_under_the_reap_rule(
         tmp_path, monkeypatch, capsys):
     goals, ts = [_cli_dead_holder_goal()], _row_ts("g-115-817")
     out = _run_cli(tmp_path, monkeypatch, capsys, goals, lambda a, s: _DEAD, team_state=ts)
     lines = out.splitlines()
 
     assert "abandoned=0 releasable=0" in lines[0]
+    assert "dead_holder_releasable=1" in lines[0]
     assert lines[0].endswith("dead_holder=1 dead_holder_examined=1 dead_holder_unread=0")
     at = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("DEAD-HOLDER g-115-817"))
     assert re.fullmatch(r"DEAD-HOLDER g-115-817 claimed_by=alpha age=60[01]m \| title for g-115-817",
                         lines[at].strip())
     assert lines[at + 1].strip() == ("holder carrier: stale, 223m old, on box-1; its in_flight_bodies "
                                      "row 2866bd0c still names the goal")
+    assert lines[at + 2].strip().startswith("RELEASABLE: the holder's own carrier, stale")
+    assert [ln for ln in lines if ln.startswith("RELEASABLE_IDS")] == ["RELEASABLE_IDS g-115-817"]
+
+    # The negative control: a carrier that never reached the store stays a lead.
+    out = _run_cli(tmp_path, monkeypatch, capsys, goals, lambda a, s: ("absent", {}), team_state=ts)
+    lines = out.splitlines()
+    at = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("DEAD-HOLDER g-115-817"))
+    assert "carrier 'absent' is report-only" in lines[at + 2]
     assert f"--agent alpha --sid {SID} --dry-run" in lines[at + 2]
-    assert not [ln for ln in lines if ln.startswith("RELEASABLE_IDS")], (
-        "a dead-holder row reached the marker the --apply loop releases from")
+    assert not [ln for ln in lines if ln.startswith("RELEASABLE_IDS")]
 
 
-def test_the_cli_json_carries_the_dead_holder_rows_and_no_release_marker(
+def test_the_cli_json_carries_the_dead_holder_rows_and_the_release_marker(
         tmp_path, monkeypatch, capsys):
     goals, ts = [_cli_dead_holder_goal()], _row_ts("g-115-817")
     out = _run_cli(tmp_path, monkeypatch, capsys, goals, lambda a, s: _DEAD, "--json", team_state=ts)
-    assert not [ln for ln in out.splitlines() if ln.startswith("RELEASABLE_IDS")]
-    report = json.loads(out)
+    assert [ln for ln in out.splitlines() if ln.startswith("RELEASABLE_IDS")] == [
+        "RELEASABLE_IDS g-115-817"]
+    report = json.loads("\n".join(ln for ln in out.splitlines()
+                                  if not ln.startswith("RELEASABLE_IDS ")))
     assert (report["dead_holder_count"], report["abandoned_count"], report["releasable_count"]) == (1, 0, 0)
+    assert report["dead_holder_releasable"] == 1 and report["reap_minutes"] == 180.0
     assert report["dead_holders"][0]["goal_id"] == "g-115-817"

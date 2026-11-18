@@ -54,12 +54,11 @@ execution-record design: `core/scripts/precheck-medium-battery.py`.
 **Step 0a: Budget Meter Start (Magic Wand 2 — g-115-509)** — *fallback only when
 Step 0-open did not run; it calls this itself.* Initialize the
 precheck cost meter. The meter returns "drop" for deferrable sweeps ONLY when
-the zone is `tight` (`zone_drop_rules.tight`). Always-run sweeps (Phase 0-pre,
-0-pre2, 0-pre3) NEVER drop. The former wall-clock budget-overrun drop path was
-REMOVED (g-115-1489 — `elapsed` measured inter-tool-call LLM latency, not script
-cost, so it dropped EVERY deferrable sweep every iteration and starved the
-fresh-eyes/felt-sense/health-regression cadence rituals). elapsed-ms is still
-logged for telemetry. Decisions log to `agents/<agent>/session/precheck-drops.jsonl`.
+the zone is `tight` (`zone_drop_rules.tight`) and the call lacks `--zone-exempt`
+(the deferrable battery passes it: g-115-14230). Always-run sweeps (Phase 0-pre,
+0-pre2, 0-pre3) NEVER drop. The former wall-clock drop path was REMOVED
+(g-115-1489: `elapsed` measured LLM latency between calls, not script cost).
+elapsed-ms is still logged for telemetry. Decisions log to `agents/<agent>/session/precheck-drops.jsonl`.
 
 ```
 Bash: bash core/scripts/aspirations-precheck-budget-meter.sh start
@@ -137,7 +136,7 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5b.20 | phantom-goal-audit | deferrable | `py -3 core/scripts/phantom-goal-audit.py audit` (positional REQUIRED; no `--json` flag exists) |
 | 0.5b.21 | hardcoded-scope-audit | deferrable | `source core/scripts/_paths.sh && py -3 core/scripts/hardcoded-scope-audit.py --json` (the `source` is load-bearing) |
 | 0.5b.22 | closed-against-own-note-check | deferrable | `bash core/scripts/closed-against-own-note-check.sh --min-confidence high` (report-only BY DESIGN — no --apply path exists and none may be added: a wrong auto-close is not cheap. HIGH tier only — medium precision is ~50% because "reopened" fires on ordinary prose. `--json`, NOT `--output json`) |
-| 0.5b.23 | abandoned-claim-check | deferrable | `bash core/scripts/abandoned-claim-check.sh` (`.sh` REQUIRED — guard-3864: only the wrapper makes the read AUTHORITATIVE. Report-only) |
+| 0.5b.23 | abandoned-claim-check | deferrable | `bash core/scripts/abandoned-claim-check.sh --apply` (`.sh` REQUIRED, guard-3864: only it reads AUTHORITATIVELY. RELEASABLE rows only) |
 | 0.5c | recurring-precondition-sweep | deferrable | `py -3 core/scripts/recurring-precondition-sweep.py` (.py ONLY — no .sh wrapper exists) |
 | 0.5c.1 | recurring-starvation-check | medium | `bash core/scripts/recurring-starvation-check.sh --apply --max-file 1` |
 | 0.5e | fresh-eyes-cadence | deferrable | checked inside `bash core/scripts/precheck-cadence-battery.sh` (Phase 0.5e Cadence Battery) — do NOT meter-check or invoke separately |
@@ -191,7 +190,7 @@ The marker line is the selection signal: once ≥2 DISTINCT agents carry a `[rec
 
 Drop semantics — the meter ONLY drops sweeps when:
 1. `tier == always-run` → never drop
-2. `zone == tight` AND `tier ∈ zone_drop_rules.tight` (default `[deferrable]`)
+2. `zone == tight` AND `tier ∈ zone_drop_rules.tight` (default `[deferrable]`) AND no `--zone-exempt`
 
 Fail-open: any meter error returns `run`. The meter is velocity optimization,
 not safety gating — never block the loop on a meter bug.
@@ -1674,8 +1673,8 @@ analogue for a goal record. This phase watches the open-loop case.
 
 Runs AFTER Phase 0.5c so any legitimately-shelved goal has already had its
 `lastAchievedAt` advanced — but it does not DEPEND on that, because it
-re-evaluates the same gates live (0.5c is `deferrable` and drops in a tight
-zone). Tier is `medium`, not `deferrable`: a detector that exists because a
+re-evaluates the same gates live (0.5c is `deferrable`; a meter drop skips
+it). Tier is `medium`, not `deferrable`: a detector that exists because a
 5-day blind spot went unnoticed must not be the first thing dropped, and its
 cost is one daemon read plus a median.
 

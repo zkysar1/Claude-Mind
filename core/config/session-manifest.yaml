@@ -786,9 +786,13 @@ files:
   # CONSUMER: stranded-claim-sweep.py's foreign-SID branch. Before letting
   # the flat 120m grace expire on a claim held by another SID, it reads this
   # carrier for THAT sid. Fresh + sid matches -> the holder is alive on
-  # another box, keep the claim. Anything else -> fall through to the exact
-  # pre-existing 120m behavior, so the change can only ever be MORE
-  # conservative than what it replaced.
+  # another box. Since claim take-back change 1 (2026-11-17) alive alone no
+  # longer keeps the claim: it stays only with evidence the session is on
+  # THAT goal (its in_flight_bodies row names it, or a coordination post tags
+  # it or names it next to a pull-request reference, within
+  # --progress-window-hours); see
+  # core/config/rationale/claim-hold-evidence.md. Anything else -> fall
+  # through to the pre-existing 120m behavior.
   #
   # sync_tier MUST be continuity, and not merely because the reader is on
   # another box: guard-2418 — a condition evaluated on one box must not

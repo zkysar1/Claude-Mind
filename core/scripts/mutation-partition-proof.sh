@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# mutation-partition-proof.sh (gap-047, guard-1861, guard-2134) — run an
+# mutation-partition-proof.sh (gap-047, guard-2435, guard-2134) — run an
 # N-MUTATION matrix and report which cases are actually proven.
 #
 # WHY THIS EXISTS, given mutation-proof-test.sh already ships. That script takes
-# ONE sabotage per invocation and answers "is this test vacuous?". guard-1861
+# ONE sabotage per invocation and answers "is this test vacuous?". guard-2435
 # raised the bar past that shape: a single file-level RED cannot distinguish a
 # declared control from a case that asserts nothing, so proving a SET of cases
 # needs COMPLEMENTARY mutations that partition them. Three measured encounters

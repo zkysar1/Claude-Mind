@@ -12,7 +12,10 @@
 #
 # Operations:
 #   start                 — snapshot start time + zone, init state file
-#   check <sweep-name>    — print "run" or "drop" on stdout, log decision
+#   check <sweep-name> [--zone-exempt]
+#                         — print "run" or "drop" on stdout, log decision.
+#                           --zone-exempt: the ZONE drop is skipped for this call (the
+#                           battery self-bounds its cost; ). Nothing else changes.
 #   executed <sweep-name> — record that the lane ACTUALLY RAN ()
 #   end                   — finalize, log summary record
 #
@@ -126,7 +129,19 @@ source "$SCRIPT_DIR/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 
 OP="${1:-}"
-SWEEP_NAME="${2:-}"
+# `check <sweep> --zone-exempt` () lifts the ZONE drop for that one call and nothing else
+# (see the `check` arm). The flag is stripped wherever it stands so SWEEP_NAME keeps its meaning for
+# every other arm, `end --keep-state` included (rb-873: a flag read at one position is rejected at
+# another).
+ZONE_EXEMPT=""
+_pos=()
+for _a in "${@:2}"; do
+    case "$_a" in
+        --zone-exempt) ZONE_EXEMPT=1 ;;
+        *) _pos+=("$_a") ;;
+    esac
+done
+SWEEP_NAME="${_pos[0]:-}"
 
 if [[ -z "$AGENT_DIR" ]]; then
     # No bound agent — fail open
@@ -378,7 +393,7 @@ PYEOF
         # Decision logic in Python for atomic state update
         STATE_FILE_E="$STATE_FILE" DROP_LOG_E="$DROP_LOG" SWEEP_E="$SWEEP_NAME" TIER_E="$tier" CUR_E="$cur_ms" \
         SCRIPT_DIR_E="$SCRIPT_DIR" TRACKER_FILE_E="$AGENT_DIR/session/precheck-retrospection-tracker.json" \
-        CB_FILE_E="$AGENT_DIR/session/context-budget.json" \
+        CB_FILE_E="$AGENT_DIR/session/context-budget.json" ZONE_EXEMPT_E="$ZONE_EXEMPT" \
         $PYLAUNCH - <<'PYEOF' 2>/dev/null || echo "run"
 import os, json, sys
 state_file = os.environ['STATE_FILE_E']
@@ -468,8 +483,19 @@ if tier == 'always-run':
     decision = 'run'
     reason = 'always-run-tier'
 elif tier in zone_drops:
-    decision = 'drop'
-    reason = f'zone-drop:{zone}'
+    # --zone-exempt (): a caller that bounds its OWN cost (the deferrable battery
+    # self-limits to 100 s and caps its output) is asked about the lane but is not gated by the zone.
+    # Measured over 14 days on five reducers: on 360 of 1,095 battery rows the zone was tight and the
+    # battery executed 1.5 % of its lane-passes there (75.1 % otherwise) while the 45 BLIND rows it printed
+    # instead (4,178 B) cost more context than the finding rows the lanes add (321-1,112 B on
+    # three normal-zone passes).
+    # Every other caller (the cadence rituals' dispatch-time checks) keeps the drop (guard-7075).
+    if os.environ.get('ZONE_EXEMPT_E'):
+        decision = 'run'
+        reason = f'zone-exempt:{zone}'
+    else:
+        decision = 'drop'
+        reason = f'zone-drop:{zone}'
 # NOTE (): the former `elif elapsed > cap_ms and tier == 'deferrable'`
 # wall-clock budget-drop path was REMOVED. `elapsed` is wall-clock since
 # `meter start` (the FIRST precheck phase), dominated by inter-tool-call
@@ -804,7 +830,7 @@ PYEOF
         ;;
 
     *)
-        echo "usage: $0 {start|check <sweep-name>|executed <sweep-name>|end [--keep-state]}" >&2
+        echo "usage: $0 {start|check <sweep-name> [--zone-exempt]|executed <sweep-name>|end [--keep-state]}" >&2
         exit 2
         ;;
 esac

@@ -116,8 +116,10 @@ def test_the_refusal_leads_with_the_verdict_and_ends_the_census_in_counts():
     assert body["not_blocking"] == {"stale_stranded_commits": 629,
                                     "unpushed_framework_files": 1,
                                     "checkouts_with_findings": 48}
+    # --scan-budget-s 0: the hint's census must be the WHOLE one, not the
+    # budgeted scan a close gets inside the daemon ().
     assert body["full_output"] == ("python3 core/scripts/uncommitted-work-gate.py "
-                                   "--goal-id g-370-61")
+                                   "--goal-id g-370-61 --scan-budget-s 0")
     assert "stranded_repos" not in body["gate_output"]
     assert "undelivered_framework_files" not in body["gate_output"]
 

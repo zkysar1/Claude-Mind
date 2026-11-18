@@ -439,8 +439,9 @@ All data comes from framework scripts — no direct JSONL reads.
             # is NOT empty; T = 1800s sits 13.7x above (A) and 8x below (B).
             # Raising an AGE threshold normally discards the members whose age is
             # UNDERSTATED (guard-2805); that mechanism CANNOT apply here, because
-            # the single writer below rewrites content and mtime TOGETHER, so no
-            # structural trigger can advance mtime without re-taking the snapshot.
+            # the single writer below rewrites content and mtime TOGETHER (a PLAIN
+            # cp only — see Phase 4 step 3), so no structural trigger can advance
+            # mtime without re-taking the snapshot.
             # Writers enumerated before trusting an mtime (guard-1504, rb-190):
             # session-manifest.yaml:898 names exactly ONE writer
             # (agent-completion-report Phase 4) at sync_tier machine_local, so no
@@ -870,15 +871,15 @@ If `since` is null, replace the "Since:" line with "Lifetime totals (no prior re
    # baseline is regenerable — losing it on a machine move just makes the next
    # report show "initial" deltas (benign).
    # VERIFY THE WRITE (g-001-04, 2026-08-24). The previous form ended in
-   # `|| true`, which made three different outcomes byte-identical to every
-   # later reader: cp succeeded, cp failed, step never ran. That is the
-   # verify-before-assuming.md rule-4 silent-failure shape applied to a
-   # baseline, and its cost is paid by the NEXT report, which diffs against a
-   # stale file with no way to know. Measured: the 2026-08-22T16:53 run wrote
-   # the report, the timestamp and the digest and left this snapshot at its
-   # 2026-08-21 value; the staleness surfaced 35h later only because a reader
-   # went looking. Read the copy BACK and compare `updated_at` — the echo of a
-   # write is not evidence the intended content is on disk.
+   # `|| true`, so "cp succeeded", "cp failed" and "step never ran" read alike
+   # (verify-before-assuming.md rule 4) and the NEXT report diffed a stale
+   # snapshot unknowingly: the 2026-08-22 run left the 2026-08-21 one, found 35h
+   # later. Read the copy BACK and compare `updated_at` — a write's echo is not
+   # evidence the content is on disk.
+   # PLAIN cp, never -p/-a/rsync -t: Phase 3 reads THIS file's mtime as the time
+   # the baseline was TAKEN (rb-9037). A copy that keeps the live file's mtime
+   # prints a false "OVER-STATES movement" note (g-001-04 occurrence 138: 2631s
+   # against the 1800s gate). Tell: `stat -c '%w %y'` shows birth later than mtime.
    Bash: source core/scripts/_paths.sh && \
          if [ -f "$WORLD_DIR/outcome-metrics.yaml" ]; then \
            cp "$WORLD_DIR/outcome-metrics.yaml" \

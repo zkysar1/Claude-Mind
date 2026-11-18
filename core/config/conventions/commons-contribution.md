@@ -69,10 +69,11 @@ bash core/scripts/commons-lane.sh arm --agent NAME (--never-leave-category C | -
    |---|---|
    | empty brackets (always first: `f()/g()` must read `f/g` before any detector looks) | removed |
    | URL; email; UUID; IP address; money amount | a link; an address; an identifier; a network address; an amount |
-   | Windows path; path of two or more segments; one segment under a well-known root; `dir/file.ext` | a path |
-   | file name with a known extension (a short list of public names is kept) | a script (`.sh`, `.py`), a document (`.md`), a data file |
+   | an address whose name part holds a `<placeholder>`, `{placeholder}` or `[placeholder]` segment (read by a second pattern right after the email row: the screen's pattern cannot read one, and the host rule skips a host that follows an at-sign, so the host would stay). A name must come before the at-sign, so a decorator or a package scope is left alone | an address |
+   | Windows path; path of two or more segments; one segment under a well-known root; `dir/file.ext`. A segment may be a `<placeholder>` (`dir/<name>/file`), and a path does not start right after a `>` | a path |
+   | file name with a known extension (a short list of public names is kept) | a script (`.sh`, `.py`, `.ts`, `.tsx`, `.cjs`, `.mjs`), a document (`.md`), a data file (any other known extension, `.txt` and `.out` among them) |
    | host name under a known suffix | a host |
-   | internal record id (`rb-`, `guard-`, `g-`, `asp-`, `pt-`, `bel-`, `trans-`, `sq-`, `sig-`, `sa-`, `grant-`, `gap-`, `msg-`, `exp-`) | an earlier lesson, a rule, a task, a project, a prep task, a belief, a transition, a question, a pattern, a strategy, a standing permission, a skill gap, a message, an experience |
+   | internal record id (`rb-`, `guard-`, `g-`, `asp-`, `pt-`, `bel-`, `trans-`, `sq-`, `sig-`, `sa-`, `grant-`, `gap-`, `msg-`, `exp-`; a goal's id may end in one letter, `g-12-3-d`) | an earlier lesson, a rule, a task, a project, a prep task, a belief, a transition, a question, a pattern, a strategy, a standing permission, a skill gap, a message, an experience |
    | pipeline id; 12 or more hex characters | a hypothesis; a hash |
    | config `redact` pattern | a private name |
    | agent name (the checkout's agents and config `agent_names`) | an agent |
@@ -82,6 +83,14 @@ bash core/scripts/commons-lane.sh arm --agent NAME (--never-leave-category C | -
    | a long token whose parts are all plain words (`a/b`, `a+b`, `k=v`) | the same words with spaces around the joint |
    | any other long high-entropy slug | an identifier |
    | a base64-looking run | left in place: the screen refuses it. Splitting it first would launder a secret past the detector. |
+   | 7 to 11 hex characters that hold a digit and a letter (a session's or a commit's short id; a number or a word made of the letters a to f has no digit and a letter, so it stays) | a hash |
+   | a setting's name: capitals and digits joined by underscores (`SOME_SETTING`), also after a minus sign. Not after a dot (`lane.SOME_NAME` is read off a module), and not a code or ref of the operating system, a protocol or git: names that open with `E_`, `ERR_`, `ERROR_`, `STATUS_`, `O_`, `AF_` or `SIG_`, and the refs `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`, `CHERRY_PICK_HEAD` and `REBASE_HEAD` | a setting |
+
+   The last two rows run after the long-token rows, and each leaves whole a match that touches a token the screen flags: what the
+   long-token pass left standing is a base64-looking run, and a hash cut out of one leaves pieces under the screen's length floor, so
+   a run the screen would refuse would pass. A setting's name that holds the world's own id, or a private term of two or more words,
+   is left whole too, so that rule 6 still refuses the entry (`residual:WORLD_ID`, `residual:PRIVATE_TERM`) and a name the world
+   chose for itself is not turned into `a setting` before that look.
 
    Tags. An agent-operations lesson keeps its entry's own tags, each only when it is plain letters
    and hyphens and names nothing internal: no agent name, redaction, private term, record id or
@@ -96,7 +105,7 @@ bash core/scripts/commons-lane.sh arm --agent NAME (--never-leave-category C | -
    (`leakage_text` of the whole record, signature included), the gateway's secret scan over the
    same text (refused as `residual:SECRET`; the ledger names the kind, never what matched), plus
    the lane's own residual checks: an internal id, an agent name, a credential shape, a config
-   `private_terms` entry, and the world's own id (`residual:WORLD_ID`; the lane always holds it, so it needs no
+   `private_terms` entry, an at-sign followed by a host under the host rule's known suffixes (`residual:AT_DOMAIN`; it refuses a bare domain that cleaning left, or an address no rule above could read, and a host under an unlisted suffix is as unseen here as it is by the host rule), and the world's own id (`residual:WORLD_ID`; the lane always holds it, so it needs no
    config). The id and a `private_terms` entry of two or more words are met in any spelling and case (hyphens,
    underscores, spaces, line breaks or nothing between the words), and in a text as a whole token, like a
    one-word term: `Maple Hollow Homes` is not `Maple Hollow Home`. That look skips the two fields the lane
@@ -302,7 +311,7 @@ key is the measurement, not a formality.
    shape): none at twelve, thirteen or fourteen letters, 9.12% at fifteen, 13.99% at sixteen. The token
    is how the gateway counts a world as one distinct source, so it changed before any world had sent;
    changing it after a world has sent would count that world twice. The change is `world_token`
-   (`_letters(.., 14)`), the wire pattern `_WORLD_ID` in `commons_send.py`, and `RULES_VERSION` (3). It
+   (`_letters(.., 14)`), the wire pattern `_WORLD_ID` in `commons_send.py`, and `RULES_VERSION` (the change raised it to 3). It
    is pinned in `test_commons_lane.py` by a sweep of 3,000 ids through the whole screen, with the two
    old shapes as its positive controls, and in `test_commons_send.py` by wire-check rows that refuse a
    token one letter short, one letter long and sixteen letters long. The 20-character floor is the
@@ -470,7 +479,7 @@ are over 20,000 characters; the row's `detail` holds the length), `empty_after_c
 characters, or no approach text, is left after cleaning), `not_shareable`, `no_world_identity`, and `residual:<KIND>` where KIND
 is the first hit (the row's `detail` lists every kind found): a screen kind (`EMAIL`, `URL`,
 `UUID`, `IP`, `PHONE`, `MONEY`, `PATH`, `ID`, `SSN`, `CREDIT_CARD`, `HIGH_ENTROPY_TOKEN`,
-`PERSON_NAME`) or a lane kind (`INTERNAL_ID`, `AGENT_NAME`, `SECRET`, `PRIVATE_TERM`, `WORLD_ID`). A person's name in a contact or
+`PERSON_NAME`) or a lane kind (`INTERNAL_ID`, `AGENT_NAME`, `SECRET`, `PRIVATE_TERM`, `AT_DOMAIN`, `WORLD_ID`). A person's name in a contact or
 possessive context refuses the entry rather than being replaced: the same shape matches product
 names, and a refusal is the safe side of that ambiguity.
 

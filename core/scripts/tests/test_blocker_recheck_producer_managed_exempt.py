@@ -210,7 +210,7 @@ def test_mutation_removing_the_exemption_makes_the_suite_fail():
 
     One mutation is sufficient here because all three assertions above ride the
     SAME branch — the exemption `continue`. That is not a shortcut around
-    guard-1861's "N constraints need N mutations": the constraint count here is
+    guard-2435's "N constraints need N mutations": the constraint count here is
     genuinely one. The isinstance-guard cases below are a separate constraint
     with a separate failure mode, and are covered separately.
     """

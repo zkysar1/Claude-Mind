@@ -179,7 +179,11 @@ ELSE:
             (guard-7398), then file with the sq-013 origin_signal mapping and put
             "relayed by <agent> worker Body (spark_capture from <gid(entry)>),
             filed at reducer spark replay" in the description so the provenance
-            is on the record. Do NOT skip this because the observation also
+            is on the record. FILING TOOL (gap-021): 2+ goals into one
+            aspiration go through `aspirations-file-goalset.sh <plan.json>
+            --dry-run` (resumable, per-goal override_duplication), not a
+            hand-built loop (11-03, 11-09, 11-17).
+            Do NOT skip this because the observation also
             produced an rb entry — a lesson and a work item are different
             artifacts (worker-loop 3.5 vs 3.66).
     # PROVENANCE RECORD, fire branch (g-306-251). Written BEFORE the drain

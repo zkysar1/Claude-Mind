@@ -32,6 +32,14 @@ silent omission (guard-1760) -- and both degrade `completeness`, so a slow box r
 on WSL2 came from an unbounded wrapper): the new stage cannot extend a run past its
 own budget plus kill latency.
 
+THE ZONE DOES NOT GATE IT (g-115-14230). The battery asks the meter about every metered lane
+with `--zone-exempt`, so the tight-zone drop no longer reaches it: its cost is already bounded
+(the budget above, `_OUT_CAP`) and on the measured passes the drop bought no context. Measured
+on the five reducers' ledgers, 14 days: 360 of 1,095 rows ran at zone tight and executed 1.5% of
+their lane-passes (75.1% at the other zones); each printed the same 45 BLIND rows (4,178 B; median
+1,009 B at the other zones) and made the entry `partial`. The meter still drops for every caller
+that omits the flag (the cadence rituals' dispatch-time checks keep waiting for budget, guard-7075).
+
 WHO STARTS FIRST, AND WHAT IS NOT STARTED (g-115-13278, g-115-13877, g-115-14112). Slowest-first
 alone starved the same tail every run: on a 4-slot box the slow lanes held three slots to the
 deadline and the ~28 quick lanes behind them were never started (control: those 28 lanes
@@ -124,6 +132,14 @@ one lane's command consume the loop's stdin and the LAST row never ran while the
 looked complete (guard-4527 / guard-2044 / guard-3851). Every registered lane also gets
 a row in `lanes[]`, and the report self-checks attempted-vs-registered, so a skipped lane
 is a visible missing row rather than a quiet gap.
+
+EVERY FINDING CARRIES A CONTENT FINGERPRINT (g-115-14266). `findings[].fp` is what
+`finding_ledger.lane_fingerprint` makes of what the lane reported, so iteration-open can accept
+`--dispose 'deferrable-battery/<lane>=<reason>'` and print the finding as one UNCHANGED line on
+the next entry while its content holds -- the contract the always-run and medium batteries
+already meet. Which keys a lane leaves out of its fingerprint is the `_FP` table. A finding
+whose `fp` is absent (the helper cannot load, or the output was cut at `_OUT_CAP`) is never
+collapsed and prints in full, as every finding of this stage did before.
 
 Output (guard-424 fail-loud-on-stderr; guard-614 structured on EVERY exit path):
   default -- one human line per lane with a finding, blind, dropped or held, then the
@@ -384,7 +400,10 @@ LANES = (
     _lane("hardcoded-scope-audit", "0.5b.21", "hardcoded-scope-audit.py", "--json"),
     _lane("closed-against-own-note-check", "0.5b.22", "closed-against-own-note-check.sh",
           "--min-confidence", "high"),
-    _lane("abandoned-claim-check", "0.5b.23", "abandoned-claim-check.sh"),
+    # --apply releases only rows the lane marks RELEASABLE, each re-read first
+    # (claim take-back change 2: a dead holder's claim comes back from ANY agent).
+    _lane("abandoned-claim-check", "0.5b.23", "abandoned-claim-check.sh",
+          apply_args=("--apply",)),
     _lane("recurring-precondition-sweep", "0.5c", "recurring-precondition-sweep.py",
           timeout=120, est_s=25, dry_args=("--dry-run",)),
     _lane("health-regression-cadence", "0.5h", "health-regression-check.sh", "--json"),
@@ -414,7 +433,8 @@ LANES = (
           timeout=90, est_s=15),
     _lane("embedded-python-audit", "0.5k.16", "embedded-python-audit.py"),
     _lane("tree-adjudication-scan", "0.5k.17", "tree-adjudication-scan.py"),
-    _lane("displaced-id-audit", "0.5k.18", "displaced-id-audit.py", timeout=90, est_s=55,
+    # timeout is the whole budget: 15 of 38 measured starts were killed at 90 s ()
+    _lane("displaced-id-audit", "0.5k.18", "displaced-id-audit.py", timeout=100, est_s=55,
           reserve=True),
     _lane("repo-hygiene-sweep", "0.5k.19", "repo-hygiene-sweep.sh", est_s=60,
           hold="held until g-115-8556 lands (guard-5885); the table Invocation is the "
@@ -549,6 +569,155 @@ _FINDS: dict = {
 }
 
 
+# --- fingerprints () -----------------------------------------------------------
+# Rationale (WHY these lanes' fingerprint rules): core/config/rationale/iteration-open-ledger.md
+# `_judge` hands every finding a content fingerprint (`_lane_fp`, over `_fp_basis`), so
+# iteration-open can dispose it by name and print it as one UNCHANGED line while its content
+# holds. The rule for every entry here: a fingerprint key must define the finding, not the scan.
+# A lane's clocks (finding_ledger.VOLATILE_KEYS) and the size of a population its output does
+# not list stay out; nothing else does. A key kept wrongly reopens a collapsed finding early
+# (noisy, safe); a key dropped wrongly hides a change (unsafe), so an entry names only what was
+# MEASURED to move (two dry passes started 8 minutes apart on one box, 2026-11-16) or what the
+# lane's own output labels a counter. A lane with no entry is fingerprinted whole. Keys, all
+# optional:
+#   fp_ignore  key names left out at every depth of a JSON payload
+#   fp_view    a function from the lane's payload to the part that defines its finding; a shape it
+#              does not recognise comes back whole. A text lane's payload is {"rc", "text"}
+def _text_view(keep=(), strip=()):
+    """An `fp_view` for a text lane. `strip` regexes are cut out of every line (a counter or an
+    age inside a line that otherwise defines the finding), and runs of whitespace collapse so a
+    cut leaves no seam. `keep` regexes narrow the report to the lines they match, for a lane whose
+    report lists its standing population beside the finding and whose matching lines carry the
+    finding's members; a report none of them matches comes back whole."""
+    def view(payload):
+        if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+            return payload
+        lines = payload["text"].splitlines()
+        if keep:
+            lines = [ln for ln in lines if any(re.search(rx, ln) for rx in keep)] or lines
+        cut = []
+        for ln in lines:
+            for rx in strip:
+                ln = re.sub(rx, "", ln)
+            ln = " ".join(ln.split())
+            if ln:
+                cut.append(ln)
+        return {"rc": payload.get("rc"), "text": "\n".join(cut)}
+    return view
+
+
+def _reclaim_defer_view(payload):
+    """reclaim-defer-audit lists every deferred goal beside its category counts, and its finding
+    reads only category c and unknown (`_FINDS`). The a and b population moves whenever a goal is
+    deferred or resumed, so it stays out; any other category, and a record with none, stays in."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("records"), list):
+        return payload
+    by = payload.get("by_category")
+    out = {k: v for k, v in payload.items() if k not in ("total", "by_category", "records")}
+    out["by_category"] = ({k: v for k, v in by.items() if k not in ("a", "b")}
+                          if isinstance(by, dict) else by)
+    out["records"] = [r for r in payload["records"]
+                      if not (isinstance(r, dict) and r.get("category") in ("a", "b"))]
+    return out
+
+
+def _scope_audit_view(payload):
+    """hardcoded-scope-audit lists every literal it examined (913 on the measured run, each with
+    a line number) beside its verdict, and its finding reads the skipped roots, whether it read
+    any file and the active-scope tier (`_FINDS`). The other tiers' literals and the number of
+    files scanned move with every edit to the corpus, so what stays is the verdict, the roots and
+    the active-scope literals by file and text."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("findings"), list):
+        return payload
+    tiers = payload.get("tier_counts")
+    return {
+        "verdict": payload.get("verdict"),
+        "read_nothing": not payload.get("files_scanned"),
+        "roots": payload.get("roots"),
+        "roots_skipped": payload.get("roots_skipped"),
+        "active_scope": [[f.get("file"), f.get("literal")] for f in payload["findings"]
+                         if isinstance(f, dict) and f.get("tier") == "active-scope"],
+        "active_scope_count": tiers.get("active-scope") if isinstance(tiers, dict) else tiers,
+    }
+
+
+_FP: dict = {
+    # --- JSON lanes ---------------------------------------------------------------
+    # `scanned` is the size of the population read; `hours_past` is an age and grows with the
+    # clock (the member that crossed the line stays in `drifted`). Read in ONE pass (the second
+    # was blind), so declared from the payload's shape and the sibling lane's measured `scanned`.
+    "defer-drift-check": {"fp_ignore": ("scanned", "hours_past")},
+    "reason-less-blocked-check": {"fp_ignore": ("scanned",)},       # `scanned` moved 5153 -> 5155
+    "reclaim-defer-audit": {"fp_ignore": ("scanned_at",),           # a clock; moved between passes
+                            "fp_view": _reclaim_defer_view},
+    "hardcoded-scope-audit": {"fp_view": _scope_audit_view},
+    # `details` traces EVERY blocked goal examined and its parent's status; the finding reads
+    # `candidates` and `archive_degraded`, which stay. `parent_status` and `reason` inside
+    # `details` moved between passes.
+    "unblock-parent-status-sweep": {"fp_ignore": ("scanned", "eligible", "archived_ids_resolved",
+                                                  "details")},
+    # --- text lanes ---------------------------------------------------------------
+    # The RELEASABLE / DEAD-HOLDER rows ARE the finding's members; the `hold` rows and the header
+    # counters beside them churn with the fleet's claims. `age=` grows with the clock.
+    "abandoned-claim-check": {"fp_view": _text_view(
+        keep=_FINDS["abandoned-claim-check"]["text"], strip=(r"\bage=\d+m",))},
+    # Three census lines, each a count of what was scanned (the file counts move with every test
+    # added). Read in ONE pass (the first dropped over budget).
+    "check-tests-no-live-agent-wm": {"fp_view": _text_view(
+        strip=(r"^(?:scanned|newly-scanned|shell-scanned)\b.*$",))},
+    "closed-against-own-note-check": {"fp_view": _text_view(     # the header counters moved
+        strip=(r"\b(?:scanned|with_note|any_marker)=\d+",))},
+    "completed-not-closed-cadence": {"fp_view": _text_view(      # `scanned : N` moved 4811 -> 4809
+        strip=(r"^\s*scanned\s*:.*$",))},
+    # The scan sizes named in the report's first two lines (one pass), and the size of the
+    # evicted-id census (): a population the report does not list, which grows with
+    # every eviction of ANY goal. The census line is a labelled counter, not a measured mover.
+    "displaced-id-audit": {"fp_view": _text_view(
+        strip=(r"^\s*(?:scanned|swept)\s+\d+ \w+ / \d+ bytes\s*$",
+               r"^\s*evicted goal ids known: \d+ \(aspiration archived_census\)\s*$"))},
+    # Four counters of what was read or found; `live=`, `unparseable=` and `unreadable=` are the
+    # finding and stay. One pass.
+    "dropped-field-audit": {"fp_view": _text_view(
+        strip=(r"\b(?:files_offered|files_parsed|rebuilds_found|projections_dropped)=\d+",))},
+    "guardrail-pair-audit": {"fp_view": _text_view(strip=(r"\btok=\S+",))},  # a sampled token
+    # The transcript grows every turn, so its size is not a finding. One pass.
+    "hand-command-audit": {"fp_view": _text_view(strip=(r"^scanned \d+ transcript.*$",))},
+    # The report lists the newest narrative writes whatever their verdict; the CLOBBERED rows
+    # (marked `<==`) and the CLOBBERED=N line are the finding. Unmeasured when it fires.
+    "narrative-clobber-audit": {"fp_view": _text_view(keep=(r"CLOBBERED=[1-9]", r"<==\s*$"))},
+    # A dry run prints the clock as the goal's new `lastAchievedAt`.
+    "recurring-precondition-sweep": {"fp_view": _text_view(strip=(r"\blastAchievedAt -> \S+",))},
+}
+
+
+def _fp_basis(rc, body, lane_err, payload):
+    """What a lane's fingerprint is taken over: its parsed JSON payload; else, for a text lane
+    that prints one JSON object when it fires, that object plus any stderr; else {"rc", "text"},
+    the text being exactly what the finding's regexes were matched against."""
+    if payload is not None:
+        return payload
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict):
+        err = (lane_err or "").strip()
+        return {"rc": rc, "json": obj, **({"stderr": err} if err else {})}
+    return {"rc": rc, "text": body + "\n" + (lane_err or "")}
+
+
+def _lane_fp(lane, basis):
+    """Content fingerprint of what this lane reported, or None (). The import is
+    guarded like the sibling batteries': a ledger helper that cannot load costs only the
+    fingerprint, and a finding without one prints in full, as it did before the ledger existed
+    (iteration-open prints how many findings carried one)."""
+    try:
+        import finding_ledger
+        return finding_ledger.lane_fingerprint({**lane, **_FP.get(lane["name"], {})}, basis)
+    except Exception:
+        return None
+
+
 def covered_names():
     """Every tier-table sweep name this battery accounts for (held lanes included)."""
     out = []
@@ -615,15 +784,18 @@ def _is_worker_body(env=None):
     return (e.get("BODY_ROLE") or "").strip().lower() == "worker"
 
 
-def _meter(action, runner, sweep=None):
+def _meter(action, runner, sweep=None, zone_exempt=False):
     """Call the budget meter; None means RUN (a meter that cannot be reached must never
     silently disable a lane). Called ONLY from the scheduler thread (g-115-8001)
     -- the state file is one JSON document updated read-modify-write (g-115-12183).
 
     `check` only. The `executed` witness goes through `_witness_executed`, which does
     NOT swallow a failed call: a swallowed witness is how a lane that ran reads as
-    unwitnessed in the meter's tally (g-115-12183)."""
-    argv = [_METER, action] + ([sweep] if sweep else [])
+    unwitnessed in the meter's tally (g-115-12183).
+
+    `zone_exempt` appends `--zone-exempt` (g-115-14230): the meter skips the ZONE drop for
+    this one call. A meter that ignores the flag still has its `drop` honored."""
+    argv = [_METER, action] + ([sweep] if sweep else []) + (["--zone-exempt"] if zone_exempt else [])
     _res = runner(argv, 30)
     if _res[2] is not None:
         return None
@@ -795,7 +967,9 @@ def _judge_cadence(payload):
 def _judge(lane, res):
     """Classify one completed lane run.
 
-    Returns {kind: 'blind'|'ok', reason|detail, sig, uninterpreted, excerpt}.
+    Returns {kind: 'blind'|'ok', reason|detail, fp, sig, uninterpreted, excerpt}; `fp` is the
+    finding's content fingerprint, or None (no finding, a body cut at the cap, a helper that
+    cannot load).
     BLIND is anything that stops us from SEEING the lane's result: it could not run, it
     exited with a code the spec does not name, or its JSON could not be read. Never
     folded into a zero (guard-1091 / guard-4093).
@@ -850,8 +1024,12 @@ def _judge(lane, res):
         detail.append(f"rc={rc} (a finding for this lane) {first[:120]}".rstrip())
 
     interpreted = bool(spec) or lane["name"] == "cadence-battery"
+    # A finding is fingerprinted over what the lane reported. A body cut at the cap is only part
+    # of it, so that finding prints without one rather than collapse on a prefix.
+    fp = (_lane_fp(lane, _fp_basis(rc, body, lane_err, payload))
+          if detail and not truncated else None)
     return {
-        "kind": "ok", "detail": detail,
+        "kind": "ok", "detail": detail, "fp": fp,
         "sig": _signature({k: payload.get(k) for k in spec["project"]}
                           if payload is not None and spec.get("project") else payload,
                           combined),
@@ -1229,9 +1407,11 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
                                    "reason": hold, "standing": bool(lane["hold"])})
             report["lanes"].append({"name": lane["name"], "state": "held"})
             continue
-        # HONORED, not telemetry: drop only when the meter says so (zone tight). None
-        # (unreachable meter) means RUN. Scheduler thread only.
-        decision = _meter("check", runner, lane["meter_name"]) if lane["meter_name"] else None
+        # HONORED, not telemetry: drop only when the meter says so. The battery bounds its own
+        # cost, so it asks zone-exempt: zone tight no longer drops its lanes (, the
+        # module docstring). None (unreachable meter) means RUN. Scheduler thread only.
+        decision = (_meter("check", runner, lane["meter_name"], zone_exempt=True)
+                    if lane["meter_name"] else None)
         if decision == "drop":
             report["dropped"].append({"name": lane["name"], "phase": lane["phase"],
                                       "reason": "budget meter returned drop"})
@@ -1306,6 +1486,8 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
             item = {"name": lane["name"], "phase": lane["phase"], "detail": verdict["detail"]}
             if verdict.get("excerpt"):
                 item["excerpt"] = verdict["excerpt"]
+            if verdict.get("fp"):
+                item["fp"] = verdict["fp"]
             report["findings"].append(item)
         elif verdict["uninterpreted"]:
             report["uninterpreted"].append({"name": lane["name"], "phase": lane["phase"],

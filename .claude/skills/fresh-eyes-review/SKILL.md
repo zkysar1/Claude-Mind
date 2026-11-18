@@ -292,13 +292,13 @@ Bash: team-state-read.sh --field strategic_focus --json
 # to ask why the FIRST source was still zero — a compensating second source masks a
 # broken first one indefinitely. Shape: guard-1922 (a signal that is not durably
 # readable retires itself silently, always as a pass); reading duty: guard-1419.
-Bash: pending-questions-read.sh
+Bash: pending-questions-read.sh; board-read.sh --channel decisions --since 30d
   → SCHEMA (measured, all five agents): every record carries `id, question, status,
     created`; most carry `type` (43 distinct free-text values, ~35% null) and
     `default_action`. `category` is null on 94 of 99. There is NO `tags` key and no
     id convention marking self-evolution. Re-probe before trusting any of this.
-  → This store is the `self.md` Decision Authority surface: decisions
-    ALREADY EXECUTED, logged as "I decided X because Y — override if you disagree."
+  → Both are the `self.md` Decision Authority surface (the board since 2026-11-17):
+    decisions ALREADY EXECUTED, "I decided X because Y — override if you disagree."
     So a self-evolution signal here is a DECISION ABOUT THIS AGENT'S OWN purpose,
     role, lane, or scope — a judgment on the text, not a key match.
   → ⚠ BUT "a judgment on the text" IS NOT "a judgment on the SUBJECT MATTER".

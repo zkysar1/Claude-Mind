@@ -97,8 +97,15 @@ def main() -> int:
     p.add_argument("--pre-pass", action="store_true",
                    help="iteration-close's check before the domain suite "
                         "(g-115-13103): exit 3 with the refusal on stderr, else 0.")
+    p.add_argument("--scan-budget-s", type=float, default=None,
+                   help="Wall-clock cap in seconds on the cross-repo scan "
+                        "(g-115-14780). Default: the budget a close gets inside "
+                        "the daemon, so a pre-pass predicts the daemon's verdict. "
+                        "0 = unbounded, for a full census.")
     args = p.parse_args()
 
+    # Only an explicit flag overrides the gate's own default budget.
+    budget = {} if args.scan_budget_s is None else {"scan_budget_s": args.scan_budget_s}
     payload = evaluate(
         goal_id=args.goal_id,
         override=args.override,
@@ -110,6 +117,7 @@ def main() -> int:
         # it stays safe to call from any daemon thread. --body-role overrides
         # it for tests and for callers that know their own role.
         body_role=args.body_role or os.environ.get("BODY_ROLE", "").strip() or None,
+        **budget,
     )
 
     if args.pre_pass:

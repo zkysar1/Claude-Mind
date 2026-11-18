@@ -41,12 +41,19 @@
 #   - Refuses a duplicate: any goal, in any status, already carrying
 #     origin_signal pending_question:<id>. (The read is fail-open: if it cannot
 #     run, the add-goal duplicate gate still guards pending goals.)
+#   - Refuses a decision already acted on: a default action that begins
+#     "Already executed" or "Executed", or a question saying "override if you
+#     disagree". That is a log for the decisions board, not a step only the
+#     owner can take (.claude/rules/self.md; owner, 2026-11-17: "a user should
+#     not be in the loop unless absolutely necessary"). The legacy-YAML
+#     migration sets PENDING_QUESTIONS_ADD_MIGRATION=1 and is exempt.
 #   - Prints  pending-questions-add: filed <goal-id> (<asp-id>) for <id>
 #
 # Exit codes:
 #   0  — goal filed
 #   2  — input error / no agent binding / no aspiration / duplicate id
 #   3  — the goal could not be filed (daemon or gate refusal; reason on stderr)
+#   4  — refused: a decision already acted on (post it to the decisions board)
 #
 # Used by:
 #   - .claude/skills/aspirations-evolve/SKILL.md (l1-taxonomy proposals)
@@ -75,7 +82,7 @@ while [[ $# -gt 0 ]]; do
         --type)            _require_value "$@"; TYPE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --context)         _require_value "$@"; CONTEXT="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --aspiration)      _require_value "$@"; ASPIRATION="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        --help|-h)         sed -n '2,53p' "$0"; exit 0 ;;
+        --help|-h)         sed -n '2,60p' "$0"; exit 0 ;;
         *)                 echo "pending-questions-add: unknown arg: $1" >&2; exit 2 ;;
     esac
 done
@@ -88,6 +95,18 @@ fi
 if [[ ! "$ID" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$ ]]; then
     echo "pending-questions-add: --id must be 1-200 chars of [A-Za-z0-9._:-] starting alphanumeric (it becomes origin_signal pending_question:<id>)" >&2
     exit 2
+fi
+
+# --- A decision already acted on is not an owner question --------------------
+# The two phrasings the old Decision Authority rule prescribed (see Behavior).
+if [[ -z "${PENDING_QUESTIONS_ADD_MIGRATION:-}" ]]; then
+    _da="$(tr '[:upper:]' '[:lower:]' <<<"$DEFAULT_ACTION")"
+    _da="${_da#"${_da%%[![:space:]]*}"}"
+    _q="$(tr '[:upper:]' '[:lower:]' <<<"$QUESTION")"
+    if [[ "$_da" == "already executed"* || "$_da" == "executed"* || "$_q" == *"override if you disagree"* ]]; then
+        echo "pending-questions-add: refused — this is a decision already acted on, not a step only the owner can take. Post it to the decisions board instead: echo \"<the decision and why>\" | bash core/scripts/board-post.sh --channel decisions --type decision --tags <goal-id> (.claude/rules/self.md)" >&2
+        exit 4
+    fi
 fi
 
 PRIORITY="$(printf '%s' "${PRIORITY:-MEDIUM}" | tr '[:lower:]' '[:upper:]')"

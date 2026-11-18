@@ -13,7 +13,11 @@ of a parked Body do work?
     3. the call is the park path itself: a Bash call that reads or writes the
        manifest through body-manifest.py or grep, tests stop-requested, posts the
        park, records the stop reason, checks for a recovery yank, notifies, or
-       writes the body-closing sentinel -- or a lone echo, the turn's terminal;
+       writes the body-closing sentinel -- or a lone echo, the turn's terminal,
+       but only until the park's next re-poll is due (park_next_poll_at). Once it
+       is due, an echo is denied: two Bodies on 2026-11-17 echoed the park wake
+       prompt instead of running it, 14 and 4 times, and the overdue park never
+       ended (one for 1 h 17 min, the other for 35 min) until an operator restart;
     4. the manifest carries no readable park time or next-poll time. That is
        park-due's own fail-toward-polling case: a park the check cannot time is
        not one this gate may hold.
@@ -151,6 +155,24 @@ def _is_lone_echo(command: str) -> bool:
     return not any(tok in bare for tok in (";", "&", "|", "<", ">"))
 
 
+def _repoll_due(data: dict) -> bool:
+    """True once the park's next full re-poll is due by park-due's own clock: the
+    local wall clock against park_next_poll_at (body-manifest.py park_due)."""
+    return datetime.datetime.now().strftime(TS_FORMAT) >= str(data.get("park_next_poll_at"))
+
+
+def _due_echo_reason(data: dict) -> str:
+    return (
+        "PARKED WORKER BODY, RE-POLL DUE: this Body's park check has been due since "
+        f"{data.get('park_next_poll_at')}, and an echo would end this turn without it, "
+        "so the park would never end. Do not echo the wake prompt. Invoke "
+        "Skill(worker-loop) now: its Phase -0 runs the park check, which opens the "
+        "re-poll (or run that line yourself: py -3 core/scripts/body-manifest.py "
+        "park-due --sid \"$MIND_SID\" --agent \"$MIND_AGENT\"). A claim then resumes "
+        "this Body. (park-prompt loop, 2026-11-17)"
+    )
+
+
 def _deny_reason(data: dict, last_park: str) -> str:
     return (
         "PARKED WORKER BODY: this Body's manifest reads body_state=parked (parked "
@@ -187,8 +209,12 @@ def gate(payload: dict) -> None:
     if tool == "Bash":
         tool_input = payload.get("tool_input")
         command = str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
-        if any(marker in command for marker in PARK_PATH_MARKERS) or _is_lone_echo(command):
+        if any(marker in command for marker in PARK_PATH_MARKERS):
             approve_no_mutation()  # 3. the park path
+        if _is_lone_echo(command):
+            if not _repoll_due(data):
+                approve_no_mutation()  # 3. the turn's terminal, while the park runs
+            emit_deny(_due_echo_reason(data))  # an echo must not skip a due park check
     emit_deny(_deny_reason(data, last_park))
 
 

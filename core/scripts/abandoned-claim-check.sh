@@ -13,24 +13,28 @@
 # and report the entire fleet as abandoned. The `--authoritative` flag is passed
 # from here and ONLY from here; without it the detector releases nothing.
 #
-# Report-only by default. `--apply` releases ONLY rows the detector marked
-# RELEASABLE, which requires all five keep-safe conditions to hold. The fifth
-# reads the holder's body-heartbeat carrier: a live holder's claim is reported
-# as a hold, never released ().
+# Report-only by default. `--apply` (the precheck battery passes it, 0.5b.23)
+# releases ONLY rows the detector marked RELEASABLE: an abandoned claim needs all
+# five keep-safe conditions (the fifth reads the holder's body-heartbeat carrier,
+# so a live holder's claim is a hold, never a release: ); a dead
+# holder's claim needs its own carrier stale in the store of record past the row
+# reap bound, and its row is removed with it (claim take-back change 2). The
+# releases run inside abandoned-claim-check.py, each re-reading the claim just
+# before it (compare-and-set) and announcing the ones that land.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/_paths.sh"
 
-APPLY=0
-JSON=0
 THRESHOLD=180
 PASSTHRU=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --apply) APPLY=1; shift ;;
-        --json) JSON=1; PASSTHRU+=(--json); shift ;;
+        # --apply and --json both pass through: the CLI does the releases, and
+        # under --json it prints them to stderr so stdout stays the JSON.
+        --apply) PASSTHRU+=(--apply); shift ;;
+        --json) PASSTHRU+=(--json); shift ;;
         --threshold-minutes) THRESHOLD="$2"; shift 2 ;;
         -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]}"; exit 0 ;;
         *) PASSTHRU+=("$1"); shift ;;
@@ -59,54 +63,27 @@ bash "$SCRIPT_DIR/aspirations-query.sh" --goal-status pending,in-progress --full
     > "$GOALS_FILE" 2>/dev/null || true
 
 OUT_FILE="$TMPDIR_RUN/report.txt"
+ERR_FILE="$TMPDIR_RUN/report.err"
+# stderr is kept apart so --json stdout stays valid JSON; under --apply --json the
+# release lines are on stderr and are replayed there below.
 python3 "$SCRIPT_DIR/abandoned-claim-check.py" \
     --team-state "$TS_FILE" \
     --goals "$GOALS_FILE" \
     --threshold-minutes "$THRESHOLD" \
     "${AUTH_FLAG[@]+"${AUTH_FLAG[@]}"}" \
-    "${PASSTHRU[@]+"${PASSTHRU[@]}"}" > "$OUT_FILE" 2>&1
+    "${PASSTHRU[@]+"${PASSTHRU[@]}"}" > "$OUT_FILE" 2> "$ERR_FILE"
 rc=$?
 
-# Strip the machine-readable tail from human output; it is for the loop below.
+# Strip the machine-readable tail from human output (it names what --apply acted on).
 grep -v '^RELEASABLE_IDS ' "$OUT_FILE" || true
-
-if [[ $APPLY -eq 1 ]]; then
-    # THE GATE USED TO READ `$APPLY -eq 1 && $JSON -eq 0`, which made
-    # `--apply --json` -- the natural machine-readable form -- a SILENT no-op
-    # whose stdout was BYTE-IDENTICAL to a dry run. Apply now runs in both
-    # modes; under --json every release line goes to stderr so stdout stays
-    # pure JSON.
-    if [[ $JSON -eq 1 ]]; then say() { echo "$@" >&2; }; else say() { echo "$@"; }; fi
-    IDS="$(grep '^RELEASABLE_IDS ' "$OUT_FILE" | head -1 | cut -d' ' -f2-)"
-    if [[ -n "${IDS:-}" ]]; then
-        for gid in $IDS; do
-            # `--reason-kind` TYPES the reason; it does not replace it.
-            # aspirations-release.sh REFUSES the kind with no `--reason`
-            # (exit 1, "the token types the reason"), so passing the kind alone
-            # failed EVERY release this lane ever attempted -- and the old
-            # `>/dev/null 2>&1` swallowed the message that says so. Detection
-            # worked from day one while remediation was dead on arrival; the
-            # unit tests covered the pure predicate and never the wrapper's
-            # production arg shape (guard-920). Keep the reason and the kind
-            # together, and keep the diagnostic.
-            # --reason-kind progress preserves the outcome/progress notes. The
-            #  record carried 219,496 chars of prior work and release
-            # kept all of it; a note-destroying release would make this lane
-            # worse than the bug.
-            if err="$(bash "$SCRIPT_DIR/aspirations-release.sh" "$gid" \
-                        --source world --reason-kind progress \
-                        --reason "abandoned-claim lane (precheck 0.5b.23): no in-flight row of either shape accounts for this claim, it is past the ${THRESHOLD}m threshold, the team-state read was authoritative, and the holder session's body-heartbeat carrier does not read live. Returned to the pool; notes preserved." \
-                        2>&1 >/dev/null)"; then
-                say "[abandoned-claim] released $gid (notes preserved)"
-            else
-                # Loud, WITH the tool's own message. rc stays 0 by contract
-                # (see the note below) -- judge this lane by OUTPUT.
-                say "[abandoned-claim] release FAILED for $gid — left claimed: ${err:-no diagnostic}"
-            fi
-        done
-    else
-        say "[abandoned-claim] --apply: nothing met all five keep-safe conditions"
-    fi
+cat "$ERR_FILE" >&2
+# The releases themselves used to be a loop here over aspirations-release.sh. The
+# reason and --reason-kind progress it sent (notes preserved: the  record
+# carried 219,496 chars of prior work) now travel inside the CLI's release call,
+# which re-reads each claim first and reports each outcome on its own line
+# (guard-920: the production call shape is the CLI's, and its tests drive it).
+if [[ $rc -ne 0 ]]; then
+    echo "[abandoned-claim] WARN: the detector exited rc=$rc — see the lines above" >&2
 fi
 
 # Always 0: this is a report lane, and a non-zero would make the precheck

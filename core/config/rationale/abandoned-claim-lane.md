@@ -39,7 +39,9 @@ prevent (g-306-276; same defect g-306-160 repaired in
 
 ## Keep-safe direction (guard-4000)
 
-Report is the default. A release fires only when ALL FIVE hold (the fifth is g-115-12932's):
+Report is the CLI's default; the precheck lane has passed `--apply` since
+2026-11-17 (claim take-back change 2). A release fires only when ALL FIVE hold
+(the fifth is g-115-12932's):
 
 1. no in-flight row of either shape names the goal,
 2. `claimed_at` is older than `threshold_minutes` (default 180, matching
@@ -147,6 +149,20 @@ Measured 2026-09-25: g-115-817 (a recurring inbox sweep, `interval_hours` 1.19)
 was claimed 21:43:59 by a Body whose carrier froze at 01:16:09; the inbox went
 unswept about 14.7 h, 96 keys were buried, and this lane read abandoned=0.
 
+**Changed 2026-11-17 (claim take-back change 2; the owner asked that any agent
+take back a dead holder's claim, read from the shared store).** The report-only
+decision below is superseded for one narrow subset: `--apply` now releases a dead
+holder's claim, and removes its row, when the holder's OWN carrier reads `stale`
+in the store of record past the row reaper's 180 m bound, on an authoritative
+team-state read. The three reasons below are answered, not dismissed: the lane
+clears the row itself after an authoritative re-read; the broken-writer risk is
+bounded by the reaper's bound instead of the claim threshold; and a wrong release
+is bounded by the compare-and-set re-read, the announcement telling the holder to
+re-claim, and notes that survive (`--reason-kind progress`). An `absent`, `closed`
+or `fresh-wrong` carrier, a mirror read and a carrier under the bound stay
+report-only leads, and for those the paragraph below still holds. Detail:
+`claim-hold-evidence.md`.
+
 `find_dead_holders` is the report for that class, as a SEPARATE function so the
 first class keeps its contract (a claim a row accounts for costs no carrier read)
 and its tests. It is REPORT-ONLY, by design, for three reasons. A release there
@@ -198,3 +214,5 @@ Second class: g-115-10920 (origin g-115-817; rb-11888, rb-12958, rb-100338).
 Implementation: `core/scripts/_abandoned_claim.py` (pure predicates),
 `abandoned-claim-check.py` (CLI), `abandoned-claim-check.sh` (wrapper);
 tests `core/scripts/tests/test_abandoned_claim.py`.
+Claim take-back change 2 (2026-11-17): `claim-hold-evidence.md`; tests
+`core/scripts/tests/test_abandoned_claim_apply.py`.

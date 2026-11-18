@@ -49,6 +49,8 @@
 #       [--tested-tree <oid>] [--save <file>]               #   is the planned tree the verified one; keep the plan
 #   bash core/scripts/worker-ref-consume.sh --drain --verify --plan <file> [--json]
 #                                                           #   before the merges: test that saved plan's tree
+#   bash core/scripts/worker-ref-consume.sh --drain --merge --plan <file>
+#                                                           #   merge that saved plan's cleared tips, in plan order
 #   bash core/scripts/worker-ref-consume.sh --drain --landed --plan <file> [--tested-tree <oid>] [--json]
 #                                                           #   after the merges: did HEAD land that saved plan
 #   bash core/scripts/worker-ref-consume.sh --drain --post --plan <file> [--json]
@@ -137,6 +139,18 @@
 # Rationale (WHY a chained read-only plan): core/config/rationale/worker-ref-drain-plan.md
 # Rationale (WHY a snapshot run with one control): core/config/rationale/worker-ref-drain-verify.md
 #
+# --drain --merge --plan <file> is the MERGE STEP of the drain (), the call that replaces the hand loop.
+# <file> is a plan saved with --drain --save. For each tip it cleared (MERGE and MERGE-VERIFY-FIRST), in plan order:
+# assert the local ref AND origin's ref (git ls-remote: a plain fetch does not move refs/workers/*, and this mode
+# never fetches) both still read the AUDITED tip; print HEAD and its tree; run `--no-fetch --merge <ref>` (the
+# single-ref route below, so its conflict and dirty-overlap refusals read as they always did); assert the tip is an
+# ancestor of HEAD; print HEAD and its tree again. The first tip that fails any step STOPS the run: earlier merges
+# stay in place, nothing later is touched, exit 1. A re-run of the same plan skips the tips already in HEAD. It never
+# fetches, pushes, retires or holds (a tip that needs the --hold route is not in the plan's merge list), and where
+# origin/main stands is the landing check's business. Exit 0 = every cleared tip is in HEAD; 1 = stopped at a tip;
+# 4 = refused before any merge (no --plan, an unusable plan, another mode on the same call). `--merge` followed by
+# an option, or by nothing, is this mode's spelling; `--merge <ref>` is unchanged.
+#
 # --merge <ref> --hold is the HOLD ROUTE of the drain ( unit (b)): it lands ONE tip with
 # every agents/*/aspirations.jsonl (plus any --hold-path) kept at HEAD's blob. A carrier's copy of a
 # queue ledger is a snapshot from the day its Body forked, and a clean merge can apply it as a stale
@@ -191,6 +205,7 @@ DO_DRAIN=0
 DO_LANDED=0
 DO_VERIFY=0
 DO_POST=0
+DRAIN_MERGE=0   # --merge with no ref: the drain's merge step, --drain --merge --plan <file> ()
 PLAN_FILE=""; TESTED_TREE=""; SAVE_FILE=""
 DO_HOLD=0; DRY_RUN=0; HOLD_PATHS=(); WANTED_PATHS=(); PORT_REF=""; PORT_FROM=""
 MAX_DEPTH="${WORKER_REF_MAX_DEPTH:-30}"
@@ -233,7 +248,10 @@ while [ $# -gt 0 ]; do
     --save)       SAVE_FILE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --max-depth)  MAX_DEPTH="${2:-30}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --max-age-h)  MAX_AGE_H="${2:-24}"; shift $(( $# >= 2 ? 2 : 1 ));;
-    --merge)      MERGE_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+    --merge)      # `--merge <ref>` merges one ref. With no ref (an option follows, or nothing) it is the drain's
+                  # merge step, `--drain --merge --plan <file>` (), which never fetches.
+                  if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then MERGE_REF="$2"; shift 2
+                  else DRAIN_MERGE=1; DO_FETCH=0; shift; fi;;
     --hold)       DO_HOLD=1; shift;;
     --hold-path)  HOLD_PATHS+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 ));;
     --wanted)     WANTED_PATHS+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 ));;
@@ -249,10 +267,26 @@ while [ $# -gt 0 ]; do
     --reason)     CARRY_REASON="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --ttl-h)      CARRY_TTL_H="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --repo)       REPO="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
-    -h|--help)    sed -n '1,55p' "${BASH_SOURCE[0]}"; exit 0;;
+    -h|--help)    sed -n '1,57p' "${BASH_SOURCE[0]}"; exit 0;;
     *)            log "unknown arg: $1" >&2; shift;;
   esac
 done
+
+# --merge with no ref is `--drain --merge --plan <file>`, the drain's merge step (header; ). It takes no
+# other mode with it, so a combined call is REFUSED instead of answering one question and dropping the rest, and a
+# refused call has merged nothing. Checked before the repo check and the fetch, like every refusal of its siblings.
+if [ "$DRAIN_MERGE" = 1 ]; then
+  if [ "$DO_DRAIN" = 0 ] || [ -z "$PLAN_FILE" ]; then
+    log "REFUSED: --merge with no ref is the drain's merge step: --drain --merge --plan <file>, a plan saved with: --drain --save <file>; nothing was merged" >&2
+    exit 4
+  fi
+  if [ "$DO_CHECK$DO_POST$DO_LANDED$DO_VERIFY$DO_HOLD$DRY_RUN$AS_JSON" != "0000000" ] \
+     || [ -n "$MERGE_REF$PORT_REF$PORT_FROM$RETIRE_REF$CARRY_REF$UNCARRY_REF$CARRY_TIP$SAVE_FILE$TESTED_TREE" ] \
+     || [ "${#HOLD_PATHS[@]}" -gt 0 ] || [ "${#WANTED_PATHS[@]}" -gt 0 ]; then
+    log "REFUSED: --drain --merge --plan <file> is its own mode and takes only --repo; nothing was merged" >&2
+    exit 4
+  fi
+fi
 
 # --post: the POST-MERGE CHECKS of the one-invocation  drain (header;  unit (c)).
 # It sits BEFORE the repo check and the fetch on purpose: that check exits 1, which is a STOP
@@ -606,6 +640,58 @@ print("")' 2>/dev/null)"
     >> "$receipt_dir/worker-ref-retirements.jsonl"
   log "remote delete FAILED for $RETIRE_REF — receipt written but the ref still exists on origin; retry later" >&2
   exit 1
+fi
+
+# --drain --merge --plan: the MERGE STEP of the one-invocation  drain (header; ). The plan's
+# cleared tips come from worker_ref_drain.py merge-rows (the plan's owner reads the plan); the merging stays the
+# single-ref route above, run with --no-fetch so a fetch cannot move a ref between the assertion and the merge. The
+# assertions read local git and origin NOW, never the plan's account of them (guard-5952).
+if [ "$DRAIN_MERGE" = 1 ]; then
+  [ -f "$DRAIN_PY" ] || { log "FAULT: $DRAIN_PY is missing; nothing was merged" >&2; exit 4; }
+  dm_out="$($PYLAUNCH "$DRAIN_PY" merge-rows --plan "$PLAN_FILE")" || {
+    log "drain merge REFUSED: the plan's cleared tips could not be read (the reason is above); nothing was merged" >&2
+    exit 4
+  }
+  dm_rows=(); while IFS= read -r dm_line; do [ -n "$dm_line" ] && dm_rows+=("$dm_line"); done <<< "$dm_out"
+  dm_total=${#dm_rows[@]}; dm_i=0; dm_done=0; dm_merged=0; dm_ref=""; dm_tip=""
+  dm_head() {
+    printf 'HEAD %s tree %s' "$(git -C "$REPO" rev-parse --short=12 HEAD 2>/dev/null)" \
+      "$(git -C "$REPO" rev-parse --short=12 'HEAD^{tree}' 2>/dev/null)"
+  }
+  dm_stop() {
+    log "drain merge STOPPED at $dm_ref (tip ${dm_tip:0:12}): $1" >&2
+    log "drain merge: $dm_done of $dm_total planned tip(s) are in HEAD; earlier merges stay in place and nothing after this tip was touched. Clear the cause and run the same call again: tips already in HEAD are skipped. $(dm_head)" >&2
+    exit 1
+  }
+  log "drain merge: $dm_total cleared tip(s) in plan order from $PLAN_FILE; $(dm_head)"
+  for dm_row in ${dm_rows[@]+"${dm_rows[@]}"}; do
+    IFS=$'\t' read -r dm_ref dm_tip dm_verdict <<< "$dm_row"
+    dm_i=$((dm_i + 1))
+    log "drain merge $dm_i/$dm_total: $dm_ref tip=${dm_tip:0:12} ($dm_verdict)"
+    dm_local="$(git -C "$REPO" rev-parse --verify -q "${dm_ref}^{commit}" 2>/dev/null)" || dm_local=""
+    dm_seen="${dm_local:0:12}"
+    [ "$dm_local" = "$dm_tip" ] || dm_stop "the local ref reads ${dm_seen:-nothing}, not the audited tip: it moved or is gone since the audit; nothing from it was merged"
+    dm_ls="$(git -C "$REPO" ls-remote origin "$dm_ref" 2>&1)" || dm_stop "origin could not be read (git ls-remote rc=$?): ${dm_ls:0:200}"
+    dm_remote="$(printf '%s\n' "$dm_ls" | awk -F'\t' -v r="$dm_ref" '$2 == r { print $1; exit }')"
+    dm_seen="${dm_remote:0:12}"
+    [ "$dm_remote" = "$dm_tip" ] || dm_stop "origin's ref reads ${dm_seen:-nothing}, not the audited tip: it moved or is gone since the audit; nothing from it was merged"
+    log "  asserted: the local ref and origin's ref both read the audited tip"
+    log "  before: $(dm_head)"
+    if git -C "$REPO" merge-base --is-ancestor "$dm_tip" HEAD; then
+      log "  already in HEAD: nothing to merge"
+    else
+      "${BASH:-bash}" "${BASH_SOURCE[0]}" --no-fetch --merge "$dm_ref" --repo "$REPO"
+      dm_rc=$?
+      [ "$dm_rc" -eq 0 ] || dm_stop "--merge refused it (rc=$dm_rc; its message is above)"
+      git -C "$REPO" merge-base --is-ancestor "$dm_tip" HEAD \
+        || dm_stop "--merge returned 0 but the audited tip is not an ancestor of HEAD"
+      dm_merged=$((dm_merged + 1))
+    fi
+    dm_done=$((dm_done + 1))
+    log "  after:  $(dm_head)"
+  done
+  log "drain merge: DONE, $dm_done/$dm_total planned tip(s) are in HEAD ($dm_merged merged by this call) | $(dm_head) | next: --drain --landed --plan $PLAN_FILE [--tested-tree <oid>]"
+  exit 0
 fi
 
 # --verify: the PRE-MERGE TEST of the one-invocation  drain (header;  unit a).

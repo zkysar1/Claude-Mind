@@ -381,10 +381,12 @@ def test_json_citation_sums_reconcile(tmp_path, monkeypatch, capsys):
     #   NEAR-TWIN  g-c: node.md(1) + g-d.displaced_from(1) + g-c's own id(1)
     #   DANGLING   g-e: node.md(1) + g-f.displaced_from(1) -- no record at
     #                   g-e, so no self-id site
-    assert by_cls == {"UNRELATED": 3, "NEAR-TWIN": 3, "DANGLING": 2}
+    # EVICTED () is a class too: this world lists no evicted id, so 0.
+    assert by_cls == {"UNRELATED": 3, "NEAR-TWIN": 3, "DANGLING": 2,
+                      "EVICTED": 0}
     # the labelled sums == the hand-sum of the raw events, class by class
     hand = {c: sum(e["citations"] for e in doc["events"] if e["cls"] == c)
-            for c in ("UNRELATED", "NEAR-TWIN", "DANGLING")}
+            for c in ("UNRELATED", "NEAR-TWIN", "DANGLING", "EVICTED")}
     assert by_cls == hand
     assert total == 8 == sum(by_cls.values()) == sum(
         e["citations"] for e in doc["events"])
@@ -397,6 +399,102 @@ def test_json_citation_sums_reconcile(tmp_path, monkeypatch, capsys):
     headline = next(l for l in text.splitlines()
                     if "STALE CITATIONS OF UNRELATED-CLASS IDS" in l)
     assert f": {by_cls['UNRELATED']} across" in headline
+
+
+# ---- : EVICTED class and twin dedupe ------------------------------
+
+def _evicted_world(tmp_path, monkeypatch):
+    """Hermetic world: one displaced record whose old id is an EVICTED winner,
+    one whose old id nothing explains (the control), and the citation control.
+
+      g-e -> g-f: no record at g-e, and an aspiration's archived_census lists g-e
+                  as evicted (completed)                      => EVICTED
+      g-g -> g-h: no record at g-g and no census lists it     => DANGLING (control)
+    """
+    mod = _load()
+    world, meta, repo, agents = (tmp_path / n for n in
+                                 ("world", "meta", "repo", "agents"))
+    for d in (world, meta, repo, agents):
+        d.mkdir()
+    _write(world / "aspirations.jsonl",
+           json.dumps({"id": "asp-9", "title": "an aspiration", "goals": [],
+                       "archived_census": {"evicted_ids": {
+                           "completed": ["g-e"], "skipped": []}}}) + "\n")
+    _write(world / "guardrails.jsonl",
+           json.dumps({"id": "g-f", "rule": "the moved vortex ledger entry",
+                       "displaced_from": "g-e",
+                       "created": "2026-01-02T00:00:00"}) + "\n"
+           + json.dumps({"id": "g-h", "rule": "the moved lantern ledger entry",
+                         "displaced_from": "g-g",
+                         "created": "2026-01-02T00:00:00"}) + "\n")
+    # the citation control must fire, or every zero is meaningless (guard-2298)
+    _write(world / "knowledge" / "node.md",
+           "guard-321 is the control; g-e and g-g are cited here\n")
+    monkeypatch.setattr(mod, "_roots", lambda: (world, meta, repo, agents))
+    return mod
+
+
+def test_evicted_winner_is_evicted_and_an_unexplained_id_stays_dangling(
+        tmp_path, monkeypatch, capsys):
+    """An old id found in an aspiration's evicted census reads EVICTED, not
+    DANGLING; the control id absent from every list still reads DANGLING."""
+    mod = _evicted_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py", "--json"])
+    mod.main()
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["control_hits"] >= 1
+    cls = {e["old"]: e["cls"] for e in doc["events"]}
+    assert cls == {"g-e": "EVICTED", "g-g": "DANGLING"}
+    assert doc["citations_by_cls"]["EVICTED"] > 0
+    assert doc["citations_by_cls"]["DANGLING"] > 0
+    # the TEXT summary prints the classes on their own lines: the deferrable
+    # lane's `^\s*DANGLING\s+[1-9]` rule sees only the unexplained one.
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py"])
+    mod.main()
+    lines = capsys.readouterr().out.splitlines()
+    assert any(re.match(r"^\s*EVICTED\s+1$", l) for l in lines)
+    assert any(re.match(r"^\s*DANGLING\s+1$", l) for l in lines)
+
+
+def test_an_evicted_id_that_has_a_record_again_keeps_its_occupant_class(
+        tmp_path, monkeypatch, capsys):
+    """Only the empty-old-id branch changes: an id that is in a census AND sits
+    at a text-bearing record is judged by that record (token overlap), never
+    EVICTED."""
+    mod = _evicted_world(tmp_path, monkeypatch)
+    world = tmp_path / "world"
+    _write(world / "scripts_note.jsonl",
+           json.dumps({"id": "g-e", "rule": "an unrelated zebra migration note",
+                       "created": "2026-01-01T00:00:00"}) + "\n")
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py", "--json"])
+    mod.main()
+    doc = json.loads(capsys.readouterr().out)
+    cls = {e["old"]: e["cls"] for e in doc["events"]}
+    assert cls["g-e"] == "UNRELATED"
+    assert cls["g-g"] == "DANGLING"
+
+
+def test_a_twin_in_a_store_and_its_archive_is_one_event(tmp_path):
+    """The same displaced record in aspirations.jsonl AND aspirations-archive.jsonl
+    is one event (keyed on old, new) and the LIVE copy is the one kept; a second
+    new id displaced from the same old id is still its own event."""
+    mod = _load()
+    world, meta, agents = tmp_path / "world", tmp_path / "meta", tmp_path / "agents"
+    world.mkdir()
+    meta.mkdir()
+    asp = json.dumps({"id": "asp-1", "title": "an aspiration", "goals": [
+        {"id": "g-1-02", "title": "the moved nested goal",
+         "displaced_from": "g-1-02-old"}]}) + "\n"
+    _write(world / "aspirations.jsonl", asp
+           + json.dumps({"id": "asp-2", "title": "another aspiration", "goals": [
+               {"id": "g-2-01", "title": "a second moved goal",
+                "displaced_from": "g-1-02-old"}]}) + "\n")
+    _write(world / "aspirations-archive.jsonl", asp)
+    pairs, _occ, _meta, _stats = mod.collect(world, meta, agents)
+    assert len(pairs) == 2                       # 3 records in two stores, 2 events
+    assert _pairs(pairs) == {("g-1-02-old", "g-1-02"), ("g-1-02-old", "g-2-01")}
+    kept = {p["new"]: p["store"] for p in pairs}
+    assert kept["g-1-02"] == "aspirations.jsonl"
 
 
 # ---- : the after-displacement split --------------------------------

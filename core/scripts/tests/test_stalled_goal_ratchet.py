@@ -750,3 +750,80 @@ def test_real_corpus_mix_reproduces_the_measured_shape():
                               "scheduled": 0, "no_clock": 2, "stalled": 3, "young": 1}
     assert c["drift_total"] == 3            # stalled only
     assert c["human_blocked_total"] == 1    # its own ratchet
+
+
+# ═══════════ THE TICK'S CADENCE GATE: --if-older-than-hours () ═══════════
+
+def _hours_ago(hours):
+    return (dt.datetime.now() - dt.timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+def _stage_gate(tmp_path, monkeypatch, stored):
+    """A baseline file holding `stored` (None: no file) and a census that records its calls."""
+    import yaml
+    import _paths
+    monkeypatch.setattr(_paths, "META_DIR", tmp_path)
+    path = tmp_path / "audit-baselines.yaml"
+    if stored is not None:
+        path.write_text(yaml.safe_dump(stored), encoding="utf-8")
+    calls = []
+    goals = [_goal("s1", blocked_since=_hours_ago(24 * 30))]
+    monkeypatch.setattr(sgr, "_load_population", lambda: calls.append("population") or goals)
+    monkeypatch.setattr(sgr, "_blocked_ids", lambda: {"s1": "deferred"})
+    return path, calls
+
+
+def _reading(stamp):
+    return {"stalled_goals": {"baseline": 1, "last_recorded": stamp, "last_verdict": "stable",
+                              "history": [{"recorded_at": stamp, "drift_total": 1,
+                                           "verdict": "stable", "hostname": "h"}]}}
+
+
+def test_a_fresh_reading_is_not_measured_and_nothing_is_written(tmp_path, monkeypatch, capsys):
+    """The tick asks on every close of every box; a reading inside the window must cost one
+    YAML read, never the selector call that makes up 92 to 96% of a run."""
+    path, calls = _stage_gate(tmp_path, monkeypatch, _reading(_hours_ago(1.9)))
+    before = path.read_text(encoding="utf-8")
+    assert sgr.main(["--if-older-than-hours", "2"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("FRESH: the last stalled_goals reading is 1.9h old (< 2h)"), out
+    assert calls == [] and path.read_text(encoding="utf-8") == before
+
+
+def test_a_reading_past_the_window_is_measured_and_recorded(tmp_path, monkeypatch, capsys):
+    import yaml
+    path, calls = _stage_gate(tmp_path, monkeypatch, _reading(_hours_ago(2.1)))
+    assert sgr.main(["--if-older-than-hours", "2"]) == 0
+    out = capsys.readouterr().out
+    assert calls == ["population"] and "FRESH" not in out and "stalled_goals=1" in out, out
+    history = yaml.safe_load(path.read_text(encoding="utf-8"))["stalled_goals"]["history"]
+    assert len(history) == 2, "the measured run must append its row"
+
+
+def test_no_usable_reading_is_measured_never_skipped(tmp_path, monkeypatch, capsys):
+    """Every way the last reading can be unreadable falls toward measuring: the gate may
+    cost an extra run, never a missed one. A stamp in the future is such a case."""
+    cases = {"no file": None, "no key": {"other": {"last_recorded": _hours_ago(0.1)}},
+             "unparseable": _reading("not a time"), "empty": _reading(None),
+             "future": _reading(_hours_ago(-1.0)), "not a mapping": ["x"]}
+    for label, stored in cases.items():
+        path, calls = _stage_gate(tmp_path, monkeypatch, stored)
+        assert sgr.main(["--if-older-than-hours", "2", "--dry-run"]) == 0, label
+        capsys.readouterr()
+        assert calls == ["population"], label
+        path.unlink(missing_ok=True)
+
+
+def test_the_gate_is_opt_in_a_bare_run_measures_a_fresh_reading(tmp_path, monkeypatch, capsys):
+    """The BLIND-lane fallback and every hand run keep their meaning: no flag, no gate."""
+    path, calls = _stage_gate(tmp_path, monkeypatch, _reading(_hours_ago(0.01)))
+    assert sgr.main([]) == 0
+    assert calls == ["population"] and "FRESH" not in capsys.readouterr().out
+
+
+def test_under_json_the_fresh_line_goes_to_stderr(tmp_path, monkeypatch, capsys):
+    """stdout stays reserved for the JSON census, as for the summary line."""
+    path, calls = _stage_gate(tmp_path, monkeypatch, _reading(_hours_ago(0.5)))
+    assert sgr.main(["--json", "--if-older-than-hours", "2"]) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "" and cap.err.startswith("FRESH:") and calls == []

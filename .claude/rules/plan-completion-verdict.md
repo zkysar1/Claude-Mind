@@ -1,5 +1,5 @@
 ---
-description: "When the plan's last step is done, clear the plan and answer the user's ORIGINAL request with a verdict; never end on 'plan finished'."
+description: "In plan mode with a person: after the last step, clear the plan and answer their ORIGINAL request. A worker Body closes by its loop."
 ---
 
 # Plan Completion: Clear the Plan, Answer the Question

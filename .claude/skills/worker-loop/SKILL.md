@@ -186,6 +186,9 @@ SUCCESS = the full goal record with `executed_by_sid` == YOUR `$MIND_SID`
   (`executed_by` is the agent name every Body shares — it never means another
   Body holds the goal). A refusal is a JSON `error`. Never execute a goal this
   pass did not claim.
+  No store read-back is owed here: the daemon checked the claim against the
+  store before it answered (it refuses with `claim_not_persisted`). A later
+  write can still erase it (guard-1365, guard-7938).
 The claim IS the resume: on a parked Body the claim wrapper itself returns the
   manifest to active and clears the stop-reason latch (g-375-257). Nothing to run here.
 
@@ -341,6 +344,9 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #     says so first). Give it your Bash tool's longest timeout; if the harness
 #     moves it to the background, wait as the result says; if it kills it,
 #     re-run ONCE with run_in_background and wait. Never write the status.
+#     The close is checked against the store the same way before it returns.
+#     A close that reads undone on a LATER pass was erased after it landed,
+#     not refused (guard-1365).
 #     --status is YOUR judgement. Two of the three are TERMINAL: a wrong pick loses work:
 #       completed — the goal's verification outcomes are met by evidence your
 #                   Phase 3.9 note cites. The ONLY status that means "done".

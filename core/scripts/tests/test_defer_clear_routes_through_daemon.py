@@ -32,12 +32,15 @@ Coverage contract:
   1. All three sweeps' _clear_defer route through _rt.aspirations_update_goal
      — NOT a subprocess. A regression to any sys.executable / bash hop fails
      here because the stub is never called.
-  2. precondition-defer-recheck and dependency-timeout-check clear BOTH
-     defer_reason and defer_reason_set_at, each with value None (guard-5211:
-     None is what json-encodes to the `null` body that clears a field). Note
-     the value must be None and NOT the string "null": the shell wrapper needs
-     a non-empty argv token so it passes the literal text, but a Python caller
-     handing "null" to _rt would STORE that text as the defer reason.
+  2. defer-recheck and precondition-defer-recheck clear defer_reason ONCE
+     (g-115-14859: the daemon's update-goal clears defer_reason_set_at in that
+     same write, so the precondition sweep no longer makes a second call);
+     dependency-timeout-check still clears BOTH defer_reason and
+     defer_reason_set_at. Each value is None (guard-5211: None is what
+     json-encodes to the `null` body that clears a field). Note the value must
+     be None and NOT the string "null": the shell wrapper needs a non-empty argv
+     token so it passes the literal text, but a Python caller handing "null" to
+     _rt would STORE that text as the defer reason.
   3. A daemon refusal (RtError) yields ok=False AND propagates the daemon's
      response body — never a bare boolean (rb-10397: aggregating per-record
      failures into a count hides the body that says why).
@@ -104,7 +107,13 @@ class _Recorder:
 
 # --- 1 + 2: routes through the typed client, with the clearing value --------
 
-def test_precondition_sweep_clears_both_fields_via_daemon_client(monkeypatch):
+def test_precondition_sweep_clears_defer_reason_once_via_daemon_client(
+        monkeypatch):
+    """: ONE write, `defer_reason` -> None. The daemon's update-goal
+    clears defer_reason_set_at in the same locked write (pinned in
+    mind_api/tests/test_runtime_update_goal_cascade.py), so a second call for it
+    only doubled the apply wall of every clear. A return to the two-field loop
+    fails the exact equality below."""
     rec = _Recorder()
     monkeypatch.setattr(_rt, "aspirations_update_goal", rec)
 
@@ -112,11 +121,9 @@ def test_precondition_sweep_clears_both_fields_via_daemon_client(monkeypatch):
 
     assert ok is True
     assert detail is None
-    assert [(c[1], c[2]) for c in rec.calls] == [
-        ("defer_reason", None),
-        ("defer_reason_set_at", None),
-    ], "must clear BOTH fields, each with None (-> `null` body, guard-5211)"
-    assert all(c[0] == "g-test-9621" and c[3] == "world" for c in rec.calls)
+    assert rec.calls == [("g-test-9621", "defer_reason", None, "world")], (
+        "must clear defer_reason ONCE with None (-> `null` body, guard-5211); a "
+        "second defer_reason_set_at call repeats the daemon's cascade")
 
 
 def test_defer_sweep_clears_defer_reason_via_daemon_client(monkeypatch):
@@ -173,7 +180,6 @@ def test_dependency_timeout_refusal_is_loud_and_carries_body(monkeypatch):
 
 @pytest.mark.parametrize("mod,raise_on", [
     (PRECOND, "defer_reason"),
-    (PRECOND, "defer_reason_set_at"),   # failure on the SECOND call still fails
     (DEFER, "defer_reason"),
 ])
 def test_daemon_refusal_returns_false_and_surfaces_body(mod, raise_on,
@@ -188,19 +194,6 @@ def test_daemon_refusal_returns_false_and_surfaces_body(mod, raise_on,
     assert "gate_refused" in detail, (
         "the daemon's own body must reach the caller, not just a boolean "
         "(rb-10397)")
-
-
-def test_precondition_sweep_stops_at_first_failure(monkeypatch):
-    """A failed defer_reason clear must not silently proceed to the second
-    field — that would leave defer_reason_set_at cleared beside a live
-    defer_reason, a shape no reader expects."""
-    rec = _Recorder(raise_on="defer_reason")
-    monkeypatch.setattr(_rt, "aspirations_update_goal", rec)
-
-    ok, _ = PRECOND._clear_defer("world", "g-test-9621d")
-
-    assert ok is False
-    assert [c[1] for c in rec.calls] == ["defer_reason"]
 
 
 # --- 4: the forbidden repair cannot come back -------------------------------

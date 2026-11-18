@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -485,6 +486,92 @@ def test_git_risk_dirty_unpushed_and_clean(tmp_path):
     assert SW.git_risk(str(tmp_path / "not-a-repo")) == "git-status-failed"
 
 
+def _pushed_clone(tmp_path, name, files=None):
+    """A standalone clone whose one commit is on a remote ref: git_risk reads it clean."""
+    bare = tmp_path / (name + "-remote.git")
+    bare.mkdir()
+    _git(bare, "init", "-q", "--bare", "-b", "main")
+    repo = tmp_path / name
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    for rel, data in (files or {"f": "1"}).items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(data, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "one")
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "-q", "origin", "main")
+    return repo
+
+
+def test_git_risk_reads_a_detached_head_commit_and_a_stash(tmp_path):
+    # `git log --branches` walks refs/heads only: both states read clean there (guard-7903)
+    repo = _pushed_clone(tmp_path, "worktree-lookalike")      # .git is a directory: a clone, whatever its name
+    assert SW.git_risk(str(repo)) is None
+    (repo / "f").write_text("2")
+    _git(repo, "stash", "push", "-q")                         # the tree is clean again; the work sits in refs/stash
+    assert SW.git_risk(str(repo)) == "unpushed-commits"
+    _git(repo, "stash", "drop", "-q")
+    assert SW.git_risk(str(repo)) is None                     # the stash was the cause
+    _git(repo, "checkout", "-q", "--detach")
+    (repo / "f").write_text("3")
+    _git(repo, "commit", "-q", "-am", "work on no branch")
+    assert SW.git_risk(str(repo)) == "unpushed-commits"
+
+
+def test_git_risk_of_a_linked_worktree_is_its_own_not_the_shared_clones(tmp_path):
+    base = _pushed_clone(tmp_path, "base")
+    _git(base, "checkout", "-q", "-b", "side")
+    (base / "f").write_text("side")
+    _git(base, "commit", "-q", "-am", "unpushed work on another branch")
+    _git(base, "checkout", "-q", "main")
+    assert SW.git_risk(str(base)) == "unpushed-commits"       # the shared clone holds it
+    wt = tmp_path / "clone-lookalike"
+    _git(base, "worktree", "add", "-q", "--detach", str(wt), "main")
+    assert (wt / ".git").is_file()                            # a linked worktree: .git is a file
+    assert SW.git_risk(str(wt)) is None                       # the worktree does not: its HEAD is on a remote ref
+    (wt / "f").write_text("dirty")
+    assert SW.git_risk(str(wt)) == "uncommitted-changes"
+    _git(wt, "commit", "-q", "-am", "work on a detached HEAD")
+    assert SW.git_risk(str(wt)) == "unpushed-commits"
+    on_branch = tmp_path / "wt-branch"
+    _git(base, "worktree", "add", "-q", "-b", "feature", str(on_branch), "main")
+    assert SW.git_risk(str(on_branch)) is None
+    (on_branch / "f").write_text("feature")
+    _git(on_branch, "commit", "-q", "-am", "work on its own branch")
+    assert SW.git_risk(str(on_branch)) == "unpushed-commits"
+
+
+def test_git_risk_reads_every_branch_of_a_submodule_checkout(tmp_path):
+    # A submodule's .git is a file too, but its git dir is its own: nothing else holds its branches, so
+    # it is judged like a clone. Only a worktree whose git dir is not the common dir is judged by its HEAD.
+    _pushed_clone(tmp_path, "mod-src")
+    sup = _pushed_clone(tmp_path, "super")
+    _git(sup, "-c", "protocol.file.allow=always", "submodule", "add", "-q",
+         str(tmp_path / "mod-src-remote.git"), "mod")
+    _git(sup, "commit", "-q", "-m", "add the submodule")
+    mod = sup / "mod"
+    assert (mod / ".git").is_file() and SW.git_risk(str(mod)) is None
+    _git(mod, "checkout", "-q", "-b", "side")
+    (mod / "f").write_text("side")
+    _git(mod, "commit", "-q", "-am", "unpushed work on a branch that is not checked out")
+    _git(mod, "checkout", "-q", "main")
+    assert SW.git_risk(str(mod)) == "unpushed-commits"
+
+
+def test_git_risk_fails_closed_when_git_cannot_say_where_its_dirs_are(tmp_path, monkeypatch):
+    repo = _pushed_clone(tmp_path, "repo")
+    real = subprocess.run
+
+    def no_rev_parse(cmd, *a, **kw):                          # the repo vanishes between `status` and `rev-parse`
+        if "rev-parse" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: not a git repository")
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(SW.subprocess, "run", no_rev_parse)
+    assert SW.git_risk(str(repo)) == "git-log-failed"         # kept, never read as clean and never a crash
+
+
 def test_dirty_git_checkout_is_archived_even_when_uncited(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     d = env.entry("co", {"a.txt": "a"})
@@ -751,6 +838,156 @@ def test_a_copy_short_of_the_enumeration_is_refused_and_the_entry_moved_back(tmp
     adir = env.archive_dir()
     assert (adir / LABEL / "it559.FAILED").is_dir() and not (adir / LABEL / "it559").exists()
     assert env.deletions() == []
+
+
+# -- regenerable dependency trees () ---------------------------------
+# The archive lands in temp/, which syncs off the box. One clean worktree held 153,238 of its 153,636
+# files in node_modules, so copying it whole put 1.4 GB there for a tree `npm install` rebuilds.
+
+DEP_FILES = 100_000 if os.name != "nt" else 10_000        # creating files is slow on Windows; the property is the same
+
+
+def dep_tree(root, files=DEP_FILES, per_dir=1000):
+    """A generated dependency tree at `root`: `files` empty files over `files // per_dir` packages and one
+    index.js with bytes in it. Returns (file count, byte count) of the whole tree."""
+    for i in range(files // per_dir):
+        d = os.path.join(root, "pkg%04d" % i, "lib")
+        os.makedirs(d)
+        for j in range(per_dir):
+            os.close(os.open(os.path.join(d, "f%04d.js" % j), os.O_CREAT | os.O_WRONLY))
+    body = b"module.exports = 1;\n"
+    (Path(root) / "pkg0000" / "lib" / "index.js").write_bytes(body)
+    return files + 1, len(body)
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_a_clean_worktree_is_archived_without_its_dependency_tree(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    base = _pushed_clone(tmp_path, "base", {"package.json": "{}", ".gitignore": "node_modules/\n",
+                                            "src/app.js": "app"})
+    wt = env.scratch / "wt"
+    _git(base, "worktree", "add", "-q", "--detach", str(wt), "main")
+    n, nbytes = dep_tree(wt / "node_modules")         # generated and ignored, never checked in: the worktree is clean
+    assert (wt / ".git").is_file() and SW.git_risk(str(wt)) is None
+    env.cite("evidence in scratch/wt/src/app.js")     # what archives it: a durable store names it
+    assert env.run(monkeypatch, "--apply") == 0
+    assert "applied: 1 of 1 planned entries moved to the graveyard" in capsys.readouterr().out
+    adir = env.archive_dir()
+    arch = adir / LABEL / "wt"
+    assert not os.path.lexists(arch / "node_modules")                     # red while the tree is copied whole
+    assert sorted(os.listdir(arch)) == [".git", ".gitignore", "package.json", "src"]
+    run = only_run_dir(env.graveyard)
+    tomb = run / "tombstones" / LABEL / "wt" / "node_modules"
+    assert sum(len(f) for _, _, f in os.walk(tomb)) == n                  # nothing is lost: the tombstone holds it
+    res = [json.loads(x) for x in (run / "results.jsonl").read_text().splitlines()]
+    assert res[0]["outcome"] == "deleted" and res[0]["archive"]["ok"] is True
+    assert res[0]["archive"]["not_copied"] == {"node_modules": {"files": n, "bytes": nbytes}}
+    receipt = (adir / "RECEIPT.md").read_text()
+    assert "node_modules (%d files" % n in receipt and "not copied" in receipt
+    assert "archived: 1 entries, 4 files, " in receipt and "are not copied" in receipt     # what the archive holds
+    assert "regenerable dependency trees" in (run / "RECEIPT.md").read_text()
+    assert sums_ok(adir)
+
+
+def test_copy_tree_sets_dependency_trees_aside_and_walk_entry_counts_the_same_ones(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    files = {"package.json": "{}", "src/app.js": "app",
+             "node_modules/dep/index.js": "dep",                          # a manifest beside it: set aside
+             ".next/cache/blob": "next",
+             "sub/package.json": "{}", "sub/node_modules/d2/i.js": "d2",  # at any depth
+             "sub/venv/pyvenv.cfg": "home = /usr", "sub/venv/lib/x.py": "x",   # a virtualenv, by its pyvenv.cfg
+             ".venv/pyvenv.cfg": "home = /usr", ".venv/lib/y.py": "y",
+             "keep/venv/mod.py": "m",             # a source package called venv has no pyvenv.cfg: copied
+             "orphan/node_modules/o.js": "o",     # nothing beside it can rebuild it: copied
+             "sub/also/package.json": "{}"}
+    for rel, data in files.items():
+        p = src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(data, encoding="utf-8")
+    have_link = try_symlink(str(src / "node_modules"), src / "sub" / "also" / "node_modules")
+    aside = sorted(os.path.normpath(r) for r in ("node_modules", ".next", "sub/node_modules", "sub/venv", ".venv"))
+    w = SW.walk_entry(str(src))
+    rec = SW.copy_tree(str(src), str(dst))
+    assert sorted(w["regen"]) == sorted(rec["pruned"]) == aside
+    assert not any(os.path.lexists(dst / r) for r in aside)
+    assert sorted(rec["files"]) == sorted(
+        os.path.normpath(r) for r in files if not any(os.path.normpath(r).startswith(a + os.sep) for a in aside))
+    assert w["files"] == len(files)                    # the entry's own totals still count everything
+    assert w["files"] - sum(v["files"] for v in w["regen"].values()) == len(rec["files"])
+    assert w["bytes"] - sum(v["bytes"] for v in w["regen"].values()) == sum(v[1] for v in rec["files"].values())
+    if have_link:                                      # a symlink is recorded as one, never set aside or followed
+        assert rec["links"][os.path.normpath("sub/also/node_modules")] == str(src / "node_modules")
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_the_whole_copy_check_takes_the_dependency_tree_out_of_the_count(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("it559", {"package.json": "{}", "a.txt": "alpha", "sub/b.txt": "bravo",
+                            "node_modules/dep/i.js": "dep"})
+    env.cite("scratch/it559")
+    real = SW.copy_tree
+
+    def skipping(src, dst):           # a walk that loses a file OUTSIDE the dependency tree
+        rec = real(src, dst)
+        gone = os.path.join("sub", "b.txt")
+        os.remove(os.path.join(xp(dst), gone))
+        del rec["files"][gone]
+        return rec
+    monkeypatch.setattr(SW, "copy_tree", skipping)
+    assert env.run(monkeypatch, "--apply") == 4
+    out = capsys.readouterr().out
+    assert ("archive-failed (copy holds 2 files, 7 bytes; enumerated 4, 15 less 1, 3 in dependency trees set "
+            "aside): entry moved back") in out
+    assert (d / "sub" / "b.txt").read_text() == "bravo" and (d / "node_modules" / "dep" / "i.js").is_file()
+
+
+def test_the_archive_cap_counts_what_is_copied_not_the_dependency_tree(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    for name, days in (("wt-a", 30), ("wt-b", 20)):
+        d = env.scratch / name
+        (d / "node_modules").mkdir(parents=True)
+        (d / "package.json").write_text("{}")
+        (d / "node_modules" / "blob.bin").write_bytes(os.urandom(256 * 1024))
+        set_age(d, days)
+    env.cite("scratch/wt-a and scratch/wt-b")
+    whole = SW.walk_entry(str(env.scratch / "wt-a"))["disk_bytes"]        # the 256 KiB blob and the manifest
+    assert env.run(monkeypatch, "--format", "json", "--archive-cap-gib", str(0.5 * whole / SW.GIB)) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert {e["name"]: e["verdict"] for e in doc["entries"]} == {"wt-a": "archive-then-delete",
+                                                                 "wt-b": "archive-then-delete"}
+
+
+def test_the_dry_run_reports_a_dependency_tree_as_moved_outright_not_archived(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.scratch / "wt"
+    (d / "node_modules").mkdir(parents=True)
+    (d / "package.json").write_text("{}")
+    (d / "node_modules" / "blob.bin").write_bytes(os.urandom(256 * 1024))
+    set_age(d, 30)
+    env.cite("scratch/wt")
+    w = SW.walk_entry(str(d))
+    tree = w["regen"]["node_modules"]["disk_bytes"]
+    monkeypatch.setattr(SW, "GIB", 1 << 20)                  # a "GiB" of one MiB, so a 256 KiB tree shows in the line
+    assert env.run(monkeypatch) == 0
+    want = "to move aside now: %.2f GiB outright + %.2f GiB archived first" % (
+        tree / SW.GIB, (w["disk_bytes"] - tree) / SW.GIB)
+    assert want in capsys.readouterr().out and want.startswith("to move aside now: 0.25 GiB outright")
+
+
+def test_the_free_space_gate_counts_what_is_copied_not_the_dependency_tree(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.scratch / "wt"
+    (d / "node_modules").mkdir(parents=True)
+    (d / "package.json").write_text("{}")
+    (d / "node_modules" / "blob.bin").write_bytes(os.urandom(256 * 1024))
+    set_age(d, 30)
+    env.cite("scratch/wt")
+    whole = SW.walk_entry(str(d))["disk_bytes"]
+    free = 64 * SW.MIB + whole // 2                  # room for the copy (the manifest), not for the whole entry
+    monkeypatch.setattr(SW.shutil, "disk_usage", lambda p: types.SimpleNamespace(free=free))
+    assert env.run(monkeypatch, "--format", "json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["meta"]["archive"]["ok"] is True and doc["entries"][0]["verdict"] == "archive-then-delete"
 
 
 @pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")

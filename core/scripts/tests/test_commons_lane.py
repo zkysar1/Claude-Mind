@@ -183,13 +183,15 @@ KITCHEN_SINK = ops_rb(
     content=("On 2026-11-12 alpha ran core/scripts/commons_lane.py against https://api.internal.example.com/v1/items "
              "and bob@example.org saw 10." "1.2.3 fail; request 3f2504e0-4f89-41d3-9a0c-0305e82c3301 and hash "
              "0123456789abcdef0123 were logged (see rb-4412 and /aspirations). Host cc-77 had it too.\n\n"
-             "A second paragraph about guard-77 and C:\\Users\\bob\\notes.txt."),
+             "A second paragraph about guard-77 and C:\\Users\\bob\\notes.txt.\n\n"
+             "A third paragraph: the run set WIDGET_MODE=strict at 7e4d90b2 and wrote agents/<agent>/notes.jsonl."),
     when_to_use={"conditions": ["after a run on the box named cc-77"]},
     tags=["verification", "alpha", "Q3-secret-project", "cc-77"])
 
 LEAKS = ["g-115-4412", "commons_lane.py", "core/scripts", "api.internal.example.com", "bob@example.org",
          "10." "1.2.3", "3f2504e0", "0123456789abcdef0123", "rb-4412", "/aspirations", "guard-77",
-         "C:\\Users", "notes.txt", "alpha", "cc-77", "Q3-secret-project", "https://"]
+         "C:\\Users", "notes.txt", "alpha", "cc-77", "Q3-secret-project", "https://",
+         "WIDGET_MODE", "7e4d90b2", "<agent>", "notes.jsonl"]
 
 
 def test_everything_internal_is_replaced_and_the_record_passes_the_local_screen():
@@ -201,10 +203,10 @@ def test_everything_internal_is_replaced_and_the_record_passes_the_local_screen(
     pattern = out["record"]["pattern"]
     assert "a task" in pattern["lesson"] and "a script" in pattern["lesson"]
     for word in ("a link", "an address", "a network address", "an identifier", "a hash", "an earlier lesson",
-                 "a command", "an agent", "a rule", "a path", "a private name"):
+                 "a command", "an agent", "a rule", "a path", "a private name", "a setting"):
         assert word in " ".join(pattern["approach"] + [pattern["context"]]), word
     assert screen.leakage_test(pattern) == (True, [])
-    assert {"url", "email", "uuid", "ip", "path", "file", "id", "hash", "redacted", "agent", "command"} <= set(out["notes"])
+    assert {"url", "email", "uuid", "ip", "path", "file", "id", "hash", "setting", "redacted", "agent", "command"} <= set(out["notes"])
 
 
 def test_the_negative_control_the_same_text_raw_trips_the_screen():
@@ -212,6 +214,212 @@ def test_the_negative_control_the_same_text_raw_trips_the_screen():
            "tags": [], "signature": "", "sourceTraceIds": [], "contributorIds": []}
     ok, reasons = screen.leakage_test(raw)
     assert not ok and len(reasons) >= 5
+
+
+# ----------------------------------------- what the first read of a real batch found still standing --
+# Reading the lessons a world was about to send showed what the cleaning had left in them: the names of settings, short hashes,
+# paths written as templates (`data/<user>/notes.jsonl`), file types it did not know, and an id with a letter after its numbers.
+# Each shape is tried in the layouts a real text has (alone, quoted, one to a line, beside punctuation) and beside the look-alikes
+# that must stay.
+
+def cleaned(text):
+    return lane.clean_text(text)[0]
+
+
+SETTING_NAMES = ["WIDGET_MODE", "V2_ENDPOINT", "MAX_RETRY_COUNT"]       # short enough that the long-token pass never reads one alone
+SETTING_LAYOUTS = [
+    ("{n}", "a setting"), ("Set {n} before the run.", "Set a setting before the run."), ("`{n}`", "a setting"),
+    ("'{n}' and \"{n}\"", "'a setting' and \"a setting\""), ("{n}=local", "a setting=local"), ("{n} = 40", "a setting = 40"),
+    ("one\n{n}\nthree", "one\na setting\nthree"), ("a,{n},b", "a,a setting,b"), ("({n}).", "(a setting)."),
+    ("--{n}", "--a setting"), ("lines[-{n}:]", "lines[-a setting:]"), ("x {n}\n\ny {n}", "x a setting\n\ny a setting"),
+]
+PUBLIC_CODES = ["E_ACCESSDENIED", "O_APPEND", "ERROR_MORE_DATA", "ERR_NOT_FOUND", "STATUS_PENDING", "AF_INET", "SIG_IGN",
+                "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"]
+HASHES = ["0a1b2c3d", "7e4d90b2", "1a2b3c4", "0a1b2c3d4e", "5c8f13a96d0", "5C8F13A9", "0A1b2C3d"]       # seven to eleven, any case
+HASH_LAYOUTS = [
+    ("{h}", "a hash"), ("`{h}`", "a hash"), ("({h})", "(a hash)"), ("{h}.", "a hash."), ("run {h}, then", "run a hash, then"),
+    ("ref: {h}\nnext", "ref: a hash\nnext"), ("a,{h},b", "a,a hash,b"), ("{h}/x", "a hash/x"), ("v-{h}", "v-a hash"),
+    ("{h}-x", "a hash-x"),
+]
+
+
+@pytest.mark.parametrize("name", SETTING_NAMES)
+@pytest.mark.parametrize("layout, expected", SETTING_LAYOUTS)
+def test_a_settings_name_is_replaced_in_every_layout_a_text_has(name, layout, expected):
+    assert cleaned(layout.format(n=name)) == expected
+
+
+@pytest.mark.parametrize("code", PUBLIC_CODES)
+def test_a_code_of_the_system_a_protocol_or_git_is_no_worlds_setting_and_stays(code):
+    # A lesson that was already sent carried one. Replacing it changes what that lesson hashes to, and it would be sent again.
+    assert cleaned(f"It returned {code} twice.") == f"It returned {code} twice."
+
+
+@pytest.mark.parametrize("name", ["ERRORS_LIST", "OFFSET_LIMIT", "SIGNAL_MASK", "STATUSBAR_MODE", "E2_NAME", "ORIG_HEADER_X",
+                                  "EXAMPLE_NAME"])
+def test_a_name_that_only_begins_like_a_public_code_is_still_a_setting(name):
+    assert cleaned(f"saw {name} here") == "saw a setting here"
+
+
+def test_a_name_of_twenty_characters_or_more_that_is_all_words_is_still_a_setting():
+    # The long-token pass reads this 21-character run, finds only words joined by underscores, and leaves it for this rule.
+    assert cleaned("saw MAX_RETRY_COUNT_LIMIT here") == "saw a setting here"
+
+
+@pytest.mark.parametrize("text", ["saw widget_mode here", "saw Widget_Mode here", "read lane.WIDGET_MODE here", "JSON and YAML and HTTP"])
+def test_only_a_capitalized_name_that_is_not_read_off_a_module_is_a_setting(text):
+    assert cleaned(text) == text
+
+
+@pytest.mark.parametrize("ident", HASHES)
+@pytest.mark.parametrize("layout, expected", HASH_LAYOUTS)
+def test_a_short_hash_is_replaced_in_every_layout_a_text_has(ident, layout, expected):
+    assert cleaned(layout.format(h=ident)) == expected
+
+
+@pytest.mark.parametrize("text", ["1a2b3c", "effaced", "deadbee", "20261115", "12345678", "abcdefab"])
+def test_a_run_too_short_a_number_and_a_word_made_of_hex_letters_are_not_a_hash(text):
+    assert cleaned(f"at {text} now") == f"at {text} now"
+
+
+def test_a_hash_a_setting_and_a_public_code_in_one_text_are_each_met_as_themselves():
+    assert cleaned("0a1b2c3d and WIDGET_MODE and E_ACCESSDENIED") == "a hash and a setting and E_ACCESSDENIED"
+
+
+def test_a_slug_ending_in_a_hash_is_replaced_whole_by_the_long_token_pass():
+    assert cleaned("branch trial/pr-948-on-0a1b2c3d here") == "branch an identifier here"
+
+
+def test_a_name_in_a_token_the_long_token_pass_spaces_out_is_still_replaced():
+    # `FEATURE_X2_ENABLED=true` is a 23-character token that pass writes as `FEATURE_X2_ENABLED = true`
+    assert cleaned("run with FEATURE_X2_ENABLED=true now") == "run with a setting = true now"
+
+
+def test_a_setting_beside_a_credential_shaped_value_goes_whole_with_it():
+    value = "aB3" + "dE6gH9jK2mN5pQ8sT1v"                    # assembled: this file holds no token-shaped literal
+    assert cleaned(f"export SERVICE_KEY={value} please") == "export an identifier please"
+
+
+def test_a_hash_is_not_cut_out_of_a_run_the_screen_would_refuse():
+    run = "ab12cd34/" + "Xy9ZqLw3Rt7Uv"          # 22 characters, and 13 after the slash: under the screen's floor of 20 once cut
+    assert cleaned(f"saw {run} here") == f"saw {run} here"
+    with pytest.raises(lane.Refused) as exc:
+        gen(ops_rb(content=f"The header carried {run} on every call, which the proxy then logged in full."))
+    assert exc.value.reason.startswith("residual:")
+
+
+def test_a_name_and_value_the_gateways_scan_reads_as_a_secret_pass_once_the_name_is_gone():
+    token = "WIDGET_DEFAULT_PROVIDER=acmecloud"          # 33 characters: the scan counts its entropy, the lane's own check does not
+    assert screen.secret_findings(token) == ["high-entropy-token"]          # the control: as written it is refused
+    out = gen(ops_rb(content=f"Run the check with {token} pinned, or the fixture writes to the shared store."))
+    assert "a setting=acmecloud" in out["record"]["pattern"]["approach"][0]
+    assert screen.leakage_test(out["record"]["pattern"]) == (True, [])
+
+
+def test_a_setting_whose_value_is_a_secret_is_still_refused_after_its_name_is_replaced():
+    value = "QwErTy" + "UiOpAs" + "DfGhJk" + "LzXcVb"       # 24 letters in mixed case, assembled
+    with pytest.raises(lane.Refused) as exc:
+        gen(ops_rb(content=f"Run the check with WIDGET_DEFAULT_PROVIDER={value} pinned, or the fixture writes to the shared store."))
+    assert exc.value.reason == "residual:SECRET"
+
+
+@pytest.mark.parametrize("name, word", [("parse.ts", "a script"), ("view.tsx", "a script"), ("load.cjs", "a script"),
+                                        ("load.mjs", "a script"), ("page.test.tsx", "a script"), ("notes.txt", "a data file"),
+                                        ("run.out", "a data file")])
+def test_a_file_of_a_type_the_lane_did_not_once_know_is_named_by_its_kind(name, word):
+    assert cleaned(f"see {name} now") == f"see {word} now"
+
+
+@pytest.mark.parametrize("text", ["Next.js", "Vert.x", "json.dumps", "e.g.", "a.b", "README.md", "conftest.py"])
+def test_a_product_name_a_call_and_a_public_file_are_not_replaced(text):
+    assert cleaned(f"see {text} now") == f"see {text} now"
+
+
+@pytest.mark.parametrize("path", ["data/<user>/notes.jsonl", "sessions/<SID>/scratch/", "Widgets/<env>/history.jsonl", "/proc/<pid>",
+                                  "world/<name>/x", "a/<b>/c", "<a>/<b>/<c>"])
+def test_a_path_written_as_a_template_is_a_path(path):
+    assert cleaned(f"see {path} now") == "see a path now"
+
+
+@pytest.mark.parametrize("text", ["x <y> z", "List<String>/x", "a < b and c > d", "if a<b>c"])
+def test_angle_brackets_that_make_no_path_leave_the_text_alone(text):
+    assert cleaned(f"see {text} now") == f"see {text} now"
+
+
+@pytest.mark.parametrize("ident", ["g-374-137-e", "g-12-3-d", "g-12-3"])
+def test_a_goal_id_with_a_letter_after_its_numbers_is_one_id(ident):
+    assert cleaned(f"see {ident} now") == "see a task now"
+
+
+# ------------------------------------------ an address the screen's email pattern cannot read --
+# The screen's email pattern needs a name character right before the `@`, and the host rules skip a host that follows an `@`, so an
+# address whose local part is a template (`name+<id>@domain`) passed the cleaner and the screen whole, domain and all. The first read
+# of a real batch (2026-11-17) found one: it stood in a lesson, and the screen refused that lesson only because the domain held a
+# listed name. Each shape is tried in the layouts a real text has, beside the look-alikes that must stay, and what cleaning cannot
+# replace and still holds an `@` before a host refuses the lesson. The addresses here are synthetic, on reserved documentation domains.
+
+# A template that ENDS the local part is the gap: with a name character right before the `@` the screen's pattern already reads the tail.
+TEMPLATE_LOCALS = ["jane+<id>", "<user>", "<first>.<last>", "{name}", "{user}+{id}", "[user]", "x<y>"]
+ADDRESS_LAYOUTS = [
+    ("{a}", "an address"), ("mail {a} now", "mail an address now"), ("write to {a}.", "write to an address."),
+    ("({a})", "(an address)"), ("`{a}`", "an address"), ("'{a}' and \"{a}\"", "'an address' and \"an address\""),
+    ("one\n{a}\nthree", "one\nan address\nthree"), ("a,{a},b", "a,an address,b"),
+]
+ADDRESS_DOMAINS = ["example.com", "mail.example.com", "example.org", "example.museum"]      # the last: a suffix the host rule does not know
+# Each look-alike is no address, and replacing or refusing it would break what the lesson says:
+NOT_AN_ADDRESS = [
+    "@pytest.mark.parametrize",      # a decorator: no name before the `@`, and its last label is no top-level domain
+    "@app.route",                    # the same, two labels
+    "@types/node",                   # a package scope: no host after the `@`
+    "pkg@v1.2.3",                    # a version pin: `v1.2.3` is no host
+    "HEAD@{upstream}",               # a git ref: a brace after the `@`
+    "stash@{0}",                     # a git ref
+    "@org.junit.Test",               # an annotation: its last label is no top-level domain
+    "ask @someone",                  # a handle: no host
+    "a@b",                           # no dot, no host
+]
+
+
+@pytest.mark.parametrize("local", TEMPLATE_LOCALS)
+@pytest.mark.parametrize("layout, expected", ADDRESS_LAYOUTS)
+def test_an_address_with_a_template_before_its_at_sign_is_replaced_in_every_layout_a_text_has(local, layout, expected):
+    assert cleaned(layout.format(a=f"{local}@example.com")) == expected
+
+
+@pytest.mark.parametrize("domain", ADDRESS_DOMAINS)
+def test_the_domain_of_a_template_address_goes_with_it(domain):
+    assert cleaned(f"mail jane+<id>@{domain} now") == "mail an address now"
+
+
+@pytest.mark.parametrize("text", NOT_AN_ADDRESS)
+def test_an_at_sign_that_is_no_address_leaves_the_text_alone_and_is_not_refused(text):
+    out = cleaned(f"see {text} now")
+    assert out == f"see {text} now"
+    assert lane._lane_residuals(out, cfg_for(), None) == []
+
+
+def test_a_bare_at_domain_left_by_cleaning_refuses_the_lesson_and_the_same_text_without_the_at_sign_does_not():
+    with pytest.raises(lane.Refused) as exc:
+        gen(ops_rb(content="Allow mail from @example.com only, or the filter drops the rest."))
+    assert exc.value.reason == "residual:AT_DOMAIN" and "AT_DOMAIN" in exc.value.detail
+    out = gen(ops_rb(content="Allow mail from example.com only, or the filter drops the rest."))      # the control: a host is replaced
+    assert "a host" in out["record"]["pattern"]["approach"][0]
+
+
+def test_a_lesson_with_a_template_address_leaves_without_the_address_and_keeps_the_rest():
+    out = gen(ops_rb(content="Send the report to jane+<id>@example.com once the run ends, so the owner sees it."))
+    pattern, blob = out["record"]["pattern"], json.dumps(out["record"])
+    assert "example.com" not in blob and "<id>" not in blob                                                       # the leak is gone
+    assert pattern["approach"][0] == "Send the report to an address once the run ends, so the owner sees it."    # its place and the text around it stay
+    assert "email" in out["notes"] and screen.leakage_test(pattern) == (True, [])
+
+
+def test_with_the_replacement_switched_off_the_lane_refuses_a_template_address_it_could_not_replace(monkeypatch):
+    entry = ops_rb(content="Send the report to jane+<id>@example.com once the run ends, so the owner sees it.")
+    monkeypatch.setattr(lane, "_EMAIL_TEMPLATE", re.compile(r"(?!)"))          # the control: a rule that matches nothing
+    with pytest.raises(lane.Refused) as exc:
+        gen(entry)
+    assert exc.value.reason == "residual:AT_DOMAIN"
 
 
 def test_the_record_shape_signature_tags_and_world_identity():
@@ -469,6 +677,18 @@ def test_the_rules_version_is_past_the_one_that_let_a_developer_tool_record_carr
     # A developer-tool row screened before holds a content hash made with tags the generalizer no longer makes. The send stage
     # refuses such a row as stale, and only a new version has the queue stage screen it again.
     assert lane.RULES_VERSION >= 4
+
+
+def test_the_rules_version_is_past_the_one_that_left_hashes_and_setting_names_in_a_lesson():
+    # A row screened under version 4 holds a content hash made with text that still carried them. The send stage refuses such a
+    # row as stale, and only a new version has the queue stage screen it again.
+    assert lane.RULES_VERSION >= 5
+
+
+def test_the_rules_version_is_past_the_one_that_let_a_template_address_through():
+    # A row screened under version 5 holds a content hash made with text that still carried the address (or was refused only because
+    # its domain held a listed name). The send stage refuses such a row as stale, and only a new version has the queue stage screen it again.
+    assert lane.RULES_VERSION >= 6
 
 
 def test_every_topic_word_fits_the_tag_shape_so_a_record_that_carries_one_is_not_refused_for_it():
@@ -1363,7 +1583,16 @@ def test_the_store_readers_are_wrapper_scripts_and_they_exist():
     lambda n: "a." * (n // 2), lambda n: "b+" * (n // 2), lambda n: "1." * (n // 2),
     lambda n: "/a" * (n // 2), lambda n: "rb-1/" * (n // 5), lambda n: "a" * n + "!",
     lambda n: "a.b" * (n // 3) + ".c0m", lambda n: "xx.sh " * (n // 6),
-], ids=["dotted", "plus", "digit-dots", "slashes", "id-slashes", "one-long-run", "dotted-tld", "files"])
+    lambda n: "<a>/" * (n // 4), lambda n: "<a" * (n // 2), lambda n: "A_" * (n // 2), lambda n: "-A_B" * (n // 4),
+    lambda n: "A" * n + "_", lambda n: "a1b2c3d4 " * (n // 9), lambda n: "a1" * (n // 2),
+    lambda n: "<a>" * (n // 3), lambda n: "<a>x" * (n // 4),
+    # the address rules: a local part is a run, a host is a run, and an `@` is the one literal between them
+    lambda n: "a" * n + "@", lambda n: "<a>" * (n // 3) + "@", lambda n: "{a}" * (n // 3) + "@", lambda n: "a@" * (n // 2),
+    lambda n: "x@" + "a." * (n // 2), lambda n: "<a>" * (n // 6) + "@" + "a." * (n // 4), lambda n: " @a.b" * (n // 5),
+], ids=["dotted", "plus", "digit-dots", "slashes", "id-slashes", "one-long-run", "dotted-tld", "files",
+        "templates", "open-angles", "caps-underscores", "minus-caps", "one-long-caps-run", "hash-words", "one-long-hex-run",
+        "angle-pairs", "angle-words", "run-then-at", "angle-pairs-then-at", "brace-pairs-then-at", "at-runs", "host-run",
+        "template-then-host-run", "bare-at-hosts"])
 def test_cleaning_stays_linear_on_pathological_input(shape):
     # 100k characters; a quadratic pattern takes tens of seconds here, a linear one a few hundredths.
     text = shape(100_000)

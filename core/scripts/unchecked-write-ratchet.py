@@ -223,6 +223,13 @@ def main():
             },
         })
         history = history[-50:]
+        if verdict == "regressed" and not any(
+                isinstance(r, dict) and r.get("drift_total") == prior_baseline for r in history):
+            # `--new-since baseline` needs a retained row that read the baseline. A regression left
+            # standing for 50 runs pushes that row out and the command then refuses ().
+            message += (f" No retained history row reads the baseline ({prior_baseline}), so "
+                        f"`baseline` refuses: name a commit from before the regression with "
+                        f"`--new-since REV`.")
         baselines[KEY] = {
             "baseline": new_baseline,
             # WHICH MATCHER THIS NUMBER COUNTS. A 5th key beyond the four in

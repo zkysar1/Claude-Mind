@@ -26,6 +26,20 @@ its claim, read in-process through stranded-claim-sweep's own reader
 (`_carrier_reader`). It is a storage-backend read, not a subprocess, so the
 paragraph above still holds.
 
+`--apply` (claim take-back change 2, 2026-11-17) releases both kinds of RELEASABLE
+row in-process, through the daemon client (_rt: HTTP, not a subprocess): the
+abandoned rows (five keep-safe conditions) and the dead-holder rows (its own row
+names the claim, its own carrier is stale past the row-reap bound from the store
+of record). Each release is a compare-and-set as far as the daemon allows: the
+goal is re-read just before, and released only while claimed_by, claimed_by_sid,
+claimed_at and an open status all still match the scan (guard-5423, guard-7486).
+The release route itself has no compare for this caller, so a re-claim landing
+between that read and the release's file lock is the remaining window. A dead
+holder's row is cleared after its release lands, only while an authoritative
+re-read shows it still names the goal. Only a release whose response says it found
+the claim posts the announcement (world goals only, guard-1610). The battery runs
+this lane with --apply (precheck 0.5b.23).
+
 Exit status is 0 on every path including findings — this is a report lane, and a
 non-zero would make the precheck battery treat a healthy detection as a stage
 failure. Read the OUTPUT, not the rc.
@@ -36,6 +50,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +59,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _abandoned_claim import (  # noqa: E402
     DEFAULT_THRESHOLD_MINUTES,
+    SCANNED_STATUSES,
     find_abandoned,
     find_dead_holders,
 )
@@ -156,12 +172,182 @@ def _carrier_text(carrier: dict) -> str:
     return ", ".join(parts)
 
 
+def _releasable_rows(report: dict) -> list:
+    """(kind, row) for every row --apply may release: ONE list, so the marker, the
+    report and the action name the same set (guard-6040)."""
+    return ([("abandoned", r) for r in report["abandoned"] if r["releasable"]]
+            + [("dead-holder", r) for r in report.get("dead_holders", [])
+               if r.get("releasable")])
+
+
 def _emit_releasable(report: dict) -> None:
-    """Machine-readable tail for the wrapper's --apply loop, emitted in BOTH
-    output modes. One emitter, so text and JSON cannot drift apart again."""
-    releasable = [r["goal_id"] for r in report["abandoned"] if r["releasable"]]
+    """Machine-readable tail naming the RELEASABLE ids of both kinds, emitted in
+    BOTH output modes. One emitter, so text and JSON cannot drift apart again."""
+    releasable = [r["goal_id"] for _kind, r in _releasable_rows(report)]
     if releasable:
         print("RELEASABLE_IDS " + " ".join(releasable))
+
+
+_LANE = "abandoned-claim lane (precheck 0.5b.23)"
+
+
+def _release_reason(kind: str, row: dict, threshold: float, reap: float) -> str:
+    """What the released goal's release_negatives entry says (kind progress)."""
+    if kind == "abandoned":
+        return (f"{_LANE}: no in-flight row of either shape accounts for this claim, "
+                f"it is past the {threshold:.0f}m threshold, the team-state read was "
+                f"authoritative, and the holder session's body-heartbeat carrier does "
+                f"not read live. Returned to the pool; notes preserved.")
+    age = row["carrier"].get("age_minutes")
+    return (f"{_LANE}, dead holder: the holder session's own in_flight_bodies row "
+            f"still names this claim, the claim is past the {threshold:.0f}m "
+            f"threshold, the team-state read was authoritative, and that session's "
+            f"body-heartbeat carrier, read from the store of record, is {age:.0f}m "
+            f"stale (>= {reap:.0f}m). Returned to the pool and the row removed; "
+            f"notes preserved.")
+
+
+def _announcement(kind: str, row: dict, caller: str, row_note: str) -> str:
+    carrier = row.get("carrier") or {}
+    sid = str(row.get("claimed_by_sid") or "")
+    if not sid or carrier.get("verdict") in (None, "no-sid"):
+        held = "the claim records no session id, so no carrier was read"
+    elif carrier.get("age_minutes") is not None:
+        held = (f"its body-heartbeat carrier read {carrier['verdict']}, "
+                f"{carrier['age_minutes']:.0f}m old, from the store of record")
+    else:
+        held = f"its body-heartbeat carrier read {carrier['verdict']} in the store of record"
+    parts = [f"RELEASING {row['goal_id']} -- returned to the world queue as pending "
+             f"by the {_LANE} running as {caller}.",
+             f"Holder: {row['claimed_by']}"
+             + (f" session {sid[:6]}" if sid else "")
+             + f", claim {row['age_minutes']:.0f}m old; {held}."]
+    if kind == "abandoned":
+        parts.append("No in-flight row of either shape named the goal.")
+    else:
+        parts.append("Its in_flight_bodies row still named the goal. " + row_note)
+    parts.append("If you were working this goal, your claim was released without "
+                 "your knowledge -- re-claim before resuming.")
+    return " ".join(parts)
+
+
+def _reread_goal(rt, goal_id: str):
+    """(record, None) from a fresh read of one goal, or (None, why)."""
+    try:
+        raw = rt.rt_call("GET", "/v1/aspirations/query", query={
+            "goal_field_name": "id", "goal_field_value": goal_id, "full": "true"})
+        recs = json.loads(raw or "[]")
+    except Exception as exc:  # noqa: BLE001 — RtError, transport, bad JSON
+        return None, f"re-read failed ({type(exc).__name__}: {exc})"[:200]
+    hits = [r for r in recs if isinstance(r, dict)
+            and goal_id in (r.get("id"), r.get("goal_id"))]
+    if len(hits) != 1:
+        return None, f"re-read found {len(hits)} records for the id"
+    return hits[0], None
+
+
+def _claim_moved(row: dict, cur: dict) -> str | None:
+    """Why the claim no longer matches the scan (compare-and-set), or None."""
+    now_at = cur.get("claimed_at") or cur.get("started")
+    if cur.get("status") not in SCANNED_STATUSES:
+        return f"status is now {cur.get('status')}"
+    if (cur.get("claimed_by"), str(cur.get("claimed_by_sid") or ""), now_at) != (
+            row["claimed_by"], str(row.get("claimed_by_sid") or ""), row["claimed_at"]):
+        return (f"claim is now {cur.get('claimed_by')}/"
+                f"{str(cur.get('claimed_by_sid') or '')[:6]} at {now_at}")
+    return None
+
+
+def _read_shard(agent: str):
+    """(row, provenance) for `agent`'s team-state shard, from the store of record."""
+    try:
+        from _paths import WORLD_DIR
+        from _team_state import read_shard_authoritative_with_provenance
+        return read_shard_authoritative_with_provenance(str(WORLD_DIR), agent)
+    except Exception as exc:  # noqa: BLE001
+        return None, f"error: {type(exc).__name__}: {exc}"[:160]
+
+
+def _clear_dead_row(rt, read_shard, row: dict) -> str:
+    """Remove the dead holder's row if an authoritative re-read still shows it
+    naming the goal. Returns a sentence for the output and the announcement."""
+    holder, sid, gid = str(row["claimed_by"]), str(row["claimed_by_sid"]), row["goal_id"]
+    shard, prov = read_shard(holder)
+    if prov != "authoritative" or not isinstance(shard, dict):
+        return (f"The row was NOT removed: the re-read of {holder}'s team-state came "
+                f"from {prov}, so the goal may stay hidden until {holder}'s own "
+                f"sweep reaps it.")
+    bodies = shard.get("in_flight_bodies")
+    now_row = bodies.get(sid) if isinstance(bodies, dict) else None
+    if not (isinstance(now_row, dict) and now_row.get("goal_id") == gid):
+        return "The row had already gone or moved to another goal; nothing removed."
+    try:
+        resp = json.loads(rt.rt_call("POST", "/v1/team-state/clear-body-row",
+                                     query={"agent": holder, "sid": sid}) or "{}")
+    except Exception as exc:  # noqa: BLE001
+        return f"Removing the row FAILED ({type(exc).__name__}: {exc})"[:200] + "."
+    if not resp.get("removed"):
+        return "The row clear found nothing to remove."
+    return (f"This lane removed it; that write stamps {holder}'s team-state "
+            f"last_active, so {holder} may read alive for a while (guard-3604).")
+
+
+def apply_releases(report: dict, *, rt, read_shard=_read_shard, caller: str,
+                   caller_sid: str | None, say=print) -> dict:
+    """Release every RELEASABLE row (both kinds), each as a compare-and-set.
+
+    Returns counts: released, skipped (claim moved or re-read failed), lost (the
+    release found no claim: another release landed first, so no announcement),
+    failed (the release call errored)."""
+    out = {"released": 0, "skipped": 0, "lost": 0, "failed": 0}
+    threshold = report.get("threshold_minutes", DEFAULT_THRESHOLD_MINUTES)
+    reap = report.get("reap_minutes", 180.0)
+    targets = _releasable_rows(report)
+    if not targets:
+        say("[abandoned-claim] --apply: nothing met all five keep-safe conditions, "
+            "and no dead holder met the release rule")
+        return out
+    for kind, row in targets:
+        gid = row["goal_id"]
+        cur, why = _reread_goal(rt, gid)
+        moved = why or _claim_moved(row, cur)
+        if moved:
+            out["skipped"] += 1
+            say(f"[abandoned-claim] NOT released {gid}: {moved} (compare-and-set)")
+            continue
+        source = cur.get("source") or "world"
+        query = {"id": gid, "source": source, "reason_kind": "progress",
+                 "reason": _release_reason(kind, row, threshold, reap)}
+        if caller_sid:
+            query["sid"] = caller_sid
+        try:
+            resp = json.loads(rt.rt_call("POST", "/v1/aspirations/release",
+                                         query=query) or "{}")
+        except Exception as exc:  # noqa: BLE001 — loud, with the tool's message
+            out["failed"] += 1
+            say(f"[abandoned-claim] release FAILED for {gid} — left claimed: "
+                f"{str(exc)[:300] or 'no diagnostic'}")
+            continue
+        if not resp.get("had_claim") or resp.get("released") is False:
+            out["lost"] += 1
+            say(f"[abandoned-claim] {gid}: the release found no claim to clear "
+                f"(another release landed first); no announcement")
+            continue
+        out["released"] += 1
+        row_note = _clear_dead_row(rt, read_shard, row) if kind == "dead-holder" else ""
+        say(f"[abandoned-claim] released {gid} (notes preserved)"
+            + (f" — {row_note}" if row_note else ""))
+        if source != "world":
+            continue  # a private queue: no partner can select it (guard-1610 scope)
+        try:
+            rt.rt_call("POST", "/v1/board/post", query={
+                "channel": "coordination", "type": "release", "author": caller,
+                "tags": f"{gid},{row['claimed_by']}"},
+                body=_announcement(kind, row, caller, row_note))
+        except Exception as exc:  # noqa: BLE001 — the release stands; say so
+            say(f"[abandoned-claim] ANNOUNCE-FAILED {gid}: {str(exc)[:200]} — the "
+                f"goal IS released; post the release by hand (guard-1610)")
+    return out
 
 
 def main() -> int:
@@ -181,6 +367,13 @@ def main() -> int:
         "local mirror. Without it NOTHING is releasable (guard-980).",
     )
     ap.add_argument("--json", action="store_true", help="emit the raw report")
+    ap.add_argument(
+        "--apply",
+        action="store_true",
+        help="release every RELEASABLE row of both kinds, each re-read first "
+        "(compare-and-set), and announce each landed world release. Without it "
+        "the lane only reports.",
+    )
     args = ap.parse_args()
 
     team_state = _load_json(args.team_state)
@@ -202,11 +395,13 @@ def main() -> int:
         carrier_reader=reader,
     )
     # The class find_abandoned cannot see (): a row still names a claim
-    # whose holder's carrier says it is gone. Report-only; nothing below acts on it.
+    # whose holder's carrier says it is gone. --apply releases the rows it marks
+    # releasable (claim take-back change 2) and clears their rows.
     report.update(find_dead_holders(
         goals, team_state, now,
         threshold_minutes=args.threshold_minutes,
         carrier_reader=reader,
+        authoritative=authoritative,
     ))
     report["team_state_readable"] = isinstance(team_state, dict)
     report["goals_readable"] = bool(goals)
@@ -220,6 +415,8 @@ def main() -> int:
         # nothing saying so. The wrapper strips this line (`grep -v
         # '^RELEASABLE_IDS '`), so stdout stays valid JSON.
         _emit_releasable(report)
+        if args.apply:  # release lines go to stderr: stdout stays the JSON
+            _apply(report, lambda *a: print(*a, file=sys.stderr))
         return 0
 
     # Population beside the count, always — a bare finding count cannot be told
@@ -233,6 +430,7 @@ def main() -> int:
         f"carrier_held={report['carrier_held']} "
         f"threshold={report['threshold_minutes']:.0f}m "
         f"authoritative={report['authoritative']} "
+        f"dead_holder_releasable={report['dead_holder_releasable']} "
         f"dead_holder={report['dead_holder_count']} "
         f"dead_holder_examined={report['dead_holder_examined']} "
         f"dead_holder_unread={report['dead_holder_unread']}"
@@ -262,9 +460,10 @@ def main() -> int:
         if row["hold_reasons"]:
             print(f"             held because: {'; '.join(row['hold_reasons'])}")
 
-    # Never RELEASABLE and never in the marker: a release there must also clear the
-    # row, and a stale carrier is also what a live Body with a broken heartbeat
-    # writer reads (_abandoned_claim.py, THE SECOND CLASS).
+    # A dead holder is releasable only under the row reaper's rule (stale, its own
+    # carrier, store of record, past the reap bound), because the release also
+    # deletes the row; a stale carrier is also what a live Body with a broken
+    # heartbeat writer reads (_abandoned_claim.py, THE SECOND CLASS).
     for row in report["dead_holders"]:
         age = "unknown" if row["age_minutes"] is None else f"{row['age_minutes']:.0f}m"
         print(
@@ -275,15 +474,34 @@ def main() -> int:
             f"             holder carrier: {_carrier_text(row['carrier'])}; its "
             f"in_flight_bodies row {row['claimed_by_sid'][:8]} still names the goal"
         )
+        if row.get("releasable"):
+            print(
+                "             RELEASABLE: the holder's own carrier, stale in the store "
+                f"of record past the {report['reap_minutes']:.0f}m row-reap bound; "
+                "--apply releases the claim (re-read first) and removes that row"
+            )
+            continue
         print(
-            "             a lead, not a finding: corroborate (diary rows after the "
+            f"             held because: {'; '.join(row.get('hold_reasons') or [])}; "
+            "a lead, not a finding: corroborate (diary rows after the "
             "claim, board posts and the ref tip of that sid; rb-12958 steps 1-3, "
             "rb-100338 legs) before `py -3 core/scripts/body-claims-release.py "
             f"--agent {row['claimed_by']} --sid {row['claimed_by_sid']} --dry-run`"
         )
 
     _emit_releasable(report)
+    if args.apply:
+        _apply(report, print)
     return 0
+
+
+def _apply(report: dict, say) -> None:
+    """--apply through the real daemon client, as the calling agent."""
+    import _rt  # noqa: PLC0415 — only --apply talks to the daemon
+
+    apply_releases(report, rt=_rt, caller=os.environ.get("MIND_AGENT") or "unknown",
+                   caller_sid=(os.environ.get("MIND_SID") or "").strip() or None,
+                   say=say)
 
 
 if __name__ == "__main__":

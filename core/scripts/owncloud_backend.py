@@ -265,8 +265,19 @@ def _conflict_backoff(attempt: int) -> float:
     return random.uniform(0.0, min(0.05 * (2 ** attempt), 1.0))
 
 
-def _atomic_write_local(local: Path, body: bytes) -> None:
+# g-115-12764: the `only_over` default of _atomic_write_local: publish over whatever is there.
+_ANY_MIRROR = object()
+
+
+def _atomic_write_local(local: Path, body: bytes, only_over=_ANY_MIRROR) -> bool:
     """Atomically materialize `body` at `local` (same-dir tmp + os.replace).
+
+    `only_over` (g-115-12764) is a `_mirror_sig` value. When given, `body` is published
+    only while the file at `local` still carries that signature (None: still absent);
+    otherwise nothing changes and False comes back. The comparison runs after the temp
+    file is complete, directly before the rename, so the time in which another writer's
+    publish can still be overwritten unseen is that one step and not the write of `body`.
+    Returns True when `body` was published.
 
     Every local-mirror write in this backend MUST route through here, never
     through bare Path.write_bytes — write_bytes opens with O_TRUNC, so a
@@ -300,15 +311,52 @@ def _atomic_write_local(local: Path, body: bytes) -> None:
             fh.write(body)
             fh.flush()
             os.fsync(fh.fileno())
+        if only_over is not _ANY_MIRROR and _mirror_sig(local) != only_over:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            return False
         outcome = replace_with_retry(tmp_name, local, retry_on=(PermissionError,))
         if not outcome.ok:
             raise outcome.last_err
+        return True
     except BaseException:
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
         raise
+
+
+# g-115-12764: how many passes one refresh makes while its downloads keep finding the mirror
+# file replaced under them. A chosen value, not a measured one: the second pass nearly always
+# finds the mirror identical to the store, and a mirror still moving after three is left to
+# whoever keeps writing it.
+_MIRROR_MOVED_PASSES = 3
+
+# g-115-12764: how long a lock this thread took and never released still counts as held when a
+# write asks what its own thread read (_in_lock_hold). No real hold lasts this long: a lease
+# stops extending a lock after 240 s (lock_lease.DEFAULT_MAX_HOLD_SECONDS). The cap only keeps
+# a pooled thread that leaked a lock from noting write bases for the rest of its life.
+_WRITE_HOLD_MAX_S = 900.0
+
+
+def _mirror_sig(local: Path):
+    """(inode, size, mtime_ns, ctime_ns) of a mirror file, or None when it cannot be read
+    (g-115-12764).
+
+    It identifies ONE materialisation of the file, not its content: `_atomic_write_local`
+    publishes through a rename, so every write by any process gives the path a new inode
+    and a new change time, and an in-place writer moves the size or the mtime. `_refresh`
+    uses it to tell whether the file on disk is still the one this process wrote or
+    checked. A signature that differs proves nothing by itself (a metadata-only change
+    moves it too); it only sends the caller to compare the content."""
+    try:
+        st = long_path(local).stat()
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
 def _coordination_merge_handler(path):
@@ -679,8 +727,19 @@ class OwnCloudBackend:
         # token (fix #3). Per-process; the DDB lock serializes RMW on a key, so
         # read-then-write within a held lock is sequential and this is race-free.
         self._etags: dict = {}
+        # g-115-12764: S3 key -> _mirror_sig of the mirror file this process last wrote or
+        # checked against the content `_etags[key]` names. The fence says what the STORE held;
+        # this says which FILE went with it. Another process shares the mirror (a second
+        # daemon, a script, a pull), and its download can land after ours, leaving an older
+        # copy on disk while the fence still equals the store's ETag.
+        self._mirror_sig: dict = {}
         # g-115-11695: the lock leases the CURRENT thread holds, by lock key (_thread_leases).
         self._lease_tls = threading.local()
+        # g-115-12764: what the CURRENT thread read inside its lock hold (_write_hold). The
+        # fence above is one per process, and the sweep thread and every read move it without
+        # the file lock; `_put` goes by this note so that a write is fenced on what its own
+        # thread read.
+        self._write_tls = threading.local()
         # g-358-202 U2d: S3 key -> (ETag, bytes) of the composite HEAD this process last read or
         # wrote. _store_put plans a write against it only while that ETag is still the fence, so a
         # write PUTs just the segments the head does not already name. _composite_warned holds the
@@ -1211,7 +1270,8 @@ class OwnCloudBackend:
             self._cache_errors = getattr(self, "_cache_errors", 0) + 1
             return None
 
-    def _composite_whole(self, key: str, body: bytes, etag, local: Optional[Path] = None):
+    def _composite_whole(self, key: str, body: bytes, etag, local: Optional[Path] = None,
+                         heads: Optional[dict] = None):
         """g-358-202 (U2c): the READ half of the composite layout, one adapter for the three read
         paths below (and, through `join_composite`, for the raw-S3 readers). If `body` (the decoded
         object at `key`) is a composite HEAD of an allowlisted store, return (the whole legacy file
@@ -1222,7 +1282,10 @@ class OwnCloudBackend:
         The join, the bounded retry and the fence rule live in `_owncloud_composite.read_whole`,
         shared with the raw-S3 readers; this supplies only its two I/O steps. `local` (passed by
         `_refresh` alone) lets a segment the mirror already carries be reused after an md5 check
-        against the head's manifest, instead of fetched."""
+        against the head's manifest, instead of fetched. `heads` (also `_refresh` alone,
+        g-115-12764) receives the head that was read in place of `self._composite_heads`:
+        `_refresh` adopts it only once the joined bytes are on the mirror, so a download that
+        does not land leaves no older head behind for `_store_put` to plan against."""
         if not _composite.is_head(body) or not _composite.reads_composite(self._rel_of_key(key)):
             return body, etag
         try:
@@ -1254,7 +1317,8 @@ class OwnCloudBackend:
         raw, joined_etag = _composite.read_whole(body, etag, fetch_segment, reread_head, local_raw=local_raw)
         head, head_etag = seen[0]
         if joined_etag == head_etag and _composite.is_head(head):
-            self._composite_heads[key] = (head_etag, head)  # the old head _store_put plans a write against
+            # the old head _store_put plans a write against
+            (self._composite_heads if heads is None else heads)[key] = (head_etag, head)
         return raw, joined_etag
 
     def join_composite(self, key: str, body: bytes, etag) -> bytes:
@@ -1989,9 +2053,109 @@ class OwnCloudBackend:
         return result(None, plan, control, pruned, skipped)
 
     def _refresh(self, path: PathLike, force_fresh: bool) -> Path:
-        """Ensure the local cache file is current vs S3, returning its path. On a
-        fresh-enough cache (within cache_ttl) and not force_fresh, skips the HEAD.
-        Records the current ETag in self._etags (the fence token, fix #3)."""
+        """Ensure the local cache file is current vs S3, returning its path
+        (`_refresh_pass` does the work). Inside a lock hold it then notes what this
+        thread has in hand for the key, which is what `_put` fences the hold's write on
+        (g-115-12764, the block below)."""
+        local = self._refresh_pass(path, force_fresh)
+        self._note_write_base(path)
+        return local
+
+    # --- what a write's own thread read (g-115-12764) ------------------------------
+    # `_etags` holds ONE fence per key for the whole process. A locked read-modify-write
+    # refreshes, reads the mirror and PUTs on its own thread, but the sweep thread and
+    # every read run `_refresh` / `_merge_reconcile_put` with no file lock, and they move
+    # that fence whenever they pull or merge. When one does so between a write's read and
+    # its PUT, the PUT used to go out under the moved fence: a body built on the older
+    # copy, a fence that is current, no 412, and every store version in between gone
+    # while each caller had been told it succeeded. Measured on the live goal queue,
+    # 2026-11-17, twice, eight acknowledged writes from five other boxes gone: a second
+    # daemon on the box had left the shared mirror both-diverged, the write's refresh
+    # kept that mirror, and the daemon's own sweep merged in the middle of the write.
+    #
+    # So inside a lock hold each thread notes, per key, the fence as it stood right
+    # after ITS OWN refresh, and `_put` goes by that note:
+    #   - the process's fence is still the noted one: the write is fenced as before;
+    #   - it is not, and the store has a merge handler: the write goes through it;
+    #   - it is not, any other store: the write is fenced on the version its thread
+    #     read, the store refuses it (412 -> ConflictError), and the read-modify-write
+    #     runs again on the newer copy.
+    #
+    # A note taken right after the refresh is enough because every path in this class
+    # sets `_etags[key]` only once the mirror file holds that version (a pull or a merge
+    # writes the file first; `prefetch` sets it for a file it has just hashed). At the
+    # moment of the note, another thread's pull or merge has either finished (the note
+    # holds the current fence, and the file this thread goes on to read is the newer
+    # one), or has written the file and not yet the fence (the note holds the older
+    # fence: merge or 412), or is still to come (the fence moves off the note: merge or
+    # 412).
+    #
+    # Nothing is noted outside a lock hold, so reads, blind writes and the sweep thread
+    # behave as before, and no store call is added anywhere. A thread whose read found
+    # no version (key absent, or no fence known) has nothing to be fenced on: its write
+    # resolves against the store as before. The hold is "this thread holds ANY lock",
+    # because callers write a second file under the first file's lock.
+    def _write_hold(self):
+        """This thread's lock-hold state. `held`: each lock key it holds -> the
+        monotonic time it took it. `bases`: S3 key -> (ETag or None, behind): the fence
+        as it stood right after this thread's last refresh of the key inside the hold,
+        or after its own last write of it; `behind` is True once such a write went
+        through a merge that added to the bytes this thread handed over."""
+        tls = self._write_tls
+        if getattr(tls, "held", None) is None:
+            tls.held, tls.bases = {}, {}
+        return tls
+
+    def _in_lock_hold(self) -> bool:
+        """True while this thread holds a lock it took through `acquire_lock`. A lock
+        taken more than `_WRITE_HOLD_MAX_S` ago was leaked, not held: it is dropped
+        here, and the notes with it, because they may date from the leaked lock's
+        time and not from a hold that is still open."""
+        hold = self._write_hold()
+        if hold.held:
+            cutoff = time.monotonic() - _WRITE_HOLD_MAX_S
+            leaked = [k for k, since in hold.held.items() if since < cutoff]
+            for lock_key in leaked:
+                del hold.held[lock_key]
+            if leaked:
+                hold.bases.clear()
+        return bool(hold.held)
+
+    def _note_write_base(self, path: PathLike) -> None:
+        """Right after this thread's refresh of `path`, inside a lock hold: note the
+        fence as it stands."""
+        if not self._in_lock_hold():
+            return
+        try:
+            key = self._s3_key(path)
+        except ValueError:
+            return                      # git-shipped / out-of-root path: never fenced
+        self._write_hold().bases[key] = (self._etags.get(key), False)
+
+    def _write_base(self, key: str):
+        """The note this thread holds for `key` in its current lock hold, or None."""
+        if not self._in_lock_hold():
+            return None
+        return self._write_hold().bases.get(key)
+
+    def _set_write_base(self, key: str, etag, behind: bool) -> None:
+        """This thread's own write of `key` reached the store inside a lock hold: its
+        next write of the key in the same hold starts from that one. `behind` says the
+        store now holds more than the bytes this thread handed over (a merge added to
+        them), so that next write must merge as well."""
+        if self._in_lock_hold():
+            self._write_hold().bases[key] = (etag, behind)
+
+    def _drop_write_base(self, key: str) -> None:
+        """Forget what this thread read for `key`: the caller states the fence itself
+        (mirror_put)."""
+        self._write_hold().bases.pop(key, None)
+
+    def _refresh_pass(self, path: PathLike, force_fresh: bool, _moved: int = 0) -> Path:
+        """One pass of `_refresh`. On a fresh-enough cache (within cache_ttl) and not
+        force_fresh, skips the HEAD. Records the current ETag in self._etags (the fence
+        token, fix #3). `_moved` counts the passes that found the mirror replaced under
+        their own download (g-115-12764, _mirror_moved); callers never pass it."""
         # g-115-1654: machine-local paths (_EXCLUDE_DIRS / _is_machine_local)
         # are never on S3 -- the local file IS the source of truth. Skip the S3
         # HEAD/GET entirely (mirrors LocalBackend.refresh's no-op), matching the
@@ -2043,8 +2207,25 @@ class OwnCloudBackend:
         # must go through this value — see _owncloud_codec.content_matches.
         remote_plain_md5 = _codec_head_plain_md5(head)
         self._cache_check[str(local)] = now
+        # g-115-12764: the mirror file this pass decides about. A download below lands
+        # only while the file on disk is still this one (_mirror_moved).
+        seen = _mirror_sig(local)
         if local.exists() and self._etags.get(key) == etag:
-            return local  # unchanged since our last download
+            # The STORE has not moved since this process last saw it. That says nothing
+            # about the MIRROR: another process shares the file, and its download of an
+            # older store version can land after our write. Returning that file here
+            # hands a read-modify-write an old base whose PUT then passes the fence,
+            # because the fence IS current, and the store loses every write in between.
+            if self._mirror_sig.get(key) == seen:
+                return local  # unchanged since our last download
+            if self._moved_mirror_verdict(path, local, etag,
+                                          remote_plain_md5) != "stale_copy":
+                # Byte-identical to the store, or not provably a synced copy (it may
+                # hold unpushed edits): keep it, as before. Remember this file so the
+                # same state is not hashed again on every refresh.
+                self._mirror_sig[key] = seen
+                return local
+            # A synced copy of an OLDER store version: fall through to the pull.
         # --- No-clobber guard (g-115-1574 / rb-2096) -------------------------
         # self._etags (L151) is in-process and EMPTY after a daemon restart, so
         # the equality check above CANNOT stop the first post-restart refresh
@@ -2063,8 +2244,19 @@ class OwnCloudBackend:
                 # token and skip the needless re-download. Byte-identity proves
                 # any local delta vs the old baseline is already ON S3 --
                 # nothing unpushed to mask, so re-stamp the baseline too.
+                #
+                # g-115-15150: ...unless the baseline already IS the entry that
+                # stamp would write. The in-process fence is empty in every cold
+                # process, so every file it reads lands here, and the stamp
+                # re-parsed and re-saved the whole manifest per file: 2,428 tree
+                # nodes took a selector 45 minutes. The skip is exact (equal
+                # entry, so local == baseline already holds, which is all
+                # rb-3145 / guard-1004 ask of this lane); any doubt stamps.
                 self._etags[key] = etag
-                self._stamp_manifest_baseline(path, local.read_bytes(), etag=etag)
+                self._mirror_sig[key] = seen
+                body = local.read_bytes()
+                if not self._baseline_current(path, body, etag):
+                    self._stamp_manifest_baseline(path, body, etag=etag)
                 return local
             if decision == "no_clobber":
                 # local is authoritative: it holds unpushed writes (local != the
@@ -2093,8 +2285,10 @@ class OwnCloudBackend:
             # before the full GET below runs exactly as it always has.
             tail_body = self._range_tail_pull(path, key, head, local, etag)
             if tail_body is not None:
-                _atomic_write_local(local, tail_body)
+                if not _atomic_write_local(local, tail_body, only_over=seen):
+                    return self._mirror_moved(path, key, etag, _moved)
                 self._etags[key] = etag
+                self._mirror_sig[key] = _mirror_sig(local)
                 self._stamp_manifest_baseline(path, tail_body, etag=etag)
                 return local
         # g-358-40: try the LAN object cache before spending S3 egress. `etag`
@@ -2117,14 +2311,99 @@ class OwnCloudBackend:
         # g-358-202: a composite HEAD is not the file. Join it with its segments so the mirror, the
         # baseline stamp and the fence below all describe the whole legacy file; `etag` follows the
         # head the bytes were joined from. Anything but an allowlisted store's head passes through.
-        body, etag = self._composite_whole(key, body, etag, local)
-        _atomic_write_local(local, body)
+        store_etag = etag
+        heads: dict = {}
+        body, etag = self._composite_whole(key, body, etag, local, heads)
+        if not _atomic_write_local(local, body, only_over=seen):
+            return self._mirror_moved(path, key, store_etag, _moved)
+        # Only a head whose joined bytes reached the mirror is one _store_put may plan against.
+        self._composite_heads.update(heads)
         self._etags[key] = etag
+        self._mirror_sig[key] = _mirror_sig(local)
         # Reaching this line requires verdict=="download" or local-absent --
         # both mean S3 is authoritative and the mirror now byte-equals S3
         # (as plaintext), which is precisely the state the baseline records.
         self._stamp_manifest_baseline(path, body, etag=etag)
         return local
+
+    def _mirror_moved(self, path: PathLike, key: str, store_etag: str, moved: int) -> Path:
+        """A download found the mirror file replaced while it was in flight, and did not
+        land (g-115-12764). `store_etag` is the ETag that pass read from the store.
+
+        `_refresh` runs outside the per-path lock for every read and every pull, so two
+        processes that share one mirror can both be fetching it. The slower one used to
+        land last and put its OLDER copy over the file the faster one had just written or
+        pulled; the faster one's fence still equalled the store's ETag, so its next
+        read-modify-write took the old file as its base and PUT it back, and the store
+        lost every write in between while each caller had been told it succeeded.
+        (Reproduced against a mock store; not shown on the live store. The two erasing
+        writes measured on the live goal queue on 2026-11-17 came through a fence that
+        moved under a write in flight: `_write_hold`.)
+        The bytes in hand describe the store as it was when the pass started, so they are
+        dropped and a new pass decides against the file that is there now, with a HEAD of
+        its own whatever the caller's `force_fresh` was.
+
+        After `_MIRROR_MOVED_PASSES` passes the mirror is left to whoever keeps writing
+        it. Returning it unchanged never puts an older copy on disk. If the fence already
+        names the version the store holds (the pull of an older synced copy), it is
+        dropped as well: this process could not tie the file to that version, and without
+        a fence the next `_put` resolves against the store itself (g-115-2370) where a
+        current fence would let it through. A fence that names an older version stays,
+        and such a write meets the store's compare-and-swap.
+
+        `_atomic_write_local` compares and publishes in two system calls, so a write
+        landing between them is still overwritten. That is the rename step alone, where
+        it used to be the whole download."""
+        if moved + 1 >= _MIRROR_MOVED_PASSES:
+            if self._etags.get(key) == store_etag:
+                self._etags.pop(key, None)
+                self._mirror_sig.pop(key, None)
+            _LOG.warning(
+                "owncloud _refresh: the mirror for %s was replaced under %d downloads "
+                "in a row; left as found (g-115-12764)", self._rel(path), moved + 1)
+            return self._local(path)
+        _LOG.info("owncloud _refresh: the mirror for %s was replaced during a download; "
+                  "that copy was not landed (g-115-12764)", self._rel(path))
+        return self._refresh_pass(path, True, moved + 1)
+
+    def _moved_mirror_verdict(self, path: PathLike, local: Path, etag: str,
+                              remote_plain_md5: Optional[str] = None) -> str:
+        """Classify a mirror file that is NOT the one this process left, while the store's
+        ETag still equals this process's fence (g-115-12764). Returns one of:
+
+          "identical"   the bytes equal the store's: nothing to do.
+          "stale_copy"  the bytes equal the PERSISTENT sync-manifest baseline and differ
+                        from the store. The baseline is stamped only when a process on
+                        this box takes bytes from the store or puts them there, so the
+                        file is a copy of an older store version and holds nothing
+                        unpushed. Pulling over it is the standing rule (_overwrite_decision).
+          "keep"        anything else: an unpushed edit (a local file AHEAD of the store is
+                        a write waiting to be pushed, rb-3146), a baseline that is absent or
+                        cannot be read, an unreadable file. The caller returns it as before.
+
+        Stricter than _overwrite_decision on purpose: an ABSENT baseline is "download"
+        there (the first pull of a file this box never synced) and "keep" here, because
+        a fence that equals the store's ETag means this process has already synced the
+        key, and the only thing an unstamped file can then be is someone's edit."""
+        try:
+            local_md5 = hashlib.md5(local.read_bytes()).hexdigest()
+        except OSError:
+            return "keep"
+        if _codec_content_matches(etag, remote_plain_md5, local_md5):
+            return "identical"
+        try:
+            from owncloud_sync import _load_manifest_strict, _manifest_entry
+            _mtime, baseline_md5 = _manifest_entry(
+                _load_manifest_strict().get(self._rel(path)))
+        except Exception:  # noqa: BLE001 -- an unreadable baseline proves nothing
+            return "keep"
+        if baseline_md5 is not None and baseline_md5 == local_md5:
+            _LOG.warning(
+                "owncloud _refresh: the mirror for %s is a synced copy that is not the "
+                "version this process's fence names; pulling the store copy "
+                "(g-115-12764)", self._rel(path))
+            return "stale_copy"
+        return "keep"
 
     def _stamp_manifest_baseline(self, path: PathLike, body: bytes,
                                  etag: Optional[str] = None,
@@ -2173,18 +2452,13 @@ class OwnCloudBackend:
         try:
             from owncloud_sync import (_load_manifest_strict, _manifest_lock,
                                        _save_manifest)
-            local = self._local(path)
             # g-001-41 / g-115-10677: one load+mutate+save under the lock every
             # manifest writer holds (per-path daemon locks do not cover the
             # shared manifest, and the other writers include other processes).
             with _manifest_lock():
                 m = _load_manifest_strict()
-                entry = {"md5": hashlib.md5(body).hexdigest()}
-                if record_mtime:
-                    entry = {"mtime": local.stat().st_mtime_ns, **entry}
-                if etag:
-                    entry["etag"] = str(etag).strip('"')
-                m[self._rel(path)] = entry
+                m[self._rel(path)] = self._baseline_entry(
+                    path, body, etag, record_mtime)
                 _save_manifest(m)
         except Exception as e:  # noqa: BLE001 — fail-open by contract
             _LOG.warning(
@@ -2195,6 +2469,39 @@ class OwnCloudBackend:
                 _note_manifest_save_lost()
             except Exception:  # noqa: BLE001 — counting is best-effort
                 pass
+
+    def _baseline_entry(self, path: PathLike, body: bytes,
+                        etag: Optional[str] = None,
+                        record_mtime: bool = True) -> dict:
+        """The manifest entry _stamp_manifest_baseline writes for `body`, and
+        the one _baseline_current compares against: one builder, so the stamp
+        and the check cannot disagree. `md5` is the PLAINTEXT md5, `mtime` the
+        mirror file's (omitted when `record_mtime` is False), `etag` the S3
+        ETag the baseline was reconciled against (g-358-11)."""
+        entry = {"md5": hashlib.md5(body).hexdigest()}
+        if record_mtime:
+            entry = {"mtime": self._local(path).stat().st_mtime_ns, **entry}
+        if etag:
+            entry["etag"] = str(etag).strip('"')
+        return entry
+
+    def _baseline_current(self, path: PathLike, body: bytes,
+                          etag: Optional[str]) -> bool:
+        """True when the persistent baseline for `path` already IS the entry a
+        stamp of (`body`, `etag`) would write, so that stamp would change
+        nothing (g-115-15150). The read is owncloud_sync._manifest_peek, the
+        whole-manifest parse memoized on the file's identity. Any doubt (no
+        manifest, an unreadable or unparseable one, no entry, a different
+        entry, an import failure) answers False and the caller stamps as it
+        always did: a False can only cost the spared stamp, it can never skip
+        one that was needed."""
+        try:
+            from owncloud_sync import _manifest_peek
+            return (_manifest_peek(self._rel(path))
+                    == self._baseline_entry(path, body, etag))
+        except Exception as e:  # noqa: BLE001 - unknown is not current
+            _LOG.debug("manifest peek for %s failed: %s", path, e)
+            return False
 
     def _overwrite_decision(self, path: PathLike, local: Path, etag: str,
                             remote_plain_md5: Optional[str] = None) -> str:
@@ -2964,6 +3271,22 @@ class OwnCloudBackend:
         key = self._s3_key(path)
         local = self._local(path)
         local.parent.mkdir(parents=True, exist_ok=True)
+        # g-115-12764: inside a lock hold, go by what THIS thread read (_write_hold).
+        # The fence and the both-diverged flag below belong to the whole process, and
+        # the sweep thread or a read on another thread may have pulled or merged since
+        # this thread's refresh: the flag is then clear and the fence current, while
+        # `body` was built on the older copy. A registered store merges, as it does
+        # whenever the flag is set. Any other store is fenced on the version this
+        # thread read, so the PUT below is refused and the read-modify-write runs
+        # again. A thread that read no version (key absent, no fence known) has
+        # nothing to be fenced on and takes the shared fence, as before.
+        base = self._write_base(key)        # (fence this thread read, behind) or None
+        base_fence = None
+        if base is not None and (base[1] or base[0] != self._etags.get(key)):
+            handler = _coordination_merge_handler(path)
+            if handler is not None:
+                return self._merge_reconcile_put(path, key, local, body, handler)
+            base_fence = base[0]
         # gap #5 (g-328-15): the last _refresh saw the both-diverged state for
         # this key (local unpushed writes + S3 moved). For a REGISTERED
         # coordination store, MERGE local+remote instead of freezing (stale
@@ -2976,7 +3299,7 @@ class OwnCloudBackend:
                 return self._merge_reconcile_put(path, key, local, body, handler)
         kw = dict(Bucket=self.bucket, Key=key)
         # no body kwargs yet: _store_put encodes the body only when a whole-object PUT goes out (g-358-202 U12)
-        fence = self._etags.get(key)
+        fence = base_fence if base_fence is not None else self._etags.get(key)
         known_head = None  # g-115-13957: the HEAD below, when made, is reused by the shrink guard
         if fence is None:
             # W1 fix (g-115-2370, from the g-115-2360 RCA of the 2026-07-16
@@ -3096,7 +3419,12 @@ class OwnCloudBackend:
         # appender, whose later writes land in the orphaned file.
         if not local_is_source:
             _atomic_write_local(local, body)
+            # g-115-12764: this file is the content the new fence names. With
+            # local_is_source the file was not written here, so nothing is noted
+            # and the next refresh compares its content once.
+            self._mirror_sig[key] = _mirror_sig(local)
         self._etags[key] = r["ETag"]
+        self._set_write_base(key, r["ETag"], False)  # g-115-12764
         self._cache_check[str(local)] = time.monotonic()
         self._diverged_keys.discard(key)  # this write resolved any divergence
         self._stamp_manifest_baseline(path, body, etag=r["ETag"],
@@ -3194,6 +3522,7 @@ class OwnCloudBackend:
                 # bytes would bump mtime and re-arm the next sweep cycle,
                 # turning one no-op into a perpetual-motion no-op loop.
                 self._merge_noop_identical += 1
+                sig_now = _mirror_sig(local)  # g-115-12764: taken BEFORE the read it vouches for
                 try:
                     local_now = local.read_bytes()
                 except OSError:
@@ -3206,7 +3535,11 @@ class OwnCloudBackend:
                     # new outgoing content and the local file still holds the
                     # pre-write bytes (local is written only after S3 success).
                     _atomic_write_local(local, merged)
+                    sig_now = _mirror_sig(local)
                 self._etags[key] = remote_etag
+                self._mirror_sig[key] = sig_now
+                # g-115-12764: the store holds `merged`; this thread handed over `body`.
+                self._set_write_base(key, remote_etag, merged != body)
                 self._cache_check[str(local)] = time.monotonic()
                 self._diverged_keys.discard(key)
                 self._stamp_manifest_baseline(path, merged, etag=remote_etag)
@@ -3238,6 +3571,8 @@ class OwnCloudBackend:
                 raise
             _atomic_write_local(local, merged)
             self._etags[key] = r["ETag"]
+            self._mirror_sig[key] = _mirror_sig(local)
+            self._set_write_base(key, r["ETag"], merged != body)  # g-115-12764
             self._cache_check[str(local)] = time.monotonic()
             self._diverged_keys.discard(key)
             self._stamp_manifest_baseline(path, merged, etag=r["ETag"])
@@ -3326,6 +3661,12 @@ class OwnCloudBackend:
             self._etags[key] = expected_version  # fence on the version we observed
         else:
             self._etags.pop(key, None)            # new object — unconditional PUT
+        # g-115-12764: the fence now names a version the caller observed, not one this
+        # process put on the mirror, so the note tying the mirror file to it is void.
+        # So is what this thread read earlier in its lock hold: the caller's stated
+        # version is the fence (the hand-made union of guard-4778 is pushed this way).
+        self._mirror_sig.pop(key, None)
+        self._drop_write_base(key)
         return self._put(path, content, local_is_source=local_is_source)
 
     def merge_put(self, path: PathLike, content: bytes) -> Optional[WriteResult]:
@@ -3368,11 +3709,43 @@ class OwnCloudBackend:
         return [json.loads(ln) for ln in txt.splitlines() if ln.strip()]
 
     def _read_jsonl_fresh(self, path: PathLike) -> List[dict]:
+        """The base of every whole-object read-modify-write below: the object's rows, read
+        force_fresh so the fence token is the CURRENT remote ETag.
+
+        ``[]`` means exactly one thing here: the object is ABSENT. The caller extends this list
+        and PUTs the WHOLE of it back under the fence this very read just made current, so
+        ``[]`` for a read that FAILED replaces the shared object with only the new rows and
+        nothing refuses it (g-115-14981: EACCES, EMFILE or EIO on the mirror read, ENOSPC on the
+        refresh's mirror write, a mirror that vanished after the refresh). So only
+        FileNotFoundError reads as empty, and only when the store agrees; every other error,
+        OSError included, raises, as LocalBackend's read does."""
         try:
             txt = self.read_text(path, force_fresh=True)  # fix #2
-        except (FileNotFoundError, OSError):
-            return []
+        except FileNotFoundError:
+            if self._absent_in_store(path):
+                return []
+            raise
         return [json.loads(ln) for ln in txt.splitlines() if ln.strip()]
+
+    def _absent_in_store(self, path: PathLike) -> bool:
+        """True when nothing is stored for ``path``: a path S3 never holds (machine-local, or
+        under no configured root, as in _refresh), or an object S3 answers 404 for. One HEAD,
+        and only after the mirror has already read as absent, so it costs the first append to a
+        store and nothing else. Any other S3 error raises: an answer that could not be read is
+        not an agreement that the object is absent."""
+        if self._machine_local(path):
+            return True
+        try:
+            key = self._s3_key(path)
+        except ValueError:
+            return True
+        try:
+            self.s3.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            if e.response["Error"]["Code"] in _NOT_FOUND:
+                return True
+            raise
+        return False
 
     @staticmethod
     def _jsonl_text(items: List[dict]) -> str:
@@ -3444,6 +3817,8 @@ class OwnCloudBackend:
                     ExpressionAttributeNames={"#t": "ttl"},
                     ExpressionAttributeValues={":now": {"N": str(now)}})
                 self._start_lease(lock_key, holder, stale_seconds, now)
+                # g-115-12764: from here this thread's refreshes note what it read.
+                self._write_hold().held[lock_key] = time.monotonic()
                 return
             except ClientError as e:
                 if e.response["Error"]["Code"] != _COND_FAILED:
@@ -3454,6 +3829,12 @@ class OwnCloudBackend:
 
     def release_lock(self, lock_path: PathLike) -> None:
         lock_key = self._lock_key(lock_path)
+        # g-115-12764: the hold ends here whatever the delete below does. What this
+        # thread read belongs to the hold, so it goes with the thread's last lock.
+        hold = self._write_hold()
+        hold.held.pop(lock_key, None)
+        if not hold.held:
+            hold.bases.clear()
         # Stop the lease BEFORE the delete: a renewal must not follow the release.
         lease = self._thread_leases().pop(lock_key, None)
         if lease is not None:

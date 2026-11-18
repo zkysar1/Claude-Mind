@@ -53,6 +53,22 @@ class _FakeRt:
         self._active_payloads: Dict[str, Any] = {}
         # And _rt.tolerant_decode_aggregate (decoder).
         # We pass through dicts unchanged.
+        # Claim take-back change 1: the holder's team-state shard as
+        # (row, provenance). The default is what the real reader returns for an
+        # agent with no shard on the local backend, so every older test sees the
+        # read it always saw, without touching the real world dir.
+        self.holder_shard: tuple = (None, "none")
+        self.shard_reads = 0
+        # The coordination posts GET /v1/board/read serves (JSON lines).
+        self.board_posts: List[Dict[str, Any]] = []
+
+    def read_holder_shard(self, agent: str) -> tuple:
+        self.shard_reads += 1
+        return self.holder_shard
+
+    def set_holder_shard(self, row: Optional[Dict[str, Any]],
+                         provenance: str = "authoritative") -> None:
+        self.holder_shard = (row, provenance)
 
     def set_query_response(self, goals: List[Dict[str, Any]]) -> None:
         """The /v1/aspirations/query result for in-progress + claimed_by."""
@@ -174,6 +190,14 @@ class _FakeRt:
             if self.responses.get("board_post_fail"):
                 raise _FakeRtError("simulated board outage")
             return json.dumps({"ok": True, "id": "msg-fake-0001"})
+        if path == "/v1/board/read":
+            # Claim take-back change 1: the daemon's JSON-lines reply. An empty
+            # list gives the empty body the real route returns for no posts.
+            if self.responses.get("board_read_fail"):
+                raise _FakeRtError("simulated board read failure")
+            if "board_read_raw" in self.responses:
+                return self.responses["board_read_raw"]
+            return "".join(json.dumps(p) + "\n" for p in self.board_posts)
         return ""
 
     def aspirations_read(self, source="world", active=False, **kwargs):
@@ -211,6 +235,13 @@ def _import_and_patch_rt(monkeypatch):
     sys.modules["stranded_claim_sweep"] = mod
     spec.loader.exec_module(mod)
     monkeypatch.setattr(mod, "_rt", fake)
+    # Claim take-back change 1: the shard read is in-process (store of record),
+    # not a daemon call, so it is routed to the fake here to keep every test off
+    # the real world dir. The real function stays reachable for its own test.
+    # raising=False lets the same tests run against a pre-change copy (red/green).
+    fake.real_read_holder_shard = getattr(mod, "_read_holder_shard", None)
+    monkeypatch.setattr(mod, "_read_holder_shard", fake.read_holder_shard,
+                        raising=False)
     return mod, fake
 
 
@@ -1711,6 +1742,12 @@ def _past_grace_foreign(mod, fake, monkeypatch, goal_id, sid="2222-peer-session"
     fake.set_team_in_flight(None)
 
 
+def _row_names(fake, sid, goal_id, provenance="authoritative"):
+    """Claim take-back change 1: the holder's in_flight_bodies row names `goal_id`,
+    so a LIVE holder keeps on evidence rather than on the unreadable-store keep."""
+    fake.set_holder_shard({"in_flight_bodies": {sid: {"goal_id": goal_id}}}, provenance)
+
+
 def test_fresh_carrier_holds_a_foreign_claim_past_grace(tmp_agent, monkeypatch,
                                                         capsys):
     """DIRECTION 1 — THE FIX. Grace has expired on the clock, but the holder's
@@ -1722,6 +1759,8 @@ def test_fresh_carrier_holds_a_foreign_claim_past_grace(tmp_agent, monkeypatch,
     _stub_subprocess(monkeypatch, mod)
     _past_grace_foreign(mod, fake, monkeypatch, "g-test-carrier-live")
     _write_carrier(agent_dir, "2222-peer-session", age_minutes=2)
+    # Change 1: alive keeps only with evidence it is on this goal (its row here).
+    _row_names(fake, "2222-peer-session", "g-test-carrier-live")
 
     summary = _run_main(
         mod,
@@ -1733,10 +1772,12 @@ def test_fresh_carrier_holds_a_foreign_claim_past_grace(tmp_agent, monkeypatch,
     assert summary["released"] == 0, "a demonstrably-live worker's claim was popped"
     assert summary["kept"] == 1
     assert summary["kept_live_carrier"] == 1
+    assert summary["kept_goal_row"] == 1
     record = summary["stranded"][0]
     assert record["verdict"] == "kept"
     assert record["body_carrier"]["verdict"] == "fresh-correct"
     assert record["body_carrier"]["carrier_host"] == "peer-box"
+    assert record["goal_evidence"]["kind"] == "row"
     assert "foreign_sid_grace_expired" not in record
     # The destructive call must never have been made.
     assert [c for c in fake.calls if c["path"] == "/v1/aspirations/release"] == []
@@ -1800,6 +1841,7 @@ def test_a_carrier_older_than_the_window_with_a_recorded_reset_ahead_is_not_rele
     silent = mod.DEFAULT_CARRIER_FRESH_MINUTES + 80          # 180 min: inside 171-211
     _write_carrier(agent_dir, _PEER, age_minutes=silent,
                    extra=_provider_block(silent, reset_in=90))
+    _row_names(fake, _PEER, "g-test-blocked-kept")    # change 1: on this goal
 
     summary = _run_main(mod, _DEFAULT_WINDOW_ARGV, capsys)
 
@@ -1853,6 +1895,7 @@ def test_the_window_is_measured_from_the_recorded_reset(
     _past_grace_foreign(mod, fake, monkeypatch, "g-test-blocked-window")
     _write_carrier(agent_dir, _PEER, age_minutes=190,
                    extra=_provider_block(190, reset_in=reset_in))
+    _row_names(fake, _PEER, "g-test-blocked-window")  # change 1: on this goal
 
     summary = _run_main(mod, _DEFAULT_WINDOW_ARGV, capsys)
 
@@ -2006,6 +2049,7 @@ def test_carrier_read_goes_through_the_backend_not_the_local_mirror(
     _stub_subprocess(monkeypatch, mod)
     _past_grace_foreign(mod, fake, monkeypatch, "g-test-carrier-routed")
     carrier = _write_carrier(agent_dir, "2222-peer-session", age_minutes=2)
+    _row_names(fake, "2222-peer-session", "g-test-carrier-routed")  # change 1
 
     seen: List[Path] = []
 

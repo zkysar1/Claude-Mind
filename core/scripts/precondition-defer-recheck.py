@@ -390,7 +390,7 @@ def _evaluate_goals(pc_lists, workers):
 
 
 def _clear_defer(source, goal_id):
-    """Clear both defer_reason and defer_reason_set_at on a goal.
+    """Clear a goal's defer with ONE write: defer_reason -> null.
 
     Returns (ok, detail) — detail is None on success, else the daemon's own
     error body. Callers MUST surface detail rather than reducing this to a
@@ -412,12 +412,21 @@ def _clear_defer(source, goal_id):
         injection fires only on Bash TOOL calls, so a Python-spawned subprocess
         resolves the WRONG AGENT: quieter than the bug being fixed.
 
-    Two calls because update-goal is single-field; matches defer-recheck.py."""
-    for field in ("defer_reason", "defer_reason_set_at"):
-        try:
-            _rt.aspirations_update_goal(goal_id, field, None, source=source)
-        except _rt.RtError as e:
-            return False, "%s: %s" % (field, e.body or e)
+    ONE call, not two (g-115-14859). The daemon's update-goal clears
+    defer_reason_set_at (and drops a blocker_ref no live lease holds) in the SAME
+    locked write that clears defer_reason, so a second call for
+    defer_reason_set_at repeats a write already made. Pinned by
+    mind_api/tests/test_runtime_update_goal_cascade.py
+    (test_defer_reason_clear_drops_blocker_ref reads set_at back as None after a
+    defer_reason-only clear). Each update-goal is a locked rewrite of the whole
+    goals store, 17.5 s at the median per call on the slowest box measured, so the
+    second call doubled the apply wall of every clear, and a failure of that
+    redundant call reported clear_failed for a defer the first call had landed.
+    defer-recheck.py's _clear_defer makes the same one call."""
+    try:
+        _rt.aspirations_update_goal(goal_id, "defer_reason", None, source=source)
+    except _rt.RtError as e:
+        return False, "defer_reason: %s" % (e.body or e)
     return True, None
 
 

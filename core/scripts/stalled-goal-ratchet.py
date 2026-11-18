@@ -495,16 +495,46 @@ def _blocked_ids():
             for r in rows if isinstance(r, dict)}
 
 
+def _hours_since_last_reading(now):
+    """Hours since the last RECORDED reading of METRIC_KEY, or None when there is no usable
+    one (no baseline file, no key, an unparseable stamp). `last_recorded` is the cadence
+    authority at fleet scope (guard-2585): every apply run stamps it whichever box ran, so a
+    gate keyed on it counts a peer's reading. A local mirror older than the store reads OLDER
+    than the truth, which can only make a tick measure early, never skip a due reading."""
+    try:
+        import yaml  # noqa: WPS433
+        from _paths import META_DIR  # noqa: WPS433
+        stored = yaml.safe_load(
+            (Path(META_DIR) / "audit-baselines.yaml").read_text(encoding="utf-8"))
+        stamp = parse_naive_iso((stored.get(METRIC_KEY) or {}).get("last_recorded"))
+        return None if stamp is None else (now - stamp).total_seconds() / 3600.0
+    except Exception:  # noqa: BLE001 — no readable reading means measure, never skip
+        return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dry-run", action="store_true",
                     help="Compute and report without touching the baseline file")
     ap.add_argument("--json", action="store_true", help="Emit the full census as JSON")
     ap.add_argument("--threshold-days", type=float, default=DEFAULT_THRESHOLD_DAYS)
+    ap.add_argument("--if-older-than-hours", type=float, default=None, metavar="H",
+                    help="Measure only when the last recorded %s reading is H hours old or "
+                         "older, or unreadable or dated in the future; otherwise print one "
+                         "FRESH line and exit 0 before any census. The cadence gate of "
+                         "stalled-goal-ratchet-tick.sh" % METRIC_KEY)
     args = ap.parse_args(argv)
 
     hard_gate = str(__import__("os").environ.get(
         "VERIFY_LEARNING_DRIFT_HARD_GATE", "")).strip() == "1"
+
+    if args.if_older_than_hours is not None:
+        age = _hours_since_last_reading(dt.datetime.now())
+        if age is not None and 0 <= age < args.if_older_than_hours:
+            print("FRESH: the last %s reading is %.1fh old (< %gh); nothing measured"
+                  % (METRIC_KEY, age, args.if_older_than_hours),
+                  file=sys.stderr if args.json else sys.stdout)
+            return 0
 
     goals = _load_population()
     blocked = _blocked_ids()

@@ -187,7 +187,9 @@ Every producer of 4 in this tree, written down where the next diagnosis will loo
 that several paths share loses its meaning for the next reader): `worker_ref_drain.py` `main()` (an
 exception after argument parsing: a traceback and `drain FAULT: <ExceptionType>`),
 `_DrainParser.error()` (`drain FAULT: UsageError`), and `worker-ref-consume.sh` (`--landed` without
-`--plan`: `REFUSED`; `--landed` or `--drain` with `worker_ref_drain.py` missing: `FAULT`). The log line
+`--plan`: `REFUSED`; `--landed` or `--drain` with `worker_ref_drain.py` missing: `FAULT`; `--drain --merge
+--plan` (g-306-634) with no `--drain` or `--plan`, or on a call that names another mode: `REFUSED`, with a plan
+that cannot be read: `drain merge REFUSED`, with `worker_ref_drain.py` missing: `FAULT`). The log line
 tells them apart, because the code does not. The producers on the carrier refs (units b and c) join this
 list when they reach main; unit (f3) owns that.
 

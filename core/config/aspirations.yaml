@@ -423,8 +423,9 @@ signal_liveness:
 #                dependency-cycle-check (0.5b.16),
 #                hypothesis-terminal-goal-check (0.5b.17),
 #                locus-sweep (0.5b.18).
-#                All are themselves cadence-gated, so dropping them in tight
-#                zones is safe.
+#                A tight-zone drop only DEFERS the *-cadence rituals (they re-fire on
+#                the next fresh pass). The battery's own lanes ask --zone-exempt
+#                () and are not dropped by the zone.
 #                NON-EXHAUSTIVE — this list is a REFLECTION of sweep_tier() in
 #                core/scripts/aspirations-precheck-budget-meter.sh, which is the
 #                single source of truth and wins on any disagreement. It has
@@ -446,7 +447,7 @@ precheck:
   zone_drop_rules:
     fresh: []                  # run all
     normal: []                 # run all (under autocompact 50%)
-    tight: [deferrable]        # drop deferrable sweeps in tight zone
+    tight: [deferrable]        # drop deferrable sweeps in tight zone, unless the check passes --zone-exempt
   drop_log: precheck-drops.jsonl  # appended under <agent>/session/
   # `precheck-end` summary schema. sweeps_ran/sweeps_dropped count PERMISSION
   # DECISIONS (a lane that asked the meter); sweeps_executed/tail_executed count

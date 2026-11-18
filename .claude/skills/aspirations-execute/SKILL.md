@@ -34,11 +34,11 @@ stops to ask "should I push?" or "what next?". Phase 4.2 domain steps handle
 push/deploy; the loop handles selection.
 
 For significant judgment calls (architecture choices, deploy strategy,
-trade-offs), pick the safer/simpler option when unsure, then log one
-`pq-NNN` question goal (`pending-questions-add.sh`) framing it as
-"I decided {X} because {Y} — override if you disagree" with
-`--default-action "Already executed: {what}"`. User
-reviews retroactively via `/respond` or session recap. Continue immediately.
+trade-offs), pick the safer/simpler option when unsure, then log it on the
+decisions board, never as a goal naming the user (`.claude/rules/self.md`):
+`echo "I decided {X} because {Y} — override if you disagree" | bash
+core/scripts/board-post.sh --channel decisions --type decision --tags {goal}`.
+Continue immediately.
 
 ---
 

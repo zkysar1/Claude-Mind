@@ -62,13 +62,81 @@ ends during the wait, so nothing registers and the stop hook is never asked.
 
 `interruptible-sleep.sh` coalesces wakes inside `WAKE_DEBOUNCE_SECONDS` (default: half the
 sleep), and a coalesced wake is DROPPED, not delayed: the signal file is consumed and the sleep
-runs on (guard-6649). On a 500 s wait that would hold an urgent message for up to eight minutes.
-The default exists for partner fan-out on fleet boxes (g-001-229/230), and a game character's
-world has no partners posting into it, so the caller turns it off, as the script invites
-callers to. The script's default is unchanged.
+runs on (guard-6649). On a 500 s wait that would hold an urgent message for up to eight minutes,
+and two perceptions that land close together would be merged into one wake. The default exists
+for partner fan-out on fleet boxes (g-001-229/230). A character waits for perceptions and each
+must arrive, so the caller turns the debounce off, as the script invites callers to. The fan-out
+the default was built for is handled by signal class instead (the next section), which drops by
+what a signal is and never by when it came. The script's default is unchanged.
 
 guard-4540 warns that interruptible-sleep consumes one-shot wake signals. That is the point
 here: this wait IS the Mind's only loop's idle wait, the consumer those signals exist for.
+
+## Why only the world wakes it
+
+With the debounce off, every wake signal breaks the sleep. The script sorts them into two
+classes: blocker-class (`blocker-cleared`, `pq-resolved`, `email-received`,
+`perception-received`) and informational (`board-activity`, `goal-claim-released`). The two
+informational signals are written into an agent's session directory by `touch_peer_signals` on
+every board post and every claim release of a partner. In a Mind directory that only its own
+character writes to, none arrive. In one that other agents write to (a desktop test, or several
+characters on one world queue) each one ends the wait and costs the Mind a model turn for news it
+cannot use: the skill never sends the Mind to the board, and the loop reads its queue again at the
+end of every wait, so a released claim costs at worst the rest of the wait in progress (at most
+500 s) before its goal is picked. The first review of the loop (finding 5 of the fresh-eyes
+review of PR #12, g-384-14) called the "no partners posting" premise stated and unchecked. It is
+no longer a premise: the loop does not depend on who else writes to the directory.
+
+`WAKE_BLOCKER_ONLY=1` is the fix the review suggested, an environment flag that keeps informational
+signals from waking this one caller. The files are still consumed, as the script's existing
+demotion consumes them. Three alternatives were read against the code and set aside. Restoring the
+debounce is not the fix: it drops the wake it coalesces (guard-6649), so it would lose perceptions
+to save board posts. `QUIESCENCE_SLEEP=1` demotes the same two signals, but it also registers the
+sleep as a background job and writes the idle-sleep marker, and that registration is what lets the
+stop hook allow a turn that ENDS on a sleep; no turn ends in this wait ("Why the wait runs inside
+the call"), so nothing here should register. A new signal file for the purpose would be a change in
+three places (guard-374: `VALID_SIGNALS`, the session manifest, the consuming script), where a flag
+in the call's environment touches the script and its one caller.
+
+What still wakes the wait: a stop signal, which the poll checks first, and the four blocker-class
+signals, `perception-received` among them. A perception is how the world reaches a character
+(`.claude/rules/perception-reaction.md`), so the wait is the world's to break and nobody else's.
+The cost is carried openly: a partner who needs to reach a character through the board will not
+wake it. It can send a perception, or file a goal, which the loop reads at the end of the wait in
+progress.
+
+## Why a wake counts from the call's start
+
+`interruptible-sleep.sh` reads the clock for `SLEEP_START` after its own start-up, and consumes
+without waking any signal file stamped before that second: a file older than the sleep was
+delivered before it, with the previous tool result, and waking on it again would answer news
+already handled. That is the right rule for a caller whose first act is to start the script. This
+caller's is not: `character-next.sh` starts python, which reads the queues, which starts bash,
+which sources `_paths.sh`, and only then reaches the sleep. A perception that lands in that gap is
+stamped before `SLEEP_START`, so the script deletes it and sleeps on, and the character waits up to
+500 s for a message already delivered. The review's finding 4 put the gap at about a second on
+Linux and several seconds on Windows, by reading. This unit reproduced the mechanism and not the
+width: a perception written in the gap before a 3 s sleep returned rc 0 after the whole 3 s, with
+the file consumed. It is guard-4540's hazard, a signal swallowed by a consumer, inside this loop's
+own use of the script.
+
+The fix gives the script the caller's own clock. `character-next.sh` takes the second the call began
+as its very first act (before the `source` lines, which are slow on Windows) and exports it as
+`CHARACTER_CALL_START`; `wait()` passes it on as `SLEEP_STALE_BEFORE`. A file stamped at or after
+that second wakes the sleep, and one stamped before it is stale as before. With the variable unset
+the threshold is `SLEEP_START` and every other caller behaves as it did. A direct run of the python
+file has no wrapper, so the wait's own start stands in, and a value that is not a number is an
+`error` row, since a guessed threshold would silently eat or invent wakes. The alternative the
+review named, a pre-check that consumes the file before the sleep, would fire on perceptions
+already delivered with the previous tool result, the failure the stale test exists to prevent.
+
+One limit stays, and it is a premise about the harness that this repo cannot check. A file stamped
+before the call began is taken to have been delivered with the previous tool result, which holds
+when the harness hands a perception to the model with the next tool result. A perception that
+lands while the Mind is thinking between two calls is therefore treated as delivered; if the
+harness holds it instead, this loop does not hear it until another arrives. Both clocks count whole
+seconds, so a file stamped in the call's first second counts as live: that edge costs at worst one
+`woke` with nothing new, and a lost wake costs more.
 
 ## Why done is complete-by and failed is deferred_until
 
@@ -114,6 +182,52 @@ so it is written as its escape, which a JSON reader reads back as the same value
 text is read by the Mind, not parsed, and keeps the six characters). A queue is split at "\n" only, because
 `splitlines()` also splits at U+2028 and U+0085, which a writer that keeps non-ASCII text raw can
 leave inside a value.
+
+## Why the premises are named, and which are checked
+
+The first review of the loop (finding 5 of the fresh-eyes review of PR #12, g-384-14; a second
+reviewer found the same) said its premises were stated but not checked: one runner, the local
+storage backend, no partners posting. The three differ in what a check can read, so they got
+different answers. The convention's section 8 ("Premises") holds the table; this is the why.
+
+The backend is checked. The loop reads the queue files itself, so under a remote backend, where the
+local tree is a read-through cache that can lag the store, it would read a stale copy and say
+nothing: the confident-zero shape `verify-before-assuming.md` rule 4 names, and the reason "Why
+reads are strict" exists. One call answers it. `storage_backend.get_backend()` is the resolver
+every other consumer uses, so the check asks which backend this process WILL use, not what one
+environment variable says: a raw read of `STORAGE_BACKEND` is wrong on a box that takes its backend
+from the registry, where the variable is not exported (the docstring of `_gate_log._spool_active`
+records the same trap). Anything but the local backend is an `error` row that names the backend and
+the convention's section. A backend the resolver cannot make is the `error` row of its exception,
+like any exception in the call. The check runs on every call, because each call is its own process
+and the loop has no start of its own to hang a check on, and it runs after the stop check so that a
+Mind on the wrong backend can still be stopped. The first context (`--first`) reads the same
+files, so under a wrong backend its goals section carries the same sentence in place of a list, in
+the idiom it already uses for goals it cannot read.
+
+The one-runner premise is not checked, on purpose. `/start` is the loop's one entry (section 2 of
+the convention) and it carries the fleet's one-runner rule: a second `/start` of a running agent
+finds the heartbeat the Bash hook ticks (`bash-agent-inject.py`, `_maybe_tick_heartbeat`) and joins
+as a worker Body (`Skill(worker-loop)`), not as a second character loop. That was established by
+reading `/start` and the hook; no second `/start` was run. A second loop needs a second Mind
+started for the same character without that rule, which the vessel would be the one to do. A check
+inside the loop would have nothing to read: the loop holds no runner identity, writes no heartbeat
+of its own and takes no lock, and its one reference to a claim, in the picker, reads another
+agent's. Making one means a lease, with an id, a lifetime and a recovery for a lease its holder
+left behind, which is the state machine the owner's direction for this loop rules out ("low
+cognitive load, no implicit state machines"). The two ways to be wrong are not equal either. A
+lease that goes stale stops a character from acting, an `error` row a minute for ever. A second
+runner repeats work, and the diary shows it as two lines for one goal. The other route in the
+finding, a claim per goal through the daemon, changes what the loop is: it claims nothing by design
+(section 3, "Which goals"), and a claim has to be released when a run ends badly, or it holds the
+goal until it lapses (4 h on the world queue, never on the agent queue). What would change this
+decision: two lines for one goal inside one interval in a character's diary, or the vessel asking
+for a refusal at its own start, which is where it knows it started two.
+
+The third premise is handled by what it changes. Partner traffic in the directory no longer wakes
+the loop ("Why only the world wakes it"). A goal that names no one is still picked by every loop
+that reads the queue, and the loop claims nothing, so two characters on one queue run it twice;
+the convention says to route such a goal to one character in `participants`.
 
 ## Why the fleet's seed aspirations are skipped, by id and title
 
@@ -237,8 +351,12 @@ stamps `lastAchievedAt` at complete-by; `aspirations.py`, 12; none zone-aware), 
 only where the posture already holds, and wrong exactly where it does not, since there the
 writers stamp local time. One clock keeps every comparison inside one zone, which is what the
 posture exists for. The daemon is a long-lived process, so its zone is the one it started with:
-the picker and the stamps agree while both processes carry TZ=UTC. A box that breaks the posture
-breaks the fleet's selector the same way, and is fixed at the box (TZ=UTC), not here.
+the picker and the stamps agree while both processes carry TZ=UTC. The picker's process carries it
+from its wrapper (`character-next.sh` and `character-record.sh` export it; "Why the wrappers set
+their own environment"), because a Claude Code session gets the pin from `.claude/settings.json`
+and another harness does not. The daemon is still pinned where it starts: a box that starts it
+outside the posture breaks the fleet's selector the same way, and is fixed at the box (TZ=UTC),
+not here.
 
 For the same reason a stamp written with a numeric offset is converted to the process's zone, the
 zone `datetime.now()` reads, never to UTC: then it agrees with the naive stamps whatever that zone
@@ -248,12 +366,165 @@ time is read as written. Under the posture that is the same instant; on a box th
 posture it is off by the box's offset, as every naive stamp there is. Converting it would change
 the wake timers too, which this goal does not touch.
 
+## Why the wrappers set their own environment
+
+A Claude Code session pins `TZ=UTC`, `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1` in
+`.claude/settings.json`, and the wrappers were written inside one without saying that they lean on
+it. In a harness that pins none of it (the review probed a Windows desktop; the vessel's Linux was
+not affected) three things go wrong. They are the review's finding 3, and this unit measured the
+first two on Linux with the settings taken away:
+
+- Output. Python prints in the platform's code page. A goal title holding U+1F44D raised
+  `UnicodeEncodeError` (`'charmap'` under a cp1252 console, `'ascii'` under an ASCII locale), the
+  call printed an `error` row for it, and the next call did the same: one such title starves the
+  queue.
+- The clock. `_now()` is `datetime.now()`, which reads local time when `TZ` is unset, so every due
+  time is skewed by the zone's offset against stamps made on the UTC posture. Under a New York zone
+  a due goal read as `wait`, and a 299 s wait read as 500 s.
+- Arguments. On Git Bash an argument that starts with `/` is rewritten as a path before a native
+  program sees it, so the record's one free-text argument, the note, reaches the write changed.
+  `_platform.sh` turns that off (`MSYS_NO_PATHCONV=1`) and sets UTF-8 stdio, which is what guard-161
+  already asks of every wrapper that hands paths to python3.
+
+Both wrappers now source `_paths.sh` and then `_platform.sh`, and export `TZ=UTC`. `_now()` is left
+alone: its docstring explains that it matches the daemon's `datetime.now()` stamps on purpose, so
+the fix pins the zone the clock reads and not the clock. The pin is in the wrapper because an
+in-process pin, `time.tzset()`, exists only on Unix. `character-next.sh` also takes the call's start
+second before it sources anything ("Why a wake counts from the call's start"). `record()` passes
+`encoding="utf-8", errors="replace"` to both of its runs: `text=True` alone decodes the wrappers'
+UTF-8 output with the platform's code page, and the output is only ever read as an error message,
+so a byte that is no text must never fail a record whose write already landed. The two runs are two
+decode sites, and each is pinned by its own test: a mutation of the write's site alone turns
+exactly the two write tests red, and one of the diary's site alone turns exactly the diary test red.
+
+What was not measured is the Git Bash rewrite itself. The tests run the wrappers under a simulated
+MSYS shell (a fake `cygpath` and a fake `python3` that report what the wrapper hands over when
+`MSYSTEM` is set), which pins what the wrapper does and not what Git Bash does with it. The review
+asked for the record path to be run once on Windows after the change, because rb-1131 records
+`MSYS_NO_PATHCONV=1` breaking a nested `bash` call. That failure's shape is a `bash` call inside a
+`$(...)` subshell with a Windows-form path. The record path has no such subshell: python starts bash
+through `bash_cmd`. And 31 other wrappers already source `_platform.sh` and run a python file that
+builds nested bash calls with `bash_cmd`, `execution-diary.sh`, the record's own second write,
+among them. That makes the Windows run a confirmation of a shape the fleet already runs, not a new
+shape. No Windows host was available to this unit, so the run has not happened: it is the one open
+leg of g-374-2370.
+
 ## Why the record never guesses a queue
 
 A goal id is unique within a queue, not across the world and agent queues: a goal's `source`
 names its queue (rb-12833). Taking the first match would close the world goal when the agent
 goal was the one run. character-next.sh prints each goal's source, the record takes it as
 `--source`, and without it an id found in both queues is refused, not guessed.
+
+## Why a goal is offered only while the daemon answers
+
+The picker reads the queue files directly (the vessel runs `STORAGE_BACKEND=local`), while both of
+the record's writes, `done` and the 30-minute backoff of `failed`, go through daemon wrappers. With
+the daemon unreachable both writes fail, nothing marks the goal as run or as backed off, and the
+next call hands the same goal out again at once, so its act in the world repeats on every call.
+That is the shape of rb-8935: the write that would make the retry wait is the write being refused.
+So the call checks the daemon before it offers a goal, and answers with the `error` row, after its
+60 s pause, when the daemon does not answer.
+
+The check is `mind-api-start.sh`, not a probe that only looks (`rt_is_up`, a 1 s check that spawns
+nothing). `mind-api-start.sh` is the script every wrapper runs on its first refusal: with the daemon
+up and its write path not wedged it exits 0 at once, and with the daemon down it starts it,
+detached, and waits up to 10 s for it to answer. A probe that only looks would turn one daemon
+crash into a permanent error loop, because this profile runs no wrapper that would ever start the
+daemon again: the Mind would sit in `error` rows until a person noticed. With the starter, the call
+that finds the daemon down starts it, and the error row costs at most one pause. The 15 s cap
+leaves room for that 10 s start; a script killed at the cap leaves the detached daemon coming up,
+and the next call asks again.
+
+What it does not cover, said here so nobody reads it as more. A daemon that answers but rejects the
+write still lets the goal be offered again at once, and an act whose record came back unconfirmed
+(exit 5, below) can be offered again once the goal reads as due. A ledger of acts in flight would
+close both and would be the implicit state machine this profile avoids; the Mind is told in one
+paragraph what to do instead: never repeat the act, never run the record again.
+
+## Why the record names four states and never says "not written" without seeing it
+
+The first design read the exit code of the record as: exit 1 with no JSON line means nothing was
+written, exit 1 with `diary: false` means the goal landed. That reading of a non-zero exit is
+unsafe. `aspirations-complete-by.sh` sends its write through `rt_call`, which never sends a write
+twice and reports a request that got no reply as "WRITE OUTCOME UNKNOWN", an exit 1 from the
+wrapper though the daemon may have made the write. The daemon itself can answer an error for a
+write that landed (`complete_not_persisted`: g-115-8502 measured six 500s while every write
+landed). A non-zero exit from the write script proves only that it did not report success.
+
+So the record separates what it saw. It sent nothing: every check that precedes the send, so the
+goal is certainly not written (`not-sent`, exit 3). It sent and the write script did not succeed or
+did not end (`unknown`, exit 5), which is never reported as "not written" (rb-11633: re-send only
+what provably did not apply; guard-7374: a timed-out write can still land later, so an empty
+read-back soon after is not proof either). Or the write succeeded and only the diary line failed
+(`diary-missing`, exit 4), the one state where the goal is known to be written.
+
+The Mind's rule is one paragraph because the three states do not call for different acts: after any
+non-zero exit it does not repeat the act and does not run the record again; it runs
+character-next.sh, which reads the goal as the store now holds it. The case a retry tempts is the
+case it costs: a `done` sent twice on a recurring goal advances `lastAchievedAt` and
+`achievedCount` twice and resets the cadence, which the daemon's own comment calls actively
+harmful. The codes are dedicated (3, 4, 5) so a caller can tell each from a crash (1, a traceback)
+and from argparse's usage error (2): a code a malfunction can also produce would make "nothing
+sent" indistinguishable from a fault (guard-5430). The JSON line says the state in words, for the
+reader who does not remember the numbers. A note that `bash_cmd` refuses (Windows) no longer fails
+the record, which would repeat on every attempt: the write goes without `--key-finding` and the note
+stays in the diary line.
+
+## Why every script the loop runs is bounded, with files and not pipes
+
+A hung script ends the call only if something ends it. The record and the diary line had no timeout,
+so a daemon that stopped answering in the middle of a write held the Mind's call until the harness
+killed it, and the Mind could not tell what had landed. Each script now has a cap: 15 s for the daemon
+check, 75 s for the goal write, 10 s for the diary line. The write's cap is derived, not chosen: the
+write runs with `RT_CURL_TIMEOUT` cut to 45 s from the framework's 90 s, so a request that gets no
+reply ends the wrapper itself (reported as unknown, never resent), and the cap is that window plus
+30 s of headroom, so it never kills a request still inside its own window and only catches a wrapper
+that hangs (guard-918: a fixed short cap raises mid-request, crashes the caller and drops the write
+silently). The sums fit the calls: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s
+call, and `record` 75 + 10 = 85 s inside the Mind's default 120 s.
+
+The scripts run with temp files for stdin and output, never pipes. `subprocess.run(timeout=)` kills
+the child at the cap and then waits for the pipes to close; an orphaned grandchild that inherited a
+pipe keeps it open, and on Windows that wait never ends, so a timeout over a pipe fires on some
+boxes and not on others (rb-101179, guard-4375). A temp file has no reader to wait for. The same
+reasoning keeps the wait's own output on DEVNULL.
+
+## Why the wrapper prints the error row, and the loop writes its own diary line
+
+`decide()` catches what `_decide()` raises, but a failure before it (an import error, no `python3`, a
+path the shell wrote in a form `python.exe` cannot open) ended in a traceback and no `next`. The skill
+had no row for that, and a Mind that reads a traceback runs the command again at once: the spin the
+60 s pause exists to prevent. Python cannot be relied on to print the row, so `character-next.sh` is
+not an `exec`. It runs python and passes through any decision row python printed, because python's own
+error rows have already paused and written their diary line and the wrapper adds neither. When no row
+comes back it pauses, writes the diary line and prints the row itself. The test is the row's presence,
+not the exit code: python's error rows exit 1 and still pass through, while the first context, which is
+text, is proven by exit 0. `set -e` is off for the same reason: a failing `source` or a missing
+interpreter must reach the handler, not abort before it.
+
+The diary line used to be the Mind's job: the skill had it run an `echo` of JSON around the error text.
+The loop's own error text carries an apostrophe ("queue's directory") and, on Windows, paths with
+backslashes, so the single-quoted shell string or the JSON broke on exactly the errors the line was
+meant to keep, and the one error trail this profile has was lost in its common cases. The loop now
+writes the line itself, in code, handing the JSON to the diary script on stdin, so no quoting is
+composed by a model. The Mind's row for `error` shrinks to "run next again". The skill's perception
+template has the same shape, a single-quoted echo around the Mind's own text; it is left as written
+here because it is the Mind's text and not the loop's, and the fragility is recorded for follow-up.
+
+## Why an interval too large for a date reads as never due
+
+`_add_hours(last, interval)` returns None when the sum has no date: 7e7 h is about 8,000 years, past
+the year 9999, and 1e9 h and infinity are larger. The picker read that None as "or now", so the goal
+was due on every call, and after each record it was due again and ran back to back. The fleet's
+selector reads the same goal the other way: `hours_since(lastAchievedAt) < interval` is true for any
+real age, so it holds the goal for good. The picker now returns never due for an overflowing sum,
+the selector's reading and the safe one for a loop whose act is in the world: a mistyped interval
+costs a goal that waits, not one that fires every second. Two alternatives were turned down. Refusing
+non-finite and over-100-year intervals when the interval is read needs a message channel the picker
+does not have for one record (its rule is that one bad record costs one record), and clamping would
+invent an interval nobody wrote. An interval of 876,000 h, just under a century, still schedules as
+it did.
 
 ## Why body_skill and urgent_kinds come from profile.yaml
 
@@ -313,7 +584,16 @@ The fleet has the same gap with a queue of time-gated goals, so one goal owns bo
 - guard-3626, guard-4876 — update-goal replaces the field it writes
 - rb-13052 — naming the tool, the exact path and "once" yields the aspire
 - rb-12833 — a goal's `source` is its queue
-- rb-101179 — a timed-out subprocess holding a pipe can hang on Windows
+- rb-101179, guard-4375 — a timed-out subprocess holding a pipe can hang on Windows; a captured
+  pipe makes the timeout decorative there
+- rb-8935 — a retry-preserving write order loops when the preserved step is the one refused (a
+  goal the record cannot back off is offered again at once)
+- rb-11633, guard-7374, g-115-8129 — re-send only what provably did not apply; a timed-out write
+  can still land later
+- g-115-8502 — `complete_not_persisted`: a completion that landed and answered an error, and a
+  recurring goal's counts advance again on each resend
+- guard-918 — a write's wall-clock cap is its request window plus headroom, never a short fixed cap
+- guard-5430 — an intended failure gets a dedicated exit code, since 1 is a crash and 2 is usage
 - g-115-9350 — the loop-exhaustion fence reads waiting as a stall (fleet and character)
 - g-115-3150 — a past deferred_until must not clear a defer_reason (the fleet's rule, copied)
 - guard-5957 — a hold nothing clears is a permanent wedge
@@ -321,4 +601,8 @@ The fleet has the same gap with a queue of time-gated goals, so one goal owns bo
   whatever its age, and reports a dependency ring without breaking it
 - rb-12192 — a claim's age is not its holder's pulse
 - rb-11405 — a parity claim covers the inputs, not only the rule
+- guard-374 — a new signal file under the session directory is a change in three places
+- guard-161 — a wrapper that hands paths to python3 sources `_platform.sh`
+- rb-1131 — `MSYS_NO_PATHCONV=1` and a nested `bash` call in a `$(...)` subshell
+- g-374-2370 — the fix of findings 3, 4 and 5 of the fresh-eyes review of PR #12
 - `.claude/skills/character-loop/SKILL.md` — the loop as the Mind reads it

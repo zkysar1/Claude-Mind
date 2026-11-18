@@ -1028,6 +1028,38 @@ def _load_manifest_strict() -> dict:
     return m
 
 
+# : the backend read path asks "is this key's baseline already the
+# entry I would stamp?" once per file read, and a cold process reads thousands
+# of files (a selector's tree walk: 2,428 nodes). Answering with
+# _load_manifest_strict() re-parsed the whole file each time (1.9 s for 184,281
+# entries at load 64) and the stamp that followed re-saved it, so one walk took
+# 45 minutes. The parse is memoized on the file's identity instead. Every save
+# replaces the file (_write_runtime_file), so any writer changes the identity
+# and the next peek re-reads. The cached dict is read-only.
+_MANIFEST_PEEK = None  # (identity, parsed manifest)
+
+
+def _manifest_peek(rel):
+    """The manifest entry for `rel` (None when absent), read-only: a copy of a
+    dict entry, so a caller cannot edit the cache. Raises what
+    _load_manifest_strict raises, and FileNotFoundError when the manifest is
+    absent, so the caller can tell "unknown" from "no entry".
+
+    The stat comes BEFORE the read: a save between the two leaves a newer parse
+    under an older identity, which the next peek re-reads; the reverse order
+    could keep an older parse under a newer identity and serve it as current."""
+    global _MANIFEST_PEEK
+    p = _manifest_path()
+    st = p.stat()
+    ident = (str(p), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    cached = _MANIFEST_PEEK
+    if cached is None or cached[0] != ident:
+        cached = (ident, _load_manifest_strict())
+        _MANIFEST_PEEK = cached
+    entry = cached[1].get(rel)
+    return dict(entry) if isinstance(entry, dict) else entry
+
+
 def _merge_manifest_changes(cur: dict, base: dict, new: dict) -> dict:
     """`cur` (the manifest on disk now) with one writer's changes applied. The
     writer loaded `base` and holds `new`; the keys where they differ are its

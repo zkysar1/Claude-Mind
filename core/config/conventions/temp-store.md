@@ -158,8 +158,10 @@ process holds it; ARCHIVED first when a durable store names it, it holds a git
 checkout with uncommitted or unpushed work, or the citation scan could not be
 verified; otherwise removed. Nothing is removed in place: `--apply` moves each
 entry into `core/logs/scratch-graveyard/<run>/` (kept 7 days), copies archived
-entries into `temp/scratch-archive-<run>/` behind a `RECEIPT.md` written first,
-reads every file back by sha256, and records each move in
+entries into `temp/scratch-archive-<run>/` behind a `RECEIPT.md` written first
+(regenerable dependency trees, meaning node_modules, `.next` and virtualenvs, are
+moved but not copied, and the RECEIPT lists them; g-115-14860), reads every file
+back by sha256, and records each move in
 `temp/.temp-decisions.jsonl` (lane `scratch`). The lane is a dry run while the
 box is in shadow. It deletes only where `housekeeping_tick.shadow` is false or the
 box-local `core/logs/housekeeping-armed.json` arms lane S for that agent. Only the

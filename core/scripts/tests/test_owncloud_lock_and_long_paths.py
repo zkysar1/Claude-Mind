@@ -172,7 +172,7 @@ def hold(monkeypatch):
     it while a scheduled job holds the file open for appending."""
     import owncloud_backend as ob
 
-    def locked(local, body):
+    def locked(local, body, **kw):
         raise PermissionError(13, "Access is denied (held by an appender)")
     return lambda: monkeypatch.setattr(ob, "_atomic_write_local", locked)
 

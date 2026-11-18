@@ -12,6 +12,7 @@ agent-provisionable capability matches).
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,7 +25,8 @@ import pytest
 # ---------------------------------------------------------------------------
 
 def _post(port: int, path: str, query: dict, body: bytes,
-          *, agent: str = "alpha", headers: dict | None = None):
+          *, agent: str = "alpha", headers: dict | None = None,
+          timeout: float = 5):
     qs = urllib.parse.urlencode(query)
     url = f"http://127.0.0.1:{port}{path}?{qs}" if qs else f"http://127.0.0.1:{port}{path}"
     req = urllib.request.Request(url, data=body, method="POST")
@@ -34,7 +36,7 @@ def _post(port: int, path: str, query: dict, body: bytes,
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8")
@@ -310,6 +312,47 @@ def test_uncommitted_work_override_header_forwarded(running_daemon,
     )
     assert code == 200
     assert captured.get("override") == "partner mid-flight"
+
+
+def test_a_refusal_on_a_slow_scan_reaches_the_caller_inside_its_ceiling(
+        running_daemon, aspirations_write_module, monkeypatch, tmp_path):
+    """: the cross-repo scan ran past the client's 90 s ceiling, so
+    the caller read "WRITE OUTCOME UNKNOWN" and the daemon's 400 went to a closed
+    socket (BrokenPipe in the access log). Through the REAL gate and refusal
+    builder, with the ceiling scaled down: 40 checkouts at 0.3 s is a 12 s scan
+    against a 6 s client, and the budget is moved to 1 s. The refusal must
+    arrive inside the ceiling and say the census was cut short. With the bound
+    removed this request times out in the client, which is the UNKNOWN."""
+    import importlib
+    uw = importlib.import_module(
+        aspirations_write_module._uncommitted_work_eval.__module__)
+    _, port = running_daemon
+    _seed_goal(port)
+    roots = [tmp_path / f"product-{i:02d}" for i in range(40)]
+
+    def _probe(repo, fresh_hours, goal_id="", world_dir=None, *a, **kw):
+        time.sleep(0.3)
+        return {"repo": str(repo), "default_ref": "refs/remotes/origin/main",
+                "dirty_tracked": ["app.py"] if repo == roots[0] else [],
+                "stale_dirty_tracked": [],
+                "stranded_commits": [], "stale_stranded_commits": ["a" * 40],
+                "unattributed_unmerged": [], "content_free_stranded_commits": [],
+                "landed_stranded_commits": [], "landed_via": {},
+                "refspec_complete": True}
+
+    monkeypatch.setattr(uw, "_delivery_repo_roots", lambda world_dir: roots)
+    monkeypatch.setattr(uw, "_check_one_repo", _probe)
+    monkeypatch.setattr(uw, "SCAN_BUDGET_S", 1.0)
+
+    t0 = time.monotonic()
+    code, body = _update_goal(port, "g-001-50", "status", "completed", timeout=6)
+    elapsed = time.monotonic() - t0
+    assert code == 400, body
+    assert elapsed < 6, f"the refusal took {elapsed:.1f}s against a 6 s ceiling"
+    err = json.loads(body)
+    assert err["error"] == "uncommitted_work_blocked"
+    assert "stopped at its 1.0s budget" in err["verdict"], err["verdict"]
+    assert err["blocking"]["dirty_tracked"] == {str(roots[0]): ["app.py"]}
 
 
 # ---------------------------------------------------------------------------

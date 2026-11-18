@@ -21,8 +21,15 @@ not a patch. Exit 0 unless --strict.
 
   py -3 core/scripts/displaced-id-audit.py [--json] [--strict] [--all]
 
---all    also list the low-harm classes (reworded twins, dangling)
+--all    also list the low-harm classes (reworded twins, dangling, evicted)
 --strict exit 1 when any UNRELATED-class stale citation exists
+
+CLASSES. NEAR-TWIN / UNRELATED: a text-bearing record sits at the old id.
+DANGLING: nothing sits there and nothing explains why. EVICTED (g-115-14980): the
+old id is a goal id an aspiration evicted after it completed or was skipped
+(aspirations-evict-completed keeps only the id), the normal end of a winner. It
+can only grow, so it is counted apart and never read as a defect: the deferrable
+lane's DANGLING rule does not fire on it.
 """
 from __future__ import annotations
 
@@ -39,6 +46,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 # hardcoding one filename per channel -- a citation audit that misses a segment
 # under-reports, and an under-report here reads exactly like a clean audit.
 from _board_paths import channel_paths
+# : the census of goal ids an aspiration evicted (archived_census.
+# evicted_ids), read through its one canonical reader, never re-parsed here.
+from _goal_census import all_evicted_ids
 
 TEXT_KEYS = ("rule", "title", "content", "text", "summary", "description",
              "failure_lesson", "name")
@@ -314,9 +324,13 @@ def _determine(r, occ_rec):
             "counterexample shape".format(new_created, old_created))
 
 
-def collect(world, meta, agents=None):
+def collect(world, meta, agents=None, evicted=None):
     """-> (pairs, occupancy, occupant_meta, stats). Streams; never loads a
     store whole.
+
+    `evicted` (g-115-14980), when a set is passed, is filled IN PLACE with every
+    goal id any scanned aspiration lists in archived_census.evicted_ids, so the
+    4-tuple callers unpack is unchanged.
 
     `occupant_meta` (g-115-8934) maps an id to the FIRST text-bearing record's
     {"df": displaced_from-or-None, "created": stamp-or-None} -- the same
@@ -356,6 +370,8 @@ def collect(world, meta, agents=None):
                 continue
             for rec in _iter_records(p):
                 n_rec += 1
+                if evicted is not None:
+                    evicted.update(all_evicted_ids(rec))
                 rid = rec.get("id")
                 if isinstance(rid, str):
                     snip = _snippet(rec)
@@ -383,6 +399,18 @@ def collect(world, meta, agents=None):
                                   # the moved record's own stamp (condition B
                                   # compares it against the old id's record)
                                   "new_created": _created(rec)})
+    # : one displacement is one event. The same displaced record can sit
+    # in a store AND its archive (a live aspiration row and the archive copy of the
+    # same aspiration), which read as two events and doubled the citations they
+    # sum (15 events = 10 pairs). Key on (old, new) and keep the LIVE copy.
+    uniq = {}
+    for pr in pairs:
+        key = (pr["old"], pr["new"])
+        cur = uniq.get(key)
+        if cur is None or (cur["store"].endswith("-archive.jsonl")
+                           and not pr["store"].endswith("-archive.jsonl")):
+            uniq[key] = pr
+    pairs = list(uniq.values())
     for r in pairs:
         r["clone_check"], r["clone_check_reason"] = _determine(r, occ_meta)
     return pairs, occ, occ_meta, {"records": n_rec, "bytes": n_byte}
@@ -475,7 +503,8 @@ def main() -> int:
     a = ap.parse_args()
 
     world, meta, repo, agents = _roots()
-    pairs, occ, _occ_meta, stats = collect(world, meta, agents)
+    evicted = set()
+    pairs, occ, _occ_meta, stats = collect(world, meta, agents, evicted=evicted)
 
     claims = Counter(p["old"] for p in pairs)
     sentinels = {o for o, n in claims.items() if n >= SENTINEL_MIN_CLAIMS}
@@ -485,7 +514,10 @@ def main() -> int:
         now = occ.get(r["old"])
         r["now_at_old_id"] = now or ""
         if now is None:
-            r["cls"] = "DANGLING"
+            # Nothing sits at the old id. An id an aspiration evicted is the normal
+            # end of a completed or skipped winner (): EVICTED, benign.
+            # DANGLING is what nothing explains.
+            r["cls"] = "EVICTED" if r["old"] in evicted else "DANGLING"
         elif _sim(r["moved"], now) >= UNRELATED_SIM:
             r["cls"] = "NEAR-TWIN"
         else:
@@ -591,7 +623,7 @@ def main() -> int:
     # the all-class total). The TEXT headline below is UNRELATED-only and
     # equals citations_by_cls["UNRELATED"] by construction.
     citations_by_cls = {c: sum(r["citations"] for r in real if r["cls"] == c)
-                        for c in ("UNRELATED", "NEAR-TWIN", "DANGLING")}
+                        for c in ("UNRELATED", "NEAR-TWIN", "DANGLING", "EVICTED")}
     citations_total = sum(citations_by_cls.values())
 
     if a.json:
@@ -610,6 +642,8 @@ def main() -> int:
     print("  [positive control] {} = {} citations {}".format(
         CONTROL_ID, ctrl,
         "OK" if ctrl else "*** REGEX BROKEN - RESULTS MEANINGLESS ***"))
+    print("  evicted goal ids known: {} (aspiration archived_census)".format(
+        len(evicted)))
     if sentinels:
         print("  sentinel ids excluded: " + ", ".join(sorted(sentinels)))
     for cls, n in Counter(r["cls"] for r in real).most_common():
@@ -664,7 +698,7 @@ def main() -> int:
             h["source"], h["lower"] or "-"))
         print("     in: " + ", ".join(r["where"][:6]))
     if a.all:
-        for cls in ("NEAR-TWIN", "DANGLING"):
+        for cls in ("NEAR-TWIN", "DANGLING", "EVICTED"):
             rows = [r for r in real if r["cls"] == cls and r["citations"]]
             print("\n  --- {} ({} citations) ---".format(
                 cls, sum(r["citations"] for r in rows)))

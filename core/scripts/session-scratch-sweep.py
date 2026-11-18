@@ -37,6 +37,14 @@ descends into it even with followlinks=False, and a delete that walked in emptie
 the junction's target (measured 2026-11-10, guard-7858's class). A top-level one
 is keep-symlink.
 
+A regenerable dependency tree inside an entry (node_modules or .next beside its
+package.json, a virtualenv holding its pyvenv.cfg) is moved with the entry but never
+copied into the archive: temp/ syncs off the box, and one clean worktree held 153,238
+of its 153,636 files in node_modules (g-115-14860). The archive's RECEIPT.md lists what
+it left out; the graveyard keeps it until it is deleted. A git checkout is judged by the
+structure of its .git, not its name (git_risk): a clone by every ref it holds, a linked
+worktree by its own status and HEAD.
+
 NOTHING IS REMOVED IN PLACE (archive-before-delete.md step 5: move-aside over hard
 delete). --apply MOVES each entry into a box-local graveyard,
 core/logs/scratch-graveyard/<run>/tombstones/<root>/<name>, and deletes graveyard
@@ -94,6 +102,12 @@ TEXT_EXTS = {".md", ".jsonl", ".json", ".yaml", ".yml", ".txt", ".out", ".tsv", 
 MAX_TEXT_BYTES = 512 * 1024 * 1024
 WORLD_SKIP_TOP = {".history", ".git", "body-staged-wm", "telemetry"}
 AGENT_SKIP_DIRS = {"sessions", "temp", "session", ".history", ".git", "node_modules"}
+# Regenerable dependency trees (; the module docstring says why): the archive-first copy leaves
+# them out. The name is not enough: node_modules and .next need the package manifest beside them and a
+# virtualenv its pyvenv.cfg, so a source package called venv, or a tree nothing can rebuild, is archived
+# like any file.
+REGEN_MANIFEST = {"node_modules": "package.json", ".next": "package.json"}
+REGEN_VENV_NAMES = {"venv", ".venv", "virtualenv"}
 PLAIN_WORLD = {"aspirations.jsonl", "aspirations-archive.jsonl",
                "reasoning-bank.jsonl", "guardrails.jsonl"}
 PLAIN_AGENT = {"aspirations.jsonl", "experience.jsonl", "experience-archive.jsonl",
@@ -136,6 +150,16 @@ def _is_link(p) -> bool:
 
 def _real_dir(p: Path) -> bool:
     return p.is_dir() and not _is_link(p)
+
+
+def _regen_tree(parent: str, name: str) -> bool:
+    """True when parent/name is a regenerable dependency tree: node_modules or .next with the package
+    manifest beside it, or a virtualenv (venv, .venv, virtualenv) holding its pyvenv.cfg. Callers ask only
+    about a real directory: walk_entry and copy_tree route a symlink or a junction before they get here."""
+    manifest = REGEN_MANIFEST.get(name)
+    if manifest is not None:
+        return os.path.isfile(os.path.join(parent, manifest))
+    return name in REGEN_VENV_NAMES and os.path.isfile(os.path.join(parent, name, "pyvenv.cfg"))
 
 
 def discover(adir: Path, sessions_root: Path, state_dir: Path,
@@ -194,12 +218,14 @@ def _disk(s: os.stat_result) -> int:
 
 
 def walk_entry(path: str) -> dict:
-    """Stats of one top-level scratch entry. Never follows a symlink or a junction."""
+    """Stats of one top-level scratch entry. Never follows a symlink or a junction. "regen" holds what each
+    regenerable dependency tree inside it contributes ({rel path: files, bytes, disk_bytes}); the entry's
+    own totals still count those files."""
     path = _ext_path(path)
     st = os.lstat(path)
     w = {"files": 0, "dirs": 0, "other": 0, "bytes": 0, "disk_bytes": 0, "unreadable": 0,
          "newest": max(st.st_mtime, st.st_ctime), "newest_mtime": st.st_mtime,
-         "git_roots": [], "core_scripts_py": 0}
+         "git_roots": [], "core_scripts_py": 0, "regen": {}}
     if stat.S_ISLNK(st.st_mode) or _junction(st):
         w["other"] = 1
         return w
@@ -211,9 +237,9 @@ def walk_entry(path: str) -> dict:
         return w
     w["dirs"] = 1
     seen: set = set()
-    stack = [(path, 0)]
+    stack = [(path, 0, None)]           # (dir, depth, the dependency tree it sits in, as a key of w["regen"])
     while stack:
-        d, depth = stack.pop()
+        d, depth, tree = stack.pop()
         try:
             it = os.scandir(d)
         except OSError:
@@ -235,16 +261,26 @@ def walk_entry(path: str) -> dict:
                 m = s.st_mode
                 if stat.S_ISDIR(m) and not _junction(s):   # a junction falls to "other", as a symlink does
                     w["dirs"] += 1
-                    stack.append((e.path, depth + 1))
+                    sub = tree
+                    if sub is None and _regen_tree(d, e.name):      # the root of a dependency tree
+                        sub = os.path.relpath(e.path, path)
+                        w["regen"][sub] = {"files": 0, "bytes": 0, "disk_bytes": 0}
+                    stack.append((e.path, depth + 1, sub))
                 elif stat.S_ISREG(m):
                     w["files"] += 1
                     w["bytes"] += s.st_size
+                    r = w["regen"][tree] if tree is not None else None
+                    if r is not None:
+                        r["files"] += 1
+                        r["bytes"] += s.st_size
                     if s.st_nlink > 1:
                         key = (s.st_dev, s.st_ino)
                         if key in seen:
                             continue
                         seen.add(key)
                     w["disk_bytes"] += _disk(s)
+                    if r is not None:
+                        r["disk_bytes"] += _disk(s)
                     if e.name.endswith(".py"):
                         py_here += 1
                 else:
@@ -496,8 +532,14 @@ def live_holders(roots: list[tuple[str, str]]) -> tuple[dict, dict]:
 
 
 def git_risk(repo_dir: str, timeout: int = 60) -> str | None:
-    """None when the checkout is clean and every local commit is on a remote ref;
-    otherwise the reason. Read-only (GIT_OPTIONAL_LOCKS=0)."""
+    """None when moving the checkout loses no git work; otherwise the reason. Read-only
+    (GIT_OPTIONAL_LOCKS=0). Structure decides what is judged, never a name (guard-7903, guard-7498). A
+    checkout that holds its own refs (a clone, and a submodule, whose .git is a file too) is judged by its
+    status and every ref it holds: --all adds HEAD, the stash and tags to the branches, so a commit on a
+    detached HEAD and stashed work are seen. A LINKED worktree, whose git dir is not the common dir, is
+    judged by its own status and its own HEAD, because its branches, tags and stash belong to the shared
+    clone, which the move does not touch. --remotes reads the local remote-tracking cache, so a stale cache
+    errs toward keeping."""
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
 
     def run(args: list[str]):
@@ -509,7 +551,11 @@ def git_risk(repo_dir: str, timeout: int = 60) -> str | None:
             return "git-status-failed"
         if st.stdout.strip():
             return "uncommitted-changes"
-        lg = run(["log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"])
+        ids = run(["rev-parse", "--git-dir", "--git-common-dir"]).stdout.splitlines()
+        if len(ids) != 2:
+            return "git-log-failed"
+        git_dir, common_dir = (os.path.normcase(os.path.realpath(os.path.join(repo_dir, p))) for p in ids)
+        lg = run(["log", "HEAD" if git_dir != common_dir else "--all", "--not", "--remotes", "--oneline", "-n", "1"])
         if lg.returncode != 0:
             return "git-log-failed"
         if lg.stdout.strip():
@@ -564,6 +610,11 @@ def annotate(entries: list[dict], *, now: float, min_age_days: float, keep: set,
                 e["verdict"], e["reason"] = "delete", "uncited, idle %.1f d" % e["age_days"]
 
 
+def copy_bytes(e: dict) -> int:
+    """Disk bytes the archive-first copy of an entry writes: the entry less its dependency trees."""
+    return e["disk_bytes"] - sum(v["disk_bytes"] for v in (e.get("regen") or {}).values())
+
+
 def totals(entries: list[dict]) -> dict:
     t: dict = {}
     for e in entries:
@@ -610,11 +661,12 @@ def copy_hash(src: str, dst: str) -> tuple[str, int]:
 
 def copy_tree(src: str, dst: str) -> dict:
     """Copy src to dst. Returns {'files': {rel: (sha, size)}, 'links': {rel: target},
-    'junctions': {rel: target}, 'dirs': n, 'skipped': n}. Symlinks stay symlinks; a junction is
-    recorded and neither followed nor recreated, since its target is not part of the entry;
+    'junctions': {rel: target}, 'dirs': n, 'skipped': n, 'pruned': [rel]}. Symlinks stay symlinks; a
+    junction is recorded and neither followed nor recreated, since its target is not part of the entry;
+    a regenerable dependency tree (_regen_tree) is listed in 'pruned' and neither created nor copied;
     sockets/fifos/devices are skipped and counted."""
     src, dst = _ext_path(src), _ext_path(dst)
-    out = {"files": {}, "links": {}, "junctions": {}, "dirs": 1, "skipped": 0}
+    out = {"files": {}, "links": {}, "junctions": {}, "dirs": 1, "skipped": 0, "pruned": []}
     st = os.lstat(src)
     if not stat.S_ISDIR(st.st_mode):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -639,6 +691,9 @@ def copy_tree(src: str, dst: str) -> dict:
             elif _is_link(sp):                  # a junction: os.walk lists it as a directory
                 dirs.remove(d)
                 out["junctions"][os.path.normpath(os.path.join(rel, d))] = os.readlink(sp)
+            elif _regen_tree(root, d):          # rebuilt from its manifest: walk_entry counted it, nothing copies it
+                dirs.remove(d)
+                out["pruned"].append(os.path.normpath(os.path.join(rel, d)))
             else:
                 os.makedirs(os.path.join(base, d), exist_ok=True)
                 out["dirs"] += 1
@@ -804,14 +859,21 @@ def apply_entry(e: dict, run_dir: Path, archive, now_fn=time.time) -> dict:
             res["archive"] = {k: ver[k] for k in ("ok", "files", "bytes", "links", "bad_count")}
             res["archive"]["skipped_special"] = rec["skipped"]
             res["archive"]["junctions"] = rec["junctions"]
+            regen = e.get("regen") or {}
+            res["archive"]["not_copied"] = {rel: {k: regen[rel][k] for k in ("files", "bytes")}
+                                            for rel in sorted(rec.get("pruned", ())) if rel in regen}
             # The read-back checks the copy against copy_tree's own record. This checks that record
-            # against the enumeration, so a walk that silently left part of the tree out fails here.
+            # against the enumeration less the dependency trees it set aside (the one _regen_tree
+            # decides both), so a walk that silently left part of the tree out fails here.
             copied = (len(rec["files"]), sum(v[1] for v in rec["files"].values()))
-            whole = copied == (e["files"], e["bytes"])
+            aside = (sum(v["files"] for v in regen.values()), sum(v["bytes"] for v in regen.values()))
+            whole = copied == (e["files"] - aside[0], e["bytes"] - aside[1])
             if not ver["ok"] or rec["skipped"] or not whole:
                 os.replace(_ext_path(part), _ext_path(str(final) + ".FAILED"))
+                less = " less %d, %d in dependency trees set aside" % aside if regen else ""
                 why = ("read-back mismatch" if not ver["ok"] else "special files skipped" if rec["skipped"]
-                       else "copy holds %d files, %d bytes; enumerated %d, %d" % (copied + (e["files"], e["bytes"])))
+                       else "copy holds %d files, %d bytes; enumerated %d, %d%s" % (
+                           copied + (e["files"], e["bytes"], less)))
                 res["outcome"] = "archive-failed (%s): %s" % (why, _move_back(grave, e["path"]))
                 return res
             os.replace(_ext_path(part), _ext_path(final))
@@ -855,8 +917,10 @@ def write_receipt(run_dir: Path, header: dict, results: list[dict], status: str)
         "sessions/<SID>/scratch and session/scratch) untouched for %s days were MOVED into "
         "tombstones/<root>/<name> here. This whole directory is deleted %s days after the time in "
         "its name. Entries named in a durable store, or holding unsaved git work, were also copied to "
-        "%s and verified there first." % (header["agent"], header["min_age_days"], GRAVEYARD_DAYS,
-                                          header.get("archive_dir") or "an archive (none this run)"),
+        "%s and verified there first, except their regenerable dependency trees (node_modules, .next, "
+        "virtualenvs): those are moved here and not copied." % (
+            header["agent"], header["min_age_days"], GRAVEYARD_DAYS,
+            header.get("archive_dir") or "an archive (none this run)"),
         "",
         "moved: %d entries, %d files, %.2f GiB on disk (%d archived first: %d files, %.2f GiB)" % (
             len(done), sum(r["files"] for r in done), sum(r["disk_bytes"] for r in done) / GIB,
@@ -879,6 +943,12 @@ def write_archive_receipt(adir: Path, header: dict, results: list[dict], status:
     arch = [r for r in results if r.get("archived_to")]
     junctions = ["  %s/%s/%s -> %s" % (r["session"], r["name"], rel.replace(os.sep, "/"), target)
                  for r in arch for rel, target in sorted(r["archive"].get("junctions", {}).items())]
+    set_aside = ["  %s/%s/%s (%d files, %.1f MiB)" % (r["session"], r["name"], rel.replace(os.sep, "/"),
+                                                      v["files"], v["bytes"] / MIB)
+                 for r in arch for rel, v in sorted(r["archive"].get("not_copied", {}).items())]
+
+    def held(r: dict, key: str) -> int:             # what this entry's archive holds: the entry less its set-aside trees
+        return r[key] - sum(v[key] for v in r["archive"].get("not_copied", {}).values())
     _write_text(adir / "RECEIPT.md", [
         "# RECEIPT: session scratch archive",
         "",
@@ -886,14 +956,17 @@ def write_archive_receipt(adir: Path, header: dict, results: list[dict], status:
         "when: %s (UTC) by agent %s, goal %s" % (header["started"], header["agent"], GOAL_ID),
         "what: scratch entries untouched for %s days that a durable store names, or that hold "
         "uncommitted or unpushed git work, copied here before the sweep moved them to %s (box-local, "
-        "deleted after %s days). Every file was read back and compared (sha256, count, bytes)."
+        "deleted after %s days). Every file was read back and compared (sha256, count, bytes). "
+        "Regenerable dependency trees (node_modules, .next, virtualenvs) are not copied."
         % (header["min_age_days"], header["run_dir"], GRAVEYARD_DAYS),
         "",
         "archived: %d entries, %d files, %.2f GiB" % (
-            len(arch), sum(r["files"] for r in arch), sum(r["bytes"] for r in arch) / GIB),
+            len(arch), sum(held(r, "files") for r in arch), sum(held(r, "bytes") for r in arch) / GIB),
         "files: <root>/<name> per entry; SHA256SUMS (verify: cd <this dir> && sha256sum -c SHA256SUMS)",
         *(["junctions, recorded and not copied (a junction's target is not part of its entry):"]
           + junctions if junctions else []),
+        *(["regenerable dependency trees, not copied (rebuild them from the manifest beside them; the "
+           "graveyard run holds the originals until it is deleted):"] + set_aside if set_aside else []),
         "",
         "KEEP: /drain-temp decides this folder's fate like any other temp item (encode what matters, "
         "then discard); the purge alone never takes it.",
@@ -1048,8 +1121,8 @@ def render(entries: list[dict], meta: dict, top: int, verdicts: list[str]) -> st
         k[0] += 1
         k[1] += e["disk_bytes"]
     out.append("kinds: " + ", ".join("%s %d (%.0f MiB)" % (k, v[0], v[1] / MIB) for k, v in sorted(kinds.items())))
-    d = t.get("delete", {}).get("disk_bytes", 0)
-    a = t.get("archive-then-delete", {}).get("disk_bytes", 0)
+    a = sum(copy_bytes(e) for e in entries if e["verdict"] == "archive-then-delete")   # a tree is moved, not copied
+    d = t.get("delete", {}).get("disk_bytes", 0) + t.get("archive-then-delete", {}).get("disk_bytes", 0) - a
     out.append("to move aside now: %.2f GiB outright + %.2f GiB archived first" % (d / GIB, a / GIB))
     rows = [e for e in entries if not verdicts or e["verdict"] in verdicts]
     rows.sort(key=lambda e: -e["disk_bytes"])
@@ -1103,7 +1176,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
     cited_ok = cstats["files"] > 0 and cstats["control_ok"] is True
     holders, lstats = live_holders(roots)
     cap = int(args.archive_cap_gib * GIB)
-    need = min(cap, sum(e["disk_bytes"] for e in entries if e["name"] in old))
+    need = min(cap, sum(copy_bytes(e) for e in entries if e["name"] in old))
     why = dest_check(temp_dir, [sc for _, sc in roots], need)
     annotate(entries, now=now, min_age_days=args.min_age_days, keep=set(args.keep), archive_ok=why is None,
              cited=cited, cited_ok=cited_ok, holders=holders, live_ok=lstats["available"],
@@ -1111,7 +1184,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
     spent = 0                                   # the per-run archive cap, oldest first like run_apply
     for e in sorted(entries, key=lambda x: x["newest"]):
         if e["verdict"] == "archive-then-delete":
-            spent += e["disk_bytes"]
+            spent += copy_bytes(e)
             if spent > cap:
                 e["verdict"] = "keep-cited-no-archive"
                 e["reason"] += "; this run's archive cap (%.1f GiB) is spent" % args.archive_cap_gib

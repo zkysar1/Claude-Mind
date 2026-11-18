@@ -300,5 +300,141 @@ def test_merge_reconcile_partial_write_over_unmoved_remote_still_unions(
         f"records here means a fast-forward short-circuit is back; got {titles}")
 
 
+def _seed_identical_mirror(b, cloud, name, body):
+    """S3 holds `body` and the local mirror equals it, with NO baseline stamp:
+    the state a cold process meets for a file some other process synced."""
+    p = cloud["root"] / "world" / "knowledge" / "tree" / name
+    cloud["s3"].put_object(Bucket=BUCKET, Key=b._s3_key(p), Body=body)
+    lp = b._local(p)
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    lp.write_bytes(body)
+    return p
+
+
+def test_identical_refresh_with_current_baseline_skips_the_manifest_rewrite(
+        cloud, tmp_path, monkeypatch):
+    """: every file a COLD process reads (empty in-process fence)
+    lands in _refresh's "identical" branch, and that branch re-stamped the
+    baseline, which re-parsed and re-saved the whole sync manifest per file: a
+    selector reading 2,428 tree nodes spent 45 minutes there (34 MB manifest,
+    one save per node). With the baseline already the entry a stamp would
+    write, the read must touch the manifest ZERO times for the save and parse
+    it ONCE for all the files."""
+    import owncloud_sync
+
+    b1 = _backend(cloud)
+    paths = [_seed_identical_mirror(b1, cloud, f"n{i}.md", b"---\nt: %d\n---\n" % i)
+             for i in range(5)]
+    for p in paths:  # first cold read stamps each baseline (absent -> current)
+        _backend(cloud).refresh(p)
+    assert len(_read_manifest(tmp_path)) == 5
+
+    saves, loads = [], []
+    real_save, real_load = owncloud_sync._save_manifest, owncloud_sync._load_manifest_strict
+    monkeypatch.setattr(owncloud_sync, "_save_manifest",
+                        lambda m: (saves.append(1), real_save(m))[1])
+    monkeypatch.setattr(owncloud_sync, "_load_manifest_strict",
+                        lambda: (loads.append(1), real_load())[1])
+    before = (tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json").read_bytes()
+
+    cold = _backend(cloud)  # a fresh process: empty fences and caches
+    for p in paths:
+        cold.refresh(p)
+
+    assert saves == [], (
+        f"{len(saves)} manifest save(s) for 5 identical reads: the per-file "
+        "re-stamp is back (g-115-15150)")
+    assert len(loads) == 1, (
+        f"{len(loads)} whole-manifest parses for 5 reads; the peek must parse "
+        "once per manifest identity, not once per file")
+    assert (tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json"
+            ).read_bytes() == before
+
+
+def test_identical_refresh_with_absent_baseline_still_stamps(cloud, tmp_path):
+    """The skip is for a CURRENT baseline only: with no entry the identical
+    branch must still stamp, or a later peer write finds local != baseline and
+    wedges the file (rb-3145, guard-1004)."""
+    b = _backend(cloud)
+    body = b"---\ntopic: absent\n---\n"
+    p = _seed_identical_mirror(b, cloud, "absent.md", body)
+    assert _read_manifest(tmp_path) == {}
+
+    _backend(cloud).refresh(p)
+
+    e = _read_manifest(tmp_path)[b._rel(p)]
+    assert e["md5"] == hashlib.md5(body).hexdigest()
+    assert e["mtime"] == b._local(p).stat().st_mtime_ns
+    assert e.get("etag"), "the stamp must record the S3 ETag it reconciled against"
+
+
+@pytest.mark.parametrize("stale", [
+    {"mtime": 1, "md5": "0" * 32},                     # wrong md5, wrong mtime
+    {"md5": hashlib.md5(b"---\ntopic: stale\n---\n").hexdigest()},  # right md5, no mtime/etag
+])
+def test_identical_refresh_with_stale_baseline_restamps(cloud, tmp_path, stale):
+    """A baseline that is present but is NOT the entry a stamp would write (a
+    different md5, or the legacy shape without mtime and etag) is re-stamped."""
+    b = _backend(cloud)
+    body = b"---\ntopic: stale\n---\n"
+    p = _seed_identical_mirror(b, cloud, "stale.md", body)
+    rt = tmp_path / "_owncloud_rt"
+    rt.mkdir(parents=True, exist_ok=True)
+    (rt / "owncloud-sync-manifest.json").write_text(
+        json.dumps({b._rel(p): stale}), encoding="utf-8")
+
+    _backend(cloud).refresh(p)
+
+    e = _read_manifest(tmp_path)[b._rel(p)]
+    assert e["md5"] == hashlib.md5(body).hexdigest()
+    assert isinstance(e["mtime"], int) and e.get("etag"), e
+
+
+def test_baseline_current_answers_false_on_any_doubt(cloud, tmp_path):
+    """No manifest, an unparseable one, no entry for the key, a different
+    entry: each answers False (stamp as before), and none raises."""
+    b = _backend(cloud)
+    body = b"x\n"
+    p = _seed_identical_mirror(b, cloud, "doubt.md", body)
+    etag = cloud["s3"].head_object(Bucket=BUCKET, Key=b._s3_key(p))["ETag"]
+    rt = tmp_path / "_owncloud_rt"
+    mf = rt / "owncloud-sync-manifest.json"
+
+    assert b._baseline_current(p, body, etag) is False  # no manifest file
+    rt.mkdir(parents=True, exist_ok=True)
+    mf.write_text("{not json", encoding="utf-8")
+    assert b._baseline_current(p, body, etag) is False  # unparseable
+    mf.write_text(json.dumps({"other": {"md5": "1"}}), encoding="utf-8")
+    assert b._baseline_current(p, body, etag) is False  # no entry for the key
+    mf.write_text(json.dumps({b._rel(p): {"md5": "1"}}), encoding="utf-8")
+    assert b._baseline_current(p, body, etag) is False  # a different entry
+    mf.write_text(json.dumps({b._rel(p): b._baseline_entry(p, body, etag)}),
+                  encoding="utf-8")
+    assert b._baseline_current(p, body, etag) is True   # exactly the stamp's entry
+
+
+def test_manifest_peek_follows_the_file_and_never_serves_a_replaced_one(tmp_path):
+    """The memo is keyed on the file's identity, so another writer's save is
+    seen at the next peek, even when it keeps the file the SAME size (a one-char
+    md5 change). A caller cannot edit the cache through what it gets back."""
+    import owncloud_sync
+
+    with pytest.raises(FileNotFoundError):
+        owncloud_sync._manifest_peek("a")           # absent manifest: unknown
+    owncloud_sync._save_manifest({"a": {"md5": "1"}})
+    assert owncloud_sync._manifest_peek("a") == {"md5": "1"}
+    assert owncloud_sync._manifest_peek("zzz") is None  # absent entry: None
+
+    got = owncloud_sync._manifest_peek("a")
+    got["md5"] = "mutated"
+    assert owncloud_sync._manifest_peek("a") == {"md5": "1"}, "the cache was edited"
+
+    owncloud_sync._save_manifest({"a": {"md5": "2"}})   # same size, new file
+    assert owncloud_sync._manifest_peek("a") == {"md5": "2"}
+    owncloud_sync._save_manifest({"a": {"md5": "3"}, "b": {"md5": "4"}})
+    assert owncloud_sync._manifest_peek("a") == {"md5": "3"}
+    assert owncloud_sync._manifest_peek("b") == {"md5": "4"}
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

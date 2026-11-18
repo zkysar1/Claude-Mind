@@ -67,6 +67,7 @@ core/config/conventions/commons-contribution.md.
 from __future__ import annotations
 
 import argparse
+import bisect
 import datetime as _dt
 import hashlib
 import json
@@ -94,7 +95,12 @@ CONFIG_NAME = "commons-lane.yaml"
 # finding of the secret scan had every lesson refused, and the same lesson is screened again.
 # It is 4 since a developer-tool lesson stopped carrying its entry's own tags (2026-11-14): its tags are public and it is not
 # members-only, and a row screened before holds a content hash made with tags the generalizer no longer makes.
-RULES_VERSION = 4
+# It is 5 since the generalizer began replacing what the first read of a real batch found still standing (2026-11-15): a
+# setting's name, 7 to 11 hex characters, a path with a `<placeholder>` segment, an id with a letter suffix, and a few more
+# kinds of source file. The send stage skips a row whose regenerated content hash differs, so the queue is screened again.
+# It is 6 since the generalizer began replacing an address whose local part is a template (`name+<id>@domain`, `<user>@domain`), which the
+# screen's email pattern cannot read, and since a lesson that still holds an `@` before a host after cleaning is refused (2026-11-17).
+RULES_VERSION = 6
 SOURCES = ("reasoning-bank", "guardrail", "pattern-signature")
 READERS = {"reasoning-bank": "reasoning-bank-read.sh", "guardrail": "guardrails-read.sh",
            "pattern-signature": "pattern-signatures-read.sh"}
@@ -558,25 +564,54 @@ _ID_WORDS = {"rb": "an earlier lesson", "guard": "a rule", "g": "a task", "asp":
              "sig": "a pattern", "sa": "a strategy", "exp": "an experience",
              "grant": "a standing permission", "gap": "a skill gap", "msg": "a message"}
 _ID_RE = re.compile(
-    r"(?<![\w.@-])(?:(?P<p>rb|guard|g|asp|pt|bel|trans|sq|sig|sa|grant|gap)-[a-z]?\d+(?:-\d+)*"
+    r"(?<![\w.@-])(?:(?P<p>rb|guard|g|asp|pt|bel|trans|sq|sig|sa|grant|gap)-[a-z]?\d+(?:-\d+)*(?:-[a-z])?"     # `g-12-3-d`: a goal's part
     r"|(?P<m>msg)-\d{8}-\d{6}(?:-[a-z]+-\d+)?|(?P<e>exp)-[a-z0-9][a-z0-9-]*)(?![\w-])", _F)
 _PIPELINE_ID = re.compile(r"(?<![\w-])\d{4}-\d{2}-\d{2}_[\w-]+", re.ASCII)
 _URL = re.compile(r"https?://[^\s\"'<>)\]]+", _F)
 _TLDS = ("com|net|org|edu|gov|mil|biz|io|ai|co|dev|app|cloud|us|uk|eu|de|fr|nl|ca|au|jp|cn|local|"
          "localdomain|internal|intranet|lan|corp|arpa")
 _HOST = re.compile(r"(?<![\w@.-])(?:[A-Za-z0-9_-]{1,63}\.)+(?:" + _TLDS + r")(?![\w-]|\.[A-Za-z0-9])", _F)
+# An address whose local part is a template (`name+<id>@domain`, `<user>@domain`, `{user}@domain`, `[user]@domain`). The screen's email
+# pattern needs a name character right before the `@`, so it reads none of these, and the host rule above skips a host that follows an `@`:
+# the domain reached a reader as written (found in the first read of a real batch, 2026-11-17). A name is required before the `@`, so
+# `@decorator.attr` is not read as an address. A match starts at the first character of its run and never inside one, and each template
+# segment is bounded, so the time stays linear in the text (the screen's own email pattern has the same start guard).
+_AT_LOCAL = r"(?:[\w.%+-]|<[\w.%+-]{1,40}>|\{[\w.%+-]{1,40}\}|\[[\w.%+-]{1,40}\])"
+_EMAIL_TEMPLATE = re.compile(r"(?<![\w.%+<>{}\[\]-])" + _AT_LOCAL + r"+@(?:[A-Za-z0-9_-]{1,63}\.)+[A-Za-z]{2,24}(?![\w-]|\.[A-Za-z0-9])", re.ASCII)
+# What cleaning leaves as an `@` before a host (a bare `@domain`, or a form the pattern above does not read) refuses the lesson: an address
+# the lane could not replace must not leave. The suffixes are the host rule's own, so `@pytest.mark.parametrize` and `@types/node` stay.
+_AT_DOMAIN = re.compile(r"@(?:[A-Za-z0-9_-]{1,63}\.)+(?:" + _TLDS + r")(?![\w-]|\.[A-Za-z0-9])", _F)
 _WINPATH = re.compile(r"\b[A-Za-z]:\\[^\s\"'<>)\]]*", re.ASCII)
-_PATH_BARE = re.compile(r"(?<![\w@./+-])[\w.@+-]+(?:/[\w.@+-]+){2,}/?", _F)
-_PATH_LED = re.compile(r"(?:~|\.{1,2})?(?:/[\w.@+-]+){2,}/?", _F)
+# A path written as a template names the same layout a path does (`agents/<agent>/sessions/<id>/`), so a `<placeholder>` counts
+# as a segment character in the four path patterns. Text without one is read exactly as it was. A path does not begin right after
+# a `>` either: that one may close a placeholder, and a match started inside a run of them (`<a><b><c>`) would read the rest of
+# the run again for each, in time proportional to the square of the run.
+_SEG = r"(?:[\w.@+-]|<[\w.@+-]{1,40}>)+"
+_SEG_NODOT = r"(?:[\w@+-]|<[\w.@+-]{1,40}>)+"
+_PATH_START = r"(?<![\w@./+>-])"
+_PATH_BARE = re.compile(_PATH_START + _SEG + r"(?:/" + _SEG + r"){2,}/?", _F)
+_PATH_LED = re.compile(r"(?:~|\.{1,2})?(?:/" + _SEG + r"){2,}/?", _F)
 _PATH_ROOT = re.compile(
     r"(?<![\w@./+-])(?:core|world|meta|agents|mind_api|src|lib|bin|etc|usr|var|opt|tmp|home|app|apps|"
-    r"node_modules|\.claude|\.github)/[\w.@+-]+", _F)
-_PATH_EXT = re.compile(r"(?<![\w@./+-])[\w@+-]+/[\w@+-]+\.[A-Za-z]{1,5}\b", _F)
-_FILE = re.compile(r"(?<![\w@/.+-])[\w+-]+(?:\.[\w+-]+)*\.(?:sh|py|jsonl|yaml|yml|json|md|toml|cfg|conf|log|lock|bak)\b(?![\w@/-])", _F)
+    r"node_modules|\.claude|\.github)/" + _SEG, _F)
+_PATH_EXT = re.compile(_PATH_START + _SEG_NODOT + r"/" + _SEG_NODOT + r"\.[A-Za-z]{1,5}\b", _F)
+_FILE = re.compile(r"(?<![\w@/.+-])[\w+-]+(?:\.[\w+-]+)*\.(?:sh|py|jsonl|yaml|yml|json|md|toml|cfg|conf|log|lock|bak|"
+                   r"txt|out|ts|tsx|cjs|mjs)\b(?![\w@/-])", _F)
 _PUBLIC_FILES = {"readme.md", "package.json", "package-lock.json", "tsconfig.json", "pyproject.toml",
                  "docker-compose.yml", "docker-compose.yaml", "cargo.toml", "setup.py", "conftest.py",
                  "composer.json", "manifest.json"}
 _HEX = re.compile(r"\b[0-9a-fA-F]{12,}\b", re.ASCII)
+# A short id: the eight characters of a session's, the seven to ten of a commit's. It needs a digit and a letter of a to f, so a
+# number (`20261115`) and a word made of those letters (`effaced`) stay.
+_HEX_SHORT = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,11}\b", _F)
+# A setting's name: capitals and digits joined by underscores (`SOME_SETTING`). The world chose it, whether it is read from the
+# environment or from a file, so it goes, even after a minus sign (`lines[-SOME_NAME:]`). After a dot it is read off a module
+# (`lane.SOME_NAME`) and stays, like the other code names the lane does not replace. So do the codes and refs that belong to the
+# operating system, a protocol or git and never to a world: `E_`, `ERR_`, `ERROR_`, `STATUS_`, `O_`, `AF_` and `SIG_` names
+# (`E_ACCESSDENIED`, `O_APPEND`) and the refs `ORIG_HEAD`, `FETCH_HEAD`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REBASE_HEAD`.
+_SETTING = re.compile(
+    r"(?<![\w.@/])(?!(?:E|ERR|ERROR|STATUS|O|AF|SIG)_|(?:ORIG|FETCH|MERGE|CHERRY_PICK|REBASE)_HEAD(?![\w-]))"
+    r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![\w-])", re.ASCII)
 _SLASH_COMMAND = re.compile(r"(?<![\w/.:@~-])/[a-z][a-z0-9-]{2,}(?![\w/.@-])", re.ASCII)
 _PLAIN_WORDS = [(re.compile(p, f), w) for p, f, w in (
     (r"\bguardrails\b", _F, "rules"), (r"\bguardrail\b", _F, "rule"),
@@ -595,7 +630,7 @@ _COMPOUND_JOINT = re.compile(r"[/+=]")
 _WORDLIKE = re.compile(r"[A-Za-z]+\d*|\d+")
 # What the replacements above write, without their article: the backticks around one are dropped
 # and a determiner before one loses its own article ("the a path" -> "the path").
-_PHRASES = ("script|data file|document|path|host|link|address|network address|identifier|hash|command|"
+_PHRASES = ("script|data file|document|path|host|link|address|network address|identifier|hash|setting|command|"
             "private name|earlier lesson|rule|task|project|prep task|belief|transition|question|pattern|"
             "strategy|experience|standing permission|skill gap|message|agent|hypothesis|amount")
 _DETERMINER_ARTICLE = re.compile(r"\b(the|this|that|these|those|its|their|our|your|my) an? (?=(?:" + _PHRASES + r")\b)", _F)
@@ -626,7 +661,8 @@ def _file_word(m):
     if name.lower() in _PUBLIC_FILES:
         return name
     ext = name.rsplit(".", 1)[1].lower()
-    return {"sh": "a script", "py": "a script", "md": "a document"}.get(ext, "a data file")
+    return {"sh": "a script", "py": "a script", "ts": "a script", "tsx": "a script", "cjs": "a script", "mjs": "a script",
+            "md": "a document"}.get(ext, "a data file")
 
 
 def _with_case(repl):
@@ -679,9 +715,11 @@ def _redactions(patterns):
     return _Redactions(patterns) if patterns else None
 
 
-def clean_text(text: str, agent_re=None, redactions=None) -> tuple:
+def clean_text(text: str, agent_re=None, redactions=None, names=()) -> tuple:
     """`text` with everything internal replaced by plain words, and the kinds that fired.
-    `redactions` is the world's own redaction patterns (host names, code names), a `_redactions` set."""
+    `redactions` is the world's own redaction patterns (host names, code names), a `_redactions` set. `names` is a list of
+    regexes for the names the caller refuses in any spelling (the world's own id, a private term of two or more words): a
+    setting's name that holds one is left standing, so that the caller's refusal still meets it."""
     # Empty brackets go first: `f()/g()` becomes the token `f/g`, and that join must exist before
     # any detector looks, not appear after the one that would have caught it.
     text = _EMPTY_BRACKETS.sub("", unicodedata.normalize("NFKC", text))
@@ -693,8 +731,33 @@ def clean_text(text: str, agent_re=None, redactions=None) -> tuple:
         if n:
             fired.append(kind)
 
+    def apply_outside_flagged(kind, rx, repl, keep=()):
+        # A rule that replaces only PART of a token (a short hash, a setting's name) leaves whole a token the screen would refuse. The
+        # long-token pass above has repaired or replaced every other flagged token; what it left is a base64-looking run, and a hash
+        # cut out of one leaves pieces under the screen's length floor, so a run it would have refused passes. It also leaves whole
+        # a match that holds one of the `keep` names: the refusal of a name must still find it.
+        nonlocal text
+        spans = [m.span() for m in screen.PATTERN_BY_KIND["HIGH_ENTROPY_TOKEN"].finditer(text)
+                 if screen.is_high_entropy_token(m.group(0))]
+        starts = [a for a, _ in spans]
+        done = 0
+
+        def sub(m):
+            nonlocal done
+            i = bisect.bisect_right(starts, m.start()) - 1      # the last flagged span that starts at or before the match
+            if ((i >= 0 and spans[i][1] > m.start()) or (i + 1 < len(spans) and starts[i + 1] < m.end())
+                    or any(name.search(m.group(0)) for name in keep)):
+                return m.group(0)
+            done += 1
+            return repl
+
+        text = rx.sub(sub, text)
+        if done:
+            fired.append(kind)
+
     apply("url", _URL, "a link")
     apply("email", screen.PATTERN_BY_KIND["EMAIL"], "an address")
+    apply("email", _EMAIL_TEMPLATE, "an address")
     apply("uuid", screen.PATTERN_BY_KIND["UUID"], "an identifier")
     apply("ip", screen.PATTERN_BY_KIND["IP"], "a network address")
     apply("money", screen.PATTERN_BY_KIND["MONEY"], "an amount")
@@ -732,6 +795,10 @@ def clean_text(text: str, agent_re=None, redactions=None) -> tuple:
         return "an identifier"
 
     apply("identifier", screen.PATTERN_BY_KIND["HIGH_ENTROPY_TOKEN"], _repair)
+    # After the long-token pass, so that a token it repaired or replaced is not cut in two before it looks (`NAME=1` spaced into
+    # `NAME = 1`, a slug that became "an identifier"). What it left flagged is a base64-looking run, left whole here as well.
+    apply_outside_flagged("hash", _HEX_SHORT, "a hash")
+    apply_outside_flagged("setting", _SETTING, "a setting", names)
     text = _DOUBLE_ARTICLE.sub(r"\1", text)
     text = _DETERMINER_ARTICLE.sub(r"\1 ", text)
     text = _AN_BEFORE_VOWEL.sub(r"\1n ", text)
@@ -821,6 +888,8 @@ def _lane_residuals(text: str, cfg: dict, agent_re) -> list:
         if re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I):
             kinds.append("PRIVATE_TERM")
             break
+    if _AT_DOMAIN.search(text):
+        kinds.append("AT_DOMAIN")
     return kinds
 
 
@@ -861,7 +930,7 @@ def generalize(cand: dict, audience: str, cfg: dict, *, env_id: str, now: str = 
             names.append((kind, re.compile(r"(?<![^\W_])" + spelled + r"(?![^\W_])", re.I), re.compile(spelled, re.I)))
 
     def clean(text):
-        out, fired = clean_text(text, agent_re, redactions)
+        out, fired = clean_text(text, agent_re, redactions, [whole for _, whole, _ in names])
         notes.update(fired)
         return out
 

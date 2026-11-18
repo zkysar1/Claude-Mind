@@ -132,6 +132,18 @@ class Rec:
         return {c[1][0]: c[1] for c in self.calls if c[1][0] != db._METER}
 
 
+class TightRec(Rec):
+    """The meter at zone tight (): `check` drops every lane UNLESS the caller passes
+    --zone-exempt, the one thing the real meter's tight-zone drop turns on. `Rec(meter="drop")` is
+    the other arm: a meter that drops whatever the caller says. The battery touches the meter from
+    one thread only (a test below pins that), so setting `self.meter` per call is safe."""
+
+    def _meter(self, argv):
+        if argv[1] == "check":
+            self.meter = "run" if "--zone-exempt" in argv else "drop"
+        return super()._meter(argv)
+
+
 def _fresh_agent_dir():
     """A throwaway agent dir so the persisted end record () lands in
     temp, never in a live agent's session/. MIND_AGENT_DIR is the override seam
@@ -223,8 +235,10 @@ def test_dry_mode_never_applies_and_apply_reaches_only_the_lanes_that_take_it(ca
     _run(capsys, apply=True, runner=app)
     flat = lambda r: [t for a in r.lane_argvs().values() for t in a]
     assert "--apply" not in flat(dry) and "--post-board" not in flat(dry)
-    for script in ("credential-defer-recheck.sh",
-                   "defer-drift-check.sh", "reason-less-blocked-check.sh"):
+    # abandoned-claim-check.sh joined 2026-11-17 (claim take-back change 2): its
+    # --apply releases only the rows it marks RELEASABLE, each re-read first.
+    for script in ("credential-defer-recheck.sh", "defer-drift-check.sh",
+                   "reason-less-blocked-check.sh", "abandoned-claim-check.sh"):
         assert "--apply" in app.lane_argvs()[script], script
     for script in ("l1-skew-check.sh", "scar-tissue-check.sh", "completed-not-closed-triage.sh"):
         assert "--post-board" in app.lane_argvs()[script], script
@@ -265,6 +279,31 @@ def test_a_meter_drop_is_honored_and_reported(capsys):
     rep = _run(capsys, runner=rec)
     assert [d["name"] for d in rep["dropped"]] == ["stalled-goal-ratchet"]
     assert "stalled-goal-ratchet.sh" not in rec.lane_argvs()
+    assert rep["completeness"] == "partial"
+
+
+def test_at_zone_tight_the_battery_runs_every_lane_because_it_asks_zone_exempt(capsys):
+    """: the battery bounds its own cost, so the zone does not gate it. Measured on five
+    reducers over 14 days, 360 of 1,095 rows ran at zone tight and executed 1.5% of their lane-passes
+    (75.1% otherwise); the BLIND rows the drops printed instead cost more than the lanes' finding rows
+    (321-1,112 B on three normal-zone passes)."""
+    rec = TightRec()
+    rep = _run(capsys, apply=True, runner=rec)
+    assert rep["dropped"] == [], rep["dropped"]
+    assert len(rep["executed"]) == len(db.LANES) - 1  # every lane but the standing hold
+    checks = [c[1] for c in rec.calls if c[1][0] == db._METER and c[1][1] == "check"]
+    assert checks and all(c[3:] == ["--zone-exempt"] for c in checks)
+
+
+def test_a_meter_that_ignores_zone_exempt_still_has_its_drop_honored(capsys):
+    """The tight shape the ledgers hold: the one unmetered lane executed, every metered lane dropped.
+    The flag lifts the ZONE drop; the battery never overrides a `drop` a meter returns anyway."""
+    rep = _run(capsys, apply=True, runner=Rec(meter="drop"))
+    unmetered = [l["name"] for l in db.LANES if not l["meter_name"]]
+    held = {h["name"] for h in rep["held"]}
+    assert rep["executed"] == unmetered
+    assert {d["name"] for d in rep["dropped"]} == {l["name"] for l in db.LANES} - set(unmetered) - held
+    assert all(d["reason"] == "budget meter returned drop" for d in rep["dropped"])
     assert rep["completeness"] == "partial"
 
 
@@ -614,6 +653,12 @@ def test_exactly_the_two_audits_that_finish_beside_group_a_are_flagged_reserve_a
     assert not BY_NAME["stalled-goal-ratchet"]["reserve"]       #  unit 3: killed in 25 of 31
     assert all(BY_NAME[n]["group"] == "B" and not BY_NAME[n]["hold"] for n in _FLAGGED)
     assert db._RESERVE_AFTER == 1
+
+
+def test_the_displaced_id_audit_is_cut_only_by_the_budget_never_by_its_own_cap():
+    #  unit 5: 15 of 38 measured starts were killed at the old 90 s cap. The runner
+    # clamps a lane's cap to the time left, so a cap under the budget is a kill the budget would not make.
+    assert BY_NAME["displaced-id-audit"]["timeout"] >= db._BUDGET_S
 
 
 def _beside_group_a(capsys, ag, drop_last_run, lane="displaced-id-audit"):
@@ -1308,6 +1353,22 @@ def test_first_apply_prints_every_signed_lane_as_new(capsys, tmp_path):
     assert all(c["prev"] is None and c["now"] is not None for c in rep["sig_diff"])
 
 
+def test_a_tight_pass_leaves_the_signatures_the_next_pass_diffs_against(capsys, tmp_path):
+    """: a pass that drops every lane signs only the unmetered one, so the NEXT pass reads
+    every lane it runs as `new`: a wall of change rows that mean nothing. Executing at tight leaves the
+    lanes' signatures in the end row, which is what the next pass diffs against."""
+    ag, ag2 = tmp_path / "alpha", tmp_path / "beta"
+    # a tight pass that runs its lanes, then a normal pass with nothing changed between them
+    _run(capsys, apply=True, env={"MIND_AGENT_DIR": str(ag)}, runner=TightRec(agent_dir=ag))
+    rep = _run(capsys, apply=True, env={"MIND_AGENT_DIR": str(ag)}, runner=Rec(agent_dir=ag))
+    assert rep["prev_checked_at"] is not None and rep["sig_diff"] == []
+    # the control: the same two passes under a meter that drops at tight; every signed lane is new
+    _run(capsys, apply=True, env={"MIND_AGENT_DIR": str(ag2)}, runner=Rec(agent_dir=ag2, meter="drop"))
+    rep2 = _run(capsys, apply=True, env={"MIND_AGENT_DIR": str(ag2)}, runner=Rec(agent_dir=ag2))
+    new = {c["name"] for c in rep2["sig_diff"] if c["prev"] is None}
+    assert new and new == set(rep2["sigs"]) - {"cadence-battery"}
+
+
 def test_a_worker_body_skips_and_persists_nothing(capsys, tmp_path):
     ag = tmp_path / "alpha"
     rep = _run(capsys, runner=Rec(), env={"BODY_ROLE": "worker", "MIND_AGENT_DIR": str(ag)})
@@ -1377,3 +1438,426 @@ def test_main_exits_zero_with_a_structured_report_when_the_run_crashes(monkeypat
     assert db.main() == 0
     rep = json.loads(capsys.readouterr().out)
     assert rep["completeness"] == "partial" and "battery_failed: kaboom" in rep["error"]
+
+
+# -- content fingerprints for the unchanged-since ledger () -----------------
+# A finding carries `fp`, what finding_ledger makes of everything its lane reported minus the keys
+# that move on every run of an unchanged lane (the `_FP` table). The pins target the error that
+# hides a CHANGED finding, the lane families measured to drift without changing, and a lane quietly
+# filing no fingerprint at all.
+
+_FP_SHAPE = re.compile(r"[0-9a-f]{16}")
+
+
+def _judged(name, out, rc=0, stderr=""):
+    return db._judge(BY_NAME[name], {"rc": rc, "out": out, "err": None, "stderr": stderr})
+
+
+def _fp_of(name, out, **kw):
+    v = _judged(name, out, **kw)
+    assert v["kind"] == "ok" and v["detail"], ("the sample must be a finding", name, v)
+    return v["fp"]
+
+
+def _put(payload, path, value):
+    cur = payload
+    parts = path.split(".")
+    for p in parts[:-1]:
+        cur = cur.setdefault(p, {})
+    cur[parts[-1]] = value
+
+
+def _spec_finding_payload(spec):
+    """A payload in which every key the lane's spec reads is in its FINDING state."""
+    payload = {}
+    for k in spec.get("counts", ()):
+        _put(payload, k, 1)
+    for k in spec.get("lists", ()):
+        _put(payload, k, ["x"])
+    for k in spec.get("ids", ()):
+        _put(payload, k, ["g-1-1"])
+    for k in spec.get("false", ()):
+        _put(payload, k, False)
+    for k in spec.get("true", ()):
+        _put(payload, k, True)
+    return payload
+
+
+def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained):
+    """What displaced-id-audit.py ACTUALLY prints for a hermetic world (guard-1220: the producer's own
+    main() at test time, never a hand-typed sample): one displaced record whose old id is an EVICTED
+    winner (an aspiration's archived_census lists it), plus, when asked, one whose old id nothing
+    explains. The citation control line keeps the audit's own zero-check honest."""
+    audit = _load("dia_for_battery", "displaced-id-audit.py")
+    world, meta, repo, agents = (tmp_path / n for n in ("world", "meta", "repo", "agents"))
+    for d in (world, meta, repo, agents):
+        d.mkdir()
+    (world / "aspirations.jsonl").write_text(json.dumps(
+        {"id": "asp-9", "title": "an aspiration", "goals": [],
+         "archived_census": {"evicted_ids": {"completed": ["g-e"]}}}) + "\n", encoding="utf-8")
+    rows = [{"id": "g-f", "rule": "the moved vortex ledger entry", "displaced_from": "g-e"}]
+    if unexplained:
+        rows.append({"id": "g-h", "rule": "the moved lantern ledger entry", "displaced_from": "g-g"})
+    (world / "guardrails.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    (world / "node.md").write_text("guard-321 is the control; g-e and g-g are cited here\n",
+                                   encoding="utf-8")
+    monkeypatch.setattr(audit, "_roots", lambda: (world, meta, repo, agents))
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py"])
+    audit.main()
+    return capsys.readouterr().out
+
+
+def test_displaced_id_lane_fires_on_an_unexplained_dangling_id_and_not_on_an_evicted_one(
+        tmp_path, monkeypatch, capsys):
+    """: an old id that is an evicted goal winner can only grow in number, so it must not
+    re-fire the lane; one nothing explains still must. Both verdicts are the lane's own _judge over
+    the audit's own output."""
+    lane = BY_NAME["displaced-id-audit"]
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    quiet = _displaced_id_audit_stdout(tmp_path / "a", monkeypatch, capsys, unexplained=False)
+    assert re.search(r"^\s*EVICTED\s+1$", quiet, re.M), quiet          # the class is printed ...
+    assert not re.search(r"^\s*DANGLING\s", quiet, re.M), quiet        # ... and DANGLING is not
+    v = db._judge(lane, {"rc": 0, "out": quiet, "err": None, "stderr": ""})
+    assert v["kind"] == "ok" and not v["detail"], (v, quiet)
+    loud = _displaced_id_audit_stdout(tmp_path / "b", monkeypatch, capsys, unexplained=True)
+    v = db._judge(lane, {"rc": 0, "out": loud, "err": None, "stderr": ""})
+    assert v["kind"] == "ok" and v["detail"], (v, loud)
+    assert any("DANGLING" in d for d in v["detail"]), v
+
+
+# The lanes whose finding is a matching LINE and no rc, in the shape the lane prints it.
+_TEXT_FIRES = {
+    "abandoned-claim-check": "  RELEASABLE g-1-1 claimed_by=alpha age=300m | a title\n",
+    "closed-against-own-note-check":
+        "[closed-against-own-note] completed: scanned=9 with_note=8 any_marker=4 flagged(>=high)=1\n",
+    "completed-not-closed-cadence": "[cnc-triage] config read failed\n",
+    "displaced-id-audit": "  DANGLING   15\n",
+    "dropped-field-audit": ("files_offered=9 files_parsed=9 unparseable=0 unreadable=0 "
+                            "rebuilds_found=3 projections_dropped=1 live=2\n"),
+    "guardrail-pair-audit": "[guardrail-pair-audit] findings=1 novel=1 adjudicated=0\n",
+    "hand-command-audit": ("scanned 1 transcript(s), 99 assistant text block(s)\n"
+                           "command blocks handed to the user: 2\n"),
+    "l1-skew-cadence": '{"ts": "2026-11-16T00:00:00", "any_flagged": true}\n',
+    "recurring-precondition-sweep": "[precondition-sweep] advanced=0 skipped_on_error=2\n",
+    "scar-tissue-cadence": "[scar-tissue-check] config read failed\n",
+}
+_NO_FINDING_SEMANTICS = {"locus-sweep", "tree-adjudication-scan"}   # `census`: nothing to fingerprint
+
+
+def test_every_lane_that_can_fire_files_a_fingerprint_with_its_finding():
+    """The breadth pin. Each lane gets a run in which it HAS a finding (the sample is asserted to
+    be one, so a wrong sample fails here and cannot read as a lane that files none), and the
+    finding must carry `fp`. A lane added later with a text-only finding needs a sample above."""
+    seen = set()
+    for lane in db.LANES:
+        name, spec = lane["name"], db._FINDS.get(lane["name"], {})
+        if lane["hold"] or name in _NO_FINDING_SEMANTICS:
+            continue
+        if name == "cadence-battery":
+            out, rc = json.dumps({"fired": [{"name": "fresh-eyes-cadence", "phase": "0.5e",
+                                             "dispatch": "/fresh-eyes-review"}],
+                                  "escalation": None}), 0
+        elif name in _TEXT_FIRES:
+            out, rc = _TEXT_FIRES[name], 0
+        elif spec.get("rcs"):
+            out, rc = "a line the lane printed\n", spec["rcs"][0]
+        else:
+            out, rc = json.dumps(_spec_finding_payload(spec)), 0
+        fp = _fp_of(name, out, rc=rc)
+        assert fp and _FP_SHAPE.fullmatch(fp), (name, fp)
+        seen.add(name)
+    assert seen == {l["name"] for l in db.LANES if not l["hold"]} - _NO_FINDING_SEMANTICS
+
+
+def test_the_run_report_carries_the_fingerprint_beside_the_finding(capsys):
+    out = json.dumps({"scanned": 10, "drift_count": 1, "uncovered_ids": [],
+                      "drifted": [{"goal_id": "g-1-1", "hours_past": 3.0}], "now": "t"})
+    rep = _run(capsys, runner=Rec(responses={"defer-drift-check.sh": (0, out, None, "")}))
+    found = {f["name"]: f for f in rep["findings"]}
+    assert _FP_SHAPE.fullmatch(found["defer-drift-check"]["fp"])
+
+
+def test_a_clean_lane_files_no_fingerprint():
+    assert _judged("hand-command-audit", "scanned 1 transcript(s), 5 assistant text block(s)\n"
+                   "command blocks handed to the user: 0\n")["fp"] is None
+
+
+def _drift(goal="g-1-1", hours=12.5, scanned=5153, now="2026-11-16T16:00:35"):
+    return json.dumps({"scanned": scanned, "drift_count": 1, "uncovered_ids": [],
+                       "drifted": [{"goal_id": goal, "hours_past": hours,
+                                    "classification": "x"}],
+                       "on_schedule_expiry_count": 0, "on_schedule_expiry": [], "now": now})
+
+
+def test_a_scan_counter_and_an_age_do_not_move_a_json_lane_fingerprint_a_new_member_does():
+    """Measured: `scanned` read 5153 then 5155 on an unchanged lane, and `hours_past` grows with
+    the clock. The member that crossed the line stays in the fingerprint."""
+    base = _fp_of("defer-drift-check", _drift())
+    assert _fp_of("defer-drift-check", _drift(hours=13.6, scanned=5155, now="2026-11-16T16:02:00")) == base
+    assert _fp_of("defer-drift-check", _drift(goal="g-2-2")) != base
+
+
+def _reclaim(c_goal="g-c-1", a_goals=3, scanned_at="2026-11-16T16:03:03", unknown=0):
+    recs = [{"goal_id": "g-a-%d" % i, "category": "a", "defer_set_at": "t"} for i in range(a_goals)]
+    recs.append({"goal_id": c_goal, "category": "c", "defer_set_at": "t"})
+    if unknown:
+        recs.append({"goal_id": "g-u-1", "category": "unknown"})
+    return json.dumps({"scanned_at": scanned_at, "total": len(recs),
+                       "by_category": {"a": a_goals, "b": 0, "c": 1, "unknown": unknown},
+                       "records": recs})
+
+
+def test_the_deferred_population_does_not_move_the_reclaim_audit_fingerprint_a_c_record_does():
+    """The lane lists every deferred goal beside its counts and its finding reads categories c and
+    unknown. A goal deferred or resumed (a, b) is not a change in that finding; a different c goal,
+    or a record the lane could not classify, is."""
+    base = _fp_of("reclaim-defer-audit", _reclaim())
+    assert _fp_of("reclaim-defer-audit", _reclaim(a_goals=7, scanned_at="2026-11-16T17:00:00")) == base
+    assert _fp_of("reclaim-defer-audit", _reclaim(c_goal="g-c-2")) != base
+    assert _fp_of("reclaim-defer-audit", _reclaim(unknown=1)) != base
+
+
+def _scope(files=3804, noise_lines=(10, 20), active=(), verdict="SCANNED_PARTIAL", extra_noise=0):
+    rows = [{"file": "core/n%d.md" % i, "line": ln, "literal": "/n%d" % i, "tier": "prose",
+             "why": "w", "context": "c"} for i, ln in enumerate(noise_lines)]
+    rows += [{"file": "core/z%d.md" % i, "line": 7, "literal": "/z%d" % i, "tier": "test-fixture",
+              "why": "w", "context": "c"} for i in range(extra_noise)]
+    rows += [{"file": f, "line": 3, "literal": lit, "tier": "active-scope", "why": "w",
+              "context": "c"} for f, lit in active]
+    return json.dumps({"verdict": verdict, "files_scanned": files, "roots": ["/r"],
+                       "roots_skipped": [{"root": "/w", "reason": "unset"}],
+                       "non_resolving_literals": len(rows),
+                       "tier_counts": {"active-scope": len(active), "prose": len(noise_lines),
+                                       "test-fixture": extra_noise},
+                       "findings": rows})
+
+
+def test_the_scanned_inventory_does_not_move_the_scope_audit_fingerprint_an_active_literal_does():
+    """Measured: 913 examined literals (each with a line number) beside the verdict. An edit that
+    shifts a line, a new file, or a literal in a noise tier is the scan moving; a literal in the
+    active-scope tier, or a verdict that is no longer partial, is the finding moving."""
+    base = _fp_of("hardcoded-scope-audit", _scope())
+    assert _fp_of("hardcoded-scope-audit",
+                  _scope(files=3811, noise_lines=(14, 26, 31), extra_noise=5)) == base
+    assert _fp_of("hardcoded-scope-audit", _scope(active=[("core/a.md", "/p")])) != base
+    assert _fp_of("hardcoded-scope-audit", _scope(verdict="SCANNED")) != base
+    one = _fp_of("hardcoded-scope-audit", _scope(active=[("core/a.md", "/p")]))
+    assert _fp_of("hardcoded-scope-audit", _scope(active=[("core/b.md", "/p")])) != one
+
+
+def _dropped(live=2, offered=913, rebuilds=399):
+    return ("files_offered=%d files_parsed=%d unparseable=0 unreadable=0 rebuilds_found=%d "
+            "projections_dropped=1 live=%d\n" % (offered, offered, rebuilds, live))
+
+
+def test_a_text_lanes_counters_do_not_move_its_fingerprint_its_defining_value_does():
+    base = _fp_of("dropped-field-audit", _dropped())
+    assert _fp_of("dropped-field-audit", _dropped(offered=915, rebuilds=401)) == base
+    assert _fp_of("dropped-field-audit", _dropped(live=3)) != base
+
+    def hand(blocks, handed):
+        return ("scanned 1 transcript(s), %d assistant text block(s)\n"
+                "command blocks handed to the user: %d\n" % (blocks, handed))
+    h = _fp_of("hand-command-audit", hand(7348, 2))
+    assert _fp_of("hand-command-audit", hand(7391, 2)) == h
+    assert _fp_of("hand-command-audit", hand(7391, 3)) != h
+
+
+def test_a_flagged_member_behind_an_unchanged_header_still_moves_the_fingerprint():
+    """The finding's header carries counts that moved (scanned 236 -> 238 between two passes) but the
+    rows under it name WHICH goal is flagged, so a different goal behind the same count must
+    reopen the finding."""
+    def report(scanned, goal):
+        return ("[closed-against-own-note] completed: scanned=%d with_note=%d any_marker=77 "
+                "flagged(>=high)=1\n  flagged %s confidence=high\n" % (scanned, scanned - 7, goal))
+    base = _fp_of("closed-against-own-note-check", report(236, "g-1-1"))
+    assert _fp_of("closed-against-own-note-check", report(238, "g-1-1")) == base
+    assert _fp_of("closed-against-own-note-check", report(238, "g-2-2")) != base
+
+
+def _claims(releasable, hold_rows=2, scanned=2026, age=300, extra=""):
+    rows = "".join("  hold       g-9-%d claimed_by=bravo age=%dm | held\n"
+                   "             held because: holder session is live: carrier is %dm old\n"
+                   % (i, age + 5000, age // 60) for i in range(hold_rows))
+    head = ("[abandoned-claim] scanned=%d claimed_open=26 in_flight_rows=20 abandoned=%d "
+            "releasable=1 carrier_held=5 threshold=180m authoritative=True dead_holder=0 "
+            "dead_holder_examined=6 dead_holder_unread=0\n" % (scanned, hold_rows + 1))
+    return (head + rows + "  RELEASABLE %s claimed_by=alpha age=%dm | a title\n" % (releasable, age)
+            + "             holder carrier: %dm old on host-a\n" % (age // 60) + extra)
+
+
+def test_the_standing_hold_rows_and_ages_do_not_move_the_claim_check_fingerprint_a_new_row_does():
+    """The report lists every held claim beside the RELEASABLE / DEAD-HOLDER rows that are the
+    finding. The held rows, the header counters and every age move with the fleet and the clock."""
+    base = _fp_of("abandoned-claim-check", _claims("g-1-1"))
+    assert _fp_of("abandoned-claim-check",
+                  _claims("g-1-1", hold_rows=5, scanned=2024, age=412)) == base
+    assert _fp_of("abandoned-claim-check", _claims("g-2-2")) != base
+    dead = "  DEAD-HOLDER g-3-3 claimed_by=bravo age=900m | t\n"
+    assert _fp_of("abandoned-claim-check", _claims("g-1-1", extra=dead)) != base
+
+
+def _clobber(preserved_goal="g-1-1", superseded=2, clobbered_goal="g-2-2"):
+    return ("scanned=400 manifests | narrative writes found=100 | examined=20\n"
+            "snapshot agent goal field pre post verdict why\n"
+            "2026-11-16T15-35-05 alpha %s progress_note 100 200 preserved\n"
+            "2026-11-16T15-34-23 alpha %s outcome_note 300 10 CLOBBERED  <==\n"
+            "\nCLOBBERED=1  by agent: {'alpha': 1}\n"
+            "reclassified (NOT data loss, and NOT hidden): superseded=%d restored=0 rotated=1\n"
+            % (preserved_goal, clobbered_goal, superseded))
+
+
+def test_the_newest_writes_do_not_move_the_clobber_audit_fingerprint_a_clobbered_row_does():
+    base = _fp_of("narrative-clobber-audit", _clobber(), rc=1)
+    assert _fp_of("narrative-clobber-audit",
+                  _clobber(preserved_goal="g-7-7", superseded=5), rc=1) == base
+    assert _fp_of("narrative-clobber-audit", _clobber(clobbered_goal="g-8-8"), rc=1) != base
+
+
+def test_a_keep_view_that_matches_nothing_fingerprints_the_whole_report():
+    """A finding raised by rc alone has no matching line, and an empty basis would be one
+    constant for every such finding."""
+    view = db._text_view(keep=(r"NEVER-PRESENT",))
+    assert view({"rc": 1, "text": "alpha\nbeta"}) != view({"rc": 1, "text": "alpha\ngamma"})
+
+
+def test_a_json_report_printed_by_a_text_lane_is_fingerprinted_as_json_and_its_stderr_counts():
+    """l1-skew-cadence prints one JSON object only when its cadence fires. Its clock must not move
+    the fingerprint, and a diagnostic on stderr (which its `\\S` finding also matches) must."""
+    out = lambda ts, flagged=True: json.dumps({"ts": ts, "any_flagged": flagged}) + "\n"  # noqa: E731
+    base = _fp_of("l1-skew-cadence", out("2026-11-16T16:01:22"))
+    assert _fp_of("l1-skew-cadence", out("2026-11-16T16:09:00")) == base
+    assert _fp_of("l1-skew-cadence", out("2026-11-16T16:01:22", flagged=False)) != base
+    assert _fp_of("l1-skew-cadence", out("2026-11-16T16:01:22"), stderr="wm-set failed\n") != base
+
+
+def test_a_finding_read_from_a_body_cut_at_the_cap_files_no_fingerprint(monkeypatch):
+    """What was cut is part of what the lane reported: a fingerprint over the prefix would
+    collapse a finding whose tail changed."""
+    monkeypatch.setattr(db, "_OUT_CAP", 200)
+    v = _judged("abandoned-claim-check",
+                "  RELEASABLE g-1-1 claimed_by=alpha age=1m | t\n" + "x" * 500)
+    assert v["kind"] == "ok" and v["detail"] and v["fp"] is None
+
+
+def test_a_finding_prints_unfingerprinted_when_the_ledger_helper_cannot_load(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "finding_ledger", None)   # `import finding_ledger` raises
+    v = _judged("dropped-field-audit", _dropped())
+    assert v["kind"] == "ok" and v["detail"] and v["fp"] is None
+    rep = _run(capsys, runner=Rec(responses={
+        "dropped-field-audit.py": (0, _dropped(), None, "")}))
+    found = {f["name"]: f for f in rep["findings"]}
+    assert "dropped-field-audit" in found and "fp" not in found["dropped-field-audit"]
+
+
+def test_the_fingerprint_table_names_registered_lanes_and_well_formed_keys():
+    assert set(db._FP) <= set(BY_NAME), sorted(set(db._FP) - set(BY_NAME))
+    for name, cfg in db._FP.items():
+        assert set(cfg) <= {"fp_ignore", "fp_view", "fp_off"}, name
+        ignored = cfg.get("fp_ignore", ())
+        assert isinstance(ignored, tuple) and all(isinstance(k, str) and k for k in ignored), name
+        assert cfg.get("fp_view") is None or callable(cfg["fp_view"]), name
+        if "fp_off" in cfg:   # an opt-out is a sentence, and a lane that opts out has no view
+            assert isinstance(cfg["fp_off"], str) and len(cfg["fp_off"].split()) >= 5, name
+            assert "fp_view" not in cfg and "fp_ignore" not in cfg, name
+
+
+def test_a_lane_never_ignores_a_key_its_own_finding_is_read_from():
+    """Ignoring the key that DEFINES a finding would collapse a finding whose defining value
+    changed -- the one error the ledger exists to avoid."""
+    for name, cfg in db._FP.items():
+        finds = db._FINDS.get(name, {})
+        defining = {part for kind in ("counts", "lists", "ids", "false", "true", "zero")
+                    for k in finds.get(kind, ()) for part in k.split(".")} | {"failed"}
+        assert not defining & set(cfg.get("fp_ignore", ())), (name, sorted(
+            defining & set(cfg.get("fp_ignore", ()))))
+
+
+@pytest.mark.parametrize("view", [db._reclaim_defer_view, db._scope_audit_view,
+                                  db._text_view(keep=(r"x",), strip=(r"y",))])
+def test_a_view_hands_back_a_shape_it_does_not_recognise_whole(view):
+    for odd in ({"unexpected": 1}, [1, 2], "text", None):
+        assert view(odd) is odd
+
+
+def _unblock(candidate, scanned, eligible, resolved, parent_status):
+    return json.dumps({
+        "scanned": scanned, "eligible": eligible, "applied": 0, "skipped_age_uncomputable": 0,
+        "archive_degraded": False, "archived_ids_resolved": resolved,
+        "candidates": [{"goal_id": candidate, "parent_id": "g-2-2", "parent_status": "completed"}],
+        "details": [{"goal_id": "g-4-4", "parent_status": parent_status, "reason": parent_status}]})
+
+
+def _reasonless(goal, scanned, now):
+    return json.dumps({"scanned": scanned, "reason_less_count": 1, "uncovered_ids": [],
+                       "reason_less": [{"goal_id": goal}], "now": now})
+
+
+_CENSUS = ("scanned: %d python file(s) across 3 declared testpath(s)\n"
+           "newly-scanned vs the former single-testpath scope: %d file(s)\n"
+           "shell-scanned: %d file(s), 0 matching\n")
+
+# lane -> (rc, a run with a finding, the same run with ONLY what the lane's rule declares volatile
+# moved, a run whose defining content differs). The lanes with a pair of their own above are not
+# repeated; the test after this table fails when a rule has neither.
+_MOVED = {
+    "reason-less-blocked-check": (
+        0, _reasonless("g-1-1", 5153, "2026-11-16T16:00:49"),
+        _reasonless("g-1-1", 5155, "2026-11-16T16:02:10"),
+        _reasonless("g-9-9", 5153, "2026-11-16T16:00:49")),
+    "unblock-parent-status-sweep": (
+        0, _unblock("g-1-1", 55, 31, 6311, "active"),
+        _unblock("g-1-1", 56, 32, 6313, "completed"),
+        _unblock("g-7-7", 55, 31, 6311, "active")),
+    "check-tests-no-live-agent-wm": (
+        1, _CENSUS % (2077, 220, 38) + "FAIL: tests/test_a.py writes working memory\n",
+        _CENSUS % (2078, 221, 39) + "FAIL: tests/test_a.py writes working memory\n",
+        _CENSUS % (2077, 220, 38) + "FAIL: tests/test_b.py writes working memory\n"),
+    "completed-not-closed-cadence": (
+        0, "[cnc-triage] config read failed\n  scanned             : 4811 non-terminal goals\n",
+        "[cnc-triage] config read failed\n  scanned             : 4809 non-terminal goals\n",
+        "[cnc-triage] board post failed\n  scanned             : 4811 non-terminal goals\n"),
+    "displaced-id-audit": (
+        0, "  scanned 3654696 records / 1630439265 bytes\n  swept   22488 files / 396420453 bytes\n"
+           "  evicted goal ids known: 20664 (aspiration archived_census)\n"
+           "  DANGLING   15\n",
+        "  scanned 3654901 records / 1630500001 bytes\n  swept   22490 files / 396420999 bytes\n"
+        "  evicted goal ids known: 20671 (aspiration archived_census)\n"
+        "  DANGLING   15\n",
+        "  scanned 3654696 records / 1630439265 bytes\n  swept   22488 files / 396420453 bytes\n"
+        "  evicted goal ids known: 20664 (aspiration archived_census)\n"
+        "  DANGLING   16\n"),
+    "guardrail-pair-audit": (
+        0, "[guardrail-pair-audit] findings=2 novel=1 adjudicated=1\n"
+           "  [near-duplicate] guard-1 guard-2 sim=0.732 tok=blocked\n",
+        "[guardrail-pair-audit] findings=2 novel=1 adjudicated=1\n"
+        "  [near-duplicate] guard-1 guard-2 sim=0.732 tok=before\n",
+        "[guardrail-pair-audit] findings=2 novel=1 adjudicated=1\n"
+        "  [near-duplicate] guard-1 guard-3 sim=0.732 tok=blocked\n"),
+    "recurring-precondition-sweep": (
+        0, "[precondition-sweep] DRY-RUN advanced g-1-1 (world): lastAchievedAt -> "
+           "2026-11-16T16:04:38 [shelved]\n[precondition-sweep] advanced=1 skipped_on_error=1\n",
+        "[precondition-sweep] DRY-RUN advanced g-1-1 (world): lastAchievedAt -> "
+        "2026-11-16T16:09:41 [shelved]\n[precondition-sweep] advanced=1 skipped_on_error=1\n",
+        "[precondition-sweep] DRY-RUN advanced g-1-1 (world): lastAchievedAt -> "
+        "2026-11-16T16:04:38 [shelved]\n[precondition-sweep] advanced=1 skipped_on_error=2\n"),
+}
+_PINNED_ABOVE = {"defer-drift-check", "reclaim-defer-audit", "hardcoded-scope-audit",
+                 "abandoned-claim-check", "closed-against-own-note-check", "dropped-field-audit",
+                 "hand-command-audit", "narrative-clobber-audit"}
+
+
+@pytest.mark.parametrize("name", sorted(_MOVED))
+def test_what_a_lanes_rule_declares_volatile_does_not_move_its_fingerprint_its_content_does(name):
+    rc, base, volatile, changed = _MOVED[name]
+    assert len({base, volatile, changed}) == 3, "the three runs must differ for the pin to mean anything"
+    fp = _fp_of(name, base, rc=rc)
+    assert _fp_of(name, volatile, rc=rc) == fp
+    assert _fp_of(name, changed, rc=rc) != fp
+
+
+def test_every_fingerprint_rule_is_pinned_by_a_moved_pair_of_its_own():
+    assert set(db._FP) == _PINNED_ABOVE | set(_MOVED), sorted(
+        set(db._FP) ^ (_PINNED_ABOVE | set(_MOVED)))

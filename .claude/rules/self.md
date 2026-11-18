@@ -29,10 +29,10 @@ they don't stop work to ask permission for every choice.
 **Rules:**
 - Make the best decision you can with available information. Act on it. Continue.
 - For significant decisions (architectural choices, deployment strategies, trade-off
-  calls), log the decision for user review as a **user-participant goal**, filed with
-  `pending-questions-add.sh`: the decision already executed as `--default-action`, the
-  question framed as "I decided X because Y — override if you disagree." This is the
-  only mechanism: a goal syncs on every backend, the old per-box question file did not.
+  calls), log the decision for user review on the decisions board, never as a goal:
+  `board-post.sh --channel decisions --type decision`, body on stdin, framed "I
+  decided X because Y — override if you disagree." `pending-questions-add.sh` files
+  a user-participant goal: only for a step the user alone can take (owner, 2026-11-17).
 - The user reviews these retroactively. If they disagree, they'll tell you.
 - NEVER block on a decision. The cost of a reversible wrong call is far lower
   than the cost of stopping the loop to ask.

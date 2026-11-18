@@ -13,12 +13,18 @@ fleet's /boot + /prime + aspirations loop. Three commands, each reached through 
                                                live goals it waits on (empty when none is held;
                                                at most GOALS_MAX_LINES goals, in queue order)
             {"next": "stop"}                   a stop signal is raised: run the graceful stop
-            {"next": "error", "error": <text>} anything in the call failed (printed after ERROR_WAIT_S)
-          With nothing due it WAITS inside the call (interruptible-sleep.sh, no debounce), so a
-          waiting Mind spends nothing. The caller gives the call a 600 s timeout. --peek decides
-          without waiting.
-  first   (character-next.sh --first)   the small first context of iteration 1.
-  record  (character-record.sh)         the light record of one goal run: done or failed.
+            {"next": "error", "error": <text>} anything in the call failed (printed after ERROR_WAIT_S,
+                                               the diary line naming it written first)
+          A goal is handed out only while the daemon its record is written through answers; else
+          that is the error. With nothing due it WAITS inside the call (interruptible-sleep.sh: no
+          debounce, and only a blocker-class signal or a stop breaks it, never a partner's board
+          post), so a waiting Mind spends nothing. The caller gives the call a 600 s timeout.
+          --peek decides without waiting, pausing or writing a diary line.
+  first   (character-next.sh --first)   the small first context of iteration 1. A failure in it ends
+          in the same error line, as in next.
+  record  (character-record.sh)         the light record of one goal run: done or failed. One JSON
+          line and an exit code say what happened: 0 recorded, 3 nothing sent, 4 the goal written but
+          not its diary line, 5 the write sent and its outcome unknown (record() says why).
 
 The contract (selector, entry, commands, first context, the seams with the vessel and the
 harness) is core/config/conventions/character-loop.md. Why the code looks this way is
@@ -30,6 +36,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -56,6 +63,21 @@ MAX_WAIT_S = 500
 ERROR_WAIT_S = 60
 # character-record.sh failed: the goal is not picked again for this long.
 FAILED_RETRY_MINUTES = 30
+# Every script this loop runs is bounded, so a hung one ends the call instead of holding it. The daemon
+# check gets 15 s. The goal write gets its own request's window plus 30 s of headroom, never a shorter
+# fixed cap (guard-918): the write runs with RT_CURL_TIMEOUT cut to 45 s from the framework's 90, so
+# a request that gets no reply ends the wrapper itself, and the 75 s cap only catches a wrapper that
+# hangs. The diary line, a local script, gets 10 s. Budget: next is 500 s of wait + 15 + ERROR_WAIT_S + 10 =
+# 585 s inside its 600 s call; record is 75 + 10 = 85 s inside the Mind's default 120 s call.
+DAEMON_CHECK_TIMEOUT_S = 15
+RECORD_CURL_TIMEOUT_S = 45
+WRITE_TIMEOUT_S = RECORD_CURL_TIMEOUT_S + 30
+DIARY_TIMEOUT_S = 10
+# character-record.sh's exit codes besides 0 (recorded). 1 stays a crash and 2 argparse's usage error, so a
+# caller can tell each of these from a malfunction (guard-5430).
+RC_NOT_SENT = 3       # the record sent nothing: the goal is not written
+RC_DIARY_MISSING = 4  # the goal write landed, the diary line did not
+RC_UNKNOWN = 5        # the write was sent and did not report success: the goal may or may not be written
 OPEN_STATUSES = ("pending", "in-progress")
 # Another agent's claim holds its goal this many hours after claimed_at (at most twice a recurring
 # goal's interval), then lapses: goal-selector.py's claim timeout, read there from aspirations.yaml
@@ -109,8 +131,8 @@ def _printable(text):
     character is a lone surrogate, which a stored JSON escape like "\\ud83d" decodes to, and printing
     one raises: that goal would turn every call into an error and starve the queue. Inside a JSON
     string the escape written here reads back as the same value; all other text stays as it is.
-    The framework's processes print UTF-8 (PYTHONIOENCODING in .claude/settings.json; Python's UTF-8
-    default on the vessel's Linux)."""
+    This process prints UTF-8 because its wrapper sourced _platform.sh, which exports
+    PYTHONIOENCODING=utf-8; a harness's own env is not relied on."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
@@ -250,8 +272,10 @@ def due_at(goal, now, live_ids, source):
     in-progress goal, and gives the agent queue no claim timeout, so another agent's claim on an
     in-progress goal, or on any goal of the agent queue (`source`, the queue the goal came from;
     always pass it), keeps the goal from this profile too.
-    Due: a recurring goal at lastAchievedAt + its interval, or since it was created when it has
-    never run; a one-shot goal since it was created. Never before a deferred_until still ahead.
+    Due: a recurring goal at lastAchievedAt + its interval (never, when that interval is too large
+    for a date: 7e7 h, 1e9 h, infinity; the selector's `hours < interval` holds such a goal for good
+    too), or since it was created when it has never run; a one-shot goal since it was created.
+    Never before a deferred_until still ahead.
     Once none is ahead, a defer_reason holds as goal-selector.py holds it: a never-expiring one
     (NEVER_EXPIRING_DEFER_PREFIXES) is never picked, any other holds until defer_reason_set_at +
     DEFAULT_DEFER_TIMEOUT_H. A past deferred_until never clears a defer_reason (g-115-3150).
@@ -279,7 +303,9 @@ def due_at(goal, now, live_ids, source):
     if goal.get("recurring"):
         last = _when(goal.get("lastAchievedAt"))
         if last is not None:
-            due = _add_hours(last, _interval_hours(goal)) or now
+            due = _add_hours(last, _interval_hours(goal))
+            if due is None:  # no date holds the sum: read as "or now" it ran the goal on every call
+                return None
     hold = _when(goal.get("deferred_until"))
     reason = str(goal.get("defer_reason") or "")
     if reason and (hold is None or hold <= now):
@@ -354,11 +380,19 @@ def stop_raised():
 
 def wait(seconds):
     """The loop's idle wait, in the foreground: interruptible-sleep.sh with the wake debounce
-    off, so every delivered wake breaks it at once (rationale: "Why no debounce"). The wall clock
-    bounds it too, because the script counts one-second steps (see MAX_WAIT_S). It returns 0 at
-    the end of the wait or on a stop signal, 2 on a wake signal. No output pipe is held, so a
-    timed-out sleep is reaped at once."""
-    env = dict(os.environ, WAKE_DEBOUNCE_SECONDS="0")
+    off, so every delivered wake breaks it at once (rationale: "Why no debounce"). Three more
+    settings say what may break it. WAKE_BLOCKER_ONLY: a partner's board post or claim release
+    never does, so a Mind directory shared with other agents spends no model turn on them
+    (rationale: "Why only the world wakes it"). SLEEP_STALE_BEFORE: a wake written at or after
+    the second this call began does, even if it landed before the sleep script started; the
+    wrapper stamps that second (CHARACTER_CALL_START) and a direct run of this file has no
+    wrapper, so its wait's own start stands in (rationale: "Why a wake counts from the call's
+    start"). A CHARACTER_CALL_START that is not a number raises here: the call's error row.
+    The wall clock bounds the wait too, because the script counts one-second steps (see
+    MAX_WAIT_S). It returns 0 at the end of the wait or on a stop signal, 2 on a wake signal. No
+    output pipe is held, so a timed-out sleep is reaped at once."""
+    env = dict(os.environ, WAKE_DEBOUNCE_SECONDS="0", WAKE_BLOCKER_ONLY="1",
+               SLEEP_STALE_BEFORE=str(int(os.environ.get("CHARACTER_CALL_START") or time.time())))
     try:
         return subprocess.run(
             bash_cmd(SCRIPTS / "interruptible-sleep.sh", int(seconds)),
@@ -368,11 +402,94 @@ def wait(seconds):
         return 0
 
 
+def _run(argv, timeout, text=None, env=None):
+    """(exit code, output) of one script: its stdout and stderr together, the exit code None when it was
+    killed for still running after `timeout` seconds. `text` is its stdin. Only temp files are held, never a
+    pipe: subprocess.run's timeout waits on a pipe that an orphaned descendant keeps open, which on Windows
+    never ends, so over a pipe the timeout fires on some boxes only (rb-101179, guard-4375). The output is
+    read as UTF-8 with bad bytes replaced: the wrappers print UTF-8 on every platform (a bare text read uses
+    the platform's code page, cp1252 on Windows), and a decode error would fail a record whose write had
+    already landed (g-374-2370). A script that cannot start raises OSError, which is the caller's to name."""
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
+            tempfile.TemporaryFile("w+", encoding="utf-8") as stdin:
+        stdin.write(text or "")
+        stdin.seek(0)
+        try:
+            code = subprocess.run(argv, stdin=stdin, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                  check=False, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            code = None
+        out.seek(0)
+        return code, out.read()
+
+
+def _diary(entry):
+    """Append one execution-diary line: (True, "") when it landed, else (False, why). It never raises,
+    because the line is a trail and a missing one must not become a second failure. The line is built
+    here and handed over on stdin as JSON, never composed by the Mind inside a shell quote."""
+    try:
+        code, text = _run(bash_cmd(SCRIPTS / "execution-diary.sh", "append"), DIARY_TIMEOUT_S, json.dumps(entry))
+    except Exception as exc:  # the script could not start, or bash_cmd refused an argument
+        return False, f"{type(exc).__name__}: {exc}"
+    if code == 0:
+        return True, ""
+    return False, (f"timed out after {DIARY_TIMEOUT_S} s" if code is None
+                   else f"exited {code}: {' '.join(text.split())[-300:]}")
+
+
+def _storage_problem():
+    """Why the queue files cannot be read as the whole truth here, or None. The picker reads them
+    directly, which is right only on a local storage backend: under own-cloud the local tree is a
+    read-through cache that can lag the store, and a stale read is a confident "nothing due"
+    (rationale: "Why the premises are named, and which are checked"). The backend is the one
+    storage_backend.get_backend() resolves for every framework process, never a raw env read: a box
+    configured through the environment registry has no STORAGE_BACKEND in its shell and still
+    resolves to own-cloud. A backend that cannot be resolved raises, and the call's catch-all
+    prints that as the error row."""
+    from storage_backend import LocalBackend, get_backend  # lazy: only this check pays the import
+    backend = get_backend()
+    if isinstance(backend, LocalBackend):
+        return None
+    return (f"the storage backend is {type(backend).__name__}, not local: this loop reads the queue files "
+            f"directly, and under own-cloud they are a read-through cache that can lag the store. Run this "
+            f"Mind with STORAGE_BACKEND=local (character-loop.md, \"Premises\")")
+
+
 def error(text, peek=False):
-    """Print an error decision after ERROR_WAIT_S (not when peeking), so a fault never spins the loop."""
+    """Print an error decision after ERROR_WAIT_S (not when peeking), so a fault never spins the loop. The
+    diary line that names the fault is written first, here: the line the skill used to ask the Mind for
+    broke on the loop's own error text (an apostrophe, a Windows path). Peeking pauses and writes nothing."""
     if not peek:
         time.sleep(ERROR_WAIT_S)
+        landed, why = _diary({"entry_type": "observation", "content": f"character-loop error: {text}"})
+        if not landed:
+            print(f"character-loop: the error diary line was not written ({why})", file=sys.stderr)
     return emit({"next": "error", "error": text}, rc=1)
+
+
+def _daemon_problem():
+    """None when the daemon the goal's record is written through answers, else why not. A goal is offered
+    only then: with the daemon down both record writes (done, and the 30-minute backoff of failed) fail,
+    and this loop reads the queue files directly, so it would offer the same goal again at once and the
+    act in the world would repeat on every call. mind-api-start.sh is the script every wrapper runs on its
+    first refusal: it exits 0 at once when the daemon is up and its write path is not wedged, and starts the
+    daemon when it is not, so a daemon that merely stopped does not wedge the Mind in an error loop."""
+    code, text = _run(bash_cmd(SCRIPTS / "mind-api-start.sh"), DAEMON_CHECK_TIMEOUT_S)
+    if code == 0:
+        return None
+    where = "the daemon the goal's record is written through"
+    if code is None:
+        return f"{where} did not answer within {DAEMON_CHECK_TIMEOUT_S} s (mind-api-start.sh), so no goal is offered"
+    return (f"{where} does not answer and could not be started (mind-api-start.sh exited {code}), "
+            f"so no goal is offered: {' '.join(text.split())[-300:]}")
+
+
+def _offer(first, peek):
+    """The decision for the goal the picker chose: the goal, unless its record could not be written."""
+    problem = _daemon_problem()
+    if problem:
+        return error(problem, peek)
+    return emit({"next": "goal", "goal": goal_view(*first)})
 
 
 def decide(peek):
@@ -393,9 +510,12 @@ def _decide(peek):
         return error("no agent is bound (MIND_AGENT is not set), so no queue or stop signal can be read", peek)
     if stop_raised():
         return emit({"next": "stop"})
+    problem = _storage_problem()  # after the stop check: a Mind on a wrong backend can still be stopped
+    if problem:
+        return error(problem, peek)
     first, next_due, held = pick(load_goals(), _now())
     if first:
-        return emit({"next": "goal", "goal": goal_view(*first)})
+        return _offer(first, peek)
     seconds = wait_seconds(next_due, _now())
     if peek:
         return emit({"next": "wait", "seconds": seconds, "until": _iso(next_due), "held": held})
@@ -408,7 +528,7 @@ def _decide(peek):
         return error(f"interruptible-sleep.sh exited {rc}")
     first, next_due, held = pick(load_goals(), _now())
     if first:
-        return emit({"next": "goal", "goal": goal_view(*first)})
+        return _offer(first, peek)
     return emit({"next": "wait", "until": _iso(next_due), "held": held})
 
 
@@ -502,7 +622,8 @@ def _goal_lines(pairs, now):
 def first_context():
     now = _now()
     try:
-        goals = _goal_lines(load_goals(), now)
+        storage = _storage_problem()  # the picker refuses a non-local backend, so this list says so too
+        goals = [f"({storage})"] if storage else _goal_lines(load_goals(), now)
     except Exception as exc:
         goals = [f"(your goals could not be read: {type(exc).__name__}: {exc})"]
     profile, problem = _profile()
@@ -533,53 +654,71 @@ def first_context():
 
 # --- the record ----------------------------------------------------------------------------
 
+def _not_sent(goal_id, detail):
+    """The record sent nothing, so the goal is not written (RC_NOT_SENT)."""
+    return emit({"recorded": False, "state": "not-sent", "goal_id": goal_id, "detail": detail}, rc=RC_NOT_SENT)
+
+
 def record(goal_id, outcome, note, source=None):
     """done: aspirations-complete-by.sh (a recurring goal advances lastAchievedAt and its counts,
     a one-shot goal closes). failed: deferred_until FAILED_RETRY_MINUTES out. Then one
-    execution-diary line. Exits 1, naming the write, when the goal write fails.
+    execution-diary line. One JSON line says what happened, and the exit code is the same fact:
+
+      0 recorded           {"recorded": "done", "goal_id", "source", "wrote", "diary": true}
+      3 nothing sent       {"recorded": false, "state": "not-sent", "goal_id", "detail"}: the queues
+                           could not be read, the goal is in no queue or in both, or the write could not start
+      4 diary line missing {"recorded": "done", "state": "diary-missing", ..., "diary": false, "detail"}:
+                           the goal write landed (a retry would close a recurring cycle twice)
+      5 outcome unknown    {"recorded": false, "state": "unknown", "goal_id", "source", "detail"}: the write
+                           timed out or exited non-zero. That does not prove nothing was written: rt_call
+                           reports a reply it never got as exit 1, and the daemon can fail a write that landed.
+
+    Whatever the code, a caller never repeats the act and never runs the record again: a write that may
+    have landed is checked by reading the store, which the next call of the loop does.
     `source` (world or agent, the queue character-next.sh named) picks the queue. Without it the id
     must name a goal in one queue only: the record never guesses between two goals."""
     try:
         matches = [(s, g) for s, g in load_goals() if g.get("id") == goal_id and source in (None, s)]
     except Exception as exc:
-        print(f"character-record: the queues could not be read: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
+        return _not_sent(goal_id, f"the queues could not be read: {type(exc).__name__}: {exc}")
     if not matches:
         where = f"the {source} queue" if source else "the world or agent queue"
-        print(f"character-record: {goal_id} is not a goal of an active aspiration in {where}", file=sys.stderr)
-        return 1
+        return _not_sent(goal_id, f"{goal_id} is not a goal of an active aspiration in {where}")
     if len({s for s, _ in matches}) > 1:
-        print(f"character-record: {goal_id} is a goal in both the world and the agent queue: run it again with "
-              f"--source world or --source agent (character-next.sh named the source)", file=sys.stderr)
-        return 1
+        return _not_sent(goal_id, f"{goal_id} is a goal in both the world and the agent queue: run it again with "
+                                  f"--source world or --source agent (character-next.sh named the source)")
     source = matches[0][0]
     try:
         if outcome == "done":
-            cmd = bash_cmd(SCRIPTS / "aspirations-complete-by.sh", goal_id, AGENT_NAME, "--source", source,
-                           *(("--key-finding", note) if note else ()))
+            head = (SCRIPTS / "aspirations-complete-by.sh", goal_id, AGENT_NAME, "--source", source)
             wrote = "complete-by"
+            try:
+                cmd = bash_cmd(*head, *(("--key-finding", note) if note else ()))
+            except ValueError:  # win32 only: bash_cmd refuses a note Windows would corrupt in transit
+                cmd, wrote = bash_cmd(*head), "complete-by, the note in the diary line only"
         else:
             until = _iso(_now() + timedelta(minutes=FAILED_RETRY_MINUTES))
             cmd = bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source,
                            goal_id, "deferred_until", until)
             wrote = f"deferred_until {until}"
     except ValueError as exc:  # win32 only: bash_cmd refuses an argument Windows would corrupt
-        print(f"character-record: the {outcome} write for {goal_id} was not sent: {exc}", file=sys.stderr)
-        return 1
-    done = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if done.returncode != 0:
-        print(f"character-record: the {outcome} write for {goal_id} failed (rc={done.returncode}): "
-              f"{(done.stderr or done.stdout).strip()[-600:]}", file=sys.stderr)
-        return 1
-    line = {"entry_type": "decision", "goal_id": goal_id,
-            "content": f"character-record: {outcome} ({wrote}): {note}".rstrip(": ")}
-    diary = subprocess.run(bash_cmd(SCRIPTS / "execution-diary.sh", "append"),
-                           input=json.dumps(line), capture_output=True, text=True, check=False)
-    if diary.returncode != 0:
-        print(f"character-record: the goal write landed, the diary line did not (rc={diary.returncode}): "
-              f"{(diary.stderr or diary.stdout).strip()[-300:]}", file=sys.stderr)
-    return emit({"recorded": outcome, "goal_id": goal_id, "source": source, "wrote": wrote,
-                 "diary": diary.returncode == 0}, rc=0 if diary.returncode == 0 else 1)
+        return _not_sent(goal_id, f"the {outcome} write for {goal_id} was not sent: {exc}")
+    try:
+        code, text = _run(cmd, WRITE_TIMEOUT_S, env=dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S)))
+    except OSError as exc:  # the script did not start
+        return _not_sent(goal_id, f"the {outcome} write for {goal_id} could not be started: {type(exc).__name__}: {exc}")
+    if code != 0:
+        how = f"did not finish within {WRITE_TIMEOUT_S} s" if code is None else f"exited {code}"
+        return emit({"recorded": False, "state": "unknown", "goal_id": goal_id, "source": source,
+                     "detail": f"the {outcome} write for {goal_id} {how}, so the goal may or may not be written: "
+                               f"{' '.join(text.split())[-600:]}"}, rc=RC_UNKNOWN)
+    landed, why = _diary({"entry_type": "decision", "goal_id": goal_id,
+                          "content": f"character-record: {outcome} ({wrote}): {note}".rstrip(": ")})
+    if not landed:
+        return emit({"recorded": outcome, "state": "diary-missing", "goal_id": goal_id, "source": source,
+                     "wrote": wrote, "diary": False,
+                     "detail": f"the goal write landed, the diary line did not ({why})"}, rc=RC_DIARY_MISSING)
+    return emit({"recorded": outcome, "goal_id": goal_id, "source": source, "wrote": wrote, "diary": True})
 
 
 def main(argv=None):
@@ -596,11 +735,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.cmd == "next":
         return decide(args.peek)
-    if not AGENT_DIR:
-        print("character-loop: no agent is bound (MIND_AGENT is not set)", file=sys.stderr)
-        return 1
     if args.cmd == "first":
-        return first_context()
+        # Like decide(): any failure, an unreadable self.md or body skill, a date yaml refuses, a bug, ends in
+        # the error line after its pause. A traceback has no `next` and skips the pause.
+        try:
+            if not AGENT_DIR:
+                return error("no agent is bound (MIND_AGENT is not set), so no first context can be read")
+            return first_context()
+        except Exception as exc:
+            return error(f"{type(exc).__name__}: {exc}")
+    if not AGENT_DIR:
+        return _not_sent(args.goal_id, "no agent is bound (MIND_AGENT is not set), so no goal can be recorded")
     return record(args.goal_id, args.outcome, " ".join(args.note.split()), args.source)
 
 

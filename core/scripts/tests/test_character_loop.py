@@ -3,8 +3,9 @@ stop-hook refusal, skill-gate exemption, compaction restore and the /start hand-
 
 Contract: core/config/conventions/character-loop.md. Rationale:
 core/config/rationale/character-loop.md. The picker and the record are unit-tested through
-the module (the wrappers' writes are faked at subprocess.run, so no daemon runs); the selector
-reader, the stop hook, the skill gate and the compaction restore run as real bash, through the
+the module (every script the loop runs goes through cl._run, which is faked, so no daemon runs and
+no diary line is written to a live agent); the selector reader, the stop hook, the skill gate, the
+compaction restore and character-next.sh (under a fake python3) run as real bash, through the
 harnesses of test_stop_hook_gate_integration, test_context_reads_session_routing and
 test_postcompact_restore_worker_banner.
 """
@@ -15,10 +16,13 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
-from datetime import datetime, timedelta
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,6 +33,7 @@ REPO = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import storage_backend  # noqa: E402
 from _bash_helpers import BASH  # noqa: E402
 # The worker-banner suite's real-hook tmp repo, reused for the compaction restore (a fixture).
 from test_postcompact_restore_worker_banner import repo  # noqa: E402,F401
@@ -36,6 +41,8 @@ from test_postcompact_restore_worker_banner import repo  # noqa: E402,F401
 _spec = importlib.util.spec_from_file_location("character_loop", str(SCRIPT_DIR / "character-loop.py"))
 cl = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cl)
+# The real script runner, kept before any test replaces cl._run: the tests of the runner itself call it.
+REAL_RUN = cl._run
 
 NOW = datetime(2026, 11, 14, 12, 0, 0)
 
@@ -56,6 +63,17 @@ def _queue(path: Path, goals, status="active", asp_id="asp-001", title=None):
         fh.write(json.dumps(asp) + "\n")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_script(monkeypatch):
+    """Every script the loop runs goes through cl._run. A test that reaches it unfaked would start a daemon or
+    write a diary line to a live agent, so it fails instead (pytest.fail is not an Exception, which _diary
+    would swallow). A test that needs a script fakes cl._run itself, or calls REAL_RUN."""
+    def refuse(argv, timeout, text=None, env=None):
+        pytest.fail(f"a test ran a real script, not a fake: {argv}")
+
+    monkeypatch.setattr(cl, "_run", refuse)
+
+
 @pytest.fixture
 def mind(tmp_path, monkeypatch):
     """A tmp Mind: world queue, agent dir with session/, workspace root, agent name."""
@@ -68,6 +86,11 @@ def mind(tmp_path, monkeypatch):
     monkeypatch.setattr(cl, "AGENT_NAME", "rowan")
     # decide() reads the clock: pin it, so a goal created at 08:00 is due at whatever hour the suite runs.
     monkeypatch.setattr(cl, "_now", lambda: NOW)
+    # A goal is offered only while the daemon answers: the tests of that rule replace this.
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: None)
+    # decide() also asks which storage backend the box resolves (the premise check): a local one, whatever
+    # backend the box running the suite is configured for. The tests of the check itself replace this.
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: storage_backend.LocalBackend())
     return {"world": world, "agent": agent, "root": root}
 
 
@@ -91,6 +114,32 @@ def test_recurring_goal_is_due_one_interval_after_its_last_run(fields, hours):
 def test_one_shot_goal_is_due_since_it_was_created_and_now_when_undated():
     assert cl.due_at(_goal(), NOW, set(), "world") == datetime(2026, 11, 14, 8, 0, 0)
     assert cl.due_at(_goal(created_at=None), NOW, set(), "world") == NOW
+
+
+@pytest.mark.parametrize("interval", [7e7, 1e9, float("inf"), "inf", "1e999"], ids=repr)
+def test_an_interval_too_large_for_a_date_reads_as_never_due_not_due_on_every_call(interval):
+    """last + 7e7 h (about 8,000 years), 1e9 h or infinity has no date: _add_hours returns None, which a trailing
+    `or now` read as due now, so after every record the goal was due again and ran back to back. The fleet's
+    selector holds such a goal for good (`hours_since < interval`), and so does the picker now."""
+    goal = _goal(recurring=True, interval_hours=interval, lastAchievedAt="2026-11-14T08:00:00")
+    assert cl.due_at(goal, NOW, set(), "world") is None
+
+
+def test_an_interval_just_under_a_century_still_schedules_and_one_too_large_for_a_float_reads_as_absent():
+    last = datetime(2026, 11, 14, 8, 0, 0)
+    near = _goal(recurring=True, interval_hours=876000, lastAchievedAt="2026-11-14T08:00:00")
+    assert cl.due_at(near, NOW, set(), "world") == last + timedelta(hours=876000) > NOW
+    # An integer past a float's range fails earlier, in float(): it reads as no interval, so the 24 h default.
+    huge = _goal(recurring=True, interval_hours=10 ** 400, lastAchievedAt="2026-11-14T08:00:00")
+    assert cl.due_at(huge, NOW, set(), "world") == last + timedelta(hours=24)
+
+
+def test_a_goal_whose_interval_has_no_date_is_never_offered_back_to_back(mind, capsys):
+    """Through the whole decision: a goal that has run and whose interval overflows waits, as the selector holds
+    it, and the wait line names no time for it."""
+    _queue(mind["world"] / "aspirations.jsonl",
+           [_goal(recurring=True, interval_hours=1e9, lastAchievedAt="2026-11-14T08:00:00")])
+    assert _decide(capsys) == (0, {"next": "wait", "seconds": cl.MAX_WAIT_S, "until": None, "held": {}})
 
 
 def test_deferred_until_holds_a_goal_back():
@@ -198,10 +247,12 @@ def test_held_names_at_most_ten_goals_each_prerequisite_once():
     assert all(deps == ["g-002-01", "g-002-02"] for deps in held.values())
 
 
-def test_held_leaves_out_a_goal_another_agents_claim_holds_for_good():
+def test_held_leaves_out_a_goal_another_agents_claim_holds_for_good(mind):
     """held names the goals only their blocked_by holds back. A goal of the agent queue under another agent's
     claim is held by that claim for good, whatever it waits on, so it stays out of held: read for its own queue,
-    not as a world goal, whose claim would have lapsed."""
+    not as a world goal, whose claim would have lapsed. `mind` pins the agent to rowan: the claim below names
+    alpha, and the runner of this suite may BE alpha, whose own claim holds nothing (the test was red whenever
+    the suite ran as alpha: MIND_AGENT=alpha rc 1, bravo rc 0)."""
     claim = {"claimed_by": "alpha", "claimed_at": "2026-11-14T07:00:00"}
     pairs = [("world", _goal("g-002-01", deferred_until="2026-11-14T12:20:00")),
              ("agent", _goal("g-001-01", blocked_by=["g-002-01"], **claim)),
@@ -465,6 +516,96 @@ def test_the_wait_runs_with_no_debounce_and_a_wake_reports_woke(mind, capsys, mo
     assert kw["timeout"] == 500 and kw["stdout"] is subprocess.DEVNULL
 
 
+def test_the_wait_says_what_may_break_it_and_when_the_call_began(monkeypatch):
+    """Two more settings reach the sleep script (). WAKE_BLOCKER_ONLY keeps a partner's board post from
+    breaking the wait. SLEEP_STALE_BEFORE is the second the call began, so a wake written while the call was
+    still starting up breaks it too."""
+    calls = []
+
+    def fake_run(argv, env=None, **kw):
+        calls.append(env)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(cl.subprocess, "run", fake_run)
+    monkeypatch.setenv("CHARACTER_CALL_START", "1794894584")  # what the wrapper stamps
+    cl.wait(5)
+    assert calls[0]["WAKE_BLOCKER_ONLY"] == "1" and calls[0]["SLEEP_STALE_BEFORE"] == "1794894584"
+    # A direct run of this file has no wrapper: the wait's own start stands in, a whole second of the wall clock.
+    monkeypatch.delenv("CHARACTER_CALL_START")
+    before = int(time.time())
+    cl.wait(5)
+    assert before <= int(calls[1]["SLEEP_STALE_BEFORE"]) <= int(time.time())
+
+
+def test_a_call_start_that_is_not_a_number_is_the_calls_error_row_never_a_traceback(mind, capsys, monkeypatch, slept):
+    monkeypatch.setenv("CHARACTER_CALL_START", "yesterday")
+    monkeypatch.setattr(cl.subprocess, "run", lambda *a, **k: pytest.fail("the sleep must not start"))
+    rc, doc = _decide(capsys, peek=False)
+    assert rc == 1 and doc["next"] == "error" and doc["error"].startswith("ValueError: ")
+    assert slept == [cl.ERROR_WAIT_S]
+
+
+def _sleep_agent(tmp_path, monkeypatch):
+    """The session dir the real interruptible-sleep.sh reads through _paths.sh, whatever agent the box binds.
+
+    wait() bounds the sleep by its own length on the wall clock, the production guard against a sleep that runs long.
+    Here that bound also times bash's start: about 0.6 s on an idle Windows box, and past these 2 to 4 s waits on a
+    loaded one, where the killed start reads as a quiet wait with the signal left in place (rb-101376; reproduced with
+    a 3 s BASH_ENV). These tests check what the script decides, so its wall clock gets 30 s more. The sleep's own
+    length is unchanged, so a quiet wait still ends on its own after 2 s."""
+    session = tmp_path / "agent" / "session"
+    session.mkdir(parents=True)
+    monkeypatch.setenv("MIND_AGENT_DIR", str(session.parent))
+    monkeypatch.setenv("MIND_AGENT", "rowan")
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.delenv("MIND_SID", raising=False)
+    real_run = subprocess.run
+
+    def run_with_start_slack(*args, **kwargs):
+        if kwargs.get("timeout") is not None:
+            kwargs["timeout"] += 30
+        return real_run(*args, **kwargs)
+    monkeypatch.setattr(cl.subprocess, "run", run_with_start_slack)
+    return session
+
+
+def _signal(session, name, age_s):
+    """A wake signal file stamped `age_s` seconds ago (negative: ahead, so it reads as a mid-sleep arrival)."""
+    path = session / name
+    path.write_text("", encoding="utf-8")
+    stamp = int(time.time()) - age_s
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+def test_a_wake_written_after_the_call_began_breaks_the_real_sleep_though_it_predates_the_sleep(tmp_path, monkeypatch):
+    """wait() into the real interruptible-sleep.sh. A perception that landed 3 s before the sleep script started (a
+    loaded box's python start, queue reads and bash start) but 2 s after the call began wakes it at once: rc 2.
+    Without the call's start as the stale threshold the script reads the file as older than its own start,
+    consumes it and sleeps the whole wait."""
+    session = _sleep_agent(tmp_path, monkeypatch)
+    wake = _signal(session, "perception-received", 3)
+    monkeypatch.setenv("CHARACTER_CALL_START", str(int(time.time()) - 5))
+    assert cl.wait(4) == 2 and not wake.exists()
+
+
+def test_a_wake_older_than_the_call_is_still_stale_and_is_consumed_without_waking(tmp_path, monkeypatch):
+    session = _sleep_agent(tmp_path, monkeypatch)
+    old = _signal(session, "perception-received", 10)
+    monkeypatch.setenv("CHARACTER_CALL_START", str(int(time.time()) - 5))
+    assert cl.wait(2) == 0 and not old.exists()
+
+
+@pytest.mark.parametrize("name", ["board-activity", "goal-claim-released"])
+def test_a_partners_signal_is_consumed_and_never_breaks_the_real_sleep(tmp_path, monkeypatch, name):
+    """A peer's board post or claim release arrives in a shared Mind directory as a live signal (ahead of the sleep's
+    start, so it reads as a mid-sleep arrival). It is consumed and the sleep goes on."""
+    session = _sleep_agent(tmp_path, monkeypatch)
+    signal = _signal(session, name, -30)
+    monkeypatch.setenv("CHARACTER_CALL_START", str(int(time.time())))
+    assert cl.wait(2) == 0 and not signal.exists()
+
+
 def test_a_wait_cut_by_the_wall_clock_ends_like_a_quiet_wait(monkeypatch):
     seen = {}
 
@@ -530,11 +671,30 @@ def test_a_title_utf8_cannot_carry_is_printed_as_its_escape_never_an_error(mind,
 
 
 @pytest.fixture
-def slept(monkeypatch):
+def pause(monkeypatch):
     """The error pause, faked: the seconds each time.sleep was asked for."""
     seconds = []
     monkeypatch.setattr(cl, "time", SimpleNamespace(sleep=seconds.append))
     return seconds
+
+
+@pytest.fixture
+def diary(monkeypatch):
+    """The loop's own diary line, faked: the entries it was asked to write (no script runs)."""
+    entries = []
+
+    def write(entry):
+        entries.append(entry)
+        return True, ""
+
+    monkeypatch.setattr(cl, "_diary", write)
+    return entries
+
+
+@pytest.fixture
+def slept(pause, diary):
+    """An error call without its side effects: the pause (this fixture) and the diary line (`diary`) are faked."""
+    return pause
 
 
 def test_an_unreadable_queue_pauses_then_reports_error(mind, capsys, monkeypatch, slept):
@@ -545,10 +705,30 @@ def test_an_unreadable_queue_pauses_then_reports_error(mind, capsys, monkeypatch
     assert slept == [cl.ERROR_WAIT_S]
 
 
-def test_peek_reports_an_error_without_the_pause(mind, capsys, slept):
+def test_peek_reports_an_error_without_the_pause_or_a_diary_line(mind, capsys, slept, diary):
     (mind["world"] / "aspirations.jsonl").write_text("{broken\n", encoding="utf-8")
     rc, doc = _decide(capsys, peek=True)
-    assert rc == 1 and doc["next"] == "error" and slept == []
+    assert rc == 1 and doc["next"] == "error" and slept == [] and diary == []
+
+
+def test_an_error_writes_its_own_diary_line_after_the_pause(mind, capsys, slept, diary):
+    """The loop names its fault in the diary itself (the skill's echo template broke on the loop's own error
+    text). One observation entry per error call, after the pause, with the text the Mind reads."""
+    (mind["world"] / "aspirations.jsonl").write_text("{broken\n", encoding="utf-8")
+    rc, doc = _decide(capsys, peek=False)
+    assert rc == 1 and slept == [cl.ERROR_WAIT_S]
+    assert diary == [{"entry_type": "observation", "content": f"character-loop error: {doc['error']}"}]
+
+
+def test_a_diary_line_that_cannot_be_written_is_said_on_stderr_and_never_a_second_failure(mind, capsys, slept,
+                                                                                         monkeypatch):
+    monkeypatch.setattr(cl, "_diary", lambda entry: (False, "exited 1: no agent"))
+    (mind["world"] / "aspirations.jsonl").write_text("{broken\n", encoding="utf-8")
+    rc = cl.decide(False)
+    captured = capsys.readouterr()
+    assert rc == 1 and slept == [cl.ERROR_WAIT_S]
+    assert "the error diary line was not written (exited 1: no agent)" in captured.err
+    assert json.loads(captured.out.strip().splitlines()[-1])["next"] == "error"
 
 
 def test_any_failure_in_the_pick_is_an_error_decision_after_the_pause(mind, capsys, monkeypatch, slept):
@@ -600,8 +780,197 @@ def test_no_bound_agent_is_an_error_never_an_empty_queue(mind, capsys, monkeypat
     rc, doc = _decide(capsys, peek=False)
     assert rc == 1 and doc["next"] == "error" and "no agent is bound" in doc["error"]
     assert slept == [cl.ERROR_WAIT_S]
-    assert cl.main(["first"]) == 1 and cl.main(["record", "g-001-01", "done"]) == 1
-    assert capsys.readouterr().err.count("no agent is bound") == 2
+    # first: the same error row, after its own pause. record: nothing was sent, so its exit says so (3).
+    assert cl.main(["first"]) == 1
+    first = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert first["next"] == "error" and "no agent is bound" in first["error"]
+    assert slept == [cl.ERROR_WAIT_S, cl.ERROR_WAIT_S]
+    assert cl.main(["record", "g-001-01", "done"]) == cl.RC_NOT_SENT
+    row = json.loads(capsys.readouterr().out)
+    assert row["state"] == "not-sent" and row["recorded"] is False and "no agent is bound" in row["detail"]
+
+
+# --- a goal is offered only while the daemon answers -----------------------------------------
+
+DAEMON_DOWN = "the daemon the goal's record is written through does not answer and could not be started"
+
+
+def test_no_goal_is_offered_while_the_daemon_does_not_answer(mind, capsys, monkeypatch, slept, diary):
+    """The picker reads the queue files, the record writes through the daemon: with it down a goal would be
+    handed out again at once and its act would repeat on every call. The call says error, after its pause."""
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: DAEMON_DOWN)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert _decide(capsys, peek=False) == (1, {"next": "error", "error": DAEMON_DOWN})
+    assert slept == [cl.ERROR_WAIT_S]
+    assert diary == [{"entry_type": "observation", "content": f"character-loop error: {DAEMON_DOWN}"}]
+
+
+def test_a_peek_does_not_offer_a_goal_either_and_neither_pauses_nor_writes(mind, capsys, monkeypatch, slept, diary):
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: DAEMON_DOWN)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert _decide(capsys, peek=True) == (1, {"next": "error", "error": DAEMON_DOWN})
+    assert slept == [] and diary == []
+
+
+def test_a_goal_that_comes_due_during_the_wait_is_checked_too(mind, capsys, monkeypatch, slept):
+    """The second place a goal is offered is after the wait: the daemon can go down while the call sleeps."""
+    clock = iter([NOW, NOW, NOW + timedelta(minutes=10)])
+    monkeypatch.setattr(cl, "_now", lambda: next(clock))
+    monkeypatch.setattr(cl, "wait", lambda s: 0)
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: DAEMON_DOWN)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(deferred_until="2026-11-14T12:05:00")])
+    assert _decide(capsys, peek=False) == (1, {"next": "error", "error": DAEMON_DOWN})
+    assert slept == [cl.ERROR_WAIT_S]
+
+
+def test_the_daemon_is_asked_only_when_a_goal_is_about_to_be_offered(mind, capsys, monkeypatch):
+    """A stop, a wait and a wake need no write: asking would cost every quiet call a script run."""
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: pytest.fail("no goal is being offered"))
+    stop = mind["agent"] / "session" / "stop-requested"
+    stop.write_text("1", encoding="utf-8")
+    assert _decide(capsys) == (0, {"next": "stop"})
+    stop.unlink()
+    assert _decide(capsys)[1]["next"] == "wait"
+    monkeypatch.setattr(cl, "wait", lambda s: 2)
+    assert _decide(capsys, peek=False) == (0, {"next": "woke"})
+
+
+def test_the_daemon_check_runs_the_start_script_which_starts_a_stopped_daemon(monkeypatch):
+    """mind-api-start.sh, not a probe that only looks: it exits 0 at once on a healthy daemon and starts a stopped
+    one, so one daemon crash is one error row and not a permanent error loop (nothing else in this profile would
+    ever start it again). Its cap leaves room for its own 10 s start wait."""
+    calls = []
+
+    def answer(rc, text=""):
+        def fake_run(argv, timeout, text_in=None, env=None, **kw):
+            calls.append((argv, timeout))
+            return rc, text
+        return fake_run
+
+    monkeypatch.setattr(cl, "_run", answer(0))
+    assert cl._daemon_problem() is None
+    argv, timeout = calls[0]
+    assert Path(argv[1]).name == "mind-api-start.sh" and len(argv) == 2
+    assert timeout == cl.DAEMON_CHECK_TIMEOUT_S > 10
+    monkeypatch.setattr(cl, "_run", answer(1, "[daemon-start] ERROR: daemon did not become ready within 10s\n"))
+    problem = cl._daemon_problem()
+    assert problem.startswith(DAEMON_DOWN) and "(mind-api-start.sh exited 1)" in problem
+    assert problem.endswith("so no goal is offered: [daemon-start] ERROR: daemon did not become ready within 10s")
+    monkeypatch.setattr(cl, "_run", answer(None))
+    assert cl._daemon_problem() == ("the daemon the goal's record is written through did not answer within "
+                                    f"{cl.DAEMON_CHECK_TIMEOUT_S} s (mind-api-start.sh), so no goal is offered")
+
+
+# --- the script runner --------------------------------------------------------------------------
+
+def test_the_runner_returns_the_exit_code_and_the_output_of_both_streams():
+    code, text = REAL_RUN([sys.executable, "-c", "import sys; print('to-out'); print('to-err', file=sys.stderr); "
+                           "sys.exit(7)"], 60)
+    assert code == 7 and "to-out" in text and "to-err" in text
+
+
+def test_the_runner_hands_the_text_over_on_stdin_unquoted():
+    """The diary entry is JSON on stdin, never composed inside a shell quote: an apostrophe and a backslash arrive as is."""
+    text = 'the queue\'s directory C:\\Users\\x\\world "quoted" \u00e9'
+    code, out = REAL_RUN([sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+                         60, text=text)
+    assert code == 0 and out == text
+
+
+def test_the_runner_ends_a_script_at_its_cap_and_leaves_no_process_behind(tmp_path):
+    """A script that never ends is killed at the cap, the exit code is None, and the call ends on time. The output
+    is read from files, never a pipe: over a pipe the timeout waits for an orphaned child to close it, which on
+    Windows is never (rb-101179, guard-4375). The elapsed time is the bound, so a hang fails the test and does
+    not stall the suite; the killed process must be gone."""
+    pidfile = tmp_path / "pid"
+    child = ("import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); sys.stdout.write('started'); "
+             "sys.stdout.flush(); time.sleep(120)")
+    started = time.monotonic()
+    code, text = REAL_RUN([sys.executable, "-c", child, str(pidfile)], 2)
+    elapsed = time.monotonic() - started
+    pid = int(pidfile.read_text(encoding="utf-8"))
+    try:
+        assert code is None and "started" in text
+        assert elapsed < 30, f"the cap of 2 s took {elapsed:.0f} s to end the call"
+        if sys.platform != "win32":  # os.kill(pid, 0) would terminate the process on Windows
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+    finally:
+        if sys.platform != "win32":
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_a_script_that_cannot_start_raises_for_the_caller_to_name():
+    with pytest.raises(OSError):
+        REAL_RUN([str(Path("/no/such/dir") / "no-such-script")], 5)
+
+
+# --- the error diary line, through the real appender -------------------------------------------
+
+def _stub_diary_script(tmp_path):
+    """A scripts dir whose execution-diary.sh runs the real execution-diary.py, so the line travels the real
+    path (json.dumps, stdin, the appender's own entry_type check) into a diary under tmp_path, and nowhere else."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "execution-diary.sh").write_text(
+        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(SCRIPT_DIR / 'execution-diary.py'))} \"$@\"\n",
+        encoding="utf-8", newline="\n")
+    return scripts
+
+
+def test_the_error_diary_line_reads_back_from_the_diary_with_an_apostrophe_and_a_backslash(mind, monkeypatch,
+                                                                                         pause, tmp_path):
+    """The skill's echo template broke on exactly this text. The loop writes the line itself: the diary under
+    tmp_path is read back and holds the error text as it was, quote and backslash included."""
+    monkeypatch.setattr(cl, "_run", REAL_RUN)
+    monkeypatch.setattr(cl, "SCRIPTS", _stub_diary_script(tmp_path))
+    monkeypatch.setenv("MIND_AGENT", "rowan")
+    monkeypatch.setenv("MIND_AGENT_DIR", str(mind["agent"]))
+    monkeypatch.setenv("MIND_WORLD", str(mind["world"]))
+    monkeypatch.setenv("MIND_META", str(tmp_path / "meta"))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.delenv("MIND_SID", raising=False)
+    text = "the world queue's directory C:\\Users\\rowan\\world does not exist"
+    assert cl.error(text) == 1
+    assert pause == [cl.ERROR_WAIT_S]
+    diary_file = mind["agent"] / "session" / "execution-diary.jsonl"
+    rows = [json.loads(line) for line in diary_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [(r["entry_type"], r["content"]) for r in rows] == [("observation", f"character-loop error: {text}")]
+
+
+# --- the premises ----------------------------------------------------------------------------
+
+class _OwnCloudStub:
+    """Not a LocalBackend. The check reads the backend's class and never calls it."""
+
+
+def test_a_non_local_storage_backend_is_an_error_row_naming_the_premise_never_a_stale_read(mind, capsys, monkeypatch,
+                                                                                         slept):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])  # due, so the refusal must come before the pick
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: _OwnCloudStub())
+    monkeypatch.setattr(cl, "wait", lambda s: pytest.fail("a refused call does not wait"))
+    rc, doc = _decide(capsys, peek=False)
+    assert rc == 1 and doc["next"] == "error"
+    assert "_OwnCloudStub, not local" in doc["error"] and "STORAGE_BACKEND=local" in doc["error"]
+    assert slept == [cl.ERROR_WAIT_S]
+
+
+def test_a_stop_is_honoured_on_a_non_local_backend(mind, capsys, monkeypatch):
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: _OwnCloudStub())
+    (mind["agent"] / "session" / "stop-requested").write_text("1", encoding="utf-8")
+    assert _decide(capsys) == (0, {"next": "stop"})
+
+
+def test_a_backend_that_cannot_be_resolved_is_the_calls_error_row(mind, capsys, monkeypatch):
+    def unresolved():
+        raise NotImplementedError("STORAGE_BACKEND='x' is not available yet")
+
+    monkeypatch.setattr(storage_backend, "get_backend", unresolved)
+    rc, doc = _decide(capsys)
+    assert rc == 1 and doc["error"] == "NotImplementedError: STORAGE_BACKEND='x' is not available yet"
 
 
 # --- the first context -----------------------------------------------------------------------
@@ -685,34 +1054,127 @@ def test_first_context_says_when_the_goals_cannot_be_read(mind, capsys, monkeypa
     assert "NOW: choose what your character does first." in out
 
 
+def _break_self(mind):
+    (mind["agent"] / "self.md").mkdir()  # exists, and cannot be read as a file
+
+
+def _break_self_bytes(mind):
+    (mind["agent"] / "self.md").write_bytes(b"\xff\xfe not utf-8")
+
+
+def _break_profile_date(mind):
+    _write_profile(mind, "loop_profile: game-character\nd: 2026-02-30\n")  # YAML refuses the date with a ValueError
+
+
+def _break_body_skill(mind):
+    (mind["root"] / "body-skill").mkdir()
+    _write_profile(mind, "body_skill: body-skill\n")
+
+
+@pytest.mark.parametrize("break_it, error_start", [
+    (_break_profile_date, "ValueError: "),
+    (_break_self_bytes, "UnicodeDecodeError: "),
+    (_break_self, ""),
+    (_break_body_skill, ""),
+], ids=["a date yaml refuses in profile.yaml", "a self.md that is not UTF-8", "an unreadable self.md",
+        "an unreadable body skill"])
+def test_a_failure_in_the_first_context_is_the_error_row_after_the_pause_never_a_traceback(
+        mind, capsys, slept, diary, break_it, error_start):
+    """Iteration 1 printed a traceback with no `next` for any of these: profile.yaml's date made yaml.safe_load
+    raise a ValueError that _profile (which caught only YAMLError) let through, and the self.md and body-skill
+    reads were unguarded. Now the call ends in the one error row, after its pause, with the diary line written,
+    and nothing of the half-built context printed before it."""
+    break_it(mind)
+    assert cl.main(["first"]) == 1
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1
+    doc = json.loads(lines[0])
+    assert doc["next"] == "error" and doc["error"].startswith(error_start) and "Error: " in doc["error"]
+    assert slept == [cl.ERROR_WAIT_S]
+    assert diary == [{"entry_type": "observation", "content": f"character-loop error: {doc['error']}"}]
+
+
+def test_a_profile_that_is_not_yaml_still_prints_the_context_and_names_it(mind, capsys, slept):
+    """Unchanged: a YAMLError is named in the context, the other parts still print (convention, section 5)."""
+    _write_profile(mind, "loop_profile: [unclosed\n")
+    assert cl.main(["first"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("FIRST CONTEXT") and "(profile: profile.yaml does not parse (" in out and slept == []
+
+
+def test_first_context_names_the_premise_in_place_of_a_goal_list_on_a_non_local_backend(mind, capsys, monkeypatch):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])  # due: a stale read would list it
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: _OwnCloudStub())
+    assert cl.first_context() == 0
+    out = capsys.readouterr().out
+    assert "YOUR GOALS (due first at the top):\n(the storage backend is _OwnCloudStub, not local" in out
+    assert "g-001-01" not in out
+    assert "NOW: choose what your character does first." in out
+
+
+def test_first_context_says_when_the_backend_cannot_be_resolved(mind, capsys, monkeypatch):
+    def unresolved():
+        raise NotImplementedError("STORAGE_BACKEND='x' is not available yet")
+
+    monkeypatch.setattr(storage_backend, "get_backend", unresolved)
+    assert cl.first_context() == 0
+    assert ("(your goals could not be read: NotImplementedError: STORAGE_BACKEND='x' is not available yet)"
+            in capsys.readouterr().out)
+
+
 # --- the record ------------------------------------------------------------------------------
 
 @pytest.fixture
 def writes(monkeypatch):
-    """Fake subprocess.run: records each argv (and stdin), answers rc from `rcs` by script name."""
+    """Fake cl._run, the seam every script the loop runs goes through. It records each call (argv, stdin text,
+    timeout, env) and answers by script name from `rcs`: an exit code, None for a script killed at its timeout,
+    or an exception to raise (a script that cannot start)."""
     seen, rcs = [], {}
 
-    def fake_run(argv, input=None, **kw):
-        seen.append((argv, input))
-        script = Path(argv[1]).name
-        return subprocess.CompletedProcess(argv, rcs.get(script, 0), stdout="", stderr="boom")
+    def fake_run(argv, timeout, text=None, env=None):
+        seen.append(SimpleNamespace(argv=argv, text=text, timeout=timeout, env=env))
+        answer = rcs.get(Path(argv[1]).name, 0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer, "boom"
 
-    monkeypatch.setattr(cl.subprocess, "run", fake_run)
+    monkeypatch.setattr(cl, "_run", fake_run)
     return seen, rcs
+
+
+def _row(capsys):
+    """The one JSON line the record printed."""
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
 
 
 def test_done_closes_through_complete_by_then_writes_one_diary_line(mind, writes, capsys):
     seen, _ = writes
     _queue(mind["agent"] / "aspirations.jsonl", [_goal(recurring=True)])
     assert cl.record("g-001-01", "done", "aspired to the river") == 0
-    (argv, _), (diary_argv, diary_in) = seen
-    assert Path(argv[1]).name == "aspirations-complete-by.sh"
-    assert argv[2:] == ["g-001-01", "rowan", "--source", "agent", "--key-finding", "aspired to the river"]
-    assert Path(diary_argv[1]).name == "execution-diary.sh" and diary_argv[2:] == ["append"]
-    assert json.loads(diary_in) == {"entry_type": "decision", "goal_id": "g-001-01",
-                                    "content": "character-record: done (complete-by): aspired to the river"}
-    assert json.loads(capsys.readouterr().out) == {"recorded": "done", "goal_id": "g-001-01", "source": "agent",
-                                                   "wrote": "complete-by", "diary": True}
+    write, diary_call = seen
+    assert Path(write.argv[1]).name == "aspirations-complete-by.sh"
+    assert write.argv[2:] == ["g-001-01", "rowan", "--source", "agent", "--key-finding", "aspired to the river"]
+    assert Path(diary_call.argv[1]).name == "execution-diary.sh" and diary_call.argv[2:] == ["append"]
+    assert json.loads(diary_call.text) == {"entry_type": "decision", "goal_id": "g-001-01",
+                                           "content": "character-record: done (complete-by): aspired to the river"}
+    assert _row(capsys) == {"recorded": "done", "goal_id": "g-001-01", "source": "agent",
+                            "wrote": "complete-by", "diary": True}
+
+
+def test_every_script_the_record_runs_is_bounded_and_the_write_by_its_request_window(mind, writes):
+    """A hung wrapper must end the call (guard-918): the write is capped at its request window plus 30 s, where the
+    window is the RT_CURL_TIMEOUT it runs with, so the cap never kills a request still inside its window."""
+    seen, _ = writes
+    _queue(mind["agent"] / "aspirations.jsonl", [_goal(recurring=True)])
+    assert cl.record("g-001-01", "done", "x") == 0
+    write, diary_call = seen
+    window = int(write.env["RT_CURL_TIMEOUT"])
+    assert window == cl.RECORD_CURL_TIMEOUT_S and write.timeout == window + 30 == cl.WRITE_TIMEOUT_S
+    assert diary_call.timeout == cl.DIARY_TIMEOUT_S
+    # The call's budget: a next call is its wait, the daemon check, the error pause and the diary line;
+    # a record call is the write and the diary line (the Mind's default call timeout is 120 s).
+    assert cl.MAX_WAIT_S + cl.DAEMON_CHECK_TIMEOUT_S + cl.ERROR_WAIT_S + cl.DIARY_TIMEOUT_S <= 600
+    assert cl.WRITE_TIMEOUT_S + cl.DIARY_TIMEOUT_S <= 120
 
 
 def test_failed_defers_the_goal_thirty_minutes(mind, writes, monkeypatch):
@@ -720,37 +1182,41 @@ def test_failed_defers_the_goal_thirty_minutes(mind, writes, monkeypatch):
     monkeypatch.setattr(cl, "_now", lambda: NOW)
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
     assert cl.record("g-001-01", "failed", "") == 0
-    argv = seen[0][0]
+    argv = seen[0].argv
     assert Path(argv[1]).name == "aspirations-update-goal.sh"
     assert argv[2:] == ["--source", "world", "g-001-01", "deferred_until", "2026-11-14T12:30:00"]
-    assert json.loads(seen[1][1])["content"] == "character-record: failed (deferred_until 2026-11-14T12:30:00)"
+    assert json.loads(seen[1].text)["content"] == "character-record: failed (deferred_until 2026-11-14T12:30:00)"
 
 
-def test_a_goal_not_in_either_queue_is_refused(mind, writes, capsys):
+def test_a_goal_not_in_either_queue_sends_nothing_and_says_so(mind, writes, capsys):
     seen, _ = writes
-    assert cl.record("g-404-01", "done", "") == 1
-    assert seen == [] and "g-404-01 is not a goal of an active aspiration" in capsys.readouterr().err
+    assert cl.record("g-404-01", "done", "") == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert seen == [] and (row["recorded"], row["state"], row["goal_id"]) == (False, "not-sent", "g-404-01")
+    assert "g-404-01 is not a goal of an active aspiration" in row["detail"]
 
 
-def test_queues_that_cannot_be_read_are_reported_before_any_write(mind, writes, capsys, monkeypatch):
+def test_queues_that_cannot_be_read_send_nothing_and_say_so(mind, writes, capsys, monkeypatch):
     seen, _ = writes
 
     def broken():
         raise ValueError("the agent queue's directory is not resolved")
 
     monkeypatch.setattr(cl, "load_goals", broken)
-    assert cl.record("g-001-01", "done", "x") == 1
-    assert seen == [] and "the queues could not be read: ValueError: the agent queue" in capsys.readouterr().err
+    assert cl.record("g-001-01", "done", "x") == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert seen == [] and row["state"] == "not-sent"
+    assert "the queues could not be read: ValueError: the agent queue" in row["detail"]
 
 
 def test_an_id_in_both_queues_is_refused_until_its_source_is_named(mind, writes, capsys):
     seen, _ = writes
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
     _queue(mind["agent"] / "aspirations.jsonl", [_goal()])
-    assert cl.record("g-001-01", "done", "x") == 1
-    assert seen == [] and "in both the world and the agent queue" in capsys.readouterr().err
+    assert cl.record("g-001-01", "done", "x") == cl.RC_NOT_SENT
+    assert seen == [] and "in both the world and the agent queue" in _row(capsys)["detail"]
     assert cl.main(["record", "--source", "agent", "g-001-01", "done", "first aspire"]) == 0
-    assert seen[0][0][2:7] == ["g-001-01", "rowan", "--source", "agent", "--key-finding"]
+    assert seen[0].argv[2:7] == ["g-001-01", "rowan", "--source", "agent", "--key-finding"]
     with pytest.raises(SystemExit):
         cl.main(["record", "--source", "both", "g-001-01", "done"])
 
@@ -758,20 +1224,66 @@ def test_an_id_in_both_queues_is_refused_until_its_source_is_named(mind, writes,
 def test_a_named_source_that_does_not_hold_the_goal_is_refused(mind, writes, capsys):
     seen, _ = writes
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    assert cl.record("g-001-01", "done", "x", "agent") == 1
-    assert seen == [] and "is not a goal of an active aspiration in the agent queue" in capsys.readouterr().err
+    assert cl.record("g-001-01", "done", "x", "agent") == cl.RC_NOT_SENT
+    assert seen == [] and "is not a goal of an active aspiration in the agent queue" in _row(capsys)["detail"]
 
 
-def test_a_failed_goal_write_is_reported_and_writes_no_diary_line(mind, writes, capsys):
+@pytest.mark.parametrize("answer, how", [
+    (1, "exited 1"),
+    (127, "exited 127"),
+    (None, f"did not finish within {cl.WRITE_TIMEOUT_S} s"),
+], ids=["a failed write", "a missing script", "a write killed at its cap"])
+@pytest.mark.parametrize("outcome", ["done", "failed"])
+def test_a_write_that_did_not_succeed_is_unknown_never_not_written(mind, writes, capsys, answer, how, outcome):
+    """The write wrapper reports a request that got no reply as a failure (rt_call: WRITE OUTCOME UNKNOWN), and
+    the daemon can answer an error for a write it already made (complete_not_persisted), so a non-zero exit
+    shows only that no success was reported. The record says `unknown`, writes no diary line (the goal's state
+    is not known to be written), and sends the write once: a resend would close a recurring cycle twice."""
     seen, rcs = writes
-    rcs["aspirations-complete-by.sh"] = 1
+    script = "aspirations-complete-by.sh" if outcome == "done" else "aspirations-update-goal.sh"
+    rcs[script] = answer
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(recurring=True)])
+    assert cl.record("g-001-01", outcome, "x") == cl.RC_UNKNOWN
+    row = _row(capsys)
+    assert len(seen) == 1 and Path(seen[0].argv[1]).name == script
+    assert (row["recorded"], row["state"], row["goal_id"], row["source"]) == (False, "unknown", "g-001-01", "world")
+    assert how in row["detail"] and "may or may not be written" in row["detail"] and "boom" in row["detail"]
+
+
+def test_a_write_script_that_cannot_start_is_nothing_sent(mind, writes, capsys):
+    seen, rcs = writes
+    rcs["aspirations-complete-by.sh"] = FileNotFoundError(2, "No such file or directory", "bash")
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    assert cl.record("g-001-01", "done", "x") == 1
-    assert len(seen) == 1 and "the done write for g-001-01 failed (rc=1): boom" in capsys.readouterr().err
+    assert cl.record("g-001-01", "done", "x") == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert row["state"] == "not-sent" and "could not be started: FileNotFoundError" in row["detail"]
+    assert len(seen) == 1  # the diary line is not written for a record that sent nothing
 
 
-def test_a_note_bash_cannot_carry_is_refused_before_any_write(mind, writes, capsys, monkeypatch):
-    """On win32 only, bash_cmd refuses an argument Windows would corrupt; the record says so, rc 1."""
+def test_a_note_bash_cannot_carry_does_not_fail_the_record_the_note_stays_in_the_diary(mind, writes, capsys,
+                                                                                       monkeypatch):
+    """On win32 only, bash_cmd refuses an argument Windows would corrupt (a one-word note with an apostrophe), and
+    that refusal repeats on every attempt. The write goes without --key-finding; the diary line keeps the note."""
+    seen, _ = writes
+    real = cl.bash_cmd
+
+    def refuse_the_note(*args):
+        if "it's" in args:
+            raise ValueError("argument would be corrupted")
+        return real(*args)
+
+    monkeypatch.setattr(cl, "bash_cmd", refuse_the_note)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "done", "it's") == 0
+    write, diary_call = seen
+    assert write.argv[2:] == ["g-001-01", "rowan", "--source", "world"] and "--key-finding" not in write.argv
+    assert json.loads(diary_call.text)["content"] == (
+        "character-record: done (complete-by, the note in the diary line only): it's")
+    assert _row(capsys) == {"recorded": "done", "goal_id": "g-001-01", "source": "world",
+                            "wrote": "complete-by, the note in the diary line only", "diary": True}
+
+
+def test_an_argument_bash_cannot_carry_sends_nothing(mind, writes, capsys, monkeypatch):
     seen, _ = writes
 
     def refuse(*args):
@@ -779,17 +1291,221 @@ def test_a_note_bash_cannot_carry_is_refused_before_any_write(mind, writes, caps
 
     monkeypatch.setattr(cl, "bash_cmd", refuse)
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    assert cl.record("g-001-01", "done", "it's") == 1
-    assert seen == [] and "the done write for g-001-01 was not sent: argument would be corrupted" in capsys.readouterr().err
+    assert cl.record("g-001-01", "done", "x") == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert seen == [] and row["state"] == "not-sent"
+    assert "the done write for g-001-01 was not sent: argument would be corrupted" in row["detail"]
 
 
-def test_a_failed_diary_line_is_reported_with_rc_1(mind, writes, capsys):
-    _, rcs = writes
-    rcs["execution-diary.sh"] = 1
+@pytest.mark.parametrize("answer, why", [
+    (1, "exited 1: boom"),
+    (None, f"timed out after {cl.DIARY_TIMEOUT_S} s"),
+], ids=["a failed diary script", "a diary script killed at its cap"])
+def test_a_missing_diary_line_is_its_own_state_the_goal_write_landed(mind, writes, capsys, answer, why):
+    seen, rcs = writes
+    rcs["execution-diary.sh"] = answer
     _queue(mind["world"] / "aspirations.jsonl", [_goal()])
-    assert cl.record("g-001-01", "done", "x") == 1
-    captured = capsys.readouterr()
-    assert json.loads(captured.out)["diary"] is False and "the diary line did not" in captured.err
+    assert cl.record("g-001-01", "done", "x") == cl.RC_DIARY_MISSING
+    row = _row(capsys)
+    assert len(seen) == 2  # the goal write was sent once, then the diary line
+    assert (row["recorded"], row["state"], row["diary"], row["wrote"]) == ("done", "diary-missing", False, "complete-by")
+    assert row["detail"] == f"the goal write landed, the diary line did not ({why})"
+
+
+def test_the_record_exit_codes_are_distinct_and_leave_one_and_two_to_a_crash_and_usage():
+    codes = {cl.RC_NOT_SENT, cl.RC_DIARY_MISSING, cl.RC_UNKNOWN}
+    assert codes == {3, 4, 5} and not codes & {0, 1, 2}
+
+
+def _fake_write_scripts(tmp_path, monkeypatch, complete_by, diary="cat >/dev/null"):
+    """Real bash scripts in place of the record's two writes, so the record's own subprocess handling runs:
+    the real runner (REAL_RUN) is put back, which the autouse _no_real_script fixture replaces, and it runs
+    only the scripts written here."""
+    scripts = tmp_path / "fake-scripts"
+    scripts.mkdir()
+    for name, body in (("aspirations-complete-by.sh", complete_by), ("execution-diary.sh", diary)):
+        (scripts / name).write_bytes(f"#!/usr/bin/env bash\n{body}\n".encode("utf-8"))
+    monkeypatch.setattr(cl, "SCRIPTS", scripts)
+    monkeypatch.setattr(cl, "_run", REAL_RUN)
+
+
+def test_a_write_whose_output_is_not_utf8_never_fails_a_record_that_landed(mind, tmp_path, monkeypatch, capsys):
+    """The wrappers print UTF-8 and the record reads UTF-8 on every platform: text=True alone decodes with the
+    platform's code page (cp1252 on Windows). Bytes that are no text at all stay a message, since a decode error
+    here would fail a record whose write already landed (g-374-2370)."""
+    _fake_write_scripts(tmp_path, monkeypatch, "printf '\\xff\\x81\\x8d ok'; printf '\\xff' >&2")
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "done", "x") == 0
+    assert json.loads(capsys.readouterr().out)["recorded"] == "done"
+
+
+def test_a_failed_write_reports_output_that_is_not_utf8_as_text(mind, tmp_path, monkeypatch, capsys):
+    """A write that exits non-zero is the unknown state (), and its output, bytes that are no UTF-8,
+    reaches the row's detail as text with the bad byte replaced (g-374-2370)."""
+    _fake_write_scripts(tmp_path, monkeypatch, "printf 'no \\xff here' >&2; exit 1")
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "done", "x") == cl.RC_UNKNOWN
+    row = json.loads(capsys.readouterr().out)
+    assert row["state"] == "unknown"
+    assert row["detail"].endswith("the done write for g-001-01 exited 1, so the goal may or may not be written: "
+                                  "no � here")
+
+
+def test_a_diary_line_whose_output_is_not_utf8_never_fails_a_record_that_landed(mind, tmp_path, monkeypatch, capsys):
+    """The diary line is a second run with a decode of its own: the write above passing does not cover it."""
+    _fake_write_scripts(tmp_path, monkeypatch, "exit 0",
+                        diary="cat >/dev/null; printf '\\xff\\x81\\x8d ok'; printf '\\xff' >&2")
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "done", "x") == 0
+    assert json.loads(capsys.readouterr().out)["diary"] is True
+
+
+def test_a_note_that_starts_with_a_slash_reaches_the_write_unchanged(mind, tmp_path, monkeypatch):
+    seen = tmp_path / "argv.txt"
+    _fake_write_scripts(tmp_path, monkeypatch, f'printf "%s\\n" "$@" > "{seen.as_posix()}"')
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "done", "/river bank") == 0
+    assert seen.read_text(encoding="utf-8").splitlines()[-2:] == ["--key-finding", "/river bank"]
+
+
+# --- the wrappers, run as a harness without a Claude Code session runs them (real bash) ---------
+
+# What a Claude Code session pins in .claude/settings.json (TZ, PYTHONIOENCODING, PYTHONUTF8), and the MSYS
+# switches, taken away: the wrappers must not lean on any of it ().
+_SESSION_ENV = ("TZ", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONCOERCECLOCALE", "LC_ALL", "LANG", "LC_CTYPE",
+                "MSYSTEM", "MSYS_NO_PATHCONV", "CHARACTER_CALL_START", "MIND_SID")
+STAMP = "%Y-%m-%dT%H:%M:%S"
+
+
+# The python3 the wrappers find in _bare_env. A real `next` that reaches a goal asks _daemon_problem() whether the
+# daemon its record is written through answers. That runs mind-api-start.sh, which refuses to start a daemon from
+# inside pytest, so the call ends in the error row on any box with no daemon up (a clone, a worktree, CI). This
+# python3 runs the real character-loop.py with that one check answered "up": the wrapper and the rest of the call
+# are the real path. Any other python3 call goes to the real interpreter.
+_DAEMON_UP_PYTHON = """#!/usr/bin/env bash
+case "${1:-}" in
+  *character-loop.py) exec "$REAL_PYTHON" -c 'import importlib.util as u, sys
+s = u.spec_from_file_location("character_loop", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m)
+m._daemon_problem = lambda: None
+sys.exit(m.main(sys.argv[2:]))' "$@" ;;
+  *) exec "$REAL_PYTHON" "$@" ;;
+esac
+"""
+
+
+def _bare_env(tmp_path):
+    """(env, world dir): a tmp Mind and the env of a harness that pins none of the session's settings, where python3
+    is _DAEMON_UP_PYTHON. MIND_SKIP_PY_SHIM keeps _paths.sh from putting a Windows box's python shim ahead of it
+    (the "TEST SEAM" in _paths.sh)."""
+    env = {k: v for k, v in os.environ.items() if k not in _SESSION_ENV}
+    world, agent, meta, bin_dir = tmp_path / "world", tmp_path / "agent", tmp_path / "meta", tmp_path / "daemon-up"
+    for d in (world, agent / "session", meta, bin_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "python3").write_text(_DAEMON_UP_PYTHON, encoding="utf-8", newline="\n")
+    (bin_dir / "python3").chmod(0o755)
+    env.update(MIND_AGENT="rowan", MIND_AGENT_DIR=str(agent), MIND_WORLD=str(world), MIND_META=str(meta),
+               STORAGE_BACKEND="local", MIND_SKIP_PY_SHIM="1", REAL_PYTHON=Path(sys.executable).as_posix(),
+               PATH=f"{bin_dir}{os.pathsep}{env['PATH']}")
+    return env, world
+
+
+def _next_peek(env):
+    proc = subprocess.run([BASH, (SCRIPT_DIR / "character-next.sh").as_posix(), "--peek"], env=env,
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    return proc.returncode, json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("hostile", [{"PYTHONIOENCODING": "cp1252"},
+                                     {"LC_ALL": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}],
+                         ids=["cp1252-console", "ascii-locale"])
+def test_next_prints_parseable_json_for_an_emoji_title_without_the_session_env(tmp_path, hostile):
+    """A goal title with a character the console's code page cannot carry used to turn every call into an
+    error row: the print raised, and the goal stayed first in the queue, starving the rest (g-374-2370)."""
+    env, world = _bare_env(tmp_path)
+    env.update(hostile)
+    _queue(world / "aspirations.jsonl", [_goal(title="Greet the river \U0001F44D")])
+    rc, doc = _next_peek(env)
+    assert rc == 0 and doc["next"] == "goal" and doc["goal"]["title"] == "Greet the river \U0001F44D"
+
+
+def test_next_reads_the_clock_as_utc_in_a_process_that_would_read_another_zone(tmp_path):
+    """The stamps in the queues are naive UTC, and _now() reads the process's zone. A goal created an hour ago is
+    due, and one held back five minutes waits those five minutes, in a process that would read EST."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    hour_ago, soon = (now - timedelta(hours=1)).strftime(STAMP), (now + timedelta(minutes=5)).strftime(STAMP)
+    env, world = _bare_env(tmp_path)
+    env["TZ"] = "EST5"  # five hours behind UTC; a POSIX zone string needs no tz database on the box
+    queue = world / "aspirations.jsonl"
+    _queue(queue, [_goal(created_at=hour_ago)])
+    rc, doc = _next_peek(env)
+    assert rc == 0 and doc["next"] == "goal"  # read as EST, its creation would be four hours ahead
+    queue.unlink()
+    _queue(queue, [_goal(created_at=hour_ago, deferred_until=soon)])
+    rc, doc = _next_peek(env)
+    assert rc == 0 and doc["next"] == "wait" and doc["until"] == soon and 200 <= doc["seconds"] <= 300
+
+
+_FAKE_PYTHON = """#!/usr/bin/env bash
+case "${1:-}" in
+  *character-loop.py)
+    printf 'TZ=%s\\n' "${TZ-<unset>}"
+    printf 'PYTHONIOENCODING=%s\\n' "${PYTHONIOENCODING-<unset>}"
+    printf 'MSYS_NO_PATHCONV=%s\\n' "${MSYS_NO_PATHCONV-<unset>}"
+    printf 'CHARACTER_CALL_START=%s\\n' "${CHARACTER_CALL_START-<unset>}"
+    shift
+    for a in "$@"; do printf 'ARG=%s\\n' "$a"; done
+    # character-next.sh prints python's output only when it holds a decision row, so `next` ends with one.
+    if [ "${1:-}" = next ]; then printf '%s\\n' '{"next": "wait", "until": null, "held": {}}'; fi ;;
+  *) exec "$REAL_PYTHON" "$@" ;;
+esac
+"""
+# A cygpath that keeps every path as it is: the MSYS branch of _platform.sh then runs on any box.
+_FAKE_CYGPATH = """#!/usr/bin/env bash
+while [ "${1#-}" != "$1" ]; do shift; done
+printf '%s\\n' "$1"
+"""
+
+
+def _msys_shell(tmp_path):
+    """(env, bin dir): the env of a Git Bash session with a hostile TZ and code page, python3 and cygpath faked."""
+    env, _ = _bare_env(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("python3", _FAKE_PYTHON), ("cygpath", _FAKE_CYGPATH)):
+        (bin_dir / name).write_bytes(body.encode("utf-8"))
+        (bin_dir / name).chmod(0o755)
+    env.update(PATH=f"{bin_dir}{os.pathsep}{env['PATH']}", MSYSTEM="MINGW64", TZ="America/New_York",
+               PYTHONIOENCODING="cp1252")
+    return env
+
+
+def _run_wrapper(env, name, *args):
+    proc = subprocess.run([BASH, (SCRIPT_DIR / name).as_posix(), *args], env=env, capture_output=True,
+                          text=True, encoding="utf-8", timeout=120)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.splitlines()
+
+
+def test_next_hands_python_utf8_stdio_utc_the_call_start_and_untouched_arguments_under_an_msys_shell(tmp_path):
+    """character-next.sh sources _platform.sh (guard-161) under set -euo pipefail with MSYSTEM set, so its
+    cygpath branch must find every variable it reads bound; python then gets a UTC clock, UTF-8 stdio, no MSYS
+    argument rewriting and the second the call began (g-374-2370)."""
+    before = int(time.time())
+    lines = _run_wrapper(_msys_shell(tmp_path), "character-next.sh", "--peek")
+    after = int(time.time())
+    assert {"TZ=UTC", "PYTHONIOENCODING=utf-8", "MSYS_NO_PATHCONV=1", "ARG=next", "ARG=--peek"} <= set(lines)
+    start = next(ln for ln in lines if ln.startswith("CHARACTER_CALL_START="))
+    assert before <= int(start.split("=", 1)[1]) <= after
+
+
+def test_record_hands_python_utf8_stdio_utc_and_a_slash_note_untouched_under_an_msys_shell(tmp_path):
+    """Git Bash rewrites an argument that starts with "/" into a Windows path unless MSYS_NO_PATHCONV is set, so
+    a note like "/river bank" reached the goal write as a path."""
+    lines = _run_wrapper(_msys_shell(tmp_path), "character-record.sh", "--source", "world", "g-001-01", "done",
+                         "/river bank")
+    assert {"TZ=UTC", "PYTHONIOENCODING=utf-8", "MSYS_NO_PATHCONV=1"} <= set(lines)
+    assert [ln for ln in lines if ln.startswith("ARG=")] == [
+        "ARG=record", "ARG=--source", "ARG=world", "ARG=g-001-01", "ARG=done", "ARG=/river bank"]
 
 
 # --- the selector reader (real bash) -----------------------------------------------------------
@@ -919,3 +1635,116 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
     assert "Bash, with a 600000 ms timeout: `bash core/scripts/character-next.sh`" in text
     assert text.count("character-record.sh --source <source> ") == 2
     assert len(text.encode("utf-8")) < 6144, "the skill is re-delivered whole at every refused turn end"
+
+
+def test_the_skill_tells_the_mind_what_a_failed_record_and_an_error_row_ask_of_it():
+    flat = " ".join((REPO / ".claude" / "skills" / "character-loop" / "SKILL.md").read_text(encoding="utf-8").split())
+    # A non-zero record is unconfirmed; its three states are named, and in every one the Mind neither repeats the
+    # act nor runs the record again (a resent `done` closes a recurring cycle twice).
+    assert "When `character-record.sh` exits non-zero the record is not confirmed" in flat
+    for state in ("`not-sent`", "`diary-missing`", "`unknown`"):
+        assert state in flat
+    assert "In every case do not repeat the act and do not run the record again" in flat
+    # The loop writes its own error diary line: the echo template that broke on the loop's own text is gone.
+    assert "character-loop error" not in flat
+    assert "| `error` | Run character-next.sh again: it has already paused a minute and written the diary line. |" in flat
+    assert "if it prints an `error` row instead of the context, go to the loop" in flat
+
+
+# --- character-next.sh (real bash, under a fake python3) --------------------------------------
+
+NEXT_SH = SCRIPT_DIR / "character-next.sh"
+DECISION_ROW = '{"next": "wait", "until": null, "held": {}}'
+ERROR_ROW = '{"next": "error", "error": "from the loop"}'
+
+
+def _bash_that_keeps_path():
+    """(bash, dirs to put after the fakes on PATH). Git for Windows' bin/bash.exe, the BASH _bash_helpers picks
+    there, is a launcher that puts Git's /mingw64/bin and /usr/bin first on PATH, so a fake sleep or bash put first
+    in the env never runs (guard-4445): the real sleep takes its 60 s and the real bash writes the diary line. Git's
+    usr/bin/bash.exe keeps PATH as given, and Git's usr/bin goes after the fakes so dirname and date still resolve
+    (rb-1472). Elsewhere BASH keeps PATH as given."""
+    raw = Path(BASH).parent.parent / "usr" / "bin" / "bash.exe"
+    if sys.platform == "win32" and raw.exists():
+        return str(raw), [str(raw.parent)]
+    return BASH, []
+
+
+def _next_sh(tmp_path, python3_body, *args):
+    """Run the real character-next.sh with a fake python3, sleep and bash first on PATH (_bash_that_keeps_path): the
+    fake python3 stands for character-loop.py, the fake sleep records the pause (and does not take it), and the fake
+    bash records the diary line the wrapper writes (its script and its stdin), so no daemon runs and no live diary
+    is touched. Returns (exit code, stdout, the recorded calls in order)."""
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir(exist_ok=True)
+    log = tmp_path / "calls.log"
+    log.unlink(missing_ok=True)
+    for name, body in (("python3", 'echo "python3 $*" >> "$CALLS_LOG"\n' + python3_body),
+                       ("sleep", 'echo "sleep $*" >> "$CALLS_LOG"\n'),
+                       ("bash", '{ echo "bash $*"; cat; } >> "$CALLS_LOG"\n')):
+        path = fakebin / name
+        path.write_text("#!/bin/sh\n" + body, encoding="utf-8", newline="\n")
+        path.chmod(0o755)
+    bash, after_fakes = _bash_that_keeps_path()
+    env = dict(os.environ, PATH=os.pathsep.join([str(fakebin), *after_fakes, os.environ["PATH"]]),
+               CALLS_LOG=str(log), MIND_SKIP_PY_SHIM="1", STORAGE_BACKEND="local")
+    done = subprocess.run([bash, NEXT_SH.as_posix(), *args], env=env, capture_output=True, text=True, timeout=120,
+                          stdin=subprocess.DEVNULL)
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done.returncode, done.stdout, calls
+
+
+def test_the_wrapper_passes_the_loops_own_decision_through_with_its_exit_code(tmp_path):
+    rc, out, calls = _next_sh(tmp_path, f"echo '{DECISION_ROW}'\nexit 0\n")
+    assert (rc, out) == (0, DECISION_ROW + "\n")
+    assert len(calls) == 1 and calls[0].endswith("character-loop.py next")  # no pause, no diary line
+
+
+def test_the_wrapper_adds_no_second_pause_or_diary_line_to_the_loops_own_error_row(tmp_path):
+    """character-loop.py's error rows have already paused and written their diary line."""
+    rc, out, calls = _next_sh(tmp_path, f"echo '{ERROR_ROW}'\nexit 1\n")
+    assert (rc, out) == (1, ERROR_ROW + "\n") and len(calls) == 1
+
+
+@pytest.mark.parametrize("body, code", [
+    ("echo 'Traceback (most recent call last):' >&2\nexit 1\n", 1),
+    ("echo \"python3: can't open file '/c/x.py'\" >&2\nexit 2\n", 2),
+    ("exit 127\n", 127),
+    ("echo 'text and no row'\nexit 0\n", 0),
+], ids=["a traceback", "a path python cannot open", "no python3", "an exit 0 with no row"])
+def test_a_python_failure_with_no_row_is_the_error_row_after_the_pause_with_the_diary_line(tmp_path, body, code):
+    """No `next` reached the Mind: it would run the command again at once and spin. The wrapper pauses, writes the
+    diary line itself, and prints the one error row (exit 1)."""
+    rc, out, calls = _next_sh(tmp_path, body)
+    doc = json.loads(out)
+    assert rc == 1 and out.count("\n") == 1 and doc["next"] == "error" and f"(exit {code};" in doc["error"]
+    assert len(calls) == 4 and calls[1] == f"sleep {cl.ERROR_WAIT_S}"
+    assert calls[2].startswith("bash ") and calls[2].endswith("execution-diary.sh append")
+    assert json.loads(calls[3]) == {"entry_type": "observation", "content": f"character-loop error: {doc['error']}"}
+
+
+def test_a_peek_with_no_row_is_the_error_row_without_the_pause_or_a_diary_line(tmp_path):
+    rc, out, calls = _next_sh(tmp_path, "exit 1\n", "--peek")
+    assert rc == 1 and json.loads(out)["next"] == "error"
+    assert len(calls) == 1 and calls[0].endswith("character-loop.py next --peek")
+
+
+def test_first_prints_the_context_and_a_failure_of_it_is_the_error_row(tmp_path):
+    rc, out, calls = _next_sh(tmp_path, "echo 'FIRST CONTEXT (game-character loop)'\necho 'second line'\nexit 0\n",
+                              "--first")
+    assert (rc, out) == (0, "FIRST CONTEXT (game-character loop)\nsecond line\n")
+    assert len(calls) == 1 and calls[0].endswith("character-loop.py first")
+    # python's own error row passes through, with no second pause; a crash with no row gets the wrapper's.
+    assert _next_sh(tmp_path, f"echo '{ERROR_ROW}'\nexit 1\n", "--first")[:2] == (1, ERROR_ROW + "\n")
+    rc, out, calls = _next_sh(tmp_path, "exit 1\n", "--first")
+    assert rc == 1 and json.loads(out)["next"] == "error" and calls[1] == f"sleep {cl.ERROR_WAIT_S}"
+
+
+def test_an_unknown_argument_is_a_usage_error_and_runs_nothing(tmp_path):
+    rc, out, calls = _next_sh(tmp_path, "exit 0\n", "--nope")
+    assert rc == 2 and out == "" and calls == []
+
+
+def test_the_wrappers_pause_is_the_loops_pause():
+    pause = re.search(r"^ERROR_WAIT_S=(\d+)\b", NEXT_SH.read_text(encoding="utf-8"), re.M)
+    assert pause and int(pause.group(1)) == cl.ERROR_WAIT_S

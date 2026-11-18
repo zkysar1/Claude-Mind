@@ -24,8 +24,10 @@ the wrapper, and four green predicate tests never saw them (guard-920).
 WHAT THIS FILE PINS — the chain, in one run:
 
     abandoned-claim-check.sh --apply
-      -> RELEASABLE_IDS marker
-        -> aspirations-release.sh --source world --reason-kind progress --reason
+      -> RELEASABLE_IDS marker (the same rows apply_releases acts on)
+        -> abandoned-claim-check.py: re-read the goal, then POST /v1/aspirations/release
+           with source world, reason_kind progress and a reason (claim take-back
+           change 2, 2026-11-17: this used to be a wrapper loop over aspirations-release.sh)
           -> the WORLD record loses claimed_by / claimed_at / claimed_by_sid
             -> and both notes survive BYTE-IDENTICAL
 
@@ -45,7 +47,8 @@ for the threshold, and the released goal is the positive control for the chain.
 
 ISOLATION. Same seam as `test_agent_queue_release_e2e.py`, for the same reason:
 RT_DIR points the wrapper and every script it shells out to (team-state-read.sh,
-aspirations-query.sh, aspirations-release.sh — all daemon-only) at the FIXTURE
+aspirations-query.sh — all daemon-only, and the CLI's own _rt client, which reads
+the same RT_DIR) at the FIXTURE
 daemon. Without it they resolve PROJECT_ROOT/mind_api/state/daemon.port and
 drive the LIVE fleet daemon while the test reports success (guard-2484 seam 1).
 The agent NAME is the bound agent per guard-2484; the GOAL IDS are synthetic and
@@ -201,7 +204,7 @@ def _lane_once():
 
 
 def test_the_chain_releases_the_abandoned_claim():
-    """wrapper -> aspirations-release.sh -> the WORLD record loses its claim."""
+    """wrapper -> the CLI's re-read and release -> the WORLD record loses its claim."""
     tmpd, df, world, log = _lane_once()
     try:
         assert f"released {ABANDONED}" in log, (

@@ -292,7 +292,13 @@ went unread. Re-probing the tag state can never free work frozen this way.
    specific dev commit. Cut as soon as that commit is on `origin/main`. This is
    the trigger that matters: measured tag → Claude-Mind → `publish-mind-seed` →
    S3 → vessel latency is **~13.4h end to end**, so the cut is the long pole in
-   front of every downstream measurement.
+   front of every downstream measurement. That 13.4h is one sample, not a floor
+   (g-384-14): most of it is the wait for a vessel's next provision. At v2.12.117
+   the staging merge to the seed publish took 32 s, and `provision-env.sh` step 0b
+   pulls a changed seed at every provision, so a vessel provisioned after the
+   publish boots the cut; one provisioned before it keeps the older seed. Plan a
+   run on a provision after the publish, and have it read one file the cut added
+   before it counts (tree node `mind-code-delivery-to-dev-sidecars`).
 2. **Time-push (the staleness cutoff).** **A gap of `>= 24h` since the newest
    `v*` tag, with one or more commits on `main` past it, is a FINDING** — not an
    automatic cut, but a state someone must dispose of rather than pass over.
@@ -326,7 +332,9 @@ property of the bursts and **a median-keyed threshold would fire almost always**
 above it. Note 18h and 24h select the **same 7 gaps** — nothing in the series
 lands between them — so the choice inside that band costs nothing in
 sensitivity, which is the honest reason for taking the rounder number.
-It bounds worst-case merge→vessel at ~24 + 13.4 ≈ **37.4h**.
+It bounds worst-case merge→vessel at ~24 + 13.4 ≈ **37.4h** (with the 13.4h
+sample above; a vessel provisioned after the publish skips the provision wait
+inside it).
 
 **24h is a JUDGMENT, not a measurement** (`guard-5202` clause c — do not set
 declared = measured, that is a rubber stamp). What would refine it: a

@@ -316,7 +316,7 @@ For each RETIRE decision:
 4. If strategy: append summary to `meta/strategy-archive.yaml` retired section
 5. Log retirement event via `evolution-log-append.sh`:
    ```bash
-   echo '{"date":"<today>","event":"memory_curation","details":"retired {type} {id}: {reason}"}' | bash core/scripts/evolution-log-append.sh
+   echo '{"date":"<today>","event":"memory_curation","details":"retired {type} {id}: {reason}"}' | bash core/scripts/evolution-log-append.sh || echo "rc=$?"
    ```
 
 ## Step 4: Journal Entry + Return Result

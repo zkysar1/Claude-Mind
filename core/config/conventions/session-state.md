@@ -472,6 +472,13 @@ the writer always produces the same name.
 - Claude MUST NOT modify agent-state under any circumstances
 - Boot and aspirations check agent-state before executing (defense in depth)
 - All reads via `session-state-get.sh`, all writes via `session-state-set.sh`
+- **It is REDUCER state, not box state** (g-115-8657, guard-5821). A worker Body never writes it
+  (the reducer owns the RUNNING/IDLE transition and the runner claim), so a box whose only Body
+  is a worker reads `IDLE` for as long as that worker loops. Every reader named above asks the
+  reducer question and is answered correctly. The BOX question ("is anything running here? is it
+  safe to restart or update?") is `bash core/scripts/box-busy.sh [--host <box>]`: exit 0 BUSY,
+  1 NONE_SEEN (a floor, never "idle"), 2 UNKNOWN. It reads the Body heartbeat carriers every Body
+  writes. A gate that proceeds on `IDLE` for a box-level step must refuse on 0 and on 2.
 
 ---
 

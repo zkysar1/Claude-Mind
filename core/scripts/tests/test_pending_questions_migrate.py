@@ -501,6 +501,33 @@ def test_the_real_writer_accepts_what_the_migration_passes_it(tmp_path, pq, monk
     assert by_id(pq)["pq-a"]["migrated_to_goal"] == "g-100-77"
 
 
+def test_a_legacy_decision_log_still_migrates_through_the_real_writer(tmp_path, pq, monkeypatch):
+    """The writer refuses a decision already acted on (exit 4). The migration converts an entry and
+    decides nothing, so it passes PENDING_QUESTIONS_ADD_MIGRATION and the entry still files."""
+    from test_pending_questions_add import Sandbox
+
+    root = tmp_path / "sb"
+    root.mkdir()
+    sb = Sandbox(root)
+    seen = {}
+
+    def real_add(argv, env):
+        seen.update(env)
+        keep = {k: env[k] for k in ("MIND_AGENT", "PENDING_QUESTIONS_ADD_MIGRATION") if k in env}
+        r = sb.run(*argv, env=keep, drop=("MIND_GOAL_ID",))
+        return r.returncode, r.stdout, r.stderr
+
+    rows = lambda: ([{"goal_id": "g-100-77", "origin_signal": "pending_question:pq-a", "status": "pending"}]  # noqa: E731
+                    if sb.filed() else [], None)
+    monkeypatch.setattr(pqm, "_run_add", real_add)
+    monkeypatch.setattr(pqm.pqg, "fetch_question_goals", rows)
+    write_yaml(pq, [entry("pq-a", default_action="Already executed: shipped it")])
+    res, rc = run(pq)
+    assert seen.get("PENDING_QUESTIONS_ADD_MIGRATION") == "1"
+    assert rc == 0, res
+    assert "Already executed: shipped it" in sb.body()["description"]
+
+
 # ── 11. the flip is a status everything reads as settled ──────────────────────
 
 def test_the_flipped_entry_is_inert_to_the_ssot(pq, world):

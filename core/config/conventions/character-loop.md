@@ -38,9 +38,27 @@ One JSON line per call:
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
 | `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
-| `error` | no agent is bound, a queue could not be read, the sleep script failed, or anything else failed in the call (named by its exception type); printed after a 60 s pause, none with `--peek` | writes one diary line, runs next again |
+| `error` | no agent is bound, the storage backend is not local, a queue could not be read, the daemon the record is written through does not answer, the sleep script failed, or anything else failed in the call (named by its exception type); printed after a 60 s pause, the loop's own diary line naming it written first; neither with `--peek` | runs next again |
 
-`--peek` decides without waiting. `--first` prints the first context (section 5).
+`--peek` decides without waiting, pausing or writing a diary line. `--first` prints the first
+context (section 5); a failure in it ends in the same `error` row.
+
+**The row is certain.** `character-loop.py` prints it, errors included. When that process cannot
+print one (an import error, no `python3`, a path the shell mangled), `character-next.sh` is not an
+`exec`: it pauses 60 s, writes the diary line itself and prints the `error` row, and exits 1. A
+fault never reaches the Mind as a traceback with no `next`, which the Mind would answer by running
+the command again at once. The pause is `ERROR_WAIT_S` in the script and in the wrapper (a test
+pins the two together).
+
+**A goal is offered only while the daemon answers.** Before a `goal` row the call runs
+`mind-api-start.sh` (at most 15 s), the script every wrapper runs on its first refusal: it exits 0
+at once when the daemon is up and its write path is not wedged, and starts the daemon when it is
+down. If the daemon still does not answer, the row is `error`, after the pause, and the cause is
+named. The picker reads the queue files directly while both record writes (`done`, and the
+30-minute backoff of `failed`) go through the daemon, so with it down a goal would be handed out
+again at once and its act would repeat on every call. Two limits remain, and section 4 gives the
+Mind what it needs for each: a daemon that answers but rejects a write, and an act whose record is
+unconfirmed, which the loop may offer again once the goal reads as due.
 
 **Which goals.** Goals of an active aspiration in the world queue, then the agent queue, whose
 `id` is non-empty text, with status `pending` or `in-progress` (this loop claims nothing),
@@ -59,7 +77,9 @@ framework's own maintenance aspirations, copied into every Mind from
 `agent-aspirations-onboard.jsonl`, are skipped, matched by id and title together.
 
 **When due.** A recurring goal at `lastAchievedAt` + its interval (`interval_hours`, else
-`remind_days` x 24, else 24 h); a recurring goal that never ran, and a one-shot goal, since
+`remind_days` x 24, else 24 h; never, once it has run, when the interval is too large for a date to
+hold, as 7e7 h, 1e9 h and infinity are: the selector's `hours < interval` holds such a goal for good
+too, and it never reads as due now); a recurring goal that never ran, and a one-shot goal, since
 `created_at`. Never before a `deferred_until` still ahead. Once none is ahead, a `defer_reason`
 holds as `goal-selector.py` holds it: one opening `human_blocked:` or `member_paused:` is never
 picked; any other holds until `defer_reason_set_at` + 120 h (`aspirations.yaml`
@@ -74,7 +94,8 @@ still ahead holds nothing. A timestamp with a numeric offset (`+01:00`) is conve
 process's zone; a trailing `Z` is dropped and the time read as written, the same instant under the
 posture below. One that does not parse, or is out of range, reads as absent. The clock is the process's wall clock, naive UTC by
 the framework's posture (`architecture-reference.md`, "Timestamp Posture"), the clock the fleet's
-selector and the goal writers use.
+selector and the goal writers use. The wrappers pin it: both export `TZ=UTC` ("The call's
+environment", below).
 
 The picker reads these fields and no others. None of the fleet's other gates is read: skill
 blockers, cadence signals, abstentions, routing such as `handoff_to` and the selector's
@@ -89,12 +110,32 @@ picker holds what the fleet holds"; a difference not listed there is a defect to
 **Order.** HIGH, then MEDIUM, then LOW; then the oldest due; then the id.
 
 **The wait.** With nothing due, the call runs `interruptible-sleep.sh` in the foreground for
-min(next due, 500 s) with `WAKE_DEBOUNCE_SECONDS=0`, then decides again. It wakes on the
-signals interruptible-sleep watches (perception-received among them) and returns at once on a
-stop signal. The wall clock bounds the wait too, because the script counts one-second steps,
-which run long on a loaded box. One foreground call is capped at 600 s on both harnesses, so the
-caller gives the call a 600000 ms Bash timeout (zakcode's default is 120 s), and 500 s leaves it
-room for its reads and an error pause.
+min(next due, 500 s), then decides again. Three settings say what may break it:
+
+| Setting | Effect | Why |
+|---|---|---|
+| `WAKE_DEBOUNCE_SECONDS=0` | no wake is coalesced into another | a coalesced wake is dropped, not delayed |
+| `WAKE_BLOCKER_ONLY=1` | only a blocker-class signal (`perception-received`, `email-received`, `pq-resolved`, `blocker-cleared`) breaks the wait; a stop signal ends it at once. `board-activity` and `goal-claim-released`, which another agent's board post or claim release writes, are consumed and the wait goes on | a Mind directory shared with other agents spends no model turn on them |
+| `SLEEP_STALE_BEFORE=<the second the call began>` | a wake file stamped at or after it breaks the wait, even one that landed before the sleep script started (python start, queue reads, bash start); a file stamped before it is consumed without waking | the script otherwise discards any file older than its own start |
+
+`character-next.sh` stamps that second first (`CHARACTER_CALL_START`). A file stamped before the
+call is taken to have been delivered with the previous tool result. Both clocks count whole
+seconds, so a file stamped in the call's first second counts as live: at worst one `woke` with
+nothing new. A direct run of `character-loop.py` has no wrapper, so the wait's own start stands in.
+A `CHARACTER_CALL_START` that is not a number is an `error`. The wall clock bounds the wait too,
+because the script counts one-second steps, which run long on a loaded box. One foreground call is
+capped at 600 s on both harnesses, so the caller gives the call a 600000 ms Bash timeout (zakcode's
+default is 120 s), and 500 s leaves it room for its reads and an error pause. Why each setting:
+`core/config/rationale/character-loop.md`, "Why no debounce", "Why only the world wakes it" and
+"Why a wake counts from the call's start".
+
+**The call's environment.** `character-next.sh` and `character-record.sh` take nothing from the
+harness. Each sources `_paths.sh` and then `_platform.sh` (guard-161: UTF-8 stdio, and no MSYS
+rewriting of an argument that starts with `/`) and exports `TZ=UTC`, the framework's clock
+posture. A Claude Code session pins the same values in `.claude/settings.json`; a loop run by
+another harness does not, and without them a goal title holding an emoji, a zone other than UTC
+and a note that starts with `/` each go wrong. Why, and what was measured:
+`core/config/rationale/character-loop.md`, "Why the wrappers set their own environment".
 
 **Reads are strict.** A missing queue file is an empty queue. An unreadable file, a line that is
 not JSON, or a queue directory that is not resolved or does not exist is an `error`, never
@@ -105,7 +146,8 @@ surrogate, which a stored `\ud83d` escape decodes to) is printed as its escape, 
 inside the JSON line a reader decodes the escape back to the same value; in the `--first` text it
 stays the six characters `\ud83d`. Records are split at newlines only, so
 a raw line separator inside a value stays in its record. The queues are read from their local
-files: the vessel runs `STORAGE_BACKEND=local`.
+files, so a storage backend other than local is an `error` (section 8, "Premises"); the vessel runs
+`STORAGE_BACKEND=local`.
 
 ## 4. The record: `bash core/scripts/character-record.sh [--source world|agent] <goal-id> done|failed "<one line>"`
 
@@ -115,9 +157,40 @@ files: the vessel runs `STORAGE_BACKEND=local`.
 | `failed` | `aspirations-update-goal.sh --source <queue> <goal-id> deferred_until <now + 30 min>` | one execution-diary line |
 
 `--source` is the queue character-next.sh printed with the goal. Without it the id must name a
-goal in one queue only: an id found in both queues is refused, never guessed. It prints one
-JSON line and exits 1 when a write fails.
+goal in one queue only: an id found in both queues is refused, never guessed.
 No other field changes: there is no reflection, encoding or report step in this profile.
+The record reads the output of both writes as UTF-8: a byte that is no text is replaced, never an
+error, since the write has already landed. A note that starts with `/` reaches the write unchanged.
+
+**What it tells the Mind.** One JSON line, and an exit code that is the same fact (1 stays a crash
+and 2 a usage error, so each of these is told from a malfunction):
+
+| Exit | `state` | Meaning |
+|---|---|---|
+| 0 | none | recorded: `{"recorded": "done" or "failed", "goal_id", "source", "wrote", "diary": true}` |
+| 3 | `not-sent` | nothing was sent, so the goal is not written: no agent is bound, the queues could not be read, the id is in no queue or in both, or the write script could not start |
+| 4 | `diary-missing` | the goal write landed and its diary line did not (`recorded` still names the outcome) |
+| 5 | `unknown` | the write was sent and did not report success, by a non-zero exit or by not ending within 75 s: the goal may or may not be written |
+
+Exit 5 never claims "not written". The wrapper that sends the write reports a request that got no
+reply as a failure (`rt_call`: "WRITE OUTCOME UNKNOWN"), and the daemon can answer an error for a
+write it already made (`complete_not_persisted`), so a failure does not show that nothing landed. A
+resent `done` on a recurring goal advances `lastAchievedAt` and `achievedCount` twice, which the
+daemon's own comment calls harmful (g-115-8502). So after any non-zero exit the Mind does not
+repeat the act and does not run the record again: it runs character-next.sh, which reads the goal
+as the store now holds it. The skill says so in one paragraph.
+
+**The note.** Where `bash_cmd` refuses an argument (Windows: a note it would corrupt on the way to
+bash), the `done` write is sent without `--key-finding` and the note stays in the diary line;
+`wrote` says so. The other arguments are ids, the agent's name and a timestamp; if `bash_cmd`
+refuses one of those, nothing is sent (`not-sent`).
+
+**Bounds.** Every script the loop runs ends: the daemon check in 15 s, the goal write in 75 s (its
+own request window cut to 45 s through `RT_CURL_TIMEOUT`, plus 30 s of headroom, so the cap never
+kills a request still inside its window), the diary line in 10 s. Each is run with temp files and
+never a pipe, because a timeout over a pipe waits for an orphaned child to close it, which on
+Windows is never. The budgets: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s
+call, and `record` 75 + 10 = 85 s inside the Mind's default 120 s call.
 
 ## 5. The first context: `bash core/scripts/character-next.sh --first`
 
@@ -131,6 +204,11 @@ to the loop. Nothing else loads before the first aspire. It prints, capped:
 | Your body | the `description:` line of the file named by `body_skill:` in profile.yaml (a path relative to the workspace root) | one line |
 | Urgent kinds | `urgent_kinds:` in profile.yaml, else the plan's defaults | one line |
 | The menu | where it arrives (a perception); nothing is read | one line |
+
+A profile that does not parse as YAML is named in the context and the other parts still print. Any
+other failure here (no agent bound, a `self.md` or body skill that cannot be read, a date YAML
+refuses in `profile.yaml`) prints nothing of the context: it ends in the `error` row of section 3,
+after its pause, and the skill goes to the loop.
 
 ## 6. The stop hook, the skill gate and the compaction restore
 
@@ -160,7 +238,23 @@ fleet loop has the same gap with a queue of time-gated goals: g-115-9350 owns bo
 | `body_skill` | character-next.sh --first | the vessel (or the seed), at birth |
 | `urgent_kinds` | character-next.sh --first (display only) | the seed, at birth |
 
-## 8. What the profile does not decide
+## 8. Premises
+
+What the loop assumes of the box it runs on. A premise the code checks fails at the call, as an
+`error` row that names it. One it does not check is recorded here with the reason, so a reader need
+not guess whether the silence is a gap or a decision. Why each was decided as it was:
+`core/config/rationale/character-loop.md`, "Why the premises are named, and which are checked".
+
+| Premise | Checked | When it does not hold |
+|---|---|---|
+| The storage backend is local: the picker reads the queue files directly, and under a remote backend they are a read-through cache that can lag the store. | Every call, after the stop check (a Mind on the wrong backend can still be stopped): the backend `storage_backend.get_backend()` resolves must be the local one. `--first` says it in place of its goal list. | `error`, naming the backend and this section, every 60 s until the Mind runs on the local backend. A backend that cannot be resolved is the `error` row of its exception. |
+| One process runs this loop for the character. | No. `/start` is the one entry (section 2) and holds the fleet's one-runner rule: a second `/start` of a running Mind joins as a worker Body, not as a second loop (`start/SKILL.md`, "RUNNING + requested mode is `autonomous`"). The loop has no runner identity, lock or heartbeat of its own to check, and a lease would be a state machine that stops a character when it goes stale. | Each loop runs every due goal and records it, so a recurring goal's counts advance twice and the diary holds two lines for it, and the loop that wakes first consumes the signal the other waited for. |
+| The directory is this character's: no other loop reads its queues. | No. | A partner's board post or claim release never wakes the loop (section 3, "The wait"). A goal that names no one is picked by every loop that reads the queue, and this loop claims nothing, so two characters on one queue both run it: route a goal to one character in `participants`. |
+
+What would change the second row: two diary lines for one goal inside one interval, or the vessel
+asking for a refusal at its own start, which is where it knows it started two.
+
+## 9. What the profile does not decide
 
 - **Which kinds interrupt.** The vessel's urgent channel and the harness's waking kinds decide
   that; the profile treats any delivered wake as urgent and keeps no list of kinds that
@@ -174,17 +268,19 @@ fleet loop has the same gap with a queue of time-gated goals: g-115-9350 owns bo
 - **The preload.** The harness folds its guide file and rules into every turn, and /start's own
   text runs before the ready latch. Neither is the profile's to set.
 
-## 9. Files
+## 10. Files
 
 | File | Role |
 |---|---|
 | `core/scripts/loop-profile-get.sh` | the selector's one reader |
 | `core/scripts/character-loop.py` | the picker, the wait, the first context, the record |
-| `core/scripts/character-next.sh` | `next`, `--peek`, `--first` |
+| `core/scripts/character-next.sh` | `next`, `--peek`, `--first`, and the error row when the python process cannot print a decision |
 | `core/scripts/character-record.sh` | `record` |
+| `core/scripts/interruptible-sleep.sh` | the wait's sleep; this loop gives it `WAKE_BLOCKER_ONLY` and `SLEEP_STALE_BEFORE` (section 3) |
 | `.claude/skills/character-loop/SKILL.md` | the loop as the Mind reads it |
 | `.claude/skills/start/SKILL.md` | the hand-off branch (section 2) |
 | `core/scripts/stop-hook.sh` | the refusal reason (section 6) |
 | `core/scripts/context-reads-skill-gate.sh` | the re-entry exemption (section 6) |
 | `core/scripts/postcompact-restore.sh`, `postcompact-restore.py` | the compaction restore (section 6) |
 | `core/scripts/tests/test_character_loop.py` | the tests |
+| `core/scripts/tests/test_interruptible_sleep_wake_scope.sh` | the two sleep settings, case by case against the real script |

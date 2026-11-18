@@ -21,12 +21,20 @@ Sweep logic per g-115-1044:
       elif claimed_by_sid is set AND != this process's MIND_SID:
           if age < foreign_sid_grace_minutes (default 120): NOT stranded
               (g-115-4004 — another live INSTANCE of this same agent holds it)
-          elif its body carrier is fresh: NOT stranded (alive on another box;
-              fresh includes a carrier that recorded a provider usage-limit
-              reset, judged from that reset: g-115-12841)
-          elif its own transcript on THIS box is fresh: NOT stranded (alive
-              here — box-local fallback for a Body whose carrier never
-              reached the store; see the CORRECTION below)
+          elif the holder is LIVE — its body carrier is fresh (alive on another
+              box; fresh includes a carrier that recorded a provider usage-limit
+              reset, judged from that reset: g-115-12841), else its own
+              transcript on THIS box is fresh (box-local fallback for a Body
+              whose carrier never reached the store; see the CORRECTION below):
+              NOT stranded only with EVIDENCE IT IS ON THIS GOAL — this agent's
+              in_flight_bodies[claimed_by_sid] row (or the reducer in_flight row
+              that claim stamped) names the goal, or a coordination post within
+              --progress-window-hours (24) TAGS it or names it in its text next
+              to a pull-request reference; or when the shard or the
+              board could not be read (an unreadable store cannot authorize a
+              release, guard-980). A live holder with neither is STRANDED.
+              (Claim take-back change 1, 2026-11-17: liveness is per SESSION,
+              never per goal — see core/config/rationale/claim-hold-evidence.md.)
           else: STRANDED
       elif team-state in_flight still names the goal (own session):
           NOT stranded (mid-execution after a compaction resume)
@@ -171,6 +179,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
@@ -1074,7 +1083,8 @@ def _body_carrier_verdict(
     # the conjuncts the goal selector and the claim endpoint apply to the same file.
     # This door never read `body_state`, so a CLOSED Body's fresh carrier kept its claims
     # here while the other doors released them. That case is now its own verdict,
-    # `closed`, which like every verdict but `fresh-correct` keeps nothing.
+    # `closed`, which like every verdict but `fresh-correct` keeps nothing (and past
+    # the grace `fresh-correct` keeps only with evidence it is on the goal: change 1).
     judged = _body_carrier_eval(doc, sid=sid, now=dt.datetime.now(),
                                 fresh_minutes=fresh_minutes)
     if judged["age_minutes"] is None:
@@ -1099,6 +1109,256 @@ def _body_carrier_verdict(
         ev["carrier_body_state"] = str(doc.get("body_state") or "")
         return "closed", ev
     return "stale", ev
+
+
+# --- goal evidence for a LIVE holder (claim take-back change 1, 2026-11-17) --------
+# A live holder keeps a claim past the grace only with evidence it is on THIS goal.
+# Liveness (the carrier, the transcript) is read per SESSION, so on its own it kept
+# every claim a live session held, worked or not. Why, and the measurements behind
+# the window: core/config/rationale/claim-hold-evidence.md.
+#: How far back a coordination post that names the goal (by tag, or next to a
+#: pull-request reference) counts as evidence (hours).
+DEFAULT_PROGRESS_WINDOW_HOURS = 24.0
+#: Post types that never count: a claim or release says who holds the goal, not
+#: that anyone is working it.
+_NON_PROGRESS_POST_TYPES = frozenset({"claim", "release"})
+#: The `<word>` of a `<word>:<goal id>` tag, e.g. target:<goal id>.
+_TAG_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+#: A pull-request reference in post text: "PR 413", "PR (#983)", "PRs 12",
+#: "pull request 9", or a bare "#983" (two digits or more).
+_PR_REF_RE = re.compile(
+    r"(?:\bPRs?\s*\(?\s*#?\d+|\bpull requests?\s*#?\d+|(?<![\w#])#\d{2,})", re.I)
+#: A clause break between a goal id and a PR reference: a full stop before
+#: whitespace or the end, a semicolon, or a newline. A dot inside a file name is not.
+_CLAUSE_BREAK_RE = re.compile(r"\.(?=\s|$)|[;\n]")
+#: The most characters that may sit between the goal id and the PR reference.
+_PR_NEAR_CHARS = 25
+#: The reducer in_flight row carries no sid (guard-6256). It is stamped by the claim
+#: and again by the loop's Phase 4 stamp just after it, so a stamp inside this window
+#: of the goal's claimed_at (minutes, row minus claim) was written by the claim that
+#: named claimed_by_sid; one outside it belongs to another claim event.
+_REDUCER_STAMP_WINDOW_MINUTES = (-2.0, 15.0)
+
+
+def _naive(ts: Optional[dt.datetime]) -> Optional[dt.datetime]:
+    """A timestamp as naive UTC (the fleet's stamps are naive UTC; a few carry Z)."""
+    if ts is not None and ts.tzinfo is not None:
+        ts = ts.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    return ts
+
+
+def _tag_names_goal(tag: Any, goal_id: str) -> Optional[str]:
+    """How a board tag names `goal_id`: "exact", "<word>:", or None.
+
+    Exact match, or `<word>:<goal id>` split at the FIRST colon. A tag that only
+    contains the id (requires_action_by:<goal id>-holder) does not name it.
+    """
+    t = str(tag or "").strip()
+    if not t or not goal_id:
+        return None
+    if t == goal_id:
+        return "exact"
+    head, sep, tail = t.partition(":")
+    if sep and tail == goal_id and _TAG_WORD_RE.fullmatch(head):
+        return f"{head}:"
+    return None
+
+
+def _post_tags(post: Dict[str, Any]) -> List[str]:
+    tags = post.get("tags")
+    if isinstance(tags, str):
+        return tags.split(",")
+    if isinstance(tags, list):
+        return [str(t) for t in tags]
+    return []
+
+
+def _pr_ref_next_to_goal(text: Any, goal_id: str) -> Optional[str]:
+    """The pull-request reference `text` names `goal_id` beside, or None.
+
+    Beside means at most _PR_NEAR_CHARS characters apart, either order, with no
+    clause break between them ("PR 413 (<id>)", "#983 (<id>)", "<id>, PR 946").
+    A post names a goal next to a PR because that PR is the goal's work in the
+    merge line; any other text mention is the false-fire class (rb-101598).
+    """
+    s = str(text or "")
+    if not s or not goal_id or goal_id not in s:
+        return None
+    refs = list(_PR_REF_RE.finditer(s))
+    if not refs:
+        return None
+    for g in re.finditer(r"(?<![\w-])" + re.escape(goal_id) + r"(?![\w-])", s):
+        for r in refs:
+            if r.end() <= g.start():
+                gap = s[r.end():g.start()]
+            elif g.end() <= r.start():
+                gap = s[g.end():r.start()]
+            else:
+                continue
+            if len(gap) <= _PR_NEAR_CHARS and not _CLAUSE_BREAK_RE.search(gap):
+                return " ".join(r.group(0).replace("(", " ").split())
+    return None
+
+
+def _read_holder_shard(agent: str) -> "tuple[Optional[Dict[str, Any]], str]":
+    """(row, provenance): this agent's team-state shard from the store of record.
+
+    The read goal-selector.py _sibling_body_holds makes, with the provenance kept:
+    only "authoritative" can say a row does NOT name a goal. Never raises.
+    """
+    try:
+        from _paths import WORLD_DIR  # noqa: PLC0415 — lazy, cycle-proof
+        from _team_state import (  # noqa: PLC0415
+            read_shard_authoritative_with_provenance,
+        )
+        row, prov = read_shard_authoritative_with_provenance(str(WORLD_DIR), agent)
+        return (row if isinstance(row, dict) else None), str(prov)
+    except Exception as exc:  # noqa: BLE001 — a failed read keeps, never raises
+        return None, f"error: {type(exc).__name__}: {exc}"[:200]
+
+
+def _read_board_window(hours: float) -> "tuple[List[Dict[str, Any]], Optional[str]]":
+    """(posts, why_unverified): the coordination posts of the last `hours`.
+
+    Through the daemon's read route, never a bash subprocess (rb-225). `why` is
+    None only when the read returned records and every line decoded: an empty
+    window, a plain-text reply (no channel) or an undecodable line cannot show
+    that NO post tags a goal, so it can keep a claim but never release one.
+    """
+    minutes = max(1, int(math.ceil(float(hours) * 60.0)))
+    try:
+        raw = _rt.rt_call("GET", "/v1/board/read", query={
+            "channel": "coordination", "since": f"{minutes}m", "json": "1"})
+    except Exception as exc:  # noqa: BLE001 — RtError or transport: unreadable
+        return [], f"board read failed: {type(exc).__name__}: {exc}"[:200]
+    posts: List[Dict[str, Any]] = []
+    bad = 0
+    # LF only (guard-7881): the reply is ensure_ascii=False, and splitlines() would
+    # cut a post at a raw U+2028/U+2029/U+0085 in its text, leaving the window unread.
+    for line in str(raw or "").split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            doc = json.loads(line)
+        except json.JSONDecodeError:
+            bad += 1
+            continue
+        if isinstance(doc, dict):
+            posts.append(doc)
+        else:
+            bad += 1
+    if bad:
+        return posts, (f"{bad} line(s) of the board reply were not post records, "
+                       f"so the window was not fully read")
+    if not posts:
+        return posts, (f"the board read returned no posts for the last {hours:g}h, "
+                       f"which a blind read also returns")
+    return posts, None
+
+
+def _row_evidence(shard: Optional[Dict[str, Any]], provenance: str, sid: str,
+                  goal_id: str, claimed_at_iso: str) -> "tuple[str, Dict[str, Any]]":
+    """Does this agent's team-state row for the claim's session name the goal?
+
+    Returns (kind, detail), kind one of: "row" (in_flight_bodies[sid] names it),
+    "reducer-row" (the reducer in_flight row names it and was stamped by this
+    claim, see _REDUCER_STAMP_WINDOW_MINUTES), "none" (an authoritative read
+    names something else or nothing), "unreadable" (no authoritative read: a row
+    that names the goal still counts, a row that does not proves nothing).
+    """
+    detail: Dict[str, Any] = {"shard_provenance": provenance}
+    if not isinstance(shard, dict):
+        detail["why"] = f"no team-state row was read (provenance {provenance})"
+        return "unreadable", detail
+    bodies = shard.get("in_flight_bodies")
+    row = bodies.get(sid) if isinstance(bodies, dict) else None
+    if isinstance(row, dict):
+        detail["row_goal"] = row.get("goal_id")
+    elif row is not None:
+        detail["row_goal"] = f"<{type(row).__name__}>"
+    if isinstance(row, dict) and row.get("goal_id") == goal_id:
+        return "row", detail
+    red = shard.get("in_flight")
+    if isinstance(red, dict) and red.get("goal_id"):
+        detail["reducer_goal"] = red.get("goal_id")
+        if red.get("goal_id") == goal_id:
+            stamp = _naive(_parse_iso(str(red.get("claimed_at") or "")))
+            claim = _naive(_parse_iso(str(claimed_at_iso or "")))
+            if stamp is not None and claim is not None:
+                gap = round((stamp - claim).total_seconds() / 60.0, 1)
+                detail["reducer_gap_minutes"] = gap
+                lo, hi = _REDUCER_STAMP_WINDOW_MINUTES
+                if lo <= gap <= hi:
+                    return "reducer-row", detail
+    if provenance != "authoritative":
+        detail["why"] = (f"the team-state row was read from {provenance}, not the "
+                         f"store of record")
+        return "unreadable", detail
+    return "none", detail
+
+
+def _board_evidence(posts: List[Dict[str, Any]], goal_id: str, hours: float,
+                    now: dt.datetime) -> List[Dict[str, Any]]:
+    """The posts of the last `hours` that name `goal_id`, newest first.
+
+    A post names it by a TAG (exact id, or `<word>:<goal id>`), or in its TEXT
+    next to a pull-request reference (_pr_ref_next_to_goal; such a hit carries
+    "pr_ref" and "tag": None). Claim and release posts never count. Any other
+    text mention is not evidence here (rb-101598: text matching is the
+    false-fire class).
+    """
+    hits: List[Dict[str, Any]] = []
+    for p in posts:
+        if not isinstance(p, dict):
+            continue
+        if str(p.get("type") or "").strip().lower() in _NON_PROGRESS_POST_TYPES:
+            continue
+        how = next((h for h in (_tag_names_goal(t, goal_id) for t in _post_tags(p)) if h),
+                   None)
+        pr_ref = None if how else _pr_ref_next_to_goal(p.get("text"), goal_id)
+        if not how and not pr_ref:
+            continue
+        ts = _naive(_parse_iso(str(p.get("timestamp") or "")))
+        if ts is None:
+            continue
+        ago = (now - ts).total_seconds() / 3600.0
+        if ago > hours:
+            continue
+        hit = {"id": p.get("id"), "author": p.get("author"),
+               "type": p.get("type"), "hours_ago": round(ago, 2), "tag": how}
+        if pr_ref:
+            hit["pr_ref"] = pr_ref
+        hits.append(hit)
+    hits.sort(key=lambda h: h["hours_ago"])
+    return hits
+
+
+def _evidence_sentence(ev: Dict[str, Any], goal_id: str, sid: str) -> str:
+    """One sentence naming what kept a live holder's claim (it goes in the reason)."""
+    kind = ev.get("kind")
+    prov = ev.get("shard_provenance")
+    if kind == "row":
+        return (f"Evidence it is on THIS goal: its in_flight_bodies row for "
+                f"sid={sid[:8]} names {goal_id} (shard read {prov}).")
+    if kind == "reducer-row":
+        return (f"Evidence it is on THIS goal: this agent's reducer in_flight row "
+                f"names {goal_id} and was stamped {ev.get('reducer_gap_minutes')}m "
+                f"after the claim, so the claiming session wrote it (shard read {prov}).")
+    if kind == "board":
+        posts = ev.get("posts") or []
+        n = ev.get("post_count", len(posts))
+        top = posts[0] if posts else {}
+        tag = top.get("tag")
+        how = (f"tag {goal_id if tag == 'exact' else f'{tag}{goal_id}'}" if tag else
+               f"named in its text next to {top.get('pr_ref')}")
+        return (f"Evidence it is on THIS goal: {n} coordination post(s) in the last "
+                f"{ev.get('window_hours'):g}h tag {goal_id} or name it next to a "
+                f"pull-request reference (claim and release posts excluded); newest "
+                f"{top.get('id')} by {top.get('author')} ({top.get('type')}, "
+                f"{top.get('hours_ago')}h ago, {how}).")
+    return (f"Kept WITHOUT evidence either way: {ev.get('why')}. An unreadable store "
+            f"cannot authorize a release (guard-980); the next run reads again.")
 
 
 def _has_pending_background_work(agent: str) -> bool:
@@ -1298,6 +1558,11 @@ def _announce_release(goal_id: str, source: str, agent: str,
     if record.get("foreign_sid_grace_expired"):
         parts.append("The holder was a DIFFERENT session of this same agent "
                      "and its foreign-session grace had expired.")
+    if record.get("holder_alive_not_on_goal"):
+        # Claim take-back change 1: say plainly that the holder was alive.
+        parts.append("That session was ALIVE but showed no sign of working THIS "
+                     "goal (no team-state row naming it, no coordination post "
+                     "tagging it). If it is working the goal, it can re-claim it.")
     # : what the liveness checks said (see LIVENESS EVIDENCE above).
     # Every read is type-guarded — this text is built outside the try below.
     checks = []
@@ -1322,7 +1587,9 @@ def _announce_release(goal_id: str, source: str, agent: str,
                       + (f" ({transcript['age_minutes']}m old)"
                          if transcript.get("age_minutes") is not None else ""))
     if checks:
-        parts.append("Liveness checks that did not keep it: "
+        parts.append(("Liveness checks (alive no longer keeps a claim on its own): "
+                      if record.get("holder_alive_not_on_goal") else
+                      "Liveness checks that did not keep it: ")
                      + "; ".join(checks) + ".")
     if record.get("shape") == "no-claim":
         parts.append("NOTE: the claim record was already absent, so this "
@@ -1920,9 +2187,11 @@ def main() -> int:
         help=f"How long to KEEP a claim stamped with a different session id "
              f"than this process's MIND_SID (i.e. held by another live "
              f"instance of this same agent, whose work is invisible in this "
-             f"box's execution diary). Past this age the holder is presumed "
-             f"dead and the claim falls through to the normal release path, so "
-             f"a dead instance cannot freeze a goal forever. Default: "
+             f"box's execution diary). Past this age the claim stays only while "
+             f"the holder reads alive AND shows evidence it is on this goal "
+             f"(--progress-window-hours); otherwise it falls through to the "
+             f"normal release path, so an instance cannot freeze a goal it is "
+             f"not working, dead or alive. Default: "
              f"{DEFAULT_FOREIGN_SID_GRACE_MINUTES}.",
     )
     parser.add_argument(
@@ -1931,8 +2200,9 @@ def main() -> int:
         default=DEFAULT_CARRIER_FRESH_MINUTES,
         help=f"How recent the cross-box body carrier "
              f"(<agent>/session/body-heartbeat-<SID>.json) must be for its "
-             f"holder to count as demonstrably ALIVE, which HOLDS the claim "
-             f"past --foreign-sid-grace-minutes. CALIBRATE IT AGAINST THE "
+             f"holder to count as demonstrably ALIVE past "
+             f"--foreign-sid-grace-minutes (alive then HOLDS the claim only with "
+             f"evidence it is on that goal, --progress-window-hours). CALIBRATE IT AGAINST THE "
              f"CARRIER'S WRITE CADENCE, not against that grace. Since "
              f"g-115-8200 (2026-08-28) there are TWO writers: worker-loop "
              f"Phase -0.4 at the top of each cycle, and the tool-call hooks "
@@ -1962,9 +2232,25 @@ def main() -> int:
              f"carrier never got to the store (push failure, pre-g-115-8200 "
              f"code, or no bound session dir) — a worker DOES refresh its "
              f"carrier mid-unit; every model step also lands in its "
-             f"transcript. Box-local: a fresh reading keeps the claim; an absent "
+             f"transcript. Box-local: a fresh reading counts as alive (the claim "
+             f"then stays only with evidence it is on that goal); an absent "
              f"transcript (holder on another box) changes nothing. Default: "
              f"{DEFAULT_HOLDER_FRESH_MINUTES}.",
+    )
+    parser.add_argument(
+        "--progress-window-hours",
+        type=float,
+        default=DEFAULT_PROGRESS_WINDOW_HOURS,
+        help=f"Past the foreign-session grace, a LIVE holder (fresh carrier or "
+             f"transcript) keeps the claim only with evidence it is on THIS goal: "
+             f"its in_flight_bodies row (or the reducer row its claim stamped) "
+             f"names the goal, or a coordination post inside this window tags it "
+             f"(exact id or <word>:<id>) or names it in its text within "
+             f"{_PR_NEAR_CHARS} characters of a pull-request reference, with no "
+             f"clause break between (claim and release posts do not count). "
+             f"Liveness is per session, never per goal. A live holder with "
+             f"neither falls through to the release gates; an unreadable shard or "
+             f"board keeps. Default: {DEFAULT_PROGRESS_WINDOW_HOURS:g}.",
     )
     parser.add_argument(
         "--completion-note-min-chars",
@@ -2046,6 +2332,22 @@ def main() -> int:
         "holder_checks": 0,
         "kept_live_holder": 0,
         "kept_own_in_flight": 0,
+        # goal_evidence_checks : times a LIVE holder past the grace reached the
+        #   is-it-on-THIS-goal check (claim take-back change 1). It splits, by
+        #   construction, into kept_goal_row (its team-state row names the goal)
+        #   + kept_goal_board (a coordination post tags it, or names it next to
+        #   a pull-request reference) +
+        #   kept_evidence_unreadable (shard or board not read: keep, guard-980)
+        #   + live_not_on_goal (neither: falls through to the release gates).
+        # evidence_reads : the one shard read and the one board read a run makes
+        #   (lazily, only when a candidate reaches the check), with provenance.
+        "progress_window_hours": args.progress_window_hours,
+        "goal_evidence_checks": 0,
+        "kept_goal_row": 0,
+        "kept_goal_board": 0,
+        "kept_evidence_unreadable": 0,
+        "live_not_on_goal": 0,
+        "evidence_reads": {"shard": None, "board": None},
         # authoritative_checks : times the store-of-record diary gate was
         #   reached — i.e. release candidates that survived every cheaper guard.
         # kept_authoritative_diary : releases the LOCAL diary would have made
@@ -2171,6 +2473,39 @@ def main() -> int:
             carrier_memo[key] = _body_carrier_verdict(agent, sid, fresh_minutes)
         verdict, ev = carrier_memo[key]
         return verdict, dict(ev)
+
+    # Claim take-back change 1: ONE shard read and ONE board read per run, each
+    # made only when a live holder past the grace first needs it. Both stores are
+    # snapshots for the run, like the carrier memo above: a post or row that lands
+    # mid-run is seen next run, and the cost of that is one run of delay.
+    evidence_reads: Dict[str, Any] = {}
+
+    def _hold_evidence(goal_id: str, sid: str, claimed_at_iso: str) -> Dict[str, Any]:
+        if "shard" not in evidence_reads:
+            evidence_reads["shard"] = _read_holder_shard(agent)
+            summary["evidence_reads"]["shard"] = {"provenance": evidence_reads["shard"][1]}
+        shard, prov = evidence_reads["shard"]
+        kind, detail = _row_evidence(shard, prov, sid, goal_id, claimed_at_iso)
+        ev: Dict[str, Any] = {"kind": kind, **detail,
+                              "window_hours": args.progress_window_hours}
+        if kind in ("row", "reducer-row"):
+            return ev
+        if "board" not in evidence_reads:
+            evidence_reads["board"] = _read_board_window(args.progress_window_hours)
+            posts_read, why_board = evidence_reads["board"]
+            summary["evidence_reads"]["board"] = {"posts": len(posts_read),
+                                                  "unverified": why_board}
+        posts, why_board = evidence_reads["board"]
+        hits = _board_evidence(posts, goal_id, args.progress_window_hours, now)
+        if hits:
+            ev.update(kind="board", post_count=len(hits), posts=hits[:3])
+            return ev
+        if kind == "unreadable" or why_board:
+            ev["kind"] = "unreadable"
+            ev["why"] = "; ".join(w for w in (ev.get("why"), why_board) if w)
+            return ev
+        ev["kind"] = "none"
+        return ev
 
     for entry in claimed:
         goal_id = entry.get("goal_id", "")
@@ -2376,8 +2711,10 @@ def main() -> int:
             # gets its claim popped while it is still working, which is the
             #  class this goal exists to close.
             #
-            # ONLY `fresh-correct` keeps the claim: carrier present, recent,
-            # AND written by the very sid named on the claim. Every other
+            # ONLY `fresh-correct` reads the holder as alive: carrier present,
+            # recent, AND written by the very sid named on the claim; alive then
+            # keeps the claim only with evidence it is on this goal (change 1,
+            # below: claim-hold-evidence.md). Every other
             # verdict — including a fresh carrier written by a DIFFERENT body
             # (guard-358 fresh-wrong) — falls through to exactly the behavior
             # that shipped before this block existed. So the worst case of a
@@ -2394,13 +2731,14 @@ def main() -> int:
             # straight off any production run.
             summary["carrier_checks"] += 1
             record["body_carrier"] = {"verdict": carrier_verdict, **carrier_ev}
+            age_m = f"{age.total_seconds() / 60.0:.0f}m"
+            live_by = None  # "carrier" | "transcript": the session is alive
             if carrier_verdict == "fresh-correct":
-                record["verdict"] = "kept"
+                live_by = "carrier"
                 if carrier_ev.get("held_by_block"):
                     # : stale by its own tick, and the holder said why.
-                    record["reason"] = (
-                        f"foreign-session HELD PAST GRACE: age "
-                        f"{age.total_seconds() / 60.0:.0f}m >= "
+                    live_reason = (
+                        f"foreign-session HELD PAST GRACE: age {age_m} >= "
                         f"{args.foreign_sid_grace_minutes}m, and the body carrier for "
                         f"sid={claimed_by_sid[:8]} is "
                         f"{carrier_ev.get('carrier_age_minutes')}m old "
@@ -2411,54 +2749,84 @@ def main() -> int:
                         f"{carrier_ev.get('carrier_blocked_until')} — the holder is "
                         f"ALIVE and waiting on its provider, not dead (g-115-12841)."
                     )
-                    summary["kept_recorded_block"] += 1
                 else:
-                    record["reason"] = (
-                        f"foreign-session HELD PAST GRACE: age "
-                        f"{age.total_seconds() / 60.0:.0f}m >= "
+                    live_reason = (
+                        f"foreign-session HELD PAST GRACE: age {age_m} >= "
                         f"{args.foreign_sid_grace_minutes}m, but the body carrier for "
                         f"sid={claimed_by_sid[:8]} is fresh "
                         f"({carrier_ev.get('carrier_age_minutes')}m <= "
                         f"{args.carrier_fresh_minutes}m) on host "
                         f"{carrier_ev.get('carrier_host')} — the holder is ALIVE on "
-                        f"another box, so the clock was wrong, not the claim "
-                        f"(g-306-208)."
+                        f"another box (g-306-208)."
                     )
-                summary["kept"] += 1
-                summary["skipped_foreign_sid"] += 1
-                summary["kept_live_carrier"] += 1
-                summary["stranded"].append(record)
-                continue
-            # No fresh carrier — ask the holder's own transcript on THIS box
-            # (2026-08-30). Since  (2026-08-28) a worker DOES refresh
-            # its carrier mid-unit, so reaching here means the carrier never
-            # got to the store (push failure, pre- code, or no bound
-            # session dir) — not that workers write no carrier. A dead
-            # session's transcript simply stops. `absent` (holder on another
-            # box) and `unreadable` change nothing — this probe can only KEEP.
-            holder = _holder_transcript_verdict(
-                claimed_by_sid, args.holder_fresh_minutes, now)
-            summary["holder_checks"] += 1
-            record["holder_transcript"] = holder
-            if holder["verdict"] == "alive":
-                record["verdict"] = "kept"
+            else:
+                # No fresh carrier — ask the holder's own transcript on THIS box
+                # (2026-08-30). Since  (2026-08-28) a worker DOES refresh
+                # its carrier mid-unit, so reaching here means the carrier never
+                # got to the store (push failure, pre- code, or no bound
+                # session dir) — not that workers write no carrier. A dead
+                # session's transcript simply stops. `absent` (holder on another
+                # box) and `unreadable` change nothing — this probe can only KEEP.
+                holder = _holder_transcript_verdict(
+                    claimed_by_sid, args.holder_fresh_minutes, now)
+                summary["holder_checks"] += 1
+                record["holder_transcript"] = holder
+                if holder["verdict"] == "alive":
+                    live_by = "transcript"
+                    live_reason = (
+                        f"foreign-session HELD PAST GRACE: no fresh body carrier for "
+                        f"sid={claimed_by_sid[:8]}, but its {holder.get('source')} "
+                        f"transcript on this box has an assistant turn "
+                        f"{holder.get('age_minutes')}m old (<= "
+                        f"{args.holder_fresh_minutes}m) — the holder is ALIVE here."
+                    )
+            if live_by:
+                # Claim take-back change 1: alive is a fact about the SESSION; the
+                # claim stays only with evidence the session is on THIS goal.
+                ev = _hold_evidence(goal_id, claimed_by_sid, claimed_at_iso)
+                record["goal_evidence"] = ev
+                summary["goal_evidence_checks"] += 1
+                if ev["kind"] != "none":
+                    record["verdict"] = "kept"
+                    record["reason"] = (live_reason + " "
+                                        + _evidence_sentence(ev, goal_id, claimed_by_sid))
+                    summary["kept"] += 1
+                    summary["skipped_foreign_sid"] += 1
+                    if live_by == "carrier":
+                        summary["kept_live_carrier"] += 1
+                        if carrier_ev.get("held_by_block"):
+                            summary["kept_recorded_block"] += 1
+                    else:
+                        summary["kept_live_holder"] += 1
+                    summary[{"row": "kept_goal_row", "reducer-row": "kept_goal_row",
+                             "board": "kept_goal_board"}.get(
+                                 ev["kind"], "kept_evidence_unreadable")] += 1
+                    summary["stranded"].append(record)
+                    continue
+                # Alive, but nothing shows it on this goal: release it like a dead
+                # holder's, through the same gates below. The holder can re-claim.
+                record["holder_alive_not_on_goal"] = True
+                summary["live_not_on_goal"] += 1
+                row_said = (f"its in_flight_bodies row names {ev['row_goal']}"
+                            if ev.get("row_goal") else
+                            "it has no in_flight_bodies row")
+                if ev.get("reducer_goal") == goal_id:
+                    row_said += (f"; the reducer in_flight row names {goal_id} but "
+                                 f"was stamped {ev.get('reducer_gap_minutes')}m from "
+                                 f"the claim, so another claim event wrote it")
                 record["reason"] = (
-                    f"foreign-session HELD PAST GRACE: no fresh body carrier for "
-                    f"sid={claimed_by_sid[:8]}, but its {holder.get('source')} "
-                    f"transcript on this box has an assistant turn "
-                    f"{holder.get('age_minutes')}m old (<= "
-                    f"{args.holder_fresh_minutes}m) — the holder is ALIVE here; "
-                    f"a carrier is written only at a worker's cycle top."
+                    f"foreign-session ALIVE BUT NOT ON THIS GOAL: age {age_m} >= "
+                    f"{args.foreign_sid_grace_minutes}m; the holder sid="
+                    f"{claimed_by_sid[:8]} reads alive (its {live_by}), but nothing "
+                    f"shows it working {goal_id}: {row_said}, and no coordination "
+                    f"post in the last {args.progress_window_hours:g}h tags "
+                    f"{goal_id} or names it next to a pull-request reference (claim "
+                    f"and release posts do not count)"
                 )
-                summary["kept"] += 1
-                summary["skipped_foreign_sid"] += 1
-                summary["kept_live_holder"] += 1
-                summary["stranded"].append(record)
-                continue
-            # Not demonstrably alive — proceed exactly as before. The evidence
-            # stays on the record so the release is explainable after the fact,
-            # and so a reader can tell a genuinely-dead holder (stale) from a
-            # carrier that never arrived (absent) without re-running anything.
+            # Not kept here — proceed exactly as before. The evidence stays on
+            # the record so the release is explainable after the fact, and so a
+            # reader can tell a genuinely-dead holder (stale) from a carrier that
+            # never arrived (absent) without re-running anything.
             record["foreign_sid_grace_expired"] = True
         else:
             # OWN session (or an unstamped claim). Nothing in the diary between

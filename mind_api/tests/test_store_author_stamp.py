@@ -9,7 +9,7 @@ The stamp is ONE emitter — `endpoints/store.py::append` reading
 `StoreSpec.author_field` — plus one declaration per store. That split is what
 these tests pin, and the reason each store gets its OWN end-to-end case rather
 than a parametrized sweep: the three declarations are three separable mutation
-sites (guard-1861), so deleting `author_field` from exactly one StoreSpec must
+sites (guard-2435), so deleting `author_field` from exactly one StoreSpec must
 redden exactly one test. A parametrized case would blur which one.
 
 Every positive case reads the record back OFF DISK rather than trusting the

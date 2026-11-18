@@ -644,7 +644,7 @@ keep-safe release conditions, holder-liveness independence):
 # while NO in-flight row of EITHER shape names it. clear-stale-claims,
 # claim-liveness-check and claim-integrity-check cannot see it (guard-6002).
 Bash: decision=$(bash core/scripts/aspirations-precheck-budget-meter.sh check abandoned-claim-check)
-Bash: bash core/scripts/abandoned-claim-check.sh --json
+Bash: bash core/scripts/abandoned-claim-check.sh --apply --json
 # THE `.sh` IS LOAD-BEARING (guard-3864, g-115-6188): only the wrapper reads
 # team-state authoritatively and passes --authoritative. A bare `py -3` of the
 # .py reads a mirror (guard-980), shows ZERO in-flight rows, and reads the whole
@@ -656,16 +656,15 @@ ALWAYS report claimed_in_progress and in_flight_rows BESIDE abandoned_count:
 IF authoritative is false: report, release NOTHING — the read was a mirror.
 ELIF abandoned_count == 0 AND dead_holder_count == 0: continue silently to Phase 0.5c.
 ELSE: surface each row with claimed_by, age_minutes and hold_reasons.
-   REPORT-ONLY from this lane. `--apply` exists on the wrapper and is
-   deliberately NOT invoked here (guard-4000 keep-safe): releasing a partner's
-   live claim is the exact failure this detector exists to avoid causing.
-   Route by lane (guard-1007) — the HOLDER releases its own claim, or file ONE
-   consolidated Investigate naming the ids.
-   dead_holders[] (g-115-10920) are the OTHER class: a row still names the claim
-   but the holder's carrier, read from the store of record, says the Body is
-   gone. A LEAD, not a finding: corroborate (the legs each row prints), then
-   evict with body-claims-release.py. Report dead_holder_examined and
-   dead_holder_unread BESIDE the count; unread means "not judged", never "alive".
+   `--apply` releases ONLY rows marked RELEASABLE (claim take-back change 2):
+   an abandoned claim under the five keep-safe conditions (guard-4000), or a
+   dead holder (g-115-10920) whose OWN carrier reads stale in the store of
+   record past the 180m row-reap bound, its row removed too. Each is re-read
+   first; only a landed release is announced. Every other row is REPORT-ONLY:
+   route by lane (guard-1007), or file ONE Investigate naming the ids; a held
+   dead holder is a LEAD (corroborate, then body-claims-release.py). Report
+   dead_holder_examined, _unread and _releasable BESIDE the count; unread
+   means "not judged", never "alive". Why: rationale/claim-hold-evidence.md.
 # Holder liveness is INPUT TO DISPOSITION, NEVER TO DETECTION (a 62h-old
 # abandoned claim, its holder alive 4m earlier): `--apply` honours it
 # (g-115-12932), a fresh carrier makes the row `hold`, never RELEASABLE.

@@ -1211,6 +1211,39 @@ def test_the_wrappers_exec_the_engine_and_pass_its_exit_code_through(tmp_path):
     assert run("groom-demote.sh").returncode == 2  # --goal missing
 
 
+def test_the_verdict_wrapper_gives_the_engine_a_client_timeout_longer_than_the_clients_own_default(tmp_path):
+    """The client's 30 s ceiling (_rt.py) is shorter than the daemon's slow writes under load, so the
+    write commits and the client dies before a keep's ledger row (g-353-250, g-353-12044). The wrapper
+    owns the engine's ceiling and a caller's own value still wins. Run on a COPY beside a fake engine
+    that prints the value it inherits, with the ambient variable removed (an ambient export would make
+    the line under test redundant, rb-5433), and with a positive control: the same harness reads a copy
+    WITHOUT the line as unset, so the 150 below is the line's doing."""
+    home = tmp_path / "scripts"
+    home.mkdir()
+    (home / "_paths.sh").write_text(f'PROJECT_ROOT="{tmp_path.as_posix()}"\n')
+    (home / "groom.py").write_text("")
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "python3").write_text('#!/bin/sh\nprintf "%s\\n" "${RT_CURL_TIMEOUT-unset}"\n')
+    (shim / "python3").chmod(0o755)
+
+    def inherited(wrapper_text, **extra):
+        (home / "groom-verdict.sh").write_text(wrapper_text)
+        env = {k: v for k, v in os.environ.items() if k != "RT_CURL_TIMEOUT"}
+        env.update(PATH=f"{shim}{os.pathsep}{env['PATH']}", **extra)
+        r = subprocess.run(bash_cmd(str(home / "groom-verdict.sh")), capture_output=True,
+                           text=True, env=env, timeout=60)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip()
+
+    real = (SCRIPTS / "groom-verdict.sh").read_text()
+    stripped = "".join(ln for ln in real.splitlines(True) if "RT_CURL_TIMEOUT" not in ln)
+    assert stripped != real
+    assert inherited(stripped) == "unset"
+    assert inherited(real) == "150"
+    assert inherited(real, RT_CURL_TIMEOUT="40") == "40"
+
+
 # --- (d) the §9 kill-switch drain () -----------------------------------
 
 def _drain_world():

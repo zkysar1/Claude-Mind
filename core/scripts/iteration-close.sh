@@ -5389,6 +5389,16 @@ do_productivity_check() {
     bash "$SCRIPT_DIR/intake-pressure-tick.sh" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
 
+    # Stalled-goal-ratchet tick ( unit 6). The ratchet's readings need
+    # more than the deferrable battery leaves it, so its cadence is this tick, not
+    # the battery's budget and not the BLIND-lane fallback. The wrapper asks at
+    # most every 30 min on this box and `--if-older-than-hours` measures only when
+    # the SHARED reading (audit-baselines.yaml stalled_goals.last_recorded) is 2 h
+    # old, so one caller is enough. Same LOCAL-tick + fail-open (`|| true`) +
+    # stderr-sink contract as the ticks above; backgrounded inside the wrapper.
+    bash "$SCRIPT_DIR/stalled-goal-ratchet-tick.sh" \
+        >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
+
     # Orphan-root sweep (plan v1 D5, 2026-05-19) — periodic detector for
     # cruft directories at the wrong root (external-path-resolution drift).
     # Six scans: Mode A duplicates (world-parent), Mode B skeleton dirs

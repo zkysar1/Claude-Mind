@@ -59,8 +59,12 @@ Rationale (WHY a chained read-only plan): core/config/rationale/worker-ref-drain
 CLI (used by worker-ref-consume.sh --drain):
     plan --repo R --refs-json FILE|- --audit-py PATH [--json] [--tested-tree T] [--save FILE]
     landed --repo R --plan FILE [--tested-tree T] [--json]
+    merge-rows --plan FILE
 `plan` exits 0 whenever a plan was produced, 2 when the report does not parse or
 `--save` failed. `landed` exits 0 LANDED AS PLANNED, 1 NOT AS PLANNED, 2 UNMEASURED.
+`merge-rows` lists the tips a saved plan cleared, in plan order, one `ref<TAB>tip<TAB>verdict` line each, for
+`worker-ref-consume.sh --drain --merge --plan`, which does the merging; it reads the plan file and nothing else,
+and exits 2 when the file is not a usable plan.
 Any other exception exits 4 (FAULT_RC) with its traceback: 1 and 2 are verdicts here, and an
 uncaught exception would exit 1, which `landed` reads as NOT AS PLANNED. A usage error exits 4
 too, with the usage and a `drain FAULT: UsageError` line: argparse's own 2 is UNMEASURED here.
@@ -609,7 +613,8 @@ def render(plan):
         else:
             out.append("tested-tree check: UNMEASURED (%s): do not treat the planned tips as verified" % adm["error"])
     if plan.get("saved_to"):
-        out.append("plan saved: %s (after the merges: --drain --landed --plan that file)" % plan["saved_to"])
+        out.append("plan saved: %s (merge with --drain --merge --plan that file; after the merges: --drain --landed "
+                   "--plan that file)" % plan["saved_to"])
     ready = sum(1 for c in plan["retire_candidates"] if c["gate"]["verdict"] == "RETIRE")
     out.append("drain plan: %d tip(s): MERGE=%d MERGE-VERIFY-FIRST=%d CARRY=%d STOP=%d | held=%d unreadable=%d | "
                "retire-candidates=%d (gate RETIRE=%d) | base fresh=%s behind=%s ahead=%s | pin refs=%s sha256:%s | HEAD %s" % (
@@ -623,6 +628,28 @@ def render(plan):
 def _row_ok(r):
     return (isinstance(r, dict) and str(r.get("ref") or "").startswith("refs/workers/")
             and bool(OID_RE.match(str(r.get("tip") or ""))))
+
+
+def _planned_usable(pl):
+    """Is `pl` a saved plan's `planned` block, as the landing check and the merge step both need it?"""
+    return bool(isinstance(pl, dict) and OID_RE.match(str(pl.get("pre") or "")) and isinstance(pl.get("merge"), list)
+                and isinstance(pl.get("refused"), list) and all(_row_ok(r) for r in pl["merge"] + pl["refused"]))
+
+
+def merge_rows(doc):
+    """The tips `worker-ref-consume.sh --drain --merge --plan` merges -> (rows, why).
+
+    `rows` is what the plan cleared (MERGE and MERGE-VERIFY-FIRST), in plan order, each {"ref", "tip", "verdict"};
+    `why` is empty when the plan is usable and otherwise says what makes it unusable. A plan that recorded HEAD moving
+    while it planned is refused the way the landing check reads it: its HEAD and its tree are not one snapshot, so
+    what it cleared was not measured against one base. Reads the saved document only."""
+    pl = doc.get("planned") if isinstance(doc, dict) else None
+    if not _planned_usable(pl):
+        return [], "the plan file has no usable 'planned' block (save one with --drain --save FILE)"
+    if doc.get("head_moved"):
+        return [], ("the plan recorded HEAD moving while it planned, so its HEAD and its tree are not one snapshot: "
+                    "re-plan")
+    return list(pl["merge"]), ""
 
 
 def landed(repo, doc, tested_override=None):
@@ -642,8 +669,7 @@ def landed(repo, doc, tested_override=None):
     res = {"verdict": "UNMEASURED", "reasons": reasons, "head": rev_commit(repo, "HEAD"), "pre": None,
            "tested": None, "merge_total": 0, "merge_landed": 0, "refused_total": 0, "refused_merged": [],
            "code": None}
-    if not (isinstance(pl, dict) and OID_RE.match(str(pl.get("pre") or "")) and isinstance(pl.get("merge"), list)
-            and isinstance(pl.get("refused"), list) and all(_row_ok(r) for r in pl["merge"] + pl["refused"])):
+    if not _planned_usable(pl):
         add("plan-unusable", "UNMEASURED", "the plan file has no usable 'planned' block (save one with "
             "--drain --save FILE): nothing was compared")
         return res
@@ -774,6 +800,8 @@ def _main(argv):
     lp.add_argument("--plan", required=True)
     lp.add_argument("--tested-tree")
     lp.add_argument("--json", action="store_true")
+    mp = sub.add_parser("merge-rows")
+    mp.add_argument("--plan", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "landed":
         try:
@@ -784,6 +812,19 @@ def _main(argv):
         res = landed(args.repo, saved, args.tested_tree)
         print(json.dumps(res, sort_keys=True) if args.json else "\n".join(render_landed(res)))
         return LAND_RC[res["verdict"]]
+    if args.cmd == "merge-rows":
+        try:
+            saved = json.loads(open(args.plan, "rb").read().decode("utf-8"))
+        except (OSError, ValueError) as e:
+            print("drain merge REFUSED: the plan file did not parse (%s); nothing was merged" % e, file=sys.stderr)
+            return 2
+        rows, why = merge_rows(saved)
+        if why:
+            print("drain merge REFUSED: %s; nothing was merged" % why, file=sys.stderr)
+            return 2
+        for r in rows:
+            print("%s\t%s\t%s" % (r["ref"], r["tip"], r.get("verdict") or ""))
+        return 0
     try:
         raw = sys.stdin.buffer.read() if args.refs_json == "-" else open(args.refs_json, "rb").read()
         doc = json.loads(raw.decode("utf-8"))

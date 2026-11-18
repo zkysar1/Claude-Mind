@@ -45,6 +45,7 @@ import datetime as dt
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -594,9 +595,27 @@ def _landed_by_content(repo: Path, ref: str,
     return landed
 
 
+# Wall-clock budget for the cross-repo scan inside ONE status write ().
+# A close is one HTTP request, and its client gives up at RT_CURL_TIMEOUT (90 s,
+# core/scripts/_runtime.sh), but the scan ran serially over every delivery
+# checkout with no bound. Measured 2026-11-14 on a loaded 20-cpu box: 20.6 s over
+# 78 checkouts (650 git calls, 63% of it in the four per-checkout rev-list
+# censuses); the box of the 2026-11-10 incident took 97.8 s and 110.5 s, so the
+# client was gone when the daemon wrote its refusal (BrokenPipe) and the caller
+# read "WRITE OUTCOME UNKNOWN" instead of the reason. The scan shares its request
+# with the lock wait (30 s, mind_api/src/file_locks.py) and the write (about
+# 10 s), so 40 s keeps a close that PASSES under the ceiling as well. Past the
+# budget the checkouts not yet probed are NAMED in the result (`scan_incomplete`)
+# and the close goes on: "a gate that cannot probe must not veto". A caller's
+# budget_s=0 means unbounded, for a deliberate full census from the CLI.
+SCAN_BUDGET_S = 40.0
+
+
 def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
                        goal_id: str = "",
-                       world_dir: Optional[Path] = None) -> List[dict]:
+                       world_dir: Optional[Path] = None,
+                       budget_s: Optional[float] = None,
+                       report: Optional[dict] = None) -> List[dict]:
     """The 'built but never connected' probe ( /  class).
 
     For each delivery repo, two ways work can be DONE-looking without having
@@ -661,39 +680,106 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
     Fail-open per repo: any git error drops that repo from the result with a
     stderr note. A gate that cannot probe must not veto.
 
+    BOUNDED (g-115-14780). `budget_s` caps the whole scan's wall clock; the scan
+    runs on a helper thread so the caller returns AT the budget even while a git
+    call is still in flight (each call has its own 15-30 s timeout, so a hung
+    checkout alone could otherwise outlast the client). Checkouts are probed in
+    `roots` order, one at a time; the ones not finished at the budget are NOT
+    probed, which is fail-open like a per-checkout git error, and is counted
+    loudly. `report`, when given, is filled with `total`, `probed`, `budget_s`,
+    `elapsed_s` and `first_unprobed` (basenames), so the caller can say what the
+    verdict covers. `budget_s` None takes SCAN_BUDGET_S, read at call time; 0
+    (or less) scans inline, unbounded.
+
     `world_dir` is the world holding the Split-Repo Registry, handed down to
     `_repo_landing_ref` (g-115-10710); None keeps the WORLD_PATH env fallback.
     """
+    t0 = time.monotonic()
+    budget_s = SCAN_BUDGET_S if budget_s is None else budget_s
     findings: List[dict] = []
-    for repo in roots:
-        try:
-            finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
-            if finding is not None and (finding["dirty_tracked"]
-                                        or finding["stranded_commits"]):
-                # One retry after a targeted default-branch refresh, so a
-                # remotely-merged PR does not read as stranded (see docstring).
-                subprocess.run(
-                    # --prune covers guard-4463: a DELETED remote branch
-                    # leaves a stale refs/remotes/* ref alive, and an unpruned
-                    # fetch keeps the orphaned tip readable, so squash-merged
-                    # work reads as stranded. Refs-only, safe to run anytime.
-                    ["git", "-C", str(repo), "fetch", "origin",
-                     "--quiet", "--no-tags", "--prune"],
-                    capture_output=True, text=True, timeout=30,
-                )
-                finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
-            if finding is not None and (finding["dirty_tracked"]
-                                        or finding["stale_dirty_tracked"]
-                                        or finding["stranded_commits"]
-                                        or finding["stale_stranded_commits"]
-                                        or finding["unattributed_unmerged"]
-                                        or finding["content_free_stranded_commits"]
-                                        or finding["landed_stranded_commits"]):
+    probed = 0
+    if budget_s <= 0:
+        for repo in roots:
+            finding = _scan_one(repo, fresh_hours, goal_id, world_dir)
+            probed += 1
+            if finding is not None:
                 findings.append(finding)
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            print(f"[uncommitted-gate] delivery-repo probe failed for "
-                  f"{repo}: {exc} — fail-open for this repo", file=sys.stderr)
+    else:
+        lock = threading.Lock()
+        stop = threading.Event()
+        box: dict = {"findings": [], "probed": 0, "error": None}
+
+        def _worker() -> None:
+            try:
+                for repo in roots:
+                    if stop.is_set():
+                        return
+                    finding = _scan_one(repo, fresh_hours, goal_id, world_dir)
+                    with lock:
+                        box["probed"] += 1
+                        if finding is not None:
+                            box["findings"].append(finding)
+            except BaseException as exc:  # noqa: BLE001 — re-raised below, as the inline loop would
+                box["error"] = exc
+
+        worker = threading.Thread(target=_worker, name="uncommitted-work-scan",
+                                  daemon=True)
+        worker.start()
+        worker.join(timeout=budget_s)
+        stop.set()  # a straggler finishes its current checkout and stops there
+        with lock:
+            findings = list(box["findings"])
+            probed = box["probed"]
+            error = box["error"]
+        if error is not None:
+            raise error
+    if report is not None:
+        report.update(total=len(roots), probed=probed, budget_s=budget_s,
+                      elapsed_s=round(time.monotonic() - t0, 1),
+                      first_unprobed=[Path(r).name for r in roots[probed:probed + 5]])
+    if probed < len(roots):
+        print(f"[uncommitted-gate] WARN: the cross-repo scan stopped at its "
+              f"{budget_s:g}s budget after {probed} of {len(roots)} delivery "
+              f"checkout(s); the other {len(roots) - probed} were NOT probed "
+              f"(fail-open for them), first: "
+              f"{', '.join(Path(r).name for r in roots[probed:probed + 5])}",
+              file=sys.stderr)
     return findings
+
+
+def _scan_one(repo: Path, fresh_hours: int, goal_id: str,
+              world_dir: Optional[Path]) -> Optional[dict]:
+    """One checkout's finding, or None. The body of the scan loop, moved here
+    whole (g-115-14780) and kept in step with it since: the report condition
+    carries stale_dirty_tracked (g-115-12811). Fail-open per checkout."""
+    try:
+        finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
+        if finding is not None and (finding["dirty_tracked"]
+                                    or finding["stranded_commits"]):
+            # One retry after a targeted default-branch refresh, so a
+            # remotely-merged PR does not read as stranded (see docstring).
+            subprocess.run(
+                # --prune covers guard-4463: a DELETED remote branch
+                # leaves a stale refs/remotes/* ref alive, and an unpruned
+                # fetch keeps the orphaned tip readable, so squash-merged
+                # work reads as stranded. Refs-only, safe to run anytime.
+                ["git", "-C", str(repo), "fetch", "origin",
+                 "--quiet", "--no-tags", "--prune"],
+                capture_output=True, text=True, timeout=30,
+            )
+            finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
+        if finding is not None and (finding["dirty_tracked"]
+                                    or finding["stale_dirty_tracked"]
+                                    or finding["stranded_commits"]
+                                    or finding["stale_stranded_commits"]
+                                    or finding["unattributed_unmerged"]
+                                    or finding["content_free_stranded_commits"]
+                                    or finding["landed_stranded_commits"]):
+            return finding
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"[uncommitted-gate] delivery-repo probe failed for "
+              f"{repo}: {exc} — fail-open for this repo", file=sys.stderr)
+    return None
 
 
 def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
@@ -879,10 +965,14 @@ def _log_override(world_dir: Path, agent_name: str, goal_id: str,
 
 def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
              world_dir: Optional[Path], agent_name: str = "",
-             body_role: Optional[str] = None) -> dict:
+             body_role: Optional[str] = None,
+             scan_budget_s: Optional[float] = None) -> dict:
     """Run the gate. Pure function for the decision; explicit side effect on override.
 
     Args:
+        scan_budget_s: wall-clock cap on the cross-repo scan (g-115-14780);
+            None takes SCAN_BUDGET_S, 0 is an unbounded census. The result's
+            `scan_incomplete` says what a capped scan did not probe.
         goal_id: ID of the goal being closed (audit-log correlation).
         override: justification string, or None for no override. Empty /
             whitespace-only strings are coerced to None with a stderr warn
@@ -947,8 +1037,10 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
     # legitimately closes with a PR still open passes
     # --override-uncommitted "PR #N open", which puts the pointer on the audit
     # ledger instead of leaving the stranding silent.
+    scan: dict = {}
     stranded = get_stranded_repos(_delivery_repo_roots(world_dir),
-                                  goal_id=goal_id or "", world_dir=world_dir)
+                                  goal_id=goal_id or "", world_dir=world_dir,
+                                  budget_s=scan_budget_s, report=scan)
     stranded_blocks = any(f["dirty_tracked"] or f["stranded_commits"]
                           for f in stranded)
     for f in stranded:
@@ -1025,6 +1117,12 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
         "body_role": role,
         "stranded_repos": stranded,
         "stranded_would_block": stranded_blocks,
+        # : None when the whole cross-repo census ran; else what the
+        # budget cut off, so a verdict never reads as covering checkouts it did
+        # not probe (guard-1760: report what the gate ran, never only what it
+        # declined to look at).
+        "scan_incomplete": (scan if scan.get("probed", 0) < scan.get("total", 0)
+                            else None),
     }
 
 
@@ -1165,16 +1263,23 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
         not_blocking["checkouts_with_findings"] = len(repos)
     omit = {"stranded_repos"} | ({"undelivered_framework_files"}
                                  if not delivery_blocks else set())
+    # : a capped scan must not read as the whole census. The verdict
+    # is the first thing a caller reads, so the caveat goes there.
+    scan = result.get("scan_incomplete")
+    partial = (f" The cross-repo scan stopped at its {scan.get('budget_s', '?')}s "
+               f"budget after {scan.get('probed', '?')} of {scan.get('total', '?')} "
+               "checkouts, so more blockers may sit in the rest." if scan else "")
     return {
         "error": "uncommitted_work_blocked",
         "gate": "uncommitted-work-gate",
         "verdict": (f"REFUSED: {goal_id} status was NOT changed. Blocking: "
                     f"{'; '.join(kinds) or 'see gate_output'}. Each is listed "
-                    "once under `blocking`; `remedy` says what clears it."),
+                    "once under `blocking`; `remedy` says what clears it."
+                    + partial),
         "blocking": blocking,
         "remedy": remedy,
         "not_blocking": not_blocking,
         "full_output": ("python3 core/scripts/uncommitted-work-gate.py "
-                        f"--goal-id {goal_id}"),
+                        f"--goal-id {goal_id} --scan-budget-s 0"),
         "gate_output": {k: v for k, v in result.items() if k not in omit},
     }

@@ -130,6 +130,13 @@ HEARTBEAT_TICK_SCRIPT="$(dirname "${BASH_SOURCE[0]}")/heartbeat-tick.sh"
 # completion (guard-1230); use EXTERNAL_WAIT only when a bounded in-turn sleep
 # is the right shape (external state the harness cannot track).
 #
+# WAKE_BLOCKER_ONLY=1 (): the caller wants ONLY blocker-class signals (and the stop
+# signals) to break this sleep. Informational signals (board-activity, goal-claim-released) are
+# consumed and the sleep goes on: QUIESCENCE_SLEEP's demotion, below, with none of its
+# background-job registration, idle marker or JOIN, so the caller keeps its own pacing. For a
+# loop whose idle wait is one foreground call and whose Mind must not spend a model turn on a
+# partner's board post (character-loop.py wait()). Unset / 0: every signal behaves as before.
+#
 # Wake-signal debounce (, prior incident ; tuned ):
 # When the partner agent is bursty-active, _wake_signals.touch_peer_signals
 # fans out to this agent's session dir on every board post + claim release.
@@ -180,7 +187,16 @@ WAKE_DEBOUNCE_FILE="$AGENT_DIR/session/.wake-debounce-mtime"
 # in a prior iteration), so consume the one-shot file but DO NOT exit 2.
 # Real wake events that arrive mid-sleep have mtime >= SLEEP_START and
 # still exit 2 outside the debounce window (semantics preserved).
+#
+# SLEEP_STALE_BEFORE (): a CALLER that began waiting before this script started (it read
+# its queues, started bash, sourced _paths.sh) passes the epoch second it began as the stale
+# threshold. A signal written at or after that second is a live wake even when it predates
+# SLEEP_START: without it the wake is consumed and thrown away, and the caller sleeps its whole
+# wait with the cause already delivered (a second on Linux, several on Windows). Unset: the
+# threshold is SLEEP_START, as it always was. Used as given, epoch seconds: a value later than
+# this script's own start makes live wakes read as stale, which is the bug it exists to remove.
 SLEEP_START=$(date +%s)
+STALE_BEFORE="${SLEEP_STALE_BEFORE:-$SLEEP_START}"
 
 # Consume the signal file. If the previous wake was within
 # WAKE_DEBOUNCE_SECONDS, return so the for-loop continues sleeping
@@ -208,8 +224,9 @@ handle_wake_signal() {
 
   # Quiescence demotion: during a quiescence-approved sleep, partner
   # activity (informational class) does NOT break the sleep. The signal
-  # is consumed (one-shot semantics) and the sleep continues.
-  if [ "$class" = "informational" ] && [ "${QUIESCENCE_SLEEP:-0}" = "1" ]; then
+  # is consumed (one-shot semantics) and the sleep continues. WAKE_BLOCKER_ONLY=1
+  # () asks for the same demotion from a caller that is not in quiescence.
+  if [ "$class" = "informational" ] && { [ "${QUIESCENCE_SLEEP:-0}" = "1" ] || [ "${WAKE_BLOCKER_ONLY:-0}" = "1" ]; }; then
     return 0
   fi
 
@@ -218,8 +235,9 @@ handle_wake_signal() {
   # Consume the one-shot file (preserved behavior) but DO NOT exit 2 —
   # there's no live wake event to break out for. Real wake events
   # arriving mid-sleep have mtime >= SLEEP_START and continue to the
-  # debounce check below.
-  if [ "$file_mtime" -lt "$SLEEP_START" ]; then
+  # debounce check below. STALE_BEFORE is SLEEP_START unless the caller passed
+  # SLEEP_STALE_BEFORE (the second its own call began).
+  if [ "$file_mtime" -lt "$STALE_BEFORE" ]; then
     return 0
   fi
 

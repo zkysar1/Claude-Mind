@@ -178,6 +178,38 @@ def test_an_echo_that_does_more_than_echo_is_gated():
         assert _denied(_bash(env, 'echo "$(' + WORK_CMD + ')"'))
 
 
+# ── An echo must not skip a due park check (the park-prompt loop, 2026-11-17) ─
+
+# The measured command: one Body echoed the park wake prompt 14 times and another
+# 4 times instead of running it, and the overdue park never ended until a restart.
+PARK_PROMPT_ECHO = ('echo "Parked worker Body: re-enter /worker-loop at Phase -0 (manifest: '
+                    'parked = RESUMABLE), re-run the Phase 0.5 poll; SELECT on rc 0 (a claim '
+                    'resumes); rc 1 re-parks."')
+PARK_DUE_CMD = 'py -3 core/scripts/body-manifest.py park-due --sid "$MIND_SID" --agent "$MIND_AGENT"'
+
+
+def test_an_echo_of_the_park_prompt_passes_while_the_repoll_is_not_due():
+    with _body() as (_sdir, env):
+        _park(env)                      # the default orbit: next full poll an hour out
+        assert _approved(_bash(env, PARK_PROMPT_ECHO))
+
+
+def test_an_echo_is_denied_once_the_repoll_is_due_and_the_park_check_still_passes():
+    with _body() as (_sdir, env):
+        _park(env, extra_env={"PARK_BACKOFF_BASE_SECONDS": "0"})   # due at once
+        _next_second()
+        for command in (PARK_PROMPT_ECHO, 'echo "parked; wakeup armed"'):
+            r = _bash(env, command)
+            assert _denied(r), f"an echo must not skip a due park check: {command!r} -> {r.stdout!r}"
+            assert "RE-POLL DUE" in r.stdout and "Skill(worker-loop)" in r.stdout, r.stdout
+            assert "body-manifest.py park-due" in r.stdout, r.stdout
+        # The way out stays open (guard-5488): the park check passes, and its DUE answer opens the re-poll.
+        assert _approved(_bash(env, PARK_DUE_CMD))
+        due = _manifest_cli(env, "park-due")
+        assert due.returncode == 0 and due.stdout.startswith("due"), due.stdout
+        assert _approved(_bash(env, PARK_PROMPT_ECHO)), "an open re-poll lets the echo through"
+
+
 # ── The park check opens a re-poll; the next park closes it ──────────────────
 
 def test_due_park_check_opens_the_repoll_and_a_repark_closes_it():
