@@ -250,6 +250,17 @@ GOAL_KNOWN_FIELDS = frozenset({
     'rehomed_to',                        # rehome pointer
     'release_negatives',                 # 0  ( — see release() in
                                          #     mind_api/src/endpoints/aspirations_write.py)
+    # : the reopen stamp. WRITERS are aspirations.py cmd_update_goal
+    # and its daemon twin aspirations_write.py update_goal: a status write that
+    # moves a goal that is not recurring OUT of a terminal status stamps it in
+    # the same write. READER is coordination_merge._merge_goal, where the copy
+    # with the newer stamp decides the merged status. All three reach it through
+    # _reopen_stamp.FIELD, so a scan for the field-name literal does not find the
+    # writers or the reader. 0 at introduction BY CONSTRUCTION -- a going-forward
+    # stamp, registered in the change that ships its writers (rule (a) above).
+    # Never write it by hand through update-goal: a stamp says what its copy
+    # saw, and a hand-written one makes that copy decide the merged status.
+    'reopened_at',                       # 0 (new)
     'requires_capability',               # 8
     # : READER is goal-selector.py (_requires_fresh_session, wired
     # symmetrically into collect_candidates and collect_blocked); WRITER is

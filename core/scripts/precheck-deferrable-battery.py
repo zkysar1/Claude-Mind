@@ -102,7 +102,9 @@ slots as a lead does, from the same `jobs`, so its cost is the census's to read:
 per row, quick lanes dropped, kills beside a reserved start. stalled-goal-ratchet is that lane
 and is NOT flagged (g-115-12860, unit 3): reserved, it was killed at its deadline in 25 of its 31
 reserved starts across five boxes, because 85% of its time is the selector's `blocked` call and
-that needs more than the whole budget beside other lanes; its own cadence is open there.
+that needs more than the whole budget beside other lanes; its own cadence is the tick
+(stalled-goal-ratchet-tick.sh, called by iteration-close.sh) and the lane is HELD here
+(g-115-12860, units 6 and 7).
 Whether group B as a whole may start beside group A is NOT decided here (g-115-12792).
 
 OUTPUT IS BOUNDED TOO. One lane (hardcoded-scope-audit) overflowed a 300 KB capture
@@ -440,7 +442,9 @@ LANES = (
           hold="held until g-115-8556 lands (guard-5885); the table Invocation is the "
                "manual path"),
     _lane("stalled-goal-ratchet", "0.5k.20", "stalled-goal-ratchet.sh",
-          timeout=150, est_s=25, dry_args=("--dry-run",)),
+          timeout=150, est_s=25, dry_args=("--dry-run",),
+          hold="held: its reading is the tick's, stalled-goal-ratchet-tick.sh, which "
+               "iteration-close.sh calls (g-115-12860); the table Invocation is the manual path"),
     _lane("domain-term-ratchet", "0.5k.21", "domain-term-ratchet.sh",
           timeout=150, est_s=60, apply_only=True),
     _lane("domain-leak-marker-ratchet", "0.5k.22", "domain-leak-marker-ratchet.sh",

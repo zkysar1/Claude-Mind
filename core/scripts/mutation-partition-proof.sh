@@ -141,7 +141,8 @@ print("\n".join(rows))
 ')" || exit 2
 
 ROWS_JSON="$(mktemp)"; : > "$ROWS_JSON"
-cleanup() { rm -f "$ROWS_JSON"; }
+MAIN_ERR_FILE="$(mktemp)"
+cleanup() { rm -f "$ROWS_JSON" "$MAIN_ERR_FILE"; }
 trap cleanup EXIT
 
 say() { [[ $QUIET -eq 1 ]] || echo "$@" >&2; }
@@ -156,8 +157,12 @@ while IFS=$'\x1f' read -r NAME CASE TARGET WORKDIR TEST_CMD CONTROL_CMD FORM SAB
   fi
 
   # --- the mutation must be KILLED by the real predicate ---
+  # Its stderr is KEPT: a prover that REFUSES (rc 2, no verdict) says why only
+  # there, and a discarded refusal read as a bare SURVIVOR with no reason.
+  : > "$MAIN_ERR_FILE"
   MAIN="$(bash "$PROVER" --target "$TARGET" --workdir "$WORKDIR" \
-            --test-cmd "$TEST_CMD" "${SAB_ARGS[@]}" 2>/dev/null)"
+            --test-cmd "$TEST_CMD" "${SAB_ARGS[@]}" 2>"$MAIN_ERR_FILE")"
+  MAIN_ERR="$(grep -m1 '^ERROR:' "$MAIN_ERR_FILE" | cut -c1-600 || true)"
 
   # --- negative control: the unanchored predicate must stay BLIND ---
   # "Blind" is mutation-proof-test.sh's VACUOUS verdict: the control PASSED
@@ -172,7 +177,7 @@ while IFS=$'\x1f' read -r NAME CASE TARGET WORKDIR TEST_CMD CONTROL_CMD FORM SAB
   fi
 
   ROW="$(NAME="$NAME" CASE="$CASE" TARGET="$TARGET" FORM="$FORM" \
-         SAB1="$SAB1" SAB2="$SAB2" MAIN="${MAIN:-}" CONTROL="$CONTROL" $PY -c '
+         SAB1="$SAB1" SAB2="$SAB2" MAIN="${MAIN:-}" MAIN_ERR="${MAIN_ERR:-}" CONTROL="$CONTROL" $PY -c '
 import json, os
 def load(s):
     s = (s or "").strip()
@@ -194,7 +199,7 @@ row = {
   "form": os.environ["FORM"],
   "killed": killed,
   "verdict": (main or {}).get("verdict"),
-  "reason": (main or {}).get("reason"),
+  "reason": (main or {}).get("reason") if main else (os.environ.get("MAIN_ERR") or None),
   "sabotage_sites": sites,
   "sabotage_sites_basis": (main or {}).get("sabotage_sites_basis"),
   # A >1-site mutation cannot prove anchoring — the row says so rather than
@@ -224,6 +229,7 @@ print(json.dumps(row))
   [[ "$K" == "KILLED  " ]] || FAILED=1
   case "$MAIN" in *'"restore_status": "FAILED"'*) RESTORE_FAILED=1;; esac
   say "  $K $NAME (case=$CASE)"
+  [[ -n "$MAIN" || -z "$MAIN_ERR" ]] || say "    no verdict: $MAIN_ERR"
 done <<< "$PLAN_TSV"
 
 ROWS_JSON="$ROWS_JSON" $PY -c '

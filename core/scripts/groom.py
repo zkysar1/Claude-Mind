@@ -8,7 +8,8 @@ kill switch. Four subcommands, each fronted by a thin wrapper:
                              lanes first, then unread before kept, then oldest;
                              repeat-detected owners lead (g-115-12442, below)
   verdict  groom-verdict.sh  ONE ledgered verdict on ONE candidate
-  ledger   groom-ledger.sh   read / sample the §5 verdict ledger (oversight, I4)
+  ledger   groom-ledger.sh   read / sample the §5 verdict ledger (oversight, I4); --coverage
+                             counts the HIGH candidates it holds no row for (g-353-253, below)
   drain    drain-candidates-to-pending.sh
                              the §9 kill switch: every candidate -> pending
   demote   groom-demote.sh   park ONE pending goal back in the tier, ledgered
@@ -109,6 +110,16 @@ someone has claimed, and a goal another open goal waits on (it would wait on a g
 can see, I7). It refuses outright while the tier is switched off, because then nothing grooms a
 candidate and the goal would be hidden for good (I1).
 
+A LEDGER READ IS NEVER SILENTLY PARTIAL (g-353-253). The reader returns the newest --limit rows (50
+when not passed) beside `matched`, so a census built on one page read a goal ruled long ago as never
+ruled. The JSON now carries `truncated` (fewer rows returned than matched, whatever the limit) and,
+unless the short page is a --sample, one stderr line names --limit. `ledger --coverage` is that census
+with its safe shape fixed: every agent's rows, no page limit, `rows == matched` asserted, an old-id
+control (the window's oldest row, looked up in the page the count is built on), a queue control
+(`candidates_read`: the queue read returned candidates of some priority, so an empty read cannot pass
+as a zero), and the box-local GitDriftProbe snapshots counted apart. A control that does not read
+exits 1: that count is not a finding.
+
 THE DRAIN (§9) IS NOT A VERDICT AND CARRIES NO CAP. Switching
 candidate_tier.enabled off stops NEW candidates, but the ones already filed stay
 selector-invisible (§2) and reachable only through the groomers' capped promotes,
@@ -207,6 +218,13 @@ DRAIN_PROMOTER = "kill-switch-drain"
 UNCAPPED_PROMOTERS = (STARVATION_PROMOTER, DRAIN_PROMOTER, ct.PRIORITY_PROMOTER)
 TERMINAL_GOAL = ("completed", "skipped", "expired", "superseded")
 DEAD_ASP = ("completed", "retired")
+#: the ledger reader's page when --limit is not passed: the newest N matching rows
+LEDGER_DEFAULT_LIMIT = 50
+#: GitDriftProbe (agent-watchdog.py) files one snapshot goal per BOX, and only that box's own probe can
+#: retire it, so the coverage census counts it apart. Either marker names one: the signal is the prefix
+#: of the probe's _origin_signal, the title is what a groomer reads.
+BOX_LOCAL_SNAPSHOT_SIGNAL = "investigate:git-drift-detected-"
+BOX_LOCAL_SNAPSHOT_TITLE = "git/capacity drift"
 TIER_NAMES = {0: "intended_agent", 1: "role_top_class", 2: "hash_partition"}
 #: update-goal refusals that mean "the goal moved under you", not a fault
 STALE_REFUSALS = ("candidate_transition_forbidden", "invalid_status_transition",
@@ -678,30 +696,128 @@ def sample_rows(rows, n):
     return sorted(rows, key=_row_digest)[:n]
 
 
-def cmd_ledger(args):
-    rows, malformed = read_ledger()
-    since = parse_naive_iso(args.since) if args.since else None
-    if args.since and since is None:
-        raise GroomError(RC_INVALID, f"--since {args.since!r} is not an ISO timestamp")
+def _parse_since(value):
+    since = parse_naive_iso(value) if value else None
+    if value and since is None:
+        raise GroomError(RC_INVALID, f"--since {value!r} is not an ISO timestamp")
+    return since
+
+
+def matching_rows(rows, agent=None, verdict=None, since=None):
+    """The ledger rows one read matches: the single definition of `matched`, shared by the reader
+    and the coverage census so the two can never count a different population."""
     picked = []
     for row in rows:
-        if args.agent and _agent_part(row.get("agent")) != _agent_part(args.agent):
+        if agent and _agent_part(row.get("agent")) != _agent_part(agent):
             continue
-        if args.verdict and row.get("verdict") != args.verdict:
+        if verdict and row.get("verdict") != verdict:
             continue
         if since is not None:
             ts = parse_naive_iso(row.get("ts"))
             if ts is None or ts < since:
                 continue
         picked.append(row)
+    return picked
+
+
+def ledger_page(picked, sample, limit):
+    """The rows one read returns: a deterministic sample, else the newest `limit`."""
+    return sample_rows(picked, sample) if sample else picked[-limit:]
+
+
+def cmd_ledger(args):
+    if args.coverage:
+        return cmd_coverage(args)
+    rows, malformed = read_ledger()
+    picked = matching_rows(rows, args.agent, args.verdict, _parse_since(args.since))
     counts = {}
     for row in picked:
         counts[row.get("verdict")] = counts.get(row.get("verdict"), 0) + 1
+    limit = LEDGER_DEFAULT_LIMIT if args.limit is None else args.limit
+    page = ledger_page(picked, args.sample, limit)
+    # : a page shorter than `matched` is a PARTIAL read, and nothing on the payload said so:
+    # the default page and an explicit --limit below matched both cut the OLDEST rows, and a census
+    # built on the page read ruled goals as never ruled. Mark it in the JSON and, unless the short
+    # page was asked for as a sample, say so on stderr, where a caller that never reads `matched` sees it.
+    truncated = len(page) < len(picked)
     out = {"ledger": str(ledger_path()), "total_rows": len(rows),
-           "malformed_rows": malformed, "matched": len(picked),
-           "verdict_counts": counts,
-           "rows": sample_rows(picked, args.sample) if args.sample else picked[-args.limit:]}
+           "malformed_rows": malformed, "matched": len(picked), "truncated": truncated,
+           "verdict_counts": counts, "rows": page}
+    if truncated and not args.sample:
+        print(f"[groom] ledger: {len(page)} of {len(picked)} matched rows returned (the newest "
+              f"{limit}; the older rows are cut): pass --limit {len(picked)} or more to read them all",
+              file=sys.stderr)
     print(json.dumps(out, indent=2))
+    return RC_OK
+
+
+def _box_local_snapshot(goal):
+    """True for a goal GitDriftProbe filed for ONE box (BOX_LOCAL_SNAPSHOT_*)."""
+    return (str(goal.get("origin_signal") or "").startswith(BOX_LOCAL_SNAPSHOT_SIGNAL)
+            or BOX_LOCAL_SNAPSHOT_TITLE in str(goal.get("title") or ""))
+
+
+def cmd_coverage(args):
+    """The coverage census in one call (): how many HIGH candidates hold no ledger row in the
+    window. The shape that made the hand-rolled count safe is fixed here, not chosen by the caller:
+    every agent's rows (an --agent filter read 52 zero-row where the fleet read 40), the page limit
+    lifted, `rows == matched` asserted, an old-id control (the window's oldest row, looked up in the
+    page the count is built on), and a queue control: the queue read returned candidates of SOME
+    priority, since an empty read would otherwise print a confident zero. A control that does not
+    read makes the verdict UNCONTROLLED and the exit 1: that count is not a finding. A box-local
+    snapshot is counted apart, not dropped."""
+    for flag, given in (("--agent", args.agent), ("--verdict", args.verdict),
+                        ("--sample", args.sample), ("--limit", args.limit)):
+        if given:
+            raise GroomError(RC_INVALID, f"--coverage fixes the safe shape (every agent's rows, "
+                                         f"no page limit): drop {flag}")
+    since = _parse_since(args.since)
+    rows, malformed = read_ledger()
+    window = matching_rows(rows, since=since)
+    page = ledger_page(window, 0, len(window))
+    have = {str(r.get("goal_id")) for r in page}
+    dated = [(ts, r) for ts, r in ((parse_naive_iso(r.get("ts")), r) for r in window) if ts is not None]
+    control = {"ok": False, "reason": "no dated ledger row in the window to control with"}
+    if dated:
+        oldest = min(dated, key=itemgetter(0))[1]
+        control = {"goal_id": str(oldest.get("goal_id")), "ts": oldest.get("ts"),
+                   "ok": str(oldest.get("goal_id")) in have}
+    high, seen, candidates = [], set(), set()
+    for asp in read_aspirations(args.source):
+        for goal in asp.get("goals") or []:
+            if isinstance(goal, dict) and goal.get("status") == "candidate" and goal.get("id"):
+                candidates.add(goal["id"])
+                if str(goal.get("priority") or "").upper() == "HIGH" and goal["id"] not in seen:
+                    seen.add(goal["id"])
+                    high.append(goal)
+    zero = [g for g in high if str(g["id"]) not in have]
+    local = sorted(str(g["id"]) for g in zero if _box_local_snapshot(g))
+    other = sorted(str(g["id"]) for g in zero if not _box_local_snapshot(g))
+    # the queue-side control: read_aspirations answers [] for an EMPTY body (_rt.tolerant_decode_aggregate
+    # maps it to None, "valid state, not a source error"), so "no HIGH candidate" is a finding only
+    # when the same read returned candidates of SOME priority
+    failed = [name for name, ok in (("rows_equal_matched", len(page) == len(window)),
+                                    ("old_id_control", control["ok"]),
+                                    ("candidates_read", bool(candidates))) if not ok]
+    controlled = not failed
+    out = {"census": "HIGH candidates with no ledger row", "source": args.source,
+           "scope": "every agent's rows", "since": args.since, "ledger": str(ledger_path()),
+           "total_rows": len(rows), "malformed_rows": malformed, "matched": len(window),
+           "rows_read": len(page), "rows_equal_matched": len(page) == len(window),
+           "old_id_control": control, "candidates_read": len(candidates),
+           "high_candidates": len(high), "zero_row": len(zero),
+           "zero_row_box_local": len(local), "zero_row_ids": other, "zero_row_box_local_ids": local,
+           "verdict": "CONTROLLED" if controlled else "UNCONTROLLED",
+           "summary": (f"{len(zero)} of {len(high)} HIGH candidates have no ledger row"
+                       f"{f' since {args.since}' if args.since else ''} "
+                       f"({len(local)} of them box-local snapshots; candidates read, any priority: "
+                       f"{len(candidates)})"
+                       f"{'' if controlled else ' - UNCONTROLLED, not a finding'}")}
+    print(json.dumps(out, indent=2))
+    if not controlled:
+        print(f"[groom] coverage: control(s) did not hold ({', '.join(failed)}), so the count "
+              f"above is NOT a finding", file=sys.stderr)
+        return RC_ERROR
     return RC_OK
 
 
@@ -1274,14 +1390,23 @@ def build_parser():
     dm.add_argument("--source", default="world", choices=("world", "agent"))
     dm.add_argument("--dry-run", action="store_true")
 
-    lg = sub.add_parser("ledger", help="read / sample the §5 verdict ledger")
+    lg = sub.add_parser("ledger", help="read / sample the §5 verdict ledger; --coverage counts the "
+                                       "HIGH candidates it holds no row for")
     lg.add_argument("--agent")
     lg.add_argument("--verdict", choices=VERDICTS + ("demote",))
     lg.add_argument("--since", help="ISO timestamp lower bound")
     lg.add_argument("--sample", type=int, default=0,
                     help="deterministic sample of N matching rows (oversight, I4)")
-    lg.add_argument("--limit", type=int, default=50,
-                    help="without --sample: the most recent N matching rows")
+    lg.add_argument("--limit", type=int, default=None,
+                    help=f"without --sample: the most recent N matching rows (default "
+                         f"{LEDGER_DEFAULT_LIMIT}); `truncated` is true when fewer than `matched` "
+                         f"come back")
+    lg.add_argument("--coverage", action="store_true",
+                    help="count the HIGH candidates with no ledger row in the --since window: every "
+                         "agent's rows, no page limit, rows == matched asserted, an old-id control, a "
+                         "queue control (takes no --agent, --verdict, --sample or --limit)")
+    lg.add_argument("--source", default="world", choices=("world", "agent"),
+                    help="--coverage: the queue whose candidates are counted")
 
     dr = sub.add_parser("drain", help="§9 kill switch: every candidate -> pending "
                                       "(a dry run unless --apply)")

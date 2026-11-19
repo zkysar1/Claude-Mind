@@ -509,6 +509,13 @@ def expressible_predicate(session_id: Optional[str] = None) -> Optional[Callable
     # None on an UNINITIALIZED first run; `_candidates` skips the world forms then.
     world = getattr(mod, "WORLD_DIR", None)
 
+    # : the directory of the artifact being sampled, set by run() per
+    # artifact through `set_artifact_dir`. A deposit README names its sibling files
+    # by a folder-relative path (tools/x.sh, reads/y.txt), which resolves under
+    # neither governed root. One cell, not a parameter: the predicate is built once
+    # and called per finding with (kind, value) only.
+    _adir = [None]
+
     def _candidates(tok):
         """Every on-disk path this token could name, across BOTH governed roots.
 
@@ -567,6 +574,13 @@ def expressible_predicate(session_id: Optional[str] = None) -> Optional[Callable
         # the live world store, all of them kept adjudicable; ).
         if world is not None:
             yield world / "knowledge" / "tree" / tok
+        # THE ARTIFACT-DIRECTORY ARM (). A token written relative to the
+        # artifact's own folder names a sibling deposit file. It demotes only where
+        # that sibling EXISTS (the same positive-resolution rule as every arm above);
+        # a folder-relative token naming no file still falls to the fail-safe and
+        # stays adjudicable, so a missing sibling still reports decorative-citation.
+        if _adir[0] is not None:
+            yield _adir[0] / tok
 
     def _expressible(kind, value):
         if kind != "node-key":
@@ -636,6 +650,7 @@ def expressible_predicate(session_id: Optional[str] = None) -> Optional[Callable
             return any(in_scope(str(h).replace("\\", "/")) for h in hits)
         except Exception:
             return True
+    _expressible.set_artifact_dir = lambda d: _adir.__setitem__(0, d)
     return _expressible
 
 
@@ -696,6 +711,9 @@ def run(goal_id: str, artifacts, n: int = DEFAULT_SAMPLE_N,
             result["artifacts_missing"].append(str(a))
             continue
         result["artifacts_read"].append(str(a))
+        _set_dir = getattr(expressible, "set_artifact_dir", None)
+        if _set_dir is not None:
+            _set_dir(p.resolve().parent)
         # CODE SCOPE (). A code artifact is graded on its comments and
         # docstrings, never on its code lines; any other suffix passes through
         # byte for byte. Line numbers survive, so the authored scope below composes.

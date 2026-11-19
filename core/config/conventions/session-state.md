@@ -479,6 +479,12 @@ the writer always produces the same name.
   safe to restart or update?") is `bash core/scripts/box-busy.sh [--host <box>]`: exit 0 BUSY,
   1 NONE_SEEN (a floor, never "idle"), 2 UNKNOWN. It reads the Body heartbeat carriers every Body
   writes. A gate that proceeds on `IDLE` for a box-level step must refuse on 0 and on 2.
+  A gate on ONE checkout passes `--local-only` (no store read: it does not wait seconds on the
+  store or depend on it being up; it sees only that checkout's Bodies and a NONE_SEEN says so in a
+  caveat). A gate on another tree on this box passes `--agents-root <dir>` (implies `--local-only`;
+  a directory that does not exist is UNKNOWN, never NONE_SEEN). There is no environment variable
+  for the root, on purpose: a consumer that has a root of its own passes the flag (g-115-15225,
+  guard-3925).
 
 ---
 

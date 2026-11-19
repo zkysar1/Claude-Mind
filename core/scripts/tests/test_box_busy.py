@@ -13,6 +13,7 @@ found nothing must still report WHAT it scanned (rb-245, guard-1922).
 import datetime as dt
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -409,3 +410,216 @@ def test_wrapper_reports_unknown_when_the_engine_dies_before_printing_a_verdict(
     r = _run_wrapper_over_engine(tmp_path, engine)
     assert r.returncode == 2, (r.stdout, r.stderr)
     assert "without printing a NONE_SEEN verdict" in r.stderr
+
+
+# --- a gate asks about one tree, and asks locally () --------------------
+# The consumers (an update gate, a restart gate, a quiesce gate, a seed plant, the store-write
+# guard) ask about ONE checkout. They must not wait seconds on the store, must not depend on it
+# being up, and the seed plant must be able to name a tree that is not this checkout. Each test
+# pins one thing a consumer will rely on. There is NO environment variable for the root
+# (guard-3925), so the seam under test is the flag, and the black-box tests at the end drive it
+# through the real wrapper, which is the call shape a consumer uses.
+
+def _counting_enum():
+    """An enumerate_fn that records its calls: `calls == []` is only a claim if one call shows up."""
+    calls = []
+
+    def fn(root):
+        calls.append(root)
+        return _enum([])(root)
+
+    return calls, fn
+
+
+def test_local_only_never_reads_the_store_and_names_the_tree_it_read(tmp_path):
+    calls, fn = _counting_enum()
+    out = _collect(tmp_path, "box-z", enumerate_fn=fn, local_only=True)
+    assert out["verdict"] == bb.V_NONE_SEEN
+    assert calls == []
+    assert out["local_only"] is True and out["agents_root"] == str(tmp_path)
+    assert out["sources"]["store"] == {"read": False, "why": "not read: local-only scan requested"}
+    assert out["gaps"] == []
+    assert out["caveats"] and f"only {tmp_path} was scanned" in out["caveats"][0]
+    assert f"under {tmp_path}" in bb.render_text(out)
+
+
+def test_the_store_recorder_sees_a_read_when_local_only_is_off(tmp_path):
+    """Positive control for the test above: the same recorder DOES fire on the default path."""
+    calls, fn = _counting_enum()
+    out = _collect(tmp_path, "box-z", enumerate_fn=fn)
+    assert calls == [tmp_path]
+    assert out["local_only"] is False and out["sources"]["store"]["read"] is True
+
+
+@pytest.mark.parametrize("seen", ["carrier", "tick"])
+def test_local_only_reads_busy_from_the_local_tree_alone(tmp_path, seen):
+    calls, fn = _counting_enum()
+    if seen == "carrier":
+        _write_local_carrier(tmp_path, "alpha", "sid-w", _doc(host="box-z", role="worker"))
+    else:
+        _write_tick(tmp_path, "alpha", "sid-w", age_min=3)
+    out = _collect(tmp_path, "box-z", enumerate_fn=fn, local_only=True)
+    assert out["verdict"] == bb.V_BUSY
+    assert calls == []
+
+
+def test_local_only_cannot_answer_for_another_box_even_if_the_tree_holds_its_carrier(tmp_path):
+    """The local tree answers for this box only: a mirrored carrier naming another host is not
+    evidence about that host (rb-8759), so the answer is UNKNOWN and never a read of the mirror."""
+    calls, fn = _counting_enum()
+    _write_local_carrier(tmp_path, "alpha", "sid-w", _doc(host="box-a"))
+    out = _collect(tmp_path, "box-a", enumerate_fn=fn, local_only=True)  # this_host stays box-z
+    assert out["verdict"] == bb.V_UNKNOWN
+    assert calls == []
+    assert "cannot answer for another box" in out["gaps"][0]
+
+
+def test_local_only_with_an_unreadable_local_carrier_is_unknown_not_none_seen(tmp_path):
+    calls, fn = _counting_enum()
+    d = tmp_path / "zeta" / "session"
+    d.mkdir(parents=True)
+    (d / "body-heartbeat-bad.json").write_text("{not json", encoding="utf-8")
+    out = _collect(tmp_path, "box-z", enumerate_fn=fn, local_only=True)
+    assert out["verdict"] == bb.V_UNKNOWN
+    assert calls == []
+
+
+@pytest.mark.parametrize("local_only", [True, False])
+def test_an_agents_root_that_is_not_a_directory_is_unknown_never_none_seen(tmp_path, local_only):
+    """A typo reads exactly like an empty tree: a glob over a missing directory raises nothing."""
+    out = _collect(tmp_path / "no-such-tree", "box-z", enumerate_fn=_enum([]), local_only=local_only)
+    assert out["verdict"] == bb.V_UNKNOWN
+    assert "is not a directory" in out["gaps"][0]
+
+
+def _stage_main(monkeypatch, default_root, hostname="box-z"):
+    """main() with the store and the default root RECORDED, and the clock pinned to NOW."""
+    reads, defaults = [], []
+
+    def store(root):
+        reads.append(root)
+        return _enum([])(root)
+
+    def default():
+        defaults.append(True)
+        return default_root
+
+    monkeypatch.setattr(bb, "_agents_root", default)
+    monkeypatch.setattr(bb.socket, "gethostname", lambda: hostname)
+    monkeypatch.setattr(bb.ws, "enumerate_carriers", store)
+    real = bb.collect
+    monkeypatch.setattr(bb, "collect", lambda host, **kw: real(host, **{**kw, "now": NOW}))
+    return reads, defaults
+
+
+def test_main_local_only_flag_skips_the_store(tmp_path, monkeypatch, capsys):
+    reads, _ = _stage_main(monkeypatch, tmp_path)
+    assert bb.main(["--local-only", "--json"]) == 1
+    assert reads == []
+    out = json.loads(capsys.readouterr().out)
+    assert out["verdict"] == bb.V_NONE_SEEN and out["local_only"] is True
+
+
+def test_main_without_the_flag_still_reads_the_store(tmp_path, monkeypatch, capsys):
+    """Positive control for the test above, and the production shape (guard-3925): no flag."""
+    reads, _ = _stage_main(monkeypatch, tmp_path)
+    assert bb.main(["--json"]) == 1
+    assert reads == [tmp_path]
+    assert json.loads(capsys.readouterr().out)["local_only"] is False
+
+
+def test_main_agents_root_flag_scans_that_tree_not_this_checkout_and_not_the_store(
+        tmp_path, monkeypatch, capsys):
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    _write_local_carrier(here, "alpha", "sid-here", _doc(host="box-z"))  # BUSY here, on purpose
+    _write_local_carrier(there, "beta", "sid-done", _doc(host="box-z", state="closed-graceful"))
+    reads, defaults = _stage_main(monkeypatch, here)
+
+    assert bb.main(["--agents-root", str(there), "--json"]) == 1  # the named tree holds a finished Body
+    out = json.loads(capsys.readouterr().out)
+    assert out["verdict"] == bb.V_NONE_SEEN  # sid-here is live, but not in the tree asked about
+    assert out["agents_root"] == str(there) and out["local_only"] is True
+    assert reads == [] and defaults == []  # neither the store nor the default root was touched
+
+    _write_local_carrier(there, "gamma", "sid-live", _doc(host="box-z"))  # positive control
+    assert bb.main(["--agents-root", str(there), "--json"]) == 0
+    assert [b["sid"] for b in json.loads(capsys.readouterr().out)["bodies"]] == ["sid-live"]
+
+
+@pytest.mark.parametrize("bad", ["", "   "])
+def test_main_rejects_an_empty_agents_root_with_the_unknown_exit_code(tmp_path, monkeypatch, capsys, bad):
+    """'' is the current directory to Path() and 'absent' to a falsy test; both answer a question
+    nobody asked. Exit 2 is this probe's UNKNOWN, so a gate that tests `-ne 1` refuses."""
+    reads, defaults = _stage_main(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        bb.main(["--agents-root", bad])
+    assert exc.value.code == bb.EXIT_CODES[bb.V_UNKNOWN] == 2
+    assert reads == [] and defaults == []
+    assert "needs a directory" in capsys.readouterr().err
+
+
+# --- the flag through the real wrapper: the call shape a consumer uses -------------
+
+def _live_carrier_doc(sid):
+    """A carrier this probe must read as a live Body on THIS machine, whatever the clock says."""
+    ts = dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    return {"sid": sid, "agent": "alpha", "host": socket.gethostname(), "ts": ts,
+            "body_state": "active", "machine_id": "", "role": "worker"}
+
+
+def _staged_tree(tmp_path, case):
+    root = tmp_path / "tree"
+    if case == "missing":
+        return root
+    root.mkdir()
+    if case == "busy":
+        _write_local_carrier(root, "alpha", "sid-seam-probe", _live_carrier_doc("sid-seam-probe"))
+    elif case == "unreadable":
+        d = root / "alpha" / "session"
+        d.mkdir(parents=True)
+        (d / "body-heartbeat-bad.json").write_text("{not json", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("case,rc,verdict", [
+    ("busy", 0, bb.V_BUSY),
+    ("none", 1, bb.V_NONE_SEEN),
+    ("unreadable", 2, bb.V_UNKNOWN),
+    ("missing", 2, bb.V_UNKNOWN),
+])
+def test_wrapper_agents_root_gives_a_gate_all_three_answers_without_this_boxs_state(
+        tmp_path, case, rc, verdict):
+    """BUSY, UNKNOWN and 'proceed' (NONE_SEEN), each reached from a staged tree, so a consumer's
+    test can stage the box instead of inheriting the live one. The BUSY row is the seam proof:
+    only a probe that honours the flag can put `sid-seam-probe` in its answer (a probe that
+    ignored it would scan the live checkout and never list that sid)."""
+    root = _staged_tree(tmp_path, case)
+    r = _run_wrapper("--agents-root", str(root), "--json")
+    assert r.returncode == rc, (r.stdout, r.stderr)
+    out = json.loads(r.stdout)
+    assert out["verdict"] == verdict
+    assert out["agents_root"] == str(root)
+    assert out["local_only"] is True and out["sources"]["store"]["read"] is False
+    if case == "busy":
+        assert [b["sid"] for b in out["bodies"]] == ["sid-seam-probe"]
+
+
+def test_wrapper_without_flags_scans_this_checkout_and_reads_the_store():
+    """guard-3925, run at the DEFAULTS: no flag is the production shape, and it must still take
+    the default root and the store path (a suite that always passes the flag never runs it)."""
+    from _paths import agents_root
+
+    r = _run_wrapper("--host", "box-that-no-carrier-names", "--json")
+    assert r.returncode == 2, r.stderr
+    out = json.loads(r.stdout)
+    assert out["agents_root"] == str(agents_root())
+    assert out["local_only"] is False
+    assert "why" not in out["sources"]["store"]  # only a skipped or declined store read carries one
+
+
+def test_wrapper_rejects_an_empty_agents_root_with_exit_two():
+    r = _run_wrapper("--agents-root", "")
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "needs a directory" in r.stderr

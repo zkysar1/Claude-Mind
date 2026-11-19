@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -34,6 +35,26 @@ def build(text):
     return gm.build(io.StringIO(text))
 
 
+_ROW_RE = re.compile(r"^\[[^\]]+\] \(\d+\) (.*)$")
+
+
+def listed_ids(text):
+    """Every id the category rows list, in order, as FULL ids ().
+
+    A row writes an id of the shape prefix-plus-digits as the digits alone, so a
+    reader recovers it by putting the prefix back; any other entry is already a
+    full id. The tests read rows the way a reader does, which is what makes
+    'every id survives' a claim about ids and not about substrings."""
+    out = []
+    for ln in text.split("\n"):
+        m = _ROW_RE.match(ln)
+        if m:
+            out.extend(
+                gm.ID_PREFIX + tok if tok.isdigit() else tok for tok in m.group(1).split()
+            )
+    return out
+
+
 def test_every_id_survives():
     src = "\n".join(
         "guard-{:03d}: [cat-{}] some rule text here".format(i, i % 7) for i in range(1, 201)
@@ -42,13 +63,13 @@ def test_every_id_survives():
     assert count == 200
     assert ncats == 7
     assert bad == [] and cont == 0
-    for i in range(1, 201):
-        assert "guard-{:03d}".format(i) in text
+    # Exactly once each: a sorted-list comparison fails on a missing id AND on a repeat.
+    assert sorted(listed_ids(text)) == ["guard-{:03d}".format(i) for i in range(1, 201)]
 
 
 def test_no_rule_text_leaks_into_the_manifest():
     text, _, _, _, _ = build("guard-001: [alpha] SECRET_RULE_BODY should not appear\n")
-    assert "guard-001" in text
+    assert listed_ids(text) == ["guard-001"]
     assert "SECRET_RULE_BODY" not in text
 
 
@@ -57,8 +78,33 @@ def test_ids_are_grouped_under_their_category_with_a_count():
         "guard-001: [alpha] a\nguard-002: [beta] b\nguard-003: [alpha] c\n"
     )
     lines = {ln.split("]")[0].lstrip("["): ln for ln in text.strip().split("\n")}
-    assert "(2) guard-001 guard-003" in lines["alpha"]
-    assert "(1) guard-002" in lines["beta"]
+    assert "(2) 001 003" in lines["alpha"]
+    assert "(1) 002" in lines["beta"]
+
+
+def test_a_row_writes_each_id_without_the_shared_prefix():
+    """: the prefix is the same six bytes on every id, so a row carries
+    none of them. Zero-padding survives, because the row keeps the id's own digits."""
+    text, _, _, _, _ = build("guard-007: [alpha] a\nguard-4521: [alpha] b\n")
+    assert text == "[alpha] (2) 007 4521\n"
+    assert gm.ID_PREFIX not in text
+
+
+def test_an_id_of_any_other_shape_is_emitted_unchanged():
+    """Only prefix-plus-digits is shortened, which is the one shape the store
+    admits (its validator requires ^guard- then digits). If an id of another shape
+    lost its prefix, the reader's rule ('a bare number N is guard-N') could not
+    put it back correctly, so every other shape passes through as written."""
+    text, count, _, bad, _ = build(
+        "rule-7: [alpha] no prefix\n"
+        "guard-12b: [alpha] digits then a letter\n"
+        "guard-: [alpha] the prefix alone\n"
+    )
+    assert count == 3 and bad == []
+    assert text == "[alpha] (3) rule-7 guard-12b guard-\n"
+    assert gm.short_id("guard-0042") == "0042"
+    for unchanged in ("rule-7", "guard-12b", "guard-", "guard-4 2", "GUARD-42", "guard-٤"):
+        assert gm.short_id(unchanged) == unchanged
 
 
 def test_categories_are_sorted_so_output_is_stable():
@@ -78,7 +124,7 @@ def test_wrapped_rule_text_is_folded_not_dropped_and_not_fatal():
     assert count == 2, "the wrap must not be counted as a third record"
     assert cont == 1
     assert bad == [], "a wrap is normal input, not garbage"
-    assert "guard-001" in text and "guard-002" in text
+    assert listed_ids(text) == ["guard-001", "guard-002"]
 
 
 def test_leading_garbage_has_no_record_to_attach_to_and_IS_reported():
@@ -109,7 +155,7 @@ def test_manifest_size_is_independent_of_rule_text_length(width):
     """The whole point: manifest bytes track RECORD COUNT, not text volume — which
     is why the fix survives growth that per-line compression could not."""
     text, _, _, _, _ = build("guard-001: [alpha] {}\n".format("x" * width))
-    assert text == "[alpha] (1) guard-001\n"
+    assert text == "[alpha] (1) 001\n"
 
 
 # ── wrapper (guardrail-manifest.sh) ──────────────────────────────────────────
@@ -167,7 +213,7 @@ def test_wrapper_does_not_merge_stderr_into_the_parsed_payload(tmp_path):
     )
     r = _run(script, tmp_path)
     assert r.returncode == 0, "wrapper refused a healthy read: {!r}".format(r.stderr)
-    assert "guard-001" in r.stdout and "guard-002" in r.stdout
+    assert listed_ids(r.stdout) == ["guard-001", "guard-002"]
     assert "[runtime]" not in r.stdout, "stderr leaked into the manifest payload"
     assert "[runtime]" in r.stderr, "the warning must stay VISIBLE — 2>/dev/null is not the fix (guard-659 refinement)"
 
@@ -188,8 +234,11 @@ def test_wrapper_refuses_when_the_reader_fails_and_when_it_returns_empty(tmp_pat
 # ── : emit-time budget enforcement ─────────────────────────────────
 # The budget lived in prose with no gate and the first breach reached 3.2x over
 # in silence. These pin the WARN-never-refuse contract with the REAL constants
-# (no monkeypatch): a 9,000-id corpus genuinely exceeds the 100,000-byte
+# (no monkeypatch): a 20,000-id corpus genuinely exceeds the 100,000-byte
 # threshold (40k tokens x 2.5 B/token), a 200-id corpus genuinely does not.
+# The corpus was 9,000 ids until  stopped writing the shared prefix on
+# every id: at 6 B per five-digit id instead of 12, 9,000 ids are 54 KB and no
+# longer breach, so the breach case needs 20,000 (120 KB).
 
 
 def _run_main(monkeypatch, capsys, src, argv=None):
@@ -202,16 +251,31 @@ def _run_main(monkeypatch, capsys, src, argv=None):
 
 def test_over_budget_warns_loudly_but_never_refuses(monkeypatch, capsys):
     src = "\n".join(
-        "guard-{:05d}: [cat-{}] rule text".format(i, i % 5) for i in range(1, 9001)
+        "guard-{:05d}: [cat-{}] rule text".format(i, i % 5) for i in range(1, 20001)
     )
     rc, out, err = _run_main(monkeypatch, capsys, src)
     assert rc == 0, "WARN-never-refuse: an absent index is worse than an oversized one"
     assert "BUDGET BREACH" in err
     # Denominators travel with the estimate (guard-2529/guard-2129 class).
-    assert "9000 records" in err
+    assert "20000 records" in err
     assert str(gm.BUDGET_TOKENS) in err
     # The manifest itself is still complete — coverage floor unaffected.
-    assert "guard-00001" in out and "guard-09000" in out
+    assert sorted(listed_ids(out)) == ["guard-{:05d}".format(i) for i in range(1, 20001)]
+
+
+def test_the_prefix_drop_is_what_keeps_a_nine_thousand_id_corpus_under_budget(monkeypatch, capsys):
+    """The saving, pinned with the real constants. 9,000 five-digit ids breached the
+    budget while each row carried the prefix (12 B per id, 108 KB). Without it the
+    same corpus is 54 KB and emits no warning."""
+    src = "\n".join(
+        "guard-{:05d}: [cat-{}] rule text".format(i, i % 5) for i in range(1, 9001)
+    )
+    rc, out, err = _run_main(monkeypatch, capsys, src)
+    assert rc == 0 and "BUDGET BREACH" not in err
+    assert len(listed_ids(out)) == 9000
+    with_prefix = len(out.encode("utf-8")) + 9000 * len(gm.ID_PREFIX)
+    assert with_prefix / gm.ID_DENSE_BYTES_PER_TOKEN > gm.BUDGET_TOKENS, (
+        "the control: the same rows WITH the prefix would have breached")
 
 
 def test_under_budget_is_silent(monkeypatch, capsys):
@@ -255,9 +319,14 @@ def test_critical_rules_render_in_full_above_the_id_manifest(monkeypatch, capsys
     # Full rule text, sorted by id, ABOVE the rollup.
     assert out.index("FULL RULE TEXT ONE") < out.index("FULL RULE TEXT TWO")
     assert out.index("=== CRITICAL") < out.index("[alpha] (2)")
+    # The legend that explains the rows' short ids sits directly above them,
+    # below the CRITICAL section (whose ids are written in full).
+    assert out.index("FULL RULE TEXT TWO") < out.index(gm.ID_LEGEND) < out.index("[alpha] (2)")
+    assert out.count(gm.ID_LEGEND) == 1
     # The ids ALSO stay in the rollup — the coverage floor and --assert-total
     # semantics are untouched by the section (it is additive, not a filter).
-    assert "guard-001 guard-003" in out
+    assert "[alpha] (2) 001 003" in out
+    assert listed_ids(out) == ["guard-001", "guard-003", "guard-002"]
     assert "2 CRITICAL rule(s) in full" in err
 
 
@@ -271,14 +340,14 @@ def test_malformed_critical_file_degrades_with_a_warn_and_never_refuses(monkeypa
     rc, out, err = _run_main(monkeypatch, capsys, src, argv=["--critical-json-file", str(crit)])
     assert rc == 0
     assert "=== CRITICAL" not in out
-    assert "guard-001" in out, "the id manifest must be intact"
+    assert listed_ids(out) == ["guard-001"], "the id manifest must be intact"
     assert "CRITICAL section unavailable" in err
 
     rc, out, err = _run_main(
         monkeypatch, capsys, src,
         argv=["--critical-json-file", str(tmp_path / "does-not-exist.json")],
     )
-    assert rc == 0 and "guard-001" in out and "CRITICAL section unavailable" in err
+    assert rc == 0 and listed_ids(out) == ["guard-001"] and "CRITICAL section unavailable" in err
 
 
 def test_empty_critical_list_emits_no_section_and_no_warning(monkeypatch, capsys, tmp_path):
@@ -344,7 +413,7 @@ def test_wrapper_fetches_critical_tier_and_renders_it_in_full(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "=== CRITICAL guardrails (1)" in r.stdout
     assert "THE FULL UNTRUNCATED RULE" in r.stdout
-    assert "guard-001" in r.stdout.split("===")[-1], "id must also stay in the rollup"
+    assert "guard-001" in listed_ids(r.stdout), "id must also stay in the rollup"
 
 
 @pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")
@@ -357,7 +426,7 @@ def test_wrapper_degrades_to_plain_manifest_when_severity_fetch_fails(tmp_path):
     )
     r = _run(script, tmp_path)
     assert r.returncode == 0, r.stderr
-    assert "guard-001" in r.stdout and "guard-002" in r.stdout
+    assert listed_ids(r.stdout) == ["guard-001", "guard-002"]
     assert "=== CRITICAL" not in r.stdout
     assert "without the CRITICAL-full section" in r.stderr
 
@@ -392,8 +461,9 @@ def test_critical_only_emits_the_core_and_not_the_id_manifest(monkeypatch, capsy
     assert rc == 0, err
     assert "=== CRITICAL guardrails (2)" in out
     assert out.index("FULL RULE TEXT ONE") < out.index("FULL RULE TEXT TWO")
-    # None of the id rollup: no category line, and the non-critical id is absent.
-    assert "[alpha] (" not in out and "guard-003" not in out
+    # None of the id rollup: no category line, no listed id, and no legend for
+    # rows that are not there.
+    assert "[alpha] (" not in out and listed_ids(out) == [] and gm.ID_LEGEND not in out
     # The reader is told the rest of the corpus exists and where to expand it.
     assert out.endswith(gm.CRITICAL_ONLY_FOOTER)
     assert "guardrails-read.sh --id" in gm.CRITICAL_ONLY_FOOTER
@@ -402,14 +472,14 @@ def test_critical_only_emits_the_core_and_not_the_id_manifest(monkeypatch, capsy
 def test_default_output_is_byte_identical_without_the_flag(monkeypatch, capsys, tmp_path):
     """The mode must not move the output every other caller (prime, worker-loop)
     reads: with the flag absent the payload is still the CRITICAL core, then the
-    id manifest, assembled from the two public pieces."""
+    legend, then the id manifest, assembled from the three public pieces."""
     crit = _crit_file(tmp_path, _CRIT_TWO)
     rc, out, err = _run_main(
         monkeypatch, capsys, _SRC_THREE, argv=["--critical-json-file", crit],
     )
     manifest_text = gm.build(io.StringIO(_SRC_THREE))[0]
     core_text = gm.render_critical(crit)[0]
-    assert rc == 0 and out == core_text + manifest_text
+    assert rc == 0 and out == core_text + gm.ID_LEGEND + manifest_text
     assert gm.CRITICAL_ONLY_FOOTER not in out
 
 
@@ -439,11 +509,11 @@ def test_critical_only_still_enforces_the_coverage_assertion(monkeypatch, capsys
 
 
 def test_critical_only_cost_does_not_grow_with_the_corpus(monkeypatch, capsys, tmp_path):
-    """The reason the mode exists. A 9,000-id corpus breaches the budget in the
+    """The reason the mode exists. A 20,000-id corpus breaches the budget in the
     default shape (pinned above); the same corpus under --critical-only emits the
     core alone, so it neither breaches nor grows."""
     crit = _crit_file(tmp_path, _CRIT_TWO)
-    big = "\n".join("guard-{:05d}: [cat-{}] rule text".format(i, i % 5) for i in range(1, 9001))
+    big = "\n".join("guard-{:05d}: [cat-{}] rule text".format(i, i % 5) for i in range(1, 20001))
     rc_full, out_full, err_full = _run_main(
         monkeypatch, capsys, big, argv=["--critical-json-file", crit],
     )
@@ -476,7 +546,7 @@ def test_wrapper_passes_critical_only_through_and_emits_just_the_core(tmp_path):
     r = _run_with(script, tmp_path, "--critical-only")
     assert r.returncode == 0, r.stderr
     assert "THE FULL UNTRUNCATED RULE" in r.stdout
-    assert "guard-002" not in r.stdout and "[beta]" not in r.stdout, "the id rollup leaked in"
+    assert listed_ids(r.stdout) == [] and "[beta]" not in r.stdout, "the id rollup leaked in"
 
 
 @pytest.mark.skipif(not _WRAPPER.exists(), reason="wrapper not present")

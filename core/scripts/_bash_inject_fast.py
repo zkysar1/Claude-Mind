@@ -554,6 +554,9 @@ def _serve(data):
 
     prefix = ('export PATH="%s/.python-shim:$PATH"; export MIND_AGENT=%s; %s%sexport MIND_SID=%s;'
               % (script_dir, agent, body_clause, goal_clause, sid))
+    rest = command[len(prefix):] if command.startswith(prefix) else command
+    if "MIND_SID=" in rest or "BODY_WM_PATH=" in rest:
+        raise _Fall               # a pasted prefix may name another session: the full path decides ()
     if command.startswith(prefix):
         new_command, out = command, ""
     else:

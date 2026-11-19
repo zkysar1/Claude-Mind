@@ -728,6 +728,60 @@ def test_CONTROL_a_world_path_that_resolves_to_NOTHING_still_blocks(
     assert pred("node-key", "world/telemetry/no-such-file.jsonl") is True
 
 
+def _deposit(tmp_path, cited, present):
+    """A deposit folder: README.md citing `cited`, with `present` files beside it."""
+    d = tmp_path / "deposit"
+    (d / "tools").mkdir(parents=True)
+    for rel in present:
+        (d / rel).write_text("#!/bin/sh\n", encoding="utf-8")
+    (d / "README.md").write_text(
+        "Widget Industries employs 12,000 people across its plants, per %s.\n" % cited,
+        encoding="utf-8")
+    return d / "README.md"
+
+
+def test_a_sibling_deposit_file_cited_by_a_folder_relative_path_is_demoted(
+        tmp_path, monkeypatch):
+    """: a README naming tools/x.sh, with tools/x.sh beside it, is a
+    citation the recorder could never hold -> unadjudicable, not decorative."""
+    _stub_world(tmp_path, monkeypatch)
+    art = _deposit(tmp_path, "tools/x.sh", ["tools/x.sh"])
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate",
+                        lambda sid: (lambda k, v: False))
+    result = run("g-115-14030", [str(art)], n=5, session_id="x")
+    kinds = sorted(f["kind"] for f in result["findings"])
+    assert kinds == ["unadjudicable-citation"], (kinds, result)
+    assert result["verdict"] == "skipped", result
+
+
+def test_CONTROL_a_folder_relative_path_naming_no_sibling_still_blocks(
+        tmp_path, monkeypatch):
+    """The arm demotes only a POSITIVE resolution: tools/y.sh with no such file
+    beside the README keeps the decorative alarm (guard-1760)."""
+    _stub_world(tmp_path, monkeypatch)
+    art = _deposit(tmp_path, "tools/y.sh", ["tools/x.sh"])
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate",
+                        lambda sid: (lambda k, v: False))
+    result = run("g-115-14030", [str(art)], n=5, session_id="x")
+    kinds = sorted(f["kind"] for f in result["findings"])
+    assert kinds == ["decorative-citation"], (kinds, result)
+    assert result["verdict"] == "fail", result
+
+
+def test_CONTROL_the_artifact_dir_is_per_artifact_not_sticky(tmp_path, monkeypatch):
+    """The predicate is built once; the dir must follow the artifact being sampled."""
+    _stub_world(tmp_path, monkeypatch)
+    pred = expressible_predicate("any-sid")
+    assert pred("node-key", "tools/x.sh") is True        # no dir set: fail-safe
+    d = tmp_path / "dep2"
+    (d / "tools").mkdir(parents=True)
+    (d / "tools" / "x.sh").write_text("x\n", encoding="utf-8")
+    pred.set_artifact_dir(d)
+    assert pred("node-key", "tools/x.sh") is False       # sibling resolves -> demoted
+    pred.set_artifact_dir(tmp_path / "elsewhere")
+    assert pred("node-key", "tools/x.sh") is True        # a different folder: back on
+
+
 def test_a_bare_key_that_resolves_to_a_tree_node_stays_adjudicable(
         tmp_path, monkeypatch):
     """The bare-node-key control  preserves, hermetic: a key that RESOLVES to a

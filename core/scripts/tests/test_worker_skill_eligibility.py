@@ -823,6 +823,24 @@ def test_claim_recheck_refuses_a_reducer_stamped_response(tmp_path, capsys):
     assert "executable_by_role='reducer'" in out.err
 
 
+@pytest.mark.parametrize("goal, word", [
+    ({"id": "g-000-04", "skill": None, "executable_by_role": "reducer"}, "reducer-only"),
+    ({"id": "g-000-05", "skill": "/reflect", "executable_by_role": None}, "reducer-only"),
+    ({"id": "g-000-06", "skill": None, "executable_by_role": None}, "undetermined"),
+])
+def test_claim_recheck_reads_the_goal_inside_the_claim_envelope(tmp_path, capsys,
+                                                                goal, word):
+    """The shape the wrapper really pipes in: the claim endpoint answers
+    {"ok": true, "goal": {...}}. Read off the envelope, skill and role were always
+    absent, so every live claim read undetermined and the refusal never fired
+    (g-115-15118). The last row is the control: an unstamped, skill-less goal
+    stays undetermined inside the envelope too."""
+    f = _claim_file(tmp_path, {"ok": True, "goal": goal})
+    rc = we._main(["claim-role-recheck", "--claim-file", f])
+    assert capsys.readouterr().out.strip() == word
+    assert rc == (1 if word == "reducer-only" else 0)
+
+
 @pytest.mark.parametrize("role", [None, "any", "Reducer-ish"])
 def test_CONTROL_claim_recheck_does_not_refuse_everything_else(tmp_path, capsys,
                                                                role):

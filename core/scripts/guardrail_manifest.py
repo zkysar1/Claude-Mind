@@ -27,6 +27,21 @@ EXHAUSTED (the rule text is already truncated at exactly 80: p50 = p90 = max =
 FAIL LOUD, NEVER SILENTLY THIN. An unparseable input line is an error, not a
 skipped record: silently dropping one would breach the very id-coverage floor
 this script exists to preserve, and would look identical to a clean run.
+
+IDS ARE WRITTEN WITHOUT THEIR SHARED PREFIX (g-115-15274). Measured 2026-11-18
+(alpha, desktop-host): the manifest had grown to 121,719 B over 7,430 records
+in 584 categories, 48.7k estimated tokens against the 40k budget below. Every one
+of the 7,430 ids opens with the same six bytes, `guard-`, so those bytes carry no
+information: 44,580 B of the 95,125 B of category rows. Each id is now emitted as
+the text after that prefix, under one legend line that states the convention, and
+the same corpus renders at 77,437 B (31.0k estimated tokens). This is the same
+move as dropping the rule text (drop a dimension, never a record): every record
+still appears exactly once and its full id is recovered by putting the prefix
+back. Only an id of the shape prefix-plus-digits is shortened; any other id is
+emitted unchanged, so a bare number always means one thing. Collapsing runs
+of consecutive ids into ranges was measured too and rejected: it saves 2.8 KB
+more and makes a row harder to read. Growth stays count-driven, at about 5 B per
+new rule instead of 11.
 """
 import argparse
 import collections
@@ -57,6 +72,30 @@ CRITICAL_ONLY_FOOTER = (
 # `guard-001: [category] rule text`  — the colon is optional so the parser does
 # not hinge on a punctuation detail of the emitter it does not own.
 LINE_RE = re.compile(r"^(\S+?):?\s+\[([^\]]+)\]\s*(.*)$")
+
+# : the prefix every guardrail id shares. A row lists each id as the
+# text after it; ID_LEGEND, printed once above the rows, says so.
+ID_PREFIX = "guard-"
+ID_LEGEND = (
+    "=== Guardrail id index: every active rule, grouped by category. A bare "
+    "number is an id written without its \"guard-\" prefix, so 4521 is "
+    "guard-4521; any other entry is a full id. Expand one rule: "
+    "guardrails-read.sh --id guard-<number>; a whole category: "
+    "guardrails-read.sh --category <category>. ===\n"
+)
+
+
+def short_id(gid):
+    """The id as a row lists it: the digits after ID_PREFIX.
+
+    Only an id of the exact shape prefix-plus-digits is shortened. Any other id
+    is returned unchanged, so the reader's rule stays exact (a bare number N is
+    guard-N, anything else is already a full id) and no id is ever rewritten
+    into something the expand path cannot resolve."""
+    rest = gid[len(ID_PREFIX):]
+    if gid.startswith(ID_PREFIX) and rest.isascii() and rest.isdigit():
+        return rest
+    return gid
 
 
 def build(lines):
@@ -97,7 +136,8 @@ def build(lines):
     parts = []
     for cat in sorted(cats):
         ids = cats[cat]
-        parts.append("[{}] ({}) {}".format(cat, len(ids), " ".join(ids)))
+        parts.append("[{}] ({}) {}".format(
+            cat, len(ids), " ".join(short_id(i) for i in ids)))
     text = "\n".join(parts) + ("\n" if parts else "")
     return text, count, len(cats), bad, continuations
 
@@ -217,7 +257,9 @@ def main():
             return 2
         text = crit_text + CRITICAL_ONLY_FOOTER
     else:
-        text = crit_text + text
+        # The legend sits directly above the rows it explains, below the
+        # CRITICAL section, whose ids are written in full.
+        text = crit_text + ID_LEGEND + text
 
     # Budget accounting covers the WHOLE emitted payload, critical section
     # included — prime pays for every byte on stdout, not just the rollup.

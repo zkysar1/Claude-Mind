@@ -183,8 +183,8 @@ Derived cross-agent glob consumers (39 sites, 30 files):
 - `core/scripts/_paths.py:354` — `agents_root().glob('*/local-paths.conf')`
 - `core/scripts/_seed_engine.py:958` — `agents_dir.glob('*/local-paths.conf')`
 - `core/scripts/_seed_engine.py:992` — `agents_dir.glob('*/local-paths.conf')`
-- `core/scripts/box_busy.py:135` — `agents_root.glob('*/session/body-heartbeat-*.json')`
-- `core/scripts/box_busy.py:153` — `agents_root.glob('*/sessions/*/body-heartbeat')`
+- `core/scripts/box_busy.py:153` — `agents_root.glob('*/session/body-heartbeat-*.json')`
+- `core/scripts/box_busy.py:171` — `agents_root.glob('*/sessions/*/body-heartbeat')`
 - `core/scripts/checks/temp_durability_invariant.py:175` — `Path(agents_root()).glob('*/temp/*')`
 - `core/scripts/claim_artifact_sweep.py:297` — `agents_root().glob('*/aspirations.jsonl')`
 - `core/scripts/counted-close-revert-census.py:221` — `root.glob('*/session/working-memory.yaml')`

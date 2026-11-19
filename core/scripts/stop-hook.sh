@@ -504,6 +504,60 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             # parked Body as finished. Same fail-toward-protection property as
             # the closed valve: a missing or unreadable manifest matches
             # neither and falls through to the BLOCK.
+            #
+            # AN OPEN RE-POLL OWES A SELECT (, 2026-11-18).
+            # park-due answering DUE opens a re-poll: repoll_opened_at later than
+            # last_parked_at (parked_at before any re-park), the same predicate
+            # parked-body-gate.py lets work through on. From then the Body owes
+            # SELECT: a claim resumes it, no eligible goal parks it again. Measured:
+            # one worker Body, parked 07:55Z 11-18 (fence-stall), was told DUE by park-due and
+            # "continue" by the reducer poll at seven wakes 09:26-14:02Z; each time
+            # the model re-armed its wakeup and ended the turn, this valve ALLOWed
+            # it, and the Body worked on nothing for five hours (fleet-wide, 19 of
+            # 47 DUE answers since 11-14 ended the same way). So a turn-end with the
+            # re-poll open is BLOCKed with a plain-words rail that names no skill
+            # (Zak-Code delivers a named skill's whole body), at most twice per
+            # re-poll, and ALLOWed as before after that. ITS OWN GATE NAME keeps it
+            # out of the worker fence's count (" BLOCK gate=worker-net "): that count
+            # still holds the BLOCKs that parked this Body, so counting these would
+            # re-park it at the first one and close the re-poll before any SELECT.
+            # A missing, unreadable or malformed stamp, or a budget record that
+            # cannot be written, falls through to today's ALLOW.
+            # RAIL v2 (same trial, 11-18): the two trial Bodies answered v1's abstract
+            # steps with rule reads and with vetting the walk's rows, and one re-armed
+            # after a walk. Every walk on the fleet in 24 h read 0 eligible and 10
+            # undetermined rows (most goals name no skill); 21 of 91 walk results led
+            # first to a claim, 22 to a re-armed wakeup. So v2 names the poll and
+            # worker_execute.py claim-top (one walk, the claim, the resume of a parked
+            # Body; HELD, not a new claim, when the held-claim check finds one) and says
+            # an undetermined row is claimable, as worker-loop Phase 1 does.
+            _PK_BM="$HOOK_AGENT_DIR/sessions/$HOOK_SID/body-manifest.yaml"
+            _PK_TS='[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]'
+            _PK_OPEN="$(sed -n "s/^repoll_opened_at: '\{0,1\}\($_PK_TS\)'\{0,1\}[[:space:]]*\$/\1/p" "$_PK_BM" 2>/dev/null | head -n 1)"
+            _PK_LAST="$(sed -n "s/^last_parked_at: '\{0,1\}\($_PK_TS\)'\{0,1\}[[:space:]]*\$/\1/p" "$_PK_BM" 2>/dev/null | head -n 1)"
+            [ -n "$_PK_LAST" ] || _PK_LAST="$(sed -n "s/^parked_at: '\{0,1\}\($_PK_TS\)'\{0,1\}[[:space:]]*\$/\1/p" "$_PK_BM" 2>/dev/null | head -n 1)"
+            # ROLLED OUT 11-18 (no trial gate): on four trial Bodies, 0 of 5 re-polls under v2 ended
+            # on a re-armed wakeup (3 of 16 before, 2.53 h idle); at most one BLOCK per re-poll.
+            if [ -n "$_PK_OPEN" ] && [ -n "$_PK_LAST" ] && [[ "$_PK_OPEN" > "$_PK_LAST" ]]; then
+                _PK_STATE="$HOOK_AGENT_DIR/sessions/$HOOK_SID/repoll-open-blocks"
+                _PK_N=0
+                if [ -e "$_PK_STATE" ]; then
+                    _PK_PREV="$(sed -n '1p' "$_PK_STATE" 2>/dev/null)"
+                    if [ "${_PK_PREV% *}" = "$_PK_OPEN" ]; then
+                        _PK_N="${_PK_PREV##* }"
+                        case "$_PK_N" in ''|*[!0-9]*) _PK_N=2 ;; esac
+                    fi
+                fi
+                if [ "$_PK_N" -lt 2 ] && { printf '%s %s\n' "$_PK_OPEN" "$((_PK_N + 1))" > "$_PK_STATE.tmp.$$" \
+                        && mv -f "$_PK_STATE.tmp.$$" "$_PK_STATE"; } 2>/dev/null; then
+                    echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=worker-net-repoll-open sid=$HOOK_SID agent=$HOOK_AGENT n=$((_PK_N + 1)) opened=$_PK_OPEN" >> "$LOG" 2>/dev/null || true
+                    printf '{"decision": "block", "reason": "%s"}\n' "Parked worker Body with its re-poll OPEN: park-due answered DUE at $_PK_OPEN, and since then this Body has neither claimed a goal nor parked again, so the turn does not end yet. Re-arming a wakeup does not take the re-poll. Finish the DUE path of worker-loop Phase -0: the preamble, then the Phase 0.5 poll, py -3 core/scripts/worker_reducer_liveness.py. On rc 1, park again. On rc 0, run py -3 core/scripts/worker_execute.py claim-top --top 10: it walks the queue once, claims the first row this Body may take, and resumes this Body. Its rows read undetermined because most goals name no skill; an undetermined row is claimable, and you judge it after the claim, from the record claim-top prints. CLAIMED or HELD: work that goal. NO-CLAIM: park again. Any of these lets the turn end."
+                    unset _PK_BM _PK_TS _PK_OPEN _PK_LAST _PK_STATE _PK_N _PK_PREV
+                    exit 0
+                fi
+                rm -f "$_PK_STATE.tmp.$$" 2>/dev/null || true
+            fi
+            unset _PK_BM _PK_TS _PK_OPEN _PK_LAST _PK_STATE _PK_N _PK_PREV
             echo "$(date +%Y-%m-%dT%H:%M:%S) ALLOW gate=worker-net-body-parked sid=$HOOK_SID agent=$HOOK_AGENT" >> "$LOG" 2>/dev/null || true
             # ARM THE PARK RE-POLL FROM HERE (, Zak-Code ADR-0102). The
             # park turn is supposed to end on the Body's own

@@ -570,6 +570,46 @@ def test_score_goal_emits_role_release_at_only_for_a_recent_role_release():
         assert R.is_role_released_row(row) is False
 
 
+def test_a_recurring_goal_a_worker_closed_has_no_role_release():
+    """:  held two role releases while worker Bodies closed
+    occurrence after occurrence, and each hid it from every worker for a day. Every
+    occurrence is the same work, so a worker close makes a role release moot."""
+    negs = [_neg("role", 2)]
+    for role in ("worker", " Worker "):
+        assert R.latest_role_release_at(negs, NOW, recurring=True,
+                                        completed_by_role=role) is None, role
+    # Controls: either half alone keeps the release.
+    assert R.latest_role_release_at(negs, NOW, recurring=False,
+                                    completed_by_role="worker") == _ts(2)
+    for role in (None, "", "reducer"):
+        assert R.latest_role_release_at(negs, NOW, recurring=True,
+                                        completed_by_role=role) == _ts(2), role
+    assert R.latest_role_release_at(negs, NOW) == _ts(2)
+
+
+def test_score_goal_drops_the_role_release_of_a_recurring_goal_a_worker_closed():
+    """The emitter passes the goal's own fields, so neither the walk nor the
+    reducer split sees a worker-closed recurring goal as role-released."""
+    gs._ACTIVE_DIRECTIVES = []
+    now = datetime.datetime.now()
+    recent = (now - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S")
+    negs = [{"box": "zc-11", "agent": "alpha", "kind": "role", "reason": "r", "at": recent}]
+
+    def emit(**extra):
+        goal = {"id": "g-x-4", "title": "t", "priority": "HIGH", "release_negatives": negs}
+        goal.update(extra)
+        cand = {"goal": goal, "aspiration": {"id": "asp-x"}, "source": "world"}
+        return gs.score_goal(cand, {}, [], [])
+
+    row = emit(recurring=True, interval_hours=2.67, completed_by_role="worker")
+    assert "role_release_at" not in row
+    assert R.is_role_released_row(row) is False
+    # Controls: the release stands on a one-off goal a worker closed, and on a
+    # recurring goal no worker has closed.
+    assert emit(completed_by_role="worker")["role_release_at"] == recent
+    assert emit(recurring=True, interval_hours=2.67)["role_release_at"] == recent
+
+
 # ---- locus releases, per box () -----------------------------------
 #
 # A Body that claims a goal its box cannot serve releases it with kind locus, and

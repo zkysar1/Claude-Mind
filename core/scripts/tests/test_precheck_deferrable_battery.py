@@ -34,6 +34,7 @@ db = _load("precheck_deferrable_battery", "precheck-deferrable-battery.py")
 io_mod = _load("iteration_open_for_deferrable", "iteration-open.py")
 BY_SCRIPT = {l["script"]: l for l in db.LANES}
 BY_NAME = {l["name"]: l for l in db.LANES}
+STANDING = [l for l in db.LANES if l["hold"]]  # the registry's standing holds, in registry order
 JSON_KINDS = ("counts", "lists", "ids", "false", "true", "zero", "project")
 
 
@@ -193,6 +194,23 @@ def test_every_lane_has_a_spec_unless_it_is_judged_specially_or_held():
     assert BY_NAME["repo-hygiene-sweep"]["hold"], "its only exemption is an explicit hold"
 
 
+def test_the_stalled_goal_ratchet_is_held_because_its_tick_reads_it(capsys):
+    """ unit 7: the lane's reading is the tick's. The lane was the only reading source until
+    the tick existed, so a hold whose named reader is not wired opens a reading gap: the hold, the tick
+    file, its caller and the tier-table row must agree, and a run must hold the lane, not run or drop it."""
+    lane = BY_NAME["stalled-goal-ratchet"]
+    assert lane["hold"] and "stalled-goal-ratchet-tick.sh" in lane["hold"]
+    assert (_SCRIPTS / "stalled-goal-ratchet-tick.sh").is_file()
+    assert "stalled-goal-ratchet-tick.sh" in (_SCRIPTS / "iteration-close.sh").read_text(encoding="utf-8")
+    row = next(r for r in io_mod.parse_tier_table() if r["sweep"] == "stalled-goal-ratchet")
+    assert "HOLD" in row["invocation"] and "stalled-goal-ratchet-tick.sh" in row["invocation"]
+    rep = _run(capsys, apply=True)
+    held = {h["name"]: h for h in rep["held"]}
+    assert held["stalled-goal-ratchet"]["standing"] is True
+    assert "stalled-goal-ratchet" not in rep["executed"]
+    assert "stalled-goal-ratchet" not in {x["name"] for x in rep["dropped"] + rep["blind"]}
+
+
 def test_every_json_spec_key_exists_with_its_type_in_the_measured_shapes():
     """The positive control for the specs (guard-2421). A spec naming a key the lane does
     not emit, or typing it wrongly, can never fire -- and reads as a clean lane."""
@@ -223,9 +241,9 @@ def test_a_clean_apply_run_is_complete_and_every_lane_has_a_row(capsys):
     rep = _run(capsys, apply=True)
     assert rep["status"] == "clean" and rep["completeness"] == "complete", rep
     assert {r["name"] for r in rep["lanes"]} == set(BY_NAME)
-    assert [h["name"] for h in rep["held"]] == ["repo-hygiene-sweep"]
-    assert rep["held"][0]["standing"] is True
-    assert len(rep["executed"]) == len(db.LANES) - 1
+    assert [h["name"] for h in rep["held"]] == [l["name"] for l in STANDING]
+    assert all(h["standing"] is True for h in rep["held"])
+    assert len(rep["executed"]) == len(db.LANES) - len(STANDING)
     assert "error" not in rep
 
 
@@ -252,10 +270,13 @@ def test_ratchets_record_only_under_apply(capsys):
     dry, app = Rec(), Rec()
     rep = _run(capsys, apply=False, runner=dry)
     _run(capsys, apply=True, runner=app)
-    for script in ("stalled-goal-ratchet.sh", "goal-field-census-ratchet.sh",
-                   "recurring-precondition-sweep.py"):
+    for script in ("goal-field-census-ratchet.sh", "recurring-precondition-sweep.py"):
         assert "--dry-run" in dry.lane_argvs()[script]
         assert "--dry-run" not in app.lane_argvs()[script]
+    # the stalled-goal ratchet is held by the registry (its tick owns the reading), so it has
+    # neither a dry nor an apply form to compare: it runs in neither mode ( unit 7)
+    assert "stalled-goal-ratchet.sh" not in dry.lane_argvs()
+    assert "stalled-goal-ratchet.sh" not in app.lane_argvs()
     # no non-recording form exists: held in a dry run, run under apply
     for script in ("unchecked-write-ratchet.sh", "domain-term-ratchet.sh",
                    "domain-leak-marker-ratchet.sh", "domain-leak-hostname-ratchet.sh"):
@@ -275,10 +296,10 @@ def test_a_worker_body_gets_an_explicit_skip_and_runs_nothing(capsys):
 
 
 def test_a_meter_drop_is_honored_and_reported(capsys):
-    rec = Rec(meter=lambda lane: "drop" if lane == "stalled-goal-ratchet" else "run")
+    rec = Rec(meter=lambda lane: "drop" if lane == "goal-field-census-ratchet" else "run")
     rep = _run(capsys, runner=rec)
-    assert [d["name"] for d in rep["dropped"]] == ["stalled-goal-ratchet"]
-    assert "stalled-goal-ratchet.sh" not in rec.lane_argvs()
+    assert [d["name"] for d in rep["dropped"]] == ["goal-field-census-ratchet"]
+    assert "goal-field-census-ratchet.sh" not in rec.lane_argvs()
     assert rep["completeness"] == "partial"
 
 
@@ -290,7 +311,7 @@ def test_at_zone_tight_the_battery_runs_every_lane_because_it_asks_zone_exempt(c
     rec = TightRec()
     rep = _run(capsys, apply=True, runner=rec)
     assert rep["dropped"] == [], rep["dropped"]
-    assert len(rep["executed"]) == len(db.LANES) - 1  # every lane but the standing hold
+    assert len(rep["executed"]) == len(db.LANES) - len(STANDING)  # every lane but the standing holds
     checks = [c[1] for c in rec.calls if c[1][0] == db._METER and c[1][1] == "check"]
     assert checks and all(c[3:] == ["--zone-exempt"] for c in checks)
 
@@ -332,7 +353,7 @@ def test_lanes_not_started_by_the_deadline_are_dropped_visibly(capsys):
     rec = Rec(responses={"parent-supersession-sweep.sh": jump})
     rep = _run(capsys, runner=rec, clock=lambda: now[0], budget_s=100)
     dropped = {d["name"] for d in rep["dropped"]}
-    assert "stalled-goal-ratchet" in dropped and "parent-supersession-sweep" not in dropped
+    assert "goal-field-census-ratchet" in dropped and "parent-supersession-sweep" not in dropped
     assert all("over budget" in d["reason"] for d in rep["dropped"])
     assert {r["name"] for r in rep["lanes"]} == set(BY_NAME)  # still a row for each
     assert rep["completeness"] == "partial"
@@ -702,18 +723,21 @@ def test_a_flagged_lane_the_last_run_dropped_starts_beside_group_a_not_after_it(
     assert "displaced-id-audit" in rep["executed"]
 
 
-def test_stalled_goal_ratchet_dropped_last_run_waits_for_group_a_like_any_unflagged_lane(
+def test_an_unflagged_lane_dropped_last_run_waits_for_group_a_like_any_group_b_lane(
         capsys, tmp_path):
-    """ unit 3. Reserved, the ratchet started beside group A in 31 budget-bound runs
-    on five boxes and was killed at its deadline (95-98 s) in 25: 85% of its time is the
-    selector's `blocked` call, which needs more than the whole budget beside other lanes, and
-    its verdict rate did not rise. Dropped last run, it now waits for group A. The control is
-    the lane that stays flagged, in the same shape and the same run."""
-    assert not BY_NAME["stalled-goal-ratchet"]["reserve"]
+    """ units 3 and 7. Only the registry flag starts a lane beside group A after a
+    drop. Unit 3 took the flag off the stalled-goal ratchet: reserved, it started beside group A
+    in 31 budget-bound runs on five boxes and was killed at its deadline (95-98 s) in 25, because
+    85% of its time is the selector's `blocked` call, which needs more than the whole budget
+    beside other lanes, and its verdict rate did not rise. Unit 7 holds that lane (its tick
+    reads it instead), so the sample here is the ratchet that still runs and was never flagged:
+    dropped last run, it waits for group A like any group B lane. The control is the lane that
+    stays flagged, in the same shape and the same run."""
+    assert not BY_NAME["goal-field-census-ratchet"]["reserve"]
     beside, rep = _beside_group_a(capsys, tmp_path / "ratchet", drop_last_run=True,
-                                  lane="stalled-goal-ratchet")
+                                  lane="goal-field-census-ratchet")
     assert beside is False and rep["reserved"] == []
-    assert "stalled-goal-ratchet" in rep["executed"] and rep["blind"] == []
+    assert "goal-field-census-ratchet" in rep["executed"] and rep["blind"] == []
     beside, rep = _beside_group_a(capsys, tmp_path / "control", drop_last_run=True)
     assert beside is True and rep["reserved"] == ["displaced-id-audit"]
 
@@ -837,14 +861,14 @@ def test_the_lanes_given_a_measured_est_s_are_off_the_default_and_rounded_up_to_
 def test_unexpected_rc_is_blind_a_spec_rc_is_a_finding_an_ok_rc_is_clean(capsys):
     rep = _run(capsys, runner=Rec(responses={
         "locus-sweep.sh": (3, "{}", None, "boom"),
-        "stalled-goal-ratchet.sh": (1, "", None, "REGRESSED stalled_goals=30"),
+        "goal-field-census-ratchet.sh": (1, "", None, "REGRESSED goal_fields=30"),
         "l1-skew-check.sh": (1, "", None, ""),
     }))
     assert [b["name"] for b in rep["blind"]] == ["locus-sweep"]
     assert "unexpected rc=3" in rep["blind"][0]["reason"]
     names = {f["name"]: f["detail"] for f in rep["findings"]}
-    assert "stalled-goal-ratchet" in names and "l1-skew-cadence" not in names
-    assert any("REGRESSED" in d for d in names["stalled-goal-ratchet"])
+    assert "goal-field-census-ratchet" in names and "l1-skew-cadence" not in names
+    assert any("REGRESSED" in d for d in names["goal-field-census-ratchet"])
 
 
 def test_guardrail_pair_audit_fires_on_novel_not_findings(capsys):
@@ -1109,8 +1133,8 @@ def test_a_clean_run_persists_its_end_record_beside_the_precheck_tail(capsys, tm
     assert row["executed_count"] == len(rep["executed"])
     assert row["witness_failed"] == []
     # dropped/blind/held carry names and reasons, held keeps its standing flag
-    assert row["held"] == [{"name": "repo-hygiene-sweep", "phase": BY_NAME["repo-hygiene-sweep"]["phase"],
-                            "reason": BY_NAME["repo-hygiene-sweep"]["hold"], "standing": True}]
+    assert row["held"] == [{"name": l["name"], "phase": l["phase"], "reason": l["hold"], "standing": True}
+                           for l in STANDING]
     assert row["dropped"] == [] and row["blind"] == []
     # every lane that ran carries its signature, and the diff against NOTHING is
     # the FIRST apply: every signed lane is new
@@ -1159,7 +1183,7 @@ def test_an_over_budget_drop_and_a_witness_failure_are_each_their_own_class(caps
                clock=lambda: now[0], budget_s=100)
     row = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
     over = {d["name"] for d in row["dropped"] if "over budget" in d["reason"]}
-    assert "stalled-goal-ratchet" in over, row["dropped"]
+    assert "goal-field-census-ratchet" in over, row["dropped"]
     # every lane that ran completed but its witness never landed
     assert {w["name"] for w in row["witness_failed"]} == set(row["executed"])
     assert all("appended no executed record" in w["why"] for w in row["witness_failed"])

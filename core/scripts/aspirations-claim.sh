@@ -837,10 +837,64 @@ _claim_flush_held() {
     _CLAIM_HELD_ERR=""
 }
 
+# _claim_verdict_line <response> (): on a worker Body, one short line on
+# stderr that says the claim landed, printed FIRST. A worker Body's harness shows only
+# the first 2,000 characters of a command output past 30,000 and saves the rest to a
+# file. A claim prints the held pull output, then the whole goal record, and the
+# caller's own rc echo comes last, so on a large record nothing in that preview says
+# whether the claim landed. Measured 2026-11-18 over 24 h on ten worker Bodies: 25 of
+# 86 claim outputs were cut that way, and after 10 of them the Body acted without the
+# result (5 re-claims, 3 releases, 2 claims of another goal that left the first one
+# held). Stdout stays the goal JSON alone; a refusal never reaches this line.
+_claim_verdict_line() {
+    # shellcheck disable=SC2086
+    printf '%s' "$1" | CLAIM_SID="${MIND_SID:-}" $(rt_python_launcher) -c "
+import json, os, sys
+try:
+    resp, _ = json.JSONDecoder().raw_decode(sys.stdin.read())
+except ValueError:
+    sys.exit(0)
+goal = resp.get('goal') if isinstance(resp, dict) else None
+if not isinstance(goal, dict) or not goal.get('id'):
+    sys.exit(0)
+sid = os.environ.get('CLAIM_SID', '')
+holder = goal.get('executed_by_sid') or goal.get('claimed_by_sid') or ''
+if not sid:
+    whose = ', not compared with this session (MIND_SID is unset)'
+elif holder == sid:
+    whose = ' for this session'
+else:
+    whose = \", but its executed_by_sid is not this session's\"
+status = goal.get('status')
+print('[aspirations-claim] CLAIMED ' + str(goal['id']) + whose
+      + ('' if status is None else ' (status ' + str(status) + ')')
+      + '. The full goal record follows.', file=sys.stderr)
+"
+}
+
+# _claim_role_line <response> (): on a worker Body, when the role check cannot
+# judge the goal (undetermined: no skill, or one the table does not map), one line printed
+# second that names the reducer-only work and says nothing else is a role reason. Measured
+# 2026-11-18 over 24 h: all 79 worker claims read undetermined, and 8 of the 10 claims on two
+# Bodies ended in a role release citing a missing skill, role field or one-unit line, which
+# hides the goal from every worker for 24 h; a worker closed one of those goals that day.
+_claim_role_line() {
+    local word
+    # shellcheck disable=SC2086
+    word="$(printf '%s' "$1" | $(rt_python_launcher) "$CORE_ROOT/scripts/worker_execute.py" \
+        claim-role-recheck --claim-file - 2>/dev/null)" || true
+    [ "$word" = "undetermined" ] || return 0
+    echo "[aspirations-claim] ROLE: the role check cannot judge this goal, so the call is yours, and it is a worker's goal unless doing it needs one of: encoding to the tree, reasoning bank or guardrails; resolving a hypothesis; draining a capture lane; consuming worker refs; pushing main; writing the agent-wide working-memory.yaml. Nothing else is a role reason: not a missing skill, executable_by_role or one-unit line, not a review, merge or wait, not another lane's name. If it cannot run now, release it with --reason-kind not-due or other, never role. (g-115-15118)" >&2
+}
+
 # _claim_emit <response> <captured effects output>: both success paths write
 # to the caller through it, and only after _post_claim_effects has run.
 _claim_emit() {
     local json_rc=0
+    if [ -n "${BODY_WM_PATH:-}" ]; then  # worker Bodies only ()
+        _claim_verdict_line "$1" || true
+        _claim_role_line "$1" || true
+    fi
     _claim_flush_held || true
     # shellcheck disable=SC2086
     printf '%s' "$1" | CLAIM_START_REQUESTED="${START:-}" $(rt_python_launcher) -c "

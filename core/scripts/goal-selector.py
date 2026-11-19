@@ -6012,7 +6012,9 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # split_reducer_bound. Emitted SPARSE (below): only a goal a Body declined on
     # role grounds carries the key, so the other ~4,000 rows keep their shape.
     _role_release_at = reducer_selection_policy.latest_role_release_at(
-        goal.get("release_negatives"), datetime.now())
+        goal.get("release_negatives"), datetime.now(),
+        recurring=bool(goal.get("recurring")),
+        completed_by_role=goal.get("completed_by_role"))
     # : the boxes that released this goal with kind=locus inside the
     # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
     _locus_release_boxes = reducer_selection_policy.locus_release_boxes(

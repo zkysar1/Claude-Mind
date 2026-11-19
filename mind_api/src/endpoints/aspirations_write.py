@@ -109,6 +109,7 @@ from _goal_census import TERMINAL_STATUSES as _TERMINAL_STATUSES  # noqa: E402
 import _aspirations_resurrection as _resurrection  # noqa: E402  # archive-sweep resurrection predicate SSOT (2026-08-16)
 import goal_id_patterns  # noqa: E402  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
 import _decomposed_dependents  # noqa: E402  #  — shared with the CLI's cmd_update_goal
+import _reopen_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal and coordination_merge
 from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402  # 
 # The config readers below each parse the whole 214 KB core/config/aspirations.yaml per
@@ -4842,6 +4843,22 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # auto-cascades below share this moment (defer_reason_set_at,
             # blocker_ref, etc.).
             goal["last_modified"] = datetime.now().isoformat(timespec="seconds")
+
+            # 1a. reopen stamp (). A status write that moves a goal
+            # that is not recurring OUT of a terminal status is a deliberate
+            # reopen. Stamp it with this write's moment so the goal merge can
+            # tell it from a copy that never saw the close
+            # (coordination_merge._merge_goal; _reopen_stamp says why). Never
+            # cleared: a later re-close keeps the stamp and stays in its epoch.
+            # Byte-parallel with cmd_update_goal (guard-742).
+            if (
+                field == "status"
+                and old_status in _TERMINAL_GOAL_STATUSES
+                and goal.get("status") not in _TERMINAL_GOAL_STATUSES
+                and not goal.get("recurring")
+            ):
+                goal[_reopen_stamp.FIELD] = _reopen_stamp.next_stamp(
+                    goal, goal["last_modified"])
 
             # 2. defer_reason cascade.
             # SET path: stamp defer_reason_set_at, auto-pair deferred_until

@@ -2397,6 +2397,11 @@ def _main(argv=None) -> int:
             return 0
         if isinstance(record, list):
             record = record[0] if record else {}
+        if isinstance(record, dict) and isinstance(record.get("goal"), dict):
+            # The claim endpoint answers {"ok": true, "goal": {...}}: judge the goal, not
+            # the envelope, which carries no skill or role, so every live claim read as
+            # undetermined and the refusal below never fired (, measured 11-18).
+            record = record["goal"]
         if not isinstance(record, dict):
             print("undetermined")
             print(f"claim response is a {type(record).__name__}, not a goal "

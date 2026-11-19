@@ -242,7 +242,8 @@ ROLE_RELEASE_WINDOW_HOURS = 24.0
 
 
 def latest_role_release_at(release_negatives, now: datetime.datetime,
-                           window_hours: float = ROLE_RELEASE_WINDOW_HOURS
+                           window_hours: float = ROLE_RELEASE_WINDOW_HOURS, *,
+                           recurring: bool = False, completed_by_role=None
                            ) -> Optional[str]:
     """The `at` of the newest `kind: role` release inside the window, else None.
 
@@ -267,7 +268,17 @@ def latest_role_release_at(release_negatives, now: datetime.datetime,
     cannot be shown to be recent, and the consumer of this answer is the gate
     that EXCLUDES. Returned as the entry's own string so the row says WHEN.
     `now` is passed in: this module reads no clock.
+
+    A RECURRING goal that a worker has closed has no role release (g-115-15118).
+    Every occurrence is the same work, so a worker close shows workers can run it.
+    g-115-105 held two role releases ("reducer-only: ... fully closed") while
+    worker Bodies closed occurrence after occurrence; each release hid it from
+    every worker for a day. `completed_by_role` is sticky: iteration-close.sh
+    stamps it only on a worker close and a reducer close writes nothing, so it
+    reads "a worker closed some occurrence". That is the evidence wanted here.
     """
+    if recurring and str(completed_by_role or "").strip().lower() == "worker":
+        return None
     if not isinstance(release_negatives, list):
         return None
     cutoff = now - datetime.timedelta(hours=float(window_hours))

@@ -392,6 +392,72 @@ dropped from compact goals.
 
 ---
 
+# Reopen Stamp Field (`reopened_at`, g-115-15270, 2026-11-19)
+
+`reopened_at` records when a goal that is not recurring was last moved OUT of a
+terminal status: a deliberate reopen. It exists for the goal merge. The merge
+lets a status in its own terminal set dominate a non-terminal one, so that a
+copy which never saw a close cannot revert it (the 2026-07-03 clobber). On its
+own that rule cannot tell such a copy from a reopen made AFTER the close, and it
+put the terminal status back over three measured reopens (g-115-15270). The
+writers and the merge use different terminal sets; each is listed below.
+
+## Stamped at
+
+Both per-field status writers, in the same write as the status change:
+`core/scripts/aspirations.py` `cmd_update_goal` and its daemon twin
+`mind_api/src/endpoints/aspirations_write.py` `update_goal` (byte-parallel,
+guard-742). The stamp is set when the stored status is in the writer's terminal
+set (`completed`, `skipped`, `expired`, `decomposed`, `superseded`), the new
+status is not, and the goal is not recurring. Its value is that write's
+`last_modified`, or one second past the stored stamp when the stored stamp is
+not older, so a writer that has seen a stamp always writes a strictly newer
+one. Nothing clears it: a later re-close keeps the stamp and stays in the same
+epoch. The definition (`FIELD`, `read`, `next_stamp`) lives in
+`core/scripts/_reopen_stamp.py`, shared by both writers and the merge.
+
+Never write it by hand through update-goal. A stamp says what its copy saw, and
+a hand-written one makes that copy decide the merged status.
+
+## Read by
+
+`core/scripts/coordination_merge.py` `_merge_goal`, on every merge route.
+
+- **Field:** the newer well-formed stamp wins. A malformed value (not
+  `YYYY-MM-DDTHH:MM:SS`, or not a real date) reads as absent, so it can never
+  outrank a real stamp.
+- **Status, goals that are not recurring:** when the two copies carry different
+  stamps, the copy with the newer stamp decides the status. When the stamps are
+  equal, or both absent, a status in the merge's own terminal set (`completed`,
+  `skipped`, `expired`) dominates as before; `decomposed` and `superseded` do
+  not.
+- **Policy:** a close made on a copy that never saw a reopen loses to that
+  reopen, whatever the clocks say. Only the stamp records what a copy saw;
+  `last_modified` and `completed_at` do not.
+- **Not changed:** the merge's own terminal set (three statuses), the claim
+  rule, the completion stamps and the base pick. A recurring goal is never
+  stamped, and its merged status ignores any stamp.
+
+## Validation
+
+No `validate_goal` clause. The merge treats a malformed value as absent, so a
+damaged stamp takes its copy out of the comparison instead of failing a write.
+
+## Backward compatibility and rollout
+
+Optional and going-forward: a goal reopened before this change carries no
+stamp, and two copies without one merge exactly as before. Registered in
+`_goal_fields.GOAL_KNOWN_FIELDS`. Not in `_COMPACT_GOAL_KEEP` or the summary
+projection, because no compact reader decides on it.
+
+Until every box runs the change, a merge on old code copies a newer stamp along
+with the old status, and the result then reads as a re-close in the same epoch.
+Keep the 25-minute re-read after a reopen (guard-5765) until the rollout is
+read complete. A box on old code also counts the field as an undeclared name in
+`goal-field-census-ratchet` until it takes the change.
+
+---
+
 # Recurring Goal Fields
 
 Goals that re-fire on a schedule use these fields:

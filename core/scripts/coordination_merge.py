@@ -81,6 +81,11 @@ from knowledge_projection import item_text_fields as _item_text_fields
 # The six readings-ledger handler lives in its own module (): see its
 # docstring for why it is not defined in this file. Stdlib-only, so safe here.
 from _readings_ledger_merge import merge_readings_ledger
+# A goal's reopen stamp has one definition, shared with the two goal writers that
+# set it (): what counts as a well-formed stamp is decided there, not
+# here. Stdlib-only, so safe at module level.
+from _reopen_stamp import FIELD as _REOPEN_FIELD
+from _reopen_stamp import read as _reopen_stamp
 
 # Ring-buffer ceiling for team-state.recent_completions. Kept in sync with
 # core/scripts/team-state.py MAX_RECENT_COMPLETIONS (not imported — that module
@@ -1135,9 +1140,20 @@ def _merge_goal(a: dict, b: dict) -> dict:
       - achievedCount / longest* / substantive_* : numeric MAX (only grow)
       - created_at                            : OLDER wins (stable allocation ts)
       - status: recurring goals CYCLE (completed -> recover-recurring -> pending),
-        so status rides the LWW base; NON-recurring terminal statuses
-        (completed/skipped/expired) DOMINATE a non-terminal (fixes the both-
-        diverged 'completed reverted to in-progress' clobber, delta 2026-07-03).
+        so status rides the LWW base. For a NON-recurring goal the reopen stamp
+        decides first: when the two copies carry DIFFERENT stamps, the copy with
+        the newer stamp decides the status, because only a writer that saw a
+        terminal status stamps a reopen (g-115-15270: without this the rule
+        below put a terminal status back over three measured reopens). With
+        equal stamps, or none, terminal statuses (completed/skipped/expired)
+        DOMINATE a non-terminal (fixes the both-diverged 'completed reverted to
+        in-progress' clobber, delta 2026-07-03); a re-close to one of those
+        keeps its reopen's stamp, so it is protected the same way. A close made
+        on a copy that never saw a reopen loses to that reopen whatever the
+        clocks say: only the stamp records what a copy saw.
+      - reopened_at : the NEWER well-formed stamp (_reopen_stamp.read); a
+        malformed value takes no part (one held by a single side survives
+        through the one-sided-key loop like any other one-sided key).
       - claimed_by/claimed_at : live claims by DIFFERENT agents -> first-claim-
         wins on claimed_at (stamped beats timestamp-less; full tie ->
         lexicographic-smaller claimed_by); the pair moves as a UNIT. ONE-side-
@@ -1231,18 +1247,36 @@ def _merge_goal(a: dict, b: dict) -> dict:
         out["displaced_from"] = da
     elif isinstance(db, str):
         out["displaced_from"] = db
-    # Status: recurring cycles (base LWW status stands); non-recurring
-    # terminal-dominates so a completed goal is never reverted to in-progress.
+    # Reopen stamp (): the NEWER well-formed stamp, for every goal.
+    # Only the two goal writers set it, when a non-recurring goal leaves a
+    # terminal status, and nothing clears it. A malformed value reads as absent
+    # here, so it can never outrank a real stamp. Symmetric: equal stamps are
+    # interchangeable, and _newer picks the same value in both argument orders.
+    ra, rb = _reopen_stamp(a), _reopen_stamp(b)
+    if ra is not None or rb is not None:
+        out[_REOPEN_FIELD] = ra if (_newer(ra, rb) or ra == rb) else rb
+    # Status: recurring cycles (base LWW status stands). Non-recurring: when the
+    # reopen stamps differ, the copy with the newer one decides, because only a
+    # writer that saw a terminal status writes a stamp; without this the rule
+    # below put a terminal status back over three measured reopens
+    # (). Otherwise terminal-dominates, so a completed goal is never
+    # reverted to in-progress by a copy that never saw the completion, and a
+    # re-close to completed/skipped/expired keeps its stamp and is protected.
     if not (bool(a.get("recurring")) or bool(b.get("recurring"))):
-        sa, sb = a.get("status"), b.get("status")
-        ta, tb = sa in _TERMINAL_STATUSES, sb in _TERMINAL_STATUSES
-        if ta and not tb:
-            out["status"] = sa
-        elif tb and not ta:
-            out["status"] = sb
-        elif ta and tb and sa != sb:
-            out["status"] = sa if _canon(sa) >= _canon(sb) else sb
-        # else: both terminal-equal OR both non-terminal -> base LWW status stands
+        if ra != rb:
+            decider = a if _newer(ra, rb) else b
+            if "status" in decider:
+                out["status"] = decider["status"]
+        else:
+            sa, sb = a.get("status"), b.get("status")
+            ta, tb = sa in _TERMINAL_STATUSES, sb in _TERMINAL_STATUSES
+            if ta and not tb:
+                out["status"] = sa
+            elif tb and not ta:
+                out["status"] = sb
+            elif ta and tb and sa != sb:
+                out["status"] = sa if _canon(sa) >= _canon(sb) else sb
+            # else: both terminal-equal OR both non-terminal -> base LWW status stands
     # Claim pair: first-claim-wins for LIVE claims that CONFLICT
     # ( / rb-3043 second-claimer steal). Symmetric in (a, b):
     # comparisons are on field VALUES, never argument order.

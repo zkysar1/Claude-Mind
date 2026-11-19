@@ -293,6 +293,56 @@ def _log_binding_miss_once(sid: str, project_root: Path, reason: str = "binding-
 
 _AGENT_DIR_CRUFT_PATTERNS_CACHE = {}
 
+# A pasted copy of this hook's own prefix (). Worker Bodies paste the
+# prefix main() injects (export PATH=...; ... export MIND_SID=<sid>;) at the head
+# of their own commands. An exact copy is served unchanged by main()'s startswith
+# check; a copy with a mistyped session id fails it, gets the right prefix
+# prepended, and then re-exports the wrong id AFTER it, which wins. Measured
+# 2026-11-18: 92 pasted prefixes in 24 h on 6 Bodies, 19 of them (one Body, 3 h)
+# wrong in the last character of MIND_SID and of BODY_WM_PATH's session segment.
+# A claim made under one landed on a session that does not exist: its resume
+# missed the real manifest, and held_claims() of the real session could not see it.
+# Only the LEADING run of export clauses is read (where every pasted prefix sat),
+# and only a session-id-shaped literal counts, so a $VAR value, a quoted pattern
+# or prose later in the command never matches.
+_HEAD_EXPORT_RE = re.compile(
+    r"""\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]*)\s*(?:;|&&)""")
+_SID_SHAPE_RE = re.compile(r"[0-9A-Fa-f][0-9A-Fa-f-]{7,}")
+
+
+def _pasted_sid_mismatch(command: str, sid: str) -> str:
+    """A deny reason when the command's leading export clauses name a session
+    other than `sid` (MIND_SID, or the sessions/<id>/ segment of BODY_WM_PATH);
+    '' otherwise."""
+    pos = 0
+    while True:
+        m = _HEAD_EXPORT_RE.match(command, pos)
+        if not m:
+            return ""
+        name, value = m.group(1), m.group(2).strip("\"'")
+        named = ""
+        if name == "MIND_SID":
+            named = value
+        elif name == "BODY_WM_PATH":
+            seg = re.search(r"/sessions/([^/]+)/", value)
+            named = seg.group(1) if seg else ""
+        if named and named != sid and _SID_SHAPE_RE.fullmatch(named):
+            at = next((i for i, (a, b) in enumerate(zip(named, sid)) if a != b),
+                      min(len(named), len(sid)))
+            return (
+                f"bash-agent-inject refused this call: its own `export {name}=...` "
+                f"names a session that is not this one (the session id differs from "
+                f"this session's at character {at + 1}). This hook already puts the "
+                f"export clauses, with this session's id, at the head of every Bash "
+                f"call, and an export in your command runs after them and wins, so "
+                f"this call would act for a session that does not exist here: a "
+                f"claim made under it is invisible to your own held-claim check and "
+                f"does not resume your manifest (g-353-13570). Drop the export "
+                f"clauses from the head of your command and run it again; the hook "
+                f"adds them."
+            )
+        pos = m.end()
+
 
 def _strip_bash_strings(command: str) -> str:
     """Approximate bash quote-stripping: replace contents of '...', "...", and
@@ -607,6 +657,13 @@ def main():
         if _argv_reason:
             emit_deny(_argv_reason)
         approve_no_mutation()
+
+    # A pasted prefix naming another session (). Refused before
+    # anything below runs, so a refused call ticks no heartbeat and opens no
+    # Bash window.
+    _pasted_reason = _pasted_sid_mismatch(command, sid)
+    if _pasted_reason:
+        emit_deny(_pasted_reason)
 
     # CRITICAL (do not "simplify" back to bare .as_posix()): MSYS bash's
     # directory lookup resolves only POSIX drive form (/c/...) — a PATH

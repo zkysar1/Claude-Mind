@@ -27,6 +27,7 @@ from _gate_log import log as _gate_log
 from _goal_census import derive_progress as _derive_progress  # B9-deep census-augmented progress body, shared with the merge path ()
 from _goal_census import all_evicted_ids as _all_evicted_ids  #  mint-site tombstone awareness
 import _decomposed_dependents  #  — shared with the daemon's update_goal
+import _reopen_stamp  #  - shared with the daemon's update_goal and coordination_merge
 import goal_id_patterns  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
 
 # Default paths point to world/ (collective task queue).
@@ -2972,6 +2973,21 @@ def cmd_update_goal(args):
         # convention. Backward compat: legacy goals without the field still read fine
         # (consumers must treat absent field as 'unknown', not stale — fail-open).
         goal["last_modified"] = datetime.now().isoformat(timespec="seconds")
+
+        # : a status write that moves a goal that is not recurring
+        # OUT of a terminal status is a deliberate reopen. Stamp it with this
+        # write's moment so the goal merge can tell it from a copy that never saw
+        # the close (coordination_merge._merge_goal; _reopen_stamp says why).
+        # Never cleared: a later re-close keeps the stamp and stays in its epoch.
+        # Byte-parallel with the daemon's update_goal (guard-742).
+        if (
+            field == "status"
+            and old_status in TERMINAL_GOAL_STATUSES
+            and goal.get("status") not in TERMINAL_GOAL_STATUSES
+            and not goal.get("recurring")
+        ):
+            goal[_reopen_stamp.FIELD] = _reopen_stamp.next_stamp(
+                goal, goal["last_modified"])
 
         # : bump aspiration-level selection_count + last_selected when a goal
         # transitions INTO in-progress from a non-in-progress state. Surfaces "which

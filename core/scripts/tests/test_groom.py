@@ -8,6 +8,7 @@ The daemon half of the re-home (byte-identical adopted copy, pointer shape,
 pointer-aware lookups over HTTP) is pinned in
 mind_api/tests/test_rehome_goal_endpoint.py.
 """
+import ast
 import copy
 import datetime
 import importlib.util
@@ -703,6 +704,148 @@ def test_ledger_rows_carry_the_section5_schema_and_sample_reproducibly(daemon, c
     assert json.loads(capsys.readouterr().out)["rows"] == first["rows"]
     assert groom.main(["ledger", "--verdict", "keep", "--agent", AGENT]) == 0
     assert [r["goal_id"] for r in json.loads(capsys.readouterr().out)["rows"]] == ["g-200-01"]
+
+
+def _row(gid, ts, agent=AGENT, verdict="keep"):
+    return {"ts": ts, "agent": agent, "goal_id": gid, "verdict": verdict, "evidence": {}}
+
+
+def _put_ledger(tmp_path, rows):
+    (tmp_path / ct.LEDGER_NAME).write_text("".join(json.dumps(r) + "\n" for r in rows),
+                                           encoding="utf-8")
+
+
+def _hours_in(i):
+    """The i-th hour of the census window below, which opens 2026-10-04T00:00:00."""
+    return (datetime.datetime(2026, 10, 4) + datetime.timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def test_a_ledger_page_shorter_than_matched_says_so_on_the_payload_and_on_stderr(tmp_path, daemon, capsys):
+    """: a cut page dropped the OLDEST rows and nothing on the payload said so."""
+    daemon([])
+    _put_ledger(tmp_path, [_row(f"g-200-{i:02d}", f"2026-10-01T10:{i:02d}:00") for i in range(1, 8)])
+    capsys.readouterr()
+    assert groom.main(["ledger", "--limit", "3"]) == 0     # an explicit limit below matched cuts too
+    cut = capsys.readouterr()
+    out = json.loads(cut.out)
+    assert (out["matched"], len(out["rows"]), out["truncated"]) == (7, 3, True)
+    assert [r["goal_id"] for r in out["rows"]] == ["g-200-05", "g-200-06", "g-200-07"]
+    assert cut.err.count("\n") == 1 and "--limit 7" in cut.err   # ONE line, and it names the remedy
+    assert groom.main(["ledger", "--limit", "7"]) == 0     # a page as long as matched: whole, silent
+    whole = capsys.readouterr()
+    assert json.loads(whole.out)["truncated"] is False and whole.err == ""
+    assert groom.main(["ledger", "--sample", "2"]) == 0    # a sample was asked for: marked, not announced
+    sample = capsys.readouterr()
+    assert json.loads(sample.out)["truncated"] is True and sample.err == ""
+    # the page nobody passed a limit to is the same cut, at the default
+    _put_ledger(tmp_path, [_row(f"g-201-{i:02d}", f"2026-10-01T11:{i:02d}:00") for i in range(55)])
+    assert groom.main(["ledger"]) == 0
+    default = capsys.readouterr()
+    out = json.loads(default.out)
+    assert (out["matched"], len(out["rows"]), out["truncated"]) == (55, groom.LEDGER_DEFAULT_LIMIT, True)
+    assert "--limit 55" in default.err
+
+
+def test_the_ledger_wrapper_lets_the_truncation_line_reach_its_caller(tmp_path):
+    """guard-3474: a line added to a script's stderr is inert when its wrapper swallows the channel."""
+    env = dict(os.environ, MIND_WORLD=str(tmp_path), STORAGE_BACKEND="local")
+    _put_ledger(tmp_path, [_row("g-200-01", "2026-10-01T10:00:00"), _row("g-200-02", "2026-10-01T10:01:00")])
+    r = subprocess.run(bash_cmd(str(SCRIPTS / "groom-ledger.sh"), "--limit", "1"), capture_output=True,
+                       text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["truncated"] is True
+    assert "--limit 2" in r.stderr
+
+
+def test_the_coverage_census_counts_past_the_page_cap_and_splits_the_box_local_snapshots(
+        tmp_path, daemon, capsys):
+    goals = [_goal(f"g-300-{i:02d}", priority="HIGH") for i in range(1, 61)]    # ruled inside the window
+    goals += [_goal("g-300-61", priority="HIGH"),                               # never ruled
+              _goal("g-300-62", priority="HIGH",                                # box-local, by its signal
+                    origin_signal="investigate:git-drift-detected-agent-a-on-box-1"),
+              _goal("g-300-63", priority="HIGH",                                # box-local, by its title
+                    title="Investigate: git/capacity drift on agent-b's box [box-2] - ahead=3"),
+              _goal("g-300-64", priority="HIGH"),                               # ruled, but BEFORE the window
+              _goal("g-300-65", priority="MEDIUM"),                             # not HIGH
+              _goal("g-300-66", priority="HIGH", status="pending")]             # not a candidate
+    daemon([{"id": "asp-300", "status": "active", "goals": goals}])
+    window = "2026-10-04T00:00:00"
+    _put_ledger(tmp_path, [_row("g-300-64", "2026-09-01T00:00:00")] + [
+        _row(f"g-300-{i:02d}", _hours_in(i), agent="agent-b" if i % 2 else AGENT) for i in range(1, 61)])
+    capsys.readouterr()
+    # the capped page of the same window loses the ten oldest ruled ids: the census must not inherit that
+    assert groom.main(["ledger", "--since", window]) == 0
+    page = json.loads(capsys.readouterr().out)
+    assert (page["matched"], len(page["rows"]), page["truncated"]) == (60, 50, True)
+    assert "g-300-01" not in {r["goal_id"] for r in page["rows"]}
+    assert groom.main(["ledger", "--coverage", "--since", window]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["high_candidates"], out["zero_row"], out["zero_row_box_local"]) == (64, 4, 2)
+    assert out["zero_row_ids"] == ["g-300-61", "g-300-64"]
+    assert out["zero_row_box_local_ids"] == ["g-300-62", "g-300-63"]
+    assert (out["matched"], out["rows_read"], out["rows_equal_matched"]) == (60, 60, True)
+    assert out["old_id_control"] == {"goal_id": "g-300-01", "ts": "2026-10-04T01:00:00", "ok": True}
+    assert out["verdict"] == "CONTROLLED"
+    assert out["candidates_read"] == 65        # the 64 HIGH and the MEDIUM one; the pending goal is no candidate
+    assert out["summary"] == (f"4 of 64 HIGH candidates have no ledger row since {window} "
+                              f"(2 of them box-local snapshots; candidates read, any priority: 65)")
+
+
+def test_a_coverage_census_whose_control_cannot_read_is_uncontrolled_and_its_shape_is_fixed(
+        tmp_path, daemon, capsys):
+    daemon([{"id": "asp-300", "status": "active", "goals": [_goal("g-300-01", priority="HIGH")]}])
+    _put_ledger(tmp_path, [_row("g-300-02", "2026-10-01T10:00:00")])
+    capsys.readouterr()
+    # a window that holds no row has nothing to control with: the count prints, and is not a finding
+    assert groom.main(["ledger", "--coverage", "--since", "2027-01-01T00:00:00"]) == groom.RC_ERROR
+    bad = capsys.readouterr()
+    out = json.loads(bad.out)
+    assert out["verdict"] == "UNCONTROLLED" and out["old_id_control"]["ok"] is False
+    assert "UNCONTROLLED, not a finding" in out["summary"] and "NOT a finding" in bad.err
+    assert "(old_id_control)" in bad.err       # the one control that failed is the one named
+    # the census fixes its own shape: every knob that changes the population or the page is refused
+    for flag in (["--agent", AGENT], ["--verdict", "keep"], ["--sample", "3"], ["--limit", "9"]):
+        assert groom.main(["ledger", "--coverage", *flag]) == groom.RC_INVALID
+        assert flag[0] in json.loads(capsys.readouterr().err)["error"]
+
+
+def test_a_census_whose_queue_read_returned_no_candidate_is_uncontrolled_not_a_zero(
+        tmp_path, daemon, capsys):
+    """read_aspirations answers [] for an empty body, so a `0 of 0` has to be told apart from a queue
+    holding no HIGH candidate (live, 2026-11-18: 2906 world candidates read, none HIGH)."""
+    _put_ledger(tmp_path, [_row("g-400-01", "2026-10-05T10:00:00"), _row("g-400-02", "2026-10-05T11:00:00")])
+    census = ["ledger", "--coverage", "--since", "2026-10-04T00:00:00"]
+    daemon([{"id": "asp-400", "status": "active", "goals": [_goal("g-400-03", priority="MEDIUM")]}])
+    capsys.readouterr()
+    assert groom.main(census) == 0             # candidates were read and none is HIGH: a measured zero
+    out = json.loads(capsys.readouterr().out)
+    assert (out["candidates_read"], out["high_candidates"], out["zero_row"]) == (1, 0, 0)
+    assert out["verdict"] == "CONTROLLED" and "0 of 0 HIGH candidates" in out["summary"]
+    daemon([])                                 # the same census over an EMPTY read; the ledger controls hold
+    assert groom.main(census) == groom.RC_ERROR
+    bad = capsys.readouterr()
+    out = json.loads(bad.out)
+    assert (out["candidates_read"], out["rows_equal_matched"], out["old_id_control"]["ok"]) == (0, True, True)
+    assert out["verdict"] == "UNCONTROLLED" and "(candidates_read)" in bad.err and "NOT a finding" in bad.err
+
+
+def _code_literals(source):
+    """The string literals of `source` that are CODE: a comment never reaches the AST and a docstring is
+    dropped, so words that only an explanation carries do not count (guard-1099)."""
+    tree = ast.parse(source)
+    docs = {id(n.body[0].value) for n in ast.walk(tree)
+            if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+    return " ".join(n.value for n in ast.walk(tree)
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs)
+
+
+def test_the_census_keys_a_box_local_snapshot_on_what_the_watchdog_files_it_under():
+    literals = _code_literals((SCRIPTS / "agent-watchdog.py").read_text(encoding="utf-8"))
+    assert groom.BOX_LOCAL_SNAPSHOT_SIGNAL in literals and groom.BOX_LOCAL_SNAPSHOT_TITLE in literals
+    # the instrument tells code from explanation: a docstring and a comment that still name the markers do not pass
+    decoy = _code_literals(f'"""{groom.BOX_LOCAL_SNAPSHOT_TITLE}"""\nx = 1  # {groom.BOX_LOCAL_SNAPSHOT_SIGNAL}\n')
+    assert groom.BOX_LOCAL_SNAPSHOT_TITLE not in decoy and groom.BOX_LOCAL_SNAPSHOT_SIGNAL not in decoy
 
 
 # --- (c) move-on-touch --------------------------------------------------------

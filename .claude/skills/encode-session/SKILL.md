@@ -1018,16 +1018,15 @@ Bash: source core/scripts/_paths.sh && bash core/scripts/iteration-commit.sh \
         --title "session-close learning flush" --outcome deep \
         --type chore --repo "$PROJECT_ROOT" --session-sid "$MIND_SID"
 
-# 2. Integrate + push (fetch, merge --no-edit — i.e. pull --no-rebase — then
-#    push). Same shared component the loop and D6.65 use; fail-soft by
-#    contract, so a network blip degrades to "committed locally, push next
-#    session" and is logged loudly. Never let a push failure block the
-#    terminal call. This is ALSO the session-END pull: fetch is throttled
-#    (~10-min interval) but integrate runs every call, even when the push
-#    defers. Session-START freshness is owned by assistant.md
-#    "Session-Start Sync" (iteration-push.sh --no-push, g-115-3871) — do
-#    not add a second pull path here.
-Bash: bash core/scripts/iteration-push.sh --min-commits 1  # assistant mode has no later close to push (g-115-13012)
+# 2. Publish THIS session's commit, never the box's whole branch (g-115-15166):
+#    the script reads the ahead count first. Below the alarm depth (25) it runs
+#    iteration-push.sh --min-commits 1 as before (also the session-END pull). At
+#    or above it (a worker box never pushes main, guard-3423) it ships ONLY
+#    step 1's commit_sha, built onto origin's tip; local main/index/worktree
+#    untouched, a conflict refuses. Omit --commit when step 1 skipped. Fail-soft:
+#    a push failure never blocks the terminal call. Session-START pull is
+#    assistant.md's: no second pull path here. WHY: core/config/rationale/session-close-push.md
+Bash: bash core/scripts/session-close-push.sh --commit <commit_sha from step 1>  # g-115-13012
 
 # 3. OWN-CLOUD ONLY — read back what this session encoded (exits 0 "n/a"
 #    elsewhere). Step 2 pushed the git-tracked half; nothing above proves the
@@ -1084,7 +1083,7 @@ the runner claim by construction, so its experience add is never refused
   `pattern-signatures-read.sh`, `spark-questions-increment.sh`,
   `meta-set.sh`, `meta-log-append.sh`, `wm-append.sh`,
   `curriculum-contract-check.sh`, `git status / diff / log`,
-  `iteration-commit.sh` + `iteration-push.sh` (Phase Final.5 session-close
+  `iteration-commit.sh` + `session-close-push.sh` (Phase Final.5 session-close
   commit — g-115-6126).
 - **Modifies**: `world/knowledge/tree/`, `world/reasoning-bank.jsonl`,
   `world/guardrails.jsonl`, `world/aspirations.jsonl`,

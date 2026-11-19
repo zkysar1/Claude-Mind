@@ -130,6 +130,16 @@ if [[ "$(_abs "$TARGET")" == "$(_abs "${BASH_SOURCE[0]}")" ]]; then
   echo "ERROR: --target is this script itself. bash re-reads a running script by byte offset, so self-mutation corrupts the running instance (length-dependent: small edits look fine, large ones syntax-error). Copy the script to a scratch path and mutate the copy, or drive the proof from a separate harness." >&2
   exit 2
 fi
+# REFUSE a relative --target that names a DIFFERENT file from each base. The
+# redirect above keeps the caller's file whenever it exists (strictly additive,
+# guard-1656), but --test-cmd runs in --workdir. A proof run from the repo root
+# against a scratch COPY of the repo layout therefore mutated the LIVE file and
+# tested the untouched copy, so every mutant read VACUOUS (2026-11-19: 11 of 11,
+# each live file restored). A live file must never be mutated at all (guard-6701).
+if [[ "$TARGET" != /* && -f "$WORKDIR/$TARGET" && "$(_abs "$TARGET")" != "$(_abs "$WORKDIR/$TARGET")" ]]; then
+  echo "ERROR: --target '$TARGET' is relative and names two different files: $(_abs "$TARGET") from the caller's cwd, which would be mutated, and $(_abs "$WORKDIR/$TARGET") under --workdir, where --test-cmd runs. Run this way, the proof mutates the first and tests the second, so every verdict reads VACUOUS. Pass an absolute --target." >&2
+  exit 2
+fi
 if [[ $((have_old + have_sed)) -ne 1 ]]; then
   echo "ERROR: provide EXACTLY ONE sabotage form (--sabotage-old/--sabotage-new OR --sabotage-sed)" >&2; exit 2
 fi

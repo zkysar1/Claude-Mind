@@ -383,6 +383,21 @@ if [ "$SOURCE" = "compact" ]; then
     # directives to stdout. DO NOT swallow stdout.
     printf '%s' "$STDIN_JSON" | bash "$SCRIPT_DIR/idle-tick.sh" || true
     _ss_mark 4
+
+    # held_unit_facts.py — a compaction erases the session's own count of how
+    # long it has held its goal (2026-11-19: a worker Body re-read one 72.8 KB
+    # record after each of 7 compactions over 8.4 h and never reached its first
+    # measurement). It records this compaction and, for a goal held 3 h or more
+    # through 3 or more compactions with its record unchanged since the claim,
+    # prints those numbers and the rule for a goal that will not fit. Stdout is
+    # for the LLM, like Steps 3 and 4; otherwise it prints nothing. Bounded and
+    # fail-open; it reads the goal store only when the last claim is 3 h old.
+    if [ -n "${_CR_SID:-}" ] && [ -n "${_CR_AGENT:-}" ]; then
+        MIND_AGENT="$_CR_AGENT" MIND_SID="$_CR_SID" timeout 40 \
+            python3 "$SCRIPT_DIR/held_unit_facts.py" --agent "$_CR_AGENT" --sid "$_CR_SID" \
+            2>/dev/null || true
+    fi
+    _ss_mark 4.5
 fi
 
 # ─── Step 2.6: local-backend-staleness-check.sh ────────────────────────────

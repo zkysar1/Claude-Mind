@@ -230,7 +230,9 @@ def test_effects_land_when_the_reader_closes_the_pipe_early(tmp_path, first_rc):
 def test_worker_pull_is_held_and_finishes_behind_a_closed_pipe(tmp_path):
     proc, found = _run(tmp_path, mode="piped", worker=True, pad=0, pull_pad=PAD)
     assert len(proc.stdout) == HEAD_BYTES
-    assert proc.stdout.startswith(PULL_MARKER), "the held pull output still prints first"
+    # A worker's output opens with the claim's one-line result (), and the held
+    # pull output follows it (the order is pinned unpiped below).
+    assert proc.stdout.startswith("[aspirations-claim] CLAIMED "), proc.stdout
     assert found["pull-finished"] == ["--no-push"], "the caller's closed pipe killed the pull"
     for name in EFFECTS:
         assert found[name] == [GOAL], f"{name} was not written behind a closed pipe"
@@ -255,8 +257,10 @@ def test_worker_output_keeps_its_order_and_stays_off_stdout(tmp_path):
     merged, found = _run(tmp_path, mode="merged", worker=True, pad=10, pull_pad=1000)
     assert merged.returncode == 0, merged.stdout
     out = merged.stdout
-    assert out.index(PULL_MARKER) < out.index('"claimed_by"') < out.index(ROW_MESSAGE), (
-        "the pull's output, the goal JSON and the effects' output must print in that order")
+    assert (out.index("[aspirations-claim] CLAIMED ") < out.index(PULL_MARKER)
+            < out.index('"claimed_by"') < out.index(ROW_MESSAGE)), (
+        "the claim's result line (g-353-13571), the pull's output, the goal JSON and the "
+        "effects' output must print in that order")
     assert found["pull-finished"] == ["--no-push"]
 
     plain, _ = _run(tmp_path / "plain", mode="plain", worker=True, pad=10, pull_pad=1000)

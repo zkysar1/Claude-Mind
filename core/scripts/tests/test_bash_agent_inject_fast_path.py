@@ -448,6 +448,17 @@ def _expect_in(*needles):
     return go
 
 
+def _expect_denied(name: str, at: int):
+    """expect: the call is refused for naming another session in `name`, at character `at`, and the refusal changed no file ()."""
+    def go(st: Stage, run: Run, fx: dict) -> list:
+        h = json.loads(run.out)["hookSpecificOutput"]
+        reason = h.get("permissionDecisionReason") or ""
+        problems = [] if h.get("permissionDecision") == "deny" else [f"decision {h.get('permissionDecision')!r}, wanted deny"]
+        problems += [f"{n!r} not in the reason {reason[:160]!r}" for n in (f"export {name}=", f"at character {at})", "g-353-13570") if n not in reason]
+        return problems + ([f"a refused call changed files: {sorted(fx)[:6]}"] if fx else [])
+    return go
+
+
 def _window_for(sid: str, command_fn):
     """expect: the window of the command that will RUN exists for the session, and it is fresh."""
     def go(st: Stage, run: Run, fx: dict) -> list:
@@ -564,6 +575,18 @@ SCENARIOS = [
     Scn("a command with quotes, a tab, a newline and non-ASCII", command=CMD_ODD, expect=_expect_prefix()),
     Scn("a command of 200 KB", command=BIG),
     Scn("a command already carrying the prefix", command=_prefixed_command, expect=_checks(_expect_no_output, _window_for(SID_A, lambda st, run: _prefixed_command(st)))),
+    # ---- a pasted prefix naming another session (): handed over, and the unchanged hook refuses it ----
+    Scn("a pasted prefix whose MIND_SID is mistyped is refused", served=False,
+        command=lambda st: expected_prefix(st, sid=SID_A[:-1] + "b") + " ls -la", expect=_expect_denied("MIND_SID", 36)),
+    Scn("the exact prefix and then another session's MIND_SID is refused", served=False,
+        command=lambda st: expected_prefix(st) + f" export MIND_SID={SID_B}; ls -la", expect=_expect_denied("MIND_SID", 1)),
+    Scn("a worker's pasted prefix whose BODY_WM_PATH names another session is refused", served=False, prepare=_worker,
+        command=lambda st: expected_prefix(st, body=True).replace(f"/sessions/{SID_A}/", f"/sessions/{SID_A[:-1]}b/") + " ls -la",
+        expect=_expect_denied("BODY_WM_PATH", 36)),
+    Scn("MIND_SID= inside a quoted argument is handed over and prefixed", served=False,
+        command="grep -c 'export MIND_SID=' core/scripts/bash-agent-inject.py", expect=_expect_prefix()),
+    Scn("a head export of MIND_SID from a variable is handed over and prefixed", served=False,
+        command='export MIND_SID="$MIND_SID"; ls -la', expect=_expect_prefix()),
     Scn("a command that names a session path", command=f"ls agents/{AGENT}/sessions/{SID_A}/ && cat agents/{AGENT}/session/agent-state"),
     Scn("a redirect into a path under agents/", command=f"echo x > agents/{AGENT}/session/y 2>&1; mkdir -p agents/{AGENT}/session/z"),
     Scn("a redirect into sessions/ of a bare agent name", command=f"echo x > {AGENT}/sessions/y"),

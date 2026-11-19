@@ -49,6 +49,24 @@ SIBLINGS (g-115-8657): ``fleet-live-bodies.sh`` lists every Body a ceremony must
 reach across the fleet and exits 0 always, so no gate can refuse on it (g-115-9008);
 ``runner-liveness-evidence.sh`` asks whether one agent's reducer process is alive
 (g-357-51). Neither answers one box with a verdict a gate can refuse on.
+
+A GATE ASKS ABOUT ONE TREE, AND ASKS LOCALLY (g-115-15225). A step gated on one
+checkout (an update, a restart, a snapshot window, a seed plant) takes two inputs:
+
+  --local-only        scan this checkout's carriers and ticks and never read the store of
+                      record. The store scan takes seconds (about 4 s for 390 carriers) and
+                      needs the store up; a gate on one checkout needs neither. A Body writes
+                      its carrier here before it is published, so this checkout cannot lag
+                      the Bodies that run in it. A Body in ANOTHER checkout of the same box is
+                      not seen, and a NONE_SEEN says so in a caveat.
+  --agents-root DIR   scan DIR (another tree on this box, such as a seed destination) in place
+                      of this checkout. Implies --local-only: the store of record belongs to
+                      this deployment and says nothing about DIR. A DIR that is not a
+                      directory is UNKNOWN, never NONE_SEEN: a typo reads like an empty tree.
+
+There is NO environment variable for either, on purpose. A gate that takes its scan root
+from the environment is disabled by one stale export and nothing prints that (guard-3925), so
+a consumer that has a root of its own passes it as the flag, where its command line shows it.
 """
 from __future__ import annotations
 
@@ -184,8 +202,11 @@ def collect(
     enumerate_fn: Optional[Enumerate] = None,
     window_minutes: float = WINDOW_MINUTES,
     my_sid: str = "",
+    local_only: bool = False,
 ) -> Dict[str, Any]:
-    """Build the box report for ``host``. Exit-code-free; ``main`` maps the verdict."""
+    """Build the box report for ``host``. Exit-code-free; ``main`` maps the verdict.
+
+    ``local_only`` never calls ``enumerate_fn``: the scan is ``agents_root`` and nothing else."""
     now = now or dt.datetime.now()
     enumerate_fn = enumerate_fn or ws.enumerate_carriers
     this_box = (host or "").strip().lower() == (this_host or "").strip().lower()
@@ -215,6 +236,9 @@ def collect(
 
     # 1. THIS checkout: the local files cannot lag the Bodies that write them.
     if this_box:
+        if not agents_root.is_dir():
+            # A glob over a missing tree returns nothing without an error, which reads as an empty box.
+            gaps.append(f"agents root {agents_root} is not a directory; nothing could be read from it")
         rows, errors = local_carriers(agents_root)
         sources["local_carriers"] = {"scanned": len(rows), "read_errors": errors}
         for r in rows:
@@ -237,6 +261,14 @@ def collect(
     already_busy = this_box and any(running(k) for k in bodies)
     if already_busy:
         sources["store"] = {"read": False, "why": "skipped: local evidence already answers BUSY"}
+    elif local_only:
+        # A gate on one tree asks locally: the store scan takes seconds and needs the store up.
+        sources["store"] = {"read": False, "why": "not read: local-only scan requested"}
+        if this_box:
+            caveats.append(f"store of record not read (local-only); only {agents_root} was scanned, "
+                           "so a Body in another checkout of this box is not ruled out")
+        else:
+            gaps.append(f"a local-only scan cannot answer for another box ({host!r}; this box is {this_host!r})")
     else:
         try:
             srows, meta = enumerate_fn(agents_root)
@@ -289,6 +321,8 @@ def collect(
     return {
         "host": host,
         "this_box": this_box,
+        "agents_root": str(agents_root),
+        "local_only": bool(local_only),
         "verdict": verdict,
         "window_minutes": window_minutes,
         "bodies_live": len(live),
@@ -334,7 +368,7 @@ def _scanned_line(out: Dict[str, Any]) -> str:
     parts = []
     if "local_carriers" in src:
         parts.append(f"local {src['local_carriers']['scanned']} carrier(s), "
-                     f"{src['local_ticks']['fresh']} fresh tick(s)")
+                     f"{src['local_ticks']['fresh']} fresh tick(s) under {out['agents_root']}")
     st = src.get("store", {})
     if st.get("read"):
         parts.append(f"store {st['carriers_scanned']} carrier(s) [{st.get('read_via')}"
@@ -356,16 +390,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         description="Is anything running on this box? BUSY / NONE_SEEN / UNKNOWN (never IDLE).")
     ap.add_argument("--host", default=None, help="box to ask about (default: this box)")
     ap.add_argument("--json", action="store_true", help="machine-readable report")
+    ap.add_argument("--local-only", action="store_true",
+                    help="scan this checkout's carriers and ticks only; never read the store of record")
+    ap.add_argument("--agents-root", default=None, metavar="DIR",
+                    help="scan DIR (another tree on this box) in place of this checkout; implies --local-only")
     args = ap.parse_args(argv)
+    if args.agents_root is not None and not args.agents_root.strip():
+        # An empty path is the current directory to Path(), or this checkout to a falsy test: both
+        # answer a question nobody asked. Exit 2 is this probe's UNKNOWN, so a gate refuses.
+        ap.error("--agents-root needs a directory")
 
     try:
         this_host = socket.gethostname()
         out = collect(
             args.host or this_host,
-            agents_root=_agents_root(),
+            agents_root=Path(args.agents_root) if args.agents_root else _agents_root(),
             this_host=this_host,
             enumerate_fn=ws.enumerate_carriers,
             my_sid=os.environ.get("MIND_SID", ""),
+            local_only=bool(args.local_only or args.agents_root),
         )
         print(json.dumps(out, indent=2) if args.json else render_text(out))
         return EXIT_CODES[out["verdict"]]

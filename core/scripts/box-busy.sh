@@ -2,7 +2,7 @@
 # Is anything running on this box? Thin wrapper around box_busy.py ().
 #
 # Usage:
-#   bash core/scripts/box-busy.sh [--host <box>] [--json]
+#   bash core/scripts/box-busy.sh [--host <box>] [--local-only] [--agents-root <dir>] [--json]
 #
 # The BOX question has its own probe because `agent-state` (session-state-get.sh)
 # answers a different one: it is REDUCER-owned, and a worker Body never writes it,
@@ -17,6 +17,11 @@
 #   1  NONE_SEEN  a readable scan saw none -- a FLOOR, never "idle"
 #   2  UNKNOWN    a read could not rule a Body out
 # A caller that gates a destructive step must refuse on 0 AND 2.
+#
+# A gate on ONE tree passes --local-only (no store read: it saves seconds and does not depend on
+# the store being up; only this checkout's Bodies are seen, and a NONE_SEEN says so in a caveat),
+# or --agents-root <dir> for another tree on this box (implies --local-only; a directory that does
+# not exist is UNKNOWN). There is no environment variable for the root: pass the flag ().
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

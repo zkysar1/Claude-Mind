@@ -222,6 +222,35 @@ rated rule): ~30 CRITICAL ratings cost what ~2,300 new records do, so the
 admission rule above is now load-bearing for the byte budget too — rate
 severity against it, not against felt importance.
 
+## Why the rollup writes ids without their prefix (2026-11-18, g-115-15274)
+
+The budget was breached a second time, and this time the tripwire reported it:
+on 2026-11-18 the payload was 121,719 B over 7,430 records in 584 categories,
+48.7k estimated tokens against 40k. The CRITICAL section was 26,594 B (20 rules)
+and the rollup 95,125 B, of which 44,580 B was the same six bytes, `guard-`,
+repeated once per id.
+
+A repeated constant is a dimension the reader does not need, so it was dropped
+the same way the rule text was (rb-8376): each row now lists an id as its digits,
+under one legend line that states the rule (a bare number N is `guard-N`). Every
+record still appears exactly once, and the id-for-id comparison of the output
+before and after the change found nothing missing and nothing added. Measured
+after: 77,437 B, 31.0k estimated tokens. The store's validator admits only ids of
+the shape prefix-plus-digits, so the short form is exact for every record; an id
+of any other shape would be emitted unchanged.
+
+What this buys, at the measured rates. The headroom is 22,563 B. A new record
+costs about 5 B in the rollup (it was 11), and the store grew by 3,331 records in
+the 91 days from 2026-08-19, so the rollup alone reaches the budget again in
+roughly four months. A CRITICAL rule costs about 1,330 B, so the same headroom
+is 16 more CRITICAL ratings. Both clocks run at once. The floor this index
+states is id coverage; a third breach has no further constant to drop, and the
+choices left are the ones the breach message already names (consolidate or
+retire rules, or re-derive the budget on purpose).
+
+Collapsing runs of consecutive ids into ranges was measured and rejected: it
+saves 2.8 KB more and makes a row harder to read.
+
 ## Cross-references
 
 - guard-1421 — a truncating survey display leaves the entry UNREAD; the two
