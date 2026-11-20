@@ -129,6 +129,9 @@ WORK_STATE_REASONS = (
                                             # same measurement, so the same judgment
     "command failed",
     "could not extract integer",            # command ran, output not parseable yet
+    "command could not launch",             # : rc 126/127, the shell could not
+                                            # START a well-formed check (launch_failed=True)
+    "printed no integer",                   # : the command crashed (rc != 0), no value
     "json_length expects",
     "json_length parse error",
     "host mismatch",                        # : host_is measured THIS box and it
@@ -137,6 +140,11 @@ WORK_STATE_REASONS = (
     "gh probe failed",                      # environmental, not the check's shape
     "git invocation failed",
     "git log rc=",
+    "store unreadable",                     # : file_exists_after could not list
+                                            # the store -- environmental, a well-formed check
+                                            # that fails closed. The exception text rides
+                                            # observed_value.error and never the reason,
+                                            # which this list substring-matches (guard-3296)
     "unparseable completion timestamp",     # bad data in ANOTHER record
     "unparseable lastAchievedAt",
 )

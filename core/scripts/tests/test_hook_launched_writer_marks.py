@@ -123,6 +123,10 @@ def test_guard_env_matrix(tmp_path, name, extra_env, expected_rc):
     assert rc == expected_rc, f"{name}: rc={rc} stderr={err[:200]!r}"
     if expected_rc == 3:
         assert "REFUSED" in err
+        # Its usual reader is a refused sub-agent: it is told to stop and hand the write back, and
+        # the refusal names no variable that gets past the guard (guard-5593, guard-3803).
+        assert "Return to your parent now" in err, err[:400]
+        assert "=executor" not in err and "MIND_WRITE_OVERRIDE" not in err, err[:400]
 
 
 # ---------------------------------------------------------------- 2. static, one case per call site

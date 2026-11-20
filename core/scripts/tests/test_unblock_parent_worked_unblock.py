@@ -199,7 +199,7 @@ def test_a_stale_claim_is_swept_once_its_liveness_owner_releases_it():
             assert _read_goal(world, "g-700-73").get("claimed_by_sid") == SID
 
             scs = _load("stranded-claim-sweep", "stranded_claim_sweep_worked")
-            released = scs._release_goal("g-700-73", "world")
+            released = scs._release_goal("g-700-73", "world", "in-progress")
             assert released.get("ok") is True, released
             g = _read_goal(world, "g-700-73")
             assert not g.get("claimed_by_sid"), "release left the claim in place"

@@ -174,21 +174,31 @@ def identify() -> str:
 
 
 def _refuse(project_root: Path, caller: str, role: str, how: str) -> int:
-    """One refusal shape for both layers (the message names the role rule)."""
+    """One refusal shape for both layers (the message names the role rule).
+
+    Its usual reader is a refused sub-agent, which went on working for 7 to 76 min while its
+    main sat blocked (5 of 5 episodes, 2026-11-17 to 11-19), so the message tells it to stop
+    and hand the write back, and names no variable that gets past this guard (guard-5593).
+    """
     _audit(project_root, caller, "refuse-researcher-subagent",
            role=role, via=how)
     _warn(
         f"REFUSED: caller '{caller}' may not write to a Mind store. It runs "
         f"in a subagent context ({how}) with role '{role}'"
-        + (f" (default when the spawner did not set {ROLE_VAR})"
+        + (" (the default when the spawner set no role)"
            if role == DEFAULT_ROLE and "default" in how else "")
-        + f". Role rule (core/config/conventions/agent-spawning.md): a "
-        f"researcher subagent is READ-ONLY -- it cannot post to the board, "
-        f"claim or update goals, or write lessons (reasoning bank / "
-        f"guardrails). Only an EXECUTOR subagent may write; the spawning "
-        f"pattern sets {ROLE_VAR}=executor for those. An operator may "
-        f"override with {OVERRIDE_VAR}=<reason> (audited). This is a drift "
-        f"guard, not a security boundary."
+        + ". A researcher subagent is READ-ONLY: the claim, release, goal "
+        "updates, board posts and lessons are written by the main session "
+        "that spawned it. STOP HERE: do not retry this write or try another "
+        "writer, do not read this guard's code, and do not set any "
+        "environment variable to get past it. Return to your parent now, "
+        f"saying in one line: '{Path(caller).name} was refused by the Mind "
+        "subagent write guard; main must make this write'. If you ARE the "
+        "main session, this classification is a fault in how the session "
+        "was marked: report it with the reason in parentheses above, and do "
+        "not work around it. (Operators: the executor role and the audited "
+        "override are in core/config/conventions/agent-spawning.md. This is "
+        "a drift guard, not a security boundary.)"
     )
     return 3
 

@@ -632,6 +632,11 @@ _print_recovery_instructions() {
                 echo "  Refused before any write: another session already completed ${GOAL_ID:-?}. No retry and no revert apply — select the next goal." >&2
                 return 0
             fi
+            # : this session's own close already landed; nothing was written.
+            if [[ "${_ALREADY_CLOSED_BY_SELF:-0}" == "1" ]]; then
+                echo "  Nothing to retry or revert: ${GOAL_ID:-?} is already closed by this session. Select the next goal." >&2
+                return 0
+            fi
             # : a released close that failed or was refused. The note append and the
             # release are both idempotent, so a retry is safe, and the generic text below would
             # offer "Revert (mark pending)" for a goal the release already returned to the pool.
@@ -1411,6 +1416,32 @@ _refuse_completed_elsewhere() {
     return 1
 }
 
+# : the close THIS session already landed is not run again. _refuse_completed_elsewhere
+# lets a goal completed by this very session through, so a half-run close can be retried; nothing
+# told that from a fully-landed one, and a Body that re-selected its finished unit re-ran every
+# gate and re-posted 'Completed:' each time (one Body, three posts in 17 min). The fingerprint of
+# a close that got past the stamp flush is `outcome_class` on a record completed by this sid; a
+# half-run close has none and still re-runs. Only a clean positive refuses (same helper, same
+# fail-open reading as above); a DRAINED close is exempt. Returns 1 to refuse; do_verify exits 3.
+_refuse_own_landed_close() {
+    [[ -z "$DRAIN" && "$GOAL_STATUS" == "completed" && -n "${MIND_SID:-}" && -f "$SCRIPT_DIR/goal-store-resolve.py" ]] || return 0
+    local verdict
+    verdict="$(python3 "$(_winpath "$SCRIPT_DIR/goal-store-resolve.py")" --goal "$GOAL_ID" \
+        --source "$SOURCE" --sid "$MIND_SID" --completed-elsewhere 2>/dev/null)" || true
+    printf '%s' "$verdict" | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(1)
+sys.exit(0 if d.get("verdict") == "completed-by-self" and d.get("outcome_class") else 1)
+' 2>/dev/null || return 0
+    _ALREADY_CLOSED_BY_SELF=1
+    echo "verify: $GOAL_ID is already closed by this session (completed, outcome_class stamped). Nothing was written, no gate ran and nothing was posted." >&2
+    echo "  Select the next goal: do not re-run this close and do not re-select $GOAL_ID." >&2
+    return 1
+}
+
 # --drain and --key-finding come as a pair, on a completion (). The
 # completed-not-closed drain releases or holds every row it does not close, so a
 # drained call has no other status, and a loop close's finding is its --summary
@@ -1622,6 +1653,9 @@ do_verify() {
 
     # And so is the close of a goal another session already completed ().
     _refuse_completed_elsewhere || exit 2
+
+    # And a close this session already fully landed is not run a second time ().
+    _refuse_own_landed_close || exit 3
 
     # A unit that did not finish takes its own short path (): every gate below
     # guards a COMPLETION, and the status write below would end the goal.

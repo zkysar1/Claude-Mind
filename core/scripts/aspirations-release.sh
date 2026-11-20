@@ -101,7 +101,9 @@ REASON_VAL=""
 #              (-b). A consumer conflating the two re-routes work to boxes
 #              that also cannot run it.
 # role       — bound to a role this Body is not (worker vs reducer)
-# not-due    — a recurring goal that was not actually due
+# not-due    — not actually due: a recurring goal before its time, or a deferred
+#              goal whose gate still holds (the daemon then renews a structured
+#              defer's clock, )
 # progress   — a partial advance; work remains, no barrier
 # other      — a real release that is none of the above
 #

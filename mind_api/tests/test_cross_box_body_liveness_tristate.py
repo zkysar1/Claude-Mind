@@ -173,9 +173,16 @@ def test_probe_exception_is_unanswered_and_names_the_type(tmp_path, shard):
 
 # ── the wrapper contract: behaviour is UNCHANGED (blast radius zero) ─────────
 
+def _live_row(goal_id):
+    """A row builder, NOT a row: the stamp must be taken when the test RUNS. A `_stamp(1)`
+    inside @parametrize is evaluated at collection, so a chunk that reaches the test more than
+    STALE_MIN minutes later sees a stale claim and the live rows fail (g-115-15240)."""
+    return lambda: {"in_flight_bodies": {SID: {"goal_id": goal_id, "claimed_at": _stamp(1)}}}
+
+
 @pytest.mark.parametrize("row,expected_bool", [
-    ({"in_flight_bodies": {SID: {"goal_id": GOAL, "claimed_at": _stamp(1)}}}, True),
-    ({"in_flight_bodies": {SID: {"goal_id": "g-9-9", "claimed_at": _stamp(1)}}}, False),
+    (_live_row(GOAL), True),
+    (_live_row("g-9-9"), False),
     ({"in_flight_bodies": {}}, False),
     (None, False),
 ])
@@ -186,7 +193,7 @@ def test_wrapper_still_returns_a_plain_bool(tmp_path, shard, row, expected_bool,
     not the logging."""
     monkeypatch.setattr(aspirations_write, "_log_cross_box_body_liveness",
                         lambda *a, **k: None)
-    shard["value"] = row
+    shard["value"] = row() if callable(row) else row
     got = aspirations_write._cross_box_body_is_live(
         _ctx(tmp_path), AGENT, SID, GOAL, STALE_MIN)
     assert got is expected_bool
@@ -195,10 +202,8 @@ def test_wrapper_still_returns_a_plain_bool(tmp_path, shard, row, expected_bool,
 # ── integration path: does a firing actually REACH gate-firings.jsonl? ───────
 
 @pytest.mark.parametrize("row,exp_decision,exp_class", [
-    ({"in_flight_bodies": {SID: {"goal_id": GOAL, "claimed_at": _stamp(1)}}},
-     "block", "live"),
-    ({"in_flight_bodies": {SID: {"goal_id": "g-9-9", "claimed_at": _stamp(1)}}},
-     "pass", "dormant"),
+    (_live_row(GOAL), "block", "live"),
+    (_live_row("g-9-9"), "pass", "dormant"),
     ({"in_flight_bodies": {}}, "pass", "unanswered"),
 ])
 def test_firing_reaches_the_store(project_root, shard, row, exp_decision, exp_class,
@@ -230,7 +235,7 @@ def test_firing_reaches_the_store(project_root, shard, row, exp_decision, exp_cl
     meta = project_root / "meta"
     ctx = _ctx(project_root)
     ctx.paths.meta = meta
-    shard["value"] = row
+    shard["value"] = row() if callable(row) else row
 
     aspirations_write._cross_box_body_is_live(ctx, AGENT, SID, GOAL, STALE_MIN)
 

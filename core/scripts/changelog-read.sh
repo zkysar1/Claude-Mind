@@ -12,7 +12,15 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# shellcheck disable=SC1091
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
+# ONE literal, shared by the refusal and --help (never two copies that can drift).
+_ACCEPTED_FLAGS="--since <dur> | --agent <name> | --last <N> | --file <substr> | --json"
+
 # Value-arg pattern: "${2-}" + safe shift; see _runtime.sh / tree-read.sh.
+# An unknown flag is REFUSED (exit 2), never dropped: the old `*) shift;;` arm made
+# `--limit 20000` vanish, so the read returned the WHOLE log with rc 0 ().
 SINCE=""; AGENT_FILTER=""; LAST=""; FILE_FILTER=""; JSON=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -21,7 +29,8 @@ while [[ $# -gt 0 ]]; do
         --last)  LAST="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --file)  FILE_FILTER="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --json)  JSON=1; shift;;
-        *) shift;;
+        -h|--help) argv_strict_help "$(basename "$0")" "[flags]" "$_ACCEPTED_FLAGS";;
+        *) argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
     esac
 done
 

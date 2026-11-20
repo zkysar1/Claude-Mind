@@ -56,8 +56,14 @@ drain_mod = _load("inbound_drain_forget_hyp_tests", "inbound_drain.py")
 
 SECRET = "handle-secret-for-tests"
 ENV_ID = "env-under-test"
-TODAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-TOMBSTONE = f"Forgotten by the member on {TODAY}."
+# The date is read when a test RUNS, like the code under test stamps it. A module constant is fixed at
+# import, so a run that imports before 00:00 UTC and executes after it disagrees with itself ().
+def _today():
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
+def _tombstone():
+    return f"Forgotten by the member on {_today()}."
 
 CLAIM = "Widgets sell better in green than in blue."
 TITLE = "Green widgets outsell blue ones"
@@ -247,7 +253,7 @@ def test_forget_hides_the_hypothesis_keeps_one_retained_copy_and_blanks_the_stat
     assert [r["id"] for r in _stored_all(world)] == [r["id"] for r in before]
     assert (now["stage"], now[FORGOTTEN_FIELD]) == ("active", kept["forgotten_at"])
     assert RESTORED_FIELD not in now, "a forget stamps no undo event"
-    assert (now["claim"], now["title"]) == (TOMBSTONE, TOMBSTONE)
+    assert (now["claim"], now["title"]) == (_tombstone(), _tombstone())
     # The supporting free text is NOT blanked: it is residue the erase sweep owns, not part of
     # what the member saw as the statement.
     assert (now["rationale"], now["position"]) == (RATIONALE, POSITION)
@@ -284,7 +290,7 @@ def test_forgetting_a_resolved_hypothesis_leaves_its_stage_and_outcome_alone(wor
     row = _stored(world, C)
     assert (row["stage"], row["outcome"]) == ("resolved", "CONFIRMED")
     assert is_forgotten(row)
-    assert row["claim"] == row["title"] == TOMBSTONE
+    assert row["claim"] == row["title"] == _tombstone()
     assert _handle(C) not in _published_handles(world)
     assert report["blanked"] is True
 
@@ -451,7 +457,7 @@ def test_a_blank_that_fails_leaves_the_forget_standing_and_the_other_field_still
     assert "not all blanked" in capsys.readouterr().err
     assert _handle(A) not in _published_handles(world)
     row = _stored(world, A)
-    assert (row["claim"], row["title"]) == (CLAIM, TOMBSTONE), "title was still tried and blanked"
+    assert (row["claim"], row["title"]) == (CLAIM, _tombstone()), "title was still tried and blanked"
     assert _retained_statement(_retained(retention)) == {"claim": CLAIM, "title": TITLE}
     assert daemon.fields() == [FORGOTTEN_FIELD, "claim", "title"]
 
@@ -597,7 +603,7 @@ def test_a_statement_that_merely_starts_like_the_tombstone_is_retained_like_any_
     assert _forget(retention, A) == 0
 
     assert _retained_statement(_retained(retention)) == {"claim": own, "title": TITLE}
-    assert _stored(world, A)["claim"] == TOMBSTONE
+    assert _stored(world, A)["claim"] == _tombstone()
 
 
 # --- undo ---------------------------------------------------------------------
@@ -703,7 +709,7 @@ def test_a_text_write_that_fails_part_way_leaves_the_record_hidden_and_a_retry_c
     assert _undo(retention, A) == 1
 
     row = _stored(world, A)
-    assert (row["claim"], row["title"], is_forgotten(row)) == (CLAIM, TOMBSTONE, True)
+    assert (row["claim"], row["title"], is_forgotten(row)) == (CLAIM, _tombstone(), True)
     daemon.fail.clear()
     assert _undo(retention, A) == 0
     row = _stored(world, A)
@@ -765,7 +771,7 @@ def test_a_stamp_that_does_not_land_stops_the_undo_before_any_text_goes_back(
     assert capsys.readouterr().err.count("hypothesis") >= 1
     assert daemon.fields() == [RESTORED_FIELD], "nothing is written once the stamp is refused"
     row = _stored(world, A)
-    assert (row["claim"], row["title"], is_forgotten(row)) == (TOMBSTONE, TOMBSTONE, True)
+    assert (row["claim"], row["title"], is_forgotten(row)) == (_tombstone(), _tombstone(), True)
     assert knowledge_retention.is_live(_retained(retention)), "the retained copy is kept for the retry"
     daemon.fail.clear()
     daemon.lie.clear()

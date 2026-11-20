@@ -5,10 +5,13 @@ status to "done" straight in agents/alpha/aspirations.jsonl. Every case below is
 the literal shape of an ad-hoc command the hook sees.
 """
 
+import datetime as dt
 import json
 import os
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -175,7 +178,13 @@ def test_the_override_is_honored_on_a_stopped_deployment(tmp_path, command):
     assert kind == "override"
 
 
-def test_no_agents_dir_at_all_is_a_stopped_deployment(tmp_path):
+def test_an_agents_dir_holding_no_agent_is_a_stopped_deployment(tmp_path):
+    # Restated for  (guard-4223): a tree with NO agents dir at all used to be a stopped
+    # deployment here. It is now box-busy.sh's UNKNOWN and refused (see the tests below), so the
+    # stopped deployment this pins is the one that DOES have an agents dir, with nobody in it.
+    from _paths import AGENTS_PARENT_DIR
+
+    (tmp_path / AGENTS_PARENT_DIR).mkdir(parents=True, exist_ok=True)
     decision, _, kind = run_in(tmp_path, OVERRIDE_SHAPES[2])
     assert (decision, kind) == ("allow", "override")
 
@@ -187,6 +196,157 @@ def test_running_agents_reads_the_state_files():
         root = _deployment(Path(td), a="RUNNING", b="IDLE", c=None, d="RUNNING")
         assert _mod.running_agents(root) == ["a", "d"]
         assert _mod.running_agents(Path(td) / "nowhere") == []
+
+
+# --- the second question: is a Body live HERE? () -----------------
+# agent-state is reducer-owned: a box whose only Body is a worker reads IDLE on every agent while
+# that Body loops flat out (guard-5821), so the state arm above honors the override on a live box.
+# The override therefore ALSO asks box-busy.sh, over the tree the state arm reads, and goes through
+# only on a printed NONE_SEEN. Every case in this block runs the REAL probe over a staged tree,
+# except the ones that need an instrument that fails on demand (a stand-in, below).
+
+BODY_STATE = {"live": "active", "parked": "parked", "closed": "closed-pending-merge"}
+
+
+def _stage_body(root, agent, sid, kind="live", **fields):
+    """Leave on the box what a Body leaves: a heartbeat carrier naming this host (kind live, parked
+    or closed), or only the per-session tick file (kind tick). box_busy reads exactly these names."""
+    from _paths import AGENTS_PARENT_DIR, SESSION_DIRNAME
+
+    base = root / AGENTS_PARENT_DIR / agent
+    if kind == "tick":
+        tick = base / "sessions" / sid / "body-heartbeat"
+        tick.parent.mkdir(parents=True, exist_ok=True)
+        tick.write_text("", encoding="utf-8")
+        return
+    carrier = {"sid": sid, "agent": agent, "host": socket.gethostname(), "body_state": BODY_STATE[kind],
+               "ts": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")}
+    carrier.update(fields)
+    (base / SESSION_DIRNAME).mkdir(parents=True, exist_ok=True)
+    (base / SESSION_DIRNAME / f"body-heartbeat-{sid}.json").write_text(json.dumps(carrier), encoding="utf-8")
+
+
+def _last_log_row(root):
+    log = root / "core" / "logs" / "hook-fires" / "store-write-guard.jsonl"
+    return json.loads(log.read_text().splitlines()[-1])
+
+
+@pytest.mark.parametrize("body", ["live", "parked", "tick"])
+def test_the_override_is_refused_while_a_Body_is_live_though_every_agent_state_reads_IDLE(tmp_path, body):
+    root = _deployment(tmp_path, coach="IDLE", observer="IDLE")  # the worker-only box: nothing writes RUNNING
+    _stage_body(root, "coach", "cb47721d", body)
+    decision, reason, logged = run_in(root, OVERRIDE_SHAPES[2])
+    assert decision == "deny", body
+    assert "not honored while a Body is live on this checkout" in reason
+    assert "STORE_WRITE_GUARD_OVERRIDE" not in reason
+    assert logged == "override-refused-box"
+    assert _last_log_row(root)["hits"][-1] == ["box-busy", "BUSY"]
+
+
+def _stage_unknown(tmp_path, how):
+    """A tree on which box-busy.sh can rule no Body in and none out; returns the project root."""
+    from _paths import AGENTS_PARENT_DIR, SESSION_DIRNAME
+
+    if how == "no-agents-dir":
+        # A mis-set PROJECT_ROOT: a glob over a missing tree reads exactly like an empty box.
+        return tmp_path / "nowhere"
+    root = _deployment(tmp_path, coach="IDLE")
+    if how == "unparseable-ts":
+        _stage_body(root, "coach", "cb47721d", ts="not-a-timestamp")
+    else:  # corrupt-carrier: one of the carrier files could belong to a Body here and cannot be read
+        carrier = root / AGENTS_PARENT_DIR / "coach" / SESSION_DIRNAME / "body-heartbeat-cb47721d.json"
+        carrier.write_text("{not json", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("how", ["no-agents-dir", "unparseable-ts", "corrupt-carrier"])
+def test_the_override_is_refused_when_box_busy_cannot_rule_a_Body_out(tmp_path, how):
+    root = _stage_unknown(tmp_path, how)
+    decision, reason, logged = run_in(root, OVERRIDE_SHAPES[2])
+    assert decision == "deny", how
+    assert "box-busy.sh could not rule a live Body out (UNKNOWN)" in reason
+    assert "STORE_WRITE_GUARD_OVERRIDE" not in reason
+    assert logged == "override-refused-box"
+    assert _last_log_row(root)["hits"][-1] == ["box-busy", "UNKNOWN"]
+
+
+def test_the_override_is_honored_when_box_busy_reads_NONE_SEEN(tmp_path):
+    """Control for the refusals above: files that merely LOOK like Bodies refuse nothing. A finished
+    Body, a stale carrier and another box's carrier (a mirrored tree holds them) are not live here."""
+    root = _deployment(tmp_path, coach="IDLE", observer="IDLE")
+    _stage_body(root, "coach", "c-closed", "closed")
+    _stage_body(root, "coach", "c-stale", ts=(dt.datetime.now() - dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S"))
+    _stage_body(root, "observer", "c-elsewhere", host="another-box")
+    decision, _, logged = run_in(root, OVERRIDE_SHAPES[2])
+    assert (decision, logged) == ("allow", "override")
+
+
+def _stand_in_probe(tmp_path, monkeypatch, body, timeout=None):
+    """Point the guard's probe call at a stand-in box-busy.sh: the real one cannot be made to crash,
+    hang or die silently on demand."""
+    scripts = tmp_path / "stand-in"
+    scripts.mkdir()
+    (scripts / "box-busy.sh").write_text("#!/usr/bin/env bash\n" + body + "\n", encoding="utf-8")
+    monkeypatch.setattr(_mod, "SCRIPT_DIR", scripts)
+    if timeout is not None:
+        monkeypatch.setattr(_mod, "BOX_BUSY_TIMEOUT_S", timeout)
+
+
+PROBE_ANSWERS = [
+    # The three real answers, as controls for this harness itself.
+    ("none-seen", """echo '{"verdict": "NONE_SEEN"}'; exit 1""", "NONE_SEEN"),
+    ("busy", """echo '{"verdict": "BUSY"}'; exit 0""", "BUSY"),
+    ("unknown", """echo '{"verdict": "UNKNOWN"}'; exit 2""", "UNKNOWN"),
+    # An instrument that FAILED instead of answering must read UNKNOWN, never NONE_SEEN.
+    # Measured 2026-11-19: box-busy.sh exits 1 with empty stdout when its `set -e` dies on a missing
+    # sibling, and 1 is its own NONE_SEEN code, so the exit code alone is not a verdict.
+    ("exit-1-and-no-verdict", "exit 1", "UNKNOWN"),
+    ("exit-1-and-a-contradicting-verdict", """echo '{"verdict": "BUSY"}'; exit 1""", "UNKNOWN"),
+    ("exit-0-and-no-verdict", "exit 0", "UNKNOWN"),
+    ("crash-after-a-NONE_SEEN-line", """echo '{"verdict": "NONE_SEEN"}'; exit 3""", "UNKNOWN"),
+]
+
+
+@pytest.mark.parametrize("name,body,expected", PROBE_ANSWERS, ids=[a[0] for a in PROBE_ANSWERS])
+def test_an_instrument_that_failed_instead_of_answering_FAILS_CLOSED(tmp_path, monkeypatch, name, body, expected):
+    _stand_in_probe(tmp_path, monkeypatch, body)
+    assert _mod.box_busy_verdict(tmp_path) == expected
+
+
+def test_a_probe_that_hangs_FAILS_CLOSED_inside_its_timeout(tmp_path, monkeypatch):
+    _stand_in_probe(tmp_path, monkeypatch, "sleep 5", timeout=0.5)
+    start = time.monotonic()
+    assert _mod.box_busy_verdict(tmp_path) == "UNKNOWN"
+    assert time.monotonic() - start < 4
+
+
+def test_a_probe_that_is_missing_FAILS_CLOSED(tmp_path, monkeypatch):
+    monkeypatch.setattr(_mod, "SCRIPT_DIR", tmp_path / "no-scripts-here")
+    assert _mod.box_busy_verdict(tmp_path) == "UNKNOWN"
+
+
+def test_a_probe_that_cannot_even_start_FAILS_CLOSED(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise FileNotFoundError("bash")
+
+    monkeypatch.setattr(_mod.subprocess, "run", boom)
+    assert _mod.box_busy_verdict(tmp_path) == "UNKNOWN"
+
+
+def test_the_probe_timeout_leaves_the_hook_half_its_cap():
+    """guard-7148: measured against the caller's cap. The hook is killed at its registry timeout, and
+    a probe that outlives it turns a refusal into the hook dying with no verdict at all."""
+    settings = hook_registry.effective_settings(
+        json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8")))
+    caps = [
+        h["timeout"]
+        for entry in settings["hooks"]["PreToolUse"]
+        if entry.get("matcher") == "Bash"
+        for h in entry["hooks"]
+        if h["command"].endswith("core/scripts/bash-store-write-guard.sh")
+    ]
+    assert len(caps) == 1
+    assert 0 < _mod.BOX_BUSY_TIMEOUT_S <= caps[0] / 2
 
 
 @pytest.mark.parametrize(
@@ -327,7 +487,11 @@ def test_the_log_drops_the_framework_env_prefix_so_the_write_is_visible(tmp_path
 
 
 def test_override_token_passes_and_is_logged(tmp_path):
-    # tmp_path has no agents dir -> nothing RUNNING -> a stopped deployment.
+    # An agents dir holding no agent -> nothing RUNNING, no Body seen -> a stopped deployment. (With no
+    # agents dir at all box-busy.sh reads UNKNOWN and the override is refused: .)
+    from _paths import AGENTS_PARENT_DIR
+
+    (tmp_path / AGENTS_PARENT_DIR).mkdir(parents=True, exist_ok=True)
     cmd = "STORE_WRITE_GUARD_OVERRIDE=restore-from-history cp snap.jsonl world/guardrails.jsonl"
     payload = {"tool_name": "Bash", "tool_input": {"command": cmd}}
     env = dict(os.environ, PROJECT_ROOT=str(tmp_path))

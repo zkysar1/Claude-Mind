@@ -30,8 +30,10 @@
 #                          not a failure (rb-611 three-way verdict discipline).
 #
 # FAIL-OPEN EVERYWHERE (guard-141 family): every probe guarded, every error ->
-# warn + continue, script ALWAYS exits 0. A gate failure must NEVER abort
-# iteration close. The has-pending fast-exit makes the overwhelmingly common
+# warn + continue, script ALWAYS exits 0 once it is running a gate (the one
+# exception is argv misuse, below). A gate failure must NEVER abort iteration
+# close. ARGV: --help prints usage and exits 0; an unknown flag exits 2 before
+# any gate work (). The close-path callers pass only --agent/--goal. The has-pending fast-exit makes the overwhelmingly common
 # case (no pending deploys) a single cheap python call.
 #
 # OUTPUT. Human diagnostics -> stderr. A single machine-readable summary JSON ->
@@ -44,6 +46,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || { echo '{"checked":0,
 # _paths.sh: python3 shim on PATH + PROJECT_ROOT/AGENTS_PARENT_DIR/agent_dir().
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || { echo '{"checked":0,"error":"paths"}'; exit 0; }
+# argv refusal helpers (): --help prints usage and an unknown flag is refused, so neither runs the gate.
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/_argv_strict.sh" 2>/dev/null || { echo '{"checked":0,"error":"argv-strict"}'; exit 0; }
 
 # ── Args ────────────────────────────────────────────────────────────────────
 AGENT="${MIND_AGENT:-}"
@@ -79,6 +84,8 @@ TIMEOUT_MINS=1
 # the SG-c backstop. An explicit --aspiration/--source still wins.
 ASPIRATION=""
 SOURCE=""
+# ONE literal for the --help arm and the refusal ().
+_ACCEPTED_FLAGS="--agent --goal --timeout-mins --aspiration --source"
 while [ $# -gt 0 ]; do
     case "$1" in
         --agent)        AGENT="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
@@ -86,7 +93,12 @@ while [ $# -gt 0 ]; do
         --timeout-mins) TIMEOUT_MINS="${2:-3}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --aspiration)   ASPIRATION="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --source)       SOURCE="${2:-}"; shift $(( $# >= 2 ? 2 : 1 )) ;;
-        *) shift ;;   # tolerate unknown args (fail-open posture)
+        # BEFORE the -*) arm. WAS `*) shift` (tolerate unknown args): `--help` ran a full gate against the live
+        # obligation queue and cleared entries (). The three iteration-close.sh callers pass only
+        # --agent and --goal and all end `|| true`, so a refusal here reaches an interactive caller only.
+        -h|--help)      argv_strict_help "$(basename "$0")" "[--agent <name>] [--goal <id>] [--timeout-mins <n>] [--aspiration <id>] [--source world|agent]" "$_ACCEPTED_FLAGS" ;;
+        -*)             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS" ;;
+        *) shift ;;   # a bare positional is still tolerated
     esac
 done
 [ -n "$AGENT" ] || { echo '{"checked":0,"error":"no-agent"}'; exit 0; }

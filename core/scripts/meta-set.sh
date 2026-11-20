@@ -4,7 +4,7 @@
 #   world/knowledge/tree/system/daemon-only-architecture.md
 # meta-set.sh — Set a field in a meta-strategy file (bounds-validated, auto-logged)
 # Daemon path: rt_call POST /v1/meta/yaml/set. The CLI printed nothing on success;
-# the daemon returns a JSON ack that is suppressed (suppress-empty translation).
+# the daemon returns a JSON ack, which this wrapper prints to stdout ().
 # Usage: meta-set.sh <file> <dotpath> <value> [--string] [--reason "..."]
 set -euo pipefail
 
@@ -51,18 +51,22 @@ if sys.argv[5]:
 print(json.dumps(body, ensure_ascii=False))
 " "$FILE" "$DOTPATH" "$VALUE" "$STRING" "$REASON")"
 
+# SURFACE THE DAEMON'S ACK (). This call used to end in `> /dev/null`, so a
+# caller got rc=0 and ZERO bytes for a landed write and for a swallowed one alike
+# (the shape  fixed in meta-log-append.sh). The ack is
+# {"status":"set","meta_change_id":...}; it goes to STDOUT on success.
 rc=0
-rt_call POST /v1/meta/yaml/set --body-string "$BODY" > /dev/null || rc=$?
+RESP="$(rt_call POST /v1/meta/yaml/set --body-string "$BODY")" || rc=$?
 
 case $rc in
-    0) exit 0;;
+    0) printf '%s\n' "$RESP"; exit 0;;
     2) exit 1;;
     3)
         # DAEMON-ONLY (2026-05-29 cutover): no Python CLI fallback.
         if rt_try_autospawn; then
             rc=0
-            rt_call POST /v1/meta/yaml/set --body-string "$BODY" > /dev/null || rc=$?
-            if [ "$rc" = "0" ]; then exit 0; fi
+            RESP="$(rt_call POST /v1/meta/yaml/set --body-string "$BODY")" || rc=$?
+            if [ "$rc" = "0" ]; then printf '%s\n' "$RESP"; exit 0; fi
         fi
         rt_no_daemon_error "meta-set.sh";;
     *) exit $rc;;

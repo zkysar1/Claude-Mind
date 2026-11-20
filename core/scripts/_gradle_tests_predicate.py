@@ -67,13 +67,29 @@ def is_package_qualified(pattern) -> bool:
     leading segment as the class and the trailing one as a method that does not
     exist.
 
+    An uppercase-initial pattern with TWO OR MORE dots is flagged whatever its
+    tail is: `Pkg.Sub.*`, `Pkg.Sub.*Test` and `Pkg.sub.method` each read as
+    class "Pkg", method "Sub.*" and select nothing. Measured on Gradle 8.8:
+    `Pkg.Class.*` selected 0 tests where `*.Class.*` selected 13, and a dotted
+    nested form `Outer.Inner.method` selected 0 (only `Outer$Inner.method`
+    works), so no nested-class carve-out is needed.
+
+    RESIDUAL: a ONE-dot pattern whose tail is not uppercase-initial (`UpperPkg.*`)
+    is indistinguishable from the working `MyTest.*` without class names, so it
+    is not flagged.
+
+    Evidence: bravo 2026-11-11 and 2026-11-18 (a second shape,
+    `Pkg.Sub.TestClass.method` -> "No tests found"), g-115-14802.
+
     Non-string inputs return False (fail-open at the type boundary).
     """
     if not isinstance(pattern, str) or "." not in pattern:
         return False
     if not _starts_upper(pattern):
         return False
-    return _starts_upper(pattern.rsplit(".", 1)[1])
+    # Two or more dots can never be class.method, so the tail being a wildcard or
+    # a lowercase method name does not rescue it ().
+    return _starts_upper(pattern.rsplit(".", 1)[1]) or pattern.count(".") >= 2
 
 
 def bad_test_patterns(command) -> list:
@@ -103,5 +119,10 @@ def suggest_forms(pattern) -> list:
     Derived from the pattern itself so the advice is actionable rather than
     generic. The trailing segment is the class the caller actually meant.
     """
-    simple = pattern.rsplit(".", 1)[1] if "." in pattern else pattern
+    tail = pattern.rsplit(".", 1)[1] if "." in pattern else pattern
+    if not _starts_upper(tail):
+        # No class name to extract (wildcard or method tail): keep the path and
+        # let a leading wildcard force the fully-qualified selector.
+        return ["*." + pattern.split(".", 1)[1]]
+    simple = tail
     return [simple, "*.{}".format(simple), "{}.<methodName>".format(simple)]

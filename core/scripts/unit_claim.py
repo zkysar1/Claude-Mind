@@ -276,6 +276,32 @@ def goal_closed(rows):
     return "open", evidence
 
 
+def goal_claim_holder(rows, my_sid):
+    """Does THIS session hold the goal-level claim a unit lease rests on?
+
+    A unit lease marks one unit of a goal in flight, and only the session that
+    claimed the goal may start one. Measured 2026-11-07 on g-374-408: a session
+    holding no claim on the goal was granted u5 (4 h lease), and the real holder's
+    own acquire was then refused (g-115-14667).
+
+    ``rows`` is the same ``{store: goal record}`` ``goal_closed`` reads, with the
+    same clean-rows-only rule. Returns ``(verdict, evidence)``:
+      ``mine``    -- a clean row names ``my_sid`` in ``claimed_by_sid``.
+      ``other``   -- clean rows exist and none names ``my_sid``; ``holders`` maps
+                     each store to its ``claimed_by_sid`` ('' when unclaimed).
+      ``unknown`` -- no clean row, or no session id to compare: no evidence either
+                     way, so it cannot refuse.
+    """
+    clean = {s: r for s, r in sorted((rows or {}).items())
+             if isinstance(r, dict) and not r.get("read_from")}
+    if not clean or not my_sid:
+        return "unknown", {}
+    holders = {s: str(r.get("claimed_by_sid") or "").strip() for s, r in clean.items()}
+    if my_sid in holders.values():
+        return "mine", {}
+    return "other", {"holders": holders}
+
+
 # --------------------------------------------------------------------------
 # I/O
 # --------------------------------------------------------------------------
@@ -483,7 +509,8 @@ def main(argv=None):
     my_sid = os.environ.get("MIND_SID", "").strip()
 
     if args.command == "acquire" and not args.force:
-        closed, evidence = goal_closed(_goal_rows(args.goal_id))
+        goal_rows = _goal_rows(args.goal_id)
+        closed, evidence = goal_closed(goal_rows)
         if closed == "terminal":
             states = ", ".join(f"{s} {st}" for s, st in evidence["goal_status"].items())
             when = (f", completed {evidence['completed_at']} by session "
@@ -505,6 +532,26 @@ def main(argv=None):
             print(f"[unit-claim] {args.goal_id}'s own record could not be read, so "
                   f"whether the goal is closed was NOT checked; deciding from the "
                   f"board's unit markers alone.", file=sys.stderr)
+        holder_verdict, holder_evidence = goal_claim_holder(goal_rows, my_sid)
+        if holder_verdict == "other":
+            holders = holder_evidence["holders"]
+            named = sorted({h for h in holders.values() if h})
+            who = (f"held by session {', '.join(named)}" if named
+                   else "held by no session")
+            print(
+                f"REFUSED: this session ({my_sid}) does not hold the goal claim on "
+                f"{args.goal_id}, which is {who}. A unit lease rests on the goal "
+                f"claim. DO NOT START THIS UNIT: claim the goal first "
+                f"(aspirations-claim.sh), as its own call, or go back to selection. "
+                f"If the claim was taken after this read, re-run with "
+                f"--force \"<justification>\".",
+                file=sys.stderr)
+            if args.json:
+                print(json.dumps({"verdict": "not-goal-holder", "acquired": False,
+                                  "goal_id": args.goal_id, "unit": args.unit,
+                                  "goal_claim_holders": holders,
+                                  "lease_hours": lease}, indent=2))
+            return 1
 
     records = _read_board(lease, fresh=(args.command != "release"))
 

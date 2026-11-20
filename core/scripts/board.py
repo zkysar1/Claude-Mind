@@ -164,6 +164,15 @@ def cmd_post(args):
                       file=sys.stderr)
         except Exception:
             pass
+        # : WARN (do NOT block) on an addressed post the sweep will drop as untyped
+        # (requires_action_by with no action_type). Fail-open. Twin: board_write.py.
+        try:
+            from peer_surface import untyped_ask_message, untyped_ask_target
+            _ask = untyped_ask_target([t.strip() for t in args.tags.split(",")] if args.tags else [])
+            if _ask:
+                print(f"[board-post] WARN: {untyped_ask_message(_ask)}", file=sys.stderr)
+        except Exception:
+            pass
         return {
             "id": generate_message_id(channel, author, items=items),
             "author": author,

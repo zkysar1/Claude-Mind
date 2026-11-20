@@ -15,13 +15,18 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# shellcheck disable=SC1091
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
 # --- Parse args -----------------------------------------------------------
 REC_ID=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -*) shift;;
+        -h|--help) argv_strict_help "spark-questions-retire.sh" "<id>" "-h|--help (this wrapper takes no other flags)";;
+        -*) argv_strict_refuse_unknown "spark-questions-retire.sh" "$1" "-h|--help (this wrapper takes no other flags)";;
         *)
-            if [ -z "$REC_ID" ]; then REC_ID="$1"; fi
+            if [ -z "$REC_ID" ]; then REC_ID="$1"
+            else argv_strict_refuse_extra_positional "spark-questions-retire.sh" "$1" 1 "-h|--help"; fi
             shift;;
     esac
 done

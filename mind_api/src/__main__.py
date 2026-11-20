@@ -747,6 +747,31 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
     return t
 
 
+def _live_sweep_owner_refusal(project_root: Path):
+    """The live sweep-owner lock that should stop this start, or None ().
+
+    Applies only under own-cloud with the owner gate on. Any failure to decide returns
+    None: a refusal is fail-closed, so a bug here must never leave a box without a daemon."""
+    if os.environ.get("STORAGE_BACKEND", "local").strip().lower() != "own-cloud":
+        return None
+    try:
+        scripts_dir = str(project_root / "core" / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import owncloud_sweep_owner
+        if not owncloud_sweep_owner.enabled(os.environ.get("OWNCLOUD_SWEEP_OWNER", "")):
+            return None
+        from storage_backend import get_backend
+        roots = [os.environ.get("MIND_WORLD") or os.environ.get("WORLD_PATH"),
+                 os.environ.get("MIND_META") or os.environ.get("META_PATH")]
+        return owncloud_sweep_owner.start_refusal(
+            roots, owncloud_sweep_owner.store_id(get_backend()),
+            pid_alive=lifecycle.is_pid_alive)
+    except Exception as e:  # noqa: BLE001
+        print(f"[owncloud-sweep-owner] start check unavailable, starting: {e}", file=sys.stderr)
+        return None
+
+
 @contextlib.contextmanager
 def _spawn_lock(project_root: Path):
     """Serialize the is_daemon_alive() → write_pid_and_port_atomic() window.
@@ -1015,6 +1040,25 @@ def main(argv=None) -> int:
                     "`bash core/scripts/daemon-orphan-sweep.sh` (report) then `--clean`.",
                     file=sys.stderr,
                 )
+                return 2
+
+            #  (owner ruling 2026-11-18): one daemon per own-cloud mirror, in code.
+            # The periodic gate only holds back a second daemon's PUSH sweep; refuse its
+            # start instead. Fail-OPEN on every doubt (owncloud_sweep_owner.start_refusal).
+            refusal = _live_sweep_owner_refusal(project_root)
+            if refusal:
+                _o = refusal["owner"]
+                lifecycle.log_event(
+                    project_root, "start-refused", __version__,
+                    reason="live-sweep-owner", root=refusal["root"], owner_pid=_o.get("pid"),
+                    owner_port=_o.get("port"), owner_clone=_o.get("clone"),
+                    recovery="stop that daemon, or set OWNCLOUD_SWEEP_OWNER=off in .env.local",
+                )
+                print(
+                    f"[runtime] refusing to start: the daemon of clone {_o.get('clone')!r} "
+                    f"(pid {_o.get('pid')}, port {_o.get('port')}) owns the sweep of "
+                    f"{refusal['root']}. A second daemon on one mirror can erase its writes "
+                    "(guard-7940).", file=sys.stderr)
                 return 2
 
             lifecycle.clear_runtime_files(project_root)

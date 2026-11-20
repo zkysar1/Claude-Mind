@@ -90,7 +90,10 @@ over a permanent freeze — see _read_all_in_flight_goal_ids).
 
   with --apply:
       - POST /v1/aspirations/release           # strips claimed_by + claimed_at
-      - POST /v1/aspirations/update-goal       # field=status, value="pending"
+                                               # and returns in-progress work to
+                                               # pending (); no status
+                                               # write follows (,
+                                               # see _release_goal)
       - POST /v1/team-state/clear-in-flight    # if_goal=<id> — CAS, see below
       - POST /v1/board/post                    # WORLD source only — guard-1610,
                                                # see _announce_release. Added
@@ -101,8 +104,8 @@ over a permanent freeze — see _read_all_in_flight_goal_ids).
                                                # unpaired --type claim post.
 
 Output (JSON to stdout): {"scanned": K, "scanned_no_claim": J,
-"stranded": [...], "released": N, "kept": M, "dry_run": bool,
-"agent": "<name>", "now": "<iso>"}.
+"stranded": [...], "released": N, "kept": M, "status_changed_after_scan": R,
+"dry_run": bool, "agent": "<name>", "now": "<iso>"}.
 
 Second shape (g-115-1691): the claimed_by==MIND_AGENT query above is
 structurally blind to agent-source goals that went in-progress WITHOUT a
@@ -118,7 +121,8 @@ last_modified == the in-progress-transition moment; the diary check carries
 the primary detection weight regardless. A no-claim stranded goal has
 nothing to release (no claim) and no team-state in_flight to clear
 (in_flight is written at claim time): the operative action is the
-status->pending flip that returns it to the selectable pool.
+status->pending flip that returns it to the selectable pool. The flip lands
+only over the status the scan read (g-115-15398, see _flip_pending_no_claim).
 
 Third shape (g-115-2417): the no-claim scan originally covered ONLY the
 agent source, on the premise "world goals always claim". Falsified
@@ -178,6 +182,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -1433,15 +1438,30 @@ def _decode_team_state_field(raw: str) -> Any:
         return None
 
 
-def _release_goal(goal_id: str, source: str) -> Dict[str, Any]:
-    """Release claim (strip claimed_by/claimed_at) + flip status pending.
+def _release_goal(goal_id: str, source: str,
+                  scanned_status: str) -> Dict[str, Any]:
+    """Release the claim and report where the release left the goal.
 
-    Two separate daemon writes — both must succeed for the release to be
-    complete. Partial-failure is possible (release succeeds, status update
-    fails). Caller surfaces the breaking step in the JSON output.
+    ONE daemon write (g-115-15398). release() also returns an in-progress goal
+    to pending, under its own write lock and only from in-progress
+    (g-306-260), and it answers with the goal as it wrote it, so the status in
+    that answer is the effect, read without a second call. This sweep used to
+    follow the release with its own status write of "pending". The daemon had
+    already made that write redundant, and it reopened a goal closed between
+    the scan and the write: since g-115-15270 the reopen carries a reopened_at
+    stamp, which lets it win the goal merge on every box.
+
+    "pending" in the answer means the goal is back in the pool. Any other
+    status that is not `scanned_status` means the status changed after the
+    scan read it (the goal closed, or someone moved it), so nothing went back
+    to the pool: the result is marked `status_changed`, and main() counts it
+    on its own (guard-3881). The claim is gone either way, which is harmless
+    on a goal that has closed. An answer that still reads `scanned_status` (a
+    daemon older than g-306-260) or carries no status is a failure the caller
+    keeps.
     """
     try:
-        _rt.rt_call(
+        raw = _rt.rt_call(
             "POST",
             "/v1/aspirations/release",
             query={"id": goal_id, "source": source},
@@ -1453,19 +1473,32 @@ def _release_goal(goal_id: str, source: str) -> Dict[str, Any]:
             "error": str(e)[:400],
         }
     try:
-        _rt.rt_call(
-            "POST",
-            "/v1/aspirations/update-goal",
-            query={"id": goal_id, "field": "status", "source": source},
-            body=json.dumps("pending"),
-        )
-    except _rt.RtError as e:
+        goal = json.loads(raw or "{}").get("goal")
+    except (json.JSONDecodeError, AttributeError):
+        goal = None
+    after = goal.get("status") if isinstance(goal, dict) else None
+    if after == "pending":
+        return {"ok": True, "step": "released+pending"}
+    if not after or after == scanned_status:
+        # The release may still have landed (guard-6940). Nothing here redoes
+        # it: a later sweep finds the goal again only if the claim is still held.
         return {
             "ok": False,
-            "step": "aspirations-update-goal-status",
-            "error": str(e)[:400],
+            "step": "aspirations-release",
+            "error": (f"the release of {goal_id} answered with status "
+                      f"{after!r}, not 'pending', so the goal is not known to "
+                      f"be back in the pool"),
         }
-    return {"ok": True, "step": "released+pending"}
+    return {
+        "ok": False,
+        "step": "aspirations-release",
+        "status_changed": True,
+        "scanned_status": scanned_status,
+        "status_after_release": after,
+        "detail": (f"after the release {goal_id} is {after!r}, not pending: its "
+                   f"status changed after the scan read {scanned_status!r}, so "
+                   f"it did not return to the pool"),
+    }
 
 
 def _announce_release(goal_id: str, source: str, agent: str,
@@ -1721,6 +1754,8 @@ def _query_inprogress_no_claim(agent: str, source: str = "agent") -> List[Dict[s
                 "source": source,
                 "title": g.get("title", ""),
                 "last_modified": g.get("last_modified"),
+                # The status this scan read; the flip asserts it ().
+                "status": g.get("status"),
             })
     return out
 
@@ -1806,26 +1841,79 @@ def _read_all_in_flight_goal_ids() -> set:
     return out
 
 
-def _flip_pending_no_claim(goal_id: str, source: str) -> Dict[str, Any]:
+# : the no-claim scan and its flip are separate daemon calls, so a
+# goal closed between them was written back to pending, and since 
+# the daemon stamps reopened_at on that write, which lets the reopen win the
+# goal merge on every box. The field precondition () moves the
+# compare inside the daemon's write lock: this header carries sha256 of the
+# status the scan read, and a mismatch is a 409 that writes nothing.
+_EXPECT_FIELD_SHA_HEADER = "X-Mind-Expect-Field-Sha256"
+
+
+def _flip_pending_no_claim(goal_id: str, source: str,
+                           scanned_status: str) -> Dict[str, Any]:
     """Flip a stranded no-claim in-progress goal back to pending ().
 
     No claim to release (claimed_by was never set) and no team-state in_flight
     to clear (in_flight is written at claim time). The single operative action
     is the status->pending flip that returns the goal to the selectable pool.
+
+    The flip lands only over `scanned_status`, the status the scan read
+    (g-115-15398). A precondition refusal returns the failure record marked
+    `status_changed`: the goal's status is no longer the one the scan read (it
+    closed, or someone moved it), so the write must not land. That is neither
+    a failure to keep nor one to retry: the goal no longer matches the scan
+    (rb-8935), and main() counts it on its own (guard-3881). Any other error
+    returns the record this writer has always returned.
+
+    The daemon echoes a precondition it checked. A daemon that predates the
+    header ignores it and still answers 200 (guard-5505), so a 200 without the
+    echo stands (it is the old unconditional write, no worse than before) but
+    is marked `precondition_unconfirmed` and reported on stderr (rb-11604).
     """
+    expect = hashlib.sha256(scanned_status.encode("utf-8")).hexdigest()
     try:
-        _rt.rt_call(
+        raw = _rt.rt_call(
             "POST",
             "/v1/aspirations/update-goal",
             query={"id": goal_id, "field": "status", "source": source},
             body=json.dumps("pending"),
+            headers={_EXPECT_FIELD_SHA_HEADER: expect},
         )
     except _rt.RtError as e:
-        return {
+        out: Dict[str, Any] = {
             "ok": False,
             "step": "aspirations-update-goal-status",
             "error": str(e)[:400],
         }
+        # e.status and e.body, never str(e): the daemon's code is only in the
+        # body (, _is_unknown_goal_field), and only its parsed "error"
+        # field decides; the body is always Response.error's JSON object.
+        if getattr(e, "status", None) == 409:
+            try:
+                parsed = json.loads(getattr(e, "body", None) or "")
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+            if (isinstance(parsed, dict)
+                    and parsed.get("error") == "field_precondition_failed"):
+                out["status_changed"] = True
+                out["scanned_status"] = scanned_status
+                if parsed.get("detail"):
+                    out["detail"] = str(parsed["detail"])[:400]
+        return out
+    try:
+        echo = json.loads(raw or "{}").get("precondition")
+    except (json.JSONDecodeError, AttributeError):
+        echo = None
+    if not (isinstance(echo, dict) and echo.get("checked") is True
+            and echo.get("sha256") == expect):
+        print(f"[stranded-claim-sweep] PRECONDITION-UNCONFIRMED {goal_id}: "
+              f"status written without the daemon confirming it compared the "
+              f"scanned status {scanned_status!r} (a daemon that predates the "
+              f"field precondition ignores it, guard-5505), so a goal closed "
+              f"after the scan may have been reopened.", file=sys.stderr)
+        return {"ok": True, "step": "flipped-pending",
+                "precondition_unconfirmed": True}
     return {"ok": True, "step": "flipped-pending"}
 
 
@@ -2379,6 +2467,12 @@ def main() -> int:
         "stranded": [],
         "kept": 0,
         "released": 0,
+        # status_changed_after_scan (): goals whose status was no
+        #   longer the one the scan read when the sweep acted (they closed, or
+        #   someone else moved them, in between), so nothing went back to the
+        #   pool. Counted apart from kept and released, and always published,
+        #   so 0 reads as "none happened" rather than "not counted".
+        "status_changed_after_scan": 0,
         "skipped_bg": 0,
         "skipped_foreign_sid": 0,
         "possible_displacement": 0,
@@ -2931,7 +3025,7 @@ def main() -> int:
             # output even if the release dies mid-write.
             print(f"[stranded-claim-sweep] RELEASING "
                   f"{json.dumps(record, ensure_ascii=False)}", file=sys.stderr)
-            rel = _release_goal(goal_id, source)
+            rel = _release_goal(goal_id, source, entry.get("status"))
             record["release_result"] = rel
             if rel.get("ok"):
                 clear = _clear_team_in_flight(agent, goal_id)
@@ -2948,6 +3042,17 @@ def main() -> int:
                           file=sys.stderr)
                 summary["released"] += 1
                 record["verdict"] = "released"
+            elif rel.get("status_changed"):
+                # : the status changed after the scan (the goal
+                # closed, or someone else moved it), so the release did not
+                # return it to the pool. No team-state clear and no announce;
+                # and it is not kept for a retry, since the goal no longer
+                # matches the scan.
+                print(f"[stranded-claim-sweep] STATUS-CHANGED-AFTER-SCAN "
+                      f"{goal_id}: {rel.get('detail') or rel.get('error')}",
+                      file=sys.stderr)
+                summary["status_changed_after_scan"] += 1
+                record["verdict"] = "status-changed-after-scan"
             else:
                 summary["kept"] += 1
                 record["verdict"] = "release-failed"
@@ -3099,7 +3204,7 @@ def main() -> int:
             # Observability () — same rationale as the claimed path.
             print(f"[stranded-claim-sweep] FLIPPING "
                   f"{json.dumps(record, ensure_ascii=False)}", file=sys.stderr)
-            res = _flip_pending_no_claim(goal_id, source)
+            res = _flip_pending_no_claim(goal_id, source, entry.get("status"))
             record["flip_result"] = res
             if res.get("ok"):
                 # guard-1610 — same obligation, weaker pairing. The claim
@@ -3115,6 +3220,14 @@ def main() -> int:
                           f"(guard-1610).", file=sys.stderr)
                 summary["released"] += 1
                 record["verdict"] = "released"
+            elif res.get("status_changed"):
+                #  — same as the claimed path: the status changed
+                # after the scan, so nothing is announced and nothing is kept.
+                print(f"[stranded-claim-sweep] STATUS-CHANGED-AFTER-SCAN "
+                      f"{goal_id}: {res.get('detail') or res.get('error')}",
+                      file=sys.stderr)
+                summary["status_changed_after_scan"] += 1
+                record["verdict"] = "status-changed-after-scan"
             else:
                 summary["kept"] += 1
                 record["verdict"] = "release-failed"

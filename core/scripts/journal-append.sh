@@ -25,8 +25,9 @@
 # Optional:
 #   --summary        One-line summary; falls through to GOAL_ID if absent
 #   --session        Session number for the journal index merge/add. If
-#                    absent, reads active_context.session_id from working
-#                    memory (same source iteration-close.sh used inline).
+#                    absent, merges into the newest index record dated today
+#                    (journal-read.sh --date), or lets journal-add.sh allocate
+#                    the next session when none exists ().
 #   --retrieval-influence
 #                    One-line articulation of how the retrieval snapshot
 #                    influenced execution (G10 / R12 — closes the "Retrieval
@@ -234,28 +235,28 @@ for k in sorted(candidates & keys):
     fi
 fi
 
-# Resolve session_num if not supplied. session_id is seeded into
-# active_context by the orchestrator (aspirations/SKILL.md Phase -1
-# initialization). Reading the wrong slot silently fell back to session-1
-# every iteration, which corrupted the journal index — preserved comment
-# from the iteration-close.sh extraction so the lesson stays attached.
+# Resolve session_num if not supplied: the newest index record DATED TODAY ().
+# The old lookup read active_context.session_id, a key no production code writes and
+# which wm-read.sh emits as YAML besides, so every close fell back to session 1 and
+# ~48k goal ids piled into the oldest records. No record for today leaves SESSION_NUM
+# empty, and the add below lets journal-add.sh allocate the next session number.
 if [[ -z "$SESSION_NUM" ]]; then
-    SESSION_NUM="$(bash "$CORE_ROOT/scripts/wm-read.sh" active_context | python3 -c '
+    SESSION_NUM="$(bash "$CORE_ROOT/scripts/journal-read.sh" --date "$day" 2>/dev/null | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
-    sid = data.get("session_id", "") if isinstance(data, dict) else ""
-    print(sid.replace("session-", "") if sid else "1")
+    nums = [r["session"] for r in data if isinstance(r, dict) and isinstance(r.get("session"), int)]
+    print(max(nums) if nums else "")
 except Exception:
-    print("1")
-' || { echo "[journal-append] WARN: active_context read/parse failed — journal index defaulting to session 1" >&2; echo "1"; })"
+    print("")
+')" || SESSION_NUM=""
 fi
 
 #  — journal-add refuses a session below 1 with a 400, which the swallow below used to hide: the index
-# record was lost while this wrapper printed "ok". Today only an explicit --session can name one (the lookup above
-# lands on 1 in every other case, ), so a 0 or a non-number is the caller's. The first session of a world
-# is 1, so index under it, and say how to name another.
-if ! [[ "$SESSION_NUM" =~ ^[1-9][0-9]*$ ]]; then
+# record was lost while this wrapper printed "ok". Only an explicit --session can now name a bad one (an empty value
+# means "allocate" and is valid), so a 0 or a non-number is the caller's. The first session of a world is 1, so
+# index under it, and say how to name another.
+if [[ -n "$SESSION_NUM" ]] && ! [[ "$SESSION_NUM" =~ ^[1-9][0-9]*$ ]]; then
     echo "[journal-append] WARN: session '$SESSION_NUM' is not a positive integer — indexing under session 1 (the first session of a world); pass --session <N> to name another" >&2
     SESSION_NUM=1
 fi
@@ -263,10 +264,16 @@ fi
 # Journal index update (merge into today's session or create new entry).
 # Try merge first; if no entry exists, add a new one. A failed add is REPORTED on
 # stderr but the iteration MUST continue — fail-open is mandatory.
-if ! echo "{\"goals_completed\":[\"$GOAL_ID\"]}" | bash "$CORE_ROOT/scripts/journal-merge.sh" "$SESSION_NUM" >/dev/null 2>&1; then
-    _ja_add_err="$(echo "{\"session\":$SESSION_NUM,\"date\":\"$day\",\"journal_file\":\"$AGENT_NAME/journal/$year/$month/$day.md\"}" | \
+_ja_merged=0
+if [[ -n "$SESSION_NUM" ]] && echo "{\"goals_completed\":[\"$GOAL_ID\"]}" | bash "$CORE_ROOT/scripts/journal-merge.sh" "$SESSION_NUM" >/dev/null 2>&1; then
+    _ja_merged=1
+fi
+if [[ "$_ja_merged" != 1 ]]; then
+    _ja_sess_field=""
+    [[ -n "$SESSION_NUM" ]] && _ja_sess_field="\"session\":$SESSION_NUM,"
+    _ja_add_err="$(echo "{${_ja_sess_field}\"date\":\"$day\",\"goals_completed\":[\"$GOAL_ID\"],\"journal_file\":\"$AGENT_NAME/journal/$year/$month/$day.md\"}" | \
         bash "$CORE_ROOT/scripts/journal-add.sh" 2>&1 >/dev/null)" || \
-        echo "[journal-append] WARN: journal index add failed for session $SESSION_NUM: $(printf '%s' "$_ja_add_err" | head -c 300)" >&2
+        echo "[journal-append] WARN: journal index add failed for session ${SESSION_NUM:-<auto>}: $(printf '%s' "$_ja_add_err" | head -c 300)" >&2
 fi
 
 echo "[journal-append] ok: goal=$GOAL_ID outcome=$OUTCOME session=$SESSION_NUM file=$AGENT_NAME/journal/$year/$month/$day.md"

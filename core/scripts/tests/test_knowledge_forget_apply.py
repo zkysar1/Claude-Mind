@@ -45,7 +45,10 @@ export_mod = _load("knowledge_export_forget_tests", "knowledge-export.py")
 
 SECRET = "handle-secret-for-tests"
 ENV_ID = "env-under-test"
-TODAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+# The date is read when a test RUNS, like the code under test stamps it. A module constant is fixed at
+# import, so a run that imports before 00:00 UTC and executes after it disagrees with itself ().
+def _today():
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 WIDGETS = "---\ntopic: Acme widgets\nlast_updated: 2026-01-01\n---\n\n# Acme widgets\n\nWidgets are blue.\n"
 GEARS = "---\ntopic: Acme gears\n---\n\nGears are round.\n"
@@ -156,7 +159,7 @@ def test_forget_hides_the_node_keeps_one_retained_copy_and_blanks_the_file(world
     assert "acme-widgets" not in _keys(world), "the export, and so the member, no longer lists it"
     assert "acme-widgets" not in _index(world)["nodes"]
     blank = _page(world, "acme/acme-widgets.md").read_text(encoding="utf-8")
-    assert blank == f"---\ntopic: forgotten\n---\n\nForgotten by the member on {TODAY}.\n"
+    assert blank == f"---\ntopic: forgotten\n---\n\nForgotten by the member on {_today()}.\n"
     records = list(knowledge_retention.list_records(retention))
     assert len(records) == 1
     _path, record = records[0]
@@ -199,7 +202,7 @@ def test_forget_takes_the_entry_out_of_its_parent_and_an_emptied_parent_becomes_
     _forget(retention, "acme-gears")
     parent = _index(world)["nodes"]["acme"]
     assert (parent["children"], parent["child_count"], parent["node_type"]) == ([], 0, "leaf")
-    assert _index(world)["last_updated"] == TODAY
+    assert _index(world)["last_updated"] == _today()
 
 
 def test_a_node_without_a_parent_is_forgotten_without_touching_any_other_entry(world, retention):
@@ -390,7 +393,7 @@ def test_undo_puts_the_page_back_byte_for_byte_and_the_entry_back_in_its_slot(wo
     assert nodes["acme"]["children"] == ["acme-widgets", "acme-gears"], "the slot it left"
     assert (nodes["acme"]["child_count"], nodes["acme"]["node_type"]) == (2, "interior")
     restored = dict(nodes["acme-widgets"])
-    assert restored.pop("last_updated") == TODAY
+    assert restored.pop("last_updated") == _today()
     assert restored == {k: v for k, v in before["acme-widgets"].items() if k != "last_updated"}
     assert "acme-widgets" in _keys(world)
 

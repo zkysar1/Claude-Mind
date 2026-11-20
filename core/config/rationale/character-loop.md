@@ -557,6 +557,58 @@ the gate would answer "Do NOT re-invoke": two framework voices contradicting eac
 one moment the loop must re-enter. If a fourth loop orchestrator needs the same entry, make it
 a property the skill declares instead of adding a fifth name.
 
+## Why the loop reads agent-state and the hook cancels the wake-up
+
+The failure: on the served harness every refused turn end leaves a 600 s sentinel wake-up held on
+the session (the stop hook prints it with each refusal; a stalled veto arms one too). It clears
+only by firing or by a cancel. The one cancel on a character's stop path was graceful-stop D7.05, a
+prose step nothing checks and that a stop which outruns the served grace never reaches. The held
+sentinel then fires after the stop, on an idle beat inside the grace or after the process restarts
+and reopens the same session, and resolves to `Skill('character-loop')`. The loop used to read only
+`stop-requested` and `stop-loop`, and a finished stop has deleted both (D3, D6), so
+character-next.sh found nothing against handing out goals and a stopped character ran them: spending
+the member's budget and acting in the world. `agent-state`, which reads `IDLE`, was read by no one on
+this loop. The chain was read in code by the owner seat on 2026-11-17 (g-374-2371), not observed
+live; the same class as rb-10388, a stop undone by wake-ups that enter a loop whose start gate does
+not read the stop.
+
+The gate reads `agent-state` because it is the durable record of "am I supposed to be running", the
+question the fleet loop's Phase -1.5 already answers from it. A signal the stop deletes cannot answer
+it after the stop (rb-7328: branch on the record that survives, not on a signal a later step
+removes). The record has two writers on this path, `/start` (`IDLE` to `RUNNING`, before the hand-off
+marker names `Skill(character-loop)`, so a started Mind is never idle) and the stop (`RUNNING` to
+`IDLE` at D1); the recovery and vessel writers only demote. It is a script that decides, at the point
+the loop starts (rb-11596), so nothing depends on the model remembering a sentence.
+
+The order is stop, then idle, then goals. A signal raised while the state already reads `IDLE` is a
+graceful stop interrupted after D1, which sets `IDLE` before D2 sets `stop-loop`. Answering `idle`
+there would cancel the wake-up and strand D3 to D7, while `stop` lets `Skill(aspirations-graceful-stop)`
+finish them. The state is read again after the wait because the wait runs up to 500 s and a whole
+stop fits inside it: a first read taken before the sleep would hand out a goal to a Mind that was
+stopped during it.
+
+An unreadable state file is an `error`, not `idle`. `idle` cancels the wake-up and ends the turn, so
+on a live Mind a failed read would end its loop; a failed read says nothing about the Mind. Only an
+absent file is a fact (`UNINITIALIZED`, the reading `session-state-get.sh` gives), and every other
+failure takes the error path, one call a minute, as any other fault in the call does.
+
+The residual is named, not closed. A stop that died before D1 leaves `agent-state` at `RUNNING`.
+While its signed `stop-requested` stands the loop answers `stop`; once a restart retires an expired
+signed stop, nothing on disk distinguishes that Mind from a live one. Closing it takes a record
+`/stop` writes before it can fail, which is a change to `/stop`.
+
+The hook cancels as well because the skill's `idle` row is a step the model has to run, the same kind
+of step as D7.05, and nothing checks it. The stop hook is the one process that knows, at the last
+moment before the prompt, that this Mind's turn ends stopped, and it already prints the same cancel
+for a closed worker Body, so the cancel is made where it is known rather than asked of the model
+(rb-9726: one JSON document on stdout). The two layers fail separately: the hook removes the cause,
+and the `idle` row refuses the entry when a wake-up fires anyway (a harness that ignores the key,
+a hook that did not run, a wake-up armed after the last exit). Only the three stopped exits
+(`no-runner`, `not-running`, `stop-loop`) cancel, because every other ALLOW exit means the Mind is
+still running and a cancel there would take the net from a live loop. Only a game-character profile
+cancels: a fleet Mind's exits print nothing, as they did, and extending the cancel to them is a
+separate change.
+
 ## What the fleet loop does that this loop does not
 
 A new orchestrator silently misses every protection keyed on a phase it never runs (rb-6947),
@@ -580,6 +632,11 @@ The fleet has the same gap with a queue of time-gated goals, so one goal owns bo
 - rb-6947 — sweep every loop protection when a new orchestrator appears
 - rb-11496 — zakcode delivers the SessionStart(compact) banner
 - rb-11349 — the deadman wake-up is the re-entry path on the served harness
+- rb-10388 — a stop undone by wake-ups entering a loop whose start gate does not read it
+- rb-7328, rb-11596 — branch on the durable state record, in a script, at the point the loop starts
+- rb-9726 — a hook's wakeup cancel is one JSON document on stdout
+- `.claude/skills/aspirations-graceful-stop/SKILL.md` D3, D6, D7.05 — what the stop deletes and cancels
+- `.claude/skills/aspirations/SKILL.md` Phase -1.5 — the fleet loop's state gate
 - guard-6649, guard-4540 — interruptible-sleep's debounce and signal consumption
 - guard-3626, guard-4876 — update-goal replaces the field it writes
 - rb-13052 — naming the tool, the exact path and "once" yields the aspire

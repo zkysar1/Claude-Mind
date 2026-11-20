@@ -222,7 +222,10 @@ while [ $# -gt 0 ]; do
     --dry-run)     DRY_RUN=1; shift;;
     --strict)      STRICT=1; shift;;
     -h|--help)     usage; exit 0;;
-    *)             echo "[iteration-push] unknown arg: $1" >&2; shift;;
+    # REFUSE, never warn-and-continue (): the default action is fetch + merge + PUSH to the shared
+    # branch, so one mistyped flag (a worker's --no-push, say) would silently publish. A usage error exits 2
+    # BEFORE any fetch, merge or push; the fail-soft contract (always rc 0) covers run failures, not a bad call.
+    *)             echo "[iteration-push] unknown option '$1' — refusing: no fetch, merge or push was run. Accepted: --repo --branch --min-commits --max-age-min --fetch-interval-min --no-fetch --no-push --ff-only --push-worker-ref --worker-ref-agent --worker-ref-sid --dry-run --strict -h/--help" >&2; exit 2;;
   esac
 done
 # --ff-only never pushes: the tree-lock gate below would otherwise publish a carrier

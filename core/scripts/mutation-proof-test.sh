@@ -63,7 +63,9 @@ HOW BROAD WAS THE SABOTAGE — `sabotage_sites` + `sabotage_sites_basis`.
   PASS (the proof is real, just for a smaller proposition) and the reason
   carries a CAVEAT whenever sites > 1. basis says WHAT was counted:
   "occurrences" (--sabotage-old) | "changed-lines" (--sabotage-sed, the only
-  mode-independent measure) | "unmeasured" (sabotage never applied; sites null).
+  mode-independent measure: per diff hunk the larger of removed and added
+  lines, so a replacement, an insertion and a deletion of one line each read 1)
+  | "unmeasured" (sabotage never applied; sites null).
   To prove ANCHORING, narrow to one site: --sabotage-sed '0,/re/s//new/'.
   Mirror of guard-1629, which covers sabotage landing at the WRONG site.
 
@@ -443,17 +445,21 @@ print(n)
 else
   sed -i "$SAB_SED" "$TARGET" || { emit "FAIL" "sabotage-sed command failed"; exit 1; }
   # --sabotage-sed runs an arbitrary sed program, so an occurrence count is not
-  # knowable; changed LINES of the original is the mode-independent breadth
-  # measure. Named separately (never let one measure masquerade as another —
-  # same posture as red_tests' null-vs-[]): occurrences counts two hits on one
-  # line as 2, changed-lines counts them as 1, and understating breadth is the
-  # unsafe direction.
+  # knowable; changed LINES is the mode-independent breadth measure: per diff
+  # hunk, the larger of the removed and the added line counts, so a replaced line
+  # is 1, an inserted line is 1 and a deleted line is 1 (counting removed lines
+  # only read an insertion-only mutant as 0 sites, ). Named separately
+  # (never let one measure masquerade as another — same posture as red_tests'
+  # null-vs-[]): occurrences counts two hits on one line as 2, changed-lines
+  # counts them as 1, and understating breadth is the unsafe direction.
   SAB_SITES="$(A="$BACKUP" B="$TARGET" $PY -c '
 import os, difflib
 a = open(os.environ["A"], encoding="utf-8").read().splitlines()
 b = open(os.environ["B"], encoding="utf-8").read().splitlines()
-print(sum(1 for l in difflib.unified_diff(a, b, n=0)
-          if l.startswith("-") and not l.startswith("---")))
+sm = difflib.SequenceMatcher(None, a, b)
+print(sum(max(i2 - i1, j2 - j1)
+          for group in sm.get_grouped_opcodes(0)
+          for tag, i1, i2, j1, j2 in group if tag != "equal"))
 ' 2>/dev/null || echo null)"
   # Apply this block's own invariant to its own failure path: if the breadth
   # probe itself failed, sites is null, and naming a basis for a measurement

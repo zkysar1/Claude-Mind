@@ -78,10 +78,18 @@ tr -d '\r' < "$CANONICAL" > "$canon_norm"
 
 for spec in "${MIRRORS[@]}"; do
     case "$spec" in
-        *:*) repo_root="${spec%%:*}"; rel="${spec#*:}" ;;
+        # LAST colon: a drive-letter repo root (C:/...) carries a colon of its own, and the first-colon
+        # split read it as the root "C", took the sibling-absent branch and passed with checked=0.
+        *:*) repo_root="${spec%:*}"; rel="${spec##*:}" ;;
         *)   echo "vocab-sync-guard: FAIL — malformed --mirror '$spec' (want <repo-root>:<relpath>)" >&2
              exit 2 ;;
     esac
+    # A relpath is relative and non-empty; "C:/dir" with no relpath would otherwise split into root "C", rel "/dir".
+    case "$rel" in
+        ""|/*|\\*) echo "vocab-sync-guard: FAIL — malformed --mirror '$spec' (relpath '$rel' must be a non-empty relative path after the last colon)" >&2
+                   exit 2 ;;
+    esac
+    [ -n "$repo_root" ] || { echo "vocab-sync-guard: FAIL — malformed --mirror '$spec' (empty repo root)" >&2; exit 2; }
 
     if [ ! -d "$repo_root" ]; then
         # LOUD skip. Silence here is what lets a permanently-unrun guard look

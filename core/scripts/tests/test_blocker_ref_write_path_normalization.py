@@ -295,3 +295,11 @@ def test_update_goal_wrapper_is_still_daemon_only():
         "a Python CLI fallback reappeared "
         "(see .claude/rules/no-python-cli-fallback.md)"
     )
+
+
+def test_first_created_at_is_a_promoted_key_and_survives_validate():
+    """: a renewal carries the hold's first declaration time; validate()
+    must keep it (it is read by deploy-hold-check.sh hold_ref()), not refuse it."""
+    out = _ok({"type": "resource", "external_id": "x", "first_created_at": "2026-11-17T17:16:36"})
+    assert out["first_created_at"] == "2026-11-17T17:16:36"
+    assert "first_created_at" in BLOCKER_REF_OPTIONAL_KEYS

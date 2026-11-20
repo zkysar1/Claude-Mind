@@ -53,14 +53,23 @@ def build_reason(patterns) -> str:
         "MECHANISM: Gradle's TestSelectionMatcher$TestPattern picks the "
         "selector from the pattern's FIRST CHARACTER only. An uppercase first "
         "character selects SimpleClassNameSelector, so a package-qualified "
-        "name parses as class=<first segment>, method=<next segment> and "
+        "name parses as class=<first segment>, method=<the rest> and "
         "resolves to nothing. The run then goes green having executed no "
         "tests, which reads exactly like a pass.\n"
     ).format(", ".join("'{}'".format(p) for p in patterns))
 
     body = []
     for pattern in patterns:
-        simple, wildcard, method = suggest_forms(pattern)
+        forms = suggest_forms(pattern)
+        if len(forms) == 1:
+            body.append(
+                "\nFor '{}' use:\n"
+                "  --tests '{}'  (wildcard-prefixed, read as a qualified name)".format(
+                    pattern, forms[0]
+                )
+            )
+            continue
+        simple, wildcard, method = forms
         body.append(
             "\nFor '{}' use any of:\n"
             "  --tests '{}'              (bare simple class name)\n"

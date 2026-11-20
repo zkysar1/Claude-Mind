@@ -66,8 +66,14 @@ SECRET = "handle-secret-for-tests"
 ENV_ID = "env-under-test"
 NOW = knowledge_retention.now_utc()
 LATER = NOW + datetime.timedelta(days=31)
-TODAY = NOW.date().isoformat()
-TOMBSTONE = f"Forgotten by the member on {TODAY}."
+# The date is read when a test RUNS, like the code under test stamps it. A module constant is fixed at
+# import, so a run that imports before 00:00 UTC and executes after it disagrees with itself ().
+def _today():
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
+def _tombstone():
+    return f"Forgotten by the member on {_today()}."
 
 NODE_KEY = "acme-widgets"
 NODE_TEXT = "BLUE-WIDGET-NODE-TEXT: widgets are blue."
@@ -515,7 +521,7 @@ def test_a_forgotten_hypothesis_is_reduced_to_its_identity_and_lifecycle(world, 
     assert _holders(env, base64.b64encode(statement)), "positive control: the retained record holds the statement"
     # What the forget left in the world: the statement blank, the supporting text not.
     kept = _stored(world, A)
-    assert (kept["claim"], kept["title"]) == (TOMBSTONE, TOMBSTONE)
+    assert (kept["claim"], kept["title"]) == (_tombstone(), _tombstone())
     assert RATIONALE in kept["rationale"] and POSITION in kept["position"]
 
     out = _sweep(env, retention)
@@ -523,7 +529,7 @@ def test_a_forgotten_hypothesis_is_reduced_to_its_identity_and_lifecycle(world, 
     assert (out["erased"], out["failed"], out["pending"], out["world_changed"]) == (1, 0, 0, 1)
     now = _stored(world, A)
     for name in ("claim", "title", "position", "rationale", "outcome_detail", "note_zh"):
-        assert now[name] == TOMBSTONE, name
+        assert now[name] == _tombstone(), name
     assert now["premortem"] == {}, "a nested value that held prose is emptied to its own type"
     # Identity, lifecycle, markers and everything that is not prose are untouched.
     for name in ("id", "slug", "stage", "horizon", "type", "category", "confidence", "formed_date",
@@ -564,7 +570,7 @@ def test_a_forgotten_one_word_claim_is_still_blanked(world, daemon, env, retenti
 
     assert _sweep(env, retention)["erased"] == 1
 
-    assert _stored(world, A)["claim"] == TOMBSTONE
+    assert _stored(world, A)["claim"] == _tombstone()
 
 
 def test_a_marker_whose_text_was_never_blanked_is_finished_with_no_retained_record(world, daemon, env, retention):
@@ -582,7 +588,7 @@ def test_a_marker_whose_text_was_never_blanked_is_finished_with_no_retained_reco
     assert (out["erased"], out["failed"], out["world_changed"]) == (0, 0, 1)
     assert [e["action"] for e in out["entries"]] == ["blanked"]
     now = _stored(world, A)
-    assert (now["claim"], now["title"], now["rationale"]) == (TOMBSTONE, TOMBSTONE, TOMBSTONE)
+    assert (now["claim"], now["title"], now["rationale"]) == (_tombstone(), _tombstone(), _tombstone())
     assert _stored(world, B) == before_b
     assert not (env / knowledge_erase.RECEIPTS).exists(), "nothing was deleted, so there is no receipt"
     assert _sweep(env, retention)["entries"] == [], "a second pass has nothing left to do"
@@ -616,7 +622,7 @@ def test_a_marker_stamp_that_does_not_read_counts_as_a_closed_window_when_nothin
 
     assert (out["erased"], out["failed"], out["world_changed"]) == (0, 0, 1)
     assert [e["action"] for e in out["entries"]] == ["blanked"]
-    assert _stored(world, A)["rationale"] == TOMBSTONE
+    assert _stored(world, A)["rationale"] == _tombstone()
 
 
 def test_a_writer_that_reports_a_write_it_did_not_make_keeps_the_retained_record(
@@ -635,7 +641,7 @@ def test_a_writer_that_reports_a_write_it_did_not_make_keeps_the_retained_record
     assert _stored(world, A)["rationale"] == RATIONALE, "positive control: nothing was written"
     monkeypatch.setattr(apply_mod, "_write_hypothesis_field", real)
     assert _sweep(env, retention)["erased"] == 1, "the next pass, with a writer that writes, finishes it"
-    assert _stored(world, A)["rationale"] == TOMBSTONE
+    assert _stored(world, A)["rationale"] == _tombstone()
 
 
 def test_a_hypothesis_that_is_still_shown_is_never_blanked(world, daemon, env, retention):
@@ -665,10 +671,10 @@ def test_a_blank_the_writer_does_not_land_keeps_the_retained_record(world, daemo
     assert (out["erased"], out["failed"]) == (0, 1)
     assert out["entries"][0]["detail"] == "blank_failed"
     assert _record_file(retention, "hypothesis", A).exists()
-    assert _stored(world, A)["position"] == TOMBSTONE, "every field was tried, not just up to the failure"
+    assert _stored(world, A)["position"] == _tombstone(), "every field was tried, not just up to the failure"
     setattr(daemon, how, set())
     assert _sweep(env, retention)["erased"] == 1
-    assert _stored(world, A)["rationale"] == TOMBSTONE
+    assert _stored(world, A)["rationale"] == _tombstone()
 
 
 def test_a_record_that_exists_only_in_the_archive_file_is_blanked_through_the_writer(
@@ -681,7 +687,7 @@ def test_a_record_that_exists_only_in_the_archive_file_is_blanked_through_the_wr
     out = _sweep(env, retention)
 
     assert (out["erased"], out["failed"], out["pending"]) == (1, 0, 0)
-    assert _stored(world, A, "pipeline-archive.jsonl")["rationale"] == TOMBSTONE
+    assert _stored(world, A, "pipeline-archive.jsonl")["rationale"] == _tombstone()
     assert not _holders(world, RATIONALE.encode("utf-8"), skip=".history")
 
 
@@ -714,7 +720,7 @@ def test_a_copy_in_the_archive_file_beside_a_live_copy_is_reported_as_residue(wo
     assert (out["erased"], out["failed"], out["pending"]) == (1, 0, 1)
     pending = [e for e in out["entries"] if e["action"] == "pending"]
     assert len(pending) == 1 and "cannot reach" in pending[0]["detail"]
-    assert _stored(world, A)["rationale"] == TOMBSTONE
+    assert _stored(world, A)["rationale"] == _tombstone()
     assert _stored(world, A, "pipeline-archive.jsonl")["rationale"] == RATIONALE, "the residue is real"
 
 
@@ -727,7 +733,7 @@ def test_a_field_name_the_writer_refuses_is_residue_not_a_retry_forever(world, d
     out = _sweep(env, retention)
 
     assert (out["erased"], out["failed"], out["pending"]) == (1, 0, 1)
-    assert _stored(world, A)["rationale"] == TOMBSTONE
+    assert _stored(world, A)["rationale"] == _tombstone()
     assert _stored(world, A)["a.b"].startswith("DOTTED-A"), "named residue: the writer takes no dotted name"
 
 
@@ -739,8 +745,8 @@ def test_the_applier_writes_an_emptied_container_and_reads_it_back_as_the_same_t
 
     now = _stored(world, A)
     assert now["premortem"] == {} and now["tags"] == [] and now["lesson"] is None
-    assert apply_mod._write_hypothesis_field(A, "rationale", TOMBSTONE) is True
-    assert _stored(world, A)["rationale"] == TOMBSTONE
+    assert apply_mod._write_hypothesis_field(A, "rationale", _tombstone()) is True
+    assert _stored(world, A)["rationale"] == _tombstone()
 
 
 # --- blank_plan, the shape rule -------------------------------------------------------
@@ -811,7 +817,7 @@ def test_a_forgotten_guardrail_is_erased_once_its_window_is_over(world, daemon, 
 
     assert (out["erased"], out["failed"], out["pending"], out["world_changed"]) == (1, 0, 0, 1)
     kept = _stored(world, G, GUARDS)
-    assert (kept["rule"], kept["title"], kept["action_hint"], kept["trigger_condition"]) == (TOMBSTONE,) * 4
+    assert (kept["rule"], kept["title"], kept["action_hint"], kept["trigger_condition"]) == (_tombstone(),) * 4
     for name in ("id", "category", "status", "created", "retirement_reason", "retirement_date",
                  "severity", "source", "tags", "when_to_use"):
         assert kept[name] == retired[name], f"{name} is identity or lifecycle and stays"
@@ -936,7 +942,7 @@ def test_a_restored_guardrail_that_is_forgotten_again_takes_every_earlier_copy_w
 
     assert (out["erased"], out["failed"], out["pending"]) == (1, 0, 0), "the undone record is not a live one"
     for item in (G, again["id"]):
-        assert _stored(world, item, GUARDS)["rule"] == TOMBSTONE, item
+        assert _stored(world, item, GUARDS)["rule"] == _tombstone(), item
     assert _holders(world, RULE.encode("utf-8"), skip=".history") == []
     assert [i for i, f in daemon.sets if f == "rule"] == [G, again["id"]], \
         "the earlier copy is blanked before the record whose tag names it"
@@ -953,7 +959,7 @@ def test_a_corrected_guardrail_that_is_then_forgotten_takes_the_wording_it_repla
 
     assert (out["erased"], out["failed"], out["pending"]) == (1, 0, 0)
     for item in (G, successor):
-        assert _stored(world, item, GUARDS)["rule"] == TOMBSTONE, item
+        assert _stored(world, item, GUARDS)["rule"] == _tombstone(), item
     assert _stored(world, G, GUARDS)["retirement_reason"] == apply_mod._SUPERSEDED_REASON.format(new_id=successor), \
         "the framework's sentence holds no text, and is the link a later pass would walk"
     for text in (RULE, CORRECTED_RULE):
@@ -961,7 +967,7 @@ def test_a_corrected_guardrail_that_is_then_forgotten_takes_the_wording_it_repla
 
 
 def test_a_tag_that_names_a_record_which_does_not_agree_blanks_nothing_there(world, daemon, env, retention):
-    forgotten_elsewhere = f"Forgotten by the member on {TODAY}."
+    forgotten_elsewhere = f"Forgotten by the member on {_today()}."
     others = [
         _guard("guard-4", rule="RULE-K: retired by something else", status="retired",
                retirement_reason="duplicate of guard-9", title="K title"),
@@ -985,14 +991,14 @@ def test_a_tag_that_names_a_record_which_does_not_agree_blanks_nothing_there(wor
     out = _sweep(env, retention)
 
     assert (out["erased"], out["failed"]) == (1, 0)
-    assert _stored(world, G, GUARDS)["rule"] == TOMBSTONE
+    assert _stored(world, G, GUARDS)["rule"] == _tombstone()
     for item_id, before in untouched.items():
         assert _stored(world, item_id, GUARDS) == before, f"{item_id} does not agree it was replaced or restored"
 
 
 def test_a_lineage_longer_than_the_walk_allows_is_a_failure_and_blanks_nothing(world, daemon, env, retention):
     chain = [_guard(f"guard-{n}", rule=f"RULE-{n}: one link of a long chain",
-                    **({"status": "retired", "retirement_reason": f"Forgotten by the member on {TODAY}."}
+                    **({"status": "retired", "retirement_reason": f"Forgotten by the member on {_today()}."}
                        if n < 141 else {}),
                     tags=[f"restores:guard-{n - 1}"] if n > 101 else ["paint"])
              for n in range(101, 142)]
@@ -1019,7 +1025,7 @@ def test_a_field_that_fails_keeps_the_retained_record_and_the_next_pass_finishes
     assert [(e["kind"], e["action"], e["detail"]) for e in first["entries"]] == [
         ("guardrail", "failed", "blank_failed")]
     half = _stored(world, G, GUARDS)
-    assert half["rule"] == TOMBSTONE and half["title"] == "Paint green", \
+    assert half["rule"] == _tombstone() and half["title"] == "Paint green", \
         "the rule goes first, and the field that failed still holds its text"
     assert _record_file(retention, "guardrail", G).exists()
 
@@ -1027,7 +1033,7 @@ def test_a_field_that_fails_keeps_the_retained_record_and_the_next_pass_finishes
     second = _sweep(env, retention)
 
     assert (second["erased"], second["failed"], second["world_changed"]) == (1, 0, 1)
-    assert _stored(world, G, GUARDS)["title"] == TOMBSTONE
+    assert _stored(world, G, GUARDS)["title"] == _tombstone()
 
 
 def test_a_failed_earlier_copy_leaves_the_record_that_names_it_untouched(world, daemon, env, retention):
@@ -1074,7 +1080,7 @@ def test_a_writer_that_reports_a_guardrail_write_it_did_not_make_keeps_the_retai
     assert RULE in _stored(world, G, GUARDS)["rule"], "positive control: nothing was written"
     monkeypatch.setattr(apply_mod, "_write_guardrail_field", real)
     assert _sweep(env, retention)["erased"] == 1, "the next pass, with a writer that writes, finishes it"
-    assert _stored(world, G, GUARDS)["rule"] == TOMBSTONE
+    assert _stored(world, G, GUARDS)["rule"] == _tombstone()
 
 
 def test_a_forgotten_one_word_rule_is_still_blanked(world, daemon, env, retention):
@@ -1089,7 +1095,7 @@ def test_a_forgotten_one_word_rule_is_still_blanked(world, daemon, env, retentio
 
     assert _sweep(env, retention)["erased"] == 1
 
-    assert _stored(world, G, GUARDS)["rule"] == TOMBSTONE
+    assert _stored(world, G, GUARDS)["rule"] == _tombstone()
 
 
 def test_a_name_the_writer_would_land_on_a_neighbour_is_never_written(world, daemon, env, retention):
@@ -1135,14 +1141,14 @@ def test_the_guardrail_writer_tells_a_refused_erase_from_a_failed_write(
     assert _forget(retention, "guardrail", G) == 0
     write = apply_mod._write_guardrail_field
 
-    assert write(G, "rule", TOMBSTONE) == "ok"
-    assert write(H, "rule", TOMBSTONE) == "failed", "an active record is not erased"
+    assert write(G, "rule", _tombstone()) == "ok"
+    assert write(H, "rule", _tombstone()) == "failed", "an active record is not erased"
     assert write(G, "created", "2099-01-01T00:00:00") == "failed", "only the statement has an erase mode"
     daemon.lie_guard = {"title"}
-    assert write(G, "title", TOMBSTONE) == "failed", "a 200 that did not land is not a write"
+    assert write(G, "title", _tombstone()) == "failed", "a 200 that did not land is not a write"
     daemon.lie_guard = set()
     monkeypatch.setattr(store_endpoints, "get_backend", _other_backend)
-    assert write(G, "rule", TOMBSTONE) == "not_local"
+    assert write(G, "rule", _tombstone()) == "not_local"
 
 
 # --- residue in the retention directory -----------------------------------------------

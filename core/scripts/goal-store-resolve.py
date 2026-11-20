@@ -52,6 +52,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580/581: never a bare "bash" argv[0]
+from _dependency_graph import norm_blocked_by  # noqa: E402  pure shared normalizer (guard-4622)
 
 STORES = ("world", "agent")
 
@@ -85,7 +86,6 @@ def decide(goal_id: str, given: str | None, holders: list[str] | None):
 def has_blocker_evidence(record: dict) -> bool:
     if str(record.get("blocker_ref") or "").strip():
         return True
-    blocked_by = record.get("blocked_by")
     # blocked_by is POLYMORPHIC in the live store: measured 2026-09-01 (zeta,
     # Linux 6.8.0-137-generic) across 2751 goals -> 160 list, 2 bare str
     # ( -> '',  -> ''). A bare-string
@@ -95,10 +95,10 @@ def has_blocker_evidence(record: dict) -> bool:
     # then steers the caller toward filing a redundant blocker. Fails closed,
     # so nothing unsafe shipped -- but the refusal reason is false. guard-5479
     # (blocked_by polymorphism) + guard-4622 (the non-adopter of a shared
-    # normalizer keeps a quietly narrower predicate).
-    if isinstance(blocked_by, str):
-        return bool(blocked_by.strip())
-    return isinstance(blocked_by, list) and len(blocked_by) > 0
+    # normalizer keeps a quietly narrower predicate): the shared normalizer is
+    # the one reader of this shape, so evidence means "at least one non-blank
+    # dependency id" here exactly as it does for every sibling consumer.
+    return bool(norm_blocked_by(record.get("blocked_by")))
 
 
 def _same_sid(a: str, b: str) -> bool:
@@ -130,7 +130,8 @@ def completed_elsewhere(record: dict | None, sid: str) -> tuple[str, dict]:
     status = str(record.get("status") or "").strip().lower()
     by = str(record.get("completed_by_sid") or "").strip()
     evidence = {"status": status or None, "completed_by_sid": by or None,
-                "completed_at": record.get("completed_at") or None}
+                "completed_at": record.get("completed_at") or None,
+                "outcome_class": record.get("outcome_class") or None}
     if status != "completed":
         return "not-completed", evidence
     if not by:

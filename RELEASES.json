@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.121",
+    "previous_version": "2.12.120",
+    "date": "2026-11-20",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Framework changes since v2.12.120: 90 framework commits in 1063 total, cut at a tested ref. Three deployment-shaped pytest legs ran 16120, 14226 and 15841 tests (control 4/4 seeded probes red on each) and read 62, 59 and 112 red; 197 of the red ids were red at v2.12.120 as well, 1 differs only by parametrisation of a load-dependent memory-census test that is green solo. The invisible-suite leg shows 4 files red at both this cut and v2.12.120. One new test that reads dev git history is skipped where that history is absent.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.120",
     "previous_version": "2.12.119",
     "date": "2026-11-19",

@@ -220,3 +220,42 @@ def decide(rows):
         reason = "all %d agent(s) quiesced on this box" % len(results)
     return {"verdict": verdict, "rc": RC[verdict], "reason": reason,
             "agents": results}
+
+
+def apply_box_busy(res, probe_rc, probe_first):
+    """Fold `box-busy.sh`'s answer into the box verdict `decide` returned. Pure ().
+
+    The per-agent signals above are REDUCER-side: agent-state, the agent-mode write order and the
+    runner claim. A worker Body writes none of them, so a box whose only Body is a worker reads
+    QUIESCED there (the `claude`-process signal only sees a Claude Code Body). The BOX question
+    has its own probe, which reads what every Body does write.
+
+    `probe_rc` is the probe's exit code (None = it could not run) and `probe_first` its first
+    output line. Only a ": NONE_SEEN" line WITH exit 1 leaves the verdict alone. ": BUSY" with
+    exit 0 is WRITING. Anything else (UNKNOWN, another exit, no output, a probe that never ran)
+    cannot rule a Body out, so a QUIESCED box becomes UNKNOWN; WRITING and UNKNOWN stay as they
+    are. Precedence WRITING > UNKNOWN > QUIESCED is the one `decide` keeps.
+    """
+    first = (probe_first or "").strip()
+    if probe_rc == 1 and ": NONE_SEEN" in first:
+        seen = "none_seen"
+    elif probe_rc == 0 and ": BUSY" in first:
+        seen = "busy"
+    else:
+        seen = "unknown"
+    verdict, reason = res["verdict"], res["reason"]
+    if seen == "busy":
+        note = "box-busy.sh: a live Body is running on this box (%s)" % first
+        verdict = WRITING
+        reason = note if res["verdict"] == QUIESCED else reason + "; " + note
+    elif seen == "unknown":
+        note = ("box-busy.sh could not rule a Body out (exit %s: %s)"
+                % (probe_rc, first or "no output"))
+        if res["verdict"] == QUIESCED:
+            verdict, reason = UNKNOWN, note
+        else:
+            reason = reason + "; " + note
+    out = dict(res)
+    out.update({"verdict": verdict, "rc": RC[verdict], "reason": reason,
+                "box_busy": {"rc": probe_rc, "first_line": first, "seen": seen}})
+    return out

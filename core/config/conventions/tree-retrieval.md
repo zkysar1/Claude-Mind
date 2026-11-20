@@ -149,6 +149,37 @@ Each tree node entry includes `match_channel` (how it was matched) and `match_sc
    at medium; evidence `audit-reports/g-379-01/real-editions-u5-20261010/`).
 5. **Concept**: query tokens matched against `.md` front-matter `entities` fields
 
+**`--category` is a match on the category STRING, not category MEMBERSHIP (g-115-11175).**
+The five strategies above and the embedding channel (cosine of the query string against each
+node's text, floor `embedding_tree_min_cosine`, 0.32 on this tree) decide which nodes join
+the matched set. Nothing consults a node's `parent`, ancestry or a category field, so
+`retrieve.sh --category <parent-key>` returns the parent (exact_key) and whatever children
+happen to share a token or sit near it semantically, and no others. The table line
+"Load all context for a category" holds for a small category and for the supplementary
+stores' literal category field; it does not hold for a tree branch.
+Measured 2026-11-20 on a fleet box (uname -r 6.8.0-142-generic), world tree of 2515 child nodes
+under 574 parents, `retrieve.py` internals run per parent with the query set to the parent's
+own key, BEFORE the 30/50 depth cap (so the cap only lowers these numbers):
+- `platform-capabilities` has 15 children, 2 reachable: `adaptive-learning-capability`
+  (token match on "capabilit") and `portable-agent-mind-architecture` (cosine 0.418).
+  `mind-birth-contract` has no token match and cosine 0.058, so it is absent at medium
+  (30 nodes) and deep (50 nodes). The live calls agree with the probe: both returned the
+  parent first and no `mind-birth-contract`.
+- Over all 574 parents, 1854 of 2515 children (73.7 percent) clear a channel and 661
+  (26.3 percent) cannot be reached by their own parent's key.
+- The same shape holds in the supplementary stores for the semantic channel (bravo,
+  2026-10-13: `npc-evaluation` returned 3 of 21 in-category guardrails and 0 of 62 in-category
+  reasoning-bank entries, a 40-entry cap in play), which is why a category read is no proof
+  that a store has nothing else under that category.
+**Shapes that DO reach a plan node:** `tree-find-node.sh --text "<the node's own topic words>"`
+(ranked `mind-birth-contract` first, 7.26), a `--category` string made of the node's own
+words (`--category 'mind birth contract' --depth deep` ranked it 9 of 50), or
+`whole_branch: true` on the parent in `_tree.yaml` when a branch must come back whole (data-gated,
+below). To enumerate a category's members, read the store (`reasoning-bank-read.sh --category`,
+`guardrails-read.sh --category`) or `_tree.yaml` children, never `retrieve.sh`.
+This is documented rather than changed: switching `--category` to membership would change the
+ranking every agent's retrieval sees, which needs its own measurement across the fleet.
+
 After matching, whole-branch inclusion runs at EVERY depth (data-gated), then
 sibling and parent inclusion run ONLY when `--depth deep` was requested. Gating
 added 2026-04-23 after a diagnostic showed sibling and parent channels

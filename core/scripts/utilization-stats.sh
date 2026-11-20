@@ -25,6 +25,8 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # --- Parse positional subcommands + flags ------------------------------------
+# shellcheck disable=SC1091
+source "$CORE_ROOT/scripts/_argv_strict.sh"
 KIND=""
 ACTION=""
 LIMIT=""
@@ -34,7 +36,8 @@ POSITIONAL=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --limit) LIMIT="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
-        -*)      shift;;
+        -h|--help) argv_strict_help "utilization-stats.sh" "{guardrails|rb|rules} {report|candidates|audit} [--limit N]" "--limit N, -h|--help";;
+        -*) argv_strict_refuse_unknown "utilization-stats.sh" "$1" "--limit N, -h|--help";;
         *)
             if [ "$POSITIONAL" = "0" ]; then
                 KIND="$1"; POSITIONAL=1

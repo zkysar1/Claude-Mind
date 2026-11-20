@@ -1035,6 +1035,20 @@ def sweep_status(repo):
     return rec
 
 
+def _off_default_measure(repo, target):
+    """(merged_into_target, behind_target) for an off-default checkout.
+
+    merged is True when EVERY commit on HEAD is already in origin/<target>;
+    behind is the HEAD..origin/<target> count, None when it cannot be read.
+    Shared by the off-default rung and the no-upstream rung of `pull_status`,
+    so the two classify a tree identically (g-115-10167).
+    """
+    rc_a, _, _ = _git(repo, "merge-base", "--is-ancestor", "HEAD",
+                      "origin/%s" % target)
+    rc_b, bm, _ = _git(repo, "rev-list", "--count", "HEAD..origin/%s" % target)
+    return rc_a == 0, (int(bm) if rc_b == 0 and bm.isdigit() else None)
+
+
 def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
                 split_names=None, switch_integration=False):
     """ACTUATE the advice this script has only ever printed ().
@@ -1114,6 +1128,22 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
     if rc_u != 0 or not upstream:
         rec["action"] = "skipped-no-upstream"
         rec["detail"] = "no upstream tracking ref"
+        # The ACTION stays `skipped-no-upstream` (nothing can be fast-forwarded),
+        # but a tree on a local-only feature branch carries the same read
+        # hazard as an off-default one with an upstream, and the hazard list is
+        # built from this flag too (). Measured 2026-11-01: 31 of 33
+        # no-upstream checkouts were off-default and absent from that list.
+        default = _default_branch(repo)
+        integ = _integration_branch(
+            repo, _split_names() if split_names is None else split_names)
+        target = integ or default
+        on_prod_branch = bool(integ) and cur == default and default != integ
+        if rc == 0 and cur and target and cur != target and not on_prod_branch:
+            rec["default_branch"] = default or None
+            rec["integration_branch"] = integ or None
+            rec["off_default_hazard"] = True
+            (rec["branch_merged_into_default"],
+             rec["behind_default"]) = _off_default_measure(repo, target)
         return rec
 
     dirty = _dirty_paths(repo)
@@ -1154,12 +1184,8 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
         # alone. Reported either way -- this mode never switches a feature
         # branch, because deciding to move someone else's checkout is not a
         # decision a per-goal precondition should be making.
-        rc_a, _, _ = _git(repo, "merge-base", "--is-ancestor", "HEAD",
-                          "origin/%s" % target)
-        rec["branch_merged_into_default"] = (rc_a == 0)
-        rc_b, bm, _ = _git(repo, "rev-list", "--count",
-                           "HEAD..origin/%s" % target)
-        rec["behind_default"] = int(bm) if rc_b == 0 and bm.isdigit() else None
+        (rec["branch_merged_into_default"],
+         rec["behind_default"]) = _off_default_measure(repo, target)
         rec["action"] = "skipped-off-default"
         rec["detail"] = (
             "on %s, not %s (%s behind origin/%s) — a read of this tree can "
@@ -1278,7 +1304,8 @@ def render_pull(records):
                           r.get("integration_branch") or "dev",
                           r["integration_hazard"]))
 
-    offd = [r for r in records if r["action"] == "skipped-off-default"]
+    offd = [r for r in records
+            if r["action"] == "skipped-off-default" or r.get("off_default_hazard")]
     if offd:
         out.append("  OFF-DEFAULT — READ HAZARD, not pulled (a grep here can "
                    "return a false negative):")

@@ -238,7 +238,7 @@ def test_the_taker_is_told_the_goal_was_completed_elsewhere():
     # The evidence is three scalars. The record carries a 19 KB outcome_note, and the shell
     # guard prints this evidence into the Body's context.
     assert evidence == {"status": "completed", "completed_by_sid": COMPLETER,
-                        "completed_at": "2026-10-16T10:24:50"}
+                        "completed_at": "2026-10-16T10:24:50", "outcome_class": None}
 
 
 def test_the_verdict_is_not_read_from_the_record_s_executed_by_sid():
@@ -297,7 +297,8 @@ def test_main_stops_the_taker_with_one_json_line_from_the_single_goal_query(monk
     assert rc == 0
     line = json.loads(out)
     assert line == {"goal": G369, "sid": TAKER_ENV, "verdict": "completed-elsewhere", "status": "completed",
-                    "completed_by_sid": COMPLETER, "completed_at": "2026-10-16T10:24:50"}
+                    "completed_by_sid": COMPLETER, "completed_at": "2026-10-16T10:24:50",
+                    "outcome_class": None}
     assert len(out) < 1000, "the outcome_note must not ride the verdict into the caller's context"
     # The per-goal query only: this runs on every worker close, and probe() reads the whole
     # aspiration (2.09 s for asp-115 against 0.04-0.31 s for this).
@@ -352,11 +353,37 @@ def test_main_picks_the_store_by_source_and_refuses_to_guess_between_two(monkeyp
     ({"blocked_by": "g-369-08"}, True),
     ({"blocked_by": "   "}, False),
     ({"blocker_ref": "", "blocked_by": []}, False),
+    ({"blocked_by": None}, False),
+    # The reading is the shared normalizer's (): a blank (empty or whitespace-only) or
+    # non-str list member is no dependency, and one real id among them is enough. The old
+    # list-length test read each of these lists as evidence; no live row carries that shape.
+    ({"blocked_by": [""]}, False),
+    ({"blocked_by": ["   "]}, False),
+    ({"blocked_by": [None, 7]}, False),
+    ({"blocked_by": ["", "g-115-1"]}, True),
     ({"defer_reason": "human_blocked: re-authorize the app"}, False),
     ({}, False),
 ])
 def test_has_blocker_evidence(rec, expected):
     assert has_blocker_evidence(rec) is expected
+
+
+def test_has_blocker_evidence_reads_blocked_by_through_the_shared_normalizer(monkeypatch):
+    """: the predicate keeps no private reading of `blocked_by`. A stand-in
+    normalizer decides the answer in BOTH directions, so a private isinstance branch
+    (what the 2026-09-01 fix added) fails whichever way the stub points."""
+    monkeypatch.setattr(_gsr, "norm_blocked_by", lambda v: ["stub-id"])
+    assert has_blocker_evidence({"blocked_by": None}) is True
+    monkeypatch.setattr(_gsr, "norm_blocked_by", lambda v: [])
+    assert has_blocker_evidence({"blocked_by": "g-326-225"}) is False
+
+
+@pytest.mark.parametrize("blocked_by,rc", [("g-326-225", 0), ("   ", 1), ([], 1)])
+def test_main_blocker_evidence_exit_code_follows_either_shape_of_blocked_by(monkeypatch, blocked_by, rc):
+    """The production call (iteration-close.sh --blocker-evidence) on the live shape: 's
+    blocked_by was the bare string 'g-326-225', and rc 1 is what refused its blocked close."""
+    _install_fake(monkeypatch, {"world": [], "agent": None}, [_row(blocked_by=blocked_by)])
+    assert _gsr.main(["goal-store-resolve.py", "--goal", G, "--source", "world", "--blocker-evidence"]) == rc
 
 
 # ------------------------------------------------------------------ iteration-close entry (production arg shape)

@@ -58,8 +58,12 @@ RELATIVE_UNITS = {
 # ---- Patterns ------------------------------------------------------------
 
 # Compiled regex patterns, ordered by specificity. First match wins.
+# : an optional time of day (T or space, HH:MM[:SS][.fff][Z]) is part of the
+# match, so "2026-09-28T11:22:47Z" matches (the T was a word character and killed the
+# trailing \b) and keeps its time instead of collapsing to midnight.
 ISO_DATE = re.compile(
-    r"\b(?P<year>20\d{2})-(?P<month>\d{1,2})-(?P<day>\d{1,2})\b"
+    r"\b(?P<year>20\d{2})-(?P<month>\d{1,2})-(?P<day>\d{1,2})"
+    r"(?:[T ](?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)(?::(?P<second>[0-5]\d))?(?:\.\d+)?Z?)?\b"
 )
 
 # "July 14, 2026" / "Jul 14 2026" / "14 July 2026"
@@ -156,7 +160,8 @@ def extract(text: str, now: Optional[datetime] = None) -> dict:
         try:
             dt = datetime(
                 int(m.group("year")), int(m.group("month")),
-                int(m.group("day")))
+                int(m.group("day")), int(m.group("hour") or 0),
+                int(m.group("minute") or 0), int(m.group("second") or 0))
             if dt > now:
                 matches.append((dt, "iso_date", m.group(0)))
         except ValueError:

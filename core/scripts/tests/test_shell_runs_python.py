@@ -255,8 +255,17 @@ def test_the_deny_names_the_wrapper_beside_the_payload_cwd(tmp_path):
     assert "or its wrapper: bash core/scripts/acme-tool.sh" in reason
 
 
+def _stopped_deployment(root):
+    """An agents dir with nobody in it: the override's box probe reads NONE_SEEN. A root with no agents dir at all reads
+    UNKNOWN and the override is refused before the checks below it run (g-115-15225), which would make these tests vacuous."""
+    from _paths import AGENTS_PARENT_DIR
+
+    (Path(root) / AGENTS_PARENT_DIR).mkdir(parents=True, exist_ok=True)
+
+
 def test_no_override_token_waives_it(tmp_path):
     """The store-write override covers the store write only; a shell has no business running a module with or without it."""
+    _stopped_deployment(tmp_path)
     for command in (
         "STORE_WRITE_GUARD_OVERRIDE=x bash core/scripts/acme-tool.py",
         "STORE_WRITE_GUARD_OVERRIDE=x cp snap.jsonl world/guardrails.jsonl; bash core/scripts/acme-tool.py",
@@ -267,6 +276,7 @@ def test_no_override_token_waives_it(tmp_path):
 
 
 def test_the_override_still_passes_a_plain_store_restore(tmp_path):
+    _stopped_deployment(tmp_path)
     decision, _, kind = run_guard(tmp_path, "STORE_WRITE_GUARD_OVERRIDE=x cp snap.jsonl world/guardrails.jsonl")
     assert (decision, kind) == ("allow", "override")
 

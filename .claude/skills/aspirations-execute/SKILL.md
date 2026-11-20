@@ -1013,7 +1013,8 @@ IF outcome_class != "routine":
       execution commands/decisions/output OR matched in Phase 4.1)
     Bash: utilization-feedback.sh --goal {goal.id} --helpful "{comma-separated IDs}"
 ELSE:
-    Bash: utilization-feedback.sh --goal {goal.id} --all-noise
+    # No manual call: --all-noise is LEGACY and the gate below BLOCKS it (g-370-58, 2026-11-20).
+    # Retrieval informed nothing: pass --no-retrieval-applicable "<why>" on the FIRST state-update.
 ```
 
 BACKSTOP (hot path): `iteration-close.sh`'s `_repair_utilization_pending` runs
@@ -1025,13 +1026,11 @@ same helper again as a no-op backstop for crash-resume paths.
 BACKSTOP (direct-skill path only): the `utilization-gate.sh` PreToolUse[Skill]
 hook covers `Skill(aspirations-state-update)` invocations that bypass
 iteration-close. It does NOT cover the Bash hot path — a PreToolUse[Skill]
-matcher structurally cannot (g-115-3123). (Pre-2026-05-07 both backstops used
-`--all-noise`, which silently poisoned times_noise on unattested-but-relevant
-nodes — see audit notes in utilization-gate.sh.)
+matcher structurally cannot (g-115-3123).
 
-phase-4-26-gate still blocks goal completion when only a backstop ran, forcing
-the LLM to attest or pass `--no-retrieval-applicable` — but note that gate is
-itself currently inert at its line 108 (g-115-3113, arming deferred).
+phase-4-26-gate is ARMED: a backstop-only close (all_noise, all_unknown, infer with 0
+helpful) halts state-update until the LLM attests with --helpful or passes
+`--no-retrieval-applicable "<reason>"` to iteration-close.sh or recurring-close.sh.
 
 MR-Search reflection-quality tracking: helpful items with `source_reflection_id`
 write positive downstream signal to `meta/reflection-strategy.yaml →

@@ -38,10 +38,33 @@ One JSON line per call:
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
 | `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
+| `idle` | `agent-state` is not `RUNNING`: the agent was stopped, or never started, and a wake-up still held on the session brought the Mind back. No goal is offered and nothing waits | cancels the held wake-up (`ScheduleWakeup` with `stop: true`), then ends the turn |
 | `error` | no agent is bound, the storage backend is not local, a queue could not be read, the daemon the record is written through does not answer, the sleep script failed, or anything else failed in the call (named by its exception type); printed after a 60 s pause, the loop's own diary line naming it written first; neither with `--peek` | runs next again |
 
 `--peek` decides without waiting, pausing or writing a diary line. `--first` prints the first
-context (section 5); a failure in it ends in the same `error` row.
+context (section 5), or the `idle` line when the state gate below holds; a failure in it ends in
+the same `error` row.
+
+**The state gate.** Every call decides in this order: a raised stop signal (`stop`), then
+`agent-state` not `RUNNING` (`idle`), then the goals. The state is read as `session-state-get.sh`
+reads it: every whitespace character stripped, and an absent file is `UNINITIALIZED`, which is not
+`RUNNING`. It is read again after a wait, which runs up to 500 s. This is the character twin of
+the fleet loop's Phase -1.5 state gate (`.claude/skills/aspirations/SKILL.md`), and it reads
+`agent-state`, not the stop signals, because a finished graceful stop has deleted both of them
+(`stop-requested` at D3, `stop-loop` and `running-session-id` at D6) while `agent-state` stays
+`IDLE`. `/start` writes `RUNNING` before it names `Skill(character-loop)` (`.claude/skills/start/SKILL.md`),
+so a started Mind is never idle. The stop signal comes first because a signal raised while the state
+already reads `IDLE` is a graceful stop that was interrupted after D1 (D1 sets `IDLE`, D2 sets
+`stop-loop`), and `Skill(aspirations-graceful-stop)` has to finish it. A state file that exists but
+cannot be read is an `error`, never `idle`: `idle` cancels the wake-up and ends the turn, which on a
+live Mind is the end of its loop. The reasoning is in `core/config/rationale/character-loop.md`,
+"Why the loop reads agent-state and the hook cancels the wake-up".
+
+**Residual: a stop that died before D1.** Its `agent-state` still reads `RUNNING`. While its signed
+`stop-requested` stands the loop answers `stop`; once a restart retires an expired signed stop, nothing
+on disk tells that Mind from a live run, and the loop runs on. The gate closes the stopped Mind, not a
+stop that never reached its first write. Closing it takes a record `/stop` writes before it can fail,
+which is a change to `/stop` and not part of this gate.
 
 **The row is certain.** `character-loop.py` prints it, errors included. When that process cannot
 print one (an import error, no `python3`, a path the shell mangled), `character-next.sh` is not an
@@ -217,6 +240,15 @@ When `stop-hook.sh` refuses a turn end of a game-character Mind, its reason name
 line appended after the opening sentence, is unchanged. The deadman wake-up keeps the sentinel:
 the harness resolves it to the skill the last refusal named.
 
+On its three stopped ALLOW exits (`no-runner`, `not-running`, `stop-loop`) the hook prints one
+`{"wakeup": {"cancel": true}}` when the selector reads `game-character`, and nothing for a fleet
+Mind, as before. Without it the sentinel armed by the last refusal stays held on a served harness
+and fires after the stop. The other ALLOW exits (a pending background agent, a registered wait)
+mean the Mind is still running, so none of them cancels. A harness that does not honour the key
+(Claude Code) ignores it. The `idle` row (section 3) is the second layer: it refuses the entry when a
+wake-up fires anyway. The fleet loop's own cancel is graceful-stop D7.05, which this change leaves as
+it is.
+
 `context-reads-skill-gate.sh` exempts `character-loop` from its "already in context" refusal,
 as it exempts `aspirations` and `worker-loop`, so that re-delivery is never refused.
 
@@ -279,7 +311,7 @@ asking for a refusal at its own start, which is where it knows it started two.
 | `core/scripts/interruptible-sleep.sh` | the wait's sleep; this loop gives it `WAKE_BLOCKER_ONLY` and `SLEEP_STALE_BEFORE` (section 3) |
 | `.claude/skills/character-loop/SKILL.md` | the loop as the Mind reads it |
 | `.claude/skills/start/SKILL.md` | the hand-off branch (section 2) |
-| `core/scripts/stop-hook.sh` | the refusal reason (section 6) |
+| `core/scripts/stop-hook.sh` | the refusal reason, and the cancel on its stopped exits (section 6) |
 | `core/scripts/context-reads-skill-gate.sh` | the re-entry exemption (section 6) |
 | `core/scripts/postcompact-restore.sh`, `postcompact-restore.py` | the compaction restore (section 6) |
 | `core/scripts/tests/test_character_loop.py` | the tests |

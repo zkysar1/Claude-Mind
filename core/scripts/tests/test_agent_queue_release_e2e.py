@@ -39,7 +39,10 @@ WHAT THESE TESTS PIN:
   5. a CHARACTERIZATION pin on the measured gap below — read its docstring
      before "fixing" a failure there.
 
-THE GAP THIS COVERAGE MEASURED (g-306-260). The filing asked for a test that
+THE GAP THIS COVERAGE MEASURED (g-306-260), AS FILED. It is fixed: release()
+now returns in-progress work to pending (case 5 pins the fix), and g-115-15398
+removed the sweep's own status write that compensated for the gap. The
+filing asked for a test that
 "asserts the record returned to pending". Release does not do that: `release()`
 pops `claimed_by` / `claimed_at` / `claimed_by_sid` and never writes `status`.
 So a goal released while `in-progress` keeps that status, and
@@ -47,8 +50,8 @@ So a goal released while `in-progress` keeps that status, and
 {"in-progress"}` — it is NOT selectable. Releasing the claim alone does not
 return a goal to the pool. `stranded-claim-sweep.py` already compensates by
 doing both ("releases the claim, flips status to pending"), which is the
-corroboration that the wrapper path is the incomplete one. Case 5 pins the
-CURRENT behavior so a future fix flips it deliberately rather than silently.
+corroboration that the wrapper path is the incomplete one. Case 5 pinned that
+behavior so the fix would flip it deliberately rather than silently.
 
 WHY THE CLAIM HALF DRIVES THE ENDPOINT AND THE RELEASE HALF DRIVES THE WRAPPER.
 Not an inconsistency — a blast-radius decision. `aspirations-release.sh` shells

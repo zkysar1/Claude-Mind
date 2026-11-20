@@ -220,8 +220,10 @@ def _rows_from_line(line):
 _CHANGELOG = _HERE / "changelog-read.sh"
 # Deep enough to reach a drained row's ORIGINAL claim (measured: one drain
 # disposed work executed 9 days earlier), bounded so the read stays affordable
-# on a per-iteration lane.
-_CHANGELOG_LIMIT = 20000
+# on a per-iteration lane. A TIME window, not a row count: changelog-read.sh has
+# no --limit (it silently dropped one until ), and a 20000-row tail
+# reached only ~4 days at the measured ~5k rows/day, short of the 9-day need.
+_CHANGELOG_SINCE = "14d"
 
 
 _PIPELINE_READ = _HERE / "pipeline-read.sh"
@@ -275,7 +277,7 @@ def _close_path_oracle(goal_ids, agent, hypothesis_ids=None):
     rows = {g: [] for g in ids}
     try:
         proc = subprocess.run(
-            [_BASH, str(_CHANGELOG), "--limit", str(_CHANGELOG_LIMIT)],
+            [_BASH, str(_CHANGELOG), "--since", _CHANGELOG_SINCE],
             capture_output=True, text=True, timeout=120,
         )
         for line in (proc.stdout or "").splitlines():

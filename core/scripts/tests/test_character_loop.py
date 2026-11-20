@@ -1,5 +1,6 @@
 """The game-character loop profile (): picker, wait, first context, record, selector,
-stop-hook refusal, skill-gate exemption, compaction restore and the /start hand-off.
+the agent-state gate (idle), stop-hook refusal and wake-up cancel, skill-gate exemption,
+compaction restore and the /start hand-off.
 
 Contract: core/config/conventions/character-loop.md. Rationale:
 core/config/rationale/character-loop.md. The picker and the record are unit-tested through
@@ -76,9 +77,11 @@ def _no_real_script(monkeypatch):
 
 @pytest.fixture
 def mind(tmp_path, monkeypatch):
-    """A tmp Mind: world queue, agent dir with session/, workspace root, agent name."""
+    """A tmp Mind: world queue, agent dir with session/ (agent-state RUNNING, or the state gate would
+    answer idle to every call), workspace root, agent name."""
     world, agent, root = tmp_path / "world", tmp_path / "agents" / "rowan", tmp_path
     (agent / "session").mkdir(parents=True)
+    (agent / "session" / "agent-state").write_text("RUNNING\n", encoding="utf-8")
     world.mkdir()
     monkeypatch.setattr(cl, "WORLD_DIR", world)
     monkeypatch.setattr(cl, "AGENT_DIR", agent)
@@ -482,6 +485,83 @@ def test_a_raised_stop_comes_before_any_goal(mind, capsys):
         (mind["agent"] / "session" / name).write_text("1", encoding="utf-8")
         assert _decide(capsys) == (0, {"next": "stop"})
         (mind["agent"] / "session" / name).unlink()
+
+
+def _state(mind, text):
+    """Write the Mind's agent-state, or remove the file when text is None."""
+    path = mind["agent"] / "session" / "agent-state"
+    if text is None:
+        path.unlink()
+    else:
+        path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", ["IDLE\n", "UNINITIALIZED", "", "running", "RUNNING-ish", None])
+def test_no_goal_is_offered_unless_agent_state_reads_running(mind, capsys, state):
+    """A held wake-up re-enters a Mind that was stopped (IDLE), never started (UNINITIALIZED or no file)
+    or left an unreadable word: a due goal and no stop signal, and the answer is still idle. The
+    positive control is the next test."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    _state(mind, state)
+    assert _decide(capsys) == (0, {"next": "idle"})
+
+
+@pytest.mark.parametrize("state", ["RUNNING", "RUNNING\n", "  RUNNING \r\n"])
+def test_a_goal_is_offered_while_agent_state_reads_running_however_it_is_padded(mind, capsys, state):
+    """session-state-get.sh strips every whitespace character, so a padded or CRLF state file still reads RUNNING."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    _state(mind, state)
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal" and doc["goal"]["id"] == "g-001-01"
+
+
+def test_idle_neither_waits_nor_pauses(mind, capsys, monkeypatch, slept):
+    monkeypatch.setattr(cl, "wait", lambda s: pytest.fail("an idle Mind does not wait"))
+    _state(mind, "IDLE\n")
+    assert _decide(capsys, peek=False) == (0, {"next": "idle"})
+    assert slept == []
+
+
+def test_a_raised_stop_comes_before_idle(mind, capsys):
+    """A graceful stop interrupted after D1 has set IDLE and D2 has set stop-loop: Skill(aspirations-graceful-stop)
+    must still finish it, so the stop is answered, not idle."""
+    _state(mind, "IDLE\n")
+    (mind["agent"] / "session" / "stop-loop").write_text("1", encoding="utf-8")
+    assert _decide(capsys) == (0, {"next": "stop"})
+
+
+@pytest.mark.parametrize("rc", [0, 2])
+def test_agent_state_is_read_again_after_the_wait(mind, capsys, monkeypatch, rc):
+    """The wait runs up to 500 s and a whole stop fits inside it: a Mind stopped during the wait is idle,
+    neither woke (rc 2) nor handed a goal or a new wait (rc 0)."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(deferred_until="2026-11-14T12:05:00")])
+
+    def fake_wait(seconds):
+        _state(mind, "IDLE\n")
+        return rc
+
+    monkeypatch.setattr(cl, "wait", fake_wait)
+    assert _decide(capsys, peek=False) == (0, {"next": "idle"})
+
+
+def test_an_unreadable_state_file_is_an_error_never_idle(mind, capsys, slept):
+    """idle cancels the wake-up and ends the turn, which on a live Mind ends its loop: a read that failed
+    for any reason but the file being absent must not do that. A directory in its place cannot be read
+    (IsADirectoryError, PermissionError on Windows)."""
+    _state(mind, None)
+    (mind["agent"] / "session" / "agent-state").mkdir()
+    rc, doc = _decide(capsys, peek=False)
+    assert rc == 1 and doc["next"] == "error" and doc["error"].split(":")[0] in ("IsADirectoryError", "PermissionError")
+    assert slept == [cl.ERROR_WAIT_S]
+
+
+def test_first_answers_idle_instead_of_the_context_when_agent_state_is_not_running(mind, capsys):
+    """Iteration 1 sends an aspire into the world, so a stopped Mind must not be handed the first context."""
+    assert cl.main(["first"]) == 0
+    assert capsys.readouterr().out.startswith("FIRST CONTEXT (game-character loop, iteration 1).")
+    _state(mind, "IDLE\n")
+    assert cl.main(["first"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"next": "idle"}
 
 
 def test_peek_names_the_due_goal_with_its_source_and_skill(mind, capsys):
@@ -1396,11 +1476,12 @@ esac
 def _bare_env(tmp_path):
     """(env, world dir): a tmp Mind and the env of a harness that pins none of the session's settings, where python3
     is _DAEMON_UP_PYTHON. MIND_SKIP_PY_SHIM keeps _paths.sh from putting a Windows box's python shim ahead of it
-    (the "TEST SEAM" in _paths.sh)."""
+    (the "TEST SEAM" in _paths.sh). The Mind is RUNNING: with no agent-state the state gate answers idle (g-374-2391)."""
     env = {k: v for k, v in os.environ.items() if k not in _SESSION_ENV}
     world, agent, meta, bin_dir = tmp_path / "world", tmp_path / "agent", tmp_path / "meta", tmp_path / "daemon-up"
     for d in (world, agent / "session", meta, bin_dir):
         d.mkdir(parents=True, exist_ok=True)
+    (agent / "session" / "agent-state").write_text("RUNNING\n", encoding="utf-8")
     (bin_dir / "python3").write_text(_DAEMON_UP_PYTHON, encoding="utf-8", newline="\n")
     (bin_dir / "python3").chmod(0o755)
     env.update(MIND_AGENT="rowan", MIND_AGENT_DIR=str(agent), MIND_WORLD=str(world), MIND_META=str(meta),
@@ -1443,6 +1524,23 @@ def test_next_reads_the_clock_as_utc_in_a_process_that_would_read_another_zone(t
     _queue(queue, [_goal(created_at=hour_ago, deferred_until=soon)])
     rc, doc = _next_peek(env)
     assert rc == 0 and doc["next"] == "wait" and doc["until"] == soon and 200 <= doc["seconds"] <= 300
+
+
+@pytest.mark.parametrize("state", ["IDLE\n", "UNINITIALIZED", None], ids=["idle", "uninitialized", "absent"])
+def test_the_wrapper_prints_idle_for_next_and_first_when_agent_state_is_not_running(tmp_path, state):
+    """The idle row is a decision row to character-next.sh: printed as it is with exit 0, with a goal due and no
+    wait (a wait would run into the 120 s timeout), and --first prints it in place of the context (g-374-2391)."""
+    env, world = _bare_env(tmp_path)
+    _queue(world / "aspirations.jsonl", [_goal()])
+    state_file = tmp_path / "agent" / "session" / "agent-state"
+    if state is None:
+        state_file.unlink()
+    else:
+        state_file.write_text(state, encoding="utf-8")
+    for flag in ([], ["--first"]):
+        proc = subprocess.run([BASH, (SCRIPT_DIR / "character-next.sh").as_posix(), *flag], env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
+        assert proc.returncode == 0 and json.loads(proc.stdout) == {"next": "idle"}, (flag, proc.stdout, proc.stderr)
 
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
@@ -1561,6 +1659,52 @@ def test_the_stop_hook_names_character_loop_for_a_game_character_and_aspirations
     assert doc["reason"].endswith(tail)
 
 
+CANCEL = '{"wakeup": {"cancel": true}}\n'
+
+
+def _run_stop_hook(tmp_path, gate, profile, jobs=None):
+    """The real stop hook for the runner session of a Mind that reaches the named ALLOW exit:
+    (process, hook log). no-runner has no running-session-id, not-running has agent-state IDLE, stop-loop
+    has the signal; anything else is a RUNNING Mind. `profile` is the loop_profile value, None for no file."""
+    from test_stop_hook_gate_integration import _agent_dir, _build_runner_root, _run_hook_as_runner
+    from test_stop_hook_in_flight_integration import _hook_log
+    (tmp_path / "world").mkdir()
+    (tmp_path / "meta_gate").mkdir()
+    state = "IDLE" if gate in ("no-runner", "not-running") else "RUNNING"
+    root = _build_runner_root(tmp_path, tmp_path / "world", tmp_path / "meta_gate", state)
+    session = _agent_dir(root) / "session"
+    if gate == "no-runner":
+        (session / "running-session-id").unlink()
+    if gate == "stop-loop":
+        (session / "stop-loop").write_text("1", encoding="utf-8")
+    if jobs:
+        import yaml
+        (session / "background-jobs.yaml").write_text(yaml.safe_dump({"jobs": jobs}), encoding="utf-8")
+    if profile:
+        (_agent_dir(root) / "profile.yaml").write_text(f"loop_profile: {profile}\n", encoding="utf-8")
+    return _run_hook_as_runner(root), _hook_log(root)
+
+
+@pytest.mark.parametrize("gate", ["no-runner", "not-running", "stop-loop"])
+@pytest.mark.parametrize("profile, cancels", [("game-character", True), ("fleet", False), (None, False)])
+def test_the_stop_hook_cancels_the_wakeup_on_a_stopped_exit_for_a_game_character_only(tmp_path, gate, profile, cancels):
+    """A sentinel armed by the last refusal stays held on a served harness and would fire after the stop
+    (g-374-2391). The hook prints the cancel as the whole of stdout on each of the three stopped exits, for
+    the game-character profile and for no other: a fleet Mind's exits print nothing, as they always did."""
+    proc, log = _run_stop_hook(tmp_path, gate, profile)
+    assert proc.returncode == 0 and f"ALLOW gate={gate} " in log, (log, proc.stderr[-400:])
+    assert proc.stdout == (CANCEL if cancels else "")
+
+
+def test_a_game_character_that_is_still_running_is_not_cancelled(tmp_path):
+    """Control: every other ALLOW exit means the Mind runs on, here a registered wait whose exit re-invokes
+    the model, so the net must stay."""
+    from test_stop_hook_gate_integration import RUNNER_SID, _live_job
+    proc, log = _run_stop_hook(tmp_path, "running", "game-character", jobs=[_live_job(RUNNER_SID)])
+    assert proc.returncode == 0 and "ALLOW gate=background-jobs" in log, (log, proc.stderr[-400:])
+    assert proc.stdout == ""
+
+
 def test_the_skill_gate_lets_character_loop_re_enter_like_the_fleet_loop():
     """The stop hook re-delivers Skill('character-loop'), so the dedup gate must exempt it
     (guard-803). Control: an ordinary skill is still refused the second time."""
@@ -1635,6 +1779,22 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
     assert "Bash, with a 600000 ms timeout: `bash core/scripts/character-next.sh`" in text
     assert text.count("character-record.sh --source <source> ") == 2
     assert len(text.encode("utf-8")) < 6144, "the skill is re-delivered whole at every refused turn end"
+
+
+def test_the_skill_has_an_idle_row_that_cancels_the_wakeup_and_ends_the_turn():
+    text = (REPO / ".claude" / "skills" / "character-loop" / "SKILL.md").read_text(encoding="utf-8")
+    row = next(ln for ln in text.splitlines() if ln.startswith("| `idle` |"))
+    assert "`ScheduleWakeup`" in row and "`stop: true`" in row and "end the turn" in row
+    # --first answers the same line, so iteration 1 names the row too.
+    assert '`{"next": "idle"}`' in text.split("## The loop", 1)[0]
+
+
+def test_the_convention_gives_the_idle_row_the_reason_for_agent_state_and_the_residual():
+    text = (REPO / "core" / "config" / "conventions" / "character-loop.md").read_text(encoding="utf-8")
+    assert any(ln.startswith("| `idle` |") for ln in text.splitlines())
+    assert "**The state gate.**" in text and "it reads\n`agent-state`, not the stop signals" in text
+    assert "**Residual: a stop that died before D1.**" in text
+    assert '`{"wakeup": {"cancel": true}}`' in text and "`no-runner`, `not-running`, `stop-loop`" in text
 
 
 def test_the_skill_tells_the_mind_what_a_failed_record_and_an_error_row_ask_of_it():

@@ -302,6 +302,8 @@ if [ -n "${MIND_SID:-}" ]; then
         if [ -f "$_HB_BODY_DIR/body-progress" ]; then
             read -r _HB_PROG_AT _HB_PROG_KIND _ < "$_HB_BODY_DIR/body-progress" || true
         fi
+        # A stamp written in Windows text mode ends in CRLF: drop the CR so the kind still matches.
+        _HB_PROG_KIND="${_HB_PROG_KIND%$'\r'}"
         if [ -f "$_HB_BODY_DIR/body-manifest.yaml" ]; then
             _hb_re_role="^role:[[:space:]]*['\"]?([a-z]{1,16})"
             _hb_re_started="^started_at:[[:space:]]*['\"]?([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"

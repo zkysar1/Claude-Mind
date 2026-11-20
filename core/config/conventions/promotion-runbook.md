@@ -899,7 +899,11 @@ inverts each one:
   fast-forwards the LOCAL checkout, and a diverged local leaves STALE
   working-tree content behind (rb-240).
 - **Read the cargo, not only the run** (guard-1642). `gh run view <id> --log` prints
-  `published: sha256=<hash> source=<sha>`; rebuild at the merge commit with the workflow's
+  `published: sha256=<hash> source=<sha>` (where that command prints 0 bytes at exit 0,
+  guard-3808, read the same job log with
+  `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs`, the job id from
+  `gh run view <id> --json jobs`; met again at v2.12.120); rebuild at the merge commit
+  with the workflow's
   own `git archive --prefix=mind-seed/ HEAD -- <excludes> | gzip -n | sha256sum`. Equal
   at v2.12.104. That log hash is taken on the runner BEFORE the upload, so where the box
   can read the bucket (the staging repo variable `SEED_BUCKET`; never copy its value into

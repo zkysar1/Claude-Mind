@@ -39,7 +39,7 @@ WHY THE EXISTING TELEMETRY IS BLIND, measured
 ---------------------------------------------
 `changelog.append(..., lines_changed=len(items))` counts ASPIRATION records,
 not goals — goals live inside each record's `goals[]` array. Measured on a fleet box
-over 866 `edit aspirations.jsonl` rows from `changelog-read.sh --limit 4000`:
+over 866 `edit aspirations.jsonl` rows from `changelog-read.sh --last 4000`:
 `lines_changed` takes exactly THREE distinct values — 27 (467 rows), 26 (253),
 28 (146) — against ~2,300 live goals. Positive control in the same read: 279
 `board/coordination.jsonl` rows, so the scan was not filtering everything out.

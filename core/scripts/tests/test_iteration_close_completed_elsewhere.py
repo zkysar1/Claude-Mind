@@ -61,7 +61,7 @@ def _g369(**over):
 def _scripts(tmp_path: Path, reply, rc: int = 0, helper: "str | None" = "real") -> Path:
     """A SCRIPT_DIR holding the helper and a stand-in aspirations-query.sh.
 
-    helper: "real" copies goal-store-resolve.py (and the module it imports), "old" installs one
+    helper: "real" copies goal-store-resolve.py (and the modules it imports), "old" installs one
     that predates the mode (it ignores the flag, prints a store name and exits 0), None installs none.
     """
     scripts = tmp_path / "scripts"
@@ -77,7 +77,8 @@ def _scripts(tmp_path: Path, reply, rc: int = 0, helper: "str | None" = "real") 
     )
     if helper == "real":
         shutil.copy(CORE_SCRIPTS / "goal-store-resolve.py", scripts / "goal-store-resolve.py")
-        shutil.copy(CORE_SCRIPTS / "_runtime_bash.py", scripts / "_runtime_bash.py")
+        for module in ("_runtime_bash.py", "_dependency_graph.py"):
+            shutil.copy(CORE_SCRIPTS / module, scripts / module)
     elif helper == "old":
         (scripts / "goal-store-resolve.py").write_text("print('world')\n", encoding="utf-8")
     return scripts

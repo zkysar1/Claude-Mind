@@ -550,7 +550,7 @@ def render(report):
             "append, iteration commit and tree-drift reset did not happen for "
             "these. These are the closes the classifier could NOT attribute to a "
             "sanctioned non-executing path, so establish the cause per goal: "
-            "`changelog-read.sh --limit 20000 | grep <goal-id>` and read the "
+            "`changelog-read.sh --since 14d | grep <goal-id>` and read the "
             "SEQUENCE and its gaps, never the presence of any single row. The "
             "measured close shapes and which are sanctioned: "
             "core/config/rationale/close-phase-skip-causes.md."

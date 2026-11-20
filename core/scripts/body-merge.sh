@@ -112,7 +112,7 @@ cat "$_bm_out"
 if [ "$_bm_rc" -eq 0 ]; then
     case "$(head -c 1 "$_bm_out" 2>/dev/null)" in
         "{")
-            $PYLAUNCH "$SCRIPT_DIR/worker_retrospective.py" --from-merge-summary "$_bm_out" >&2 \
+            $PYLAUNCH "$SCRIPT_DIR/worker_retrospective.py" --from-merge-summary "$_bm_out" --apply >&2 \
                 || echo "[body-merge] WARN: worker retrospective lanes did not run (rc=$?) — worker narratives stay unencoded until the next merge" >&2
             ;;
         *)

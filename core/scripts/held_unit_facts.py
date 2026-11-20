@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""held_unit_facts -- after a compaction, tell a session how long it has held its goal (alpha@cc-14, 2026-11-19).
+"""held_unit_facts -- after a compaction, tell a session how long it has held its goal (2026-11-19).
 
 WHY. A compaction removes what a session has read, and with it the session's sense of how long it has been on its
-unit. Measured 2026-11-19 on zc-05, a zakcode worker Body with a 131k context: it held g-335-09 from 02:12 to
+unit. Measured 2026-11-19 on a zakcode worker Body with a 131k context: it held g-335-09 from 02:12 to
 10:36Z, 8.4 h through 7 compactions, and after each one it read the 72.8 KB record again. It never reached the
 goal's first measurement (the sweep ledger stayed at 153 records). The claim banner had warned it at 02:12 that
 the record was over the 62.5 KB cap, but nothing repeated that after a compaction, and the session could not count
@@ -19,7 +19,9 @@ COST. The goal store is read only when the session's last claim (the mtime of se
 every Body claim appends to) is HOLD_HOURS old or more. A session that claimed recently pays a stat and an append.
 Any error prints nothing and exits 0: a hook step must never cost the resume.
 
-TRIAL. Until the trial on TRIAL_BOXES is read, only those hosts print (empty tuple = every host).
+TRIAL. Until the trial is read, only the hosts listed in the world-owned file conventions/held-unit-trial-hosts.txt
+(one host per line, '#' comments; env HELD_UNIT_TRIAL_HOSTS_FILE overrides the path) print. An absent file means
+every host prints, so deleting the file ends the trial; an unreadable one prints nothing.
 """
 from __future__ import annotations
 
@@ -37,9 +39,25 @@ HOLD_HOURS = 3.0
 MIN_COMPACTIONS = 3
 UNTOUCHED_SLACK_S = 60  # the claim itself stamps last_modified within a second or two of claimed_at
 QUERY_TIMEOUT_S = 25
-TRIAL_BOXES = ("zc-05", "zc-12")
+TRIAL_HOSTS_ENV = "HELD_UNIT_TRIAL_HOSTS_FILE"
+TRIAL_HOSTS_REL = "conventions/held-unit-trial-hosts.txt"  # under the world path
 LOG_NAME = "compactions.log"
 CLAIMS_NAME = "body-claims"
+
+
+def _trial_hosts() -> tuple:
+    """Hosts allowed to print during the trial; () = every host. Raises when the file exists but cannot be read."""
+    override = os.environ.get(TRIAL_HOSTS_ENV)
+    if override:
+        path = Path(override)
+    else:
+        sys.path.insert(0, str(SCRIPT_DIR))
+        from _paths import WORLD_DIR
+        path = Path(WORLD_DIR) / TRIAL_HOSTS_REL
+    if not path.exists():
+        return ()
+    lines = (ln.split("#", 1)[0].strip() for ln in path.read_text(encoding="utf-8").splitlines())
+    return tuple(ln for ln in lines if ln)
 
 
 def _ts(value) -> datetime | None:
@@ -116,7 +134,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         host = args.host or socket.gethostname()
-        if TRIAL_BOXES and host not in TRIAL_BOXES:
+        trial = _trial_hosts()
+        if trial and host not in trial:
             return 0
         if args.session_dir:
             session_dir = Path(args.session_dir)

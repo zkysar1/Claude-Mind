@@ -19,6 +19,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 TESTS_DIR = Path(__file__).resolve().parent
 SCRIPT_DIR = TESTS_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -27,7 +29,16 @@ import held_unit_facts as huf  # noqa: E402
 
 NOW = datetime(2026, 11, 19, 10, 30, 0)
 SID = "0123456789abcdef0123456789abcdef"
-TRIAL_HOST = huf.TRIAL_BOXES[0] if huf.TRIAL_BOXES else "any-host"
+TRIAL_HOST = "trial-host-a"
+
+
+@pytest.fixture(autouse=True)
+def _trial_file(tmp_path, monkeypatch):
+    """Point the module at a tmp trial-hosts file, never the live world's."""
+    f = tmp_path / "trial-hosts.txt"
+    f.write_text("# trial hosts\ntrial-host-a\ntrial-host-b  # second\n\n", encoding="utf-8")
+    monkeypatch.setenv(huf.TRIAL_HOSTS_ENV, str(f))
+    return f
 
 
 def _iso(t: datetime) -> str:
@@ -145,12 +156,31 @@ def test_a_failed_or_garbled_store_read_fails_open(tmp_path, capsys):
 
 
 def test_outside_the_trial_hosts_nothing_runs(tmp_path, capsys):
-    if not huf.TRIAL_BOXES:
-        return  # rolled out: every host runs
     sd = _session(tmp_path)
     before = (sd / "compactions.log").read_text()
     assert _run(capsys, sd, _query(tmp_path, [_goal()]), host="not-a-trial-host") == ""
     assert (sd / "compactions.log").read_text() == before
+
+
+def test_the_trial_file_parses_comments_and_blank_lines(_trial_file):
+    assert huf._trial_hosts() == ("trial-host-a", "trial-host-b")
+
+
+def test_a_second_listed_host_runs_too(tmp_path, capsys):
+    sd = _session(tmp_path)
+    assert "[held-unit]" in _run(capsys, sd, _query(tmp_path, [_goal()]), host="trial-host-b")
+
+
+def test_an_absent_trial_file_means_every_host_runs(tmp_path, capsys, _trial_file):
+    _trial_file.unlink()
+    sd = _session(tmp_path)
+    assert "[held-unit]" in _run(capsys, sd, _query(tmp_path, [_goal()]), host="any-other-host")
+
+
+def test_an_unreadable_trial_file_prints_nothing(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv(huf.TRIAL_HOSTS_ENV, str(tmp_path))  # a directory: exists, cannot be read as text
+    sd = _session(tmp_path)
+    assert _run(capsys, sd, _query(tmp_path, [_goal()])) == ""
 
 
 def test_the_orchestrator_runs_it_after_idle_tick_inside_the_compact_block_with_stdout_kept():

@@ -54,7 +54,8 @@ Prefer a SINGLE-SITE sabotage. A mutation that changes N>1 sites makes its RED
 uninformative (any predicate touching the token anywhere goes red), and the row
 is flagged `broad: true` — see mutation-proof-test.sh's sabotage_sites.
 
-Exit: 0 all mutations killed and every case proven | 1 survivor or unproven case
+Exit: 0 all mutations killed and every case proven | 1 survivor, refused mutant or unproven case
+      (verdict FAIL = a survivor or failed restore; UNPROVEN = only refused mutants, listed under "refused")
       2 usage/operational error | 3 RESTORE FAILED (manual recovery needed)
 Emits a JSON report on stdout.
 EOF
@@ -191,6 +192,19 @@ ctl  = load(os.environ["CONTROL"])
 # under sabotage and green again after restore.
 killed = bool(main and main.get("verdict") == "PASS")
 sites  = (main or {}).get("sabotage_sites")
+reason = (main or {}).get("reason") if main else (os.environ.get("MAIN_ERR") or None)
+# REFUSED (): the prover never APPLIED the mutation -- no JSON at all
+# (a residue pre-check refusal exits 2 on stderr), a null verdict, or a
+# sabotage-old string it could not find (verdict FAIL, no site count). That row
+# measured nothing about the test, so it is neither killed nor a survivor.
+if killed:
+    status = "KILLED"
+elif main is None or main.get("verdict") is None or (
+        sites is None and str(reason or "").startswith("sabotage-old string not found")):
+    status = "REFUSED"
+    reason = reason or "the prover returned no verdict and no ERROR line; the mutation was not applied"
+else:
+    status = "SURVIVOR"
 row = {
   "name": os.environ["NAME"], "case": os.environ["CASE"],
   "target": os.environ["TARGET"],
@@ -198,8 +212,9 @@ row = {
               if os.environ["FORM"] == "old" else ""))[:200],
   "form": os.environ["FORM"],
   "killed": killed,
+  "status": status,
   "verdict": (main or {}).get("verdict"),
-  "reason": (main or {}).get("reason") if main else (os.environ.get("MAIN_ERR") or None),
+  "reason": reason,
   "sabotage_sites": sites,
   "sabotage_sites_basis": (main or {}).get("sabotage_sites_basis"),
   # A >1-site mutation cannot prove anchoring — the row says so rather than
@@ -225,7 +240,7 @@ print(json.dumps(row))
 ')"
   printf '%s\n' "$ROW" >> "$ROWS_JSON"
 
-  K="$(printf '%s' "$ROW" | $PY -c 'import json,sys; print("KILLED  " if json.load(sys.stdin)["killed"] else "SURVIVOR")')"
+  K="$(printf '%s' "$ROW" | $PY -c 'import json,sys; print({"KILLED": "KILLED  ", "REFUSED": "REFUSED "}.get(json.load(sys.stdin)["status"], "SURVIVOR"))')"
   [[ "$K" == "KILLED  " ]] || FAILED=1
   case "$MAIN" in *'"restore_status": "FAILED"'*) RESTORE_FAILED=1;; esac
   say "  $K $NAME (case=$CASE)"
@@ -241,18 +256,24 @@ for r in rows:
 # PARTITION: a case is proven only if some mutation targeting it was killed.
 # Reporting k/N alone is what let 2 unproven cases hide behind 5/5 ().
 unproven = sorted(c for c, rs in cases.items() if not any(r["killed"] for r in rs))
-survivors = [r["name"] for r in rows if not r["killed"]]
+survivors = [r["name"] for r in rows if r["status"] == "SURVIVOR"]
+refused = [r["name"] for r in rows if r["status"] == "REFUSED"]
 broad = [r["name"] for r in rows if r.get("broad")]
 contaminated = [r["name"] for r in rows
                 if r.get("control") is not None and not r["control"]["blind"]]
 uncontrolled = [r["name"] for r in rows if r.get("control") is None]
 restore_bad = [r["name"] for r in rows if r.get("restore_status") == "FAILED"]
-ok = not survivors and not unproven and not restore_bad
+ok = not survivors and not unproven and not restore_bad and not refused
+# A real survivor or a failed restore is FAIL. A run whose only gaps are mutants
+# the prover refused (and the cases they leave unproven) is UNPROVEN: the test
+# was never shown blind, it was never shown at all. Both exit 1.
+verdict = "PASS" if ok else ("FAIL" if (survivors or restore_bad) else "UNPROVEN")
 print(json.dumps({
-  "verdict": "PASS" if ok else "FAIL",
+  "verdict": verdict,
   "mutations": len(rows), "killed": sum(1 for r in rows if r["killed"]),
   "cases": len(cases), "cases_unproven": unproven,
   "survivors": survivors,
+  "refused": refused,
   # Named, never merely counted: a broad mutation still killed the test, but it
   # did not prove anchoring, and a bare tally would let it read as though it had.
   "broad_mutations": broad,

@@ -1,5 +1,5 @@
 ---
-description: "Retrieve before consequential decisions: goal pick, verify, hypothesis, blocker, aspiration, framework fix, negation, census, identity edit."
+description: "Before a consequential decision, run core/scripts/retrieve.sh on its subject; re-reading this rule is not retrieval."
 ---
 
 # Retrieve Before Deciding

@@ -378,8 +378,16 @@ the seconds.
 
 Unchanged: the claim-time resume in `aspirations-claim.sh` and select-walk (an active Body is
 a no-op there), the waiter, the wake-time read, the orbit, the park cap, and SKILL.md Phase -0.
-Open: the goal's outcome 3, the live check: the next reducer-gone park of a Body that holds a
-goal reads `active` at its first re-poll after the rejoin signal.
+Measured live (the goal's outcome 3, read 2026-11-19; evidence: world
+audit-reports/g-115-14761/README-relook-20261119.md). Of the eight Bodies read from their own
+transcripts that parked reducer-gone after the fix (2026-11-15, 2026-11-16), six held a claim.
+Four read `active` at their first `park-due` after the reducer's return, with no operator note
+between the park and the resume. One resumed 86 minutes after the return, once a note had
+started its waiter. One was not resumed at the return: an earlier DUE answer (before the
+return) had opened the park gate, and the Body never ran `park-due` again, which is the
+g-353-13569 class and is owned there. The resume prints
+`resumed: holds <goal> in-progress and the reducer is LIVE again (...)` to stdout and leaves no
+durable trace, so only the Body's own transcript decides a claim-holder's resume.
 
 ## A stall-park re-polls on the net's cadence (g-115-14666)
 

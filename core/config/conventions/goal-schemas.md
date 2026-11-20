@@ -450,11 +450,42 @@ stamp, and two copies without one merge exactly as before. Registered in
 `_goal_fields.GOAL_KNOWN_FIELDS`. Not in `_COMPACT_GOAL_KEEP` or the summary
 projection, because no compact reader decides on it.
 
-Until every box runs the change, a merge on old code copies a newer stamp along
-with the old status, and the result then reads as a re-close in the same epoch.
-Keep the 25-minute re-read after a reopen (guard-5765) until the rollout is
-read complete. A box on old code also counts the field as an undeclared name in
-`goal-field-census-ratchet` until it takes the change.
+The rollout was read complete on 2026-11-19: from 20:46:04Z every box measured
+ran the change (g-115-15270). A box that rejoins on older code, or an old
+daemon that starts again, brings back the first case below, and counts the
+field as an undeclared name in `goal-field-census-ratchet` until it takes the
+change.
+
+## Not covered
+
+Keep the 25-minute re-read after a reopen (guard-5765) for these cases; the
+stamp does not decide them (g-115-15270):
+
+- **Old code:** a merge on a box that has not taken the change copies a newer
+  stamp along with the old status, and the result then reads as a re-close in
+  the same epoch.
+- **Old reopens:** a reopen made before the change carries no stamp.
+- **The shape-recurring recovery**, which repairs a goal whose recurring flag
+  was lost (`find_shape_recurring_corrupted` in `aspirations.py`,
+  `_find_shape_recurring_corrupted` in its daemon twin), reopens it without a
+  stamp.
+- **The base pick:** a stale closed copy that wins the base pick brings its
+  close fields back beside the reopened status, and can clear a claim held on
+  the reopened copy.
+- **Fold order:** when three or more copies merge, the order of folding can
+  still choose between `pending` and `in-progress`, never between an open and a
+  closed status.
+- **The stranded-claim sweep**, CORRECTED IN PART by g-115-15398 (2026-11-20).
+  This line read "writes `pending` without an expected status, so it can
+  reopen a goal that closed between its read and its write, and the stamp then
+  makes that reopen hold". Now the claimed path makes no status write (the
+  release alone returns an in-progress goal to pending), and the no-claim flip
+  sends the status its scan read as a field precondition. Still not covered: a
+  box whose checkout has not taken the change runs the old sweep, and where
+  that box's daemon stamps reopens the reopen still holds; a daemon older than
+  the field precondition (g-115-10535) ignores it, so the flip stands, marked
+  `precondition_unconfirmed`; and a status that leaves the value the scan read
+  and returns to it before the write passes the precondition.
 
 ---
 
@@ -604,12 +635,12 @@ Auto-designation: Phase 2.5 designates goals as `exploration` when the goal's ca
 
 Goals that should not execute until a specific future time use these fields:
 
-- `deferred_until`: `YYYY-MM-DDTHH:MM:SS` or `null` — ISO 8601 timestamp. Goal is filtered out of COLLECT if `now < deferred_until`. Once the time passes, the goal competes normally. One-shot: not reset after execution.
+- `deferred_until`: `YYYY-MM-DDTHH:MM:SS` or `null` — ISO 8601 timestamp. Goal is filtered out of COLLECT if `now < deferred_until`. One-shot: not reset after execution. **Precedence once the time passes (g-115-3150, `goal-selector.py` defer arm):** a PAST `deferred_until` releases the goal ONLY when no `defer_reason` is set. If a `defer_reason` is also set, the goal stays suppressed while that reason is inside `defer_reason_timeout_hours` (default 120h) of `defer_reason_set_at`, and a `human_blocked:` or handoff-gated reason never expires; only a FUTURE `deferred_until` is handed to the time gate. So a goal carrying both fields is released at the later of the two, not at `deferred_until`.
 - `defer_reason`: string or `null` — why this goal is deferred. **Functional filter**: a non-null `defer_reason` prevents the goal from appearing as a candidate in `goal-selector.sh`, regardless of `deferred_until`. Must be explicitly cleared (set to `null`) to re-enable the goal. Cleared automatically by aspiration grooming (check 1e) when the reason is no longer backed by an active decision.
 
 **Auto-pairing**: when `defer_reason` is set with prose containing a date phrase ("Not before 2026-07-14", "after July 14, 2026", "in 7 days", "tomorrow", etc.) AND `deferred_until` is null, `cmd_update_goal` runs `defer-date-extractor.py` and auto-sets the structured time gate from the earliest future date in the prose. Caller-supplied `deferred_until` always wins (extractor is skipped if the field is already set). Audit trail at `world/defer-date-extractions.jsonl`. Origin: LifingPolls plan item 5 (2026-05-08).
 
-To defer a goal with a time gate: `aspirations-update-goal.sh <goal-id> deferred_until "2026-03-13T20:00:00"` and `aspirations-update-goal.sh <goal-id> defer_reason "Waiting for test results"`.
+To defer a goal with a time gate that releases when the time passes: set `deferred_until` ALONE: `aspirations-update-goal.sh <goal-id> deferred_until "2026-03-13T20:00:00"`. Adding a `defer_reason` records why but delays the release to the later of the time and the reason's `defer_reason_timeout_hours` expiry (see Precedence above); clear it (`defer_reason null`) at the time if the goal must release exactly then. `defer-date-extractor.py` reads `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM[:SS][Z]` and keeps the time of day.
 To defer indefinitely (until condition resolves): `aspirations-update-goal.sh <goal-id> defer_reason "Dependency not available"` (no `deferred_until` needed).
 To un-defer: `aspirations-update-goal.sh <goal-id> defer_reason null`.
 

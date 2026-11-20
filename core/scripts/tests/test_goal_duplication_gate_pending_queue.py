@@ -1452,6 +1452,58 @@ def main() -> int:
                     f"parent_aspiration siblings, got strategies={strategies}"
                 )
 
+        # ── P25/P26: monitoring-probe carve-out () ────────────────
+        # Per-entity monitor filings share templated prose (two shared
+        # directory-qualified paths = Strategy 2 would block) but are distinct
+        # work per entity. P25: a DIFFERENT entity's origin_signal passes.
+        # P26: the SAME entity re-filed (identical origin_signal, new title)
+        # still blocks on the exact origin_signal match.
+        mon_shared = (f"core/scripts/{TAG}-mon-a.py and "
+                      f"core/scripts/{TAG}-mon-b.py")
+        seed_mon = _mk_aspiration("asp-pendq-mon", [{
+            "id": "g-pendq-mon-existing",
+            "title": f"Investigate: {TAG} drift on box alpha",
+            "description": f"Investigate drift in {mon_shared} on box alpha.",
+            "status": "pending",
+            "origin_signal": "investigate:git-drift-detected-alpha",
+            "participants": ["agent"],
+        }])
+        _seed_world(tmp_world, [seed_mon])
+
+        case_p25 = {
+            "title": f"Investigate: {TAG} drift on box bravo",
+            "description": f"Investigate drift in {mon_shared} on box bravo.",
+            "participants": ["agent"],
+            "source": "world",
+            "origin_signal": "investigate:git-drift-detected-bravo",
+        }
+        pq25 = _find_check(_run_gate(case_p25, tmp_world), "pending_queue")
+        if pq25 is None:
+            failures.append("P25: pending_queue check missing from result")
+        elif pq25.get("passed") is not True:
+            failures.append(
+                f"P25: a distinct monitored entity must PASS under the "
+                f"monitoring carve-out. reason={pq25.get('reason')} "
+                f"matches={pq25.get('matches')}"
+            )
+
+        case_p26 = {
+            "title": f"Investigate: {TAG} drift again on alpha",
+            "description": f"Investigate drift in {mon_shared} on box alpha.",
+            "participants": ["agent"],
+            "source": "world",
+            "origin_signal": "investigate:git-drift-detected-alpha",
+        }
+        pq26 = _find_check(_run_gate(case_p26, tmp_world), "pending_queue")
+        if pq26 is None:
+            failures.append("P26: pending_queue check missing from result")
+        elif pq26.get("passed") is not False:
+            failures.append(
+                f"P26: the same monitored entity re-filed must BLOCK on exact "
+                f"origin_signal. reason={pq26.get('reason')} "
+                f"matches={pq26.get('matches')}"
+            )
+
     finally:
         if tmp_world.exists():
             shutil.rmtree(tmp_world, ignore_errors=True)
@@ -1461,7 +1513,7 @@ def main() -> int:
         for f in failures:
             print(f"  - {f}")
         return 1
-    print("PASS (26/26 cases)")
+    print("PASS (28/28 cases)")
     return 0
 
 

@@ -128,6 +128,15 @@ BLOCKER_REF_OPTIONAL_KEYS = (
                       # release automatically. Releasing by predicate is what
                       # guard-3491 prescribes; do not "simplify" this into a
                       # PR list.
+    "first_created_at",
+                      # deploy-hold reservations: the hold's FIRST declaration,
+                      # carried through renewals (). A renewal writes
+                      # a fresh created_at, so without this the --audit window
+                      # of world/scripts/deploy-hold-check.sh (its live reader,
+                      # hold_ref()) opens at the renewal and a deploy run made
+                      # earlier in the hold's life stops counting. The audit
+                      # opens its window at the earlier of this and created_at.
+                      # Optional: absent means the window opens at created_at.
 )
 
 

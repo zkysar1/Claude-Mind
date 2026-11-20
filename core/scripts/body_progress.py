@@ -122,7 +122,9 @@ def stamp(agent: str, sid: str, kind: str, *, now: Optional[str] = None,
         return "no-session-dir"
     tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}")
     try:
-        tmp.write_text(f"{now or _now_iso()} {kind}\n", encoding="utf-8")
+        # Bytes, not write_text: text mode writes CRLF on Windows, and the tick's
+        # `read -r` then keeps a trailing CR on the kind and publishes it empty ().
+        tmp.write_bytes(f"{now or _now_iso()} {kind}\n".encode("utf-8"))
         os.replace(tmp, target)
     except OSError:
         # Remove only our own tmp (guard-2474), then let the caller see why.

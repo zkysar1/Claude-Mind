@@ -57,8 +57,14 @@ export_mod = _load("knowledge_export_forget_guard_tests", "knowledge-export.py")
 
 SECRET = "handle-secret-for-tests"
 ENV_ID = "env-under-test"
-TODAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-REASON = f"Forgotten by the member on {TODAY}."
+# The date is read when a test RUNS, like the code under test stamps it. A module constant is fixed at
+# import, so a run that imports before 00:00 UTC and executes after it disagrees with itself ().
+def _today():
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
+def _reason():
+    return f"Forgotten by the member on {_today()}."
 
 RULE = "Paint widgets green: blue paint cracks on the second coat."
 OTHER_RULE = "Ship gears in wooden crates, never in cardboard."
@@ -270,7 +276,7 @@ def test_forget_hides_the_guardrail_keeps_one_retained_copy_and_leaves_the_rule_
     # immutable, and the report says so with blanked False.
     now = _stored(world, G)
     assert [r["id"] for r in _stored_all(world)] == [r["id"] for r in before], "no record was added"
-    assert (now["status"], now["retirement_reason"], now["retirement_date"]) == ("retired", REASON, TODAY)
+    assert (now["status"], now["retirement_reason"], now["retirement_date"]) == ("retired", _reason(), _today())
     assert now["rule"] == RULE
     assert (now["title"], now["action_hint"]) == ("Paint green", "Run the paint check.")
     assert [r for r in _stored_all(world) if r["id"] != G] == [r for r in before if r["id"] != G], \
@@ -838,7 +844,7 @@ def test_a_stale_copy_of_a_forgotten_guardrail_cannot_bring_it_back_in_either_me
     for left, right in ((gone, stale), (stale, gone)):
         merged = coordination_merge._merge_guard_record(left, right)
         assert merged["status"] == "retired"
-        assert merged["retirement_reason"] == REASON
+        assert merged["retirement_reason"] == _reason()
     control = coordination_merge._merge_guard_record(stale, dict(stale))
     assert control["status"] == "active", "positive control: two active copies merge to active"
 

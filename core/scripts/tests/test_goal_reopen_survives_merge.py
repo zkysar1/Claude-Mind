@@ -22,8 +22,9 @@ expired keeps its reopen's stamp, so it is protected the same way.
 WHAT THIS FILE PINS. The stamp's read and next_stamp rules; its registration in
 the goal-field allowlist; the merge on every route (the own-cloud merge in both
 argument orders, and the version-control ledger driver on the world queue and
-on an agent queue); and two properties over a small exhaustive domain. The two
-writers are pinned in test_reopen_stamp_writers.py.
+on an agent queue); the three measured events, rebuilt from their stored values;
+and two properties over a small exhaustive domain. The two writers are pinned in
+test_reopen_stamp_writers.py.
 
 POSITIVE CONTROL. The same reopen WITHOUT its stamp is still undone on every
 route, so the assertions here cannot pass vacuously: the stamp is what decides.
@@ -297,6 +298,63 @@ def test_a_well_formed_stamp_beats_a_malformed_one():
         assert g["status"] == "pending", label
         assert g[FIELD] == T_REOPEN, label
     assert _byte_stable(_reopened(), damaged_close)
+
+
+# --- the three recorded events ------------------------------------------------
+
+# The merge-repro outputs of the  audit
+# (world/audit-reports//2026-11-18-reopen-undone-by-merge/out/) read each
+# event at its stored versions: the reopened copy that the put-back replaced, and the
+# copy from before the reopen that the merge met (two for ). Below are the
+# times those records carried, with the stamp the reopen write would have written: its
+# own moment, which the audit's census dates by the version that changed the status
+# (its README). Each reopened copy carries a last_modified later than its reopen.
+#  set status alone back to pending. After the reopen of  and of
+#  the reopener set the close fields to null (guard-7511); no case above
+# builds that record. Status, last_modified and completed_at are as recorded; the
+# other close fields carry placeholder values.
+_CLOSE_FIELDS = ("completed_at", "completed_date", "completed_by", "completed_by_sid",
+                 "outcome_note")
+_CLEARED = dict.fromkeys(_CLOSE_FIELDS)
+
+
+def _close(completed_at: str) -> dict:
+    """The close fields as the close path leaves them."""
+    return {"completed_at": completed_at, "completed_date": completed_at[:10],
+            "completed_by": "agent-a", "completed_by_sid": "sid-a",
+            "outcome_note": "what the close recorded"}
+
+
+# (goal, the reopen write's moment, store side, stale sides)
+_RECORDED = (
+    ("g-384-17", "2026-11-18T14:10:15",
+     {"last_modified": "2026-11-18T14:10:26", **_close("2026-11-18T13:47:10")},
+     ({"last_modified": "2026-11-18T13:47:16", **_close("2026-11-18T13:47:10")},
+      {"last_modified": "2026-11-18T13:47:10", **_close("2026-11-18T13:47:10")})),
+    ("g-384-11", "2026-11-15T14:31:48",
+     {"last_modified": "2026-11-15T14:32:35", **_CLEARED},
+     ({"last_modified": "2026-11-15T14:31:20", **_close("2026-11-15T13:42:06")},)),
+    ("g-374-1740", "2026-11-10T14:33:40",
+     {"last_modified": "2026-11-10T14:33:57", **_CLEARED},
+     ({"last_modified": "2026-11-10T14:33:33", **_close("2026-11-09T13:26:18")},)),
+)
+
+
+def test_the_three_recorded_reopens_hold_once_stamped():
+    """Without a stamp each event merges to what the store recorded: status alone
+    set back to completed, every other field as the store side had it, the cleared
+    close fields still null. With the stamp its reopen write would have written,
+    the store side comes back whole on every route and in both argument orders."""
+    for gid, stamp, store, stales in _RECORDED:
+        unstamped = _goal(status="pending", **store)
+        reopened = {**unstamped, FIELD: stamp}
+        for fields in stales:
+            stale = _goal(status="completed", **fields)
+            for label, g in _all_routes(unstamped, stale):
+                assert g == {**unstamped, "status": "completed"}, f"{gid} unstamped, {label}"
+            for label, g in _all_routes(reopened, stale):
+                assert g == reopened, f"{gid}, {label}"
+            assert _byte_stable(reopened, stale), gid
 
 
 # --- two properties over a small exhaustive domain ----------------------------

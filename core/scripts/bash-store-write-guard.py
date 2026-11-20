@@ -47,13 +47,22 @@ live in shell_runs_python.py; the deny names py -3 and the .sh wrapper. No overr
 shell cannot run Python. Logged as kind deny-shell-python.
 
 Fail-open contract (CRITICAL): any parse/IO/logic error -> approve. A broken
-gate is recoverable; a fail-closed one stalls every autonomous loop.
+gate is recoverable; a fail-closed one stalls every autonomous loop. The one
+exception is the override's second question (below): there the probe is the only
+thing between a hand-written store and a live loop, so an answer it could not give
+is a refusal, never an approval (rb-8591).
 
 Override: put STORE_WRITE_GUARD_OVERRIDE anywhere in the command -- for an
 operator restoring a store from a .history snapshot who has read
 .claude/rules/archive-before-delete.md. Every override is logged. It is honored
-ONLY while no agent in the deployment is RUNNING: a governed store is never
-hand-written under a live loop, and a Body IS the live loop.
+ONLY while no agent in the deployment is RUNNING (agent-state) AND box-busy.sh
+reads NONE_SEEN: a governed store is never hand-written under a live loop, and a
+Body IS the live loop. agent-state is reducer-owned, so a box whose only Body is a
+worker reads IDLE on every agent while that Body loops (guard-5821); box-busy.sh
+reads the Bodies' own heartbeat carriers and ticks. BUSY and UNKNOWN both refuse,
+and so does a probe that crashed, timed out or was missing. The verdict is the
+PRINTED one: the wrapper exits 1 for NONE_SEEN and also exits 1, silent, when its
+sibling launcher is missing, so the exit code alone is not an answer (g-115-15225).
 
 THE DENY MUST NOT NAME THE TOKEN. The audience of a deny is the LLM being
 refused; the audience of the override is the operator reading this docstring
@@ -70,6 +79,7 @@ its own bypass is an instruction.
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -83,6 +93,11 @@ from hook_helpers import (  # noqa: E402
 )
 
 OVERRIDE_TOKEN = "STORE_WRITE_GUARD_OVERRIDE"
+
+# The override's second question shells out to box-busy.sh. The hook is killed at its registry
+# timeout (15 s), and a probe that outlives it turns a refusal into the hook dying with no verdict,
+# so the probe gets at most half the cap (pinned by test_the_probe_timeout_leaves_the_hook_half_its_cap).
+BOX_BUSY_TIMEOUT_S = 6
 
 # The lifecycle stores CLAUDE.md declares script-only, plus the three YAML
 # stores with a single sanctioned writer.
@@ -452,7 +467,8 @@ def running_agents(root: Path):
     Layout comes from the resolver constants (AGENTS_PARENT_DIR / SESSION_DIRNAME,
     CLAUDE.md "Agent-dir Resolution"), rooted at the hook's PROJECT_ROOT rather
     than _paths.PROJECT_ROOT so a test can stage a deployment in a tmp dir.
-    Fail-open: unreadable layout -> no running agents -> the override is honored.
+    Fail-open: unreadable layout -> no running agents. The box arm (box_busy_verdict) reads the
+    same tree next and refuses on UNKNOWN, so an unreadable layout no longer honors the override.
     """
     try:
         from _paths import AGENTS_PARENT_DIR, SESSION_DIRNAME
@@ -471,17 +487,58 @@ def running_agents(root: Path):
         return []
 
 
-def build_override_refusal(hits, running) -> str:
+def box_busy_verdict(root: Path) -> str:
+    """box-busy.sh's answer over `root`'s agents dir: BUSY, NONE_SEEN or UNKNOWN.
+
+    The one fail-CLOSED read in this hook (rb-8591: an undeterminable instrument answer refuses;
+    only an undeterminable world fact fails open). NONE_SEEN needs the probe to exit 1 AND print
+    the verdict NONE_SEEN: the wrapper also exits 1, with empty stdout, when its `set -e` dies on a
+    missing sibling launcher, and 1 is its NONE_SEEN code (measured 2026-11-19). A crash, a timeout,
+    a missing script and an unparseable or contradicting output all read UNKNOWN. `--agents-root`
+    scans the tree the state arm reads and implies --local-only, so the probe never reaches the
+    store of record from inside a hook.
+    """
+    try:
+        from _paths import AGENTS_PARENT_DIR
+        from _runtime_bash import bash_cmd  # never a bare "bash": System32 WSL stub on win32 (guard-580, guard-581)
+
+        agents = root / AGENTS_PARENT_DIR if AGENTS_PARENT_DIR else root
+        proc = subprocess.run(
+            bash_cmd(SCRIPT_DIR / "box-busy.sh", "--agents-root", agents.as_posix(), "--json"),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=BOX_BUSY_TIMEOUT_S,
+        )
+        code, printed = proc.returncode, json.loads(proc.stdout).get("verdict")
+    except Exception:
+        return "UNKNOWN"
+    if (code, printed) == (1, "NONE_SEEN"):
+        return "NONE_SEEN"
+    if (code, printed) == (0, "BUSY"):
+        return "BUSY"
+    return "UNKNOWN"
+
+
+def build_override_refusal(hits, running, box=None) -> str:
     idiom, path = hits[0]
     base = _basename_of(path)
     writer = WRITER_FOR.get(base, "the store's *-add.sh / *-update*.sh script")
+    if running:
+        why, probe = f"while an agent is RUNNING ({', '.join(running)})", ""
+    elif box == "BUSY":
+        why = "while a Body is live on this checkout (box-busy.sh reads BUSY)"
+        probe = " `bash core/scripts/box-busy.sh --json` names the Body."
+    else:
+        why = "because box-busy.sh could not rule a live Body out (UNKNOWN)"
+        probe = " `bash core/scripts/box-busy.sh --json` shows what it could not read."
     return (
         f"direct store write refused: {idiom} `{path}` -- the override is not "
-        f"honored while an agent is RUNNING ({', '.join(running)}).\n\n"
+        f"honored {why}.\n\n"
         "A governed store is never hand-written under a live loop: the daemon "
         "holds the lock, the .history snapshot and the changelog, and a Body IS "
         "the live loop. The override exists for an operator restoring a snapshot "
-        "on a stopped deployment.\n\n"
+        f"on a stopped deployment.{probe}\n\n"
         f"Use instead ({base}): {writer}.\n"
         "Restoring from .history: `bash core/scripts/history-restore.sh <file> <version>` (a "
         "script call -- it never trips this guard, but it OVERWRITES the live file; "
@@ -600,6 +657,12 @@ def main() -> None:
             if running:
                 _log("override-refused", cmd, hits)
                 emit_deny(build_override_refusal(hits, running))
+            # The second question: agent-state is reducer-owned, so a worker-only box reads IDLE
+            # while its Body loops (guard-5821). Only a printed NONE_SEEN passes ().
+            box = box_busy_verdict(root)
+            if box != "NONE_SEEN":
+                _log("override-refused-box", cmd, list(hits)[:4] + [("box-busy", box)])
+                emit_deny(build_override_refusal(hits, [], box))
             _shell_python_check(payload, cmd)  # the override waives the store-write refusal only
             _destructive_check(payload, cmd)
             _log("override", cmd, hits)

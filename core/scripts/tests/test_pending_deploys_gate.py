@@ -82,6 +82,7 @@ def _setup_repo(tmp: Path, agent="zeta") -> Path:
     # import, so the hermetic repo silently stops exercising the real path.
     for fname in ("pending-deploys-gate.sh", "pending-deploys.py",
                   "deploy-verify.sh", "_paths.sh", "_runtime_bash.py",
+                  "_argv_strict.sh",  # the gate sources it for --help and the unknown-flag refusal ()
                   "_repo_slug.sh",    # deploy-verify.sh sources it ()
                   "_python_launcher.sh"):   # ...and this ()
         dst = core / fname

@@ -321,6 +321,25 @@ def test_the_carrier_publishes_what_the_writer_stamped(tmp_path):
         assert _progress(_tick_doc(root, adir)) == (T1, kind), kind
 
 
+def test_a_crlf_stamp_still_publishes_its_kind(tmp_path):
+    """: a stamp written in Windows text mode ends in CRLF. The tick's `read -r` kept the CR
+    on the kind, the kind failed its shape check and was published empty. Reproduces that file on any OS.
+    MUTATION (tick stops dropping the trailing CR): the kind comes back ''."""
+    root, adir = hw._stage_root(tmp_path, with_session_dir=True)
+    stamp_file = bp.stamp_path(AGENT, SID, root)
+    stamp_file.write_bytes(f"{T1} claim\r\n".encode("utf-8"))
+    assert _progress(_tick_doc(root, adir)) == (T1, "claim")
+
+
+def test_the_writer_emits_a_bare_lf_line_on_every_os(tmp_path):
+    """The writer's own half of : bytes on disk, so text-mode newline translation cannot
+    add a CR. MUTATION (writer back to write_text): this only reddens on Windows; the reader test
+    above is the one that reddens everywhere."""
+    root, _adir = hw._stage_root(tmp_path, with_session_dir=True)
+    bp.stamp(AGENT, SID, "claim", now=T1, project_root=root)
+    assert bp.stamp_path(AGENT, SID, root).read_bytes() == f"{T1} claim\n".encode("utf-8")
+
+
 def test_the_carrier_progress_advances_on_a_claim_and_again_on_a_close(tmp_path):
     """OUTCOME 1, in one story. A Body that has only started is judged from its start; its claim moves
     the stamp; its close moves it again. `ts` (liveness) is later than all three, which is the whole

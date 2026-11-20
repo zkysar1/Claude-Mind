@@ -68,11 +68,13 @@ QUERY="slot=$(rt_url_encode "$SLOT")"
 # refusal is indistinguishable from any other 4xx at the rc alone. Capture that
 # stderr so the 409 can be given its OWN exit code, then re-emit it unchanged so
 # the caller still sees current_update_count ().
-# `2>&1 >/dev/null` order is load-bearing: duplicate stderr onto the capture
-# FIRST, then send stdout to /dev/null.
+# stderr goes to a temp file and stdout to WM_SET_RESP, so the ack is surfaced on
+# success () while the 409 body is still captured and re-emitted.
 _wm_set_post() {
     local out rc=0
-    out="$(rt_call POST /v1/wm/set --query "$QUERY" --body-string "$BODY" 2>&1 >/dev/null)" || rc=$?
+    local errf; errf="$(mktemp)"
+    WM_SET_RESP="$(rt_call POST /v1/wm/set --query "$QUERY" --body-string "$BODY" 2>"$errf")" || rc=$?
+    out="$(cat "$errf")"; rm -f "$errf"
     WM_SET_ERR="$out"
     [ -n "$out" ] && printf '%s\n' "$out" >&2
     return $rc
@@ -80,6 +82,7 @@ _wm_set_post() {
 
 rc=0
 WM_SET_ERR=""
+WM_SET_RESP=""
 _wm_set_post || rc=$?
 
 # rc 9 = CAS refusal (HTTP 409 stale_write): the slot moved under the caller, no
@@ -94,14 +97,14 @@ _wm_set_exit_for_rc2() {
 }
 
 case $rc in
-    0) exit 0;;
+    0) [ -n "$WM_SET_RESP" ] && printf '%s\n' "$WM_SET_RESP"; exit 0;;
     2) _wm_set_exit_for_rc2;;
     3)
         # DAEMON-ONLY (2026-05-29 cutover): no Python CLI fallback.
         if rt_try_autospawn; then
             rc=0
             _wm_set_post || rc=$?
-            if [ "$rc" = "0" ]; then exit 0; fi
+            if [ "$rc" = "0" ]; then [ -n "$WM_SET_RESP" ] && printf '%s\n' "$WM_SET_RESP"; exit 0; fi
             if [ "$rc" = "2" ]; then _wm_set_exit_for_rc2; fi
         fi
         rt_no_daemon_error "wm-set.sh";;

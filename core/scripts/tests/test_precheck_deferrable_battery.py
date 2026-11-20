@@ -685,8 +685,7 @@ def test_the_displaced_id_audit_is_cut_only_by_the_budget_never_by_its_own_cap()
 def _beside_group_a(capsys, ag, drop_last_run, lane="displaced-id-audit"):
     """One group A lane and one group B lane. The group A lane's runner waits for the group B
     lane's runner to START: it reads True only if that lane ran BESIDE group A, and a wait that
-    times out is a lane that waited for group A to finish. The wait is long only for a lane the
-    registry flags and the last run dropped, the one case that may start beside group A."""
+    times out is a lane that did not start while group A ran."""
     flagged, first = BY_NAME[lane], BY_NAME["parent-supersession-sweep"]
     assert first["group"] == "A"
     started, seen = threading.Event(), {}
@@ -694,7 +693,7 @@ def _beside_group_a(capsys, ag, drop_last_run, lane="displaced-id-audit"):
         _seed_log(ag, [_end_row(dropped=[_over(flagged["name"])])])
 
     def during_group_a(argv):
-        seen["beside"] = started.wait(timeout=3 if drop_last_run and flagged["reserve"] else 0.3)
+        seen["beside"] = started.wait(timeout=3)
         return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
 
     def the_flagged_lane(argv):
@@ -708,38 +707,117 @@ def _beside_group_a(capsys, ag, drop_last_run, lane="displaced-id-audit"):
     return seen["beside"], rep
 
 
-def test_a_flagged_lane_the_last_run_dropped_starts_beside_group_a_not_after_it(capsys, tmp_path):
-    """. The lead orders group B but group B still starts only when group A is done,
-    and group A left the three slow audits 21 to 71 s of 100. A flagged lane the last run
-    dropped over budget starts at once. The control is the same two lanes with no drop in the
-    last run: the flagged lane then waits for group A like any group B lane, so the probe
-    cannot read True for a run that never overlapped."""
+def test_a_flagged_lane_the_last_run_dropped_is_reserved_and_starts_beside_group_a(
+        capsys, tmp_path):
+    """. A flagged lane the last run dropped over budget is RESERVED: it leads the pool
+    queue and is tested on its registry floor alone. It starts beside group A, as every group B
+    lane does since rule 4 (g-378-15164). The control is the same two lanes with no drop in the
+    last run: the lane starts beside group A too and is not reserved, so `reserved` is what the
+    flag and the drop decide, and the probe reads the start."""
     assert BY_NAME["displaced-id-audit"]["reserve"]
     beside, rep = _beside_group_a(capsys, tmp_path / "dropped", drop_last_run=True)
     assert beside is True and rep["reserved"] == ["displaced-id-audit"]
     assert "displaced-id-audit" in rep["executed"] and rep["blind"] == []
     beside, rep = _beside_group_a(capsys, tmp_path / "fresh", drop_last_run=False)
-    assert beside is False and rep["reserved"] == []
+    assert beside is True and rep["reserved"] == []
     assert "displaced-id-audit" in rep["executed"]
 
 
-def test_an_unflagged_lane_dropped_last_run_waits_for_group_a_like_any_group_b_lane(
+def test_an_unflagged_lane_dropped_last_run_starts_beside_group_a_but_is_not_reserved(
         capsys, tmp_path):
-    """ units 3 and 7. Only the registry flag starts a lane beside group A after a
+    """ units 3 and 7, . Only the registry flag reserves a lane after a
     drop. Unit 3 took the flag off the stalled-goal ratchet: reserved, it started beside group A
     in 31 budget-bound runs on five boxes and was killed at its deadline (95-98 s) in 25, because
     85% of its time is the selector's `blocked` call, which needs more than the whole budget
     beside other lanes, and its verdict rate did not rise. Unit 7 holds that lane (its tick
     reads it instead), so the sample here is the ratchet that still runs and was never flagged:
-    dropped last run, it waits for group A like any group B lane. The control is the lane that
-    stays flagged, in the same shape and the same run."""
+    dropped last run, it starts beside group A like every group B lane (rule 4) but is NOT
+    reserved, so it is tested on the need this box measured and not on the floor. The control is
+    the lane that stays flagged, in the same shape and the same run."""
     assert not BY_NAME["goal-field-census-ratchet"]["reserve"]
     beside, rep = _beside_group_a(capsys, tmp_path / "ratchet", drop_last_run=True,
                                   lane="goal-field-census-ratchet")
-    assert beside is False and rep["reserved"] == []
+    assert beside is True and rep["reserved"] == []
     assert "goal-field-census-ratchet" in rep["executed"] and rep["blind"] == []
     beside, rep = _beside_group_a(capsys, tmp_path / "control", drop_last_run=True)
     assert beside is True and rep["reserved"] == ["displaced-id-audit"]
+
+
+def _plain_group_b(n):
+    """n group B lanes with no flag, no hold, no apply-only form and the registry's floor est_s,
+    so nothing but the start order decides when they run."""
+    lanes = [l for l in db.LANES if l["group"] == "B"
+             and not (l["reserve"] or l["hold"] or l["apply_only"])
+             and l["est_s"] == db._MIN_START_S]
+    assert len(lanes) >= n
+    return lanes[:n]
+
+
+def test_every_group_b_lane_starts_beside_group_a_not_after_it(capsys, tmp_path):
+    """, option 2 of  (rule 4). One group A lane, three plain group B lanes,
+    three workers. The group A lane's runner waits for ALL THREE group B runners to start: it
+    reads True only if every group B lane ran beside group A, and a wait that times out is a lane
+    that waited for group A to finish (the order before rule 4: group B began when group A was
+    done and was left what group A had not used). No history and no flag, so nothing but the
+    start order puts them there. The control is the probe's own negative: a group B lane whose
+    floor exceeds the whole budget is never started, so the same probe reads False and cannot be
+    a constant."""
+    first, lanes = BY_NAME["parent-supersession-sweep"], _plain_group_b(3)
+    heavy = BY_NAME["domain-term-ratchet"]
+    assert first["group"] == "A" and heavy["group"] == "B" and heavy["apply_only"]
+    assert heavy["est_s"] > 10
+
+    def run(group_b, budget_s, wait_s, tag):
+        events = {l["script"]: threading.Event() for l in group_b}
+        seen = {}
+
+        def during_group_a(argv):
+            seen["all_started"] = all(e.wait(timeout=wait_s) for e in events.values())
+            return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
+
+        def a_group_b_lane(argv):
+            events[argv[0]].set()
+            return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
+
+        ag = tmp_path / tag
+        responses = {first["script"]: during_group_a,
+                     **{l["script"]: a_group_b_lane for l in group_b}}
+        rep = _run(capsys, apply=True, runner=Rec(agent_dir=ag, responses=responses),
+                   only={first["name"], *(l["name"] for l in group_b)}, jobs=len(group_b),
+                   budget_s=budget_s, env={"MIND_AGENT_DIR": str(ag)})
+        return seen["all_started"], rep
+
+    beside, rep = run(lanes, budget_s=100, wait_s=3, tag="beside")
+    assert beside is True and rep["reserved"] == []
+    assert set(rep["executed"]) == {first["name"], *(l["name"] for l in lanes)}
+    assert rep["dropped"] == [] and rep["blind"] == []
+    beside, rep = run([heavy], budget_s=10, wait_s=0.3, tag="never-started")
+    assert beside is False
+    assert [d["name"] for d in rep["dropped"]] == [heavy["name"]]
+
+
+def test_group_a_runs_beside_a_full_pool_so_up_to_jobs_plus_one_lanes_are_in_flight(
+        capsys, tmp_path):
+    """Rule 4 keeps the pool at `jobs` workers and runs group A on the scheduler thread beside
+    them, so `jobs` + 1 lanes can be in flight while group A runs (the module docstring says so).
+    Every runner waits at a barrier of `jobs` + 1 parties: the barrier passes only when all of
+    them are in flight at once, and a pool of `jobs` - 1 workers breaks it (BLIND lanes, and the
+    group A lane raises out of the run)."""
+    jobs = 2
+    first, lanes = BY_NAME["parent-supersession-sweep"], _plain_group_b(jobs)
+    barrier = threading.Barrier(jobs + 1, timeout=5)
+
+    def meets_the_others(argv):
+        barrier.wait()
+        return 0, _clean_output(BY_SCRIPT[argv[0]]), None, ""
+
+    ag = tmp_path / "alpha"
+    names = {first["name"], *(l["name"] for l in lanes)}
+    rep = _run(capsys, apply=True,
+               runner=Rec(agent_dir=ag, responses={l["script"]: meets_the_others
+                                                   for l in [first, *lanes]}),
+               only=names, jobs=jobs, env={"MIND_AGENT_DIR": str(ag)})
+    assert rep["blind"] == [] and set(rep["executed"]) == names
 
 
 def test_a_reserved_lane_is_tested_against_its_floor_alone_and_an_unflagged_lane_is_not(
@@ -819,7 +897,7 @@ def test_the_end_row_names_the_lanes_it_reserved(capsys, tmp_path):
     _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
          env={"MIND_AGENT_DIR": str(ag)})
     row = [r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT][-1]
-    assert row["reserved"] == [lane["name"]] and row["start_rule"] == "measured-need-4"
+    assert row["reserved"] == [lane["name"]] and row["start_rule"] == "measured-need-5"
     assert lane["name"] in row["executed"]
 
 
@@ -829,7 +907,7 @@ def test_the_end_row_names_its_box_and_the_start_rule_that_decided_the_run(capsy
     row = next(r for r in _drop_rows(ag) if r.get("event") == db._END_EVENT)
     assert row["host"] == platform.node() and row["kernel"] == platform.release()
     assert row["host"] and row["kernel"], "a blank box name is no provenance"
-    assert row["start_rule"] == db._START_RULE == "measured-need-4"
+    assert row["start_rule"] == db._START_RULE == "measured-need-5"
     assert row["reserved"] == [] and rep["reserved"] == []
     assert (rep["host"], rep["kernel"]) == (row["host"], row["kernel"])
 

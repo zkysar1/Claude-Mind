@@ -272,3 +272,24 @@ def test_wiring_clear_defer_reason():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ---- : an ISO timestamp with a time of day --------------------
+
+def _iso(text: str, now: str = "2026-09-27T00:00:00") -> dict:
+    return run_extractor(text, now)
+
+
+def test_iso_timestamp_with_z_keeps_its_time_of_day():
+    r = _iso("Not before 2026-09-28T11:22:47Z.")
+    assert r["matched"] is True and r["deferred_until"] == "2026-09-28T11:22:47", r
+
+
+def test_iso_timestamp_without_seconds_keeps_its_time_of_day():
+    r = _iso("Not before 2026-09-28T11:22.")
+    assert r["matched"] is True and r["deferred_until"] == "2026-09-28T11:22:00", r
+
+
+def test_a_plain_iso_date_still_matches_at_midnight():
+    r = _iso("Not before 2026-09-28.")
+    assert r["matched"] is True and r["deferred_until"] == "2026-09-28T00:00:00", r

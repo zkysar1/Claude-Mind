@@ -107,6 +107,33 @@ for two different streaks, and the `investigate` prefix kept
 re-attempt. When filing fails, it is not set: the next run retries, and the failure
 is a line in `result["errors"]` rather than a swallowed exception.
 
+## Why a launch error has its own streak (g-374-1158)
+
+A probe whose script is absent never runs, so it cannot return a probe-error code, and
+since g-374-600 that case is the log-only `launch_error` outcome instead of a trip. A
+detector that has never once measured then read as quiet: the retry-forever shape of
+guard-6347, reached by the other door. The tick counts consecutive `launch_error`
+runs and, at `PROBE_ERROR_STREAK`, files one goal about the probe's own wiring. It is
+a separate streak with its own keys (`consecutive_launch_errors`, `launch_error_since`,
+`launch_dark_filed_at`), for two reasons: the probe-error block runs only for a probe
+that declares `error_exit_codes`, and a probe that has both failure modes would
+otherwise share one counter and one filed-stamp.
+
+Any run whose script LAUNCHED (a clean or tripped verdict, a probe-error, a timeout)
+ends it. That differs on purpose from the probe-error streak, where a launch error
+neither extends nor resets: here the question is whether the script can start at
+all, and a run that started has answered it. The keys exist only while a streak runs,
+so a probe that always launches keeps the exact entry shape it had.
+
+The goal is filed through the same converter as any trip, which files into the probe's
+`target_asp` while that is a live aspiration and into this world's escalation target
+otherwise (g-374-1157). The probe-error goal and this one therefore both land in a
+deployment that lacks the registry's aspiration, which was the 404 that making a
+missing script a trip once caused. Its derived id is
+`<probe-id>-launch-dark-<streak start>`, for the reasons in the section above. Making
+a missing script a trip again stays out of scope: it is the falsely-alerting side of
+guard-6047, and a deployment that never carried the script would alert on every tick.
+
 ## Known limits (accepted)
 
 1. While a dark goal is open, a real trip of the same probe dedups against it. The

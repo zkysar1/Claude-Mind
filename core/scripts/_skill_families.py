@@ -22,7 +22,7 @@ FAMILY_MAP = {
     },
     "aspirations-loop": {
         "summary": "Perpetual goal-execution loop. Contains the orchestrator and its phase + edge-case sub-families.",
-        "children": ["aspirations", "aspirations-phases", "aspirations-edge-cases"],
+        "children": ["aspirations", "aspirations-phases", "aspirations-edge-cases", "worker-loop", "character-loop"],
     },
     "aspirations-phases": {
         "summary": "Runs every iteration: precheck → select → execute → verify → state-update → spark → learning-gate → consolidate (session-end).",
@@ -63,7 +63,15 @@ FAMILY_MAP = {
     },
     "planning": {
         "summary": "Work creation and decomposition. Includes meta-planning (forge-skill creates new skills from gaps; seed transplants the framework itself).",
-        "children": ["decompose", "create-aspiration", "forge-skill", "seed"],
+        "children": [
+            "decompose",
+            "create-aspiration",
+            "forge-skill",
+            "seed",
+            "transplant",
+            "sprint-planning",
+            "generate-domain-goals",
+        ],
     },
     "memory": {
         "summary": "Knowledge tree operations, context priming, session-end encoding.",
@@ -73,6 +81,7 @@ FAMILY_MAP = {
         "summary": "Periodic self-audits at cadence: felt-sense, fresh-eyes (code/program/review/tree), strategic-pulse.",
         "children": [
             "felt-sense-checkin",
+            "fresh-eyes-close",
             "fresh-eyes-code",
             "fresh-eyes-program",
             "fresh-eyes-review",
@@ -91,7 +100,7 @@ FAMILY_MAP = {
     },
     "system": {
         "summary": "Runtime infrastructure: boot orchestration, user-message routing, curriculum gates.",
-        "children": ["boot", "respond", "curriculum-gates"],
+        "children": ["boot", "respond", "curriculum-gates", "drain-temp", "update-framework"],
     },
     "research": {
         "summary": "External knowledge acquisition (web research) and hypothesis-pipeline review.",
@@ -99,7 +108,7 @@ FAMILY_MAP = {
     },
     "audit": {
         "summary": "Health and correctness checks on framework artifacts.",
-        "children": ["verify-learning-staleness"],
+        "children": ["verify-learning-staleness", "junit-xml-testcount"],
     },
 }
 

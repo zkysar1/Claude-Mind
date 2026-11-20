@@ -359,15 +359,18 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #     DID NOT FINISH, GOAL STILL VALID (a partial unit, a precondition that
 #     failed mid-way, a gate you found but cannot pass): do NOT call 4a at all.
 #     RELEASE the claim so the next Body starts from your note —
-#       Bash: bash core/scripts/aspirations-release.sh <goal-id> --source <world|agent> --reason "<why>" --reason-kind <progress|not-due|role|other>
+#       Bash: bash core/scripts/aspirations-release.sh <goal-id> --source <world|agent> --reason "<why>" --reason-kind <progress|not-due|locus|role|other>
 #     and when a NAMED gate remains (elapsed time, a deploy, a partner's leg),
-#     write the structured defer in the SAME step, never a release alone —
-#     g-115-5177: it re-arms finished work at rank 1 on fresh metadata:
+#     the kind is not-due and you write the structured defer in the SAME step:
+#     a bare release re-arms finished work at rank 1 (g-115-5177):
 #       Bash: bash core/scripts/aspirations-update-goal.sh --source <world|agent> <goal-id> defer_reason "precondition_unmet: <the gate, short>"
 #     THE PREFIX IS NOT THE STRUCTURE: ALSO store the gate as a predicate on ANY box
 #     (guard-4306); update-goal refuses dotted fields, so echo '<entry>' | bash
 #     core/scripts/goal-precondition-set.sh <goal-id> --entry-stdin. Not machine-checkable:
 #     SAY SO in the defer text. Rationale: core/config/rationale/worker-defer-predicate.md
+#     A KIND OF BOX this Body is not (a live session, a GPU), not a time: kind locus, NO defer, and
+#     the same update-goal call sets requires_capability '["<token>"]' (KNOWN_CAPABILITIES in
+#     _runner_capabilities.py; guard-7022), plus intended_agent if a world convention names the holder.
 #     And if Phase 3.7 returned rc 1 (STRANDED): leave the goal in-progress and SKIP 4a.
 #     --outcome: routine for a presence-check / cadence unit, deep for anything
 #     that changed code, framework or knowledge.

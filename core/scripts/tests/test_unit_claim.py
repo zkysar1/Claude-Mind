@@ -351,13 +351,19 @@ def _cli_on_a_memory_board(monkeypatch, goal_rows=None):
     """`main()` against an in-memory board. Returns ``(board, run)``; ``run(sid, *argv)`` -> rc.
 
     ``goal_rows`` is what the goal's own record read returns (``{store: record}``, ``{}``
-    or None); left out, the goal reads OPEN, so no test here reaches the live store."""
+    or None); left out, the goal reads OPEN and claimed by whichever session calls, so no
+    test here reaches the live store."""
     board = []
     if goal_rows is None:
-        goal_rows = {"world": {"id": GOAL, "source": "world", "status": "in-progress"}}
-    elif goal_rows == "unreadable":
-        goal_rows = None
-    monkeypatch.setattr(unit_claim, "_goal_rows", lambda goal_id: goal_rows)
+        def _rows(goal_id):
+            return {"world": {"id": GOAL, "source": "world", "status": "in-progress",
+                              "claimed_by_sid": os.environ.get("MIND_SID", "")}}
+    else:
+        fixed = None if goal_rows == "unreadable" else goal_rows
+
+        def _rows(goal_id):
+            return fixed
+    monkeypatch.setattr(unit_claim, "_goal_rows", _rows)
 
     def fake_post(verb, goal_id, unit, note):
         msg_id = f"msg-{len(board)}"
@@ -446,9 +452,65 @@ def test_a_unit_of_a_completed_goal_is_refused(monkeypatch, capsys):
 
 def test_the_same_acquire_on_an_open_goal_is_granted(monkeypatch):
     """Non-vacuity (guard-2435): the refusal above turns on the goal's status alone."""
-    board, run = _cli_on_a_memory_board(monkeypatch, goal_rows={"world": _row("in-progress")})
+    board, run = _cli_on_a_memory_board(
+        monkeypatch, goal_rows={"world": _row("in-progress", claimed_by_sid=BODY_B)})
     assert run(BODY_B, "acquire", CLOSED_GOAL, "next-unit") == 0
     assert len(board) == 1
+
+
+# -- the goal claim a unit lease rests on () ----------------------
+
+def test_a_session_that_does_not_hold_the_goal_claim_is_refused(monkeypatch, capsys):
+    """The 2026-11-07 case: the goal is held by another session and acquire was granted."""
+    rows = {"world": _row("in-progress", claimed_by_sid=BODY_A)}
+    board, run = _cli_on_a_memory_board(monkeypatch, goal_rows=rows)
+    assert run(BODY_B, "acquire", CLOSED_GOAL, "u5", "--json") == 1
+    assert board == []                                       # a refusal posts nothing
+    out = capsys.readouterr()
+    assert json.loads(out.out)["verdict"] == "not-goal-holder"
+    assert BODY_A in out.err and CLOSED_GOAL in out.err      # names the goal and the holder
+    # Non-vacuity: the holder's own acquire on the same record is granted.
+    assert run(BODY_A, "acquire", CLOSED_GOAL, "u5") == 0
+    assert len(board) == 1
+
+
+def test_an_unclaimed_goal_refuses_every_session(monkeypatch, capsys):
+    """No claim on the goal at all: a lease would invent a holder."""
+    board, run = _cli_on_a_memory_board(
+        monkeypatch, goal_rows={"world": _row("pending", claimed_by_sid=None)})
+    assert run(BODY_B, "acquire", CLOSED_GOAL, "u5") == 1
+    assert board == []
+    assert "held by no session" in capsys.readouterr().err
+
+
+def test_force_still_overrides_the_goal_claim_check(monkeypatch):
+    board, run = _cli_on_a_memory_board(
+        monkeypatch, goal_rows={"world": _row("in-progress", claimed_by_sid=BODY_A)})
+    assert run(BODY_B, "acquire", CLOSED_GOAL, "u5", "--force", "holder is dead") == 0
+    assert len(board) == 1
+
+
+def test_release_does_not_need_the_goal_claim(monkeypatch):
+    """Letting go of a lease must work for a session that lost its claim."""
+    rows = {"world": _row("in-progress", claimed_by_sid=BODY_A)}
+    board, run = _cli_on_a_memory_board(monkeypatch, goal_rows=rows)
+    assert run(BODY_B, "release", CLOSED_GOAL, "u5") == 0
+
+
+def test_goal_claim_holder_reads_clean_rows_only():
+    me = "me-sid"
+    assert unit_claim.goal_claim_holder({"world": _row("pending", claimed_by_sid=me)}, me)[0] == "mine"
+    assert unit_claim.goal_claim_holder({"world": _row("pending", claimed_by_sid="x")}, me)[0] == "other"
+    # a peer-mirror row can lag the store of record: it is no evidence either way
+    assert unit_claim.goal_claim_holder(
+        {"world": _row("pending", claimed_by_sid="x", read_from="peer")}, me)[0] == "unknown"
+    assert unit_claim.goal_claim_holder({}, me)[0] == "unknown"
+    assert unit_claim.goal_claim_holder(None, me)[0] == "unknown"
+    assert unit_claim.goal_claim_holder({"world": _row("pending", claimed_by_sid="x")}, "")[0] == "unknown"
+    # the same id held in two queues: holding either copy is holding the goal
+    both = {"world": _row("pending", claimed_by_sid="x"),
+            "agent": _row("pending", source="agent", claimed_by_sid=me)}
+    assert unit_claim.goal_claim_holder(both, me)[0] == "mine"
 
 
 def test_every_terminal_status_refuses_and_no_open_one_does():

@@ -27,6 +27,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -86,7 +87,10 @@ def _executable_files_naming_the_yaml() -> set[str]:
         if not base.is_dir():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = [d for d in dirnames if d not in PRUNE]
+            # A linked worktree under .claude/worktrees is another checkout, not this
+            # tree: a leftover one reddens this test on that box only ().
+            dirnames[:] = [d for d in dirnames if d not in PRUNE
+                           and not (d == "worktrees" and Path(dirpath).name == ".claude")]
             for fn in filenames:
                 if not fn.endswith(SUFFIXES):
                     continue
@@ -248,3 +252,13 @@ def test_the_python_detector_flags_a_write(src):
 ])
 def test_the_python_detector_leaves_a_read_alone(src):
     assert py_violations(src) == []
+
+
+def test_scanner_skips_a_linked_worktree_under_dot_claude(tmp_path, monkeypatch):
+    """: a worktree-shaped directory naming the token is not reported."""
+    (tmp_path / ".claude" / "worktrees" / "w1" / "core").mkdir(parents=True)
+    (tmp_path / ".claude" / "worktrees" / "w1" / "core" / "a.py").write_text(NAME)
+    (tmp_path / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / ".claude" / "skills" / "b.py").write_text(NAME)
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    assert _executable_files_naming_the_yaml() == {".claude/skills/b.py"}

@@ -540,3 +540,91 @@ def test_the_stamp_is_ascii_and_bounded():
     assert s["writer-machine"].isascii() and len(s["writer-machine"]) == 64
     assert be._make_writer_stamp("")["writer-clone"] == PROJECT_ROOT.name
     assert "writer-machine" not in be._make_writer_stamp("")
+
+
+# --- 6. the start-time refusal () -------------------------------------------------
+def _refusal(roots, *, clock=None, alive=lambda pid: True, host="box-1", pid=2002, store=STORE):
+    return owner.start_refusal(roots, store, pid_alive=alive, host=host, pid=pid,
+                               clock=clock or Clock())
+
+
+def test_a_live_owner_on_this_host_refuses_the_start_and_names_itself(tmp_path):
+    _gate(pid=7, host="box-1").check(tmp_path)
+    got = _refusal([tmp_path])
+    assert got and got["root"] == str(tmp_path) and got["owner"]["pid"] == 7
+
+
+def test_the_refusal_covers_the_second_root_when_only_it_is_owned(tmp_path):
+    world, meta = tmp_path / "w", tmp_path / "m"
+    world.mkdir(), meta.mkdir()
+    _gate(pid=7, host="box-1").check(meta)
+    got = _refusal([world, meta])
+    assert got and got["root"] == str(meta)
+
+
+def test_no_lock_means_start(tmp_path):
+    assert _refusal([tmp_path, None, tmp_path / "absent"]) is None
+
+
+@pytest.mark.parametrize("case", ["own-pid", "dead-pid", "other-host", "expired", "other-store",
+                                  "unknown-probe", "raising-probe"])
+def test_every_doubt_resolves_to_start(tmp_path, case):
+    clk = Clock()
+    _gate(pid=7, host="box-1", clock=clk).check(tmp_path)
+    kw = {"clock": clk}
+    if case == "own-pid":
+        kw["pid"] = 7
+    elif case == "dead-pid":
+        kw["alive"] = lambda pid: False
+    elif case == "other-host":
+        kw["host"] = "box-2"
+    elif case == "expired":
+        clk.t += 10_000
+    elif case == "other-store":
+        kw["store"] = OTHER_STORE
+    elif case == "unknown-probe":
+        kw["alive"] = lambda pid: None
+    else:
+        kw["alive"] = lambda pid: (_ for _ in ()).throw(OSError("no"))
+    assert _refusal([tmp_path], **kw) is None
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"pid": 7}', '{"pid": true, "host": "box-1", "beat": 1}'])
+def test_an_unreadable_or_headless_lock_never_refuses(tmp_path, text):
+    _lock_file(tmp_path).write_text(text, encoding="utf-8")
+    assert _refusal([tmp_path]) is None
+
+
+def test_a_restart_after_the_previous_owner_died_starts(tmp_path):
+    clk = Clock()
+    _gate(pid=7, host="box-1", clock=clk).check(tmp_path)    # the previous daemon's lock stays on disk
+    assert _refusal([tmp_path], clock=clk, alive=lambda pid: pid != 7) is None
+
+
+def test_the_daemon_start_check_is_a_no_op_off_own_cloud_or_with_the_switch_off(tmp_path, monkeypatch):
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from mind_api.src import __main__ as dmain  # noqa: PLC0415
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    assert dmain._live_sweep_owner_refusal(PROJECT_ROOT) is None
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    monkeypatch.setenv("OWNCLOUD_SWEEP_OWNER", "off")
+    assert dmain._live_sweep_owner_refusal(PROJECT_ROOT) is None
+
+
+def test_the_daemon_start_check_refuses_on_a_live_lock_and_starts_when_it_cannot_decide(tmp_path, monkeypatch):
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from mind_api.src import __main__ as dmain  # noqa: PLC0415
+    import storage_backend  # noqa: PLC0415
+    world = tmp_path / "w"
+    world.mkdir()
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    monkeypatch.setenv("MIND_WORLD", str(world))
+    monkeypatch.setenv("MIND_META", str(tmp_path / "m-absent"))
+    _gate(pid=os.getpid() + 1, host=__import__("socket").gethostname()).check(world)
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: type("B", (), {
+        "s3_endpoint_url": "http://store.invalid:9000", "bucket": "test-bucket", "env_id": "test-env"})())
+    monkeypatch.setattr(dmain.lifecycle, "is_pid_alive", lambda pid: True)
+    got = dmain._live_sweep_owner_refusal(PROJECT_ROOT)
+    assert got and got["root"] == str(world)
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: (_ for _ in ()).throw(RuntimeError("no creds")))
+    assert dmain._live_sweep_owner_refusal(PROJECT_ROOT) is None

@@ -107,6 +107,16 @@ APPEND to candidate list
 Filter out records where horizon == "micro"
 
 Sort by resolves_no_earlier_than (soonest first), then end_date for legacy records
+
+# PRINT THE CANDIDATE-SET CENSUS from the live read above, before scoring Q1
+# (g-115-13478, rb-13112): three counts, one line each, computed from the records
+# just loaded and never carried from a prior pass:
+#   active total                          = every record kept after the horizon filter
+#   resolves_no_earlier_than arrived      = the CANDIDATE SET (arrival <= now)
+#   past resolves_by                      = a priority order INSIDE the candidate set
+# Q1 is scored against the second figure. A due list keyed on resolves_by alone is
+# NOT the candidate set: at g-001-02 occurrence 79 it held 22 of an 84-record pool and
+# missed a record that had arrived 13 days earlier.
 ```
 
 ### Step 1.5: Load Domain Context

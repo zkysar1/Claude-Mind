@@ -30,6 +30,8 @@ for sf in "$(agents_root)"/*/session/agent-state; do
   [[ -f "$sf" && "$(cat "$sf" 2>/dev/null)" == "RUNNING" ]] && {
     echo "ERROR: an agent is RUNNING — stop all agents before upgrading" >&2; exit 1; }
 done
+# Box question too (): agent-state never shows a worker Body.
+source "$(cd "$(dirname "$0")" && pwd)/_box-busy-gate.sh"; box_busy_gate "upgrading"
 
 # --- World/meta snapshot (cross_world only — H3) ---
 # Snapshot BEFORE migrating. git-tag rollback CANNOT restore external paths, so

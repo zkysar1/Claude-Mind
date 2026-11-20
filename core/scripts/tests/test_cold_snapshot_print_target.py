@@ -109,3 +109,27 @@ def test_print_target_does_not_smuggle_a_refused_target_past_its_refusal():
         f"--print-target returned {rc} for a REFUSED target -- a caller reads "
         "that as a usable destination")
     assert calls == [], "a refused target must not hash either"
+
+
+def test_print_target_json_emits_the_resolved_target_on_stdout(monkeypatch, capsys):
+    """: `--print-target --output json` exited 0 over ZERO stdout bytes.
+
+    A caller doing json.loads on that stdout got a decode error, and one with an
+    `|| echo '{}'` fallback got a confident wrong empty result. The json arm must put
+    a parseable document carrying the resolved target on stdout.
+    """
+    import json
+
+    rc, calls = _run(monkeypatch, ["--print-target", "--output", "json"])
+    out = capsys.readouterr()
+
+    assert rc == 0 and calls == [], "the json arm must still skip the hash walk"
+    doc = json.loads(out.out)  # empty stdout raises here: that is the defect
+    assert doc["print_target"] is True
+    assert doc["target"]["mode"] == "pinned" and doc["target"]["bucket"] == "test-cold-bucket"
+    assert "[target] mode=pinned" in out.err, "the stderr line both callers read must stay"
+
+    # POSITIVE CONTROL: the text arm keeps stdout empty, so the assertion above is
+    # about --output json and not about a main() that prints for every shape.
+    rc2, _ = _run(monkeypatch, ["--print-target"])
+    assert rc2 == 0 and capsys.readouterr().out == ""

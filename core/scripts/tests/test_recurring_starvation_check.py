@@ -297,3 +297,57 @@ def test_gate_eval_error_fails_open_to_visible(monkeypatch):
     starved, stats = rsc.scan(3.0, breaks={})
     assert [r["goal_id"] for r in starved] == ["g-999-01"]
     assert stats["shelved"] == 0
+
+
+# ── The lifetime-average fallback () ───────────────────────────
+# Goal declares 6 h, was created 1000 h ago and closed 10 times, last 40 h ago:
+# lifetime average = (1000 - 40) / 10 = 96 h, so the 3x bar is 288 h.
+
+def _lived(declared=6, n=10, created_ago=1000, last_ago=40, **over):
+    return _goal(interval_hours=declared, achievedCount=n,
+                 created_at=_ago(created_ago), lastAchievedAt=_ago(last_ago),
+                 **over)
+
+
+def test_lifetime_fallback_suppresses_an_aspirational_interval(monkeypatch):
+    """No break samples, declared 6 h vs lived 96 h: 40 h stale is under its norm."""
+    _install(monkeypatch, [_lived()])
+    starved, stats = rsc.scan(3.0, breaks={})
+    assert starved == []
+    assert stats["basis_suppressed"] == 1  # counted, never invisible
+
+
+def test_lifetime_fallback_still_alarms_past_its_own_bar(monkeypatch):
+    """Positive control (guard-3351): a fresh defect inside the narrowed scope fires."""
+    _install(monkeypatch, [_lived(last_ago=300, created_ago=1260)])  # life 96, bar 288
+    starved, _ = rsc.scan(3.0, breaks={})
+    assert [r["goal_id"] for r in starved] == ["g-999-01"]
+    assert starved[0]["basis_reason"] == "lifetime_average"
+    assert starved[0]["basis_measured"] is True
+    assert starved[0]["basis_hours"] == pytest.approx(96.0, abs=0.1)
+
+
+def test_lifetime_fallback_never_lowers_a_conservative_interval(monkeypatch):
+    """Declared 48 h, lived 8.5 h (guard-4035): the alarm is real, basis stays declared."""
+    _install(monkeypatch, [_lived(declared=48, n=100, last_ago=150)])
+    starved, _ = rsc.scan(3.0, breaks={})
+    assert [r["goal_id"] for r in starved] == ["g-999-01"]
+    assert starved[0]["basis_reason"] == "interval"
+    assert starved[0]["basis_hours"] == 48.0
+
+
+def test_lifetime_fallback_needs_min_samples(monkeypatch):
+    """Two closes is not a demonstrated cadence: the declared interval stands."""
+    _install(monkeypatch, [_lived(n=2)])
+    starved, _ = rsc.scan(3.0, breaks={})
+    assert [r["goal_id"] for r in starved] == ["g-999-01"]
+    assert starved[0]["basis_reason"] == "interval"
+
+
+def test_break_samples_outrank_the_lifetime_fallback(monkeypatch):
+    """p50 30 h is the basis even though the lifetime average (96 h) is higher."""
+    _install(monkeypatch, [_lived(last_ago=100)])
+    starved, _ = rsc.scan(3.0, breaks={"g-999-01": [30.0, 30.0, 30.0]})
+    assert [r["goal_id"] for r in starved] == ["g-999-01"]
+    assert starved[0]["basis_reason"] == "recent_actual_p50"
+    assert starved[0]["basis_hours"] == 30.0

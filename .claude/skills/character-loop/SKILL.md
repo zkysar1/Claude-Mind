@@ -23,7 +23,8 @@ Contract: `core/config/conventions/character-loop.md`.
 ## Iteration 1 (once, right after /start)
 
 1. Bash: `bash core/scripts/character-next.sh --first` (if it prints an `error` row instead of the
-   context, go to the loop)
+   context, go to the loop). If it prints `{"next": "idle"}` instead, do the `idle` row of the
+   table below and go no further.
 2. Do what it says: exactly ONE aspire with the Bash tool, then
    `bash core/scripts/character-record.sh --source <source> <goal-id> done "first aspire"`,
    with the source its goal line names.
@@ -41,6 +42,7 @@ one JSON line:
 | `woke` | Something was delivered: answer it first (Urgent first, below), then run character-next.sh again. |
 | `wait` | Nothing came due: run character-next.sh again. Its `held` names any goal waiting on another goal that has not finished (its `blocked_by`), with the goals it waits on. With `until` null and `held` not empty, nothing can come due by itself: those goals wait on goals that cannot finish here. Keep running character-next.sh (a message wakes you; a new goal is read at the next call); never edit a goal's `blocked_by` to free it. |
 | `stop` | Invoke `Skill(aspirations-graceful-stop)`. |
+| `idle` | You are not running: the agent was stopped, or never started, and a wake-up still held on this session brought you back. Do nothing: no goal, no aspire, no record. Call `ScheduleWakeup` with `stop: true` and no other field, which cancels that wake-up, then end the turn on that call. |
 | `error` | Run character-next.sh again: it has already paused a minute and written the diary line. |
 
 When `character-record.sh` exits non-zero the record is not confirmed. Its JSON `state` says why:
@@ -64,7 +66,7 @@ your next goal.
 - One line per record. No reflection passes, no encoding passes, no reports: this profile
   records lightly by design.
 - Never invoke Skill(aspirations), Skill(boot) or Skill(prime): this is your whole loop.
-- Never end a turn on text. Every step ends with a Bash call.
+- Never end a turn on text. Every step ends with a Bash call; `idle` ends on its cancel call.
 
 ## Return Protocol
 

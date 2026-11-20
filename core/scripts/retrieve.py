@@ -1021,7 +1021,18 @@ def load_tree_nodes(categories, depth, read_only=False):
         # is the whole point of the change. A second exit here would silently
         # skip anything a later edit adds below.
         if keys_to_write:
-            locked_modify_yaml(TREE_PATH, _bump_counters)
+            # The counter is telemetry, subordinate to retrieval availability (the
+            # same rule _locked_bump_jsonl follows, ). A busy _tree.lock
+            # raises TimeoutError out of acquire_lock after its wait; unguarded,
+            # that surfaced as HTTP 500 and the caller lost the whole retrieval
+            # (: 9 lost on one box). Drop the bump, say so, return.
+            try:
+                locked_modify_yaml(TREE_PATH, _bump_counters)
+            except Exception as _exc:  # noqa: BLE001 - retrieval must never block
+                print("[retrieve] tree retrieval-count bump dropped for {} node(s) "
+                      "({}: {}); the retrieval itself is returned".format(
+                          len(keys_to_write), type(_exc).__name__, _exc),
+                      file=sys.stderr)
 
         # : fold the spool into the index, at most once per
         # DRAIN_INTERVAL_SECONDS per box. Called whether or not the flag is on
@@ -3679,6 +3690,12 @@ def _log_retrieval_trace(category, depth, read_only, items_returned,
             "n_guardrails": items_returned.get("guardrails", 0),
             "n_pattern_signatures": items_returned.get("pattern_signatures", 0),
             "n_experiences": items_returned.get("experiences", 0),
+            # The four lanes below were never carried, so the  check
+            # fired its "dropped" WARN on ordinary retrievals ().
+            "n_beliefs": items_returned.get("beliefs", 0),
+            "n_forged_skills": items_returned.get("forged_skills", 0),
+            "n_meta_lessons": items_returned.get("meta_lessons", 0),
+            "n_framework_rules": items_returned.get("framework_rules", 0),
             "read_only": bool(read_only),
             "supplementary_only": bool(supplementary_only),
             "include_framework": bool(include_framework),

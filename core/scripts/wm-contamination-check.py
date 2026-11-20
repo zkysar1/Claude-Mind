@@ -364,11 +364,16 @@ def analyze(wm: dict, world_dir: Path | None, agent_dir: Path, agent: str,
 
     # Board guard runs only when the cheap thresholds already implicate a block
     # (the board scan is the expensive read; skip it in the common clean case).
-    board_implicated = (
+    thresholds_met = (
         foreign_count >= min_foreign
         and attributable >= min_attrib
         and foreign_count >= dominance * attributable
     )
+    # The verdict must rest on at least half of the candidates (): a
+    # dominant block among 10 attributable goals of 141 candidates is evidence about
+    # 7 percent of the WM, and the quarantine moves ALL of it. Bias to false negative.
+    insufficient_evidence = bool(thresholds_met and attributable * 2 < len(candidates))
+    board_implicated = thresholds_met and not insufficient_evidence
     board_involved: set = set()
     if board_implicated:
         board_involved = _board_involved_goals(
@@ -390,10 +395,29 @@ def analyze(wm: dict, world_dir: Path | None, agent_dir: Path, agent: str,
         "unresolved": len(unresolved),
         "unattributed": len(unattributed),
         "board_involved_count": len(board_involved),
+        "insufficient_evidence": insufficient_evidence,
         "board_implicated": board_implicated,
         "board_clears": board_clears,
         "is_contaminated": is_contaminated,
     }
+
+
+def _mirror_not_owned(agent: str) -> str:
+    """Why this box's copy of the agent's WM is only a mirror, or "" when it may be judged.
+
+    The write fence's own rule (OwnCloudBackend._put decides with the same call): only
+    provenance 'live-claims' proves anything, and then a box that does not own the agent
+    holds a mirror that can sit days stale. Judging it describes a stale copy, and
+    quarantining it rewrites a local mirror while fixing nothing in the store
+    (g-115-14611). Any other provenance, or any error, returns "" (judge as before)."""
+    try:
+        from owncloud_sync import _owned_agents_with_provenance
+        owned, prov = _owned_agents_with_provenance()
+    except Exception:  # noqa: BLE001 — fail open: the check never blocks session start
+        return ""
+    if prov == "live-claims" and agent not in (owned or ()):
+        return "this box holds no live runner claim for %s: its working-memory.yaml is a mirror" % agent
+    return ""
 
 
 def quarantine(wm_path: Path, project_root: Path) -> tuple[bool, str]:
@@ -518,6 +542,11 @@ def main() -> int:
         wm_path = agent_dir / "session" / "working-memory.yaml"
         if not wm_path.exists():
             return _emit({"status": "no-wm", "agent": agent, "is_contaminated": False})
+
+        not_owned = _mirror_not_owned(agent)
+        if not_owned:
+            return _emit({"status": "mirror-not-judged", "agent": agent,
+                          "is_contaminated": False, "action": "none", "reason": not_owned})
 
         wm = _load_yaml(wm_path)
         if not isinstance(wm, dict):

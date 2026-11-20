@@ -266,6 +266,81 @@ def test_no_wm_noop():
         assert res["is_contaminated"] is False, res
 
 
+# --------------------------------------------------------------------------- #
+# : judge only a WM this box owns, and only on evidence that covers the WM.
+
+def _load_checker():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("wm_contam_under_test", REAL_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(CORE_SCRIPTS))
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _run_in_process(root: Path, world_dir: Path, capsys, monkeypatch, provenance, owned):
+    import owncloud_sync
+    monkeypatch.setattr(owncloud_sync, "_owned_agents_with_provenance",
+                        lambda be=None: (set(owned), provenance))
+    mod = _load_checker()
+    monkeypatch.setattr(sys, "argv", ["wm-contamination-check.py", "--agent", AGENT,
+                                      "--project-root", str(root), "--world-dir", str(world_dir),
+                                      "--json", "--apply"])
+    assert mod.main() == 0
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def _contaminated_root(tmpd, n=10, extra_unresolved=0):
+    foreign = [f"g-906-{i:02d}" for i in range(1, n + 1)]
+    ids = foreign + [f"g-999-{i:02d}" for i in range(extra_unresolved)]  # absent from the index
+    return _build_root(Path(tmpd), wm=_make_wm(ids),
+                       world_goal_specs=[(g, SOURCE, False) for g in foreign])
+
+
+def test_a_mirror_this_box_does_not_own_is_never_quarantined(capsys, monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="wmc-mirror-") as tmpd:
+        root, world_dir = _contaminated_root(tmpd)
+        wm_path = root / "agents" / AGENT / "session" / "working-memory.yaml"
+        before = wm_path.read_bytes()
+        res = _run_in_process(root, world_dir, capsys, monkeypatch, "live-claims", {"alpha"})
+        assert res["status"] == "mirror-not-judged" and res["is_contaminated"] is False, res
+        assert res["action"] == "none", res
+        assert wm_path.read_bytes() == before, "the mirror was rewritten"
+
+
+def test_positive_control_the_claim_holding_box_still_quarantines(capsys, monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="wmc-held-") as tmpd:
+        root, world_dir = _contaminated_root(tmpd)
+        res = _run_in_process(root, world_dir, capsys, monkeypatch, "live-claims", {AGENT})
+        assert res["action"] == "quarantined", res
+
+
+def test_an_unproven_claim_table_keeps_the_old_behaviour(capsys, monkeypatch):
+    with tempfile.TemporaryDirectory(prefix="wmc-unproven-") as tmpd:
+        root, world_dir = _contaminated_root(tmpd)
+        res = _run_in_process(root, world_dir, capsys, monkeypatch, "transient-error", set())
+        assert res["action"] == "quarantined", res
+
+
+def test_evidence_under_half_of_the_candidates_reports_insufficient_and_does_not_quarantine():
+    with tempfile.TemporaryDirectory(prefix="wmc-thin-") as tmpd:
+        # 10 attributable foreign goals, 131 candidates the index cannot resolve (the 10-of-141 shape)
+        root, world_dir = _contaminated_root(tmpd, n=10, extra_unresolved=131)
+        res = _run(root, world_dir, "--apply")
+        assert res["candidate_count"] == 141 and res["attributable"] == 10, res
+        assert res["insufficient_evidence"] is True, res
+        assert res["is_contaminated"] is False and res["action"] == "none", res
+        wm = yaml.safe_load((root / "agents" / AGENT / "session" / "working-memory.yaml").read_text(encoding="utf-8"))
+        assert len(wm["goals_completed_this_session"]) == 141, "the WM was moved"
+
+
+def test_positive_control_evidence_over_half_still_quarantines():
+    with tempfile.TemporaryDirectory(prefix="wmc-half-") as tmpd:
+        root, world_dir = _contaminated_root(tmpd, n=10, extra_unresolved=10)  # 10 of 20 = half
+        res = _run(root, world_dir, "--apply")
+        assert res["insufficient_evidence"] is False and res["action"] == "quarantined", res
+
+
 if __name__ == "__main__":
     test_contamination_fires_and_quarantines()
     test_fresh_template_valid_after_quarantine()

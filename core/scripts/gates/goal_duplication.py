@@ -223,6 +223,22 @@ _GENERIC_BARE_ORIGINS = frozenset(
 # decomposition siblings (proven by the P8 control).
 _SIBLING_SHARED_ORIGIN_PREFIXES = ("decomposition:", "parent_aspiration:")
 
+# Monitoring-probe origin_signals (, coach's fix A adapted to our data).
+# The recurring monitors file one goal per ENTITY (a box, a goal id, a store) under a
+# stable per-entity prefix, so two filings for DIFFERENT entities share templated prose
+# and trip Strategy 2 while being distinct work: 580 of the 1,798 overrides of the last
+# 30 d were Investigate/Alert/Monitor titles. A filing whose origin_signal opens with one
+# of these takes the exact-match branch the completed-Maintain carve-out uses (Strategy 1
+# origin_signal exact + exact normalized title, Strategy 2 skipped): the same entity
+# re-filed still blocks, a different entity no longer collides on prose. The key is the
+# origin_signal, NOT the title prefix: "Investigate:" is a general primitive and keeping
+# Strategy 2 for ordinary Investigate filings is the point (rb-11238).
+_MONITORING_ORIGIN_PREFIXES = (
+    "investigate:git-drift-detected-",
+    "drift_detected:body-hold-cap:",
+    "investigate:silent-gap-",
+)
+
 # Lane-constant origin_signals: values a SKILL.md template mandates VERBATIM, so
 # every goal produced by that lane carries the byte-identical string. Same
 # false-positive class as _GENERIC_BARE_ORIGINS (a CATEGORY, not a unique symptom
@@ -2151,6 +2167,21 @@ def _check_target_state(goal: dict, agent_name: str, project_root: Path):
 
 # --- Check 6: pending_queue --------------------------------------------------
 
+# : which statuses the pending_queue check reads, and what each may
+# do. Structural overlap, the lineage checks and origin_signal read only the
+# open work a Body can take. The open tiers a Body cannot take -- candidate
+# (ungroomed) and blocked (deferred) -- are read by the exact normalized TITLE
+# alone, and completed goals by origin_signal alone (). Replayed over
+# a frozen queue, the title match caught every identical-title twin and no
+# other filing, while letting structural overlap or origin_signal read the tier
+# blocked only different defects (rb-5055, guard-3500; evidence in
+# world/audit-reports/).
+_FUZZY_CORPUS_STATUSES = ("pending", "in-progress")
+_OPEN_TIER_STATUSES = ("candidate", "blocked")
+_PENDING_QUEUE_SCAN_STATUSES = (
+    _FUZZY_CORPUS_STATUSES + ("completed",) + _OPEN_TIER_STATUSES)
+
+
 def _iter_pending_goals_from_jsonl(jsonl_path: Path, proposed_id: str,
                                    statuses=("pending", "in-progress")):
     """Yield (asp_id, goal) for goals whose status is in `statuses`
@@ -2348,6 +2379,9 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
     through cleanly.
 
     Match strategies (any one blocks):
+      0. Exact normalized title, unconditionally, against pending/in-progress
+         goals AND the candidate / blocked tiers (g-115-12162: the only
+         strategy that reads those two tiers).
       1. origin_signal exact match WITH a specific co-signal — symptom-keyed
          identity (the goal description: "keyed on symptom/origin-signal not
          title prose"). Only fires when both proposed and existing
@@ -2418,20 +2452,23 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
     # origin_signal, text} where text = (title + description).lower().
     # : also collect COMPLETED goals into a SEPARATE list used ONLY
     # for the Strategy-1 origin_signal exact-match below. `candidates` stays
-    # pending/in-progress so Strategy-2 structural overlap, the completed-
-    # Maintain title match, and lineage checks all keep their original
-    # pending-only corpus (fuzzy dedup must not fire against completed work).
+    # pending/in-progress so Strategy-2 structural overlap and the lineage
+    # checks keep their original pending-only corpus (fuzzy dedup must not
+    # fire against completed work).
+    # : the candidate and blocked tiers go into a THIRD list, read
+    # by the exact-title match only.
     candidates = []
     completed_candidates = []
+    tier_candidates = []
     # -a: every goal carrying the proposal's post id, in ANY status.
     # Only a board_post:/insight_trigger: proposal scans every status; any other
-    # filing reads exactly the three statuses it always did.
+    # filing reads exactly the statuses in _PENDING_QUEUE_SCAN_STATUSES.
     post_twins = []
     for source_label, jp in source_paths:
         for asp_id, g in _iter_pending_goals_from_jsonl(
                 jp, proposed_id,
                 statuses=(None if post_id
-                          else ("pending", "in-progress", "completed"))):
+                          else _PENDING_QUEUE_SCAN_STATUSES)):
             if post_id and _post_id_of(g.get("origin_signal")) == post_id:
                 post_twins.append({
                     "source": source_label,
@@ -2445,7 +2482,7 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
                     "names_task": g.get("names_task") or "",
                     "moved_as": g.get("moved_as") or "",
                 })
-            if g.get("status") not in ("pending", "in-progress", "completed"):
+            if g.get("status") not in _PENDING_QUEUE_SCAN_STATUSES:
                 continue
             title = g.get("title") or ""
             description = g.get("description") or ""
@@ -2461,10 +2498,13 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
             }
             if g.get("status") == "completed":
                 completed_candidates.append(entry)
+            elif g.get("status") in _OPEN_TIER_STATUSES:
+                tier_candidates.append(entry)
             else:
                 candidates.append(entry)
 
-    if not candidates and not completed_candidates and not post_twins:
+    if (not candidates and not completed_candidates and not tier_candidates
+            and not post_twins):
         return {
             "name": "pending_queue",
             "passed": True,
@@ -2537,7 +2577,7 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
     if completed_maintain:
         norm_title = " ".join((goal.get("title") or "").split()).lower()
         title_matches = []
-        for c in candidates:
+        for c in candidates + tier_candidates:
             if " ".join(c["title"].split()).lower() == norm_title:
                 title_matches.append({
                     "source": c["source"],
@@ -2575,8 +2615,9 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
         }
 
     # Strategy 0: exact-normalized-title equality against the PENDING /
-    # IN-PROGRESS corpus blocks unconditionally — no co-signal, no IDF, no
-    # demotion, no lineage exemption. An identical title is the one duplicate
+    # IN-PROGRESS corpus and the candidate / blocked tiers (: the
+    # only strategy that reads them) blocks unconditionally — no co-signal, no
+    # IDF, no demotion, no lineage exemption. An identical title is the one duplicate
     # signal that needs no corroboration, and it is precisely how a small
     # model re-files the same goal minutes after filing it: measured
     # 2026-08-28 (coach, 27B local model) —  was filed with a
@@ -2595,21 +2636,50 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
             "title": c["title"][:120],
             "origin_signal": c["origin_signal"],
             "match_strategy": "title_exact",
-        } for c in candidates
+        } for c in candidates + tier_candidates
             if " ".join(c["title"].split()).lower() == norm_proposed_title]
         if title_exact:
             return {
                 "name": "pending_queue",
                 "passed": False,
                 "reason": ("exact-title duplicate of " + str(len(title_exact)) +
-                           " pending/in-progress goal(s) — an identical title "
+                           " open goal(s) (pending, in-progress, candidate or "
+                           "blocked) — an identical title "
                            "needs no co-signal. If this is genuinely distinct "
                            "work, retitle it or pass --override-duplication "
                            "[strategy=title_exact, scanned=" +
-                           str(len(candidates)) + "]"),
+                           str(len(candidates) + len(tier_candidates)) + "]"),
                 "matches": title_exact,
                 "advisories": [],
             }
+
+    # Monitoring-probe carve-out (): per-entity monitor filings share
+    # templated prose, so Strategy 2 collides DIFFERENT entities. Restrict to the
+    # exact matching above (Strategy 0 title, exact origin_signal): the same entity
+    # re-filed still blocks, a different entity passes.
+    if proposed_origin.startswith(_MONITORING_ORIGIN_PREFIXES):
+        if origin_matches:
+            return {
+                "name": "pending_queue",
+                "passed": False,
+                "reason": ("exact origin_signal duplicate of " +
+                           str(len(origin_matches)) + " goal(s) for a "
+                           "monitoring-probe entity [g-357-38 carve-out "
+                           "restricts monitoring filings to exact matching, "
+                           "scanned=" + str(len(candidates)) + "]"),
+                "matches": origin_matches,
+                "advisories": [],
+            }
+        return {
+            "name": "pending_queue",
+            "passed": True,
+            "reason": ("no exact duplicate (monitoring-probe origin_signal — "
+                       "structural strategies skipped: per-entity filings share "
+                       "templated prose; g-357-38, scanned=" +
+                       str(len(candidates)) + ")"),
+            "matches": [],
+            "advisories": [],
+        }
 
     # Strategy 2: structural overlap mirroring _check_recent_completions.
     # IDF computed over the candidate text corpus so common queue vocab
@@ -2835,6 +2905,7 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
                        " [strategies=" + strategy_summary +
                        ", source=" + source_name +
                        ", scanned=" + str(len(candidates)) + " pending/in-progress + "
+                       + str(len(tier_candidates)) + " candidate/blocked (exact title only) + "
                        + str(len(completed_candidates)) + " completed]."
                        " ACTION: if a matching goal (ids in matches[]) already covers"
                        " this work, do NOT file — work that goal instead; if genuinely"
@@ -2856,7 +2927,9 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
                    + (", " + str(origin_demoted) +
                       " origin_signal exact-match demoted (shared provenance, no "
                       "co-signal; g-115-6334)"
-                      if origin_demoted else "") + ")"),
+                      if origin_demoted else "")
+                   + ", " + str(len(tier_candidates)) +
+                   " candidate/blocked read by exact title only)"),
         "matches": [],
         "advisories": advisories[:5],
     }

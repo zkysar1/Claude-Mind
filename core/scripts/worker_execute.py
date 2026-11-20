@@ -1843,6 +1843,102 @@ def held_claims(sid):
             for r in records if isinstance(r, dict) and r.get("status") == "in-progress"]
 
 
+# WORKER SESSION ROTATION ( lever 5, 2026-11-20). Rule reading that
+# brings no new text grows with a session's compactions. Over the zc Bodies' compaction
+# segments from 11-19 09:02Z, those read_rule asks were 2.2% of model calls before a
+# session's first compaction, 6.9% after one, 15.3% after two and 12-33% after more (771
+# asks in 6,718 calls, 88% of them at two compactions or more). A restart ended such a loop
+# where a note and a plain-words rail did not. So at the one point where a worker Body holds
+# no goal (this walk, with held_claims() == []), a session that has compacted
+# ROTATE_AFTER_COMPACTIONS times or more ends through the ordinary genuine-close path: the
+# body-closing sentinel, which the stop hook turns into closed-pending-merge and an allowed
+# turn end. worker-rotate.sh then starts a fresh session on the same Body with the join note.
+# A rotation is not a close of the Body's loop (guard-3479): the loop goes on at once in the
+# new session, with no /start. TRIAL GATE: only in a session whose dir holds
+# ROTATE_TRIAL_FILENAME; worker-rotate.sh carries the file into the new session.
+ROTATE_TRIAL_FILENAME = "rotate-trial"
+ROTATE_ARMED_FILENAME = "rotate-armed"
+ROTATE_FAILED_FILENAME = "rotate-failed"
+ROTATE_AFTER_COMPACTIONS = 2
+ROTATE_MARK = "[select-walk] ROTATE (g-353-13568)"
+HARNESS_TRANSCRIPTS_DIR = Path("/etc/zakcode/transcripts")
+_ROTATE_HELPER = Path(__file__).resolve().parent / "worker-rotate.sh"
+_CLOSE_SENTINEL = "body-closing"
+
+
+def session_compactions(sid, transcripts_dir=None):
+    """Compaction boundaries in session `sid`'s harness transcript; None when none can be read."""
+    n, found = 0, False
+    tdir = HARNESS_TRANSCRIPTS_DIR if transcripts_dir is None else transcripts_dir
+    for fp in sorted(Path(tdir).glob(f"{sid}*.jsonl")):
+        found = True
+        try:
+            with open(fp, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if '"compact' not in line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (isinstance(r, dict) and r.get("type") == "system"
+                            and "compact" in str(r.get("subtype") or "")):
+                        n += 1
+        except OSError:
+            return None
+    return n if found else None
+
+
+def rotation_decision(session_dir, sid, held, transcripts_dir=None,
+                      after=ROTATE_AFTER_COMPACTIONS):
+    """(verdict, compactions) for the walk. Only 'rotate' starts one; 'armed' means one is
+    under way. 'off' no trial file; 'held' the session holds a goal or the store gave no
+    answer; 'stopped' an operator stop is armed; 'failed' a rotation of this session was
+    called off; 'unreadable' no transcript to count; 'below' fewer compactions than `after`."""
+    d = Path(session_dir)
+    if not (d / ROTATE_TRIAL_FILENAME).is_file():
+        return "off", None
+    if held != []:
+        return "held", None
+    if (d / "stop-requested").exists():
+        return "stopped", None
+    if (d / ROTATE_FAILED_FILENAME).exists():
+        return "failed", None
+    if (d / ROTATE_ARMED_FILENAME).exists():
+        return "armed", None
+    n = session_compactions(sid, transcripts_dir)
+    if n is None:
+        return "unreadable", None
+    return ("rotate" if n >= after else "below"), n
+
+
+def arm_rotation(agent, sid, session_dir, compactions, helper=_ROTATE_HELPER) -> bool:
+    """Write rotate-armed and the genuine-close sentinel, then start worker-rotate.sh in its
+    own session, so the reaping of the tool call's process group cannot end it (rb-10500).
+    True when the helper started. On any failure both files are removed again and the walk
+    goes on as before."""
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    d = Path(session_dir)
+    stamp = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+    armed, sentinel = d / ROTATE_ARMED_FILENAME, d / _CLOSE_SENTINEL
+    try:
+        armed.write_text(json.dumps({"ts": stamp, "compactions": compactions}) + "\n",
+                         encoding="utf-8")
+        sentinel.write_text(f"worker session rotation {stamp} compactions={compactions}\n",
+                            encoding="utf-8")
+        with open(d / "rotate.log", "a", encoding="utf-8") as log:
+            subprocess.Popen(bash_cmd(str(helper), agent, sid, str(compactions), str(d)),
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                             start_new_session=True, close_fds=True)
+        return True
+    except (OSError, ValueError) as exc:
+        for p in (sentinel, armed):
+            p.unlink(missing_ok=True)
+        print(f"[select-walk] session rotation not started ({type(exc).__name__}: {exc}); "
+              f"walking as before", file=sys.stderr)
+        return False
+
+
 def write_select_census(census, session_dir) -> None:
     """Record what select-walk showed, for the supply-gap park check.
 
@@ -1987,6 +2083,10 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
         print("HELD " + ",".join(str(r.get("goal_id")) for r in held))
         return 0
     if not rows:
+        if ROTATE_MARK in (err or ""):
+            print("NO-CLAIM ROTATE: this session is ending for a fresh one on this Body "
+                  "(g-353-13568); end this turn now, claim nothing and do not park")
+            return 1
         print("NO-CLAIM the walk kept no row a worker may take (its census line is above)")
         return 1
     verdict = _read_json_doc(agent_state_dir(agent) / "scorer-verdict.json")
@@ -2452,6 +2552,23 @@ def _main(argv=None) -> int:
             if agent:
                 _resume_if_parked(agent, sid)
             return 0
+        # The unit boundary: this session holds nothing. A session on rotation trial that has
+        # compacted enough ends here for a fresh one on this Body ( lever 5).
+        rot_agent = args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME
+        if sid and rot_agent:
+            rot_dir = agent_session_dir(rot_agent, sid)
+            verdict, ncomp = rotation_decision(rot_dir, sid, held)
+            if verdict == "rotate" and arm_rotation(rot_agent, sid, rot_dir, ncomp):
+                verdict = "armed"
+                print(f"{ROTATE_MARK}: this session has compacted {ncomp} times and holds no "
+                      f"goal, so this Body starts a fresh session for its next unit", file=sys.stderr)
+            if verdict == "armed":
+                print("[]")
+                print(f"{ROTATE_MARK}: a fresh session for this Body is starting. Claim nothing, "
+                      f"do not park and write no summary: end this turn now. This is not a close "
+                      f"of the Body's loop (guard-3479): worker-rotate.sh starts the new session on "
+                      f"this Body in a moment, and the loop goes on there", file=sys.stderr)
+                return 0
         try:
             rows, selector_err = _ranked_rows()
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:

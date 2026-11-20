@@ -517,6 +517,34 @@ def _gather_citation_haystack():
     return "\n".join(parts)
 
 
+def _count_rule_citations(haystack, stem):
+    """Citations of one rule stem in `haystack`: `.claude/rules/<stem>[.md]` plus a bare
+    `<stem>.md`. Same count as len(prefixed.findall) + len(bare.findall) with the two
+    patterns documented at the call site, but reached from str.find hits and an anchored
+    match(), because a lookbehind pattern run over the whole haystack costs seconds PER
+    RULE on an agent with real data (g-115-13496: 148 findall calls took 262 s of 266 s).
+    b_end keeps the bare matches non-overlapping, as findall does (a stem such as `md` recurs
+    inside the `.md` of a match); the prefixed form cannot overlap itself because a file stem
+    never contains `.claude/rules/`."""
+    prefix = ".claude/rules/"
+    prefixed_pat = re.compile(rf"\.claude/rules/{re.escape(stem)}(?:\.md)?\b")
+    bare_pat = re.compile(rf"(?<![\w-])(?<!\.claude/rules/){re.escape(stem)}\.md\b")
+    n = b_end = 0
+    i = haystack.find(stem)
+    while i != -1:
+        s = i - len(prefix)
+        if s >= 0 and haystack.startswith(prefix, s):
+            if prefixed_pat.match(haystack, s):
+                n += 1
+        if i >= b_end:
+            m = bare_pat.match(haystack, i)
+            if m:
+                n += 1
+                b_end = m.end()
+        i = haystack.find(stem, i + 1)
+    return n
+
+
 def cmd_rules_audit():
     """Audit .claude/rules/*.md for staleness, overlap, and citation count."""
     rules_dir = PROJECT_ROOT / ".claude" / "rules"
@@ -562,16 +590,7 @@ def cmd_rules_audit():
         # filename layout. New same-stem files outside `.claude/rules/`
         # would create FP risk; mitigation lives in `domain-leak-check.sh`
         # / future filename-collision audit (filed separately if needed).
-        prefixed_pat = re.compile(
-            rf"\.claude/rules/{re.escape(rf.stem)}(?:\.md)?\b"
-        )
-        bare_pat = re.compile(
-            rf"(?<![\w-])(?<!\.claude/rules/){re.escape(rf.stem)}\.md\b"
-        )
-        cite_count = (
-            len(prefixed_pat.findall(haystack))
-            + len(bare_pat.findall(haystack))
-        )
+        cite_count = _count_rule_citations(haystack, rf.stem)
 
         # Stale references: extract path-like tokens, check existence.
         stale_paths = []

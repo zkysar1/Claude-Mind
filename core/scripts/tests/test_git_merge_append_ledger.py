@@ -176,10 +176,21 @@ def test_same_text_rewritten_on_both_sides_is_a_real_conflict():
 
 # --- add/add ------------------------------------------------------------------
 
-def test_addadd_shares_the_common_prefix_once():
+def test_addadd_with_a_shared_opening_line_keeps_every_line_of_both_sides():
+    """. With an empty base the old driver took the lines both sides open with as the
+    base and dropped one copy of them: two readings that open with the same fence lost a fence and
+    exited 0. Now each side is a pure append, ours then theirs, every line kept."""
+    fence = "```\n"
+    ours, theirs = fence + "A\n" + fence, fence + "B\n" + fence
+    merged, unresolved = merge_append("", ours, theirs)
+    assert (merged, unresolved) == (ours + theirs, 0)
+    assert merged.count(fence) == 4
+
+
+def test_addadd_with_a_shared_header_repeats_it_rather_than_losing_a_line():
     head = "# Readings\n\nintro\n"
     merged, unresolved = merge_append("", head + "ours\n", head + "theirs\n")
-    assert (merged, unresolved) == (head + "ours\ntheirs\n", 0)
+    assert (merged, unresolved) == (head + "ours\n" + head + "theirs\n", 0)
 
 
 # --- main(): git's driver contract ----------------------------------------------
@@ -224,6 +235,31 @@ def test_main_preserves_crlf(tmp_path):
     b, o, t = _sides(tmp_path, base, base + "O\r\n", base + "T\r\n")
     assert main(["drv", b, o, t]) == 0
     assert Path(o).read_bytes() == b"a\r\nb\r\nO\r\nT\r\n"
+
+
+def _byte_sides(tmp_path, base, ours, theirs):
+    paths = []
+    for name, data in (("base", base), ("ours", ours), ("theirs", theirs)):
+        p = tmp_path / name
+        p.write_bytes(data)
+        paths.append(str(p))
+    return paths
+
+
+def test_a_non_utf8_byte_on_an_untouched_line_still_merges_and_survives_exactly(tmp_path):
+    """. Strict decoding refused EVERY merge of a ledger holding one stray byte, though git's
+    own text merge resolves it cleanly. Ours edits line 1, theirs appends; the 0xff must come back as 0xff."""
+    base = b"a\nstray \xff byte\nc\n"
+    b, o, t = _byte_sides(tmp_path, base, b"A\nstray \xff byte\nc\n", base + b"d\n")
+    assert main(["drv", b, o, t]) == 0
+    assert Path(o).read_bytes() == b"A\nstray \xff byte\nc\nd\n"
+
+
+def test_a_non_utf8_byte_in_a_pure_append_survives_exactly(tmp_path):
+    base = b"a\n"
+    b, o, t = _byte_sides(tmp_path, base, base + b"O \xff\n", base + b"T\n")
+    assert main(["drv", b, o, t]) == 0
+    assert Path(o).read_bytes() == b"a\nO \xff\nT\n"
 
 
 def test_main_rejects_short_argv():

@@ -184,25 +184,29 @@ def _atomic_write_jsonl(path: Path, items: List[Dict[str, Any]]) -> None:
 
 
 def _append_to_archive(path: Path, item: Dict[str, Any]) -> None:
-    """Append a single record to the archive file.
+    """Append a single record to the archive file, under the archive-path lock.
 
-    Called inside the live-path lock during move-to-archived. The live-path
-    lock serializes all pipeline writes, so the archive append is safe
-    without its own lock (same design as pipeline.py cmd_move's
-    append_jsonl(ARCHIVE_PATH, rec) which uses a separate lock; here we
-    accept the narrower guarantee because the daemon serializes on
-    live_path).
+    The callers (move-to-archived, archive_sweep) hold the live-path lock, so
+    the nesting is live then archive, the order _fold_tombstones_into_archive
+    already uses inside the sweep. The live-path lock does NOT serialize the
+    archive: update and update_field write an ARCHIVED record by reading the
+    whole file and atomically replacing it under the archive lock alone, so an
+    append that skipped that lock could land between the read and the rename
+    and be dropped (g-115-11271). Nothing that holds the archive lock may call
+    this function: the per-path thread lock is not re-entrant.
     """
     assert_not_cruft(path.parent, "mkdir (pipeline_write._append_to_archive)")
+    # Before the lock, which keeps its lock file in this directory.
     path.parent.mkdir(parents=True, exist_ok=True)
-    # The live-path lock above bounds CONCURRENCY, not mirror STALENESS — two
-    # different guarantees, and the docstring's argument covers only the first.
-    # pipeline-archive.jsonl is S3-backed, and an append never reads it, so
-    # nothing on this path would otherwise pull it (). Fail-open.
-    from storage_backend import ensure_local_before_append
-    ensure_local_before_append(path)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(item, ensure_ascii=True) + "\n")
+    with file_locks.locked(path):
+        # The archive lock bounds CONCURRENCY, not mirror STALENESS — two
+        # different guarantees. pipeline-archive.jsonl is S3-backed, and an
+        # append never reads it, so nothing on this path would otherwise pull
+        # it (). Fail-open.
+        from storage_backend import ensure_local_before_append
+        ensure_local_before_append(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(item, ensure_ascii=True) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -1551,8 +1555,7 @@ def _update_meta(live_path: Path, archive_path: Path, meta_path: Path) -> None:
     rewrite when OneDrive blocks os.replace) cannot land us in the brief
     empty-file window — that window is what produced the all-zero
     stage_counts symptom (g-115-740: pipeline-read.sh band-aid). archive_path
-    is implicitly serialized via the live_path lock per _append_to_archive's
-    contract.
+    is read here without its own lock (g-115-11271).
     meta_path lock mirrors meta_update (line 877) — _atomic_write_with_fallback
     requires the caller hold target_path's lock for fallback-path safety.
     """

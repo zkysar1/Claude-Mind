@@ -286,6 +286,15 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
                         f"also routes). Posting anyway; not blocking.")
             except Exception:
                 pass
+            # : WARN (do NOT block) on an addressed post the sweep drops as
+            # untyped (requires_action_by, no action_type). Fail-open. Twin: board.py.
+            try:
+                from peer_surface import untyped_ask_message, untyped_ask_target
+                _ask = untyped_ask_target(tags)
+                if _ask:
+                    reply_warnings.append(untyped_ask_message(_ask))
+            except Exception:
+                pass
             # Key order MUST match board.py:128-142 for byte-compat.
             msg = {
                 "id": _generate_message_id(author, items),

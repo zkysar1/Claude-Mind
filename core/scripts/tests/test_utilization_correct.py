@@ -112,16 +112,18 @@ def test_wrapper_refuses_loudly_and_says_why(args, needle):
 
 
 def test_unknown_flag_is_refused_rather_than_silently_discarded():
-    """The sibling `guardrails-increment.sh` parses flags with a catch-all that
-    DISCARDS them, so a typo'd `--resaon` there would drop the audit reason and
-    still exit 0. Unacceptable for a correction, hence the divergence -- and the
-    sibling half is asserted too, so if it is ever fixed this test fails and the
-    claim gets re-checked instead of quietly going stale."""
+    """A typo'd `--resaon` must not drop the audit reason and still exit 0.
+
+    The sibling `guardrails-increment.sh` used to discard unknown flags with a bare
+    `-*) shift` arm, which is why this test once asserted that arm was still there, so
+    that fixing it would fail the test and force the claim to be re-checked. g-115-7802
+    fixed it: the sibling half now asserts the swallow arm is GONE, and this wrapper
+    and its sibling agree."""
     sibling_code = "\n".join(
         ln for ln in (PROJECT_ROOT / "core" / "scripts" / "guardrails-increment.sh"
                       ).read_text(encoding="utf-8").splitlines()
         if not ln.lstrip().startswith("#"))
-    assert "-*) shift" + ";;" in sibling_code, "sibling changed -- re-check this"
+    assert "-*) shift" + ";;" not in sibling_code, "the sibling swallows unknown flags again"
 
     r = _run("--store", "guardrails", "--id", "guard-1", "--counter",
              "times_helpful", "--reason", "real reason", "--resaon", "typo")

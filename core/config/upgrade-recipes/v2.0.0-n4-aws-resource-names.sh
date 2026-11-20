@@ -92,6 +92,8 @@ for sf in "$(agents_root)"/*/session/agent-state; do
   [[ -f "$sf" && "$(cat "$sf" 2>/dev/null)" == "RUNNING" ]] && {
     echo "ERROR: an agent is RUNNING — stop ALL agents before the N4 AWS migration" >&2; exit 1; }
 done
+# Box question too (g-115-15225): agent-state never shows a worker Body.
+source "$(cd "$(dirname "$0")" && pwd)/_box-busy-gate.sh"; box_busy_gate "the N4 AWS migration"
 # FROM-state guard: the bucket must be EITHER the old bucket (clean start) OR the new bucket
 # (partial resume after a crash between the seds). Anything else is an unknown state.
 # (Without the new-bucket case a partial-resume — which the widened idempotency gate

@@ -284,7 +284,9 @@ _VALID_COORDINATION_MODES = ("parallel", "serial", "mixed")
 #              consumer that merges this into `locus` re-routes work to boxes
 #              that also cannot run it. The distinction is the point of typing.
 #   role       a Body-role barrier (worker holding reducer-only work)
-#   not-due    a recurring goal that was not actually due
+#   not-due    not actually due: a recurring goal before its time, or a
+#              deferred goal whose gate still holds (release() then renews a
+#              structured defer's clock, )
 #   progress   a partial advance; work remains but nothing is blocking
 #   other      a real release fitting none of the above
 # Absence is NOT a member: rows written before this field carry no kind, and
@@ -7080,6 +7082,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 # by test_release_reason_kind.py::test_wrapper_and_daemon_token_sets_agree.
                 reason_kind = (ctx.query.get("reason_kind") or "").strip()
                 entry_kind = reason_kind if reason_kind in RELEASE_REASON_KINDS else None
+                released_at = datetime.now().isoformat(timespec="seconds")
 
                 negatives.append({
                     "box": box,
@@ -7106,11 +7109,26 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                         + "\u2026[TRUNCATED at 2000 chars \u2014 the rest of this note was NOT stored;"
                         + " long handoffs belong in progress_note]"
                     ) if len(release_reason) > 2000 else release_reason,
-                    "at": datetime.now().isoformat(timespec="seconds"),
+                    "at": released_at,
                 })
                 # Bounded so a goal repeatedly released cannot grow without
                 # limit; the newest entries are the ones a consumer wants.
                 goal["release_negatives"] = negatives[-20:]
+
+                # : a not-due release of a goal that carries a
+                # structured defer says its gate still holds, which is the
+                # re-probe the 120 h fail-open waits for. So it renews the
+                # defer's clock in this same write. Without this the verdict
+                # was thrown away:  drew 7 not-due worker releases
+                # and an 8th claim in 13 h (2026-10-16/17), and 
+                # 3 claims in under 90 min (2026-11-19), each re-offered at
+                # once because defer_reason_set_at stayed past the window.
+                # Same predicate as the defer-write gates; a narrative or
+                # absent defer is left alone.
+                _defer = goal.get("defer_reason")
+                if (entry_kind == "not-due" and _defer
+                        and not _is_narrative_defer("defer_reason", _defer)):
+                    goal["defer_reason_set_at"] = released_at
 
             # : return in-progress work to the pool. goal-selector.py
             # treats `in-progress` as a SKIP status, so dropping the claim
@@ -7124,8 +7142,9 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
             # nobody holds is not in progress. The two facts are orthogonal in
             # general (a claimed goal sits at `pending` for its whole execution
             # — the normal resting shape), but they are NOT independent at this
-            # exact transition. stranded-claim-sweep.py already does both, and a
-            # caller hand-repairing state after calling release is the tell.
+            # exact transition. stranded-claim-sweep.py did both until
+            #  removed its own status write, and a caller
+            # hand-repairing state after calling release is the tell.
             #
             # Guarded on the exact status so the other callers of release (stop,
             # retire, take-back) cannot launder a `blocked` or terminal goal

@@ -229,6 +229,42 @@ def suspected_routing_tags(tags):
             if who and who.lower() not in routed_ci]
 
 
+# . The tags that give an addressed post a path through insight-trigger-sweep.py
+# (its _parse_trigger_msg drops `requires_action_by:` without `action_type:` unless a correction
+# intent tag is present). `insight_trigger` is the fresh-eyes-code route to insight-trigger-gate.py,
+# which the sweep also drops BY DESIGN, so the author advisory stays silent for it.
+_ASK_ACTION_TYPE_PREFIX = "action_type:"
+_ASK_REQUIRES_PREFIX = "requires_action_by:"
+_ASK_EXEMPT_TAGS = frozenset({"insight_trigger", "correction", "addendum"})
+
+
+def untyped_ask_target(tags):
+    """Who an addressed post names when the sweep will NOT turn it into a goal, else None.
+
+    True exactly when the tags carry `requires_action_by:<x>` and none of `action_type:<y>`,
+    `insight_trigger`, `correction`, `addendum`. Pinned against insight-trigger-sweep.py's own
+    `_parse_trigger_msg` by test_board_untyped_ask_advisory.py, so the two cannot drift apart."""
+    tag_list = [str(t) for t in (tags or [])]   # raw, as the sweep reads them: no strip
+    target = None
+    for tag in tag_list:
+        if tag.startswith(_ASK_ACTION_TYPE_PREFIX) and tag[len(_ASK_ACTION_TYPE_PREFIX):].strip():
+            return None
+        if tag.startswith(_ASK_REQUIRES_PREFIX) and target is None:
+            value = tag[len(_ASK_REQUIRES_PREFIX):].strip()
+            target = value or None
+    if target is None or set(tag_list) & _ASK_EXEMPT_TAGS:
+        return None
+    return target
+
+
+def untyped_ask_message(target):
+    """The one advisory line both post paths print (board.py and the daemon's board_write.py)."""
+    return (f"post addresses '{target}' with requires_action_by but no action_type: "
+            f"insight-trigger-sweep will NOT turn it into a goal for them. Add "
+            f"'action_type:<what-you-need>' to the tags if you expect it to be acted on. "
+            f"Posting anyway; not blocking.")
+
+
 def routing_tag_targets_agent(tag, agent_name, self_env):
     """Does one board tag route work to `agent_name` on THIS deployment?
 

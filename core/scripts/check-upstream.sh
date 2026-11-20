@@ -4,8 +4,9 @@
 # Runs at a SEED or DOWNSTREAM repo: checks whether the upstream feed has newer
 # releases, classifies them (chain-walk: any breaking in the chain => the whole
 # update is breaking), enforces the frontier-invariant, and — for NON-BREAKING
-# updates with --auto-apply — runs the agent-IDLE gate and takes a pre-update
-# snapshot tag. Breaking updates NEVER auto-apply (human approval required).
+# updates with --auto-apply — runs the agent-IDLE gate and the box-busy gate and
+# takes a pre-update snapshot tag. Breaking updates NEVER auto-apply (human
+# approval required).
 # The frontier has no upstream — running here is a no-op success.
 #
 # Usage: bash core/scripts/check-upstream.sh [--auto-apply] [--diagnose] [--dry-run]
@@ -164,7 +165,7 @@ if [[ $AUTO_APPLY -ne 1 ]]; then
   exit 0
 fi
 
-# --auto-apply (non-breaking): agent-IDLE gate (FAIL-CLOSED) + pre-update snapshot.
+# --auto-apply (non-breaking): agent-IDLE gate + box-busy gate (both FAIL-CLOSED) + pre-update snapshot.
 # Iterate agent DIRS (a local-paths.conf marks a real agent), NOT agent-state
 # files: an agent-state glob silently SKIPS a RUNNING agent whose state file is
 # missing/corrupted, passing the gate. Treat a missing/unreadable state as
@@ -179,6 +180,30 @@ for adir in "$(agents_root)"/*/; do
   st="$(cat "$sf" 2>/dev/null || true)"
   [[ "$st" == "RUNNING" ]] && fail "agent '$(basename "$adir")' is RUNNING — stop all agents before applying an update"
 done
+# The BOX question (): the loop above asks agent-state, which is REDUCER-owned, so a box
+# whose only Body is a worker reads IDLE on every agent while that Body loops (guard-5821) and the
+# gate passes in the dangerous direction. Ask the box-level probe too, over the SAME tree the loop
+# reads (--agents-root implies --local-only: no store read, so it does not depend on the store being
+# up). FAIL-CLOSED like the loop: proceed only on a PRINTED NONE_SEEN with exit 1. Exit 1 alone is not
+# a verdict (an uncaught exception also exits 1, and the wrapper dies with exit 1 and no output if a
+# sibling it sources is missing), and a verdict word inside the probe's note text is not one either,
+# so the verdict is read from the JSON key. Never piped: a pipe would replace the probe's exit code
+# with the pipe's (guard-5596). A checkout with no agents directory is UNKNOWN and refused: the loop
+# above passes it vacuously, but the probe cannot rule a Body out of a tree it cannot read.
+set +e
+BB_OUT="$(bash "$SCRIPT_DIR/box-busy.sh" --agents-root "$(agents_root)" --json </dev/null)"
+BB_RC=$?
+BB_VERDICT="$(BB_OUT="$BB_OUT" $PYLAUNCH -c '
+import json, os
+try:
+    print(json.loads(os.environ["BB_OUT"]).get("verdict") or "")
+except Exception:
+    print("")
+' 2>/dev/null)"
+set -e
+if [[ $BB_RC -ne 1 || "$BB_VERDICT" != "NONE_SEEN" ]]; then
+  fail "box-busy.sh did not report NONE_SEEN (exit $BB_RC, verdict '${BB_VERDICT:-none printed}'): a Body may be running on this box (agent-state does not show a worker Body, guard-5821) or none could be ruled out; refusing auto-apply. See: bash core/scripts/box-busy.sh --agents-root \"$(agents_root)\" ; stop every Body, then retry."
+fi
 if [[ $DRY -eq 1 ]]; then
   say "[dry-run] would tag pre-update-$LATEST, then apply non-breaking update to $LATEST (merge upstream promotion PR)"
   say "[dry-run] OK"

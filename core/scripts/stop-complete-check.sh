@@ -102,12 +102,25 @@ done
 PROCS="$(ps -eo pid=,ppid=,comm= 2>/dev/null)"
 PROC_OK=$?
 
+# ---- the BOX question () ----------------------------------------
+# agent-state, agent-mode and the runner claim are REDUCER-side signals: a worker Body writes none
+# of them. box-busy.sh reads what every Body does write. Not piped: its rc IS the signal. A probe
+# that is missing or times out leaves BB_RC empty or 124, which stop_complete.apply_box_busy reads
+# as "could not rule a Body out" (UNKNOWN), never as quiet.
+BB_RC=""; BB_OUT=""
+if [ -f "$REPO/core/scripts/box-busy.sh" ]; then
+  BB_OUT="$(timeout 90 bash "$REPO/core/scripts/box-busy.sh" 2>/dev/null)"
+  BB_RC=$?
+fi
+BB_FIRST="$(printf '%s\n' "$BB_OUT" | head -n 1)"
+
 # ---- decide ---------------------------------------------------------------
 OUT="$(ROWS="$ROWS" PROCS="$PROCS" PROC_OK="$PROC_OK" SELF="$$" MODE="$MODE" REPO="$REPO" \
+       BB_RC="$BB_RC" BB_FIRST="$BB_FIRST" \
        python3 - <<'PY'
 import json, os, sys
 sys.path.insert(0, os.path.join(os.environ["REPO"], "core", "scripts"))
-from stop_complete import decide, live_claude_pids
+from stop_complete import apply_box_busy, decide, live_claude_pids
 
 
 def _num(v):
@@ -143,6 +156,8 @@ for r in rows:
     r["claude_pids"] = pids
 
 res = decide(rows)
+_bb = os.environ.get("BB_RC", "").strip()
+res = apply_box_busy(res, int(_bb) if _bb.isdigit() else None, os.environ.get("BB_FIRST", ""))
 if os.environ.get("MODE") == "json":
     print(json.dumps(res, indent=2))
 else:
@@ -154,6 +169,7 @@ else:
                  "absent" if s["mode_mtime"] is None else int(s["mode_mtime"]),
                  s["claim_rc"],
                  "unreadable" if s["claude_pids"] is None else (s["claude_pids"] or "none")))
+    print("  box-busy   %s (exit %s)" % (res["box_busy"]["seen"], res["box_busy"]["rc"]))
     print("  -> rc=%d (only 0 authorizes opening the window)" % res["rc"])
 sys.exit(res["rc"])
 PY

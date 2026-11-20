@@ -26,6 +26,15 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# shellcheck disable=SC1091
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+for _a in "$@"; do
+    case "$_a" in
+        -h|--help) argv_strict_help "spark-questions-increment.sh" "<rec_id> <field> [<rec_id> <field> ...]" "-h|--help (this wrapper takes no other flags)";;
+        -*) argv_strict_refuse_unknown "spark-questions-increment.sh" "$_a" "-h|--help (this wrapper takes no other flags)";;
+    esac
+done
+
 # --- Parse positional args ------------------------------------------------
 REC_ID="${1-}"
 FIELD="${2-}"

@@ -12,34 +12,23 @@ The suffix carry lives inside `case "$_live" in completed)`, where `_live` is
 `_probe_goal_status`. A PENDING goal takes a different branch whose retry line is a
 `--phase verify` invocation carrying no suffix by design — so a test built on a pending
 fixture passes before AND after breaking `_quality_flag_suffix`: green while pinning
-nothing. Measured at fix time; do not "simplify" these fixtures to a synthetic id.
+nothing. Measured at fix time; do not "simplify" these fixtures to a pending goal.
 
-THE PROBE IS NOT MOCKED (g-115-7752; corrected 2026-10-11, g-358-248 — the text this
-replaced said the probe "is a plain `aspirations-read.sh | python3` read, not a daemon
-call", which is STALE: aspirations-read.sh has been DAEMON-ONLY since 2026-05-14, so
-`_probe_goal_record` is a live daemon read — rt_call GET /v1/aspirations/read — and it
-returns "completed" because the frontier origin's live daemon answers, not because a
-file was read). It fails open to empty when the daemon is unreachable (the python side
-sys.exit(0)s on any parse failure, `|| rec=""`), so in a daemon-quiesced environment the
-module would fail at _require_completed — which is exactly why the
-requires_frontier_world skipif below is load-bearing for the deployment-shaped run: its
-skeleton world is self_role: downstream (deployment-shaped-run.py writes it) and the
-shaped pytest invocation adds NO -m clause to deselect, so the runtime skipif is the
-only route that fires there, and it fires before the probe is called. The registered
-`frontier_world` marker the module ALSO carries (pytest.ini, g-358-248) is the
-complementary -m route: run-full-suite.py deselects it, narrated, when THIS world's
-self_role is not "frontier" — the non-shaped path the skipif cannot reach by -m.
-The sibling module test_iteration_close_recovery_probe.py exercises the *unreadable*
-branch because its fixture goal id is unparseable, which is a property of that fixture
-and not of pytest.
-
-FIXTURES ARE REAL, TERMINAL GOALS rather than created ones. `completed` is terminal, so
-these ids cannot flip back and the module writes nothing to any store — no agent dir and
-no team-state shard to clean up (the two residue surfaces the sibling module documents).
-The trade is a precondition on live data, which `_require_completed` asserts loudly
-rather than skipping silently: a fixture that stopped being completed must fail the run,
-because a silent skip here would restore exactly the green-but-empty state this pins.
+THE FIXTURE WORLD IS SYNTHETIC AND THE TEST OWNS IT (g-115-9181; replaces three LIVE goal
+ids that the archive evicted, which reddened all 9 parametrised cases from 2026-09-06 and
+made each one read a 21 MB aspiration). `iteration-close.sh` is run from a temp tree whose
+`core/scripts` is a COPY of the real scripts (never symlinks, guard-2534) EXCEPT two stubs: an
+`aspirations-read.sh` that answers with a queue holding three completed goals, and a
+`goal-store-resolve.py` that answers rc 2 (probe unavailable, so the caller keeps its own
+empty --source, the case the cheap route needs). The script's own SCRIPT_DIR and
+PROJECT_ROOT therefore resolve to the temp tree, its agent is a throwaway `zz-test` whose
+dir is empty, and its world and meta paths are empty temp dirs: nothing reaches the live
+queue, the live agent's diary or any team-state shard. The production script is NOT
+modified; the copy is the code under test, so a mutation proof sabotages a COPY's source
+by editing the real file before the fixture copies it.
 """
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -48,43 +37,80 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _runtime_bash import BASH  # noqa: E402
-from _frontier_world import requires_frontier_world  # noqa: E402
 
-# : TWO routes, each load-bearing where the other cannot reach:
-#  - requires_frontier_world (runtime skipif, _frontier_world.py): the ONLY route
-#    that fires in a deployment-shaped run — it invokes pytest directly and adds
-#    NO -m clause. The shaped world is self_role: downstream, so the skip fires
-#    before the daemon-backed probe is ever called (a daemon-quiesced probe fails
-#    open to empty and _require_completed would go red).
-#  - pytest.mark.frontier_world (REGISTERED marker, pytest.ini): the -m route
-#    run-full-suite.py deselects, narrated, on a non-frontier self_role
-#    (--frontier-world auto). It does NOT replace the skipif: the shaped run
-#    cannot express it, and a marker-only module would be red there.
-pytestmark = [
-    requires_frontier_world("its fixtures are completed goals of the frontier origin's own world"),
-    pytest.mark.frontier_world,
-]
+SCRIPTS = Path(__file__).resolve().parents[1]
+REPO = SCRIPTS.parents[1]
 
-SCRIPT = Path(__file__).resolve().parents[1] / "iteration-close.sh"
-REPO = Path(__file__).resolve().parents[3]
-
-# Three completed fixture goals ( verification (d)).
-FIXTURES = ["g-115-3502", "g-115-4954", "g-115-4229"]
+# Three synthetic completed goals ( verification (d)); the aspiration id is
+# derived from the g-<n>- prefix, so all three sit in the one aspiration the stub serves.
+FIXTURES = ["g-9901-01", "g-9901-02", "g-9901-03"]
 FLAGS = ["--tree-updated", "--artifacts-count", "3", "--encoding-score", "0.9",
          "--findings-count", "2"]
 SUFFIX = " --tree-updated --artifacts-count 3 --encoding-score 0.9 --findings-count 2"
 
+_READ_STUB = """#!/bin/bash
+# Stub for aspirations-read.sh: one aspiration holding the synthetic completed goals.
+echo '{"id":"asp-9901","goals":[%s]}'
+""" % ",".join('{"id":"%s","status":"completed","recurring":false}' % g for g in FIXTURES)
+_RESOLVE_STUB = "import sys\nsys.exit(2)\n"
 
-def _recovery(goal_id, *extra):
+
+@pytest.fixture(scope="module")
+def fixture_tree(tmp_path_factory):
+    """A temp project root holding a COPY of core/scripts + core/config and two stubs.
+
+    COPIED, never symlinked (guard-2534, rb-6581): `_paths.sh` derives PROJECT_ROOT with a
+    logical cd+pwd, `_paths.py` with Path(__file__).resolve(), so under symlinked scripts
+    the bash half addresses the temp root and the Python half the REAL repo, silently,
+    and writes land in the live agent dirs.
+    """
+    root = tmp_path_factory.mktemp("qfc-tree")
+    skip = shutil.ignore_patterns("__pycache__", "tests")
+    shutil.copytree(SCRIPTS, root / "core" / "scripts", ignore=skip)
+    shutil.copytree(REPO / "core" / "config", root / "core" / "config", ignore=skip)
+    (root / "core" / "logs").mkdir()
+    (root / "core" / "scripts" / "aspirations-read.sh").write_text(_READ_STUB, encoding="utf-8")
+    (root / "core" / "scripts" / "goal-store-resolve.py").write_text(_RESOLVE_STUB, encoding="utf-8")
+    world, meta = root / "w", root / "m"
+    world.mkdir(); meta.mkdir()
+    agent = root / "agents" / "zz-test"
+    agent.mkdir(parents=True)
+    (agent / "local-paths.conf").write_text(
+        f"WORLD_PATH={world}\nMETA_PATH={meta}\nAGENT_WRITE_PATH={world}\n", encoding="utf-8")
+    return root
+
+
+def _env():
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("MIND_", "AGENT_", "WORLD_", "META_"))}
+    env.update({"MIND_AGENT": "zz-test", "STORAGE_BACKEND": "local"})
+    return env
+
+
+def test_bash_and_python_resolve_the_same_project_root(fixture_tree):
+    """Pins guard-2534: a harness that regressed to symlinks would split the two roots."""
+    bash_root = subprocess.run(
+        [BASH, "-c", "source core/scripts/_paths.sh >/dev/null 2>&1; printf %s \"$PROJECT_ROOT\""],
+        capture_output=True, text=True, cwd=fixture_tree.as_posix(), env=_env(), timeout=60).stdout
+    py_root = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.path.insert(0, 'core/scripts'); "
+         "import _paths; print(_paths.PROJECT_ROOT, end='')"],
+        capture_output=True, text=True, cwd=fixture_tree.as_posix(), env=_env(), timeout=60).stdout
+    assert bash_root and py_root, (bash_root, py_root)
+    assert Path(bash_root).resolve() == Path(py_root).resolve() == fixture_tree.resolve()
+
+
+def _recovery(tree, goal_id, *extra):
     """Fire the trap via the rb-6353 cheap route and return the RECOVERY stderr.
 
     `--phase state-update --goal <id>` with no --source fails the entry check at rc=2
     AFTER _CURRENT_PHASE is set, so the trap fires having executed nothing. Sub-second,
-    mutates nothing.
+    mutates nothing, and runs in the synthetic tree (see the module docstring).
     """
-    p = subprocess.run([BASH, SCRIPT.as_posix(), "--phase", "state-update",
-                        "--goal", goal_id, *extra],
-                       capture_output=True, text=True, cwd=REPO.as_posix())
+    p = subprocess.run([BASH, (tree / "core" / "scripts" / "iteration-close.sh").as_posix(),
+                        "--phase", "state-update", "--goal", goal_id, *extra],
+                       capture_output=True, text=True, cwd=tree.as_posix(), env=_env(),
+                       timeout=120)
     return p.stderr
 
 
@@ -104,9 +130,9 @@ def _require_completed(stderr, goal_id):
 
 
 @pytest.mark.parametrize("goal_id", FIXTURES)
-def test_quality_flags_are_carried_into_the_retry_line(goal_id):
+def test_quality_flags_are_carried_into_the_retry_line(fixture_tree, goal_id):
     """(a) first half — flags passed in must appear on the retry line."""
-    stderr = _recovery(goal_id, *FLAGS)
+    stderr = _recovery(fixture_tree, goal_id, *FLAGS)
     _require_completed(stderr, goal_id)
     retry = _retry_line(stderr)
     assert retry, f"no Retry: line emitted\n{stderr}"
@@ -117,14 +143,14 @@ def test_quality_flags_are_carried_into_the_retry_line(goal_id):
 
 
 @pytest.mark.parametrize("goal_id", FIXTURES)
-def test_retry_line_is_unchanged_when_no_flags_were_passed(goal_id):
+def test_retry_line_is_unchanged_when_no_flags_were_passed(fixture_tree, goal_id):
     """(a) second half — the assertion that catches an OVER-EAGER suffix.
 
     A suffix builder that emitted defaults instead of empty would pass the test above
     and silently rewrite every flagless caller's retry line. This is the half that
     fails in that case.
     """
-    stderr = _recovery(goal_id)
+    stderr = _recovery(fixture_tree, goal_id)
     _require_completed(stderr, goal_id)
     retry = _retry_line(stderr)
     assert retry.endswith("--outcome deep"), (
@@ -140,7 +166,7 @@ def test_retry_line_is_unchanged_when_no_flags_were_passed(goal_id):
 
 
 @pytest.mark.parametrize("goal_id", FIXTURES)
-def test_advisory_names_its_recovery_invocation_and_safety_precondition(goal_id):
+def test_advisory_names_its_recovery_invocation_and_safety_precondition(fixture_tree, goal_id):
     """(b) the advisory must name WHAT to run and WHY it is safe — not merely print.
 
     Asserting "some advisory printed" would survive the block degrading to a bare
@@ -148,7 +174,7 @@ def test_advisory_names_its_recovery_invocation_and_safety_precondition(goal_id)
     and the statement of what the completed status implies, which is what stops a
     reader reverting a closed goal.
     """
-    stderr = _recovery(goal_id, *FLAGS)
+    stderr = _recovery(fixture_tree, goal_id, *FLAGS)
     _require_completed(stderr, goal_id)
     assert f"RECOVERY (rc=2, phase=state-update, goal={goal_id})" in stderr, (
         f"recovery header must name rc, phase and goal\n{stderr}"

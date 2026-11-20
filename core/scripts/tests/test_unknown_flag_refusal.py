@@ -441,6 +441,11 @@ CASES = [
     # already recorded on the aspirations-complete.sh row. Real set, read off the
     # arg loop: --source / --key-finding, plus --help/-h and two positionals.
     ("aspirations-complete-by.sh", ["--nonexistent-flag", "SLID", BOGUS_GOAL]),
+    # changelog-read.sh (): a READ wrapper, so nothing can be mutated. `--last 1`
+    # keeps the REVERTED path cheap — a swallowed flag would return ONE row rather than the
+    # whole log. Its production caller passed a nonexistent `--limit`, the flag was dropped,
+    # and the read returned every row with rc 0.
+    ("changelog-read.sh", ["--nonexistent-flag", "SLID", "--last", "1"]),
     # experience-update-field.sh is deliberately NOT here: its  fix
     # adopted argv_strict_parse, joining the four *-update-field siblings whose
     # refusal predates this file's message contract ( wording, usage

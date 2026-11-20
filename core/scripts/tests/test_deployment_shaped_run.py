@@ -6,6 +6,7 @@ nothing, and one that is green in the shape means the harness is blind to that f
 """
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -64,6 +65,36 @@ def test_reshape_applies_every_factor(tmp_path):
     assert compat.read_text(encoding="utf-8") == "self_role: downstream\n"
     meta = (tmp_path / "skel" / "meta" / "goal-selection-strategy.yaml").read_text(encoding="utf-8")
     assert "per_goal_saturation" not in meta and "other: 1" in meta
+
+
+def test_reshape_leaves_the_husk_with_the_temp_dirs_init_agent_creates(tmp_path):
+    """: the L1 cruft check refuses a write that creates a NEW top-level entry under the
+    agent dir, so a husk without temp/ reads every temp-writing test red in the shape."""
+    wt = tmp_path / "wt"
+    strategy = _dev_tree(wt)
+    dsr.reshape(wt, tmp_path / "skel", strategy)
+    husk = wt / "agents" / dsr.HUSK
+    assert (husk / "temp").is_dir() and (husk / "temp" / "drained").is_dir()
+    assert (husk / "temp" / ".gitkeep").is_file() and (husk / "temp" / "drained" / ".gitkeep").is_file()
+
+
+def test_husk_dirs_cover_every_dir_init_agent_creates_under_temp():
+    """The shape cannot drift from init-agent.sh: every temp/ dir its mkdir block makes is in HUSK_DIRS."""
+    init = (Path(__file__).resolve().parents[1] / "init-agent.sh").read_text(encoding="utf-8")
+    made = set(re.findall(r'^\s*"\$AGENT/(temp[^"]*)"', init, flags=re.M))
+    assert made, "init-agent.sh no longer lists a $AGENT/temp dir: the probe is broken"
+    assert made <= set(dsr.HUSK_DIRS), (made, dsr.HUSK_DIRS)
+
+
+def test_husk_conf_paths_are_forward_slash_so_bash_sourcing_keeps_them(tmp_path):
+    """ (second defect): str(Path) on Windows writes C:\\a\\b, which bash strips to C:ab."""
+    wt = tmp_path / "wt"
+    strategy = _dev_tree(wt)
+    skel = tmp_path / "skel"
+    dsr.reshape(wt, skel, strategy)
+    conf = (wt / "agents" / dsr.HUSK / "local-paths.conf").read_text(encoding="utf-8")
+    assert "\\" not in conf
+    assert "WORLD_PATH=%s\n" % (skel / "world").as_posix() in conf
 
 
 def test_reshape_refuses_a_main_checkout(tmp_path):

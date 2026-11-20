@@ -1896,6 +1896,21 @@ def cmd_run_all(args, config, compact):
 # CLI
 # ─────────────────────────────────────────────────────────────────────────
 
+def _ambiguous_names(amb):
+    """`<goal-id> [<tag>]` for up to 6 ambiguous peer-thread rows ().
+
+    The tag is the title's first bracketed token (the name the thread was filed under);
+    a title without one falls back to the row's peer_agent, then to "?"."""
+    parts = []
+    for r in amb[:6]:
+        title = r.get("title") or ""
+        start = title.find("[")
+        end = title.find("]", start + 1) if start >= 0 else -1
+        tag = title[start + 1:end].strip() if end > start + 1 else ""
+        parts.append("%s [%s]" % (r.get("goal_id"), tag or r.get("peer_agent") or "?"))
+    return ", ".join(parts)
+
+
 def cmd_peer_thread_relay(args, config, compact):
     """Surface peer-deployment thread replies that never reached the peer.
 
@@ -1980,8 +1995,12 @@ def cmd_peer_thread_relay(args, config, compact):
                    "(requires_action_by is the ONLY prefix that routes; "
                    "forward-to: routes to nobody)"
                    % (len(und), oldest, ", ".join(r["goal_id"] for r in und[:6])))
+        if amb:
+            summary += ("; %d ambiguous peer-thread name(s) — need <agent>@<env-id>: %s"
+                        % (len(amb), _ambiguous_names(amb)))
     elif amb:
-        summary = "%d ambiguous peer-thread name(s) — need <agent>@<env-id>" % len(amb)
+        summary = ("%d ambiguous peer-thread name(s) — need <agent>@<env-id>: %s"
+                   % (len(amb), _ambiguous_names(amb)))
     else:
         summary = ("clean — all %d inbound peer-thread goal(s) have a relay post"
                    % data.get("scanned", 0))

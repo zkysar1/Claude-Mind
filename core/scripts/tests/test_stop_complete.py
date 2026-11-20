@@ -244,3 +244,110 @@ def test_wrapper_json_mode_emits_the_decide_payload_and_rc_agrees_with_it():
     assert payload["verdict"] in (QUIESCED, WRITING, UNKNOWN)
     assert payload["rc"] == p.returncode, "the wrapper must pass decide()'s rc through"
     assert [a["agent"] for a in payload["agents"]] == ["no-such-agent-for-tests"]
+
+
+# ---------------------------------------------------------------------------
+# The BOX question (, unit 4). agent-state, agent-mode and the runner claim are
+# reducer-side, so a box whose only Body is a worker passes all of them. box-busy.sh is folded in
+# by apply_box_busy (pure), and the wrapper passes the probe's rc and first line to it.
+# ---------------------------------------------------------------------------
+
+import os  # noqa: E402
+import shutil  # noqa: E402
+import time  # noqa: E402
+
+from stop_complete import RC, apply_box_busy  # noqa: E402
+
+_QUIET = {"verdict": QUIESCED, "rc": 0, "reason": "all 1 agent(s) quiesced on this box", "agents": []}
+_WRITING = {"verdict": WRITING, "rc": 1, "reason": "alpha: runner claim is LIVE", "agents": []}
+_UNK = {"verdict": UNKNOWN, "rc": 2, "reason": "alpha: no evidence", "agents": []}
+_NONE_SEEN = "BOX stage (this box): NONE_SEEN"
+_BUSY = "BOX stage (this box): BUSY - 1 live Body"
+_UNKNOWN = "BOX stage (this box): UNKNOWN"
+
+
+@pytest.mark.parametrize("res,rc,first,expect", [
+    (_QUIET, 1, _NONE_SEEN, QUIESCED),      # the only combination that opens the window
+    (_QUIET, 0, _BUSY, WRITING),            # a worker Body the reducer-side signals cannot see
+    (_QUIET, 2, _UNKNOWN, UNKNOWN),         # cannot rule a Body out
+    (_QUIET, 0, _NONE_SEEN, UNKNOWN),       # NONE_SEEN printed with the wrong exit is not a pass
+    (_QUIET, 1, _BUSY, UNKNOWN),            # BUSY printed with exit 1 is not a verdict either
+    (_QUIET, 1, "", UNKNOWN),               # no output
+    (_QUIET, 7, _NONE_SEEN, UNKNOWN),       # any other exit
+    (_QUIET, None, "", UNKNOWN),            # the probe never ran
+    (_WRITING, 1, _NONE_SEEN, WRITING),     # a quiet probe never downgrades a decisive WRITING
+    (_WRITING, 0, _BUSY, WRITING),
+    (_WRITING, 2, _UNKNOWN, WRITING),
+    (_UNK, 1, _NONE_SEEN, UNKNOWN),
+    (_UNK, 0, _BUSY, WRITING),              # precedence WRITING > UNKNOWN
+])
+def test_apply_box_busy_table(res, rc, first, expect):
+    out = apply_box_busy(res, rc, first)
+    assert out["verdict"] == expect and out["rc"] == RC[expect], out
+    assert out["box_busy"]["rc"] == rc
+
+
+def test_apply_box_busy_does_not_mutate_its_input():
+    before = dict(_QUIET)
+    apply_box_busy(_QUIET, 0, _BUSY)
+    assert _QUIET == before
+
+
+def _stage_wrapper(tmp_path, probe_rc, probe_out):
+    """A staged repo: the real wrapper, decision module and _paths.sh; STUB probe, claim runner and ps."""
+    root = tmp_path / "repo"
+    sc = root / "core" / "scripts"
+    sc.mkdir(parents=True)
+    for name in ("stop-complete-check.sh", "stop_complete.py", "_paths.sh"):
+        shutil.copy(SCRIPTS / name, sc / name)
+    (sc / "runner-claim.sh").write_text("#!/usr/bin/env bash\nexit 4\n")  # 4 = released
+    (sc / "box-busy.sh").write_text(
+        "#!/usr/bin/env bash\nprintf '%s\\n' " + repr(probe_out) + "\nexit " + str(probe_rc) + "\n")
+    sess = root / "agents" / "alpha" / "session"
+    sess.mkdir(parents=True)
+    (sess / "agent-state").write_text("IDLE\n")
+    (sess / "agent-mode").write_text("assistant\n")
+    now = time.time()
+    os.utime(sess / "agent-state", (now - 60, now - 60))
+    os.utime(sess / "agent-mode", (now, now))  # written AFTER agent-state: the D7 order
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "ps").write_text("#!/usr/bin/env bash\nexit 0\n")  # an empty process table, rc 0
+    (shim / "ps").chmod(0o755)
+    return root, shim
+
+
+def _run_staged(root, shim, *args):
+    env = dict(os.environ)
+    env["PATH"] = shim.as_posix() + os.pathsep + env.get("PATH", "")
+    return subprocess.run(
+        [BASH, (root / "core" / "scripts" / "stop-complete-check.sh").as_posix(), *args],
+        cwd=str(root), capture_output=True, text=True, timeout=300, env=env,
+    )
+
+
+def test_wrapper_opens_the_window_only_when_the_probe_says_none_seen(tmp_path):
+    """Positive control: with every reducer-side signal quiet and the probe NONE_SEEN, rc 0."""
+    root, shim = _stage_wrapper(tmp_path, 1, _NONE_SEEN)
+    p = _run_staged(root, shim, "--agent", "alpha", "--json")
+    payload = json.loads(p.stdout)
+    assert (p.returncode, payload["verdict"]) == (0, QUIESCED), (p.stdout, p.stderr)
+    assert payload["box_busy"]["seen"] == "none_seen"
+
+
+@pytest.mark.parametrize("rc,out,verdict", [(0, _BUSY, WRITING), (2, _UNKNOWN, UNKNOWN)])
+def test_wrapper_refuses_when_only_a_worker_is_running(tmp_path, rc, out, verdict):
+    """The same quiet reducer-side signals, but the probe sees a Body or cannot rule one out."""
+    root, shim = _stage_wrapper(tmp_path, rc, out)
+    p = _run_staged(root, shim, "--agent", "alpha", "--json")
+    payload = json.loads(p.stdout)
+    assert (p.returncode, payload["verdict"]) == (RC[verdict], verdict), (p.stdout, p.stderr)
+    assert payload["rc"] == p.returncode
+
+
+def test_wrapper_refuses_when_the_probe_is_missing(tmp_path):
+    root, shim = _stage_wrapper(tmp_path, 1, _NONE_SEEN)
+    (root / "core" / "scripts" / "box-busy.sh").unlink()
+    p = _run_staged(root, shim, "--agent", "alpha", "--json")
+    payload = json.loads(p.stdout)
+    assert (p.returncode, payload["verdict"]) == (2, UNKNOWN), (p.stdout, p.stderr)

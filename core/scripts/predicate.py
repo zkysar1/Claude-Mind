@@ -5,7 +5,9 @@ Used by goal-selector.py to filter goals whose declared preconditions aren't
 yet satisfied, and by aspirations-execute pre-claim re-check.
 
 Predicate types:
-  file_exists_after    — glob matches exist with mtime >= cutoff
+  file_exists_after    — glob matches exist with written-time >= cutoff (on an own-cloud
+                         box a governed file is dated by its STORE time, never by its
+                         local mtime, which is the moment this box pulled it)
   command_succeeds     — allowlisted bash script returns exit 0
   goal_completed_after — another goal's completion timestamp >= cutoff
   file_check           — glob matches exist (no cutoff) — simple existence check
@@ -21,6 +23,7 @@ the offending predicate but NEVER crash the caller. The selector/caller
 decides what to do with a failed result.
 """
 
+import fnmatch
 import functools
 import glob
 import json
@@ -283,6 +286,10 @@ class PredicateResult:
     # inheritance is correct), while a consumer that reads `evaluable` learns
     # the gate is permanent and the fix is to EDIT the predicate, not to wait.
     evaluable: bool = True
+    # The shell could not START the command (rc 126/127; ): no measurement was taken, yet a
+    # missing script can appear after a pull, so this stays evaluable=True and does NOT join the
+    # PERMANENT class above. The flag is how a consumer tells "could not run" from "ran and read below min".
+    launch_failed: bool = False
     evaluated_at: str = field(default_factory=lambda: datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
 
     def to_dict(self) -> dict:
@@ -437,6 +444,84 @@ def _resolve_goal_referent(goal_id: str):
 # Type handlers — each returns PredicateResult
 # ---------------------------------------------------------------------------
 
+# Glob metacharacters, as `glob` itself reads them.
+_GLOB_MAGIC = "*?["
+
+
+def _store_written_times(abs_pattern: str) -> Optional[Dict[str, float]]:
+    """The STORE's written-time, in epoch seconds, of every path matching the glob
+    `abs_pattern`; None when the local mtime is already the right clock.
+
+    `glob` plus `os.path.getmtime` read the LOCAL mirror, and on an own-cloud box a
+    mirror file's mtime is the moment THIS box pulled it, not when the file was
+    written (g-115-15248). A file written before the anchor but pulled after it
+    reads fresh, and a file written after it but not yet pulled is invisible to
+    `glob`, so one predicate fired early on one box and never on another. The store
+    holds the clock both cases need, the LastModified of each object, listed here in
+    one paginated pass.
+
+    A directory match is dated by the newest object beneath it, because the store
+    holds no directory objects. The listing is flat under the pattern's literal
+    prefix, so a pattern rooted at a large tree lists every object beneath it: root
+    the pattern in the narrowest folder that holds the files. The store wins for a
+    file it holds, so a local edit to a stored file reads as not yet fresh until its
+    push lands (minutes); a mirror mtime cannot tell that edit from a pull.
+
+    None means the local mtime stands: a local backend, or a pattern under no
+    governed root (a repo file, a product repo), which the store never holds. Any
+    store error propagates, and the caller fails closed instead of falling back to
+    the clock this function exists to replace.
+    """
+    from storage_backend import get_backend
+
+    backend = get_backend()
+    if getattr(backend, "name", "") != "own-cloud":
+        return None
+    parts = Path(abs_pattern).parts
+    magic_at = next((i for i, part in enumerate(parts)
+                     if any(ch in part for ch in _GLOB_MAGIC)), None)
+    split = len(parts) - 1 if magic_at is None else magic_at
+    base, rest = Path(*parts[:split]), parts[split:]
+    try:
+        key_base = backend._s3_key(base)
+    except ValueError:
+        return None  # under no governed root: the store never holds it
+    if key_base.endswith("/."):  # the root itself maps to '<prefix>/.'
+        key_base = key_base[:-2]
+    key_base = key_base.rstrip("/") + "/"
+    # S3 narrows the listing to the literal head of the first component, up to its
+    # first metacharacter ('fire15*' lists only fire15...), as glob's own literal does.
+    literal = rest[0]
+    for i, ch in enumerate(literal):
+        if ch in _GLOB_MAGIC:
+            literal = literal[:i]
+            break
+
+    times: Dict[str, float] = {}
+    token = None
+    while True:
+        kw = {"Bucket": backend.bucket, "Prefix": key_base + literal}
+        if token:
+            kw["ContinuationToken"] = token
+        resp = backend.s3.list_objects_v2(**kw)
+        for obj in resp.get("Contents", []):
+            comps = obj["Key"][len(key_base):].split("/")
+            if len(comps) < len(rest) or not comps[-1]:  # not a 'folder/' marker key
+                continue
+            # glob's rule per component: fnmatch, and a leading dot matches only a
+            # pattern that spells it. Keys are case-sensitive, so no normcase.
+            if not all((not c.startswith(".") or p.startswith("."))
+                       and fnmatch.fnmatchcase(c, p) for c, p in zip(comps, rest)):
+                continue
+            path = str(base.joinpath(*comps[:len(rest)]))
+            times[path] = max(times.get(path, 0.0), obj["LastModified"].timestamp())
+        if not resp.get("IsTruncated"):
+            return times
+        token = resp.get("NextContinuationToken")
+        if not token:
+            raise RuntimeError("store listing truncated without a continuation token")
+
+
 def _eval_file_exists_after(p: dict) -> PredicateResult:
     pid = p.get("id")
     path_pattern = p.get("path", "")
@@ -457,16 +542,39 @@ def _eval_file_exists_after(p: dict) -> PredicateResult:
     # wildcards in the tail are preserved through Path semantics.
     abs_pattern = str(resolve_file_path(path_pattern))
     matches = glob.glob(abs_pattern)
-    fresh = [m for m in matches if os.path.getmtime(m) >= grace_cutoff_ts]
+    try:
+        store_times = _store_written_times(abs_pattern)
+    except Exception as e:
+        # A store we cannot read is a TRANSIENT world, so `evaluable` stays True
+        # (the  line: only a predicate that cannot be evaluated AS
+        # WRITTEN is flagged permanent). Fail closed and never judge from the
+        # local mirror, whose mtime is the pull time this check must not trust.
+        # The exception text rides observed_value and NEVER the reason: the filing
+        # gate substring-matches reasons ("missing", "unsupported", ...), so an
+        # error message carrying one of those words would read as a malformed
+        # check and refuse a well-formed one (guard-3296).
+        return PredicateResult(
+            passed=False, type="file_exists_after", predicate_id=pid,
+            observed_value={"mtime_source": "store",
+                            "error": f"{type(e).__name__}: {e}"},
+            reason="store unreadable, not judged from the local mirror")
+    # A file the store holds is dated by the store; one it does not hold was
+    # written HERE (never pulled), so its local mtime is its written-time.
+    written = dict(store_times or {})
+    for m in matches:
+        if m not in written:
+            written[m] = os.path.getmtime(m)
+    fresh = [m for m, ts in written.items() if ts >= grace_cutoff_ts]
 
     passed = len(fresh) >= min_count
     return PredicateResult(
         passed=passed,
         type="file_exists_after",
         predicate_id=pid,
-        observed_value={"matches": len(matches), "fresh": len(fresh), "cutoff": cutoff.isoformat()},
+        observed_value={"matches": len(written), "fresh": len(fresh), "cutoff": cutoff.isoformat(),
+                        "mtime_source": "local" if store_times is None else "store"},
         reason=("ok" if passed else
-                f"found {len(fresh)} fresh of {len(matches)} total (need {min_count})"),
+                f"found {len(fresh)} fresh of {len(written)} total (need {min_count})"),
     )
 
 
@@ -518,6 +626,55 @@ def _stdout_head(raw) -> str:
         return ""
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
     return " ".join(text.split())[:STDOUT_HEAD_CHARS]
+
+
+#: Exit codes a shell uses when it could not START the command: 126 = found but not
+#: executable, 127 = not found. Nothing was measured, so they are not a verdict on the gate.
+LAUNCH_FAILURE_RCS = (126, 127)
+
+
+def _resolve_run_command(command: str) -> str:
+    """The command string the evaluator actually hands to the shell ().
+
+    ``bash world/X`` becomes ``bash <quoted absolute WORLD_DIR/X>`` so a WORLD_DIR path
+    with spaces does not split. A ``bash <file>.py`` target is run by the framework's own
+    interpreter instead of bash: bash parses a Python file as shell and exits rc=2 with
+    empty stdout, which the extractors then read as an ordinary unmet gate. Only the
+    leading ``bash`` word is swapped, so the rest of the line (arguments, pipes,
+    redirections) reaches the shell untouched.
+    """
+    run_command = command
+    if command.startswith("bash world/"):
+        tail = command[len("bash world/"):]
+        script_rel, _, rest = tail.partition(" ")
+        script_abs = str(Path(WORLD_DIR) / script_rel)
+        run_command = "bash " + shlex.quote(script_abs) + ((" " + rest) if rest else "")
+    if run_command.startswith("bash "):
+        try:
+            words = shlex.split(run_command)
+        except ValueError:
+            return run_command
+        if len(words) >= 2 and words[1].endswith(".py"):
+            return shlex.quote(sys.executable) + run_command[len("bash"):]
+    return run_command
+
+
+def _first_stderr_line(raw) -> str:
+    try:
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw or "")
+    except Exception:  # noqa: BLE001 - a reason is never worth raising for
+        return ""
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()[:STDOUT_HEAD_CHARS]
+    return ""
+
+
+def _launch_failure(ptype: str, pid: Optional[str], rc: int, stderr) -> PredicateResult:
+    """A command the shell could not launch: launch_failed, with the rc and the first stderr line."""
+    detail = _first_stderr_line(stderr)
+    return PredicateResult(False, ptype, pid, observed_value=rc, launch_failed=True,
+                           reason=f"command could not launch: exited rc={rc}" + (f": {detail}" if detail else ""))
 
 
 def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResult:
@@ -590,12 +747,7 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
     #
     # Rewrite "bash world/X Y Z" -> "bash <quoted absolute WORLD_DIR/X> Y Z"
     # so WORLD_DIR paths containing spaces don't split under shell tokenisation.
-    run_command = command
-    if command.startswith("bash world/"):
-        tail = command[len("bash world/"):]
-        script_rel, _, rest = tail.partition(" ")
-        script_abs = str(Path(WORLD_DIR) / script_rel)
-        run_command = "bash " + shlex.quote(script_abs) + ((" " + rest) if rest else "")
+    run_command = _resolve_run_command(command)
 
     # On POSIX, shell=True selects /bin/sh -- which is dash on Debian/Ubuntu,
     # where `source` is NOT a builtin. So the exact shape path-resolution.md
@@ -627,6 +779,9 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
             timeout=timeout_s,
             **run_kwargs,
         )
+        if out.returncode in LAUNCH_FAILURE_RCS:
+            # Not remembered: nothing ran, so there is no verdict to reuse.
+            return _launch_failure("command_succeeds", pid, out.returncode, out.stderr)
         passed = out.returncode == 0
         head = "" if passed else _stdout_head(out.stdout)
         res = PredicateResult(
@@ -796,12 +951,7 @@ def _eval_metric_threshold(p: dict) -> PredicateResult:
         return _unevaluable("metric_threshold", pid,
                                reason=f"unsupported extract mode '{extract}' (expected stdout_int|json_length|exit_code)")
 
-    run_command = command
-    if command.startswith("bash world/"):
-        tail = command[len("bash world/"):]
-        script_rel, _, rest = tail.partition(" ")
-        script_abs = str(Path(WORLD_DIR) / script_rel)
-        run_command = "bash " + shlex.quote(script_abs) + ((" " + rest) if rest else "")
+    run_command = _resolve_run_command(command)
 
     try:
         out = subprocess.run(run_command, shell=True, cwd=str(PROJECT_ROOT),
@@ -810,6 +960,10 @@ def _eval_metric_threshold(p: dict) -> PredicateResult:
         return PredicateResult(False, "metric_threshold", pid, reason=f"timeout after {timeout_s}s")
     except OSError as e:
         return PredicateResult(False, "metric_threshold", pid, reason=str(e))
+
+    # Before any extractor: rc 127 under extract=exit_code would otherwise read as the VALUE 127.
+    if out.returncode in LAUNCH_FAILURE_RCS:
+        return _launch_failure("metric_threshold", pid, out.returncode, out.stderr)
 
     try:
         stdout_text = out.stdout.decode("utf-8", errors="replace").strip()
@@ -840,6 +994,13 @@ def _eval_metric_threshold(p: dict) -> PredicateResult:
         value = out.returncode
 
     if value is None:
+        # A command that exited non-zero and printed nothing countable crashed: say so, with the
+        # rc and its first stderr line, instead of reading like a measured absence ().
+        if out.returncode != 0:
+            detail = _first_stderr_line(out.stderr)
+            return PredicateResult(False, "metric_threshold", pid,
+                                   reason=f"command exited rc={out.returncode} and printed no integer via '{extract}'"
+                                          + (f": {detail}" if detail else ""))
         return PredicateResult(False, "metric_threshold", pid,
                                reason=f"could not extract integer via '{extract}' from stdout")
 

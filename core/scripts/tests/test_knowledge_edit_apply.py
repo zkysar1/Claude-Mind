@@ -44,7 +44,10 @@ export_mod = _load("knowledge_export_for_edit_tests", "knowledge-export.py")
 
 SECRET = "handle-secret-for-tests"
 ENV_ID = "env-under-test"
-TODAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+# The date is read when a test RUNS, like the code under test stamps it. A module constant is fixed at
+# import, so a run that imports before 00:00 UTC and executes after it disagrees with itself ().
+def _today():
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 FRONT_MATTER = """topic: Acme widgets
 created: 2026-01-01
@@ -175,11 +178,11 @@ def test_node_edit_replaces_the_body_and_keeps_every_other_front_matter_line(wor
             if not ln.startswith(("last_updated", "last_update_trigger", "  "))]
     assert [ln for ln in fm_text.split("\n")[1:] if ln in kept] == kept, "other lines, in order"
     fm = yaml.safe_load(fm_text.split("\n", 1)[1])
-    assert str(fm["last_updated"]) == TODAY
+    assert str(fm["last_updated"]) == _today()
     assert fm["last_update_trigger"] == {"type": "direct_correction", "source": "member-edit",
                                          "session": "sid-under-test"}
     index = yaml.safe_load((world / "knowledge" / "tree" / "_tree.yaml").read_text())
-    assert index["nodes"]["acme-widgets"]["last_updated"] == TODAY
+    assert index["nodes"]["acme-widgets"]["last_updated"] == _today()
     assert index["nodes"]["acme-long"]["last_updated"] == "2026-01-01"
 
 
@@ -547,7 +550,7 @@ def test_a_guardrail_edit_supersedes_the_rule_it_corrects(world, monkeypatch, ca
     assert new["tags"] == ["paint", "member-edit", "supersedes:guard-1"]
     assert not {"title", "action_hint", "severity"} & set(new)
     # The old record keeps what the member replaced and names what replaced it.
-    assert old["status"] == "retired" and old["retirement_date"] == TODAY
+    assert old["status"] == "retired" and old["retirement_date"] == _today()
     assert old["retirement_reason"].startswith("superseded by guard-3")
     assert old["rule"] == "old rule" and old["action_hint"] == "Run the old check."
     # One add, sent past the near-duplicate refusal, then status written last.
@@ -662,20 +665,20 @@ def test_a_guardrail_whose_published_rule_hides_text_is_refused(world, monkeypat
 
 
 def test_restamp_adds_the_stamp_to_a_node_with_no_front_matter():
-    out = apply_mod.restamp_front_matter("", TODAY, None)
+    out = apply_mod.restamp_front_matter("", _today(), None)
     assert yaml.safe_load(out) == {
-        "last_updated": datetime.date.fromisoformat(TODAY),
+        "last_updated": datetime.date.fromisoformat(_today()),
         "last_update_trigger": {"type": "direct_correction", "source": "member-edit",
                                 "session": None},
     }
 
 
 def test_restamp_replaces_a_legacy_scalar_trigger():
-    out = apply_mod.restamp_front_matter("topic: T\nlast_update_trigger: legacy note", TODAY, "s")
+    out = apply_mod.restamp_front_matter("topic: T\nlast_update_trigger: legacy note", _today(), "s")
     assert yaml.safe_load(out)["last_update_trigger"]["source"] == "member-edit"
     assert "legacy note" not in out
 
 
 def test_restamp_refuses_front_matter_that_is_not_a_mapping():
     with pytest.raises(ValueError):
-        apply_mod.restamp_front_matter("- a\n- b", TODAY, "s")
+        apply_mod.restamp_front_matter("- a\n- b", _today(), "s")

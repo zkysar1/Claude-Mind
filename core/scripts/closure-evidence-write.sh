@@ -280,7 +280,16 @@ if [[ -n "$SUMMARY_FILE" ]]; then
             echo "$PREFIX   Re-write the narrative for THIS goal, or pass --override-stale-source \"<why>\"." >&2
             exit 0
         fi
-        SUMMARY="$(cat "$SUMMARY_FILE")"
+        # Read the file whole, minus every CR (, the second home of
+        # ). Command substitution strips only TRAILING newlines, so a
+        # narrative written in text mode on Windows (CRLF on every line) kept each
+        # inner CR, and Linux bash keeps even the last one: the note, written or
+        # staged, carried a CR before every line break. tr drops them in one linear
+        # pass; ${SUMMARY//$'\r'/} is quadratic in the CR count (guard-7491) and
+        # ${SUMMARY%$'\r'} leaves the inner ones. Before the empty check below, so a
+        # file of bare line endings still writes no note. Same read as
+        # iteration-close.sh's --summary-file (efdea048a8).
+        SUMMARY="$(tr -d '\r' < "$SUMMARY_FILE")"
     else
         echo "$PREFIX ⚠ closure-evidence-write: --summary-file '$SUMMARY_FILE' is not readable; no note written" >&2
         exit 0

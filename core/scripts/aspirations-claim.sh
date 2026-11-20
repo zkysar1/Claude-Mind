@@ -923,6 +923,13 @@ if os.environ.get('CLAIM_START_REQUESTED') == '1':
     if [ -n "$2" ]; then
         printf '%s\n' "$2" >&2 || true
     fi
+    # FORGED-SKILL MENU AT THE CLAIM (). Phase 4's unconditional surface step is a
+    # pseudocode line, and a post-compaction resume went from selection straight into Phase 4
+    # twice and hand-rolled a product merge the forged skills cover. The claim is the one step
+    # that always runs as a script, so the whole registry is printed here, names only and on
+    # STDERR (stdout stays the goal JSON). Printed only when the claim landed; no matcher
+    # (); fail-open: a menu must never change a claim's exit code.
+    $(rt_python_launcher) "$CORE_ROOT/scripts/forged-skill-surface.py" --names >&2 2>/dev/null || true
     return "$json_rc"
 }
 

@@ -16,15 +16,20 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# shellcheck disable=SC1091
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
 # --- Parse args -----------------------------------------------------------
 REC_ID=""
 FIELD=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -*) shift;;
+        -h|--help) argv_strict_help "guardrails-increment.sh" "<id> <field>" "-h|--help (this wrapper takes no other flags)";;
+        -*) argv_strict_refuse_unknown "guardrails-increment.sh" "$1" "-h|--help (this wrapper takes no other flags)";;
         *)
             if [ -z "$REC_ID" ]; then REC_ID="$1"
             elif [ -z "$FIELD" ]; then FIELD="$1"
+            else argv_strict_refuse_extra_positional "guardrails-increment.sh" "$1" 2 "-h|--help"
             fi
             shift;;
     esac

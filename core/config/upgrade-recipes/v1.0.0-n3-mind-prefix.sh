@@ -63,6 +63,8 @@ for sf in "$(agents_root)"/*/session/agent-state; do
   [[ -f "$sf" && "$(cat "$sf" 2>/dev/null)" == "RUNNING" ]] && {
     echo "ERROR: an agent is RUNNING — stop all agents before the N3 .env.local migration" >&2; exit 1; }
 done
+# Box question too (): agent-state never shows a worker Body.
+source "$(cd "$(dirname "$0")" && pwd)/_box-busy-gate.sh"; box_busy_gate "the N3 .env.local migration"
 CURRENT="$(grep -E '^__version__' "$PROJECT_ROOT/mind_api/src/__init__.py" | sed -E 's/.*"([^"]+)".*/\1/')"
 echo "[v1.0.0-n3] code version on disk: $CURRENT (N3 ships in v1.0.0; the .env.local migration below is version-agnostic and idempotent)"
 if [[ ! -f "$ENV_LOCAL" ]]; then

@@ -270,6 +270,21 @@ def test_audit_skips_commented_and_backticked_mentions(tmp_path):
         ("MyTest.", False),
         (None, False),
         (123, False),
+        # : an uppercase start with two or more dots can never select a
+        # test, whatever the last segment is (class "MyPackage", method "Sub.*").
+        ("MyPackage.Sub.*", True),
+        ("MyPackage.Sub.*Test", True),
+        ("MyPackage.sub.myMethod", True),
+        ("MyPackage.Sub.MyTest.myMethod", True),
+        # the neighbours that must stay unflagged
+        ("MyTest.*", False),
+        ("MyTest.my*", False),
+        ("*.Sub.*", False),
+        ("*.Sub.MyTest.myMethod", False),
+        ("com.foo.*", False),
+        ("com.foo.MyTest.myMethod", False),
+        # the one-dot residual: "UpperPkg.*" cannot be told from "MyTest.*"
+        ("UpperPkg.*", False),
     ],
 )
 def test_is_package_qualified(pattern, expected):
@@ -293,3 +308,30 @@ def test_suggest_forms():
         "*.MyTest",
         "MyTest.<methodName>",
     ]
+
+
+def test_suggest_forms_for_a_wildcard_tail_keeps_the_package_path():
+    """: 'MyPackage.Sub.*' has no class to extract, so the advice is the
+    wildcard-prefixed rest of the pattern, which Gradle reads as a qualified name."""
+    assert suggest_forms("MyPackage.Sub.*") == ["*.Sub.*"]
+    assert suggest_forms("MyPackage.Sub.MyTest.myMethod") == ["*.Sub.MyTest.myMethod"]
+
+
+# --- : uppercase start, two or more dots, a tail that is not a class --
+
+
+@pytest.mark.parametrize(
+    "pattern", ["MyPackage.Sub.*", "MyPackage.Sub.*Test", "MyPackage.sub.myMethod"]
+)
+def test_gate_refuses_a_multi_dot_pattern_with_a_non_class_tail(pattern):
+    assert_denied("./gradlew test --tests '{}'".format(pattern))
+
+
+def test_gate_suggests_a_form_that_selects_tests_for_a_wildcard_tail():
+    reason = assert_denied("./gradlew test --tests 'MyPackage.Sub.*'")
+    assert "--tests '*.Sub.*'" in reason
+
+
+@pytest.mark.parametrize("pattern", ["MyTest.*", "*.Sub.*", "com.foo.*"])
+def test_gate_still_passes_the_neighbours_of_the_new_shape(pattern):
+    assert_approved("./gradlew test --tests '{}'".format(pattern))

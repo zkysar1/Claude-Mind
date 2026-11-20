@@ -155,6 +155,29 @@ def _recent_actual_p50(goal_id: str, breaks: dict) -> float | None:
     return statistics.median(vals[-BASIS_WINDOW:])
 
 
+def _lifetime_average_hours(goal: dict) -> float | None:
+    """(lastAchievedAt - created_at) / achievedCount, the demonstrated lifetime cadence.
+
+    The fallback basis when no streak-break samples exist (p50 is None): a goal
+    that keeps its streak never writes a break record, so its p50 stays None
+    forever while its lifetime cadence is measurable from the goal record itself
+    (g-115-11390). None below BASIS_MIN_SAMPLES closes or when either stamp is
+    missing or unparseable; the caller then keeps the declared interval.
+    """
+    n = goal.get("achievedCount")
+    first, last = goal.get("created_at"), goal.get("lastAchievedAt")
+    if not isinstance(n, int) or isinstance(n, bool) or n < BASIS_MIN_SAMPLES:
+        return None
+    if not first or not last:
+        return None
+    from _dt import parse_naive_iso
+
+    t_last, t_first = parse_naive_iso(last), parse_naive_iso(first)
+    if t_last is None or t_first is None:
+        return None
+    return (t_last - t_first).total_seconds() / 3600.0 / n
+
+
 def _read_source_lines(path: Path, backend, stats: dict | None = None) -> list | None:
     """Lines of one streak-breaks.jsonl, read through the STORAGE BACKEND.
 
@@ -501,6 +524,16 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
                 if p50 is not None and p50 > basis_h:
                     basis_h = float(p50)
                     basis_reason = "recent_actual_p50"
+                elif p50 is None:
+                    # No break samples: use the goal's own lifetime cadence, and
+                    # only to RAISE the basis (max with the declared interval), so a
+                    # goal that normally fires faster than declared still alarms
+                    # at the declared pace (guard-4035).
+                    life_h = _lifetime_average_hours(goal)
+                    if life_h is not None and life_h > basis_h:
+                        basis_h = float(life_h)
+                        basis_reason = "lifetime_average"
+                        basis_measured = True
 
                 if age_h <= multiplier * basis_h:
                     if age_h > multiplier * float(interval):

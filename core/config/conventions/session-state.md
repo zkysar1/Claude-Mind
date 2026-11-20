@@ -1247,6 +1247,17 @@ processes rely on Tier B signature matching, which is best-effort — known
 signatures catch known leaks, but a future unregistered spawn site may
 run past threshold without being classified. Prefer registration.
 
+**Self-authored loops MUST register** (g-115-8534). Any polling loop, watcher or
+`sleep` loop an agent writes itself that is expected to outlive ~10 minutes MUST
+`background-jobs.sh register` at launch (`--id`, `--type`, and `--pid` of the loop's
+own shell, e.g. `$!`) and `deregister` on exit. Tier A sees only registered PIDs and
+Tier B only the known signatures, so an ad-hoc bash loop matches neither net and is
+invisible to the reaper by construction: two orphaned copies of a 150 x 60 s
+`gh run list` loop outlived their parent shells in the 2026-08-06 outage and kept
+spawning python chains. Bare sleep-loop shells are deliberately NOT signature-matched
+(too generic; a false-positive kill is the recycled-PID hazard of rb-1620), which is
+why registration is the obligation and not a nicety.
+
 **Rule**: register on spawn, rely on scanner for cleanup.
 
 # Output-Sanity Gate (the 0-byte defense)

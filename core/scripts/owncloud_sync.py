@@ -4439,6 +4439,20 @@ def main() -> int:
             {"skipped": "storage-backend-unset-env-local-declares-own-cloud"}))
         return 2
 
+    # : a relative or virtual-prefix path (world/x.md, conventions/x.md)
+    # resolved against the CWD, matched no governed root and exited 0 having pushed
+    # nothing (guard-5478). The usage line has always said "<abs governed path>".
+    if args.file and not os.path.isabs(args.file):
+        _sync_print(
+            f"[sync] REFUSING --file {args.file!r}: not an absolute path, so it "
+            "would resolve against the current directory, match no governed "
+            "root and push NOTHING while exiting 0.\n"
+            "Pass the resolved absolute path:\n"
+            "  source core/scripts/_paths.sh\n"
+            "  py -3 core/scripts/owncloud_sync.py --file \"$WORLD_PATH/<rel>\"",
+            file=sys.stderr)
+        return 2
+
     be = _require_owncloud_backend()
     if be is None:
         return 0  # local backend — no-op

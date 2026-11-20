@@ -365,3 +365,46 @@ def test_render_names_the_off_default_hazard(tmp_path):
     assert p.returncode == 0, p.stderr
     assert "OFF-DEFAULT" in p.stdout
     assert "feature" in p.stdout
+
+
+# --------------------------------------------------------------------------
+# : a no-upstream, off-default checkout is on the hazard list.
+# `pull_status` returns skipped-no-upstream BEFORE it compares branches, so a
+# local-only feature branch (the shape most parked checkouts take) never reached
+# the OFF-DEFAULT list in core/scripts/product-repo-freshness.py.
+# --------------------------------------------------------------------------
+
+def _local_only_branch(root, name, unmerged):
+    work, bare = _make_pair(root, name)
+    _git(work, "checkout", "-q", "-b", "parked-topic")      # never pushed: no upstream
+    if unmerged:
+        _commit_content(work, "wip.txt", "wip\n", "unmerged work")
+    return work, bare
+
+
+def test_no_upstream_off_default_checkout_is_on_the_hazard_list(tmp_path):
+    merged, _b1 = _local_only_branch(tmp_path, "merged", unmerged=False)
+    live, _b2 = _local_only_branch(tmp_path, "live", unmerged=True)
+    on_default, _b3 = _make_pair(tmp_path, "ok")
+    before = (_head(merged), _head(live))
+
+    payload = run_pull(merged, live, on_default)
+
+    for name, is_merged in (("merged", True), ("live", False)):
+        r = rec_for(payload, name)
+        assert r["action"] == "skipped-no-upstream", r      # the bucket does not move
+        assert r["off_default_hazard"] is True, r
+        assert r["branch"] == "parked-topic"
+        assert r["branch_merged_into_default"] is is_merged, r
+    assert "off_default_hazard" not in rec_for(payload, "ok")
+    assert (_head(merged), _head(live)) == before, "the hazard report must not move a tree"
+
+    argv = [sys.executable, str(SCRIPT), "--pull", "--no-fetch",
+            "--repo", str(merged), "--repo", str(live), "--repo", str(on_default)]
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=180,
+                       cwd=str(PROJECT_ROOT),
+                       env=dict(os.environ, STORAGE_BACKEND="local"))
+    assert p.returncode == 0, p.stderr
+    hazard = p.stdout.split("OFF-DEFAULT", 1)[1]
+    assert "merged" in hazard and "live" in hazard
+    assert "MERGED" in hazard and "UNMERGED" in hazard

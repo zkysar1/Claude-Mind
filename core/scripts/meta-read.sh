@@ -13,12 +13,15 @@ PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
 # Value-arg pattern: "${2-}" + safe shift; see _runtime.sh / tree-read.sh.
+# shellcheck disable=SC1091
+source "$CORE_ROOT/scripts/_argv_strict.sh"
 FILE=""; FIELD=""; JSON=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --field) FIELD="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --json)  JSON=1; shift;;
-        -*)      shift;;
+        -h|--help) argv_strict_help "meta-read.sh" "<file> [--field <dotpath>] [--json]" "--field <dotpath>, --json, -h|--help";;
+        -*) argv_strict_refuse_unknown "meta-read.sh" "$1" "--field <dotpath>, --json, -h|--help";;
         *)
             # First positional arg is the file
             if [ -z "$FILE" ]; then

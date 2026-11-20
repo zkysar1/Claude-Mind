@@ -40,6 +40,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 HUSK = "zz-harness"
+HUSK_DIRS = ("temp", "temp/drained")  # the agent dirs init-agent.sh creates that a test write lands in
 # Named so pytest's directory traversal (test_*.py) does not re-collect it: the explicit arg
 # runs it once, early. A second pass collected late in the session would read a suite-dirtied
 # tree and flip the control (measured 2026-10-08: the 2nd pass saw a suite-recreated
@@ -156,8 +157,17 @@ def reshape(wt, skel, strategy_src):
         print("WARNING: %s missing from the ref; the meta shape lacks it and skill-discovery "
               "tests will read as reds" % skel_cfg, file=sys.stderr)
     (agents / HUSK).mkdir()
+    # The husk stands in for an initialized agent, so it carries the dirs init-agent.sh creates
+    # (temp/ and temp/drained/, with .gitkeep): without them the L1 cruft check in
+    # bash-path-resolution-hook.py refuses every test write that would create agents/<agent>/temp/.
+    for rel in HUSK_DIRS:
+        (agents / HUSK / rel).mkdir(parents=True, exist_ok=True)
+        (agents / HUSK / rel / ".gitkeep").touch()
+    # as_posix(): a backslash path in the conf is stripped of its escapes when _paths.sh sources it
+    # in bash (C:\a\b -> C:ab), so every bash-side world/meta read in a Windows shape missed the husk.
     (agents / HUSK / "local-paths.conf").write_text(
-        "WORLD_PATH=%s\nMETA_PATH=%s\nAGENT_WRITE_PATH=%s\n" % (world, meta, work), encoding="utf-8")
+        "WORLD_PATH=%s\nMETA_PATH=%s\nAGENT_WRITE_PATH=%s\n"
+        % (world.as_posix(), meta.as_posix(), work.as_posix()), encoding="utf-8")
     gi = wt / ".gitignore"
     kept = [ln for ln in gi.read_text(encoding="utf-8").splitlines(keepends=True) if not is_memo_ignore(ln)]
     gi.write_text("".join(kept), encoding="utf-8")

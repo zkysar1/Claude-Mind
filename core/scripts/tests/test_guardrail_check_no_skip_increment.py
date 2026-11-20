@@ -22,6 +22,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -50,6 +52,13 @@ elif "MIND_WORLD" in os.environ:
     del os.environ["MIND_WORLD"]
 if _ORIG_MIND_AGENT is not None:
     os.environ["MIND_AGENT"] = _ORIG_MIND_AGENT
+
+
+@pytest.fixture(autouse=True)
+def _legacy_rewrite_path(monkeypatch):
+    """The tests below pin the in-record increment, which is the path taken when the utilization spool is
+    OFF. The session may export UTILIZATION_COUNTERS_SPOOLED=1 (.claude/settings.json), so pin it off here."""
+    monkeypatch.delenv("UTILIZATION_COUNTERS_SPOOLED", raising=False)
 
 
 def _make_guard(gid, rule, category="framework-maintenance",
@@ -219,6 +228,55 @@ def test_dry_run_does_not_write():
     util = after[0]["utilization"]
     assert util["times_active"] == 2, "dry-run should not modify times_active"
     assert util["times_skipped"] == 7, "dry-run should not modify times_skipped"
+
+
+def _spool_lines(world):
+    sp = Path(world) / "guardrails-utilization.spool.jsonl"
+    return [json.loads(ln) for ln in sp.read_text(encoding="utf-8").splitlines() if ln.strip()] if sp.exists() else []
+
+
+def test_spool_on_matched_ids_become_spool_deltas_and_the_store_is_not_rewritten(monkeypatch):
+    """: flag on, a matched record gets one times_active delta of 1 on the spool and the content
+    store file is byte-identical afterwards (no whole-object rewrite, so no new own-cloud version)."""
+    monkeypatch.setenv("UTILIZATION_COUNTERS_SPOOLED", "1")
+    p = _seed([
+        _make_guard("guard-S1", "After any infrastructure interaction, check email alerts.", times_active=3),
+        _make_guard("guard-S2", "Before learning a new skill, do X.", category="learning-philosophy"),
+    ])
+    spool = Path(p).parent / "guardrails-utilization.spool.jsonl"
+    if spool.exists():
+        spool.unlink()
+    before = p.read_bytes()
+    matched = _gc._check_store(p, "guardrail", context="infrastructure", outcome="any",
+                               phase="post-execution", dry_run=False)
+    assert {m["id"] for m in matched} == {"guard-S1"}
+    assert p.read_bytes() == before, "the content store must not be rewritten when the spool is on"
+    lines = _spool_lines(Path(p).parent)
+    assert [(l["id"], l["counter"], l["delta"]) for l in lines] == [("guard-S1", "times_active", 1)]
+
+
+def test_spool_on_a_failed_append_falls_back_for_that_id_only(monkeypatch):
+    """record_increment returns False for one id: that id (and only that id) takes the in-record rewrite,
+    so no counter is lost and the spooled one is not double-counted."""
+    monkeypatch.setenv("UTILIZATION_COUNTERS_SPOOLED", "1")
+    import _utilization_store as us
+    real = us.record_increment
+    monkeypatch.setattr(us, "record_increment",
+                        lambda kind, rid, counter, delta=1, world_dir=None:
+                        False if rid == "guard-F2" else real(kind, rid, counter, delta, world_dir=world_dir))
+    p = _seed([
+        _make_guard("guard-F1", "After any infrastructure interaction, check email alerts."),
+        _make_guard("guard-F2", "After any infrastructure interaction, verify the deploy."),
+    ])
+    spool = Path(p).parent / "guardrails-utilization.spool.jsonl"
+    if spool.exists():
+        spool.unlink()
+    _gc._check_store(p, "guardrail", context="infrastructure", outcome="any",
+                     phase="post-execution", dry_run=False)
+    by_id = {r["id"]: r for r in _read(p)}
+    assert by_id["guard-F2"]["utilization"]["times_active"] == 1, "the failed id takes the rewrite"
+    assert by_id["guard-F1"]["utilization"]["times_active"] == 0, "the spooled id is not also rewritten"
+    assert [l["id"] for l in _spool_lines(Path(p).parent)] == ["guard-F1"]
 
 
 def _run_all():

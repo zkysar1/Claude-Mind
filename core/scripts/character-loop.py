@@ -13,6 +13,9 @@ fleet's /boot + /prime + aspirations loop. Three commands, each reached through 
                                                live goals it waits on (empty when none is held;
                                                at most GOALS_MAX_LINES goals, in queue order)
             {"next": "stop"}                   a stop signal is raised: run the graceful stop
+            {"next": "idle"}                   agent-state is not RUNNING (a Mind that was stopped, or
+                                               never started, and was re-entered by a wake-up still held):
+                                               nothing is handed out; cancel the held wake-up, end the turn
             {"next": "error", "error": <text>} anything in the call failed (printed after ERROR_WAIT_S,
                                                the diary line naming it written first)
           A goal is handed out only while the daemon its record is written through answers; else
@@ -20,7 +23,8 @@ fleet's /boot + /prime + aspirations loop. Three commands, each reached through 
           debounce, and only a blocker-class signal or a stop breaks it, never a partner's board
           post), so a waiting Mind spends nothing. The caller gives the call a 600 s timeout.
           --peek decides without waiting, pausing or writing a diary line.
-  first   (character-next.sh --first)   the small first context of iteration 1. A failure in it ends
+  first   (character-next.sh --first)   the small first context of iteration 1, or the same
+          {"next": "idle"} line when agent-state is not RUNNING. A failure in it ends
           in the same error line, as in next.
   record  (character-record.sh)         the light record of one goal run: done or failed. One JSON
           line and an exit code say what happened: 0 recorded, 3 nothing sent, 4 the goal written but
@@ -378,6 +382,20 @@ def stop_raised():
     return bool(session) and ((session / "stop-requested").exists() or (session / "stop-loop").exists())
 
 
+def agent_running():
+    """True only while agent-state reads RUNNING, read as session-state-get.sh reads it: every
+    whitespace character stripped, a missing file being UNINITIALIZED, which is not RUNNING. The
+    stop signals are no substitute: graceful-stop D3 and D6 delete them, so a Mind that has
+    finished stopping shows none and would be handed goals again (rationale: "Why the loop reads
+    agent-state"). A file that cannot be read for any reason but being absent is an error, not
+    idle: a failed read must never cancel a live Mind's wake-up."""
+    state = Path(AGENT_DIR) / "session" / "agent-state"
+    try:
+        return "".join(state.read_text(encoding="utf-8", errors="replace").split()) == "RUNNING"
+    except FileNotFoundError:
+        return False
+
+
 def wait(seconds):
     """The loop's idle wait, in the foreground: interruptible-sleep.sh with the wake debounce
     off, so every delivered wake breaks it at once (rationale: "Why no debounce"). Three more
@@ -505,11 +523,14 @@ def decide(peek):
 
 
 def _decide(peek):
-    """Stop first, then a due goal, else wait (in the call unless peek) and decide again."""
+    """Stop first, then idle when the agent is not RUNNING, then a due goal, else wait (in the call
+    unless peek) and decide again. The state is read again after the wait: it is up to 500 s long."""
     if not AGENT_DIR:
         return error("no agent is bound (MIND_AGENT is not set), so no queue or stop signal can be read", peek)
     if stop_raised():
         return emit({"next": "stop"})
+    if not agent_running():
+        return emit({"next": "idle"})
     problem = _storage_problem()  # after the stop check: a Mind on a wrong backend can still be stopped
     if problem:
         return error(problem, peek)
@@ -522,6 +543,8 @@ def _decide(peek):
     rc = wait(seconds)
     if stop_raised():
         return emit({"next": "stop"})
+    if not agent_running():
+        return emit({"next": "idle"})
     if rc == 2:
         return emit({"next": "woke"})
     if rc != 0:
@@ -741,6 +764,8 @@ def main(argv=None):
         try:
             if not AGENT_DIR:
                 return error("no agent is bound (MIND_AGENT is not set), so no first context can be read")
+            if not agent_running():
+                return emit({"next": "idle"})
             return first_context()
         except Exception as exc:
             return error(f"{type(exc).__name__}: {exc}")

@@ -212,3 +212,26 @@ def test_self_mutation_refusal_survives_path_normalisation(tmp_path):
     )
     assert proc.returncode == 2
     assert "itself" in proc.stderr
+
+
+# --- : --sabotage-sed counted REMOVED lines only, so an insertion-only
+# mutant read as 0 sites although it changed the file. The count is now, per diff
+# hunk, the larger of the removed and the added line counts.
+
+@pytest.mark.parametrize("sed_program,expected_sites", [
+    ("1a one inserted line", 1),                 # insertion only: was 0
+    ("1a first\n1a second", 2),                  # two inserted lines, one hunk: was 0
+    ("2d", 1),                                   # deletion only: was and stays 1
+    ("0,/date\\.fromisoformat/s//datetime.fromisoformat/", 1),  # replacement: stays 1
+    ("2s/.*/    a = 1\\n    b = 2/", 2),          # one line replaced by two: larger side
+])
+def test_sabotage_sed_counts_the_larger_side_of_each_hunk(workdir, sed_program, expected_sites):
+    v = run(workdir, "anchored.sh", ["--sabotage-sed", sed_program])
+    assert v["sabotage_sites"] == expected_sites, v
+    assert v["sabotage_sites_basis"] == "changed-lines"
+
+
+def test_an_insertion_only_sed_is_no_longer_read_as_zero_sites(workdir):
+    """THE REGRESSION THIS BLOCK EXISTS FOR: 0 sites must mean 'changed nothing'."""
+    v = run(workdir, "anchored.sh", ["--sabotage-sed", "1a one inserted line"])
+    assert v["sabotage_sites"] >= 1

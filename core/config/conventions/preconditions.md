@@ -44,9 +44,9 @@ untagged, so the sweep still shelves the goal on a box that could run it.
 
 ### `file_exists_after`
 
-At least `min_count` files matching `path` must have mtime ≥ the resolved
-cutoff timestamp. Use for "a data pipeline must have produced output more
-recent than a known reference point."
+At least `min_count` files matching `path` must have a written-time ≥ the
+resolved cutoff timestamp. Use for "a data pipeline must have produced output
+more recent than a known reference point."
 
 ```yaml
 - type: file_exists_after
@@ -56,6 +56,32 @@ recent than a known reference point."
   after_ref: "git:HEAD"                          # see after_ref grammar below
   min_count: 1                                   # optional, default 1
 ```
+
+**Which clock dates a file (g-115-15248).** On a local backend, and for a path
+under no governed root (a repo file, a product repo), the written-time is the
+file's mtime. On an own-cloud box a governed file (`world/`, `meta/`,
+`agents/`) is dated by its STORE time (the object's last-modified), never by
+its local mtime: the mirror's mtime is the moment THIS box pulled the file. Read
+as the written-time it fires early on a box that pulled a file written before
+the cutoff, and stays silent on a box that has not yet pulled a file written
+after it, because the glob cannot see a file that is not on disk. The result's
+`observed_value.mtime_source` (`store` or `local`) says which clock decided.
+
+- The store wins for a file it holds. A file the store does not hold (written
+  here, never pushed) keeps its local mtime. The match set is the union of both.
+- A directory match is dated by the newest object beneath it.
+- A local edit to a stored file reads as not yet fresh until its push lands
+  (minutes): a mirror mtime cannot tell that edit from a pull.
+- The store time is the last PUT, so a bulk rewrite of the store (a migration, an
+  in-place re-upload) resets it for every object it touches: an anchor older than
+  such an event cannot tell a rewritten file from a new one.
+- An unreadable store fails CLOSED: `passed: false` with `evaluable: true`
+  (transient), never a verdict from the local mirror. `evaluable: false` stays
+  for a predicate that cannot be evaluated as written.
+- The check lists every store object beneath the pattern's literal prefix
+  (paginated): root the pattern in the narrowest folder that holds the files.
+- A path under no governed root is still dated by its local mtime, which for a
+  git-tracked file is the moment this box last wrote it, not its commit date.
 
 ### `command_succeeds`
 
@@ -91,6 +117,22 @@ probes, custom state queries, readiness checks).
 No predicate field is interpolated into the command string. If you need a
 parameterised check, add a flag-driven script to `world/scripts/` and invoke
 it by that fixed path.
+
+**A `.py` target runs under the framework interpreter (g-115-12582).** For
+`command_succeeds` and `metric_threshold`, a command of the form `bash <path>.py ...`
+(under `core/scripts/` or `world/scripts/`) has its leading `bash` swapped for the
+interpreter that runs the evaluator; the rest of the line reaches the shell
+unchanged. Bash would parse a Python file as shell, exit rc=2 with empty stdout, and
+the gate would read as an ordinary unmet reading. Write the allowlisted form; there
+is no write-time refusal.
+
+**A command the shell could not start is not a reading.** Exit 126 or 127 returns
+`passed=false` with `launch_failed=true`, `observed_value=<rc>` and the reason
+`command could not launch: exited rc=<n>: <first stderr line>`; the
+`metric_threshold` extractors never read that rc as a value. It stays
+`evaluable=true`, because a missing script can appear after a pull, so it is not a
+PERMANENT gate. A `metric_threshold` command that exits non-zero and prints no integer
+reports `command exited rc=<n> and printed no integer via '<extract>': <first stderr line>`.
 
 `selector_skip: true` tells the selector filter to ignore this predicate
 (still re-evaluated at the pre-claim re-check). Use when the command is slow
@@ -444,10 +486,11 @@ Shared by `file_exists_after` and `goal_completed_after`:
 |------|-----------|
 | `git:<sha-or-ref>` | `git show -s --format=%cI <ref>` run in PROJECT_ROOT |
 | `iso:<timestamp>` | Parsed as ISO 8601 (tz-aware → naive local) |
-| `file:<path>` | mtime of the referenced file (absolute or relative to PROJECT_ROOT) |
+| `file:<path>` | this box's LOCAL mtime of the referenced file (absolute or relative to PROJECT_ROOT); a file pulled from the store carries its pull time, so use `iso:` or `git:` for an anchor every box must agree on |
 
 A 60-second grace window is applied to all mtime/timestamp comparisons to
-absorb small clock-skew between the cutoff source and the local filesystem.
+absorb small clock-skew between the cutoff source and the file's clock (the
+store's, for a governed file on an own-cloud box: see `file_exists_after`).
 
 ## Evaluator Contract
 
@@ -459,7 +502,7 @@ evaluate_all(predicates: list, *, mode="fail_fast", include_skippable=True) -> l
 ```
 
 `PredicateResult` fields: `passed`, `type`, `predicate_id`, `observed_value`,
-`reason`, `evaluated_at`. Never raises — every error path returns a
+`reason`, `evaluable`, `launch_failed`, `evaluated_at`. Never raises — every error path returns a
 PredicateResult with `passed=False` and a descriptive `reason`.
 
 Unknown types, malformed predicates, and evaluator errors all fail closed

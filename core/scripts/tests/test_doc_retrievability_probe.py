@@ -117,3 +117,31 @@ def test_unrelated_path_scores_miss():
     r = m.score_presence({"framework_rules": [{"path": ".claude/rules/self.md"}]}, TARGET)
     assert r["verdict"] == "MISS", r
     assert r["candidates_returned"] == 1
+
+
+# ── : a world folder not named `world` must still score HIT ──
+
+def test_absolute_target_under_a_renamed_world_folder_scores_hit(monkeypatch):
+    import _paths
+    monkeypatch.setattr(_paths, "WORLD_DIR", Path("/data/Ayoai-World"))
+    m = _import()
+    resp = {"tree_nodes": [{"file": "world/knowledge/tree/system/x/node.md"}]}
+    r = m.score_presence(resp, "/data/Ayoai-World/knowledge/tree/system/x/node.md")
+    assert r["verdict"] == "HIT", r
+    assert r["found_at"]["bucket"] == "tree_nodes"
+
+
+def test_virtual_target_scores_hit_whatever_the_world_folder_is_called(monkeypatch):
+    import _paths
+    monkeypatch.setattr(_paths, "WORLD_DIR", Path("/data/Ayoai-World"))
+    m = _import()
+    resp = {"tree_nodes": [{"file": "world/knowledge/tree/system/x/node.md"}]}
+    assert m.score_presence(resp, "world/knowledge/tree/system/x/node.md")["verdict"] == "HIT"
+
+
+def test_a_different_node_under_the_renamed_world_still_scores_miss(monkeypatch):
+    import _paths
+    monkeypatch.setattr(_paths, "WORLD_DIR", Path("/data/Ayoai-World"))
+    m = _import()
+    resp = {"tree_nodes": [{"file": "world/knowledge/tree/system/x/other.md"}]}
+    assert m.score_presence(resp, "/data/Ayoai-World/knowledge/tree/system/x/node.md")["verdict"] == "MISS"

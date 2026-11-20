@@ -257,7 +257,23 @@ def _check_store(path, record_type, context, outcome, phase, dry_run):
             matched.append(entry)
             matched_ids.add(rec["id"])
 
-    if not dry_run:
+    if not dry_run and matched_ids:
+        # : with the utilization spool on, the increment is one O_APPEND delta per matched id
+        # (times-active-two-surface-split.md decision 3), not a whole-object rewrite of the store on every
+        # pre-selection sweep. record_increment returns False rather than raising; only the ids it failed
+        # fall through to the locked rewrite below (the spooled majority would double-count).
+        # Same idiom as retrieve.py's bump path; world_dir comes from the store path, not ambient env.
+        try:
+            import _utilization_store as _us
+            _kind = "reasoning-bank" if record_type == "reasoning_bank" else "guardrails"
+            if _us.spooled_enabled():
+                matched_ids = {i for i in matched_ids
+                               if not _us.record_increment(_kind, i, "times_active", 1,
+                                                           world_dir=Path(path).parent)}
+        except Exception:
+            pass    # any import/flag fault -> the legacy rewrite keeps the increment
+
+    if not dry_run and matched_ids:
         from _fileops import locked_modify_jsonl
         defaults = _rb.RB_DEFAULT_FIELDS if record_type == "reasoning_bank" else _rb.GUARD_DEFAULT_FIELDS
 

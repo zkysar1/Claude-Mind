@@ -43,7 +43,7 @@ that omits the flag (the cadence rituals' dispatch-time checks keep waiting for 
 WHO STARTS FIRST, AND WHAT IS NOT STARTED (g-115-13278, g-115-13877, g-115-14112). Slowest-first
 alone starved the same tail every run: on a 4-slot box the slow lanes held three slots to the
 deadline and the ~28 quick lanes behind them were never started (control: those 28 lanes
-alone finished in 25 s). Three rules decide the start. (1) ROTATION: a lane dropped over
+alone finished in 25 s). Four rules decide the start. (1) ROTATION: a lane dropped over
 budget in the runs just before leads group B, most runs in a row first, then the CHEAPEST
 first among the rest (cheapest by what each NEEDS, rule 2). A lane not reached in one run is
 first in line in the next, whatever it needs, and a run where a lane got a slot (executed, or
@@ -105,7 +105,22 @@ reserved starts across five boxes, because 85% of its time is the selector's `bl
 that needs more than the whole budget beside other lanes; its own cadence is the tick
 (stalled-goal-ratchet-tick.sh, called by iteration-close.sh) and the lane is HELD here
 (g-115-12860, units 6 and 7).
-Whether group B as a whole may start beside group A is NOT decided here (g-115-12792).
+
+GROUP B STARTS BESIDE GROUP A (rule 4, g-378-15164, option 2 of g-115-12792). Rules 1 to 3 order and test
+the lanes of group B; rule 4 decides WHEN group B starts. Every group B lane is queued into the pool before
+the first group A lane runs on the scheduler thread, so group B has the whole budget ahead of it and not what
+group A left. Before it, group A ran first and one lane at a time. In 113 budget-bound rows (the relay in
+g-378-15164's progress note) group A's `lane_ms` had a median of 54 to 67 s of the 100 s, group B was left a
+median of 33 to 46 s, and 112 of the 113 rows dropped lanes (median 13). The lanes themselves are healthy: the
+30 lanes a hand-run started at parallelism 4 finished in about 70 s, every rc 0 (g-115-12792's progress note,
+echo 2026-10-20). The two groups write DISJOINT goal fields, one `update-goal` call per field. Group A's apply
+forms clear `defer_reason` (credential-defer-recheck) and ADD at most one goal each (defer-drift-check,
+reason-less-blocked-check); group B's write `last_shelved_at`, `last_shelve_reason` and `lastAchievedAt`
+(recurring-precondition-sweep) and release claims (abandoned-claim-check), so a concurrent pair loses no
+update. A group B audit may read a goal from before a group A apply in the same run, and the next run's
+signature diff carries the change. The pool keeps `jobs` workers and group A runs on the scheduler thread
+beside them, so up to `jobs` + 1 lanes run at once while group A runs. The census (`battery-lane-census.py`)
+reads the effect from the rows written under `measured-need-5`.
 
 OUTPUT IS BOUNDED TOO. One lane (hardcoded-scope-audit) overflowed a 300 KB capture
 cap and came back as unparseable JSON, blinding the whole hand-run. Each lane's stdout
@@ -245,7 +260,7 @@ _ROTATION_ROWS = 24
 # (): with it the lane finished in the window on 9 of its 10 recent runs.
 _NEED_QUANTILE = 0.9
 # A registry lane flagged `reserve` that has been dropped over budget since it last got a slot
-# is RESERVED: it starts at once, beside group A, on its `est_s` alone (; rule 3 of
+# is RESERVED: it leads the pool queue and is tested on its `est_s` alone (; rule 3 of
 # WHO STARTS FIRST in the module docstring). One drop is the same count that makes a lane lead
 # group B, so a flagged lane waits at most one budget-bound run without a slot.
 _RESERVE_AFTER = 1
@@ -254,9 +269,11 @@ _RESERVE_AFTER = 1
 # order or the test changes: `measured-need-1` ordered group B heaviest need first behind the
 # streak lead, `measured-need-2` cheapest need first (), `measured-need-3` also
 # starts a reserved lane at once beside group A on its `est_s` alone (),
-# `measured-need-4` the same with stalled-goal-ratchet no longer reserved (, unit 3);
-# a row with no value predates the field and is from the `est_s`-only rule.
-_START_RULE = "measured-need-4"
+# `measured-need-4` the same with stalled-goal-ratchet no longer reserved (, unit 3),
+# `measured-need-5` starts EVERY group B lane at once beside group A, not after it (rule 4,
+# , option 2 of ); a row with no value predates the field and is from the
+# `est_s`-only rule.
+_START_RULE = "measured-need-5"
 # Bytes of one lane's stdout the battery will PARSE. hardcoded-scope-audit's body measured
 # 398 KB here (144 KB in the digest's day, 300 KB overflowed a hand-runner's capture), so
 # the cap sits well above the largest measured lane; a lane over it is BLIND with the cause
@@ -290,10 +307,10 @@ _IDS_SHOWN = 8
 #              recent runs measured (). The need orders group B (cheapest first,
 #              after the rotation)
 #   hold       the lane is registered and named but NOT run; the reason is printed
-#   reserve    group B only: the lane STARTS AT ONCE, beside group A, once it has been dropped
-#              over budget since it last got a slot (`_RESERVE_AFTER`), tested against `est_s`
-#              alone. Its need is more than group A leaves group B, and the measured need that
-#              kept it dark can only be refreshed by a run (). Set it for a lane
+#   reserve    group B only: once the lane has been dropped over budget since it last got a slot
+#              (`_RESERVE_AFTER`) it leads the pool queue and is tested against `est_s` alone,
+#              not against the need this box measured. That measured need can exceed the whole
+#              budget, and it can only be refreshed by a run (). Set it for a lane
 #              measured that way, not by default
 #   covers     tier-table rows this lane accounts for when it is not 1:1 (cadence)
 #
@@ -1431,7 +1448,7 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
                      key=lambda l: (-streaks.get(l["name"], 0),
                                     _start_need(l, needs.get(l["name"]))[0]))
     # RESERVED (): a flagged group B lane that has been dropped over budget since it
-    # last got a slot starts NOW, beside group A, tested against its registry `est_s` alone (no
+    # last got a slot leads the pool queue, tested against its registry `est_s` alone (no
     # measured need is passed for it below). `group_b` is already in lead order, so `reserved`
     # keeps it.
     reserved = [l for l in group_b
@@ -1498,18 +1515,21 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
                                             "sig": verdict["sig"]})
 
     with _cf.ThreadPoolExecutor(max_workers=n_jobs) as pool:
-        # The reserved lanes go into the pool FIRST, before group A runs on this thread, so
-        # they start with the whole budget ahead of them. `measured=None`: the registry floor is
-        # their whole start test, because the measured need is the figure that kept them dark
-        # and only a run can refresh it. They share the same `n_jobs` slots as every lead does.
+        # EVERY group B lane goes into the pool BEFORE group A runs on this thread (rule 4,
+        # ), so group B starts with the whole budget ahead of it and not what group A
+        # left. The reserved lanes lead the queue. `measured=None`: the registry floor is their
+        # whole start test, because the measured need is the figure that kept them dark and only a
+        # run can refresh it. Then the rest, in lead order. They all share the same `n_jobs` slots.
+        # A worker thread only runs a subprocess: `_record` (and so the meter) stays on this
+        # thread, for a group B lane once group A is done.
         futures = {pool.submit(_exec_lane, l, runner, apply, deadline, clock, None): l
                    for l in reserved}
-        for lane in group_a:
-            _record(lane, _exec_lane(lane, runner, apply, deadline, clock,
-                                     needs.get(lane["name"])))
         futures.update({pool.submit(_exec_lane, l, runner, apply, deadline, clock,
                                     needs.get(l["name"])): l
                         for l in queued})
+        for lane in group_a:
+            _record(lane, _exec_lane(lane, runner, apply, deadline, clock,
+                                     needs.get(lane["name"])))
         for fut in _cf.as_completed(futures):
             lane = futures[fut]
             try:

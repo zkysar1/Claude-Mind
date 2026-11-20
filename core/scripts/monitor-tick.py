@@ -17,6 +17,9 @@ cross-platform pure file I/O, self-gating via a per-probe last-run marker in
     could not measure") never trips, but is recorded as last_outcome=probe_error
     instead of "clean". PROBE_ERROR_STREAK of them in a row, with no measured
     verdict between, file ONE deduped "detector dark" goal.
+  - A probe that cannot be LAUNCHED (its script is absent) is recorded as last_outcome=launch_error and
+    never trips; PROBE_ERROR_STREAK of them in a row file ONE deduped "detector dark" goal about the
+    probe's own wiring (g-374-1158). Any run that launches ends that streak.
     Rationale (WHY a probe-error is not "clean"): core/config/rationale/monitor-tick-probe-error.md
 
 Design: FW-1b monitoring-sweep demotion (g-317-13 / asp-317), implemented in this module.
@@ -370,6 +373,60 @@ def run_tick(registry_path, state_path, *, now=None, project_root=None,
                 result["filed"].append({"probe": pid, "goal_id": gid})
             elif conv.get("deduped"):
                 result["deduped"].append(pid)
+
+        # E5 -- launch-error streak (). A probe whose script is absent (or cannot be launched) never
+        # runs, so it cannot return a probe-error code: it has never once measured, and the log-only
+        # launch_error branch left it reading as quiet. PROBE_ERROR_STREAK launch errors in a row file ONE
+        # detector-dark goal about the probe's own wiring. Any other outcome means the script launched, which
+        # ends the streak; the keys are only written while a streak runs, so a probe that never fails to
+        # launch keeps the exact state shape it always had. Its own keys, because a probe can have both streaks.
+        # Rationale (WHY a launch error counts): core/config/rationale/monitor-tick-probe-error.md
+        if entry["last_outcome"] == "launch_error":
+            n = prev.get("consecutive_launch_errors")
+            since = prev.get("launch_error_since")
+            if not (isinstance(n, int) and not isinstance(n, bool) and n > 0 and isinstance(since, str) and since):
+                n, since = 0, None  # a hand-edited state file restarts the count, not the tick
+            elif prev.get("launch_dark_filed_at"):
+                entry["launch_dark_filed_at"] = prev["launch_dark_filed_at"]
+            entry["consecutive_launch_errors"] = n + 1
+            entry["launch_error_since"] = since or entry["last_run"]
+            if entry["consecutive_launch_errors"] >= PROBE_ERROR_STREAK and not entry.get("launch_dark_filed_at"):
+                # ONE goal per streak, named for the streak's first run (guard-3419), under a sanctioned prefix
+                # (see the probe-error block below). The converter files it into the probe's target_asp while that is
+                # live and into this world's escalation target otherwise (), so the finding lands.
+                dark = dict(probe)
+                dark["origin_signal_prefix"] = "investigate"
+                dark["id"] = "%s-launch-dark-%s" % (
+                    pid, entry["launch_error_since"].replace("-", "").replace(":", ""))
+                dark["title"] = ("Investigate: detector dark - probe %s could not launch on %d consecutive "
+                                 "due runs" % (pid, entry["consecutive_launch_errors"]))
+                reason = str(output or "(no reason captured)").replace(str(script_abs), script_rel)[:600]
+                dark["record_description"] = (
+                    "Probe '%s' could not be launched on %d consecutive due runs since %s, so it has never "
+                    "measured anything in that time: it is dark, not clean. A probe that cannot launch never "
+                    "trips, and nothing else reads the tick's launch-error outcome.\n\n"
+                    "Probe script (registry path): %s\n"
+                    "Launch failure: %s\n\n"
+                    "This concerns the probe's own wiring (the script is absent from this deployment, or its "
+                    "launch fails), not the condition it watches: put the script where the registry says, or "
+                    "disable the probe in this deployment. The next run that launches ends the streak; "
+                    "monitor-tick files one goal per streak." % (
+                        pid, entry["consecutive_launch_errors"], entry["launch_error_since"],
+                        script_rel, reason))
+                try:
+                    conv = on_trip_fn(dark, output) or {}
+                except Exception as e:
+                    conv = {"error": str(e)}
+                if conv.get("filed"):
+                    entry["launch_dark_filed_at"] = entry["last_run"]
+                    result["filed"].append({"probe": pid, "goal_id": conv.get("goal_id"),
+                                            "kind": "detector-dark"})
+                elif conv.get("deduped"):
+                    entry["launch_dark_filed_at"] = entry["last_run"]
+                    result["deduped"].append(pid)
+                else:
+                    result["errors"].append({"probe": pid, "error": "launch-dark goal not filed: %s"
+                                             % (conv.get("error") or "no result")})
 
         if error_codes:
             # The entry is rebuilt every tick, so the probe-error streak is carried from `prev` by hand.

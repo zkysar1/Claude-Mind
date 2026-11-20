@@ -462,6 +462,13 @@ def main() -> int:
         # SAFE READ-ONLY query, and prescribed by  as the way to verify
         # a flip -- unrunnable on a large box, leaving an operator who flips with
         # no working readback.
+        #
+        # Under --output json a machine caller parses STDOUT, so a success exit over
+        # zero bytes was a silent empty (): print the resolved target there.
+        # The text arm keeps its stderr-only [target] line, which both callers read.
+        if args.output == "json":
+            print(json.dumps({"print_target": True, "verdict": "target-resolved",
+                              "target": target}, indent=2))
         return 0
 
     if args.dry_run:

@@ -171,7 +171,16 @@ class _FakeRt:
             # verdict and the clear write. That window is the CAS's subject.
             if "row_during_release" in self.responses:
                 self.team_row = self.responses.pop("row_during_release")
-            return json.dumps({"ok": True})
+            # The daemon answers with the goal as its release wrote it, and a
+            # release returns in-progress work to pending (); the
+            # sweep reads that status (). `release_goal_status`
+            # sets it, and None sends an answer that carries no goal.
+            status = self.responses.get("release_goal_status", "pending")
+            if status is None:
+                return json.dumps({"ok": True})
+            return json.dumps({"ok": True, "had_claim": True,
+                               "goal": {"id": (query or {}).get("id"),
+                                        "status": status}})
         if path == "/v1/aspirations/update-goal":
             if self.responses.get("update_goal_fail"):
                 raise _FakeRtError("simulated update-goal failure")
@@ -506,9 +515,10 @@ def test_apply_releases_stranded(tmp_agent, monkeypatch, capsys):
     assert len(release_calls) == 1
     assert release_calls[0]["query"]["id"] == "g-test-004"
     assert release_calls[0]["query"]["source"] == "world"
-    assert len(update_calls) == 1
-    assert update_calls[0]["query"]["field"] == "status"
-    assert json.loads(update_calls[0]["body"]) == "pending"
+    # The release is the only queue write (): the daemon returns
+    # in-progress work to pending itself (), so no status write
+    # follows it.
+    assert update_calls == []
 
 
 def test_claimed_at_missing_kept_with_reason(tmp_agent, monkeypatch, capsys):

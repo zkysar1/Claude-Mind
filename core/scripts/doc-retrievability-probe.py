@@ -163,6 +163,33 @@ def run_retrieve(query, depth, include_framework, timeout):
     return None, "no retrieval document found in retrieve.sh output"
 
 
+def _virtual_path(path, roots=None):
+    """Spell an absolute path under the configured world/meta folder the way
+    retrieve.sh returns it: `world/...` or `meta/...` (g-115-13736).
+
+    retrieve.sh returns tree files VIRTUAL-prefixed, and the folder behind the
+    prefix is user-named, so a suffix compare held only when that folder was
+    literally called `world`. `roots` is {virtual_prefix: Path}; default reads
+    the configured folders. Anything not under one is returned unchanged.
+    """
+    norm = str(path).replace("\\", "/")
+    if roots is None:
+        roots = {}
+        try:
+            sys.path.insert(0, str(HERE))
+            import _paths
+            roots = {"world": _paths.WORLD_DIR, "meta": _paths.META_DIR}
+        except Exception:  # noqa: BLE001 - fall back to the old behaviour
+            roots = {}
+    for prefix, base in roots.items():
+        if not base:
+            continue
+        b = str(base).replace("\\", "/").rstrip("/")
+        if norm == b or norm.startswith(b + "/"):
+            return prefix + norm[len(b):]
+    return norm
+
+
 def score_presence(response, target_rel):
     """HIT iff the target's PATH appears in the response.
 
@@ -170,7 +197,7 @@ def score_presence(response, target_rel):
     normalised suffix so an absolute/relative or ./-prefixed form still
     matches the same file.
     """
-    want = target_rel.replace("\\", "/").lstrip("./")
+    want = _virtual_path(target_rel).lstrip("./")
     paths, where = [], None
     for entry in (response.get("framework_rules") or []):
         paths.append(("framework_rules", (entry.get("path") or "")))
@@ -235,6 +262,18 @@ def main():
     target = Path(args.target)
     if not target.is_absolute():
         target = PROJECT_ROOT / args.target
+        # A virtual `world/...` or `meta/...` target lives under the configured
+        # folder, not under PROJECT_ROOT ().
+        if not target.is_file():
+            _first, _, _rest = str(args.target).replace("\\", "/").partition("/")
+            try:
+                sys.path.insert(0, str(HERE))
+                import _paths
+                _base = {"world": _paths.WORLD_DIR, "meta": _paths.META_DIR}.get(_first)
+            except Exception:  # noqa: BLE001
+                _base = None
+            if _base and _rest:
+                target = Path(_base) / _rest
     if not target.is_file():
         out["error"] = "target not found: %s" % target
         print(json.dumps(out, indent=2))

@@ -178,6 +178,16 @@ def _scan_append_call_sites() -> dict:
         for f in root.rglob("*"):
             if f.suffix not in (".sh", ".py", ".md") or not f.is_file():
                 continue
+            # A linked worktree under .claude/worktrees is another checkout, not
+            # this tree ().
+            if f.relative_to(PROJECT_ROOT).parts[:2] == (".claude", "worktrees"):
+                continue
+            # : the rotated goal-note archive is archived PROSE (a goal's old
+            # progress notes, which quote the `wm-append.sh slot` placeholder), never a call
+            # site, and every note rotation adds more of it. Skipped by directory name; the
+            # rule files and conventions where a `.md` block IS the call site stay scanned.
+            if "goal-note-archive" in f.parts:
+                continue
             scanned += 1
             try:
                 txt = f.read_text(encoding="utf-8", errors="replace")
@@ -341,3 +351,14 @@ def test_daemon_append_endpoint_refuses_unknown_slot():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_scan_skips_a_linked_worktree_under_dot_claude(tmp_path, monkeypatch):
+    """: a worktree-shaped directory with a wm-append call is not reported."""
+    (tmp_path / ".claude" / "worktrees" / "w1").mkdir(parents=True)
+    (tmp_path / ".claude" / "worktrees" / "w1" / "a.sh").write_text("echo x | bash core/scripts/wm-append" + ".sh zzworktreeslot\n")  # split: this file is itself scanned
+    (tmp_path / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / ".claude" / "skills" / "b.sh").write_text("echo x | bash core/scripts/wm-append" + ".sh zzrealslot\n")
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ROOT", tmp_path)
+    slots = _scan_append_call_sites()["slots"]
+    assert "zzrealslot" in slots and "zzworktreeslot" not in slots

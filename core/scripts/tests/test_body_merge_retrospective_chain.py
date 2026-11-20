@@ -115,6 +115,19 @@ def test_retrospective_lane_is_chained_with_the_merge_summary(tmp_path):
     assert json.loads(seen_log.read_text())["merged_goal_ids"] == ["g-1"]
 
 
+def test_call_site_passes_apply(tmp_path):
+    """The pin the retired drain's `test_call_site_passes_apply` owed forward.
+
+    worker_retrospective.py reports a plan only unless --apply is passed, so a
+    chain without it never encodes and never stamps `retrospective_encoded`
+    (g-115-7447: 0 of 2,215 live goals carried the marker).
+    """
+    d, argv_log, _ = _stage(tmp_path)
+    r = _run(d)
+    assert r.returncode == 0, r.stderr
+    assert "--apply" in json.loads(argv_log.read_text())
+
+
 def test_stdout_is_byte_exact_passthrough_of_the_merge_summary(tmp_path):
     """`$(...)` strips trailing newlines; a re-serialization fails this.
 

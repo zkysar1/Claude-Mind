@@ -126,6 +126,9 @@ destination, applying transformations at copy time.
   c. **Destination session state.** If `<dest>/agents/*/session/agent-state`
      contains "RUNNING" OR `<dest>/.active-agent-*` present:
      REFUSE: "An agent is running at destination. /stop it first." NO OVERRIDE.
+     Also, when `<dest>/agents/` exists: `box-busy.sh --agents-root <dest>/agents`
+     (a worker Body never writes agent-state); REFUSE on BUSY (exit 0) and UNKNOWN
+     (exit 2); proceed only on a NONE_SEEN verdict with exit 1.
   d. **Domain dirs at destination.** If `<dest>/agents/`, `<dest>/world/`, or
      `<dest>/meta/` exist: INFO ("will NOT be touched").
   e. **Source cleanliness.** `Bash: git status --porcelain` in source.

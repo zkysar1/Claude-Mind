@@ -916,6 +916,22 @@ if { [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUN
 fi
 unset _SB_SELF
 
+# --- A stopped game-character Mind drops the wake-up still held on its session () ---
+# Called on the three ALLOW exits below that mean "this Mind is stopped" (no-runner, not-running,
+# stop-loop). Prints one wakeup cancel when profile.yaml selects game-character, and nothing for a
+# fleet Mind, as those exits always did. The sentinel armed with every BLOCK (the payload at the end of
+# this hook) stays held on the served harness (Zak-Code ADR-0102) until it fires, and after the stop
+# it resolves to Skill('character-loop'): this cancel removes that cause where the hook knows the
+# Mind is stopped, and character-next.sh's idle row refuses the entry if a wake-up fires anyway.
+# Claude Code ignores the key. ONE JSON document on stdout, never two (rb-9726).
+# Rationale (WHY the loop reads agent-state and the hook cancels): core/config/rationale/character-loop.md
+cancel_character_wakeup() {
+    if [ "$(bash "$CORE_ROOT/scripts/loop-profile-get.sh" "$HOOK_AGENT_DIR" 2>/dev/null || echo fleet)" = "game-character" ]; then
+        printf '%s\n' '{"wakeup": {"cancel": true}}'
+    fi
+    return 0
+}
+
 # --- Gate 0: Session identity — only block the runner session ---
 # Behaviour UNCHANGED; it simply now runs AFTER the per-Body branch above, so a
 # worker on a no-runner box reaches its net / close producer first instead of
@@ -924,6 +940,7 @@ unset _SB_SELF
 # paid one extra bash file test and zero py-3 calls.
 if [ ! -f "$RUNNER_FILE" ]; then
     echo "$(date +%Y-%m-%dT%H:%M:%S) ALLOW gate=no-runner sid=$HOOK_SID agent=$HOOK_AGENT" >> "$LOG" 2>/dev/null || true
+    cancel_character_wakeup
     exit 0
 fi
 if [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNER_SID" ]; then
@@ -1017,6 +1034,7 @@ if [ "$STATE" != "RUNNING" ]; then
         [ -n "$_PDROLL" ] && echo "$(date +%Y-%m-%dT%H:%M:%S) pending-deploys-roll agent=$HOOK_AGENT sid=$HOOK_SID $_PDROLL" >> "$LOG" 2>/dev/null || true
     fi
     echo "$(date +%Y-%m-%dT%H:%M:%S) ALLOW gate=not-running sid=$HOOK_SID agent=$HOOK_AGENT state=$STATE runner_token=$RUNNER_TOKEN_LOG" >> "$LOG" 2>/dev/null || true
+    cancel_character_wakeup
     exit 0
 fi
 
@@ -1024,6 +1042,7 @@ fi
 if bash "$CORE_ROOT/scripts/session-signal-exists.sh" stop-loop 2>/dev/null; then
     bash "$CORE_ROOT/scripts/session-signal-clear.sh" stop-loop
     echo "$(date +%Y-%m-%dT%H:%M:%S) ALLOW gate=stop-loop sid=$HOOK_SID agent=$HOOK_AGENT runner_token=$RUNNER_TOKEN_LOG" >> "$LOG" 2>/dev/null || true
+    cancel_character_wakeup
     exit 0
 fi
 
@@ -1286,10 +1305,34 @@ fi
 # Contract: core/config/conventions/character-loop.md section 6.
 LOOP_PROFILE="$(bash "$CORE_ROOT/scripts/loop-profile-get.sh" "$HOOK_AGENT_DIR" 2>/dev/null || echo fleet)"
 
+# --- Reducer continue rail () ----------------------------------------
+# Zak-Code answers a reason that NAMES a skill by delivering that skill's whole body as the
+# re-entry message (ADR-0187/0190): the reducer reason below names Skill('aspirations'), so one
+# text-only turn end cost one 56K-char body (5 in 3 min 32 s on a member's first DEV run, $0.66 of
+# $3.81). The worker-net branch above already answers a Zak-Code `completed` end with a rail that
+# names no skill (). This hands the reducer the same, with the same inputs: Zak-Code's
+# Stop input carries `iterations` (an int; Claude Code's has none). The DECISION is made in the
+# payload below, because its bound is the no-phase-advance streak it already computes: a rail
+# answered by replies that move no phase ends at STALL_THRESHOLD BLOCKs and the skill reason
+# returns, so an idle rail is bounded by the one predicate this hook already owns (guard-2783)
+# and not by a model-call count a tool call of any kind can reset ().
+# Unparseable input leaves both empty, which is today's reason.
+_RD_IN=""
+if [ -n "$PY" ]; then
+    _RD_IN="$(printf '%s' "$STDIN_JSON" | $PY -c "import sys,json
+d = json.load(sys.stdin)
+i = d.get('iterations')
+print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/dev/null || true)"
+fi
+_RD_ITER="${_RD_IN%% *}"
+_RD_STOP="${_RD_IN#* }"
+case "$_RD_ITER" in ''|*[!0-9]*) _RD_ITER="" ;; esac
+
 HOOK_AGENT_DIR="$HOOK_AGENT_DIR" HOOK_AGENT="$HOOK_AGENT" \
 TTD_MARKER="$TTD_MARKER" TTD_SEVERITY="$TTD_SEVERITY" \
 HOOK_LOG="$LOG" HOOK_SID="$HOOK_SID" STALL_THRESHOLD="${STALL_THRESHOLD:-3}" \
 EXHAUSTION_MSG="$EXHAUSTION_MSG" CTX_MSG="$CTX_MSG" LOOP_PROFILE="$LOOP_PROFILE" \
+RD_ITER="$_RD_ITER" RD_STOP="$_RD_STOP" \
 $PY - <<'PYEOF'
 import datetime, json, os, pathlib
 
@@ -1360,6 +1403,7 @@ if ttd_severity == "high" and ttd_marker:
 # absent diary, unreadable either, or unparseable line all leave streak_msg == ""
 # and the reason string byte-identical to today's.
 streak_msg = ""
+streak = None   # None = not measured (any read failed): the rail below then stays off
 try:
     threshold = int(os.environ.get("STALL_THRESHOLD") or 3)
 except (TypeError, ValueError):
@@ -1430,6 +1474,50 @@ else:
         "first. Call the Skill tool IMMEDIATELY."
     )
 
+# Reducer continue rail (). A fleet-profile Zak-Code input (RD_ITER is its int
+# `iterations`) whose stop_reason is plain `completed` gets a reason that names no skill, so
+# Zak-Code sends it as a rail and does not deliver the 56K-char skill body. It keeps the skill
+# reason above for: Claude Code input (no iterations), a degraded stop reason, a state file that
+# cannot be read or written, a streak that could not be measured, and a BLOCK that is
+# STALL_THRESHOLD or more in a row with no phase advance (the bound: an idle rail ends here,
+# whatever its replies did). The previous count is read BEFORE it is replaced, and replaced on
+# every Zak-Code BLOCK, so a later turn is judged against this one.
+rail = "skill"
+_it = os.environ.get("RD_ITER", "")
+if _it.isdigit():
+    _it = int(_it)
+    _state = agent_dir / "sessions" / os.environ.get("HOOK_SID", "") / "reducer-last-block"
+    _prev = ""
+    try:
+        if _state.exists():
+            _prev = "unreadable"
+            for _ln in _state.read_text(encoding="utf-8").splitlines():
+                if _ln.startswith("iterations=") and _ln[11:].isdigit():
+                    _prev = _ln[11:]
+                    break
+    except Exception:
+        _prev = "unreadable"
+    if (os.environ.get("RD_STOP") == "completed"
+            and os.environ.get("LOOP_PROFILE") != "game-character"
+            and streak is not None and streak < threshold and _prev != "unreadable"
+            and (_prev == "" or _it < int(_prev) or _it - int(_prev) > 1)):
+        rail = "continue"
+    try:
+        _state.parent.mkdir(parents=True, exist_ok=True)
+        _tmp = _state.with_name(_state.name + ".tmp." + str(os.getpid()))
+        _tmp.write_text("iterations=%d\n" % _it, encoding="utf-8")
+        os.replace(_tmp, _state)
+    except Exception:
+        rail = "skill"      # unrecorded, the NEXT BLOCK could not tell a rail that did not take
+if rail == "continue":
+    opening = (
+        "Turn ended on a text reply instead of a tool call. That is not a stop, and it is "
+        "not a reason to start the pass over: carry on from the exact step you were on, and "
+        "make your next action a tool call that does the work; an echo is not a step. "
+        "Do NOT write a text summary first; this loop never gives a final answer."
+    )
+    _rail_opening = opening
+
 reason = (
     opening
     + cp_context
@@ -1440,6 +1528,23 @@ reason = (
     + exhaustion_msg
     + ctx_msg
 )
+# The rail's whole point is that the reason names no skill. A line appended above that did would
+# turn it back into a skill delivery with the rail's label on it, so the label follows the text.
+if rail == "continue" and ("Skill(" in reason or "use_skill(" in reason):
+    rail = "skill"
+    reason = reason.replace(_rail_opening, (
+        "Turn ended without a Skill(aspirations) re-entry (autocompact OR a text "
+        "summary terminated the turn). Your FIRST action MUST be: Skill('aspirations') "
+        "with args='loop'. Do NOT manually select goals. Do NOT run Bash commands "
+        "first. Call the Skill tool IMMEDIATELY."), 1)
+if os.environ.get("RD_ITER", "").isdigit():
+    try:   # a RAIL line, never a BLOCK line: the streak above counts every " BLOCK " row
+        with open(os.environ.get("HOOK_LOG", ""), "a", encoding="utf-8") as _lf:
+            _lf.write("%s RAIL gate=reducer sid=%s agent=%s rail=%s stop=%s\n" % (
+                datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                os.environ.get("HOOK_SID", ""), agent, rail, os.environ.get("RD_STOP", "-")))
+    except Exception:
+        pass
 
 # The deadman net, armed by the harness itself where the hook contract has a wake-up slot
 # (Zak-Code ADR-0102 `wakeup`; ADR-0187 composes the sentinel from the skill this reason

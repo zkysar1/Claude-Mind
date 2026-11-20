@@ -401,7 +401,8 @@ Bash: utilization-feedback.sh --goal {goal.id} --helpful "node1,node2,rb-001,gua
 # IDs can be tree-node keys, reasoning-bank IDs (rb-NNN), OR guardrail IDs (guard-NNN).
 # --all-helpful: uniform helpful classification.
 # --all-noise: uniform noise classification (LEGACY — poisons times_noise on
-#   unattested-but-relevant nodes).
+#   unattested-but-relevant nodes; phase-4-26-gate BLOCKS a bare all_noise close too,
+#   measured 2026-11-20 — pass --no-retrieval-applicable "<reason>" when nothing applied).
 # --all-unknown: no-op on counters; clears utilization_pending. LAST RESORT:
 #   phase-4-26-gate BLOCKS goal completion on bare all_unknown (measured
 #   2026-09-29) — credit ids from the CURRENT manifest with --helpful instead

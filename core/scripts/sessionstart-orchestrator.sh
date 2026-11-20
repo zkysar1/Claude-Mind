@@ -485,6 +485,23 @@ _ss_mark 2.71
 ) || true
 _ss_mark 2.76
 
+# ─── Step 2.77: mirror-wedge banner () ───────────────────────────
+# MirrorWedgeProbe runs only from the loop watchdog tick, so an assistant or observer
+# session on an own-cloud box never learned that its mirror was wedged: tree edits
+# froze unseen for ~2 days and a class-(b) wedge alert sat unconsumed for ~32 h.
+# mirror-health.sh reads one small streak file (66 ms measured 2026-11-20), so it
+# runs on every source. STDOUT IS KEPT, like Step 2.6, but only on rc 1 (wedged or
+# pull-failing): healthy (0) and unknown (2) print nothing here. Repair is
+# /reconcile-owncloud-conflicts.
+# Advisory and read-only; fail-open + `|| true` like every step in this chain.
+_mw_rc=0
+_mw_out="$(bash "$SCRIPT_DIR/mirror-health.sh" 2>/dev/null)" || _mw_rc=$?
+if [ "$_mw_rc" = "1" ] && [ -n "$_mw_out" ]; then
+    printf '%s\n' "$_mw_out"
+    printf '%s\n' "mirror-health: this box is not exchanging the files named above with the fleet (your edits may not reach it, or peer writes may not reach you) until it is repaired (/reconcile-owncloud-conflicts)."
+fi
+_ss_mark 2.77
+
 # ─── Start the detached tail () ─────────────────────────────────
 # The chain's last step, on every source: _ss_maintenance (Steps 1.5, 0.5, 2.7,
 # 2.75, 2.8) runs in its own process, after every step above has printed, so it never

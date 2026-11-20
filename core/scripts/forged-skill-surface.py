@@ -155,6 +155,8 @@ def render(index: list, width: int = DESC_WIDTH) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--json", action="store_true", help="emit JSON")
+    ap.add_argument("--names", action="store_true",
+                    help="one line: the full menu as bare skill names (the claim step prints this, g-115-11449)")
     # parse_known_args, not parse_args: callers holding the pre-
     # pseudocode still pass --goal/--source. Those are now meaningless, but
     # erroring on them would break this script's one hard invariant — it must
@@ -173,6 +175,13 @@ def main(argv=None) -> int:
         # genuinely has no forged skills.
         print("[forged-skill-surface] registry empty or unreadable "
               "(world/forged-skills.yaml)", file=sys.stderr)
+        return 0
+
+    if args.names:
+        # Whole registry, no matcher (): names only, so it fits on every claim.
+        print("[forged-skill-surface] %d FORGED SKILLS ALREADY EXIST: check them before hand-rolling a "
+              "procedure; descriptions: py -3 core/scripts/forged-skill-surface.py | %s"
+              % (len(index), " ".join("/" + e["skill"] for e in index)))
         return 0
 
     print("[forged-skill-surface] ▸ %d FORGED SKILLS ALREADY EXIST — "

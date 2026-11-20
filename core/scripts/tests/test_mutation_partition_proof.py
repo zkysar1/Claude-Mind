@@ -308,3 +308,59 @@ def test_single_line_sabotage_is_still_accepted(bed):
     ]))
     assert rc == 0, f"a valid single-line plan was refused: {r}"
     assert r["mutations"] == 1   # field is "mutations"; read from the report, not guessed
+
+
+# --- : a mutant the prover REFUSED is REFUSED, never a SURVIVOR ---
+# Both buckets are pinned in every test (guard-4374): a count asserted on one side
+# alone would pass while a row sat in the wrong list.
+
+REFUSED_RESIDUE = dict(name="residue", case="c-res",
+                       sabotage_old="UNRELATED_TOKEN", sabotage_new="GUARDED_TOKEN")
+REFUSED_NOT_FOUND = dict(name="gone", case="c-gone",
+                         sabotage_old="NO_SUCH_TEXT_ANYWHERE", sabotage_new="X_TOKEN")
+REAL_SURVIVOR = dict(name="blind-spot", case="unrelated",
+                     sabotage_old="UNRELATED_TOKEN", sabotage_new="CHANGED_TOKEN")
+
+
+def _row(r, name):
+    return next(x for x in r["rows"] if x["name"] == name)
+
+
+def test_a_residue_refusal_is_refused_with_the_prover_reason(bed):
+    """sabotage_new already occurs in the target: the prover exits 2 before applying it."""
+    rc, r = run_plan(bed, base(bed, mutations=[REFUSED_RESIDUE]))
+    row = _row(r, "residue")
+    assert row["status"] == "REFUSED" and row["killed"] is False
+    assert "already contains" in (row["reason"] or ""), row
+    assert r["refused"] == ["residue"] and r["survivors"] == []
+    assert r["verdict"] == "UNPROVEN" and rc == 1
+    assert r["cases_unproven"] == ["c-res"]   # still unproven, and still named
+
+
+def test_a_sabotage_old_not_found_is_refused(bed):
+    rc, r = run_plan(bed, base(bed, mutations=[REFUSED_NOT_FOUND]))
+    assert _row(r, "gone")["status"] == "REFUSED"
+    assert r["refused"] == ["gone"] and r["survivors"] == []
+    assert r["verdict"] == "UNPROVEN" and rc == 1
+
+
+def test_a_real_survivor_stays_a_survivor_and_fails(bed):
+    rc, r = run_plan(bed, base(bed, mutations=[REAL_SURVIVOR]))
+    assert _row(r, "blind-spot")["status"] == "SURVIVOR"
+    assert r["survivors"] == ["blind-spot"] and r["refused"] == []
+    assert r["verdict"] == "FAIL" and rc == 1
+
+
+def test_a_refusal_beside_a_survivor_lands_in_its_own_bucket(bed):
+    """The two lists are disjoint and the survivor keeps the verdict FAIL."""
+    rc, r = run_plan(bed, base(bed, mutations=[REFUSED_RESIDUE, REAL_SURVIVOR]))
+    assert r["survivors"] == ["blind-spot"] and r["refused"] == ["residue"]
+    assert r["verdict"] == "FAIL" and rc == 1
+
+
+def test_a_killed_mutation_is_neither_refused_nor_a_survivor(bed):
+    """POSITIVE CONTROL: a classifier that labelled everything REFUSED would pass the tests above."""
+    rc, r = run_plan(bed, base(bed, mutations=[
+        {"name": "m1", "case": "c1", "test_cmd": "bash check.sh", **SINGLE_SITE}]))
+    assert _row(r, "m1")["status"] == "KILLED"
+    assert r["refused"] == [] and r["survivors"] == [] and r["verdict"] == "PASS" and rc == 0

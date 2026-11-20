@@ -1575,3 +1575,102 @@ class TestProbeFailureFailsClosed:
         assert "aspirations-query.sh" not in body[line_start:line_end], (
             "the fail-closed refusal message names aspirations-query.sh, which "
             "collides with the shape pin in the probe-flag test")
+
+
+# ─── : a CRLF --summary-file reaches the record without a CR ─────
+
+def _note_bytes(tmp_path):
+    """The outcome_note VALUE the update stub received, as BYTES; None if none.
+
+    `_note_writes` reads the sink in text mode, and universal-newline decoding
+    turns every CRLF back into LF, so a test built on it can never see a CR the
+    script kept (rb-100942: a text-mode fixture and a text-mode reader cancel each
+    other). This reader splits the raw bytes on the same ---ARG--- sentinel.
+    """
+    sink = tmp_path / "update-argv.txt"
+    if not sink.exists():
+        return None
+    args = [p[:-1] if p.endswith(b"\n") else p
+            for p in sink.read_bytes().split(b"---ARG---\n")[1:]]
+    if b"outcome_note" not in args:
+        return None
+    return args[args.index(b"outcome_note") + 1]
+
+
+class TestCrlfSummaryFile:
+    """, the residual of .
+
+    A narrative file written in text mode on Windows is CRLF on every line
+    (guard-7127). This script read it with `$(cat "$SUMMARY_FILE")`, and command
+    substitution strips only TRAILING newlines, so every inner CR reached the note.
+    iteration-close.sh's own read was fixed in efdea048a8; this is its second home,
+    reached directly by worker-loop Phase 3.9 and, through --stage-file, by
+    `iteration-close.sh --narrative-file`.
+
+    The fixtures are written as BYTES, so they are CRLF on Linux too, and every
+    recorder is read as bytes, never through a text-mode reader (rb-100942). Two
+    lines or more, because Git Bash's command substitution drops a trailing CRLF by
+    itself: the inner CR is the one that reached the record.
+    """
+
+    CRLF = b"worker closed this unit\r\nsecond paragraph\r\nthird line\r\n"
+    CLEAN = b"worker closed this unit\nsecond paragraph\nthird line"
+    ARGS = ["--goal", GID, "--source", "world", "--prefix", "[worker-loop] close:"]
+
+    def test_the_lf_control_writes_the_note_unaltered(self, tmp_path):
+        """TWO-WAY CONTROL (guard-1220) for the bytes reader: the same text with LF
+        line endings must come back as CLEAN. Without it, the red cases below pass
+        just as well against a reader that cannot see the note at all."""
+        script = _stage(tmp_path)
+        note = tmp_path / "n.txt"
+        note.write_bytes(self.CLEAN + b"\n")
+        assert b"\r" not in note.read_bytes(), "the control fixture carries a CR"
+        proc, _ = _run(tmp_path, script, self.ARGS + ["--summary-file", str(note)])
+        assert proc.returncode == 0, proc.stderr
+        assert _note_bytes(tmp_path) == self.CLEAN, (
+            f"the bytes reader did not see the LF note: {_note_bytes(tmp_path)!r}")
+
+    def test_a_crlf_summary_file_is_written_without_a_cr(self, tmp_path):
+        """The direct write: the value handed to the store carries no CR."""
+        script = _stage(tmp_path)
+        note = tmp_path / "n.txt"
+        note.write_bytes(self.CRLF)
+        assert note.read_bytes().count(b"\r") == 3, "the fixture is not CRLF"
+        proc, _ = _run(tmp_path, script, self.ARGS + ["--summary-file", str(note)])
+        assert proc.returncode == 0, proc.stderr
+        got = _note_bytes(tmp_path)
+        assert got is not None, (
+            f"no outcome_note write reached the store: {proc.stdout + proc.stderr!r}")
+        assert got == self.CLEAN, f"the stored note kept a CR: {got!r}"
+
+    def test_a_crlf_summary_file_is_staged_without_a_cr(self, tmp_path):
+        """The --stage-file path: the staged file is what the close lands as the
+        outcome note, so a CR here is a CR in the record. Nothing may also reach
+        the store: staging replaces the write."""
+        script = _stage(tmp_path)
+        note = tmp_path / "n.txt"
+        note.write_bytes(self.CRLF)
+        assert note.read_bytes().count(b"\r") == 3, "the fixture is not CRLF"
+        staged = tmp_path / "staged-note.txt"
+        proc, _ = _run(tmp_path, script,
+                       self.ARGS + ["--summary-file", str(note),
+                                    "--stage-file", str(staged)])
+        assert proc.returncode == 0, proc.stderr
+        assert staged.is_file(), (
+            f"nothing was staged: {proc.stdout + proc.stderr!r}")
+        assert staged.read_bytes() == self.CLEAN, (
+            f"the staged note kept a CR: {staged.read_bytes()!r}")
+        assert _note_bytes(tmp_path) is None, (
+            "a staged note must not also be written to the store")
+
+    def test_a_file_of_bare_line_endings_writes_no_note(self, tmp_path):
+        """The strip runs BEFORE the empty check, so a file holding nothing but line
+        endings is empty and writes no note. After the read alone it would be
+        `\\r\\n\\r`, which is not empty, and a blank note would reach the record."""
+        script = _stage(tmp_path)
+        note = tmp_path / "n.txt"
+        note.write_bytes(b"\r\n\r\n")
+        proc, _ = _run(tmp_path, script, self.ARGS + ["--summary-file", str(note)])
+        assert proc.returncode == 0, proc.stderr
+        assert _note_bytes(tmp_path) is None, (
+            f"a blank note was written: {_note_bytes(tmp_path)!r}")

@@ -224,6 +224,20 @@ if [ -d "$DEST/agents" ]; then
             echo "  REFUSE: agent RUNNING at $state_file" >&2
         fi
     done
+    # Box question too (): agent-state is REDUCER-owned and a worker Body never
+    # writes it, so a destination whose only Body is a worker reads IDLE above. Ask the
+    # probe about THAT tree; proceed only on a NONE_SEEN verdict printed with exit 1.
+    # BUSY (0), UNKNOWN (2), any other exit or a missing probe refuse.
+    _bb_rc=0
+    _bb_out="$(bash "$SCRIPT_DIR/box-busy.sh" --agents-root "$DEST/agents" 2>/dev/null)" || _bb_rc=$?
+    _bb_first="$(printf '%s\n' "$_bb_out" | head -n 1)"
+    _bb_ok=0
+    case "$_bb_first" in *": NONE_SEEN"*) [ "$_bb_rc" -eq 1 ] && _bb_ok=1 ;; esac
+    if [ "$_bb_ok" -ne 1 ]; then
+        RUNNING_AT_DEST=1
+        echo "  REFUSE: box-busy.sh did not report NONE_SEEN for $DEST/agents (exit $_bb_rc: ${_bb_first:-no output}) — a Body may be running there" >&2
+    fi
+    unset _bb_rc _bb_out _bb_first _bb_ok
 fi
 if ls "$DEST"/.active-agent-* >/dev/null 2>&1; then
     RUNNING_AT_DEST=1

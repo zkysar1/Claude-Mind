@@ -118,8 +118,10 @@ if [ "$IF_CARRIER" = 1 ]; then
   if ! git -C "$REPO" rev-parse --verify -q origin/main >/dev/null 2>&1; then
     die_soft "SKIP-unreadable (origin/main not resolvable — git could not answer; this is NOT 'no content')"
   fi
+  # The pathspec below MUST list the same roots as FW_PATH_RE in worker-ref-consume.sh (the
+  # one framework-path predicate, ); test_framework_pathspec_parity pins the two.
   FW="$(git -C "$REPO" log --no-merges --name-only --format= origin/main..HEAD \
-          -- core .claude CLAUDE.md 2>/dev/null | sed '/^$/d' | sort -u)"
+          -- core .claude CLAUDE.md mind_api/src mind_api/tests 2>/dev/null | sed '/^$/d' | sort -u)"
   GIT_RC=$?
   if [ "$GIT_RC" -ne 0 ]; then
     die_soft "SKIP-unreadable (git log failed rc=$GIT_RC — NOT 'no content')"

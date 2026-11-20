@@ -7,8 +7,11 @@ clone whose WORLD_PATH named the primary's world kept its OWN sync manifest and
 its OWN periodic sweep thread, so each daemon read the other's PUT as a store move
 against ITS baseline, union-merged, and re-PUT every locally appended hot file:
 677 versions of one key in 12.3 h (346 + 332 events) where one sweeper makes half
-that. Two daemons on one local disk share ONE mirror, so a second sweeper adds
-store traffic and nothing else.
+that. Two daemons on one local disk share ONE mirror, and a second one is worse than
+extra traffic: a daemon on code without the fence fix, running under its own manifest,
+rewrote the shared mirror behind the owner and its merge erased nine acknowledged
+writes on 2026-11-17 (g-115-15218). The periodic gate below is therefore NOT the whole
+defence; `start_refusal` refuses the second daemon's start.
 
 THE RULE. A periodic sweeper pushes a root only while it holds that root's sweep
 owner lock. A daemon that finds a LIVE owner on a root it does not own skips that
@@ -49,7 +52,18 @@ locking primitives. The heartbeat is renewed when a sweep reaches the root, so a
 sweep of one root that outlasts the TTL lets a peer take that root over mid-sweep:
 the cost is an overlapping tick, never a root that nobody pushes (g-374-1472).
 
-SCOPE. Only the daemon's periodic sweep thread passes a gate to `sweep()`. The
+START REFUSAL (g-115-15218, owner ruling 2026-11-18). `start_refusal` is called by
+`mind_api.src.__main__` before the runtime files are cleared: a daemon whose world or
+meta root carries a fresh lock of THIS store, held by another process that is provably
+alive on THIS host, logs `start-refused reason=live-sweep-owner` in daemon.log and exits 2.
+It closes the paths the periodic gate leaves open (pull half, explicit flush, the daemon's
+own endpoint writes, firmware materialization). What it does NOT cover: a second daemon
+that starts inside the owner's first 30 s settle delay, before any lock exists; a lock
+whose pid is recycled while its heartbeat is still fresh (up to the TTL, 600-1800 s; the
+recovery is `OWNCLOUD_SWEEP_OWNER=off`); and a daemon on code older than this change, which
+cannot be held back by it, so detection of unstamped writers remains the tool for that case.
+
+SCOPE of the periodic gate. Only the daemon's periodic sweep thread passes a gate to `sweep()`. The
 explicit flush endpoint, the CLI and tests pass none, so an operator's "push this
 now" is never silently answered by a daemon that does not own the root. The kill
 switch is `OWNCLOUD_SWEEP_OWNER=off` (read by the daemon, see `enabled`).
@@ -118,6 +132,48 @@ def read_lock(path) -> Optional[dict]:
     except Exception:  # noqa: BLE001 — unreadable is indistinguishable from absent, by design
         return None
     return data if isinstance(data, dict) else None
+
+
+def start_refusal(roots, store: str, *, pid_alive: Callable[[int], Optional[bool]],
+                  host: Optional[str] = None, pid: Optional[int] = None,
+                  clock: Callable[[], float] = time.time) -> Optional[dict]:
+    """START-TIME REFUSAL (): the first root whose sweep-owner lock names a
+    DIFFERENT, provably live daemon on THIS host, as {root, lock, owner}; None = start.
+
+    The periodic gate only stops a second daemon's PUSH sweep. Its pull half, its explicit
+    flush and its own endpoint writes still reach the shared mirror, and two such daemons
+    erased nine acknowledged writes on 2026-11-17. Refusing the start closes all of them.
+
+    A REFUSAL IS FAIL-CLOSED, so its false positive is a box with no daemon; every signal
+    short of proof therefore resolves to START: no lock, an unreadable one, another store,
+    another host (a mirror shared by network is judged by the periodic gate), an expired
+    heartbeat, a pid that is gone or cannot be probed, and this process's own pid. The
+    owner is keyed on the ROOT and the STORE, never the box (rb-11711)."""
+    my_host = host if host is not None else socket.gethostname()
+    my_pid = pid if pid is not None else os.getpid()
+    now = clock()
+    for root in roots:
+        if not root:
+            continue
+        rec = read_lock(lock_path(root, store))
+        if rec is None:
+            continue
+        owner_pid = rec.get("pid")
+        if (isinstance(owner_pid, bool) or not isinstance(owner_pid, int)
+                or owner_pid == my_pid or rec.get("host") != my_host):
+            continue
+        beat = rec.get("beat")
+        if isinstance(beat, bool) or not isinstance(beat, (int, float)):
+            continue
+        if now - beat > ttl_for(rec.get("interval_s")):
+            continue
+        try:
+            alive = pid_alive(owner_pid)
+        except Exception:  # noqa: BLE001 — cannot tell is not the same as alive
+            alive = None
+        if alive is True:
+            return {"root": str(root), "lock": str(lock_path(root, store)), "owner": rec}
+    return None
 
 
 def _say(msg: str) -> None:

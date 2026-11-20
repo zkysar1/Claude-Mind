@@ -812,6 +812,156 @@ def test_run_tick_absent_probe_script_files_nothing_and_a_real_trip_still_files(
     assert seen == [("asp-900", "receipt missing")]
 
 
+# ---- launch-error streak: a probe that cannot launch goes dark () ----
+
+PROBE_L = {**PROBE_P1, "id": "launch-probe", "script": "world/scripts/probe-absent.sh", "priority": "HIGH",
+           "category": "ops"}
+_LAUNCH_KEYS = {"consecutive_launch_errors", "launch_error_since", "launch_dark_filed_at"}
+
+
+def test_n_consecutive_launch_errors_file_exactly_one_dark_goal(tmp_path):
+    """The positive control: a probe whose runner always reports a launch failure (rc None)."""
+    filed, corpus, on_trip = _daemon()
+    calls = []
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_L, [None] * (n + 3),
+                            on_trip=lambda p, e: calls.append(p["id"]) or on_trip(p, e))
+    assert [bool(r["filed"]) for r in results] == [False] * (n - 1) + [True] + [False] * 3
+    assert results[n - 1]["filed"] == [{"probe": "launch-probe", "goal_id": "g-115-9100", "kind": "detector-dark"}]
+    assert len(filed) == 1 and len(calls) == 1           # ONE goal, and no re-attempt on the later dark runs
+    target_asp, rec = filed[0]
+    assert target_asp == "asp-115" and rec["priority"] == "HIGH" and rec["category"] == "ops"
+    assert rec["title"] == "Investigate: detector dark - probe launch-probe could not launch on %d consecutive due runs" % n
+    assert rec["origin_signal"] == "investigate:launch-probe-launch-dark-20261001T120000"   # the streak's first run
+    desc = rec["description"]
+    assert "it is dark, not clean" in desc and "TRIPPED" not in desc
+    assert "world/scripts/probe-absent.sh" in desc and "probe output rc=None" in desc
+    st = _entry(state, "launch-probe")
+    assert st["last_outcome"] == "launch_error" and st["consecutive_launch_errors"] == n + 3
+    assert st["launch_error_since"] == "2026-10-01T12:00:00" and st["launch_dark_filed_at"]
+
+
+def test_below_the_launch_streak_nothing_is_filed(tmp_path):
+    calls = []
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_L, [None] * (n - 1), on_trip=lambda p, e: calls.append(1) or {})
+    assert calls == [] and all(not r["filed"] for r in results)
+    assert _entry(state, "launch-probe")["consecutive_launch_errors"] == n - 1
+
+
+def test_a_run_that_launches_ends_the_launch_streak(tmp_path):
+    """A clean run, a trip, a probe-error and a timeout each prove the script can start."""
+    n = TICK.PROBE_ERROR_STREAK
+    for i, rc in enumerate([0, 1, 3, 124]):
+        sub = tmp_path / ("end%d" % i)
+        sub.mkdir()
+        calls = []
+        probe = {**PROBE_L, "error_exit_codes": [3]}
+        rcs = [None] * (n - 1) + [rc] + [None] * (n - 1)       # never N launch errors in a row
+        _, state = _ticks(sub, probe, rcs, on_trip=lambda p, e: calls.append(p["id"]) or {})
+        assert "launch-probe-launch-dark" not in " ".join(calls), "rc %s did not end the streak" % rc
+        assert _entry(state, "launch-probe")["consecutive_launch_errors"] == n - 1
+
+
+def test_the_launch_streak_keys_exist_only_while_it_runs(tmp_path):
+    reg = _write_registry(tmp_path, enabled=["launch-probe"], probes=[PROBE_L])
+    state = tmp_path / "state.json"
+    _tick(reg, state, 0, None)
+    assert _LAUNCH_KEYS - {"launch_dark_filed_at"} <= set(_entry(state, "launch-probe"))
+    _tick(reg, state, 1, 0)                                   # the script launched and exited clean
+    assert set(_entry(state, "launch-probe")) == {"last_run", "last_outcome"}
+
+
+def test_the_streak_restarts_after_a_launch_and_names_its_own_start(tmp_path):
+    filed, corpus, on_trip = _daemon()
+    n = TICK.PROBE_ERROR_STREAK
+    rcs = [None] * (n - 1) + [0] + [None] * n
+    _, state = _ticks(tmp_path, PROBE_L, rcs, on_trip=on_trip)
+    assert len(filed) == 1
+    start = _entry(state, "launch-probe")["launch_error_since"]
+    assert start == (_E4_BASE + dt.timedelta(hours=25 * n)).isoformat()    # the run after the clean one
+    assert start.replace("-", "").replace(":", "") in filed[0][1]["origin_signal"]
+
+
+def test_a_launch_dark_goal_lands_when_the_probes_target_asp_is_absent(tmp_path):
+    """ through the real converter: asp-900 is not in the scratch deployment."""
+    filed, corpus, on_trip = _daemon()
+    probe = {**PROBE_L, "target_asp": "asp-900"}
+    results, _ = _ticks(tmp_path, probe, [None] * TICK.PROBE_ERROR_STREAK, on_trip=on_trip)
+    assert len(filed) == 1 and filed[0][0] == "asp-115"      # this world's live aspiration, not the absent one
+    assert results[-1]["filed"] and not any("not filed" in e["error"] for e in results[-1]["errors"])
+
+
+def test_a_launch_dark_goal_that_cannot_be_filed_is_a_visible_error_and_is_retried(tmp_path):
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_L, [None] * (n + 1),
+                            on_trip=lambda p, e: {"filed": False, "deduped": False, "error": "daemon down"})
+    for r in results[n - 1:]:
+        assert any("launch-dark goal not filed: daemon down" in e["error"] for e in r["errors"])
+    assert "launch_dark_filed_at" not in _entry(state, "launch-probe")
+
+
+def test_a_deduped_launch_dark_goal_is_not_attempted_again(tmp_path):
+    calls = []
+    n = TICK.PROBE_ERROR_STREAK
+    results, state = _ticks(tmp_path, PROBE_L, [None] * (n + 2),
+                            on_trip=lambda p, e: calls.append(1) or {"filed": False, "deduped": True})
+    assert len(calls) == 1 and results[n - 1]["deduped"] == ["launch-probe"]
+    assert _entry(state, "launch-probe")["launch_dark_filed_at"]
+
+
+def test_a_corrupt_launch_counter_in_the_state_file_restarts_the_count_not_the_tick(tmp_path):
+    reg = _write_registry(tmp_path, enabled=["launch-probe"], probes=[PROBE_L])
+    for bad in ({"consecutive_launch_errors": "two", "launch_error_since": "2026-09-01T00:00:00"},
+                {"consecutive_launch_errors": 2, "launch_error_since": 7},
+                {"consecutive_launch_errors": True, "launch_error_since": "2026-09-01T00:00:00"},
+                {"consecutive_launch_errors": 2, "launch_dark_filed_at": "x"}):
+        state = tmp_path / ("state-%d.json" % len(str(bad)))
+        state.write_text(json.dumps({"probes": {"launch-probe": {
+            "last_run": "2026-09-01T00:00:00", "last_outcome": "launch_error", **bad}}}), encoding="utf-8")
+        res = _tick(reg, state, 0, None)
+        assert res["ran"] == ["launch-probe"] and not res["filed"]
+        st = _entry(state, "launch-probe")
+        assert st["consecutive_launch_errors"] == 1 and st["launch_error_since"] == st["last_run"]
+        assert "launch_dark_filed_at" not in st
+
+
+def test_a_probe_with_both_failure_modes_keeps_two_independent_streaks(tmp_path):
+    filed, corpus, on_trip = _daemon()
+    n = TICK.PROBE_ERROR_STREAK
+    probe = {**PROBE_L, "clean_exit_codes": [0, 3], "error_exit_codes": [3]}
+    _, state = _ticks(tmp_path, probe, [3] * n + [None] * n, on_trip=on_trip)
+    assert len(filed) == 2
+    assert "-detector-dark-" in filed[0][1]["origin_signal"] and "-launch-dark-" in filed[1][1]["origin_signal"]
+    st = _entry(state, "launch-probe")
+    assert st["dark_filed_at"] and st["launch_dark_filed_at"]
+
+
+def test_run_tick_with_the_real_runner_files_one_dark_goal_for_an_absent_script(tmp_path):
+    """Through run_tick with the REAL runner and the script absent (the shape  made log-only)."""
+    filed, corpus, on_trip = _daemon()
+    script = tmp_path / "scripts" / "never-installed.sh"
+    reg = _write_registry(tmp_path, enabled=["example-probe"], probes=[{      # a registry path, as the live ones are
+        "id": "example-probe", "script": "scripts/never-installed.sh", "interval_hours": 1,
+        "on_trip": "file_goal", "target_asp": "asp-115", "origin_signal_prefix": "monitor-probe"}])
+    state = tmp_path / "state.json"
+    n = TICK.PROBE_ERROR_STREAK
+    results = [TICK.run_tick(str(reg), str(state), now=_E4_BASE + dt.timedelta(hours=2 * i),
+                             project_root=str(tmp_path), on_trip_fn=on_trip) for i in range(n + 2)]
+    assert [bool(r["filed"]) for r in results] == [False] * (n - 1) + [True] + [False] * 2
+    assert len(filed) == 1 and "script not found" in filed[0][1]["description"]
+    assert str(tmp_path) not in filed[0][1]["description"]       # the registry path, not this box's absolute one
+    # arm B, the control: the same registry with the script present and exiting 0 files nothing, ever
+    script.parent.mkdir()
+    script.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    state_b = tmp_path / "state-b.json"
+    filed.clear()
+    for i in range(n + 2):
+        TICK.run_tick(str(reg), str(state_b), now=_E4_BASE + dt.timedelta(hours=2 * i),
+                      project_root=str(tmp_path), on_trip_fn=on_trip)
+    assert filed == []
+
+
 # ---- FW-1b.2 win32 stdin-detach fix () ---------------------------
 
 def test_subprocess_runner_detaches_stdin(monkeypatch, tmp_path):

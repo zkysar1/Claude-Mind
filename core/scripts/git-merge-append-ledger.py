@@ -95,7 +95,9 @@ def _read(path, required=False):
             raise SideUnreadable("no path supplied")
         return ""
     try:
-        with open(path, "r", encoding="utf-8", newline="") as fh:
+        # surrogateescape: a ledger holding one non-UTF-8 byte must still merge, and its bytes
+        # must come back exactly (); strict decoding refused every merge of it.
+        with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             return fh.read()
     except FileNotFoundError:
         if required:
@@ -183,7 +185,7 @@ def _diff3_merge(base, ours, theirs):
         paths = []
         for name, text in (("ours", ours), ("base", base), ("theirs", theirs)):
             path = os.path.join(tmp, name)
-            with open(path, "w", encoding="utf-8", newline="") as fh:
+            with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
                 fh.write(text)
             paths.append(path)
         try:
@@ -201,7 +203,7 @@ def _diff3_merge(base, ours, theirs):
         raise MergeFileFailed("git merge-file rc=%s: %s" % (
             proc.returncode, proc.stderr.decode("utf-8", "replace").strip()))
     try:
-        out = proc.stdout.decode("utf-8")
+        out = proc.stdout.decode("utf-8", "surrogateescape")
     except UnicodeDecodeError as exc:
         raise MergeFileFailed("undecodable merge-file output: %s" % exc)
     if proc.returncode == 0:
@@ -245,19 +247,11 @@ def _diff3_merge(base, ours, theirs):
     return "".join(merged), unresolved
 
 
-def _shared_line_prefix(a, b):
-    n = 0
-    for x, y in zip(_lines(a), _lines(b)):
-        if x != y:
-            break
-        n += len(x)
-    return a[:n]
-
-
 def merge_append(base, ours, theirs):
     """Return (merged_text, unresolved_hunk_count). 0 == clean merge."""
-    if not base and ours and theirs:
-        base = _shared_line_prefix(ours, theirs)
+    # An EMPTY base stays empty (). Deriving a base from the lines both sides open with
+    # dropped one copy of a shared opener (a code fence) from theirs and exited 0; with base == ""
+    # each side is a pure append, so the result is ours then theirs, every line kept.
     # Shortcut only when BOTH sides purely appended. When one side also rewrote
     # text, diff3 is more precise: it merges a block both sides appended once.
     if _tail(ours, base) is not None and _tail(theirs, base) is not None:
@@ -281,7 +275,7 @@ def main(argv):
               "for manual resolution." % (label, exc), file=sys.stderr)
         return 1
     try:
-        with open(ours_path, "w", encoding="utf-8", newline="") as fh:
+        with open(ours_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
             fh.write(merged)
     except OSError as exc:
         print("[git-merge-append-ledger] write failed for %s: %s" % (label, exc),
