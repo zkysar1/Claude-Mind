@@ -224,6 +224,24 @@ def test_git_repo_override_vars_scrubbed():
     assert "PATH" in keys, "sanity: capture missing PATH -- harness broken"
 
 
+# : the credential shapes the daemon never reads, and the sibling
+# names that must survive (positive controls in the SAME capture).
+_CRED_SCRUBBED = ("ACME_API_KEY", "ACME_ADMIN_KEY", "ACME_CONTRIBUTE_KEY", "ACME_PASSWORD",
+                  "COLD_SNAPSHOT_AWS_ACCESS_KEY_ID", "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY")
+_CRED_KEPT = ("EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID", "WORLD_PATH")
+
+
+def test_credential_shapes_scrubbed_and_siblings_kept():
+    """Fails when a name is dropped from daemon_env_key_is_credential, and when
+    the scrub is widened to a bare KEY/TOKEN glob that takes a sanctioned keep."""
+    exports = "".join(f'export {k}="pin-needle"\n' for k in _CRED_SCRUBBED + _CRED_KEPT)
+    keys = _env_keys(_run_spawn(exports))
+    leaked = [k for k in _CRED_SCRUBBED if k in keys]
+    assert not leaked, f"credential-shaped names reached the daemon env: {leaked}"
+    lost = [k for k in _CRED_KEPT if k not in keys]
+    assert not lost, f"the credential scrub took a sanctioned keep: {lost}"
+
+
 def test_operator_key_scrubbed():
     """: the operator API key must not reach the spawned daemon.
 

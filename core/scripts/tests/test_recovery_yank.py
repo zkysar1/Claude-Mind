@@ -444,14 +444,16 @@ def test_stop_hook_hands_a_demoted_sid_to_the_reversal_before_its_running_gate()
 
 def test_worker_loop_park_sequence_classifies_the_park_and_notifies():
     skill = (REAL_ROOT / ".claude" / "skills" / "worker-loop" / "SKILL.md").read_text(encoding="utf-8")
-    # THE PARK SEQUENCE lives in the rare-branches convention (); Phase 0.5 reaches it by a Read step.
+    # THE PARK SEQUENCE lives in the rare-branches convention (); the skill's preamble reaches
+    # it by a Read step on the PARK directive of worker-cycle-preamble.sh (the Phase 0.5 poll's rc 1).
     src = (REAL_ROOT / "core" / "config" / "conventions" / "worker-loop-rare-branches.md").read_text(encoding="utf-8")
-    assert any(ln.startswith("IF rc 1: Read: core/config/conventions/worker-loop-rare-branches.md")
-               and "THE PARK SEQUENCE" in ln for ln in skill.splitlines()), "Phase 0.5 no longer reads the park sequence"
+    assert any(ln.strip().startswith("Read: core/config/conventions/worker-loop-rare-branches.md")
+               and "THE PARK SEQUENCE" in ln for ln in skill.splitlines()), "the preamble no longer reads the park sequence"
     assert 'recovery_yank.py check --agent "$MIND_AGENT"' in src
     assert "Notify the user about the recovery yank" in src
     assert "--mark-escalated" in src
-    assert "park-due" in skill, "Phase -0 must ask park-due before the full re-poll (part 4)"
+    preamble = (REAL_ROOT / "core" / "scripts" / "worker-cycle-preamble.sh").read_text(encoding="utf-8")
+    assert "park-due" in preamble, "Phase -0 must ask park-due before the full re-poll (part 4)"
     # ordering: classify BEFORE the terminal ScheduleWakeup of the park sequence
     seq = src.index("THE PARK SEQUENCE")
     assert src.index("recovery_yank.py check", seq) < src.index("Tool (not Bash): ScheduleWakeup", seq)

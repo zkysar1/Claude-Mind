@@ -405,6 +405,65 @@ def test_fully_covered_window_does_not_clamp(world):
     assert "DATA COVERS ONLY" not in md
 
 
+def test_html_twin_takes_the_same_covered_rate_and_banner_as_markdown(world):
+    """ defect A: the HTML email divided by the requested window and showed no banner.
+
+    Same fixture as the markdown clamp test: 2 closes over ~6h of retained queue, 48h requested.
+    The markdown reads ~8.0/day; the HTML read ~1.0/day with no notice, the original
+    overstatement-in-reverse, silently. Both renderers now take one resolved window.
+    """
+    _write(world, [{
+        "id": "asp-1", "title": "Retention", "status": "active", "goals": [
+            _goal("g-1-1", "completed", completed_at=(NOW - timedelta(hours=6)).isoformat(),
+                  completed_by="alpha", outcome_class="deep", completed_by_sid="aaaa1111"),
+            _goal("g-1-2", "completed", completed_at=(NOW - timedelta(hours=2)).isoformat(),
+                  completed_by="bravo", outcome_class="deep", completed_by_sid="bbbb2222"),
+        ]}])
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "DATA COVERS ONLY" in md and "DATA COVERS ONLY" in html, "one twin clamps silently"
+    assert "(~8.0/day)" in md and "~8.0/day" in html, "the twins disagree on the rate"
+    assert "~1.0/day" not in html, "the HTML twin divided by the requested window"
+    # Negative control: a fully covered window carries no banner in either twin.
+    since_covered = NOW - timedelta(hours=1)
+    data2 = cd.gather(world, "alpha", since_covered, NOW, 10)
+    assert "DATA COVERS ONLY" not in cd.render_html(
+        data2, agent="alpha", since=since_covered, now=NOW, notes="", max_items=10)
+
+
+def test_both_twins_read_the_product_signal_keys_the_live_store_carries(world):
+    """ defect B: the HTML twin read computed_at, passed, runs and a `service` source.
+
+    The fixture is the shape world/outcome-metrics.yaml actually has (updated_at; sources.ci
+    runs_passed/runs_total/pass_rate; sources.operator reachable; sources.git), read on
+    2026-11-21. Before the fix the HTML CI line printed '?/?', the as-of stamp was empty and
+    the Service row was not emitted at all.
+    """
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    data["outcome"] = {
+        "updated_at": "2026-08-17T00:30:00",
+        "sources": {
+            "git": {"status": "ok", "prod_repo_present": True},
+            "ci": {"status": "ok", "runs_total": 45, "runs_passed": 44, "pass_rate": 0.978},
+            "operator": {"status": "responded", "reachable": True},
+        },
+    }
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    for render, text in (("markdown", md), ("html", html)):
+        assert "44/45 runs passed" in text, render
+        assert "(pass rate 0.978)" in text, render
+        assert "Service: reachable (responded)" in text, f"{render}: operator row missing"
+        assert "as of 2026-08-17T00:30:00" in text, f"{render}: as-of stamp missing"
+        assert "?/?" not in text, f"{render}: placeholder CI line"
+    # Parity: every markdown signal row appears verbatim in the HTML twin.
+    rows, _ = cd._signal_rows(data)
+    assert len(rows) == 3
+    for row in rows:
+        assert row in html and f"- {row}" in md
+
+
 def test_recurring_firings_count_the_world_queue_not_only_the_agent_queues(world):
     """The recurring-sweep count must cover BOTH stores.
 

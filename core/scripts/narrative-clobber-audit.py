@@ -68,7 +68,7 @@ that examined everything). To cover the fleet, run this on each box.
 
 Read-only. Never writes, never mutates the store.
 """
-import argparse, collections, datetime, json, re, sys, pathlib
+import argparse, collections, datetime, difflib, json, re, sys, pathlib
 
 _HERE = pathlib.Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -497,6 +497,52 @@ def _classify(pre, post, goal, restore_lookup=None, gid=None, field=None,
     return "CLOBBERED", ""
 
 
+def _live_content(target):
+    """The live goal store's text, or None when it cannot be read. None is NO
+    EVIDENCE: a row that needed it stays CLOBBERED (the loud default)."""
+    try:
+        return pathlib.Path(target).read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+
+
+def _resolved(pre, current):
+    """Why the destroyed text is back in the field's CURRENT value, or None ().
+
+    A clobber is a write event; once the text is restored the event is still in
+    `.history` forever, so a verdict keyed on the write alone never clears and rc
+    stays 1 on a fully repaired box. Two tests, strictest first:
+      contained  — the whole pre-write note appears verbatim in the live note;
+      in order   — every non-blank pre-write LINE appears in the live note, in
+                   order, i.e. the live note has insertions around it and no
+                   deletion of it. A repair that lands the old block in the MIDDLE
+                   of a longer note fails the first test and passes this one.
+    A note with one long line that the live value has since edited passes neither,
+    so partial or reworded recovery stays CLOBBERED. Compared against THIS box's
+    live mirror, so a lagging mirror can only fail toward CLOBBERED."""
+    if current is None:
+        return None
+    p = (pre or "").strip()
+    if not p:
+        return None
+    if p in current:
+        return "pre-write text is present again in the live note (contained)"
+    pre_lines = [ln.strip() for ln in p.splitlines() if ln.strip()]
+    cur_lines = [ln.strip() for ln in current.splitlines() if ln.strip()]
+    if len(pre_lines) < 2:
+        return None
+    sm = difflib.SequenceMatcher(None, pre_lines, cur_lines, autojunk=False)
+    if sum(b.size for b in sm.get_matching_blocks()) == len(pre_lines):
+        return "every pre-write line is present again in the live note, in order"
+    return None
+
+
+def _direction(pre_chars, post_chars):
+    """How the write changed the field's size: (word, signed delta in chars)."""
+    delta = post_chars - pre_chars
+    return ("grew" if delta > 0 else "shrank" if delta < 0 else "same"), delta
+
+
 # How many OLDER writes to the same goal+field a restore check will materialize.
 # Bounded because each load reconstructs the whole store from the blob chain.
 # The bound is REPORTED when it bites (never a silent cap): a truncated lookback
@@ -583,6 +629,7 @@ def main():
         return cache[p.name]
 
     rows = []
+    live = {"text": None, "tried": False}
     stats = {"restore_lookback_truncated": 0, "board_unreadable": 0}
     for i, p, gid, field in hits[:a.examine]:
         _ts, agent = H.parse_snapshot_name(p.name)
@@ -596,14 +643,31 @@ def main():
             gid=gid, field=field,
             correction_lookup=lambda: _board_correction(
                 gid, agent, _snapshot_time(p.name), stats))
-        rows.append({"snapshot": p.name[:19], "agent": agent, "goal": gid,
-                     "field": field, "pre_chars": len(pre), "post_chars": len(post),
-                     "verdict": verdict, "note": note})
+        live_chars = None
+        if verdict == "CLOBBERED":
+            # The write was a loss; is the text back NOW? Read the live store once,
+            # only for a row that needs it.
+            if live["text"] is None and not live["tried"]:
+                live["tried"] = True
+                live["text"] = _live_content(target)
+            cur = None if live["text"] is None else _note(live["text"], gid, field)
+            why = _resolved(pre, cur)
+            if why:
+                verdict, note, live_chars = "RESOLVED", why, len(cur)
+        direction, delta = _direction(len(pre), len(post))
+        row = {"snapshot": p.name[:19], "agent": agent, "goal": gid,
+               "field": field, "pre_chars": len(pre), "post_chars": len(post),
+               "direction": direction, "delta_chars": delta,
+               "verdict": verdict, "note": note}
+        if live_chars is not None:
+            row["live_chars"] = live_chars
+        rows.append(row)
 
     clob = [r for r in rows if r["verdict"] == "CLOBBERED"]
     sup = [r for r in rows if r["verdict"] == "superseded"]
     res = [r for r in rows if r["verdict"] == "restored"]
     rot = [r for r in rows if r["verdict"] == "rotated"]
+    rsv = [r for r in rows if r["verdict"] == "RESOLVED"]
     by_agent = {}
     for r in clob:
         by_agent[r["agent"]] = by_agent.get(r["agent"], 0) + 1
@@ -612,7 +676,7 @@ def main():
         print(json.dumps({"scanned": len(snaps), "narrative_writes_found": len(hits),
                           "examined": len(rows), "clobbered": len(clob),
                           "superseded": len(sup), "restored": len(res),
-                          "rotated": len(rot),
+                          "rotated": len(rot), "resolved": len(rsv),
                           "restore_lookback_truncated": stats["restore_lookback_truncated"],
                           "board_unreadable": stats["board_unreadable"],
                           "by_agent": by_agent, "rows": rows}, indent=1))
@@ -626,14 +690,20 @@ def main():
             print("%-20s %-9s %-13s %-13s %6d %6d  %-10s %s%s"
                   % (r["snapshot"], r["agent"], r["goal"], r["field"],
                      r["pre_chars"], r["post_chars"], r["verdict"],
-                     r.get("note", ""), mark))
+                     "(%s %+d chars) %s" % (r["direction"], r["delta_chars"],
+                                            r.get("note", "")), mark))
         print("\nCLOBBERED=%d  by agent: %s" % (len(clob), by_agent or "none"))
         # The reclassified rows are PRINTED, not dropped. They failed containment
         # and were then shown to be sanctioned; hiding them would make the
         # exemption unauditable, which is how an exempter's silent false miss
         # (guard-4015) survives review.
         print("reclassified (NOT data loss, and NOT hidden — rows above): "
-              "superseded=%d restored=%d rotated=%d" % (len(sup), len(res), len(rot)))
+              "superseded=%d restored=%d rotated=%d resolved=%d"
+              % (len(sup), len(res), len(rot), len(rsv)))
+        if rsv:
+            print("RESOLVED = the write destroyed text, and that text is present again in the "
+                  "LIVE note (this box's mirror); the row stays in `.history` forever, so it "
+                  "is reported, not counted, and rc keys on unresolved clobbers only.")
         if stats["restore_lookback_truncated"]:
             print("NOTE: restore lookback hit its %d-write bound on %d row(s) — those "
                   "may be restores reported as CLOBBERED. Truncation can only "

@@ -28,14 +28,17 @@ On any error: verdict = "FULL" (safe fallback — never skip encoding due to bug
 """
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
 
-# Self-destruct after 10s — prevents zombie processes (Windows compat)
-_timer = threading.Timer(10, lambda: sys._exit(0))
-_timer.daemon = True
-_timer.start()
+# Self-destruct after 10s — prevents zombie processes (Windows compat). The timer used to call a
+# function the sys module does not have, so it never fired. Armed only when run as a script ().
+if __name__ == "__main__":
+    _timer = threading.Timer(10, lambda: os._exit(0))
+    _timer.daemon = True
+    _timer.start()
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

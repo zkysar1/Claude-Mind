@@ -52,7 +52,10 @@ SECRET = "handle-secret-for-tests"
 ENV_ID = "env-under-test"
 NOW = knowledge_retention.now_utc()
 LATER = NOW + datetime.timedelta(days=31)
-TODAY = NOW.date().isoformat()
+# The date is read when a test RUNS, like the code under test stamps it. A module constant is fixed at
+# import, so a run that imports before 00:00 UTC and executes after it disagrees with itself ().
+def _today():
+    return knowledge_retention.now_utc().date().isoformat()
 
 WIDGETS = "---\ntopic: Acme widgets\nlast_updated: 2026-01-01\n---\n\n# Acme widgets\n\nWidgets are blue.\n"
 GEARS = "---\ntopic: Acme gears\n---\n\nGears are round.\n"
@@ -207,8 +210,8 @@ def test_an_edit_lands_in_the_layout_the_note_lives_in_and_touches_nothing_in_th
     assert rc == 0, capsys.readouterr().err
     page = _page(world, SECOND, "acme/acme-widgets.md").read_text(encoding="utf-8")
     assert page.endswith("\n\nWidgets are green.\n")
-    assert f"last_updated: {TODAY}" in page and "type: direct_correction" in page
-    assert _index(world, SECOND)["nodes"]["acme-widgets"]["last_updated"] == TODAY
+    assert f"last_updated: {_today()}" in page and "type: direct_correction" in page
+    assert _index(world, SECOND)["nodes"]["acme-widgets"]["last_updated"] == _today()
     assert _files(_tree(world, FIRST)) == first_before, "no file of the first layout was written"
     bundle = export_mod.build_bundle(world, _ROOT, env=None)
     assert {r["key"]: r["body"].strip() for r in bundle.tree}["acme-widgets"].endswith("Widgets are green.")
@@ -259,7 +262,7 @@ def test_a_forget_acts_on_the_layout_the_note_lives_in_and_the_record_names_it(w
     assert record["restore"]["layout"] == "tree"
     assert knowledge_retention.retained_content(record) == original
     blank = _page(world, SECOND, "acme/acme-widgets.md").read_text(encoding="utf-8")
-    assert blank == f"---\ntopic: forgotten\n---\n\nForgotten by the member on {TODAY}.\n"
+    assert blank == f"---\ntopic: forgotten\n---\n\nForgotten by the member on {_today()}.\n"
     nodes = _index(world, SECOND)["nodes"]
     assert "acme-widgets" not in nodes and nodes["acme"]["children"] == ["acme-gears"]
     assert "acme-widgets" not in {n["key"] for n in export_mod.read_tree_nodes(world)}

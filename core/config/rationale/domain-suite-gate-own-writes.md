@@ -7,7 +7,9 @@ g-115-8424, g-115-8468, g-115-8654, g-115-9297, g-115-9377), built 2026-10-02
 (alpha); narrowed again for one session's other units by g-115-14319 (below).
 Code: `own_writes`, `unit_sessions`, `edits_ledger` in
 `core/scripts/domain-suite-gate.py`. Tests:
-`core/scripts/tests/test_domain_suite_gate_own_writes.py`.
+`core/scripts/tests/test_domain_suite_gate_own_writes.py`. Which record the gate
+reads (`claim_record`, g-115-8424): § "Which record", tests in
+`core/scripts/tests/test_domain_suite_gate_claim_record.py`.
 
 ## The defect
 
@@ -186,6 +188,80 @@ reading a row older than the first breadcrumb as that breadcrumb's goal (1), the
 the since-the-claim guard (1). Two more over the entry-point cases: removing the
 drop turns the 3 noop probes red, dropping the goal's own earlier claim turns 2
 of the 3 controls red.
+
+## Which record: the live one, found by its id (g-115-8424)
+
+The window, the own-writes grain and the claim breadcrumb all hang on one read, the goal's record. The gate read
+it from the aspiration its id prefix names (`g-375-20` from `asp-375`). A goal moved to another aspiration
+(g-357-31, g-353-65 B4) leaves under its old home a `superseded` pointer, a stale twin, or nothing. The daemon's
+`_find_goal`, `aspirations.find_goal_in_aspirations` and `closure-evidence-gate.load_goal` all take the first copy
+that is not superseded; this gate was the reader that took the prefix.
+
+Measured 2026-11-20 on one fleet box (kernel 6.8.0-142-generic). The 13 non-clean gate runs kept in
+`core/logs/domain-suite-gate/` from 2026-11-07 to 11-20 all stopped at the 1500 s bound with no verdict (decision
+`error`, fail-open), and belong to seven goals. Four of them, with 9 of the 13 runs, had been moved before the run
+(`rehomed_at` on the live copy: g-374-143 and g-374-705 2026-11-15T03:51:49, g-375-20 2026-11-18T07:26:29, g-358-18
+2026-10-24T19:07:34; every run of those four is later). Replayed today, the old prefix read returns for g-375-20 the
+`superseded` pointer (`started` 2026-10-02, no `claimed_at`: a window that opens 49 days back, 765 world scripts
+touched since, 17 of them in the replaying session's edit log); for g-358-18 a stale twin (`lastAchievedAt`
+2026-10-19, the live copy 2026-11-19); for g-374-143 and g-374-705 nothing under `asp-374`, so the 6 h fallback.
+g-115-15053 caught g-374-143 live on 2026-11-15, when `asp-374` still held a ghost copy of it (`recurring` false,
+`started` 2026-09-28, no `claimed_at`) while `asp-115` held the live record (claimed 2026-11-15T17:34:15). The by-id
+query returns the live copy for all four. For the other three goals (4 runs: g-374-1053, g-376-180, g-370-11996)
+neither read finds a record today, so those runs are unclassified, and an unreadable record still means the 6 h
+window.
+
+The change, `claim_record` over `_goal_copies`: ask `aspirations-query.sh --goal-field id <id> --full`, keep the
+rows of the closing queue (a row that names none is kept), drop `superseded` rows, and take the first that remains,
+which is the choice the daemon makes for every id-addressed write. A query that errors, exits non-zero, times out
+(60 s), prints something that is not a list, or leaves no live row falls back to the old read of the prefix
+aspiration; if that fails too the record is None and the caller keeps its 6 h window.
+
+Two live copies. The first in store order wins and nothing ranks them. g-358-18 has a live copy in `asp-115` and a
+stale twin in paused `asp-358` (g-115-13520, g-115-14791 own that duplicate); replayed today the first live row is
+the `asp-115` copy. A different file order would hand back the twin, which is the daemon's own exposure too.
+
+What this does not fix, so the closure of g-115-8424 does not claim it. The suite still exceeds its bound: all 13
+retained runs ended INCOMPLETE, so a run that does fire is still about 25 minutes that verify nothing, and a
+correct window only makes fewer closes pay it (g-115-14395 and g-115-14614 own the bound against the suite size).
+A reducer's session id lives for weeks (this box's: 2026-09-28 to 2026-11-20), so `own_writes` keyed on session ids
+admits everything that session wrote while a window is wide (g-115-14514). The other readers that find a goal by
+its first id match are g-353-167's. The read is also the one g-115-13677 asked for on speed grounds; its timing
+outcome is a Windows-box measurement and is not taken here.
+
+Which paths trigger, the question g-115-8424 opened with: should session, scratch and test paths under
+`world/scripts` leave the trigger? Measured on the same box's verdict log (`core/logs/iteration-close-stderr.log`:
+1,801 gate firings, 283 of which ran the suite, each carrying its trigger list). By the classes of the files that
+triggered: 182 firings held test files and other code, 75 other code only, 25 test files only, 1 other, scratch and
+test, and none held a session path. Session files already cannot trigger (a non-code suffix is outside
+`CODE_SUFFIXES`, and a peer's writes are dropped by `own_writes`). Excluding scratch (`_dbg_*`, `scratch`, `tmp`)
+would have skipped none of the 283. Excluding test files would have skipped the 25 test-only firings (8.8%), and in
+those the gate returned 4 `block` and 1 `override` verdicts (5 of 25, 20.0%; over all 283 it is 45, 15.9%): a test
+file is domain code, and a unit that changed only a test is where a new red comes from. Decision: no path-class
+exclusion. The trigger stays a code file this unit wrote since its claim, and the repair is the record the window
+comes from (above). Classes are by path pattern, and a close that blocks and is then overridden counts twice.
+The verdict rows carry no timestamp. By the month of each firing's newest touched file the 283 are 21 in August,
+203 in September, 26 in October and 33 in November (touched files dated 2026-08-29 to 2026-11-19), so the sample
+straddles the `own_writes` build (2026-10-02). Split there: before it 235 firings, 21 of them test-only, with 3
+`block` or `override` verdicts (14.3%, against 15.3% over the 235); after it 48 firings, 4 of them test-only, with 2
+(against 18.8% over the 48; this half is small). The one firing with a scratch file is in the first half, and neither
+half holds a session path. The decision holds on both sides (g-115-8424).
+The 69 timeouts in that log (55 at the old 900 s bound, 14 at 1500 s) all carry decision `error`, the reason
+"not a verdict on this close; fail-open" and a retained run log, 13 of them a partial verdict; so a run that did not
+finish is reported, and the bound is under the 1800 s a backgrounded close gets from its caller (guard-7289).
+
+Tests: `core/scripts/tests/test_domain_suite_gate_claim_record.py` (24 cases). The live copy over the pointer in
+either row order; two live copies; every way the query can fail (rc 1, rows printed after a non-zero exit, empty
+output, not JSON, not a list, a timeout, an OSError) falling back to the prefix read; the query scoped to the
+closing queue; a non-goal id running neither reader; both readers time-bounded; and, through `evaluate()`, a
+re-homed recurring goal that closes with a noop where the same tree under the pointer runs the suite (the control).
+Mutation proof by `mutation-partition-proof.sh`, 17 runs of 13 distinct single-site sabotages over 10 cases (two
+sabotages are run against several cases): 17 killed, no survivor, no refused mutant, restore byte-verified (sha256
+equal before and after), and every case killed by at least one mutation. The sabotages: skip the query, keep
+superseded rows, last live copy wins, an uncaught timeout, the wrong prefix id, trust a non-zero exit, no list guard,
+no id filter, a fallback that takes any goal, an unbounded query, no queue scope, a queue that must be named, no
+goal-id guard. Fast tier: `run-scoped-suite.sh --changed core/scripts/domain-suite-gate.py` PASS, 11 files selected
+(0.52% of 2,106), none unmapped, 87 s.
 
 ## What this does not change
 

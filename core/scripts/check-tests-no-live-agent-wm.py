@@ -270,6 +270,25 @@ def _docstring_nodes(tree: ast.AST) -> set[int]:
     return out
 
 
+def _compare_operand_nodes(tree: ast.AST) -> set[int]:
+    """ids of string constants that are DIRECT operands of a comparison.
+
+    `assert "wm-append.sh" in r.stderr` names the writer to check what a message SAYS;
+    a membership or equality test cannot invoke it. Excluded structurally, like a
+    docstring: test_wrapper_designated_minter.py (g-115-14785) binds `alpha` for path
+    routing and asserts that a refusal names wm-append.sh, and was flagged though it
+    writes nothing. Only DIRECT operands: a constant inside a call, a list or an
+    assignment still counts, which is what keeps ["bash", "wm-append.sh", ...] a write.
+    """
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            for operand in (node.left, *node.comparators):
+                if isinstance(operand, ast.Constant) and isinstance(operand.value, str):
+                    out.add(id(operand))
+    return out
+
+
 def _wm_py_write_call(tree: ast.AST, write_subcommands: set[str]) -> bool:
     """True when the file builds an argv that runs a wm.py WRITE subcommand.
 
@@ -323,6 +342,7 @@ def analyze(path: Path, roster: set[str],
     except SyntaxError:
         return [], None
     docs = _docstring_nodes(tree)
+    compared = _compare_operand_nodes(tree)
 
     writes_wm = _wm_py_write_call(tree, write_subcommands)
     bound: set[str] = set()
@@ -330,7 +350,8 @@ def analyze(path: Path, roster: set[str],
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in WM_WRITER_NAMES:
             writes_wm = True
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and id(node) not in docs and id(node) not in compared):
             if any(w in node.value for w in WM_WRITER_PATHS):
                 writes_wm = True
         # MIND_AGENT bound to a literal: {"MIND_AGENT": "x"} or env["MIND_AGENT"] = "x"

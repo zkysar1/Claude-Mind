@@ -76,6 +76,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from _long_path import long_path  # noqa: E402
 from _peer_registry import load_env_registry, peer_envs  # noqa: E402
 
 EXIT_OK = 0
@@ -216,7 +217,7 @@ def _search_docs(world_dir, terms, subdir, pattern, store, errors=None):
         return hits
     for path in sorted(glob.glob(os.path.join(root, pattern), recursive=True)):
         try:
-            body = open(path, encoding="utf-8", errors="replace").read()
+            body = open(long_path(path), encoding="utf-8", errors="replace").read()  # I/O only: path stays the key
         except OSError:
             if errors is not None:
                 errors.append(os.path.relpath(path, str(world_dir)))

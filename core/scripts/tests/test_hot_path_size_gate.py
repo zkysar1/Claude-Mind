@@ -86,6 +86,23 @@ def test_decide_ceiling_tier(gate):
     assert gate.decide(200_000, 200_000, 8192, ceiling=C) == ("ok", C)
 
 
+def test_a_commit_that_crosses_the_ceiling_is_not_called_already_over(gate):
+    """: a CROSSING (HEAD fits, the commit breaks it) and growth while already
+    over used to share one kind, and the refusal said 'already over' for both, which is
+    false for a crossing: it made a commit's own breach read as a pre-existing one."""
+    C = 65536
+    assert gate.decide(66138, 65451, 8192, ceiling=C) == ("crossed_ceiling", C)
+    assert gate.decide(C + 1, C, 8192, ceiling=C) == ("crossed_ceiling", C)     # HEAD exactly at
+    # regression control: already over and growing keeps its kind
+    assert gate.decide(67000, 66138, 8192, ceiling=C) == ("grew_over_ceiling", C)
+    cross = {"kind": "crossed_ceiling", "path": "s/SKILL.md", "set": "skills", "head_bytes": 65451,
+             "staged_bytes": 66138, "cap_bytes": C, "delta_bytes": 687}
+    over = dict(cross, kind="grew_over_ceiling", head_bytes=66138, staged_bytes=67000, delta_bytes=862)
+    t_cross, t_over = gate.refusal_text([cross], "x"), gate.refusal_text([over], "x")
+    assert "already over" not in t_cross and "THIS commit" in t_cross
+    assert "already over" in t_over and "may shrink, not grow" in t_over
+
+
 def test_ceiling_and_ratchet_disagree_on_the_same_numbers(gate):
     """POSITIVE CONTROL for the two-tier split.
 

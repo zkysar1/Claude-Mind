@@ -565,6 +565,63 @@ def stamp_row_metadata(row: dict, author: str, now: str) -> dict:
     return row
 
 
+class RowWriteWouldDropData(ValueError):
+    """A whole-row `agent_status.<name>` set refused because its value lacks
+    fields the stored row holds (see whole_row_dropped_paths)."""
+
+    def __init__(self, dropped):
+        self.dropped = list(dropped)
+        shown = ", ".join(_short_path(p) for p in self.dropped[:6])
+        more = f" and {len(self.dropped) - 6} more" if len(self.dropped) > 6 else ""
+        super().__init__(
+            "refused: a whole-row set of agent_status.<name> replaces the stored row, "
+            f"and this value lacks {len(self.dropped)} of its fields: {shown}{more}. "
+            "Every session of the agent writes this row, so set each field by its own "
+            "path (agent_status.<name>.<field>); remove a body row with "
+            "team-state-clear-body-row.sh, and an agent with team-state-retire.sh.")
+
+
+def _short_path(path: str) -> str:
+    # A body row's key is a full session id; 8 characters name it in a message.
+    return ".".join(s[:8] if len(s) > 16 else s for s in str(path).split("."))
+
+
+def whole_row_dropped_paths(stored, new, _prefix: str = "") -> list:
+    """Dotted paths that a whole-row set of `new` would delete from `stored`.
+
+    A whole-row set (`--field agent_status.<name>`, no sub-path) REPLACES the
+    stored row with the value. The row is written by every session of the
+    agent, each body row under `in_flight_bodies` by its own session, so a value
+    composed outside the write lock is stale by construction (rb-7496), and a
+    partial or empty one deletes what it leaves out. The update dispatch has no
+    other way to delete a dict key, and its success message is the same for a
+    replace as for an edit, so the loss is silent. Two measured losses:
+    2026-08-05, a partial session-end snapshot deleted `beliefs` and
+    `last_fresh_eyes_run` (aspirations-consolidate now writes leaf by leaf);
+    2026-11-21, one hand-run `--value '{}'` from a worker Body replaced a
+    22-field row holding 16 body rows with the two stamp fields, and 14 minutes
+    later the stranded-claim sweep released 7 live claims whose rows were gone.
+
+    So a whole-row set may add and change fields but never delete one. A path
+    counts as deleted when it is stored and absent from `new` (a mapping
+    replaced by a non-mapping deletes its keys). A stored None is nothing to
+    lose and the two stamp fields are rewritten by every write, so neither
+    counts. An absent or empty stored row deletes nothing.
+    """
+    if not isinstance(stored, dict):
+        return []
+    out = []
+    for key, val in stored.items():
+        if val is None or (not _prefix and key in (ROW_UPDATED_KEY, ROW_UPDATED_BY_KEY)):
+            continue
+        path = f"{_prefix}{key}"
+        if not isinstance(new, dict) or key not in new:
+            out.append(path)
+        elif isinstance(val, dict):
+            out.extend(whole_row_dropped_paths(val, new[key], path + "."))
+    return out
+
+
 # : the write floor under a row's `last_active` heartbeat. Under
 # own-cloud every shard rewrite is a new store version, and a bump of a few
 # seconds is a whole version that no gate can use: the gates reading

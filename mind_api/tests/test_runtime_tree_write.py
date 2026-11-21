@@ -227,6 +227,28 @@ def test_set_field_roundtrip(running_daemon):
     assert tree.get("last_updated")
 
 
+def test_set_empty_summary_refused_unless_allowed(running_daemon):
+    # : an empty or whitespace-only summary blanked a node at rc 0.
+    project_root, port = running_daemon
+    world = project_root / "world"
+    before = _read_tree(world)["nodes"]["alpha-test-node"]["summary"]
+    for bad in ("", "   \n"):
+        try:
+            _post(port, "/v1/tree/write", {
+                "op": "set", "key": "alpha-test-node",
+                "field": "summary", "value": bad})
+            raise AssertionError("an empty summary was accepted")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+            assert "empty_value" in e.read().decode("utf-8")
+    assert _read_tree(world)["nodes"]["alpha-test-node"]["summary"] == before
+    status, body = _post(port, "/v1/tree/write", {
+        "op": "set", "key": "alpha-test-node",
+        "field": "summary", "value": "", "allow_empty": True})
+    assert status == 200, body
+    assert _read_tree(world)["nodes"]["alpha-test-node"]["summary"] == ""
+
+
 def test_set_confidence_propagates(running_daemon):
     project_root, port = running_daemon
     world = project_root / "world"

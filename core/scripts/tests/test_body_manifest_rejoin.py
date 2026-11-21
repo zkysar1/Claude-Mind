@@ -440,13 +440,15 @@ def test_the_waiter_launches_from_the_reducer_gone_park_only():
     a supply-gap park sits beside a live reducer, and a stopped Body stays stopped."""
     skill = (ROOT / ".claude/skills/worker-loop/SKILL.md").read_text(encoding="utf-8")
     # THE PARK SEQUENCE moved to the rare-branches convention (): the launch sits in that
-    # section, and the skill's Phase 0.5 reaches the section by a Read step before Phase 1's SELECT.
+    # section, and the skill's preamble reaches the section, on the script's PARK directive (the
+    # Phase 0.5 poll's rc 1), by a Read step before Phase 1's SELECT.
     rare = (ROOT / RARE_BRANCHES).read_text(encoding="utf-8")
     assert "rejoin-wait" not in skill and rare.count("rejoin-wait") == 1
     at = rare.find("rejoin-wait")
     assert -1 < rare.find("## THE PARK SEQUENCE") < at < rare.find("## Park awaiting supply")
-    step = skill.find("IF rc 1: Read: " + RARE_BRANCHES)
-    assert -1 < skill.find("# Phase 0.5 ") < step < skill.find("# Phase 1 — SELECT")
+    branch = skill.find("IF PARK: ")
+    step = skill.find("Read: " + RARE_BRANCHES, branch)
+    assert -1 < skill.find("# THE PREAMBLE") < branch < step < skill.find("# Phase 1 — SELECT")
     assert "THE PARK SEQUENCE" in skill[step:skill.find("\n", step)]
     for path in (".claude/skills/stop/SKILL.md", "core/scripts/loop-exhaustion-fence.sh"):
         assert "rejoin-wait" not in (ROOT / path).read_text(encoding="utf-8")
@@ -730,8 +732,7 @@ def test_the_park_cli_passes_the_cause_and_refuses_it_on_a_supply_gap_park(monke
 def test_the_skill_passes_the_cause_arms_the_waiter_for_the_harness_and_acts_on_the_line():
     skill = (ROOT / ".claude/skills/worker-loop/SKILL.md").read_text(encoding="utf-8")
     # The park call and the waiter launch moved with THE PARK SEQUENCE to the rare-branches
-    # convention (); Phase -0's park-due branch stayed in the skill. Count across BOTH
-    # files, so a copy left behind in either one fails.
+    # convention (). Count across BOTH files, so a copy left behind in either one fails.
     rare = (ROOT / RARE_BRANCHES).read_text(encoding="utf-8")
     both = skill + "\n" + rare
     park_calls = [ln for ln in both.splitlines() if "body-manifest.py park " in ln]
@@ -740,10 +741,16 @@ def test_the_skill_passes_the_cause_arms_the_waiter_for_the_harness_and_acts_on_
     launch_at = rare.find("rejoin-wait")
     assert launch_at > 0 and f"timeout {bm.REJOIN_WAITER_TIMEOUT_MS}" in rare[max(0, launch_at - 500):launch_at], (
         "the launch line must pass the Bash maximum, or Claude Code kills the waiter at 30 minutes")
-    branch_at = skill.find("body-manifest.py park-due")
-    branch = skill[branch_at:branch_at + 1500]
-    assert bm.WAITER_LINE_PREFIX.strip() in branch and str(bm.REJOIN_WAITER_TIMEOUT_MS) in branch, (
-        "Phase -0's not-due branch must act on the line park-due prints")
+    # Phase -0's park-due branch runs in worker-cycle-preamble.sh, the skill's one preamble step,
+    # and, as its MANUAL fallback, in the convention's "The preamble by hand" section: BOTH act on it.
+    script = (SCRIPTS / "worker-cycle-preamble.sh").read_text(encoding="utf-8")
+    by_hand = rare[rare.index("## The preamble by hand"):rare.index("## Merge escalation")]
+    for where, text, anchor in (("worker-cycle-preamble.sh", script, "    parked)"),
+                                ("the by-hand preamble", by_hand, "body-manifest.py park-due")):
+        branch_at = text.index(anchor)
+        branch = text[branch_at:branch_at + 1500]
+        assert bm.WAITER_LINE_PREFIX.strip() in branch and str(bm.REJOIN_WAITER_TIMEOUT_MS) in branch, (
+            f"Phase -0's not-due branch in {where} must act on the line park-due prints")
     # the launch line and the line park-due prints carry the same command; the CLI
     # test above asserts this same substring on the printed side
     assert 'rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"' in rare

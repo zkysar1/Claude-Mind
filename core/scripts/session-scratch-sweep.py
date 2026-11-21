@@ -43,7 +43,8 @@ copied into the archive: temp/ syncs off the box, and one clean worktree held 15
 of its 153,636 files in node_modules (g-115-14860). The archive's RECEIPT.md lists what
 it left out; the graveyard keeps it until it is deleted. A git checkout is judged by the
 structure of its .git, not its name (git_risk): a clone by every ref it holds, a linked
-worktree by its own status and HEAD.
+worktree by its own status and HEAD. A clone's commit that a ref of the primary checkout
+also holds, such as the one behind a fetched release tag, is not counted as unsaved work.
 
 NOTHING IS REMOVED IN PLACE (archive-before-delete.md step 5: move-aside over hard
 delete). --apply MOVES each entry into a box-local graveyard,
@@ -531,7 +532,7 @@ def live_holders(roots: list[tuple[str, str]]) -> tuple[dict, dict]:
     return {k: sorted(v) for k, v in holders.items()}, stats
 
 
-def git_risk(repo_dir: str, timeout: int = 60) -> str | None:
+def git_risk(repo_dir: str, timeout: int = 60, held: list[str] | tuple = ()) -> str | None:
     """None when moving the checkout loses no git work; otherwise the reason. Read-only
     (GIT_OPTIONAL_LOCKS=0). Structure decides what is judged, never a name (guard-7903, guard-7498). A
     checkout that holds its own refs (a clone, and a submodule, whose .git is a file too) is judged by its
@@ -539,12 +540,17 @@ def git_risk(repo_dir: str, timeout: int = 60) -> str | None:
     detached HEAD and stashed work are seen. A LINKED worktree, whose git dir is not the common dir, is
     judged by its own status and its own HEAD, because its branches, tags and stash belong to the shared
     clone, which the move does not touch. --remotes reads the local remote-tracking cache, so a stale cache
-    errs toward keeping."""
+    errs toward keeping. `held` is the object names of refs kept elsewhere (main() passes every ref of the
+    primary checkout): a clone's commit that one of them also holds is not lost. A clone fetches tags and
+    --remotes subtracts only refs/remotes/*, so without them a release tag whose commit is on no
+    remote-tracking branch read as unpushed work in 19 of 24 clean clones (rb-101776, g-115-15470). Only
+    the commits and tags of `held` that the clone has are subtracted, because git refuses a missing object;
+    when none are, the check is the remote-tracking one alone."""
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
 
-    def run(args: list[str]):
+    def run(args: list[str], stdin: str | None = None):
         return subprocess.run(["git", "-C", repo_dir] + args, capture_output=True,
-                              text=True, timeout=timeout, env=env)
+                              text=True, timeout=timeout, env=env, input=stdin)
     try:
         st = run(["status", "--porcelain"])
         if st.returncode != 0:
@@ -555,7 +561,14 @@ def git_risk(repo_dir: str, timeout: int = 60) -> str | None:
         if len(ids) != 2:
             return "git-log-failed"
         git_dir, common_dir = (os.path.normcase(os.path.realpath(os.path.join(repo_dir, p))) for p in ids)
-        lg = run(["log", "HEAD" if git_dir != common_dir else "--all", "--not", "--remotes", "--oneline", "-n", "1"])
+        log = ["log", "HEAD" if git_dir != common_dir else "--all", "--not", "--remotes", "--oneline", "-n", "1"]
+        neg = ""
+        if held and git_dir == common_dir:
+            have = run(["cat-file", "--batch-check=%(objectname) %(objecttype)"], "\n".join(held) + "\n")
+            if have.returncode == 0:
+                neg = "".join("^%s\n" % ln.split()[0] for ln in have.stdout.splitlines()
+                              if ln.endswith((" commit", " tag")))
+        lg = run(log + ["--stdin"], neg) if neg else run(log)
         if lg.returncode != 0:
             return "git-log-failed"
         if lg.stdout.strip():
@@ -1178,9 +1191,18 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
     cap = int(args.archive_cap_gib * GIB)
     need = min(cap, sum(copy_bytes(e) for e in entries if e["name"] in old))
     why = dest_check(temp_dir, [sc for _, sc in roots], need)
+    held: list[str] = []                        # every ref of the primary checkout: a commit it holds is not lost
+    if not args.no_git_check:
+        try:
+            fr = subprocess.run(["git", "-C", str(PROJECT_ROOT), "for-each-ref", "--format=%(objectname)"],
+                                capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+            held = fr.stdout.split() if fr.returncode == 0 else []
+        except (OSError, subprocess.TimeoutExpired):
+            pass                                # unreadable: git_risk keeps the remote-tracking check alone
     annotate(entries, now=now, min_age_days=args.min_age_days, keep=set(args.keep), archive_ok=why is None,
              cited=cited, cited_ok=cited_ok, holders=holders, live_ok=lstats["available"],
-             git_check=None if args.no_git_check else git_risk)
+             git_check=None if args.no_git_check else (lambda d: git_risk(d, held=held)))
     spent = 0                                   # the per-run archive cap, oldest first like run_apply
     for e in sorted(entries, key=lambda x: x["newest"]):
         if e["verdict"] == "archive-then-delete":

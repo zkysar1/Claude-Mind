@@ -388,11 +388,75 @@ def _blocker_id(b: dict) -> str | None:
     return b.get("blocker_id") or b.get("id")
 
 
+# --- goal-sourced re-score memo () -------------------------------------
+# A goal-sourced blocker_ref is REPORT-ONLY here: the sweep never mutates the goal,
+# so an unchanged one re-scored every precheck wrote the same capability-gate block
+# again and re-printed the same "re-derive by hand" line (ZDS: 1,276 rows for one
+# goal in 14 days). The memo keys the last-scored verdict to CONTENT (rb-9388), not
+# to a TTL: the scored text, the participants and a fingerprint of the registry the
+# gate reads. Any of them moving re-scores; nothing else does. WM-sourced blockers
+# are not memoized: they CLEAR on a match, so they do not repeat.
+
+def _registry_fingerprint() -> str:
+    """Content hash of everything the capability gate matches against.
+
+    Unreadable input returns a value that never repeats, so a broken fingerprint
+    forces a re-score (the old behaviour) instead of freezing a stale verdict.
+    """
+    import hashlib
+    import time
+    try:
+        from _paths import WORLD_DIR as _WD  # type: ignore
+        paths = sorted((CORE_ROOT / ".claude" / "skills").glob("*/SKILL.md"))
+        paths += [SCRIPT_DIR / "capability-gate.py", SCRIPT_DIR / "gates" / "capability.py",
+                  Path(_WD) / "forged-skills.yaml",
+                  Path(_WD) / "conventions" / "capability-routing.md"]
+        h = hashlib.sha256()
+        for p in paths:
+            h.update(p.name.encode("utf-8"))
+            h.update(p.read_bytes() if p.exists() else b"<absent>")
+        return h.hexdigest()
+    except Exception as exc:
+        return f"unreadable:{type(exc).__name__}:{time.time()}"
+
+
+def _memo_digest(failure_reason: str, participants, registry_fp: str) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps(
+        [failure_reason, sorted(participants or []), registry_fp]).encode("utf-8")).hexdigest()
+
+
+def _memo_path() -> Path:
+    from _paths import agent_state_dir, AGENT_NAME  # type: ignore
+    return Path(agent_state_dir(AGENT_NAME)) / "blocker-recheck-memo.json"
+
+
+def _memo_load() -> dict:
+    try:
+        data = json.loads(_memo_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}      # no memo or an unreadable one: re-score everything, as before
+
+
+def _memo_save(memo: dict) -> None:
+    try:
+        path = _memo_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(memo, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as exc:
+        print(f"[blocker-recheck] memo not saved ({type(exc).__name__}: {exc}); "
+              f"the next run re-scores every goal-sourced blocker", file=sys.stderr)
+
+
 def _run_gate(failure_reason: str, intended: str) -> dict:
     rc, out, err = _py([
         str(SCRIPT_DIR / "capability-gate.py"),
         "--failure-reason", failure_reason,
         "--intended-participants", intended,
+        "--caller-context", "recheck",
         "--output", "json",
     ])
     try:
@@ -536,6 +600,9 @@ def main(argv=None):
             "not_user_routed": 0,   # pure [agent] — no creation-time lapse to catch
             "unaged": 0,            # no parsable detected_at/created_at
             "below_age_threshold": 0,
+            # goal-sourced, aged, and unchanged since its last scoring: the gate
+            # call is skipped (). Counted, never silent.
+            "unchanged_since_report": 0,
         },
         "investigate_goals_created": [],
         "actions_taken": "dry-run" if not args.apply else "apply",
@@ -546,6 +613,15 @@ def main(argv=None):
         report["skipped"][reason] += 1
 
     updated = []
+    _memo = _memo_load()
+    _memo_live: dict = {}          # entries seen this run; the rest are pruned on save
+    _fp_cache: list = []
+
+    def _registry_fp():
+        if not _fp_cache:
+            _fp_cache.append(_registry_fingerprint())
+        return _fp_cache[0]
+
     for b in blockers:
         # Only re-examine blockers that went to user (or hybrid) and are unresolved
         if not isinstance(b, dict):
@@ -614,7 +690,6 @@ def main(argv=None):
             updated.append(b)
             continue
 
-        report["rechecked"] += 1
         failure_reason = (
             b.get("reason")                       # infra-health.py streak alerts
             # create-blocker.py stores the narrative at TOP LEVEL as
@@ -631,8 +706,24 @@ def main(argv=None):
             or (b.get("diagnostic_context") or {}).get("failure_reason")
             or _blocker_id(b) or ""
         )
+        _is_goal = b.get("_origin") == "goal"
+        # Keyed on the GOAL id: the blocker id is the external id, which can itself be
+        # the scored text, and a key that moves with the text hides a text change.
+        _memo_key = str(b.get("_goal_id") or _blocker_id(b))
+        _digest = _memo_digest(failure_reason, participants, _registry_fp()) if _is_goal else None
+        if _is_goal and _memo.get(_memo_key, {}).get("digest") == _digest:
+            # Same text, same participants, same registry as the last scoring: the
+            # gate would return the same verdict and write the same row again.
+            _skip("unchanged_since_report")
+            _memo_live[_memo_key] = _memo[_memo_key]
+            updated.append(b)
+            continue
+        report["rechecked"] += 1
         gate = _run_gate(failure_reason, "user")
-        first_match = (gate.get("matches") or [{}])[0] if gate.get("matches") else {}
+        if _is_goal:
+            _memo_live[_memo_key] = {"digest": _digest, "scored_at": report["timestamp"],
+                                     "would_block": bool(gate.get("would_block", False))}
+        first_match =(gate.get("matches") or [{}])[0] if gate.get("matches") else {}
         top_match = first_match.get("skill") or (first_match.get("row") or "")[:80] or None
         detail = {
             "blocker_id": _blocker_id(b),
@@ -699,6 +790,9 @@ def main(argv=None):
 
         report["details"].append(detail)
         updated.append(b)
+
+    if _memo_live != _memo:        # write only on change: a no-op run leaves no file
+        _memo_save(_memo_live)
 
     if args.apply and report["cleared"] > 0:
         # PARTITION — the one line that makes the widening safe. `updated`

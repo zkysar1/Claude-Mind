@@ -969,6 +969,14 @@ def _apply_registry_defaults(root: Path) -> None:
     if not env_id:
         return  # legacy N-var mode — registry not in play
     reg_file = root / "core" / "config" / "environments" / f"{env_id}.yaml"
+    if env_id != Path(env_id).name or env_id in (".", ".."):
+        # A path-shaped id (probed: "../environments/real") would load and APPLY
+        # another environment's registry; the daemon refuses exactly this rather
+        # than mix state across environments (). Fail open, never apply.
+        _warn_registry_unresolved(
+            env_id, reg_file, "ENVIRONMENT_ID is path-shaped, not a bare id; "
+            "no registry was read")
+        return
     try:
         if not reg_file.is_file():
             _warn_registry_unresolved(

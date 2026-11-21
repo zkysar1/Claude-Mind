@@ -127,8 +127,9 @@ still stands on its own terms.
 2. a budgeted file that is **new at HEAD** exceeds its set's `new_file_cap`
    (a rename keeps the old path's HEAD size as its cap); or
 3. a **Tier-2** file that is **already over its set's `ceiling`** grows further
-   (`grew_over_ceiling`). Below the ceiling, growth is unrestricted and HEAD is
-   not consulted at all; or
+   (`grew_over_ceiling`), or a commit takes one from at-or-under it to over it
+   (`crossed_ceiling`: the breach is the commit's own). Below the ceiling, growth
+   is unrestricted and HEAD is not consulted at all; or
 4. the commit stages an instruction path and leaves the **always-loaded total**
    over `instruction_ceiling.chars` AND larger than at HEAD
    (`instructions_over_ceiling`, above).

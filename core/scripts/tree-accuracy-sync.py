@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import _paths  # noqa: E402
-from tree import read_tree, write_tree, _load_competence_config, _graduate_node_level, _stamp_progression, _stamp_calibration  # noqa: E402
+from tree import read_tree, write_tree, _load_competence_config, _graduate_node_level, _stamp_progression, _stamp_calibration, _propagate_in_memory  # noqa: E402
 from tree_match import find_nodes  # noqa: E402
 from pipeline import read_jsonl, LIVE_PATH, ARCHIVE_PATH  # noqa: E402
 
@@ -143,6 +143,36 @@ def _has_whole_token_support(category, node_key, summary):
     return any(re.search(r"\b" + re.escape(t) + r"\b", low) for t in cat)
 
 
+# A reducer judgment that a category has NO suitable node (). Written
+# as the binding VALUE in meta/hypothesis-category-bindings.json: deleting a bad
+# pin does not stick (the resolver re-derives the same top-1 next run), so the
+# unbind has to be a value the resolver honours and the cache keeps.
+UNBOUND = "__none__"
+
+
+def _supported_category_tokens(category, node_key, summary):
+    """The >=MIN_KEY_TOKEN_LEN category tokens that appear as a whole token of
+    the node key or as a whole word of its summary, plus the full >=4-char set."""
+    cat = {t for t in _sig_tokens(category) if len(t) >= MIN_KEY_TOKEN_LEN}
+    key_toks = _sig_tokens(node_key)
+    low = (summary or "").lower()
+    hit = {t for t in cat
+           if t in key_toks or re.search(r"\b" + re.escape(t) + r"\b", low)}
+    return hit, cat
+
+
+def _is_low_coverage_binding(category, node_key, summary):
+    """Advisory (): True when the category has THREE or more >=4-char
+    tokens and exactly ONE of them is carried by the node key or summary.
+    Measured over the live 214 bindings: a two-token floor flags 103 (noise),
+    three flags 13. One
+    shared token (cross, compliance) passes _has_whole_token_support yet leaves
+    the rest of the category unexplained — the binding is reported for the
+    reducer, never refused."""
+    hit, cat = _supported_category_tokens(category, node_key, summary)
+    return len(cat) >= 3 and len(hit) == 1
+
+
 def resolve_node_for_category(category, nodes, entity_index, bindings):
     """Return the node dict for this category.
     Pin via bindings cache so confidence updates don't re-route future
@@ -156,6 +186,8 @@ def resolve_node_for_category(category, nodes, entity_index, bindings):
     the TRAP that nulling re-derives the identical collision is defused because
     the re-derivation is refused too."""
     cached = bindings.get(category)
+    if cached == UNBOUND:
+        return None  # reducer judgment: no node for this category; keep the pin
     if cached and cached in nodes:
         if _is_short_key_substring_collision(category, cached):
             bindings.pop(category, None)  # drop the bad pin; fall through
@@ -231,6 +263,8 @@ def plan_updates(groups, tree, min_sample_size=1, apply_confidence_min=3, persis
         "new_bindings": [],
         "short_key_refused": [],
         "low_quality_bindings": [],
+        "low_coverage_bindings": [],
+        "unbound_categories": [],
     }
 
     # One node may be the target for multiple categories — aggregate first.
@@ -239,6 +273,9 @@ def plan_updates(groups, tree, min_sample_size=1, apply_confidence_min=3, persis
         if counts["total"] < min_sample_size:
             continue
         node = resolve_node_for_category(category, nodes, entity_index, bindings)
+        if not node and bindings.get(category) == UNBOUND:
+            summary["unbound_categories"].append(category)  # judged, not unresolved
+            continue
         if not node:
             summary["unresolved_categories"].append(category)
             summary["nodes_unresolved"] += 1
@@ -255,6 +292,9 @@ def plan_updates(groups, tree, min_sample_size=1, apply_confidence_min=3, persis
         # it is a legitimate summary/semantic match or a collision to re-point.
         if not _has_whole_token_support(category, nk, node.get("summary", "")):
             summary["low_quality_bindings"].append(
+                {"category": category, "node_key": nk})
+        if _is_low_coverage_binding(category, nk, node.get("summary", "")):
+            summary["low_coverage_bindings"].append(
                 {"category": category, "node_key": nk})
         agg = node_data.setdefault(nk, {"confirmed": 0, "total": 0, "categories": []})
         agg["confirmed"] += counts["confirmed"]
@@ -351,6 +391,24 @@ def apply_plan(plan, tree, dry_run=False):
                     "new_level": new_level,
                     "confidence": node.get("confidence"),
                 })
+
+    # : the module header promises tree-update --batch + propagate, so
+    # the ancestors' stored confidence must follow the leaf. Done AFTER every
+    # mutation is written, and a node the sync itself wrote a confidence onto
+    # (82 live bindings point at interior nodes) keeps that value: propagating
+    # mid-loop let a later sibling leaf overwrite it, depending on plan order.
+    own_confidence = {k: m["confidence"] for k, m in plan
+                      if "confidence" in m and k in nodes}
+    for node_key in sorted(own_confidence):
+        ancestors, anc_changes = _propagate_in_memory(nodes, node_key, competence)
+        for anc in ancestors:
+            if anc["key"] in own_confidence:
+                nodes[anc["key"]]["confidence"] = own_confidence[anc["key"]]
+            elif anc["old_confidence"] != anc["new_confidence"]:
+                _stamp_progression(nodes[anc["key"]])
+        capability_changes.extend(
+            c for c in anc_changes
+            if c["key"] != node_key and c["key"] not in own_confidence)
 
     if not dry_run:
         tree["nodes"] = nodes

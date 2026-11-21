@@ -34,9 +34,9 @@ in the SAME command (``F="$WORLD_PATH/x.jsonl"; grep -o ... "$F"``). Shell state
 not survive between Bash calls, so that is the only way a variable reaches a grep.
 NOT covered: a directory operand (``grep -r`` or ``rg`` over the world root), a
 store reached through ``cat``/``<``, a command hidden inside ``bash -c``/``eval``/
-backticks or a nested quote, a path set by ``for`` or ``$(...)``, a leading bounded
-character class (``[^"]{0,N}``, guard-2602's prose), and sed/awk/python doing the
-same scan. It is a tripwire for the measured shape and its direct respellings, not
+backticks or a nested quote, a path set by ``for`` or ``$(...)``, and sed/awk/python
+doing the same scan. A leading bounded character class (``[^"]{0,N}``) IS covered
+since g-115-13558, over a world store; the same lead over a session transcript is not. It is a tripwire for the measured shape and its direct respellings, not
 a regex-cost analyzer.
 
 MEASURED against recorded traffic (2026-10-22): 149,742 Bash commands from 24
@@ -110,8 +110,12 @@ _RG_LONG_VALUE = frozenset({
 # `{N,}` is unbounded and is not this hazard, hence the required upper bound.
 # ERE/PCRE/rg spell the quantifier `{lo,hi}`; BRE spells it `\{lo,hi\}`, and in
 # BRE a bare `{` is a literal, so the dialect decides which spelling is a quantifier.
-_LEAD_ERE_RE = re.compile(r"^\.\{\d*,\d+\}")
-_LEAD_BRE_RE = re.compile(r"^\.\\\{\d*,\d+\\\}")
+#
+# The lead is a dot OR a bracket expression (``[^"]``):  / guard-2602 -- the
+# bounded character class is the SLOW form on a world store, so it is the same hazard.
+_LEAD_CLASS = r"(?:\.|\[\^?\]?[^\]]*\])"
+_LEAD_ERE_RE = re.compile(r"^" + _LEAD_CLASS + r"\{\d*,\d+\}")
+_LEAD_BRE_RE = re.compile(r"^" + _LEAD_CLASS + r"\\\{\d*,\d+\\\}")
 
 # `$WORLD_PATH/x`, `${WORLD_PATH}/x`, and the WORLD_DIR spelling skill text also uses.
 _WORLD_VAR_RE = re.compile(r"^\$(?:\{(?:WORLD_PATH|WORLD_DIR)\}|(?:WORLD_PATH|WORLD_DIR))(?=/)")

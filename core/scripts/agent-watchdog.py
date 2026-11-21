@@ -3637,6 +3637,9 @@ class GitDriftProbe(Probe):
         # The band ("HIGH"/"MEDIUM") the open goal was filed or raised at, None
         # when unknown; a later HIGH reading over "MEDIUM" raises it in place.
         self.filed_priority: Optional[str] = None
+        # The carrier sid whose FLEET lease this box filed or deduped against
+        # (), so the clear path can retire it by its exact key.
+        self.fleet_sid: Optional[str] = None
         self.last_fetch_ts = 0.0
         # Where this box's commits actually GO when `remote.origin.pushurl`
         # points somewhere other than the fetch URL: {"url": masked, "tip": sha}
@@ -3765,7 +3768,8 @@ class GitDriftProbe(Probe):
             rc2, cnt, _ = _git(root, "rev-list", "--count", f"origin/main..{refname}")
             if rc2 != 0 or not cnt.isdigit():
                 continue
-            refs.append({"ref": refname, "sid": sid, "unconsumed": int(cnt)})
+            refs.append({"ref": refname, "sid": sid, "agent": parts[-2],
+                         "unconsumed": int(cnt)})
         return {"skipped": False, "reason": None, "refs": refs,
                 "max_unconsumed": max((r["unconsumed"] for r in refs), default=0)}
 
@@ -3862,6 +3866,16 @@ class GitDriftProbe(Probe):
             "priority": "HIGH" if high else "MEDIUM",
             "consecutive_breach": self.consecutive_breach,
         }
+        # : the carrier axis is a FLEET-shared quantity (every box reads
+        # the same live carriers), so a carrier-ONLY breach files one goal keyed on
+        # the deepest carrier instead of one per box. Any ahead, behind or disk
+        # breach is box-local and keeps the box lease.
+        _deep = max(carrier["refs"], key=lambda r: r["unconsumed"], default=None)
+        payload["carrier_only"] = bool(
+            breaches and _deep is not None
+            and all(b.startswith("live-carrier-unconsumed=") for b in breaches))
+        payload["carrier_sid"] = _deep["sid"] if payload["carrier_only"] else None
+        payload["carrier_agent"] = _deep.get("agent") if payload["carrier_only"] else None
 
         if breaches:
             self.consecutive_breach += 1
@@ -3890,10 +3904,16 @@ class GitDriftProbe(Probe):
                 # rather than losing the episode (the  lesson).
                 if goal.get("filed") or goal.get("dedup"):
                     self.fired = True
+                    if payload["carrier_only"]:
+                        self.fleet_sid = payload["carrier_sid"]
                     if not goal.get("raise_failed"):
                         self.filed_priority = payload["priority"]
                 payload["goal"] = goal
-                payload["board"] = self._post_board_alert(payload, goal)
+                # A carrier-only breach under an already-open fleet lease was
+                # announced by whichever box filed it: the other boxes posting the
+                # same finding is the 14-posts-from-13-boxes noise ().
+                if not (payload["carrier_only"] and goal.get("dedup")):
+                    payload["board"] = self._post_board_alert(payload, goal)
                 return [Event(
                     probe=self.name, event="git_drift", severity="critical",
                     payload=payload,
@@ -3918,6 +3938,7 @@ class GitDriftProbe(Probe):
             return []
 
         cleared = self._close_drift_goal()
+        self.fleet_sid = None
         self.consecutive_breach = 0
         was_fired = self.fired
         self.fired = False
@@ -3934,7 +3955,13 @@ class GitDriftProbe(Probe):
 
     # ---- escalation ------------------------------------------------------
 
-    def _origin_signal(self) -> str:
+    # Fleet-scoped lease for a carrier-only breach (): one goal per
+    # deepest live carrier, whichever box saw it first.
+    _CARRIER_SIGNAL_PREFIX = "investigate:git-drift-carrier-"
+
+    def _origin_signal(self, payload: Optional[dict] = None) -> str:
+        if payload and payload.get("carrier_only") and payload.get("carrier_sid"):
+            return f"{self._CARRIER_SIGNAL_PREFIX}{payload['carrier_sid']}"
         # BOX-scoped, like MirrorWedgeProbe's: the drift is box-local state and
         # the remedy (push, consume, reclaim disk) must run ON this box, so a
         # box-agnostic key would let box A's open goal mask box B's divergence.
@@ -3951,7 +3978,8 @@ class GitDriftProbe(Probe):
 
     def _file_drift_goal(self, payload: dict) -> dict:
         """File one deduped Investigate goal. Fail-open ({filed: False, error})."""
-        origin_signal = self._origin_signal()
+        origin_signal = self._origin_signal(payload)
+        fleet_lease = bool(payload.get("carrier_only") and payload.get("carrier_sid"))
         # The title names the BOX, as MirrorWedgeProbe's does (): the
         # lease is one per box, and box-less titles read 8 boxes as 8 duplicates
         # of one goal (). Outside the try, per _box_id()'s contract.
@@ -4010,7 +4038,12 @@ class GitDriftProbe(Probe):
                          if raw is not None and raw != payload["ahead"]
                          else f"{payload['ahead']}")
             body = {
-                "title": (f"Investigate: git/capacity drift on {self.ctx.agent_name}'s box "
+                "title": (f"Investigate: fleet-wide worker carrier ref "
+                          f"{payload['carrier_agent']}/{payload['carrier_sid'][:8]} is "
+                          f"unconsumed — {'; '.join(payload['breaches'])} "
+                          f"(first seen on [{box}])"
+                          if fleet_lease else
+                          f"Investigate: git/capacity drift on {self.ctx.agent_name}'s box "
                           f"[{box}] — {'; '.join(payload['breaches'])}"),
                 "priority": payload.get("priority") or "HIGH",
                 "participants": ["agent"],
@@ -4022,14 +4055,19 @@ class GitDriftProbe(Probe):
                     f"behind={payload['behind']} disk_used={payload['disk_used_pct']}% "
                     f"live-carrier-refs: {refs}. "
                     f"Counts are {'FRESH (fetched this tick)' if payload['fetched_this_tick'] else 'from the LAST-KNOWN remote ref (no fetch this tick — throttled)'}. "
-                    f"REMEDY IS BOX-LOCAL and belongs to whoever runs on this box: "
-                    f"{remedy}"
+                    + (f"FLEET-SCOPED: every box reads the same live carriers, so this "
+                       f"one goal covers the carrier for all of them; the remedy is "
+                       f"the reducer's `worker-ref-consume.sh` cadence (g-306-284), "
+                       f"not a box-local act. "
+                       if fleet_lease else
+                       f"REMEDY IS BOX-LOCAL and belongs to whoever runs on this box: "
+                       f"{remedy}")
                     # Re-measure with the counters themselves. Neither watchdog flag
                     # is a re-measure: --once only snapshots RunningSidProbe, and
                     # --tick prints nothing while this probe is latched (a worker's
                     # run shows only its role banner). A command that returns
                     # silence reads as "condition gone".
-                    f"Re-measure with `git fetch -q origin main && git rev-list "
+                    + f"Re-measure with `git fetch -q origin main && git rev-list "
                     f"--left-right --count origin/main...HEAD` (behind, then raw "
                     f"ahead) and `git rev-list --count --no-merges --invert-grep "
                     f"--grep='{_SELF_HEAL_SUBJECT_GREP}' origin/main..HEAD` (the "
@@ -4044,14 +4082,18 @@ class GitDriftProbe(Probe):
                 "category": "framework-infrastructure",
                 "origin_signal": origin_signal,
                 # Box-scoped repair must reach the box that can perform it
-                # (the  lesson MirrorWedgeProbe carries).
-                "intended_agent": self.ctx.agent_name,
+                # (the  lesson MirrorWedgeProbe carries). A fleet lease
+                # names the carrier's OWN agent, not the box that filed it.
+                "intended_agent": (payload["carrier_agent"] if fleet_lease
+                                   else self.ctx.agent_name),
             }
             # : same declared-surface stamp as the wedge filer —
             # this goal's category (framework-infrastructure) trips a pin's
             # out-of-lane column, and only the named agent's box can run the
-            # remedy. None leaves the goal unstamped (guard-2201).
-            surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
+            # remedy. None leaves the goal unstamped (guard-2201). A fleet lease
+            # is not box-local, so it carries no stamp and no host pin.
+            surface = (None if fleet_lease
+                       else _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR))
             if surface:
                 body["work_surface"] = surface
             # : `intended_agent` names the AGENT, and one agent runs
@@ -4061,7 +4103,7 @@ class GitDriftProbe(Probe):
             # precondition, so the selector drops the goal from every other box's
             # candidates (collect_candidates and collect_blocked alike). An
             # unresolved identity names no box: file unpinned, as before.
-            if box != "unknown":
+            if box != "unknown" and not fleet_lease:
                 body["verification"] = {"preconditions": [
                     {"id": f"pc-host-{box}", "type": "host_is", "host": box,
                      "box_local": True}]}
@@ -4101,7 +4143,7 @@ class GitDriftProbe(Probe):
         """
         try:
             from _runtime_bash import BASH as _bash
-            text = (f"GitDriftProbe: {self.ctx.agent_name}'s box breached "
+            text = (f"GitDriftProbe: {self.ctx.agent_name}'s box [{_box_id()}] breached "
                     f"{'; '.join(payload['breaches'])} on "
                     f"{payload['consecutive_breach']} consecutive watchdog ticks. "
                     f"branch={payload['branch']} ahead={payload['ahead']} "
@@ -4145,6 +4187,14 @@ class GitDriftProbe(Probe):
             import importlib
             pf = importlib.import_module("pointer_freshness")
             open_goals = pf.open_goal_records(origin_signal, WORLD_DIR, self.ctx.agent_dir)
+            # : the fleet carrier lease this box filed or deduped
+            # against is retired by its exact key (no second scan on a box that
+            # never had one). Every box reads the same refs, so whichever box sees
+            # the carrier back under the clear mark retires it.
+            if self.fleet_sid:
+                open_goals += pf.open_goal_records(
+                    self._origin_signal({"carrier_only": True, "carrier_sid": self.fleet_sid}),
+                    WORLD_DIR, self.ctx.agent_dir)
             if not open_goals:
                 return {"attempted": False, "detail": None}
             closed, held = [], []
@@ -4195,6 +4245,7 @@ class GitDriftProbe(Probe):
         return {"consecutive_breach": self.consecutive_breach,
                 "fired": self.fired,
                 "filed_priority": self.filed_priority,
+                "fleet_sid": self.fleet_sid,
                 "last_fetch_ts": self.last_fetch_ts,
                 "push_basis": self.push_basis}
 
@@ -4204,6 +4255,8 @@ class GitDriftProbe(Probe):
             self.fired = bool(state.get("fired"))
             fp = state.get("filed_priority")
             self.filed_priority = fp if fp in ("HIGH", "MEDIUM") else None
+            fs = state.get("fleet_sid")
+            self.fleet_sid = fs if isinstance(fs, str) and fs else None
             try:
                 self.last_fetch_ts = float(state.get("last_fetch_ts") or 0.0)
             except (TypeError, ValueError):

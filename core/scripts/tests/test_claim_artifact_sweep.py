@@ -98,7 +98,8 @@ def tmp_world(tmp_path, monkeypatch):
     proj = tmp_path / "proj"
     (world / "knowledge" / "tree" / "sys").mkdir(parents=True)
     (world / "conventions").mkdir(parents=True)
-    for sub in ("core/config/conventions", "core/scripts", ".claude/rules", ".claude/skills"):
+    for sub in ("core/config/conventions", "core/scripts", ".claude/rules", ".claude/skills",
+                "mind_api/src/endpoints", "mind_api/tests"):
         (proj / sub).mkdir(parents=True)
 
     (world / "knowledge" / "tree" / "sys" / "node.md").write_text(
@@ -218,6 +219,24 @@ def test_vendor_dirs_are_excluded(tmp_world):
     (nm / "junk.md").write_text("WidgetWatch delimiter processed\n", encoding="utf-8")
     res = mod.sweep(TOKENS, min_tokens=2)
     assert not any("node_modules" in h["path"] for h in res["all_hits"])
+
+
+def test_mind_api_surface_finds_a_stale_daemon_comment(tmp_world):
+    """: a stale claim in mind_api/src is listed under its own surface,
+    and a missing mind_api root reads UNREADABLE, never a clean zero."""
+    _, proj = tmp_world
+    (proj / "mind_api" / "src" / "endpoints" / "w.py").write_text(
+        "# WidgetWatch counts processed keys because it lacks a delimiter\n", encoding="utf-8")
+    res = mod.sweep(TOKENS, min_tokens=2)
+    assert res["coverage"]["mind_api"]["scanned"] == 1
+    paths = [h["path"] for h in res["asserts"] if h["surface"] == "mind_api"]
+    assert any(p.endswith("endpoints/w.py") for p in paths)
+
+    import shutil
+    shutil.rmtree(proj / "mind_api")
+    gone = mod.sweep(TOKENS, min_tokens=2)
+    assert "mind_api" in gone["unreadable_surfaces"]
+    assert gone["verdict"] == "UNREADABLE_SURFACES"
 
 
 def test_coverage_is_reported_for_every_surface(tmp_world):

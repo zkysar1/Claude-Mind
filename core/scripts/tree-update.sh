@@ -240,6 +240,9 @@ if op == "set":
     # itself). The 2026-08-19 incident lost 9,522 bytes somewhere at or before
     # this serialization and returned rc=0 with a complete-looking echo.
     body["value_bytes"] = len(a[2].encode("utf-8"))
+    # : blanking a summary on purpose needs this env, set to 1.
+    if os.environ.get("TREE_SET_ALLOW_EMPTY") == "1":
+        body["allow_empty"] = True
 elif op == "add-child":
     body["parent"] = a[0]
     s = os.environ.get("TU_STDIN", "")

@@ -409,8 +409,11 @@ IF the sentinel EXISTS: skip to Phase -0.4 (the recency slice above ALREADY RAN 
 # A routine goal with no new insight captures NOTHING; an empty slot is the
 # correct output of an unremarkable work unit, not a failure.
 #
-# Do NOT create the rb/guardrail/tree artifact here. A worker that encodes is an
-# Nth reducer, which is the invariant the convergence forbids.
+# No capture lane creates the rb/guardrail/tree artifact: "here" means Phases
+# 3.5-3.66, which RECORD. A worker that encodes is an Nth reducer, which is the
+# invariant the convergence forbids. A write the goal's own verification.outcomes
+# NAMES is not a capture; it is the goal's deliverable (Phase 2.9; worker-role-gate.md,
+# g-115-5582).
 # sq_trigger is the ROUTING KEY on the reducer side, not decoration. Two values
 # matter most:
 #   "sq-013" — this observation is WORK someone must own (a defect, a follow-up,
@@ -490,9 +493,10 @@ IF the sentinel EXISTS: skip to Phase -0.4 (the recency slice above ALREADY RAN 
 # (Its measured yield, and when this lane should be RETIRED instead of defended:
 # core/config/rationale/worker-capture-lanes.md.)
 #
-# Do NOT write the tree node here, and do not reach for /tree: tree encoding is
-# reducer-only-by-design. /tree's worker-eligible pin (SKILL_ELIGIBLE_DESPITE_ENCODING)
-# covers goal-directed artifact creation from content supplied IN THE GOAL, never
+# This lane never writes the tree node, and do not reach for /tree to encode your
+# own findings: tree encoding is reducer-only-by-design. /tree's worker-eligible pin
+# (SKILL_ELIGIBLE_DESPITE_ENCODING) covers a goal's own deliverable (content supplied
+# IN THE GOAL, or a node its verification.outcomes NAME; g-115-5582), never
 # encoding your own session's findings.
 # goal_id is REQUIRED for the same content-hash reason as 3.5/3.6/3.65.
 # `evidence` makes this worth more than an assertion: the reducer cannot

@@ -5,10 +5,12 @@ A clock time typed from estimate instead of `date -u` was recorded as a lesson s
 guard-6602, ...) without reaching the moment of writing. This is the detective pass over append-only rows that carry
 their own timestamp: it compares the newest clock token in the text with the row timestamp.
 
-A token flags when ALL hold: it is HH:MM[:SS] with no date qualifier on a different day, it is later than the row
-timestamp plus SLACK_S, and no deadline word sits in the DEADLINE_WINDOW characters before it.
+A token flags when ALL hold: it is HH:MM[:SS] with no date qualifier on a different day, it falls more than SLACK_S and
+at most MAX_AHEAD_S after the row timestamp (counting forward across midnight), and no deadline word sits in the
+DEADLINE_WINDOW characters before it.
 
 Feed it a store's wrapper output (e.g. `execution-diary.sh read --limit 100000 --json > rows.json`), never the raw store.
+The row timestamp must be when the text was typed: a field copied from an older record is not evidence (g-115-15432).
 Usage: future-clock-scan.py --replay <rows.json|rows.jsonl> [--days 7] [--ts-field timestamp] [--text-field content] [--show N]
 """
 from __future__ import annotations
@@ -21,6 +23,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SLACK_S = 60
+# A time typed from estimate sits minutes ahead (1 to 24 in the recorded incidents). A token further ahead is a
+# schedule, or last night's time cited just after midnight: not this detector's finding.
+MAX_AHEAD_S = 7200
 DEADLINE_WINDOW = 40
 DEADLINE_WORDS = ("resolves_by", "deadline", "until", "due", "slot", "window", "next", "fires")
 _TOKEN = re.compile(r"(?<![\d:.\-T])(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])")
@@ -34,8 +39,9 @@ def _parse_ts(ts: str) -> datetime | None:
         return None
 
 
-def future_clock_tokens(text: str, ts: datetime, slack_s: int = SLACK_S) -> list[str]:
-    """Clock tokens in text that read later than ts + slack on ts's own day, outside a deadline phrase."""
+def future_clock_hits(text: str, ts: datetime, slack_s: int = SLACK_S) -> list[tuple[int, str]]:
+    """(offset, token) for each clock token in text more than slack and at most MAX_AHEAD_S after ts, counting forward
+    across midnight, outside a deadline phrase."""
     out = []
     for m in _TOKEN.finditer(text):
         h, mi, s = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
@@ -47,10 +53,14 @@ def future_clock_tokens(text: str, ts: datetime, slack_s: int = SLACK_S) -> list
         d = _DATE_BEFORE.search(text[max(0, m.start() - 12):m.start()])
         if d and (int(d.group(1)), int(d.group(2))) != (ts.month, ts.day):
             continue
-        tok = ts.replace(hour=h, minute=mi, second=s, microsecond=0)
-        if tok - ts > timedelta(seconds=slack_s):
-            out.append(m.group(0))
+        ahead = (ts.replace(hour=h, minute=mi, second=s, microsecond=0) - ts).total_seconds() % 86400
+        if slack_s < ahead <= MAX_AHEAD_S:
+            out.append((m.start(), m.group(0)))
     return out
+
+
+def future_clock_tokens(text: str, ts: datetime, slack_s: int = SLACK_S) -> list[str]:
+    return [tok for _, tok in future_clock_hits(text, ts, slack_s)]
 
 
 def _load_rows(path: Path):
@@ -71,18 +81,26 @@ def _load_rows(path: Path):
 
 
 def replay(path: Path, days: int, ts_field: str, text_field: str, now: datetime | None = None):
+    return scan_rows(_load_rows(path), days, ts_field, text_field, now)
+
+
+def scan_rows(rows, days: float, ts_field: str, text_field: str, now: datetime | None = None):
+    """(rows scanned, rows flagged, hits) over rows already parsed: the call a cadence pass makes ()."""
     now = now or datetime.now(timezone.utc).replace(tzinfo=None)
     total = flagged = 0
     hits = []
-    for row in _load_rows(path):
+    for row in rows:
         ts = _parse_ts(row.get(ts_field, ""))
         if ts is None or now - ts > timedelta(days=days):
             continue
         total += 1
-        toks = future_clock_tokens(str(row.get(text_field, "")), ts)
-        if toks:
+        text = str(row.get(text_field, ""))
+        found = future_clock_hits(text, ts)
+        if found:
             flagged += 1
-            hits.append((row.get(ts_field), toks, str(row.get(text_field, ""))[:140]))
+            at = found[0][0]
+            hits.append({"ts": row.get(ts_field), "tokens": [t for _, t in found], "goal_id": row.get("goal_id"),
+                         "context": text[max(0, at - 70):at + 70].replace("\n", " ")})
     return total, flagged, hits
 
 
@@ -101,8 +119,8 @@ def main(argv=None) -> int:
     total, flagged, hits = replay(p, a.days, a.ts_field, a.text_field)
     print(json.dumps({"file": p.name, "days": a.days, "rows_scanned": total, "rows_flagged": flagged,
                       "bytes": p.stat().st_size}))
-    for ts, toks, txt in hits[: a.show]:
-        print(f"  {ts} {toks} {txt}")
+    for h in hits[: a.show]:
+        print(f"  {h['ts']} {h['tokens']} {h['context']}")
     return 0 if total else 3
 
 

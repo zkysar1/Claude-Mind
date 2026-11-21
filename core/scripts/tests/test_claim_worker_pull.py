@@ -14,7 +14,10 @@ before the claim call. These tests pin the four properties that fix depends on:
     (test_claim_closed_pipe_effects.py pins that emission end to end);
   * a failing pull never fails the claim (fail-soft);
   * it runs at top level between the query build and the claim call, so it
-    precedes the claim, rather than inside _post_claim_effects (which runs after).
+    precedes the claim, rather than inside _post_claim_effects (which runs after);
+  * when the pull moved HEAD over daemon code, the claim waits (bounded) for the
+    restarted daemon before it is sent: a claim POSTed into the post-merge hook's
+    restart got an empty reply and failed, 4 of 12 such claims in 48 h (2026-11-21).
 
 Behavioural tests EXTRACT the shell block the script actually runs and execute it
 against a stub iteration-push.sh (guard-4323: validate the production code, never
@@ -112,6 +115,96 @@ def test_failed_pull_is_soft(tmp_path: Path) -> None:
     proc, calls = _run(tmp_path, body_wm="/some/body-wm.yaml", stub_rc=7)
     assert calls.exists()
     assert "BLOCK-RC=0" in proc.stderr, "a failing pull must not fail the claim"
+
+
+OLD_SHA, NEW_SHA = "a" * 40, "b" * 40
+
+
+def _run_wait(tmp_path: Path, *, body_wm: str | None = "/some/body-wm.yaml", move: bool = True,
+              code_changed: bool = True, fresh_at: int = 3, head_known: bool = True,
+              bound_s: str | None = None) -> tuple[subprocess.CompletedProcess, dict]:
+    """Run the shipped block with stand-ins for what it reads: HEAD (rt_on_disk_sha),
+    the daemon's freshness (rt_daemon_is_fresh, fresh from poll `fresh_at` on), and the
+    hook's daemon-code predicate (a stub mind-api-code-changed.sh)."""
+    core = tmp_path / "core"
+    (core / "scripts").mkdir(parents=True)
+    head, polls, pred_args = tmp_path / "head", tmp_path / "polls", tmp_path / "pred-args"
+    if head_known:
+        head.write_text(OLD_SHA, encoding="utf-8")
+    (core / "scripts" / "iteration-push.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        + (f'printf "%s" "{NEW_SHA}" > "{head}"\n' if move else "")
+        + "exit 0\n", encoding="utf-8")
+    (core / "scripts" / "mind-api-code-changed.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$@" >> "{pred_args}"\n'
+        f"exit {0 if code_changed else 1}\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("BODY_WM_PATH", "CLAIM_RESTART_WAIT_S")}
+    env["CORE_ROOT"] = str(core)
+    if body_wm is not None:
+        env["BODY_WM_PATH"] = body_wm
+    if bound_s is not None:
+        env["CLAIM_RESTART_WAIT_S"] = bound_s
+    prelude = (
+        f'rt_on_disk_sha() {{ [ -f "{head}" ] && cat "{head}"; }}\n'
+        f'rt_daemon_is_fresh() {{ local n; n=$(( $(cat "{polls}" 2>/dev/null || echo 0) + 1 )); '
+        f'echo "$n" > "{polls}"; [ "$n" -ge {fresh_at} ]; }}\n'
+    )
+    script = ('CORE_ROOT="$CORE_ROOT"\n' + prelude + _shipped_block() + '\necho "BLOCK-RC=$?" >&2\n'
+              'printf "HELD<<%s>>\\n" "${_CLAIM_HELD_ERR:-}" >&2\n')
+    proc = subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True, timeout=30)
+    seen = {
+        "polls": int(polls.read_text(encoding="utf-8")) if polls.exists() else 0,
+        "pred_args": pred_args.read_text(encoding="utf-8").split() if pred_args.exists() else None,
+        "held": proc.stderr.split("HELD<<", 1)[-1],
+    }
+    return proc, seen
+
+
+def test_daemon_code_pull_waits_for_the_restarted_daemon(tmp_path: Path) -> None:
+    proc, seen = _run_wait(tmp_path, fresh_at=3)
+    assert "BLOCK-RC=0" in proc.stderr
+    assert seen["polls"] == 3, "the claim must poll until the daemon serves the new HEAD, then stop"
+    # guard-7852: one argument, BASE, and it is the HEAD from BEFORE the pull
+    assert seen["pred_args"] == [OLD_SHA]
+    assert "the claim waited" in seen["held"]
+    assert proc.stdout == ""
+
+
+def test_pull_that_did_not_move_head_never_waits(tmp_path: Path) -> None:
+    proc, seen = _run_wait(tmp_path, move=False)
+    assert "BLOCK-RC=0" in proc.stderr
+    assert seen["polls"] == 0 and seen["pred_args"] is None
+    assert "daemon code" not in seen["held"]
+
+
+def test_merge_without_daemon_code_never_waits(tmp_path: Path) -> None:
+    proc, seen = _run_wait(tmp_path, code_changed=False)
+    assert "BLOCK-RC=0" in proc.stderr
+    assert seen["pred_args"] == [OLD_SHA]  # positive control: the predicate was asked
+    assert seen["polls"] == 0, "no restart was started, so there is nothing to wait for"
+
+
+def test_unknown_pre_pull_head_never_waits(tmp_path: Path) -> None:
+    proc, seen = _run_wait(tmp_path, head_known=False)
+    assert "BLOCK-RC=0" in proc.stderr
+    assert seen["polls"] == 0 and seen["pred_args"] is None
+
+
+def test_wait_is_bounded_and_the_claim_still_goes(tmp_path: Path) -> None:
+    import time
+    t0 = time.monotonic()
+    proc, seen = _run_wait(tmp_path, fresh_at=10**6, bound_s="2")
+    assert "BLOCK-RC=0" in proc.stderr, "a daemon that never turns fresh must not fail the claim"
+    assert time.monotonic() - t0 < 15
+    assert seen["polls"] >= 1
+    assert "sent anyway" in seen["held"]
+
+
+def test_reducer_never_waits(tmp_path: Path) -> None:
+    proc, seen = _run_wait(tmp_path, body_wm=None)
+    assert "BLOCK-RC=0" in proc.stderr
+    assert seen["polls"] == 0 and seen["pred_args"] is None
 
 
 def test_block_runs_before_the_claim_at_top_level() -> None:

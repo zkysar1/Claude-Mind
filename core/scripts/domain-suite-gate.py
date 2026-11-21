@@ -23,7 +23,8 @@ WHAT IT DOES, in order (each step is cheap until the last):
      modified at or after the goal's claim → noop. The claim time is the
      earlier of `started` (stamped once, at the first claim, and kept across a
      release and re-claim) and `claimed_at` (the current claim's) on the goal
-     record (read through aspirations-read.sh, never the store directly), so an
+     record (read by id through aspirations-query.sh, else through
+     aspirations-read.sh, never the store directly), so an
      edit made under an earlier claim still counts (g-115-14172). A RECURRING
      goal opens at its current claim instead, since its `started` is the first
      claim of its whole life (g-115-14290); a release logged since its last
@@ -186,6 +187,10 @@ PRE_SUITE_EXIT = 4
 # How long a timed-out runner gets between SIGTERM and SIGKILL ().
 # Enough for its EXIT trap to name the unit it was on; see run_suite.
 TERM_GRACE_SECONDS = 5
+# The isolated runtime dirs run_suite creates (). The prefix is how a LATER run
+# recognises a leaked holder; the owner marker says whether the run that made the dir is alive.
+RT_DIR_PREFIX = "domain-suite-rt-"
+RT_OWNER_FILE = "gate.pid"
 TAIL_LINES = 25
 # Where a NON-CLEAN run's full output is preserved (). Gitignored,
 # and already the home of this gate's own stderr, so a reader chasing a refusal
@@ -390,8 +395,37 @@ def _parse_iso(text: str | None) -> datetime | None:
         return None
 
 
+def _goal_copies(goal_id: str, source: str) -> list[dict] | None:
+    """Every record of this queue the per-goal query holds under the id, in the store's
+    file order; None when the query cannot answer (an error, a timeout, a non-list)."""
+    try:
+        proc = subprocess.run(
+            bash_cmd(SCRIPT_DIR / "aspirations-query.sh", "--goal-field", "id", goal_id, "--full"),
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        recs = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(recs, list):
+        return None
+    return [r for r in recs if isinstance(r, dict) and r.get("id") == goal_id and r.get("source") in (None, source)]
+
+
 def claim_record(goal_id: str, source: str) -> dict | None:
-    """The goal's record through aspirations-read.sh (daemon-routed).
+    """The goal's LIVE record through the daemon-routed readers (aspirations-query.sh,
+    then aspirations-read.sh).
+
+    The id picks the record, not the aspiration its prefix names (g-115-8424). A recurring
+    goal is re-homed when its aspiration is archived, and what stays under the prefix is a
+    `superseded` pointer or a stale twin (`started` from the goal's first life, no
+    `claimed_at`, an old `lastAchievedAt`), or nothing. Read through the pointer the window
+    opened weeks early, and through nothing it fell back to 6 h: neither opens at the goal's
+    own claim. 9 of the 13 suite runs on one box (2026-11-07 to 11-20) closed a goal that
+    was re-homed before the run. So the per-goal query comes first, and the first
+    copy that is not superseded wins: the one the daemon's `_find_goal` hands every
+    claim, update and release by id (g-353-65), as closure-evidence-gate.load_goal does.
+    The prefix aspiration's read stays as the fallback when the query cannot answer or
+    finds no live copy, so a box that cannot run the query behaves as before.
 
     Returns None when the record is unreadable — the caller falls back to a
     bounded window (FALLBACK_WINDOW, 6h) and says so; the gate never reads the
@@ -406,6 +440,9 @@ def claim_record(goal_id: str, source: str) -> dict | None:
     parts = goal_id.split("-")
     if len(parts) < 3 or parts[0] != "g":
         return None
+    live = [r for r in (_goal_copies(goal_id, source) or []) if r.get("status") != "superseded"]
+    if live:
+        return live[0]
     asp_id = "asp-" + parts[1]
     try:
         proc = subprocess.run(
@@ -614,6 +651,87 @@ def _retain_log(log_path: str, goal_id: str) -> str | None:
         return None
 
 
+def _proc_runtime_dir(pid: int) -> str | None:
+    """RUNTIME_DIR from /proc/<pid>/environ: that ONE key, never the rest of the environment
+    (guard-6847). None when unreadable or unset; a read that fails is not evidence either way."""
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    for item in raw.split(b"\0"):
+        if item.startswith(b"RUNTIME_DIR="):
+            return item[len(b"RUNTIME_DIR="):].decode("utf-8", "replace")
+    return None
+
+
+def _live_gate(pid: int) -> bool:
+    """True when `pid` is a running domain-suite gate. The cmdline check is what keeps a recycled pid
+    from reading as a live owner. /proc only: os.kill(pid, 0) is not a liveness probe on Windows (guard-668)."""
+    try:
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    return b"domain-suite-gate" in cmd
+
+
+def _terminate(pids: list[int]) -> int:
+    """SIGTERM, a short grace, then SIGKILL for whatever is left. Returns how many were signalled."""
+    import signal
+    sent = 0
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        live = []
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+                live.append(pid)
+                sent += sig == signal.SIGTERM
+            except OSError:
+                continue
+        if sig == signal.SIGTERM and live:
+            time.sleep(min(TERM_GRACE_SECONDS, 2))
+        pids = live
+    return sent
+
+
+def reap_runtime_holders(rt_dir: str, *, stale_only: bool = False) -> int:
+    """Kill processes whose RUNTIME_DIR is `rt_dir`, or (stale_only) any earlier gate's dir ().
+
+    A timed-out run kills only the runner, so the daemon its tests spawned under the private runtime
+    dir is reparented to PID 1 and outlives the close (3 to 10 on one box in 2h). The dir is the one
+    handle every such descendant shares. Linux /proc only: no /proc means nothing is scanned, which is
+    the pre-existing behaviour, never an error. A stale dir is one whose owner marker names a gate that
+    is not running; a dir that still exists with no marker is left alone, since it may be a peer's run.
+    """
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return 0
+    base = tempfile.gettempdir()
+    me = os.getpid()
+    victims = []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == me:
+            continue
+        pid = int(entry.name)
+        env_dir = _proc_runtime_dir(pid)
+        if not env_dir:
+            continue
+        if not stale_only:
+            if env_dir == rt_dir:
+                victims.append(pid)
+            continue
+        d = Path(env_dir)
+        if d.name.startswith(RT_DIR_PREFIX) and str(d.parent) == base and env_dir != rt_dir:
+            try:
+                owner = int((d / RT_OWNER_FILE).read_text().strip())
+            except FileNotFoundError:
+                owner = None if d.exists() else 0
+            except (OSError, ValueError):
+                continue
+            if owner == 0 or (owner is not None and not _live_gate(owner)):
+                victims.append(pid)
+    return _terminate(victims) if victims else 0
+
+
 def run_suite(scripts_dir: Path, timeout: int,
               goal_id: str) -> tuple[int | None, list[str], set[str], str | None, list[str]]:
     """(rc, last lines, failing ids, retained log path, every non-blank line).
@@ -664,7 +782,9 @@ def run_suite(scripts_dir: Path, timeout: int,
     # isolates the launcher path and leaves rt_spawn claiming the shared dir —
     # which is the MORE common path, since it is what an ordinary daemon-backed
     # wrapper call takes. Setting both is what actually closes it.
-    rt_dir = tempfile.mkdtemp(prefix="domain-suite-rt-")
+    rt_dir = tempfile.mkdtemp(prefix=RT_DIR_PREFIX)
+    (Path(rt_dir) / RT_OWNER_FILE).write_text(str(os.getpid()))
+    reap_runtime_holders(rt_dir, stale_only=True)  # : retire an earlier run's leaked holders
     env["RUNTIME_DIR"] = rt_dir
     env["RT_DIR"] = rt_dir
     # : the isolation above leaves a unit that reaches a daemon-backed
@@ -751,6 +871,7 @@ def run_suite(scripts_dir: Path, timeout: int,
         # tree is often UNREMOVABLE here. ignore_errors keeps cleanup from
         # raising over a leaked tmp dir — the isolation has already done its job
         # by the time we get here, and a stale tmp dir harms nobody.
+        reap_runtime_holders(rt_dir)  # : the daemon a test spawned under rt_dir
         shutil.rmtree(rt_dir, ignore_errors=True)
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if timed_out:
@@ -811,6 +932,23 @@ _RUNNER_TRAILER = re.compile(r"^domain-tests: INCOMPLETE\W+ran (\d+) of (\d+) un
 _RUNNER_LAST_STARTED = re.compile(r"^\s+last unit started: (\S.*?)\s*$")
 
 
+# A chunk of the pytest batch that FINISHED prints its own short summary, and the runner indents every line of a
+# unit's output behind `_UNIT_OUTPUT_PREFIX`, so those FAILED lines match `_PYTEST_FAILED` (column 0) not at all. The
+# column-0 copy is printed only when the whole batch ends, which a timed-out run never reaches, so its finished
+# chunks' reds were dropped (). Node ids only (`path::test`): a shell unit's inner prose is not an id.
+_PYTEST_FAILED_INDENTED = re.compile(r"^\s*\|\s+(?:FAILED|ERROR)\s+(\S+::\S+)")
+
+
+def _finished_chunk_reds(lines: list[str]) -> set[str]:
+    """Node ids a finished pytest chunk reported inside the runner's indented unit output."""
+    ids: set[str] = set()
+    for ln in lines:
+        m = _PYTEST_FAILED_INDENTED.match(ln)
+        if m:
+            ids.add(m.group(1))
+    return ids
+
+
 def partial_verdict(lines: list[str]) -> dict | None:
     """What a run that never reached its summary established, read from the runner's own per-unit lines.
 
@@ -863,7 +1001,7 @@ def partial_verdict(lines: list[str]) -> dict | None:
             "skipped": words.count("SKIPPED") + words.count("QUARANTINED"),
             "not_certified": max(planned - len(verdicts), 0), "trailer": started is not None,
             "stopped_in": last_started if started is not None and started not in verdicts else None,
-            "failing": sorted(failing_ids(lines))}
+            "failing": sorted(failing_ids(lines) | _finished_chunk_reds(lines))}
 
 
 def partial_report(lines: list[str], baseline: dict | None) -> tuple[dict | None, list[str]]:

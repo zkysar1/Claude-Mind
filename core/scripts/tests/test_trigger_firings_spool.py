@@ -220,4 +220,11 @@ def test_flush_is_reachable_from_both_orchestrators():
     worker = (PROJECT_ROOT / ".claude" / "skills" / "worker-loop"
               / "SKILL.md").read_text(encoding="utf-8")
     assert "trigger-firings-flush" in close, "reducer tick missing the flush"
-    assert "trigger-firings-flush" in worker, "worker preamble missing the flush"
+    # The worker's cycle top is one call to worker-cycle-preamble.sh, which runs
+    # the flush, so the skill names the preamble and the preamble names the flush.
+    # A comment naming the flush is not a call, so only a non-comment line counts.
+    preamble = (SCRIPT_DIR / "worker-cycle-preamble.sh").read_text(encoding="utf-8")
+    assert "bash core/scripts/worker-cycle-preamble.sh" in worker, \
+        "worker loop no longer calls its cycle preamble"
+    assert any("trigger-firings-flush.sh" in ln and not ln.lstrip().startswith("#")
+               for ln in preamble.splitlines()), "worker preamble missing the flush"

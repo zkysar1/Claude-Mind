@@ -1265,3 +1265,188 @@ def test_the_printed_re_measure_command_agrees_with_the_probe(monkeypatch, tmp_p
                     capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
     assert int(proc.stdout) == want == 2
+
+
+# ── 15.  — the carrier axis is FLEET-scoped, the rest stays per box ──
+#
+# Every box reads the same live carriers, so a carrier-only breach used to file one
+# goal per box (13 boxes, 13 goals in 4 h for one 151-commit carrier). It now files
+# one goal keyed on the deepest carrier; ahead, behind and disk stay on the box lease.
+
+_FLEET_PAYLOAD = dict(_PAYLOAD, breaches=["live-carrier-unconsumed=151 (>100)"],
+                      carrier_only=True, carrier_sid="s1", carrier_agent="alpha",
+                      carrier_refs=[{"ref": "refs/workers/alpha/s1", "sid": "s1",
+                                     "agent": "alpha", "unconsumed": 151}],
+                      carrier_max_unconsumed=151, priority="MEDIUM")
+_FLEET_SIGNAL = "investigate:git-drift-carrier-s1"
+
+
+def _two_box_store(monkeypatch, tmp_path):
+    """The real filer on two boxes over ONE shared store: the add-goal call records
+    its origin_signal, and open_goal_exists answers from what has been recorded."""
+    import pointer_freshness as pf
+    monkeypatch.setitem(sys.modules, "_paths",
+                        types.SimpleNamespace(WORLD_DIR=str(tmp_path / "world")))
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    monkeypatch.setattr(WD, "_lane_pin_box_local_surface", lambda *a: None)
+    store: list[str] = []
+    bodies: list[dict] = []
+    monkeypatch.setattr(pf, "open_goal_exists", lambda sig, *a: sig in store)
+
+    def runner(argv, **kw):
+        body = json.loads(kw["input"])
+        store.append(body["origin_signal"])
+        bodies.append(body)
+        return types.SimpleNamespace(returncode=0, stdout='{"id": "g-new"}', stderr="")
+    monkeypatch.setattr(WD.subprocess, "run", runner)
+    return store, bodies
+
+
+def test_two_boxes_reading_one_carrier_file_one_goal_between_them(monkeypatch, tmp_path):
+    store, bodies = _two_box_store(monkeypatch, tmp_path)
+    outs = []
+    for box in ("cc-test", "zc-other"):
+        monkeypatch.setattr(WD, "_box_id", lambda b=box: b)
+        outs.append(WD.GitDriftProbe(_Ctx(tmp_path))._file_drift_goal(dict(_FLEET_PAYLOAD)))
+    assert [o.get("filed") for o in outs] == [True, False]
+    assert outs[1]["dedup"] is True
+    assert store == [_FLEET_SIGNAL] and len(bodies) == 1
+
+
+def test_a_fleet_goal_names_the_carrier_and_carries_no_box_pin(monkeypatch, tmp_path):
+    _, bodies = _two_box_store(monkeypatch, tmp_path)
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    WD.GitDriftProbe(_Ctx(tmp_path))._file_drift_goal(dict(_FLEET_PAYLOAD))
+    body = bodies[0]
+    assert body["origin_signal"] == _FLEET_SIGNAL
+    assert body["intended_agent"] == "alpha", "the carrier's own agent, not the filing box's"
+    assert "verification" not in body and "work_surface" not in body
+    assert body["title"].startswith("Investigate: fleet-wide worker carrier ref alpha/s1")
+    assert "FLEET-SCOPED" in body["description"] and "BOX-LOCAL" not in body["description"]
+
+
+def test_a_box_local_breach_still_files_one_goal_per_box(monkeypatch, tmp_path):
+    """POSITIVE CONTROL: ahead is box-local, so two boxes still file two goals."""
+    store, bodies = _two_box_store(monkeypatch, tmp_path)
+    for box in ("cc-test", "zc-other"):
+        monkeypatch.setattr(WD, "_box_id", lambda b=box: b)
+        out = WD.GitDriftProbe(_Ctx(tmp_path))._file_drift_goal(dict(_PAYLOAD))
+        assert out["filed"] is True
+    assert store == ["investigate:git-drift-detected-testagent-on-cc-test",
+                     "investigate:git-drift-detected-testagent-on-zc-other"]
+
+
+def test_the_payload_marks_a_carrier_only_breach_and_names_the_deepest_carrier(
+        monkeypatch, tmp_path):
+    p, filed = _graded_probe(monkeypatch, tmp_path, carrier_max=150)
+    monkeypatch.setattr(p, "_carrier_depths", lambda root: {
+        "skipped": False, "reason": None, "max_unconsumed": 150,
+        "refs": [{"ref": "refs/workers/a/s0", "sid": "s0", "agent": "a", "unconsumed": 10},
+                 {"ref": "refs/workers/alpha/s1", "sid": "s1", "agent": "alpha",
+                  "unconsumed": 150}]})
+    assert len(p.check()) == 1
+    assert (filed[0]["carrier_only"], filed[0]["carrier_sid"], filed[0]["carrier_agent"]
+            ) == (True, "s1", "alpha")
+
+
+def test_a_carrier_breach_beside_a_box_local_one_stays_on_the_box_lease(monkeypatch, tmp_path):
+    p, filed = _graded_probe(monkeypatch, tmp_path, ahead=60, carrier_max=150)
+    assert len(p.check()) == 1
+    assert filed[0]["carrier_only"] is False and filed[0]["carrier_sid"] is None
+    assert len(filed[0]["breaches"]) == 2
+
+
+def test_the_other_boxes_do_not_repost_an_already_open_fleet_goal(monkeypatch, tmp_path):
+    p, _ = _graded_probe(monkeypatch, tmp_path, carrier_max=150)
+    posts: list[dict] = []
+    monkeypatch.setattr(p, "_post_board_alert", lambda payload, goal: posts.append(payload) or {})
+    monkeypatch.setattr(p, "_file_drift_goal", lambda payload: {
+        "filed": False, "dedup": True, "goal_id": None, "error": "open goal exists (dedup)"})
+    assert len(p.check()) == 1
+    assert posts == [], "the box that filed it already announced the carrier"
+
+
+def test_a_dedup_on_a_box_local_breach_still_posts(monkeypatch, tmp_path):
+    """POSITIVE CONTROL for the skip above: a box-local breach posts as before."""
+    p, _ = _graded_probe(monkeypatch, tmp_path, ahead=60)
+    posts: list[dict] = []
+    monkeypatch.setattr(p, "_post_board_alert", lambda payload, goal: posts.append(payload) or {})
+    monkeypatch.setattr(p, "_file_drift_goal", lambda payload: {
+        "filed": False, "dedup": True, "goal_id": None, "error": "dedup"})
+    assert len(p.check()) == 1 and len(posts) == 1
+
+
+def test_the_findings_post_names_the_box(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    sent: list[str] = []
+
+    def runner(argv, **kw):
+        sent.append(kw["input"])
+        return types.SimpleNamespace(returncode=0, stdout="msg-1", stderr="")
+    monkeypatch.setattr(WD.subprocess, "run", runner)
+    out = WD.GitDriftProbe(_Ctx(tmp_path))._post_board_alert(
+        dict(_PAYLOAD, carrier_max_unconsumed=None, branch="main"), {"goal_id": "g-1"})
+    assert out["posted"] is True
+    assert "testagent's box [cc-test] breached" in sent[0], sent[0]
+
+
+def test_the_probe_retires_a_fleet_lease_once_the_carrier_is_under_the_clear_mark(
+        monkeypatch, tmp_path):
+    """The REAL close path over a stored fleet goal: found by its exact key via the
+    sid this box remembered, while a goal under an unrelated or another box's signal
+    in the same store is left alone."""
+    world = tmp_path / "world"
+    world.mkdir()
+    goals = [{"id": "g-fleet", "status": "pending", "origin_signal": _FLEET_SIGNAL},
+             {"id": "g-other", "status": "pending", "origin_signal": "investigate:something-else"},
+             {"id": "g-otherbox", "status": "pending",
+              "origin_signal": "investigate:git-drift-detected-testagent-on-zc-other"}]
+    (world / "aspirations.jsonl").write_text(
+        json.dumps({"id": "asp-115", "goals": goals}) + "\n", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "_paths", types.SimpleNamespace(WORLD_DIR=str(world)))
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    calls: list[list] = []
+    monkeypatch.setattr(WD.subprocess, "run", lambda argv, **kw: (
+        calls.append(argv), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1])
+    p = WD.GitDriftProbe(_Ctx(tmp_path))
+    p.fleet_sid = "s1"
+    out = p._close_drift_goal()
+    assert out["closed"] == ["g-fleet"], out
+    assert {c[2] for c in calls} == {"g-fleet"}
+
+
+def test_a_box_that_never_met_the_fleet_lease_leaves_it_alone(monkeypatch, tmp_path):
+    """POSITIVE CONTROL for the close above: with no remembered sid the same store
+    yields nothing to close, so a box with only a box lease cannot retire a fleet
+    goal it knows nothing about."""
+    world = tmp_path / "world"
+    world.mkdir()
+    (world / "aspirations.jsonl").write_text(json.dumps({"id": "asp-115", "goals": [
+        {"id": "g-fleet", "status": "pending", "origin_signal": _FLEET_SIGNAL}]}) + "\n",
+        encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "_paths", types.SimpleNamespace(WORLD_DIR=str(world)))
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    monkeypatch.setattr(WD.subprocess, "run", lambda *a, **k: pytest.fail("nothing to close"))
+    out = WD.GitDriftProbe(_Ctx(tmp_path))._close_drift_goal()
+    assert out == {"attempted": False, "detail": None}
+
+
+def test_the_probe_remembers_the_fleet_sid_it_filed_against_and_forgets_it_on_clear(
+        monkeypatch, tmp_path):
+    p, _ = _graded_probe(monkeypatch, tmp_path, carrier_max=150)
+    monkeypatch.setattr(p, "_post_board_alert", lambda payload, goal: {})
+    assert len(p.check()) == 1 and p.fleet_sid == "s1"
+    q = WD.GitDriftProbe(_Ctx(tmp_path))
+    q.from_dict(p.to_dict())
+    assert q.fleet_sid == "s1", "survives a tick-mode restart"
+    for junk in (None, "", 3):
+        q.from_dict({"fleet_sid": junk})
+        assert q.fleet_sid is None
+    monkeypatch.setattr(p, "_carrier_depths", lambda root: {
+        "skipped": False, "reason": None, "max_unconsumed": 0, "refs": []})
+    monkeypatch.setattr(p, "_close_drift_goal", lambda: {"attempted": False, "detail": None})
+    p.check()
+    assert p.fleet_sid is None

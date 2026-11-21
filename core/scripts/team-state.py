@@ -47,7 +47,9 @@ from _team_state import (
     route_field,
     row_path,
     rows_dir,
+    RowWriteWouldDropData,
     stamp_row_metadata,
+    whole_row_dropped_paths,
     _entry_ts,
 )
 
@@ -138,13 +140,17 @@ def cmd_update(args):
                 return row
             before = copy.deepcopy(row)
             if subpath == "":
-                # Whole-row set (e.g. consolidate's session-end snapshot).
+                # Whole-row set: it may add and change fields, never delete a
+                # stored one (whole_row_dropped_paths says why).
                 # append/remove make no sense against a whole row.
                 if args.operation != "set":
                     sys.exit("team-state: agent_status.<name> whole-row "
                              "supports only --operation set")
                 if not isinstance(parsed, dict):
                     sys.exit("team-state: whole-row value must be a JSON object")
+                dropped = whole_row_dropped_paths(row, parsed)
+                if dropped:
+                    sys.exit(f"team-state: {RowWriteWouldDropData(dropped)}")
                 row = dict(parsed)
             elif args.operation == "set":
                 _set_nested(row, subpath, parsed)

@@ -1553,6 +1553,20 @@ def write(ctx) -> "Response":  # type: ignore[name-defined]
                 if key not in nodes:
                     return Response.error(404, "node_not_found",
                                           f"node not found: {key}")
+                # : an empty or whitespace-only summary is refused
+                # unless the caller says allow_empty. A failed command
+                # substitution upstream ("$(cat missing-file)") otherwise blanked
+                # a 3,559-char summary at rc 0. Presence was checked above, not
+                # content; this is the content half, for the summary field.
+                if (field == "summary" and not req.get("allow_empty")
+                        and (not isinstance(req["value"], str)
+                             or not req["value"].strip())):
+                    return Response.error(
+                        400, "empty_value",
+                        f"REFUSING set {key}.summary: the value is empty or "
+                        f"whitespace-only, which would blank the node's "
+                        f"summary; nothing was written. Pass allow_empty to "
+                        f"blank it on purpose. See g-115-11631.")
                 # : WIRE-INTEGRITY CHECK, and it runs BEFORE the write
                 # on purpose. guard-3150 forbids write-then-verify on a
                 # structured file — once short bytes are on disk they are, on an

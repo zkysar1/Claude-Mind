@@ -662,6 +662,7 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             # veto_stall fence behind it.
             _WN_RAIL="skill"
             _WN_IN=""
+            _WN_DELTA=""
             if [ -n "$PY" ]; then
                 _WN_IN="$(printf '%s' "$STDIN_JSON" | $PY -c "import sys,json
 d = json.load(sys.stdin)
@@ -678,6 +679,11 @@ print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/
                     _WN_PREV="$(sed -n 's/^iterations=\([0-9][0-9]*\)$/\1/p' "$_WN_STATE" 2>/dev/null | head -n 1)"
                     [ -n "$_WN_PREV" ] || _WN_PREV="unreadable"
                 fi
+                #  step 0: the model calls since the previous BLOCK, for the row below.
+                case "$_WN_PREV" in
+                    ''|unreadable) ;;
+                    *) _WN_DELTA=$((_WN_ITER - _WN_PREV)) ;;
+                esac
                 if [ "$_WN_STOP" = "completed" ]; then
                     case "$_WN_PREV" in
                         unreadable) ;;
@@ -696,8 +702,8 @@ print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/
                 fi
                 unset _WN_STATE _WN_PREV
             fi
-            echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=worker-net sid=$HOOK_SID agent=$HOOK_AGENT rail=$_WN_RAIL" >> "$LOG" 2>/dev/null || true
-            unset _BODY_WM _CLOSE_SENTINEL
+            echo "$(date +%Y-%m-%dT%H:%M:%S) BLOCK gate=worker-net sid=$HOOK_SID agent=$HOOK_AGENT rail=$_WN_RAIL stop=${_WN_STOP:--} delta=${_WN_DELTA:--}" >> "$LOG" 2>/dev/null || true
+            unset _BODY_WM _CLOSE_SENTINEL _WN_DELTA
             # Worker loop-exhaustion fence (). Called AFTER the append
             # above so the streak counts the turn-end being decided, the order
             # both reducer call sites keep. FENCE_ROLE=worker writes NO stop

@@ -899,3 +899,69 @@ def test_the_correction_conventions_are_documented_where_agents_read_them():
     doc = (_SCRIPTS.parent / "config" / "conventions" / "board.md").read_text(encoding="utf-8")
     for token in sorted(nca.CORRECTION_TAGS) + [nca.CORRECTION_TYPE, nca.AFFECTS_PREFIX]:
         assert token in doc, "board.md no longer documents %r" % token
+
+
+# -- : a repaired clobber reads RESOLVED, an unrepaired one stays loud -------
+
+def _live(note, gid=GID, field="progress_note"):
+    return json.dumps({"id": "asp-1", "goals": [{"id": gid, field: note}]})
+
+
+def _main_with_live(monkeypatch, capsys, tmp_path, live_note, as_json=True):
+    """_run_main over a note that is replaced wholesale at write 1, with the LIVE
+    store reading `live_note` for the goal (None = unreadable live store)."""
+    _board(tmp_path, monkeypatch, _post(_at(-30, base=_W1), author="alpha", tags=(GID, "complete"),
+                                         typ="complete"))
+    monkeypatch.setattr(nca, "_live_content",
+                        lambda target: None if live_note is None else _live(live_note))
+    return _run_main(monkeypatch, capsys, _REPLACE, as_json=as_json)
+
+
+def test_a_restored_note_moves_the_row_to_resolved_and_rc_to_zero(tmp_path, monkeypatch, capsys):
+    """Outcomes 1-3: write 1 destroyed "first note"; the live note carries it again
+    (inside a longer one). The row is reported RESOLVED, not CLOBBERED, and rc is 0."""
+    rep, rc = _main_with_live(monkeypatch, capsys, tmp_path,
+                              "head\nfirst note\nplus everything written since")
+    row = [r for r in rep["rows"] if r["snapshot"] == "2026-09-22T00-00-01"][0]
+    assert row["verdict"] == "RESOLVED", row
+    assert rep["clobbered"] == 0 and rep["resolved"] == 1 and rc == 0
+    assert row["live_chars"] == len("head\nfirst note\nplus everything written since")
+
+
+def test_an_unrepaired_clobber_stays_loud_beside_the_resolver(tmp_path, monkeypatch, capsys):
+    """Positive control: the live note does NOT carry the destroyed text, so the audit
+    has not simply been disarmed."""
+    rep, rc = _main_with_live(monkeypatch, capsys, tmp_path, "a corrected note, nothing of the first")
+    row = [r for r in rep["rows"] if r["snapshot"] == "2026-09-22T00-00-01"][0]
+    assert row["verdict"] == "CLOBBERED", row
+    assert rep["clobbered"] == 1 and rep["resolved"] == 0 and rc == 1
+
+
+def test_an_unreadable_live_store_is_no_evidence_and_stays_clobbered(tmp_path, monkeypatch, capsys):
+    rep, rc = _main_with_live(monkeypatch, capsys, tmp_path, None)
+    assert rep["clobbered"] == 1 and rep["resolved"] == 0 and rc == 1
+
+
+def test_resolved_text_output_does_not_trip_the_lane_selector(tmp_path, monkeypatch, capsys):
+    """The precheck lane selects on CLOBBERED=[1-9] and rc 1; a resolved row matches neither."""
+    out, rc = _main_with_live(monkeypatch, capsys, tmp_path, "first note, kept", as_json=False)
+    assert rc == 0 and not re.search(r"CLOBBERED=[1-9]", out), out
+    assert "resolved=1" in out and "RESOLVED" in out
+
+
+def test_resolved_matches_in_order_lines_and_refuses_partial_or_reworded_recovery():
+    pre = "line one\nline two\nline three"
+    assert nca._resolved(pre, "x\nline one\ny\nline two\nline three\nz")  # in order, insertions around
+    assert nca._resolved(pre, "line three\nline two\nline one") is None   # out of order
+    assert nca._resolved(pre, "line one\nline three") is None             # a line is gone
+    assert nca._resolved("one long line, edited since", "one long line, edited later") is None
+    assert nca._resolved(pre, None) is None and nca._resolved("", "anything") is None
+
+
+def test_every_row_reports_direction_and_delta_beside_the_verdict(tmp_path, monkeypatch, capsys):
+    """Extra acceptance: a rewrite that GREW the field is distinguishable from one that
+    lost content, whatever the verdict."""
+    rep, _ = _main_with_live(monkeypatch, capsys, tmp_path, "nothing of it")
+    row = [r for r in rep["rows"] if r["snapshot"] == "2026-09-22T00-00-01"][0]
+    assert row["direction"] == "grew" and row["delta_chars"] == row["post_chars"] - row["pre_chars"] > 0
+    assert nca._direction(10, 4) == ("shrank", -6) and nca._direction(5, 5) == ("same", 0)

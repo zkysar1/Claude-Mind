@@ -93,14 +93,17 @@ def main(argv=None) -> int:
                     help="Justification for overriding a matched capability "
                          "(echoed to stderr).")
     ap.add_argument("--caller-context", default="create-blocker",
-                    choices=["create-blocker", "defer"],
+                    choices=["create-blocker", "defer", "recheck", "audit"],
                     help=("Which enforcement path is invoking the gate. Only "
                           "affects which bypass flag the human-readable "
                           "`reason` recommends: --override-agent-match at "
                           "CREATE_BLOCKER time, --force-defer on the defer "
                           "path (the two are NOT interchangeable — g-115-2814). "
                           "Defaults to create-blocker so existing callers are "
-                          "byte-identical (g-115-3405)."))
+                          "byte-identical (g-115-3405). recheck and audit "
+                          "(g-115-11690) label the two after-the-fact re-score "
+                          "sweeps so their ledger rows are not read as real "
+                          "CREATE_BLOCKER refusals; they behave as create-blocker."))
     ap.add_argument("--evidence",
                     help=("JSON array of evidence entries approving agent-routing "
                           "of a [user]-tagged goal. Each entry: "

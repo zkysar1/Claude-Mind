@@ -49,9 +49,12 @@ from pathlib import Path
 # is killed by timeout but Python child survives (Windows doesn't propagate SIGTERM
 # from bash to Python subprocesses).
 # MUST be daemon=True so normal exit isn't blocked waiting for the timer.
-_timer = threading.Timer(10, lambda: os._exit(0))
-_timer.daemon = True
-_timer.start()
+# Armed only when run as a script: an in-process import (a test, the daemon) must not start a
+# 10 s bomb that os._exit(0)s the importer with no traceback ().
+if __name__ == "__main__":
+    _timer = threading.Timer(10, lambda: os._exit(0))
+    _timer.daemon = True
+    _timer.start()
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")

@@ -14,6 +14,7 @@ user-invocable: false
 minimum_mode: autonomous
 companion_scripts:
   - core/scripts/worker_execute.py
+  - core/scripts/worker-cycle-preamble.sh
   - core/scripts/worker_reducer_liveness.py
   - core/scripts/goal-selector.sh
   - core/scripts/aspirations-claim.sh
@@ -48,38 +49,32 @@ call it.
 
 ```
 # Rationale (WHY each phase is shaped as it is): core/config/rationale/worker-loop-phase-notes.md
-# Phase -0-stop: USER STOP STANDS DOWN — FIRST, before role, closure and the park orbit (g-115-9461).
-Bash: test -n "$MIND_SID" && test -f "agents/$MIND_AGENT/sessions/$MIND_SID/stop-requested" && echo "user-stop" || echo "no-stop-or-unreadable:sid=${MIND_SID:-EMPTY}"
-IF `user-stop`: END THE TURN on a Bash echo naming the file read. Do NOT re-arm
-  the net, do NOT poll, do NOT SELECT, do NOT run a work unit. stop-hook.sh:387
-  ALLOWs it (gate=worker-net-stop-requested-session), so it is not trapped.
-IF `no-stop-or-unreadable`: continue below — but `sid=EMPTY` means the predicate
-  COULD NOT EVALUATE, not that no stop exists (guard-6178). Continuing is still
-  right (CLOSED-SET: an unrecognised state resolves toward RUNNING).
-
-# Phase -0: confirm this Body is a worker, not the reducer — AND still OPEN.
-# No forked WM file (sessions/<unitKey>/working-memory.yaml) = the reducer/observer:
-# do NOT run this loop. Role alone is not enough: a closed Body that runs another
-# unit LOSES that work, and only the manifest's body_state tells open from closed.
-Bash: grep "^body_state:" "agents/$MIND_AGENT/sessions/$MIND_SID/body-manifest.yaml"
-IF the value is in the CLOSED SET — 'closed-pending-merge' / 'merged' /
-  'closed-stale': this Body already CLOSED. Do NOT run a work unit, do NOT
-  re-arm the net; end the turn with a Bash echo naming the body_state read.
-IF the value is 'parked': this Body is RESUMABLE and did NOT close (g-306-291).
-  Do NOT end the turn here. FIRST ask if the full re-poll is DUE:
-  Bash: py -3 core/scripts/body-manifest.py park-due --sid "$MIND_SID" --agent "$MIND_AGENT"
-  rc=1 (not due; last stdout line = seconds left): a `park-waiter:` line above it
-  is the waiter's start command: run it first (run_in_background, timeout 7200000).
-  Then re-arm ScheduleWakeup(<the
-  Phase 0.5 park prompt>, delaySeconds=min(remaining,3600), noop=false, reason="park re-poll") and END the turn on
-  a Bash echo — no preamble, no poll, no SELECT. rc=0 (due, or any error — fail
-  toward polling): skip the closure exit, continue through the preamble: Phase
-  0.5 re-polls the reducer and SELECT decides — a claim RESUMES (Phase 2), no
-  goal re-parks (Phase 1).
-  TEST THE CLOSED SET, NEVER 'not active': `parked` is non-active and alive. Any
-  state this gate does not recognise resolves toward RUNNING.
-IF the manifest is MISSING while the fork WM exists: treat as OPEN (never
-  invent a close from an absent record) and continue.
+# THE PREAMBLE: Phases -0-stop, -0, -0.4, -0.3, -0.25, -0.2, -0.15 and 0.5 in ONE call. Each runs as its
+# own script, in that order, under its own fail-open contract, and the script keeps each one's output.
+# Never run them one by one and never skip one: this script is their one list (rb-8106, guard-1867).
+# Phase -0's role half stays yours. No forked WM file (sessions/<unitKey>/working-memory.yaml) = the
+# reducer/observer: do NOT run this loop.
+Bash: bash core/scripts/worker-cycle-preamble.sh
+Its LAST line is the directive, PREAMBLE_NEXT=<label>. Follow it as written:
+IF the last line carries escalation=yes: FIRST
+    Read: core/config/conventions/worker-loop-rare-branches.md   # run its "Merge escalation" section
+IF END_TURN: a user stop, or this Body already CLOSED. End the turn on a Bash echo naming what it
+  read. Do NOT re-arm the net, poll, SELECT or run a work unit.
+IF PARK_WAIT: parked, and the re-poll is not due. Do what the line says; it ends the turn. No SELECT.
+IF PARK: the reducer is gone. A PARK is a WIND-DOWN AND NOT A CLOSE (g-306-291):
+    Read: core/config/conventions/worker-loop-rare-branches.md   # run its THE PARK SEQUENCE
+  RETURN: it ENDS THE TURN on its wakeup (an expired park takes Phase 1's close instead).
+IF MANUAL: the script stopped early.
+    Read: core/config/conventions/worker-loop-rare-branches.md   # run its "The preamble by hand" section
+IF SELECT: Phase -0.5 below, then Phase 1.
+# Its Phase -0.3 pull MOVES HEAD, so it VOIDS any full-suite run still executing: A SUITE MUST FINISH
+# INSIDE THE UNIT THAT LAUNCHED IT. Read the product-pull lines it echoes: a checkout on a feature
+# branch is not fixed by that pull, so confirm a negative about that repo against its default branch.
+# Its watchdog line is box-level only: NEVER read it as stall detection.
+# Rationale (WHY park rather than close, the terminal shapes): core/config/rationale/worker-park.md
+# THE PARK PROMPT: "Parked worker Body: re-enter /worker-loop at Phase -0 (manifest: parked =
+#   RESUMABLE), re-run the Phase 0.5 poll; SELECT on rc 0 (a claim resumes); rc 1 re-parks."
+# NEVER-PROMOTE: no directive yields "become the reducer".
 
 # Phase -0.5 — LIGHT PRIME (g-306-211). The RECENCY half runs on EVERY re-entry, BEFORE the
 # sentinel test: moving these two calls below it re-creates the bypass they remove. Both are
@@ -88,69 +83,20 @@ Bash: bash core/scripts/reasoning-bank-read.sh --recent   # rb recency window �
 Bash: bash core/scripts/guardrail-manifest.sh   # whole-corpus id manifest (100% coverage, no rule text), EVERY re-entry; expand via --id/--category before acting (guard-1421)
 # IDENTITY half — once per SESSION; the guard is a sentinel in the per-session dir.
 Bash: test -f "agents/$MIND_AGENT/sessions/$MIND_SID/light-prime-done" && echo "light-prime: identity half already done this session"
-IF the sentinel EXISTS: skip to Phase -0.4 (the recency slice above ALREADY RAN).
+IF the sentinel EXISTS: skip to Phase 1 (the recency slice above ALREADY RAN).
 ELSE (first pass this session):
     Read: agents/$MIND_AGENT/self.md          # identity + Decision Authority
     Bash: bash core/scripts/world-cat.sh program.md   # The Program — shared purpose
     Bash: touch "agents/$MIND_AGENT/sessions/$MIND_SID/light-prime-done"
 # Fail-open: if any read errors, note it out loud and continue. Never let the prime stop the cycle.
 
-# Phase -0.4 — LIVENESS TICK (g-306-227). Top of EVERY cycle, before the poll and any claim: the
-# reducer's stranded-claim sweep pops a claim whose Body shows no heartbeat.
-Bash: bash core/scripts/heartbeat-tick.sh
-# EXPECT rc=2 ON A WORKER AND DO NOT TREAT IT AS FAILURE: it refuses the agent-wide work AFTER
-# writing both per-Body heartbeats, which is the point of the call. Never branch on this rc.
-
-# Phase -0.3 — PULL LATEST FRAMEWORK (g-306-233). TOP of the cycle, before any claim. --no-push is
-# deliberate: pushing the shared tree stays the reducer's job. No commit step first: it self-heals.
-# THIS MOVES HEAD, so it VOIDS any full-suite run still executing: A SUITE MUST FINISH INSIDE THE
-# UNIT THAT LAUNCHED IT. --no-push suppresses the PUSH, never the merge.
-Bash: bash core/scripts/iteration-push.sh --no-push
-# Fail-soft by contract (exits 0, logs loudly): never branch on this rc. BRANCH ON ITS STDOUT for
-# the ESCALATION directives:
-IF stdout contains "— ESCALATION REQUIRED (g-":
-    Read: core/config/conventions/worker-loop-rare-branches.md   # run its "Merge escalation" section
-
-# Phase -0.25 — PULL LATEST PRODUCT REPOS (g-306-370).
-Bash: py -3 core/scripts/product-repo-freshness.py --pull
-# Fail-open: never branch on this rc. rc=2 `unrecognized arguments: --pull` = this box predates the
-# flag: say so in one line and continue; do NOT hand-roll a substitute pull.
-# READ THE OFF-DEFAULT LINES: a checkout on a feature branch is not fixed by this pull, so confirm
-# any negative about such a repo's contents against its default branch before asserting it.
-
-# Phase -0.2 — WATCHDOG TICK (g-306-240). Box-level probes only: NEVER read agent-watchdog.py --tick
-# as stall detection. This Body's own stall is watched by the reducer from the Phase -0.4 heartbeat.
-Bash: py -3 core/scripts/agent-watchdog.py --tick
-# Fail-open, advisory only. Never branch on this rc.
-
-# Phase -0.15 — GATE-FIRINGS SPOOL FLUSH (g-306-432). Self-throttling, so call it EVERY cycle and
-# never hand-roll a cadence. Fail-open; never branch on the rc. VERIFY IN THE SPOOL, never in the
-# shared firings store: an unmoved destination mtime is not evidence (guard-4040).
-Bash: bash core/scripts/gate-firings-flush.sh
-Bash: bash core/scripts/trigger-firings-flush.sh
-
-# Phase 0.5 — REDUCER-LIVENESS POLL (g-306-125). Top of EVERY select cycle, before any claim: work
-# claimed under a dead reducer is never merged and the goals are held from the fleet.
-Bash: py -3 core/scripts/worker_reducer_liveness.py
-# rc 0 = CONTINUE to SELECT — even when this Body is PARKED. The poll does NOT resume it; a CLAIM
-#   does (Phase 2; guard-4184). A restart seen while parked returns rc 0 on the spot.
-# rc 1 = PARK, which is a WIND-DOWN AND NOT A CLOSE (g-306-291).
-# Rationale (WHY park rather than close, the terminal shapes): core/config/rationale/worker-park.md
-IF rc 1: Read: core/config/conventions/worker-loop-rare-branches.md   # run its THE PARK SEQUENCE
-  RETURN: it ENDS THE TURN on its wakeup (an expired park takes Phase 1's close instead).
-# THE PARK PROMPT: "Parked worker Body: re-enter /worker-loop at Phase -0 (manifest: parked =
-#   RESUMABLE), re-run the Phase 0.5 poll; SELECT on rc 0 (a claim resumes); rc 1 re-parks."
-# NEVER-PROMOTE: no rc yields "become the reducer".
-
-# Phase 1 — SELECT (reducer's scorer, g-375-06; one-call walk, g-375-53)
-Bash: py -3 core/scripts/worker_execute.py select-walk --top 10
-Pick the first unclaimed row you can take (none? --top 40); drop any in a
-partner's in_flight OR in_flight_bodies — a WORKER is in the LATTER ONLY (g-306-276).
-# The walk has already filtered on ROLE and SKILL and stamped each kept row's `verdict`:
-#   eligible -> a real judgment was made. Proceed to CLAIM.
-#   undetermined -> THE BRIDGE DECLINED TO JUDGE (skill-less goal, or a skill
-#     the table does not map). NOT a pass: the call is YOURS (g-115-6523), and
-#     you make it UNDER THE CLAIM at Phase 2.9: claim now, read nothing first.
+# Phase 1 — SELECT + CLAIM in ONE call (reducer's scorer, g-375-06; claim-top, g-375-213)
+Bash: py -3 core/scripts/worker_execute.py claim-top --top 10    # foreground, timeout 600000
+It runs `worker_execute.py select-walk`, then Phase 2 on the kept rows in rank order. LAST line:
+  CLAIMED <id>: the record above it is your claim -> Phase 2.9.  HELD <ids>: work that unit.
+  NO-CLAIM the walk kept no row: IF no goal below. Any other NO-CLAIM names its reason: follow it.
+# Kept rows: eligible (judged) or undetermined: THE BRIDGE DECLINED TO JUDGE (skill-less goal,
+#   or a skill the table does not map). NOT a pass: the call is YOURS (g-115-6523), at Phase 2.9.
 # The refusal list lives in LIFECYCLE_DISPOSITIONS, never here.
 # Rationale: core/config/rationale/worker-role-gate.md
 # To hear one row's reason, re-ask it. ALL FLAGS BEFORE THE SKILL ARG (argparse
@@ -179,9 +125,9 @@ IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
   (The reducer generates work, not the worker. Do NOT file here: see "May a
    worker file a goal?" below.)
 
-# Phase 2 — CLAIM + START, one write (<source> = the queue SELECT printed)
+# Phase 2 — CLAIM + START, one write (claim-top runs it; by hand only to retry one row)
 Bash: aspirations-claim.sh <goal-id> <agent> --source <source> --start
-IF claim conflict or goal_id_collision: abort this goal, loop to SELECT.
+IF claim conflict or goal_id_collision: run claim-top again.
 SUCCESS = the full goal record with `executed_by_sid` == YOUR `$MIND_SID`
   (`executed_by` is the agent name every Body shares — it never means another
   Body holds the goal). A refusal is a JSON `error`. Never execute a goal this
@@ -208,12 +154,14 @@ THEN JUDGE THE ROLE from this record, no second read (g-375-110; WHY:
   loop-phase encoding over YOUR OWN unmerged experience: work that ENCODES to
   tree/reasoning-bank/guardrails, RESOLVES a hypothesis, drains a capture
   lane, consumes worker refs, pushes main, or writes the agent-wide
-  working-memory.yaml is REDUCER-ONLY. Release it unstarted, check it reads
-  pending, and claim the NEXT row of the same walk:
+  working-memory.yaml is REDUCER-ONLY. But a write whose target the goal's
+  `verification.outcomes` NAMES is its deliverable, not encoding (g-115-5582): a
+  FIELD test, never your call. Per write:
+  Bash: py -3 core/scripts/worker_execute.py deliverable-write --goal <goal-id> --target <path>
+  `deliverable` (rc 0): write it. Else skip that ONE write; if the goal has no other
+  work, release it unstarted, check it is pending, claim the NEXT row of the same walk:
   Bash: aspirations-release.sh <goal-id> --source <source> --reason "<why>" --reason-kind role
-  SKILL_LIFECYCLE_STAGE is the remedy for a NAMED skill only. The line:
-  loop-phase encoding (forbidden) vs goal-directed artifact creation from
-  content supplied in the goal (`/tree` is pinned for that reason).
+  SKILL_LIFECYCLE_STAGE covers NAMED skills only (`/tree` pinned).
 # Rationale: core/config/rationale/worker-claim-outcome-note-read.md
 # Phase 2.95 — UNIT CLAIM (g-306-322). A goal whose own text says one unit per pass is NON-TERMINAL:
 # each Body claims it, does ONE unit, and RELEASES.
@@ -239,8 +187,8 @@ Bash: py -3 core/scripts/goal-store-resolve.py --goal <goal-id> --source <source
 #   again and refuses a proven double close.
 # Rationale (WHY): core/config/conventions/aspirations.md § "The age of a hold is not a condition"
 
-# CAPTURE LANES: the worker RECORDS; the reducer RUNS the handlers at generalize-down. Do NOT create
-# the rb/guardrail/tree artifact here: a worker that encodes is an Nth reducer. goal_id is REQUIRED
+# CAPTURE LANES (3.5-3.66): the worker RECORDS; the reducer RUNS the handlers at generalize-down, so no
+# lane creates the rb/guardrail/tree/journal artifact (a goal-named write is Phase 2.9's). goal_id is REQUIRED
 # on every entry (body-merge unions by CONTENT HASH). Entries route to the Body WM, never agent-wide.
 # Rationale (WHY four capture lanes, measured): core/config/rationale/worker-capture-lanes.md
 #
@@ -260,7 +208,7 @@ FOR EACH spark-worthy observation from this work unit (usually 0 or 1, rarely >2
 # Phase 3.6 — EXPERIENCE CAPTURE (g-306-199): the execution NARRATIVE. NOT CONDITIONAL: EVERY
 # executed goal, routine ones included. You MAY also write the experience .md for THIS goal:
 # experience-add.sh takes a worker write SCOPED to a goal this Body holds, rc=3 otherwise; OFF the
-# claim-holding box it returns no_claim: relay, never retry. Tree/rb/guardrail/journal stay reducer-only.
+# claim-holding box it returns no_claim: relay, never retry.
 Bash: echo '{"goal_id":"<goal-id>","category":"<goal.category>","execution_summary":"<2-3 sentences: what was done and what it produced>","outcome_class":"<deep|routine>","key_decisions":["<decision + why, one per entry>"],"surprise_level":<0-10>,"verbatim_anchors":["<exact error codes / paths / hashes / commit shas — the strings a future reader would grep for>"]}' | bash core/scripts/wm-append.sh exp_capture
 # verbatim_anchors matters most: exact strings die with the session that saw them.
 
@@ -271,8 +219,7 @@ IF it did: Read: core/config/conventions/worker-loop-rare-branches.md   # run it
 # Phase 3.66 — ENCODING CAPTURE (g-306-202): a FACT about THE WORLD (3.5 is a lesson about how to
 # work). "The producer's count is not the consumer's enumeration" is a spark. "InboxWatch counts one
 # bucket, so agentInboxCount under-reports by 41" is an encoding. One unit may yield one, both or
-# neither. Do NOT write the tree node here and do not reach for /tree: tree encoding is
-# reducer-only-by-design; /tree's worker pin covers content supplied IN THE GOAL only.
+# neither.
 FOR EACH tree-worthy domain fact this unit established (usually 0):
     Bash: echo '{"goal_id":"<goal-id>","category":"<goal.category>","fact":"<what is now known to be TRUE about the world, stated so a reader who was not here can act on it>","evidence":"<the measurement that establishes it — command, output, count, or path>","suggested_node":"<tree path if you know one, else null — NON-binding, the reducer decides placement>","supersedes":"<node/claim this corrects, or null>"}' | bash core/scripts/wm-append.sh encoding_capture
 

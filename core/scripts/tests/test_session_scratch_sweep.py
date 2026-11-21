@@ -582,6 +582,65 @@ def test_dirty_git_checkout_is_archived_even_when_uncited(tmp_path, monkeypatch,
     assert verdicts(capsys.readouterr().out) == {"archive-then-delete": 1}
 
 
+def _refs(repo):
+    """Every ref's object name: the list main() reads from the primary checkout."""
+    return subprocess.run(["git", "-C", str(repo), "for-each-ref", "--format=%(objectname)"],
+                          check=True, capture_output=True, text=True).stdout.split()
+
+
+def _release_tag_clone(primary, remote, dest):
+    """Give `primary` a release tag on a commit no branch holds, push the tag to `remote` and clone `remote`
+    into `dest`: a clone fetches tags, and no remote-tracking ref holds that commit (rb-101776)."""
+    _git(primary, "checkout", "-q", "-b", "release")
+    (primary / "f").write_text("release")
+    _git(primary, "commit", "-q", "-am", "the release commit")
+    _git(primary, "tag", "-a", "-m", "release", "v1")
+    _git(primary, "checkout", "-q", "main")
+    _git(primary, "branch", "-q", "-D", "release")
+    _git(primary, "push", "-q", "origin", "v1")
+    _git(dest.parent, "clone", "-q", str(remote), str(dest))
+    return dest
+
+
+def test_git_risk_reads_a_fetched_release_tag_the_primary_holds_as_clean(tmp_path):
+    primary = _pushed_clone(tmp_path, "primary")
+    clone = _release_tag_clone(primary, tmp_path / "primary-remote.git", tmp_path / "clone")
+    assert SW.git_risk(str(clone)) == "unpushed-commits"            # the tag's commit is on no remote-tracking ref
+    assert SW.git_risk(str(clone), held=_refs(primary)) is None    # the primary holds it: the move loses nothing
+    absent = "0123456789abcdef0123456789abcdef01234567"            # git refuses a missing object outright
+    assert SW.git_risk(str(clone), held=[absent] + _refs(primary)) is None
+    assert SW.git_risk(str(clone), held=[absent]) == "unpushed-commits"
+
+
+def test_git_risk_still_reads_a_commit_only_a_local_tag_holds(tmp_path):
+    primary = _pushed_clone(tmp_path, "primary")
+    clone = _release_tag_clone(primary, tmp_path / "primary-remote.git", tmp_path / "clone")
+    _git(clone, "checkout", "-q", "--detach")
+    (clone / "f").write_text("local")
+    _git(clone, "commit", "-q", "-am", "tagged here and nowhere else")
+    _git(clone, "tag", "local-only")
+    _git(clone, "checkout", "-q", "main")                           # only the local tag holds that commit now
+    assert SW.git_risk(str(clone), held=_refs(primary)) == "unpushed-commits"
+
+
+def test_main_deletes_a_clean_clone_whose_tag_the_primary_checkout_holds(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)                                             # PROJECT_ROOT is env.root: make it the primary
+    remote = tmp_path / "proj-remote.git"
+    remote.mkdir()
+    _git(remote, "init", "-q", "--bare", "-b", "main")
+    _git(env.root, "init", "-q", "-b", "main")
+    (env.root / "f").write_text("1")
+    _git(env.root, "add", "f")
+    _git(env.root, "commit", "-q", "-m", "one")
+    _git(env.root, "remote", "add", "origin", str(remote))
+    _git(env.root, "push", "-q", "origin", "main")
+    d = env.entry("co", {"a.txt": "a"})
+    _release_tag_clone(env.root, remote, d / "repo")
+    set_age(d, 20)
+    assert env.run(monkeypatch) == 0
+    assert verdicts(capsys.readouterr().out) == {"delete": 1}       # not archive-then-delete
+
+
 # -- destination checks -------------------------------------------------------
 
 def test_dest_check_refusals(tmp_path):

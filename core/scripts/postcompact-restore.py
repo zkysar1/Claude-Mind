@@ -162,7 +162,8 @@ def _goal_live_status(goal_id, source):
     """Resolve an anchored goal's LIVE status. Returns a dict; NEVER raises.
 
     Keys: `status` (str|None), `checked` (bool), `ambiguous` (bool), `note`,
-    `defer_reason` (str|None).
+    `defer_reason` (str|None), and the record's own `last_modified` and
+    `claimed_by_sid` (str|None), which the held-progress check reads.
 
     `checked` is the load-bearing field, and it is why this returns a dict
     rather than a bare status string. "I read the queue and the goal is live"
@@ -190,7 +191,7 @@ def _goal_live_status(goal_id, source):
     so shelling out is the fragile path here, not the robust one.
     """
     result = {"status": None, "checked": False, "ambiguous": False, "note": "",
-              "defer_reason": None}
+              "defer_reason": None, "last_modified": None, "claimed_by_sid": None}
     if not goal_id or goal_id == "?":
         result["note"] = "no goal_id on the checkpoint"
         return result
@@ -248,6 +249,8 @@ def _goal_live_status(goal_id, source):
     # incident's release-then-skip half was terminal and already caught.
     if primary_goal:
         result["defer_reason"] = (primary_goal.get("defer_reason") or "").strip() or None
+        result["last_modified"] = primary_goal.get("last_modified")
+        result["claimed_by_sid"] = primary_goal.get("claimed_by_sid")
     if world_status and agent_status:
         result["ambiguous"] = True
         result["note"] = (f"id exists in BOTH queues "
@@ -500,6 +503,45 @@ def _format_iteration_ckpt_block(iter_ckpt, reselect="/aspirations precheck + se
 WORKER_RESELECT = "worker-loop's Phase 1 SELECT"
 
 
+def _held_progress_lines(iter_ckpt, sid):
+    """Log this compaction for the held-goal progress check, and while its trial is on,
+    warn when the in-flight goal's record has stood still through compaction after
+    compaction (held_progress.py has the measurement and the thresholds). The record is
+    read from the local queue, as the anchor check reads it; the hand-back itself is
+    worker_execute.py's, after a fresh read from the store. Never raises: a hook that
+    throws takes out the whole restore.
+    """
+    try:
+        import held_progress
+        now = held_progress.now_iso()
+        held_progress.record_compaction(BODY_DIR, now)
+        if not (agent_state_dir(AGENT_DIR.name) / held_progress.TRIAL_FILENAME).exists():
+            return []
+        goal_id = (iter_ckpt or {}).get("goal_id")
+        source = (iter_ckpt or {}).get("source") or "world"
+        if not goal_id:
+            return []
+        live = _goal_live_status(goal_id, source)
+        if not (live["checked"] and live["status"] == "in-progress"
+                and live["claimed_by_sid"] == sid):
+            return []
+        since = live["last_modified"]
+        n = held_progress.compactions_since(BODY_DIR, since)
+        hours = held_progress.hours_since(since, now)
+        word = held_progress.verdict(n, hours)
+        if word == "ok":
+            return []
+        out = [held_progress.warning(goal_id, source, n, hours, since)]
+        if word == "handback":
+            out.append("Your next call, before resuming it: py -3 core/scripts/worker_execute.py "
+                       "claim-top --top 10 (foreground, timeout 600000). It hands this goal back "
+                       "and gives you your next unit.")
+        return out + [""]
+    except Exception as e:
+        log(f"held-progress check skipped: {e}")
+        return []
+
+
 def _worker_banner(iter_ckpt):
     """The post-compaction banner for a worker Body (). Returns its lines.
 
@@ -613,6 +655,7 @@ def _worker_banner(iter_ckpt):
     else:
         if iter_ckpt is not None:
             lines.extend(_format_iteration_ckpt_block(iter_ckpt, reselect=WORKER_RESELECT))
+        lines.extend(_held_progress_lines(iter_ckpt, sid))
         lines.extend([
             "ACTION: continue the worker loop. If worker-loop's instructions are no",
             "longer in your context, load them with Skill(worker-loop). Never",

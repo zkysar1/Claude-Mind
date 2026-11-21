@@ -81,8 +81,18 @@
 daemon_env_key_is_credential() {
     # By suffix: this seed-shipped file must not carry a deployment's own
     # credential variable name (the domain-leak scan blocklists it).
+    # : widened by SUFFIX/PREFIX, not by name, so the next key of the
+    # same shape is covered without an edit. The need list that licenses each
+    # shape (mind_api/src has 0 references to any name it matches; every script
+    # that reads one loads it from .env.local itself) is on that goal's
+    # progress_note, marker u1-needlist-20261120. NOT widened to a bare
+    # *KEY*/*TOKEN* glob: that hits EFS_SSH_KEY_PATH, the harness flags and
+    # OWNCLOUD_OBJECT_CACHE_TOKEN (already in the storage scrub set), and the
+    # ambient AWS_* names stay out until a clean-environment run shows the
+    # cloud SDK needs none of them (guard-4571).
     case "$1" in
-        *_OPERATOR_KEY) return 0 ;;
+        *_OPERATOR_KEY|*_API_KEY|*_ADMIN_KEY|*_CONTRIBUTE_KEY|*_PASSWORD) return 0 ;;
+        COLD_SNAPSHOT_AWS_*) return 0 ;;
     esac
     return 1
 }

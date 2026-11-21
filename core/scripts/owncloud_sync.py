@@ -1572,6 +1572,105 @@ def _archive_preimage(local_bytes: bytes, local_md5: str) -> Path:
     return blob
 
 
+# --- the last-reconciled snapshot: a tree node's merge BASE () -----
+# A both-diverged tree node reconciles three-way when it can: merge_sections
+# already honors a base and was handed an empty one, because the (bytes, bytes)
+# handler contract carries none and `.history` never held the bytes a base is.
+# `.history` snapshots at overwrite seams, AFTER the divergence, and holds OURS.
+# This keeps the one thing a base is: the exact bytes the manifest baseline md5
+# names, written when that baseline is stamped. One blob per path, in a
+# machine-local directory outside every synced root (nothing syncs, pulls or
+# drains it), named by content, so it is bounded by the number of nodes and not
+# by their history. Readers verify the bytes against the md5 that names them, so
+# a stale, torn or missing blob costs a fallback to the base-less union and can
+# never be a wrong base. Why a per-box base is admissible, and the lanes that
+# never use one: governed-store-write-classes.md, "The base, re-examined".
+_MERGE_BASE_DIRNAME = "owncloud-merge-base"
+# Snapshots ONE sweep takes for nodes whose baseline predates this feature or
+# was stamped by a process that did not capture. The tree is a few thousand
+# nodes, so the cold start takes a few sweeps and no sweep stalls on it.
+_MERGE_BASE_BACKFILL_CAP = 200
+
+
+def _merge_base_dir(rel: str) -> Path:
+    """The directory holding the snapshot of manifest key `rel`: one per path,
+    named by the digest of the key, so no path character reaches the filesystem."""
+    return (_runtime_dir() / _MERGE_BASE_DIRNAME
+            / hashlib.sha1(rel.encode("utf-8")).hexdigest())
+
+
+def _merge_base_capture(rel: str, body: bytes) -> bool:
+    """Keep `body` as THE last-reconciled snapshot of `rel`. True when a blob was
+    written, False when an intact one was already there.
+
+    Named `<md5>.base` by the md5 the manifest baseline holds, so resolving
+    needs no index. Writing one drops the path's other snapshots. Callers run it
+    where the baseline is stamped, under the manifest lock when they hold one, so
+    two writers of one path do not interleave; without that, the worst case is a
+    missing blob, which resolves as no base."""
+    md5 = hashlib.md5(body).hexdigest()
+    d = _merge_base_dir(rel)
+    blob = d / f"{md5}.base"
+    try:
+        if hashlib.md5(long_path(blob).read_bytes()).hexdigest() == md5:
+            return False
+    except OSError:
+        pass
+    from owncloud_backend import _atomic_write_local
+    _atomic_write_local(blob, body)
+    try:
+        for other in long_path(d).iterdir():
+            if other.suffix == ".base" and other.name != blob.name:
+                try:
+                    other.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return True
+
+
+def _merge_base_resolve(rel: str, baseline_md5: str):
+    """The bytes of `rel` that hash to `baseline_md5`, or None.
+
+    None unless the snapshot is PROVEN: no blob, an unreadable one, or one whose
+    bytes do not hash to the md5 that names it all read as no base, and the
+    caller then runs the base-less union. It never guesses."""
+    try:
+        data = long_path(_merge_base_dir(rel) / f"{baseline_md5}.base").read_bytes()
+    except OSError:
+        return None
+    return data if hashlib.md5(data).hexdigest() == baseline_md5 else None
+
+
+def _merge_base_backfill(full_path, rel_key: str, md5, stats: dict) -> None:
+    """Sweep catch-up: keep the bytes of `rel_key` as its snapshot when a
+    base-taking store's baseline `md5` has none. The backend captures when it
+    stamps; this covers what predates that, and a stamp made by a process that
+    did not. Needs the file to still hash to `md5` (it moved on otherwise, and
+    the next stamp captures it), and takes at most _MERGE_BASE_BACKFILL_CAP per
+    sweep. Fail-open: a failure counts and the node keeps the base-less union."""
+    if md5 is None or not rel_key.endswith(".md"):
+        return
+    try:
+        from owncloud_backend import _coordination_merge_handler
+        if not getattr(_coordination_merge_handler(full_path), "takes_base", False):
+            return
+        if long_path(_merge_base_dir(rel_key) / f"{md5}.base").exists():
+            return
+        if stats.get("merge_base_captured", 0) >= _MERGE_BASE_BACKFILL_CAP:
+            stats["merge_base_deferred"] = stats.get("merge_base_deferred", 0) + 1
+            return
+        data = long_path(full_path).read_bytes()
+        if hashlib.md5(data).hexdigest() != md5:
+            return
+        if _merge_base_capture(rel_key, data):
+            stats["merge_base_captured"] = stats.get("merge_base_captured", 0) + 1
+    except Exception as e:  # noqa: BLE001 — a missed snapshot is a fallback, never a failed sweep
+        stats["merge_base_errors"] = stats.get("merge_base_errors", 0) + 1
+        stats["last_merge_base_error"] = f"{type(e).__name__}: {e}"[:200]
+
+
 def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str,
                             store_etag, stats: dict, dry_run: bool):
     """Adopt the store's bytes for a both-diverged mirror that holds a version
@@ -2943,6 +3042,8 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_g
                 if (not full and use_manifest and mtime_ns is not None
                         and base_mtime == mtime_ns):
                     stats["skipped_unchanged"] += 1
+                    if not dry_run:  # : a node whose baseline has no snapshot yet
+                        _merge_base_backfill(full_path, rel_key, base_md5, stats)
                     continue
                 stale_pulled_before = stats.get("stale_pulled", 0)
                 adopted_before = stats.get("version_adopted", 0)
@@ -2966,6 +3067,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_g
                         except OSError:
                             pass
                     new_manifest[rel_key] = {"mtime": mtime_ns, "md5": new_md5}
+                    _merge_base_backfill(full_path, rel_key, new_md5, stats)  # 
     # : publish THIS session's OWN body-heartbeat carrier even when the
     # H4a owned-prune above dropped its agent dir.
     #

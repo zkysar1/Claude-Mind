@@ -144,27 +144,40 @@ class _Harness:
     shapes, field mapping) uncovered by the very file that exists to pin it.
     """
 
-    def __init__(self, wm_blockers, goals, gate_matches=True):
+    def __init__(self, wm_blockers, goals, gate_matches=True, memo_file=None):
         self.wm_blockers = wm_blockers
         self.goals = goals
         self.gate_matches = gate_matches
         self.written = None
         self.goals_filed = []
+        self.gate_calls = 0
+        # The goal-sourced re-score memo () lives in the agent's state dir.
+        # Pin it to a temp file so no test writes the real agent's memo; a test that
+        # needs the memo to persist across two runs passes the same memo_file twice.
+        if memo_file is None:
+            import tempfile
+            memo_file = Path(tempfile.mkdtemp(prefix="recheck-memo-")) / "memo.json"
+        self.memo_file = Path(memo_file)
         self._saved = {}
         self._saved_rt = None
 
-    def __enter__(self):
-        for name in ("_wm_read_blockers", "_wm_set_blockers", "_run_gate",
-                     "_add_investigate_goal"):
-            self._saved[name] = getattr(M, name)
-        M._wm_read_blockers = lambda: self.wm_blockers
-        M._wm_set_blockers = self._capture_write
-        M._run_gate = lambda reason, intended: {
+    def _gate(self, reason, intended):
+        self.gate_calls += 1
+        return {
             "match_count": 10 if self.gate_matches else 0,
             "would_block": self.gate_matches,
             "matches": ([{"skill": "deploy-service", "matched_keyword": "deploy"}]
                         if self.gate_matches else []),
         }
+
+    def __enter__(self):
+        for name in ("_wm_read_blockers", "_wm_set_blockers", "_run_gate",
+                     "_add_investigate_goal", "_memo_path"):
+            self._saved[name] = getattr(M, name)
+        M._wm_read_blockers = lambda: self.wm_blockers
+        M._wm_set_blockers = self._capture_write
+        M._memo_path = lambda: self.memo_file
+        M._run_gate = self._gate
         M._add_investigate_goal = self._capture_goal
         self._saved_rt = M._rt.aspirations_read
         M._rt.aspirations_read = self._fake_read
@@ -194,7 +207,7 @@ class _Harness:
         return "g-TEST-0001"
 
 
-def _run_capturing(wm_blockers, goals, gate_matches=True):
+def _run_capturing(wm_blockers, goals, gate_matches=True, memo_file=None):
     """Drive the PRODUCTION entry point and parse the report it prints.
 
     `--apply` is what Phase 0.5b.0.5 passes unconditionally; the dry-run path is
@@ -203,7 +216,7 @@ def _run_capturing(wm_blockers, goals, gate_matches=True):
     import io
     import contextlib
     buf = io.StringIO()
-    with _Harness(wm_blockers, goals, gate_matches) as h:
+    with _Harness(wm_blockers, goals, gate_matches, memo_file) as h:
         with contextlib.redirect_stdout(buf):
             M.main(["--apply", "--max-age-hours", "1"])
     h.report = json.loads(buf.getvalue())
@@ -307,6 +320,104 @@ def test_goal_sourced_blocker_is_not_cleared_even_when_gate_matches():
         "a goal-sourced finding must name its goal, or a reader cannot act on it"
     )
     assert "report-only" in detail["action"]
+
+
+# ── D. : an unchanged goal-sourced blocker is not re-scored ───────
+
+def test_unchanged_goal_sourced_blocker_is_scored_once_across_two_runs(tmp_path):
+    """Two consecutive runs over the SAME aged goal-sourced blocker call the gate once.
+
+    Before the memo each run wrote the same capability-gate row (ZDS: 1,276 rows
+    for one goal in 14 days). The second run must say WHY it skipped
+    (`unchanged_since_report`) and the tally must still close.
+    """
+    memo = tmp_path / "memo.json"
+    first = _run_capturing([], [live_goal_with_blocker_ref()], memo_file=memo)
+    second = _run_capturing([], [live_goal_with_blocker_ref()], memo_file=memo)
+    assert first.gate_calls == 1, "precondition: the first run must score the blocker"
+    assert second.gate_calls == 0, (
+        f"REGRESSION: the second run called the gate {second.gate_calls}x for an "
+        "unchanged goal-sourced blocker (g-115-11690)")
+    r = second.report
+    assert r["skipped"]["unchanged_since_report"] == 1
+    assert r["rechecked"] == 0
+    assert sum(r["skipped"].values()) + r["rechecked"] == r["total_blockers"]
+
+
+def test_changed_goal_sourced_blocker_text_is_rescored(tmp_path):
+    """A memo keyed to content must re-score when the scored text moves."""
+    memo = tmp_path / "memo.json"
+    # Same goal id and same external id throughout: ONLY the scored `why` text moves,
+    # so a pass here cannot come from a memo-key miss.
+    before = live_goal_with_blocker_ref()
+    before["blocker_ref"]["why"] = "waiting on the first condition"
+    _run_capturing([], [before], memo_file=memo)
+    changed = live_goal_with_blocker_ref()
+    changed["blocker_ref"]["why"] = "waiting on a different condition"
+    h = _run_capturing([], [changed], memo_file=memo)
+    assert h.gate_calls == 1, (
+        "a goal-sourced blocker whose scored text changed was skipped as unchanged")
+
+
+def test_changed_participants_are_rescored(tmp_path):
+    """Routing the goal to a different set of participants changes what the gate is asked."""
+    memo = tmp_path / "memo.json"
+    _run_capturing([], [live_goal_with_blocker_ref()], memo_file=memo)
+    moved = live_goal_with_blocker_ref()
+    moved["participants"] = ["user"]
+    h = _run_capturing([], [moved], memo_file=memo)
+    assert h.gate_calls == 1, "a participants change was skipped as unchanged"
+
+
+def test_changed_registry_fingerprint_rescores(tmp_path, monkeypatch):
+    """The gate's own registry moving (a skill added, a convention edited) re-scores."""
+    memo = tmp_path / "memo.json"
+    _run_capturing([], [live_goal_with_blocker_ref()], memo_file=memo)
+    monkeypatch.setattr(M, "_registry_fingerprint", lambda: "a-different-registry")
+    h = _run_capturing([], [live_goal_with_blocker_ref()], memo_file=memo)
+    assert h.gate_calls == 1
+
+
+def test_unreadable_registry_fingerprint_never_freezes_a_verdict(tmp_path, monkeypatch):
+    """A fingerprint that cannot be read must fall back to re-scoring, not to a stale skip."""
+    memo = tmp_path / "memo.json"
+    def unreadable(self):
+        raise OSError("unreadable")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_bytes", unreadable)
+        a = _run_capturing([], [live_goal_with_blocker_ref()], memo_file=memo)
+        b = _run_capturing([], [live_goal_with_blocker_ref()], memo_file=memo)
+    assert a.gate_calls == 1 and b.gate_calls == 1, (
+        "an unreadable registry fingerprint froze a goal-sourced verdict")
+
+
+def test_wm_sourced_blockers_are_never_memoized(tmp_path):
+    """WM blockers clear on a match, so they do not repeat; the memo must not touch them."""
+    wm = {"blocker_id": "b-wm-1", "type": "infrastructure",
+          "reason": "need the user to deploy the service",
+          "participants": ["user"], "detected_at": "2026-07-01T12:27:00"}
+    memo = tmp_path / "memo.json"
+    # gate_matches=False: a MATCH clears the WM blocker (and mutates the dict), which
+    # would end the second run at "already_resolved" before the gate and prove nothing.
+    a = _run_capturing([wm], [], gate_matches=False, memo_file=memo)
+    b = _run_capturing([wm], [], gate_matches=False, memo_file=memo)
+    assert a.gate_calls == 1 and b.gate_calls == 1
+    assert not memo.exists(), "a WM-sourced blocker wrote a memo entry"
+
+
+def test_recheck_passes_its_own_caller_context_to_the_gate(monkeypatch):
+    """The gate row must say a re-score wrote it, not a real CREATE_BLOCKER refusal."""
+    seen = []
+
+    def fake_py(args, input_text=None):
+        seen.append(list(args))
+        return 0, "{}", ""
+
+    monkeypatch.setattr(M, "_py", fake_py)
+    M._run_gate("some failure text", "user")
+    argv = seen[0]
+    assert argv[argv.index("--caller-context") + 1] == "recheck"
 
 
 # ── the report explains its own zero ────────────────────────────────────────

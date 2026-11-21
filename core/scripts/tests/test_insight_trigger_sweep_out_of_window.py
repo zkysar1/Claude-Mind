@@ -90,6 +90,11 @@ def board(monkeypatch, tmp_path: Path):
 
     monkeypatch.setattr(its, "BOARD_DIR", board_dir)
     monkeypatch.setattr(its, "WORLD_ASPS", asp_jsonl)
+    # guard-7706 / : main() takes SWEEP_LOCK, a module-level path in the LIVE world.
+    # Pin it into tmp so a run neither writes the shared mutex nor waits on a real sweep, and assert
+    # the pin took (a removed pin leaves the live path, which fails this).
+    monkeypatch.setattr(its, "SWEEP_LOCK", tmp_path / "insight-trigger-sweep.lock")
+    assert its.SWEEP_LOCK.is_relative_to(tmp_path), f"SWEEP_LOCK not under tmp: {its.SWEEP_LOCK}"
     monkeypatch.setattr(its, "_agents_root", lambda: agents_dir)
     monkeypatch.setattr(its, "ENV_REGISTRY_DIR", tmp_path / "no-environments")
     monkeypatch.setattr(its, "_self_env", lambda: "test-env")

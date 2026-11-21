@@ -130,6 +130,9 @@ def main() -> int:
     try:
         agent_dir = _seed_paths_conf(PROJECT_ROOT, world_dir, meta_dir)
         env = os.environ.copy()
+        # .claude/settings.json sets BOARD_SEGMENTED_CHANNELS=coordination fleet-wide;
+        # this test reads the unsegmented <channel>.jsonl, so pin that store explicitly.
+        env.pop("BOARD_SEGMENTED_CHANNELS", None)
         env["MIND_AGENT"] = agent_dir.name
         env["MIND_WORLD"] = world_dir.as_posix()
         env["MIND_META"] = meta_dir.as_posix()

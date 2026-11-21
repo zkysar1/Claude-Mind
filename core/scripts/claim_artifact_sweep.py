@@ -272,6 +272,10 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
     add_text_surface("framework_rules", PROJECT_ROOT / ".claude" / "rules", ["*.md"])
     add_text_surface("skills", PROJECT_ROOT / ".claude" / "skills", ["*/SKILL.md"])
     add_text_surface("framework_scripts", PROJECT_ROOT / "core" / "scripts", ["*.py", "*.sh"])
+    # : the daemon source (endpoints, world handlers, their tests) is a
+    # surface none of the above reads; a stale claim in a daemon comment was
+    # found by hand scan only. Missing root reads UNREADABLE like every text surface.
+    add_text_surface("mind_api", PROJECT_ROOT / "mind_api", ["src/**/*.py", "tests/**/*.py"])
 
     add_jsonl_surface("reasoning_bank", WORLD_DIR / "reasoning-bank.jsonl",
                       ["title", "content", "when_to_use", "failure_lesson"])

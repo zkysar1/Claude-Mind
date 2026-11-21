@@ -151,7 +151,12 @@ def mix(goals, window_hours, now):
         else:
             if g.get("status") != "completed":
                 continue
-            stamp = g.get("completed_date")
+            # completed_date is DATE-ONLY on most records and parses to midnight,
+            # so a window starting after midnight dropped every close of that
+            # day (: 127 closes at 23:36, 46 at 00:36). Prefer the
+            # full completed_at timestamp; the date stays the fallback only
+            # where it is absent (guard-3690, rb-12518).
+            stamp = g.get("completed_at") or g.get("completed_date")
         ts = _parse_ts(stamp)
         if ts is None:
             # COUNTED, never silently dropped. Measured 2026-08-31:

@@ -90,6 +90,12 @@ LANES
      this box, and this project's harness scratchpads). A count files ONE
      deduped Investigate, in shadow too. scratch_leak_window_hours (default 24;
      0 turns it off).
+  M  future-clock scan (future-clock-scan.py): the bound agent's execution diary
+     and the grooming ledger's evidence notes written in the last
+     future_clock_window_hours (default 24; 0 turns it off) are scanned for a
+     clock time typed shortly after the row's own timestamp. A flag files ONE
+     deduped Investigate carrying the rows, in shadow too, because filing deletes
+     nothing; the record's lane_m block carries rows scanned and flagged per feed.
 
 One JSONL record per EXECUTED tick → core/logs/housekeeping-<agent>.jsonl
 (not-due ticks write nothing). Self-gating via
@@ -164,6 +170,7 @@ ORIGIN_SIGNAL = "investigate:housekeeping-tick"
 SKIP_STREAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-skip-streak"
 MIND_SEED_STALE_ORIGIN_SIGNAL = "investigate:housekeeping-tick-mind-seed-stale"
 SCRATCH_LEAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-scratch-leak"
+FUTURE_CLOCK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-future-clock"
 # The string-valued keys a lane uses to say it did NOT do its work, and why.
 SKIP_REASON_KEYS = ("skipped", "sessions_skipped")
 DEDUP_HOURS = 48
@@ -210,6 +217,10 @@ DEFAULTS = {
     # Lane L. Files written to a retired scratch home within this many hours
     # count as a leak. 0 disables.
     "scratch_leak_window_hours": 24,
+    # Lane M. Diary rows and grooming-ledger notes written within this many hours are scanned for a
+    # clock time typed shortly after the row's own timestamp. A flag files ONE deduped Investigate.
+    # 0 disables.
+    "future_clock_window_hours": 24,
 }
 
 
@@ -1308,6 +1319,89 @@ def run_lane_l(cfg: dict, scratchpad_root: str | None, agents_root_fn=None,
     return out
 
 
+# ── Lane M: future-clock scan of the bound agent's execution diary (report-only) ──
+
+def _diary_rows_via_wrapper() -> list:
+    """The bound agent's diary through its own wrapper, never the raw file ()."""
+    from _runtime_bash import bash_cmd                      # guard-580
+    cp = subprocess.run(bash_cmd(str(SCRIPT_DIR / "execution-diary.sh"), "read",
+                                 "--limit", "200000", "--json"),
+                        capture_output=True, text=True, timeout=120)
+    if cp.returncode != 0:
+        raise RuntimeError("execution-diary.sh read rc=%d: %s" % (cp.returncode, cp.stderr[-120:]))
+    data = json.loads(cp.stdout)
+    return [r for r in data if isinstance(r, dict)]
+
+
+def _ledger_rows_via_wrapper(since: str) -> list:
+    """The grooming ledger's evidence notes since `since`, through its own wrapper, never the raw file
+    (g-115-15432). Only `evidence.note` is typed when the row is written: outcome_note and progress_note
+    are copied from goal records written earlier, so a clock time in them says nothing about the row's
+    timestamp. A page the wrapper cut short is an error, not a clean window."""
+    from _runtime_bash import bash_cmd                      # guard-580
+    cp = subprocess.run(bash_cmd(str(SCRIPT_DIR / "groom-ledger.sh"), "--since", since, "--limit", "200000"),
+                        capture_output=True, text=True, timeout=120)
+    if cp.returncode != 0:
+        raise RuntimeError("groom-ledger.sh rc=%d: %s" % (cp.returncode, cp.stderr[-120:]))
+    data = json.loads(cp.stdout)
+    if data.get("truncated") is not False:
+        raise RuntimeError("groom-ledger.sh page cut short: %d of %s row(s)"
+                           % (len(data.get("rows") or []), data.get("matched")))
+    return [{"timestamp": r.get("ts"), "content": r["evidence"]["note"], "goal_id": r.get("goal_id")}
+            for r in data["rows"] if isinstance(r.get("evidence"), dict) and r["evidence"].get("note")]
+
+
+def run_lane_m(cfg: dict, rows_fn=None, now=None, ledger_rows_fn=None) -> dict:
+    """Scan the last `future_clock_window_hours` of the bound agent's execution diary and of the grooming
+    ledger's evidence notes for a clock time typed shortly after its own row's timestamp
+    (future-clock-scan.py, g-115-14214). Gives that detective a cadence call site (g-115-15432).
+
+    Not gated by `shadow`: the lane deletes nothing, and do_run files one deduped Investigate on a flag.
+    A flag is a hypothesis (guard-2028): the weeks measured so far flagged only false positives (last
+    night's time cited after midnight, an event on an earlier day cited without its date), so the record
+    carries rows scanned and flagged per feed plus a sample for a reader to classify. A feed that fails
+    names itself in `error` and never reads as clean. Never raises."""
+    window = float(cfg.get("future_clock_window_hours") or 0)
+    if window <= 0:
+        return {"verdict": "disabled"}
+    now = now or _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
+    since = (now - _dt.timedelta(hours=window)).strftime("%Y-%m-%dT%H:%M:%S")
+    injected = {"diary": rows_fn, "groom_ledger": ledger_rows_fn}
+    live = {"diary": _diary_rows_via_wrapper, "groom_ledger": lambda: _ledger_rows_via_wrapper(since)}
+    under_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    feeds = [(name, injected[name] or live[name]) for name in live if injected[name] or not under_pytest]
+    if not feeds:
+        return {"verdict": "skipped-under-pytest"}      # same chokepoint as lanes D-G and L
+    out: dict = {"verdict": "clean", "rows_scanned": 0, "rows_flagged": 0, "sample": [], "feeds": {}}
+    try:
+        import importlib.util as _ilu
+        spec = _ilu.spec_from_file_location("future_clock_scan", SCRIPT_DIR / "future-clock-scan.py")
+        fcs = _ilu.module_from_spec(spec)
+        spec.loader.exec_module(fcs)
+    except Exception as exc:
+        return {"verdict": "error", "skipped": "error", "error": ("scan: " + str(exc))[:200]}
+    errors = []
+    for name, rows_of in feeds:
+        try:
+            total, flagged, hits = fcs.scan_rows(rows_of(), window / 24.0, "timestamp", "content", now=now)
+        except Exception as exc:                        # one feed down must not hide the other
+            out["feeds"][name] = {"error": str(exc)[:200]}
+            errors.append("%s: %s" % (name, str(exc)[:120]))
+            continue
+        out["feeds"][name] = {"rows_scanned": total, "rows_flagged": flagged}
+        out["rows_scanned"] += total
+        out["rows_flagged"] += flagged
+        out["sample"] += [dict(h, feed=name) for h in hits[:3]]
+    if out["rows_flagged"]:
+        out["verdict"] = "flagged"
+    if errors:
+        out["skipped"] = "error"                        # skip_streaks reads `skipped`
+        out["error"] = "; ".join(errors)[:200]
+        if not out["rows_flagged"]:
+            out["verdict"] = "error"
+    return out
+
+
 # ── record + Investigate ────────────────────────────────────────────────────
 
 def _log_path() -> Path:
@@ -1483,8 +1577,9 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
             f"shipped. Triage on {socket.gethostname()}: (1) list the newest files "
             f"in each named dir; (2) find the writer (grep the framework for the "
             f"path shape, check running jobs); (3) route it to temp/scratch/<SID>/ "
-            f"or extend the shared predicate in _path_roots.py. Lane S drains the "
-            f"retired homes after 7 idle days either way."
+            f"or extend the shared predicate in _path_roots.py. Where lane S is "
+            f"armed for the agent it drains the retired homes after 7 idle days "
+            f"either way; on an unarmed box (the fleet default) nothing removes them."
         ),
         "priority": "MEDIUM",
         "participants": ["agent"],
@@ -1493,6 +1588,41 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
         "work_class": "framework",
         "intended_agent": "either",
         "tags": ["housekeeping-tick", "scratch", "leak"],
+    })
+
+
+def file_future_clock_investigate(reason: str, detail: str) -> dict:
+    """ONE deduped Investigate for a lane M flag, on its own origin signal. It files in shadow too:
+    filing deletes nothing, and the goal is what puts the rows in front of a Body (g-115-15432)."""
+    if _recent_investigate_exists(FUTURE_CLOCK_ORIGIN_SIGNAL):
+        return {"filed": False, "suppressed": "recent-or-open-duplicate"}
+    filer = _filer_id()
+    return _add_goal({
+        "title": f"Investigate: a clock time typed shortly after its own row's timestamp ({reason}) — "
+                 f"typed from estimate, or a false positive to classify",
+        "description": (
+            f"housekeeping-tick.py lane M ({filer}) found rows whose text carries a clock time shortly "
+            f"after the row's own timestamp (future-clock-scan.py: more than SLACK_S and at most "
+            f"MAX_AHEAD_S ahead, no deadline word before it). The rows, as the lane saw them:\n{detail}\n\n"
+            f"A flag is a hypothesis, not a finding (guard-2028). Triage: (1) for each row, compare the "
+            f"clock time with the moment the row was written, which is its timestamp: a time typed from "
+            f"estimate instead of `date -u` is a true positive; a time cited from an earlier day without "
+            f"its date, a stated schedule or a copied log time is a false positive; (2) a true positive: "
+            f"name the authoring path that typed it and put the corrected time where a reader of that row "
+            f"will see it; (3) all false positives: close with each class named, and change DEADLINE_WORDS "
+            f"or MAX_AHEAD_S in future-clock-scan.py only against a replay over a week or more of rows, "
+            f"never on the row in hand. "
+            f"The scan reads the filing box's diary and the shared grooming ledger, so the rows are quoted "
+            f"above: a Body on another box cannot read that diary. Closing this goal releases the dedup "
+            f"for the next window."
+        ),
+        "priority": "MEDIUM",
+        "participants": ["agent"],
+        "category": "framework",
+        "origin_signal": FUTURE_CLOCK_ORIGIN_SIGNAL,
+        "work_class": "framework",
+        "intended_agent": "either",
+        "tags": ["housekeeping-tick", "future-clock", "typed-from-estimate"],
     })
 
 
@@ -1638,6 +1768,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         lane_s = run_lane_s(shadow and not armed_here, sweep_cmd=sweep_cmd)
         lane_s["armed_by"] = "box" if armed_here else ("config" if not shadow else None)
     lane_l = run_lane_l(cfg, lane_b.get("root"))
+    lane_m = run_lane_m(cfg)
     verdict = lane_a.get("verdict") or "ok"
     record = {
         "ts": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1654,6 +1785,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_g": lane_g,
         "lane_s": lane_s,
         "lane_l": lane_l,
+        "lane_m": lane_m,
         "duration_s": round(time.time() - started, 2),
     }
     if lane_d.get("verdict") in ("spawn-error", "timeout", "unparseable"):
@@ -1740,6 +1872,21 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     elif lane_l.get("verdict") == "error":
         print(f"[housekeeping-tick] WARN — lane L error={lane_l.get('error')}; "
               f"scratch leaks UNMEASURED this run", file=sys.stderr)
+    # Lane M files in shadow too: filing deletes nothing. The Investigate is the surface a Body reads
+    # and it quotes the rows: the record's lane_m block sits in a per-box log and this run's stderr
+    # is discarded when --tick spawns it.
+    if lane_m.get("verdict") == "flagged":
+        reason = f"{lane_m['rows_flagged']} of {lane_m['rows_scanned']} row(s)"
+        print(f"[housekeeping-tick] lane M: {reason} carry a clock time shortly after their own "
+              f"timestamp; the Investigate carries the sample to classify (guard-2028)", file=sys.stderr)
+        detail = "\n".join(
+            f"- {s['feed']} row {s['ts']}" + (f" ({s['goal_id']})" if s.get("goal_id") else "")
+            + f": {', '.join(s['tokens'])} in \"...{s['context']}...\"" for s in lane_m["sample"])
+        fi = investigate_fn if investigate_fn is not None else file_future_clock_investigate
+        record["investigate_lane_m"] = fi(reason, detail)
+    if lane_m.get("error"):
+        print(f"[housekeeping-tick] WARN — lane M error={lane_m['error']}; "
+              f"future clock times UNMEASURED for a feed this run", file=sys.stderr)
     # Skip streaks (). Files in SHADOW mode too, unlike lanes A and E:
     # shadow gates DELETERS and filing deletes nothing, and a lane that skips
     # every shadow tick leaves the soak with no evidence to arm from. The WARN

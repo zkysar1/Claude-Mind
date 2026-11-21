@@ -54,9 +54,10 @@ MAX_INSTRUCTION_RUNS = 12
 def load_classify_zone():
     """The sensor's own classify_zone, so 'tight' here is whatever the status line calls tight.
 
-    Importing the sensor arms a module-level os._exit(0) timer (it lives milliseconds as a status-line subprocess). A
-    parse of a large transcript outlives it, and the process would die with rc 0 and a partial table. Cancel the timer,
-    and refuse loudly if it is gone, so a rename fails here instead of silently re-arming it (guard-2138).
+    The sensor arms an os._exit(0) timer (it lives milliseconds as a status-line subprocess), but only when run as a
+    script (g-115-4312), so this import arms nothing. A parse of a large transcript outlives such a timer and the
+    process would die with rc 0 and a partial table, so cancel one if a future change arms it at import again
+    (test_loading_the_sensor_leaves_no_live_exit_timer is the tripwire; guard-2138).
     """
     if HERE not in sys.path:
         sys.path.insert(0, HERE)
@@ -64,9 +65,8 @@ def load_classify_zone():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     timer = getattr(mod, "_timer", None)
-    if timer is None:
-        raise RuntimeError("context-budget-status.py no longer arms _timer: re-read its import side effects (guard-2138)")
-    timer.cancel()
+    if timer is not None:
+        timer.cancel()
     zone = mod.classify_zone
     if (zone(0), zone(60), zone(100)) != ("fresh", "normal", "tight"):
         raise RuntimeError("classify_zone no longer maps 0/60/100 to fresh/normal/tight: the zone names moved")

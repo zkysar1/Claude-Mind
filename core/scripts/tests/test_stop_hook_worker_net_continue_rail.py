@@ -88,13 +88,13 @@ def _assert_rail(proc, root):
         assert spelling not in proc.stdout, (
             f"the rail contains {spelling!r}, so Zak-Code would parse it as a skill "
             f"re-entry and deliver the whole body anyway:\n{proc.stdout}")
-    assert _last_worker_net_line(root).endswith(" rail=continue")
+    assert " rail=continue " in _last_worker_net_line(root) + " "
 
 
 def _assert_skill(proc, root):
     assert SKILL_REASON in proc.stdout, f"expected the skill reason:\n{proc.stdout}"
     assert RAIL_MARK not in proc.stdout
-    assert _last_worker_net_line(root).endswith(" rail=skill")
+    assert " rail=skill " in _last_worker_net_line(root) + " "
 
 
 # ── (1) the rail ─────────────────────────────────────────────────────────────
@@ -105,6 +105,16 @@ def test_a_zakcode_text_end_gets_the_continue_rail_and_is_recorded(tmp_path):
     assert _state_path(root).read_text(encoding="utf-8") == "iterations=42\n"
     # the fence still counts it: the line keeps the shape its matcher reads
     assert f" BLOCK gate=worker-net sid={BODY_SID} agent={AGENT} " in _last_worker_net_line(root)
+
+
+def test_the_block_row_carries_the_stop_reason_and_the_call_delta(tmp_path):
+    #  step 0: the row says what ended the turn and how many model calls passed since
+    # the previous BLOCK (None on the first), so a hold or a rail can be explained from the log.
+    _proc, root = _run(tmp_path, _zakcode(42, "completed"), state="iterations=40\n")
+    assert _last_worker_net_line(root).endswith(" stop=completed delta=2")
+    (tmp_path / "first").mkdir()
+    _proc, root = _run(tmp_path / "first", _zakcode(7, "length"))
+    assert _last_worker_net_line(root).endswith(" stop=length delta=-")
 
 
 # ── (2) the bound ────────────────────────────────────────────────────────────

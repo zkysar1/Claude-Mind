@@ -443,16 +443,10 @@ retrieval:
   rehearsal_tau_scale: 5.0            # retrieval_count units per +1 TAU day (linear ramp)
   rehearsal_neutral_below: 5          # below this retrieval_count, TAU stays at base
 
-# M-6: Per-module success-rate tracking.
-# Tracks which retrieval modules (tree categories, supplementary stores) produce
-# helpful results.  Updated by utilization-feedback.py; read by retrieve.py for
-# retrieval-priority and by aspirations-evolve for reconsolidation triggers.
-# Storage: world/module-health.yaml (world-scoped, survives sessions).
-module_health:
-  tree_reconsolidation_threshold: 0.4       # success_rate below this triggers reconsolidation
-  tree_reconsolidation_min_invocations: 50   # minimum invocations before threshold applies
-  supp_reconsolidation_threshold: 0.3        # supplementary store threshold
-  supp_reconsolidation_min_invocations: 100  # supplementary store minimum invocations
+# M-6 per-module success-rate tracking was retired by : nothing read
+# world/module-health.yaml, and utilization-feedback.py no longer writes it. The
+# per-node counters (times_helpful, times_noise, utility_ratio) are the single source.
+# The file stays on disk only because coordination_merge keeps a reconcile for it.
 
 # Scheduled tree debt check (Phase 4 of cognitive-core curation plan).
 # Runs every N goals in the aspirations loop; invokes /tree maintain when

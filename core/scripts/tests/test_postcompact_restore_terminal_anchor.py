@@ -276,8 +276,10 @@ def test_status_probe_never_raises(monkeypatch, tmp_path, bad):
     # parked (observed cc-04, ). The exact-set assertion is kept
     # rather than loosened to a subset — the point of this pin is that every
     # caller can rely on the shape, and a silently-growing dict is how a
-    # consumer ends up reading a key that only sometimes exists.
-    assert set(res) == {"status", "checked", "ambiguous", "note", "defer_reason"}
+    # consumer ends up reading a key that only sometimes exists. `last_modified` and
+    # `claimed_by_sid` joined it for the held-progress check (2026-11-21), always present.
+    assert set(res) == {"status", "checked", "ambiguous", "note", "defer_reason",
+                        "last_modified", "claimed_by_sid"}
 
 
 # --- axis 8: a terminal goal whose close is still OWED is not a stale anchor () ---

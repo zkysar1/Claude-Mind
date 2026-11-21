@@ -199,6 +199,14 @@ _N3_ALLOWED_EXACT = frozenset({
     # arms nothing and a running daemon keeps appending to the legacy file
     # (rb-8458). Non-secret boolean.
     "RETRIEVAL_TRACE_SEGMENTED",
+    # : the designated minter. READ per request in
+    # `endpoints/store.py` (`_minter_verdict`) as the exact literal
+    # `os.environ.get("MIND_API_DESIGNATED_MINTER")`, which the read-loadable pin in
+    # tests/test_owncloud_sync_controls.py scans for (the MIND_API_ family). Its value
+    # is the MACHINE_ID of the ONE box that may mint reasoning-bank and guardrail
+    # ids; unset or blank = no gate. Without this entry the loader would skip it and
+    # the gate could never be armed through .env.local (guard-3485). Non-secret.
+    "MIND_API_DESIGNATED_MINTER",
 })
 
 

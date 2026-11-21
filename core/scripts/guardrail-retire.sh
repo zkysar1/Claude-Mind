@@ -14,6 +14,11 @@
 #   guardrail-retire.sh scan [--scope-category C] [--today YYYY-MM-DD]
 #   guardrail-retire.sh cluster <guard-id>
 #   guardrail-retire.sh apply <guard-id> <keep|refresh|retire|revise> [--force] [--reason R] [--today D]
+#                        [--override-doc-ref "<why the citing line does not mean this record>"]
+#     --override-doc-ref (retire only, ): pass the guard-707 doc-reference hard keep and
+#     record the justification + the citing line(s) in retirement_reason, written BEFORE the status
+#     flip, which is SKIPPED if that write fails. The allowlist and the dormancy gate still apply.
+#     A blank justification is an error.
 #   guardrail-retire.sh restore <guard-id>
 set -euo pipefail
 
@@ -59,14 +64,24 @@ for m in plan.get('mutations', []):
     print('%s\t%s\t%s' % (m['id'], m['field'], m['value']))
 ")"
         exec_rc=0
+        audit_failed=""   # id whose retirement_reason (override audit) write failed ()
         if [ -n "$MUTS" ]; then
             while IFS=$'\t' read -r mid mfield mvalue; do
                 [ -n "$mid" ] || continue
-                if bash "$UPD" "$mid" "$mfield" "$mvalue" >/dev/null 2>&1; then
+                # An override's audit write leads the plan. When it failed, flipping the
+                # status would pass the doc-reference hard keep with no record of why.
+                if [ "$mfield" = "status" ] && [ "$audit_failed" = "$mid" ]; then
+                    echo "  mutate ${mid}.${mfield}=${mvalue} -> SKIPPED (its retirement_reason audit write failed)" >&2
+                    continue
+                fi
+                # </dev/null: a writer that read stdin would swallow the rest of the plan and
+                # the loop would run once and report success (guard-4527).
+                if bash "$UPD" "$mid" "$mfield" "$mvalue" </dev/null >/dev/null 2>&1; then
                     echo "  mutate ${mid}.${mfield}=${mvalue} -> ok"
                 else
                     echo "  mutate ${mid}.${mfield}=${mvalue} -> FAILED" >&2
                     exec_rc=1
+                    if [ "$mfield" = "retirement_reason" ]; then audit_failed="$mid"; fi
                 fi
             done <<< "$MUTS"
         fi

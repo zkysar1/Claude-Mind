@@ -159,13 +159,23 @@ _write_experience_record() {
     local NOW_TS
     NOW_TS="$(date +%Y-%m-%dT%H:%M:%S)"
     local EXP_ID="exp-zak-${TODAY}-${SESSION_ID:0:8}"
+    # : content_path must name a file that exists (validate_record),
+    # so write the narrative .md BEFORE emitting the record.
+    local EXP_MD_REL="agents/$AGENT/experience/$EXP_ID.md"
+    mkdir -p "$PROJECT_ROOT/agents/$AGENT/experience" || return 0
+    printf '# %s\n\nzak-code session (%s): %s messages, %s input / %s output tokens.\nSession: %s, ended %s.\n' \
+        "$EXP_ID" "$AGENT" "$MSG_COUNT" "$IN_TOK" "$OUT_TOK" "$SESSION_ID" "$NOW_TS" \
+        > "$PROJECT_ROOT/$EXP_MD_REL" || return 0
     $PYLAUNCH - "$EXP_ID" "$TODAY" "$SESSION_ID" "$CREATED_AT" "$NOW_TS" \
-             "$MSG_COUNT" "$IN_TOK" "$OUT_TOK" "$CWD" "$AGENT" <<'PYEOF'
+             "$MSG_COUNT" "$IN_TOK" "$OUT_TOK" "$CWD" "$AGENT" "$EXP_MD_REL" <<'PYEOF'
 import json, sys
 a = sys.argv
 record = {
     "id": a[1],
     "type": "chat_session",
+    "category": "chat-session",
+    "content_path": a[11],
+    "created": a[5],
     "date": a[2],
     "summary": (
         f"zak-code session ({a[10]}): {a[6]} messages, "

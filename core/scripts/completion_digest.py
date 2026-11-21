@@ -866,6 +866,52 @@ def _grant_view(data: dict, max_items: int) -> dict:
             "rest": "grant-use.sh report" + (f" --since {since}" if since else "")}
 
 
+def _window_view(data: dict, since: datetime | None, now: datetime):
+    """(requested hours, hours the /day rate divides by, clamp banner) -- resolved ONCE for both renderers.
+
+    g-115-9405: the counted rows come only from the retention-pruned live queue, so when `since`
+    predates what the queue retains, the requested window is NOT covered. The /day denominator is
+    bounded by the span actually covered and the clamp is VISIBLE -- a silent clamp is worse than
+    the original overstatement. g-115-10530: the HTML twin divided by the requested window and
+    showed no banner, so it kept the overstatement silently; both renderers now take this tuple.
+    """
+    win_h = _hours(since, now) if since else None
+    cov = data.get("coverage") or {}
+    if cov.get("clamped") and cov.get("covered_hours"):
+        rate_h = cov["covered_hours"]
+        return win_h, rate_h, (f"DATA COVERS ONLY last {int(rate_h)}h "
+                               f"(from {cov.get('covered_from', '?')[:16]}; live queue retains no "
+                               f"completed_at older than that, archive not read) — rates below use the "
+                               f"COVERED span, not the requested one")
+    return win_h, win_h, ""
+
+
+def _signal_rows(data: dict):
+    """(rows, as_of) for the Product signals section, resolved ONCE for both renderers ().
+
+    `rows` is None when no outcome signal is configured, else the CI, Service and Git lines in
+    that order, read with the key names the live outcome-metrics store carries (sources.ci
+    runs_passed/runs_total, sources.operator, sources.git; top-level updated_at). The HTML twin
+    read computed_at, passed, runs and a `service` source, none of which exist.
+    """
+    outcome = data.get("outcome") or {}
+    src = outcome.get("sources") or {}
+    if not src:
+        return None, None
+    rows = []
+    ci = src.get("ci") or {}
+    if ci:
+        rows.append(f"CI: {ci.get('runs_passed', '?')}/{ci.get('runs_total', '?')} runs passed"
+                    + (f" (pass rate {ci.get('pass_rate')})" if ci.get("pass_rate") is not None else ""))
+    op = src.get("operator") or {}
+    if op:
+        rows.append(f"Service: {'reachable' if op.get('reachable') else 'UNREACHABLE'} ({op.get('status', '?')})")
+    gt = src.get("git") or {}
+    if gt:
+        rows.append(f"Git: product estate {'present' if gt.get('prod_repo_present') else 'absent'} on the reporting box ({gt.get('status', '?')})")
+    return rows, outcome.get("updated_at", "?")
+
+
 def _left_off_line(data: dict) -> str:
     """The one line for goals and questions left off because the owner's reply is filed ().
 
@@ -885,20 +931,10 @@ def _left_off_line(data: dict) -> str:
 
 def render(data: dict, *, agent: str, since: datetime | None, now: datetime, notes: str, max_items: int) -> str:
     L = []
-    win_h = _hours(since, now) if since else None
+    win_h, rate_h, _clamp_banner = _window_view(data, since, now)
     win_label = f"last {int(win_h)}h ({since:%Y-%m-%d %H:%M} → {now:%Y-%m-%d %H:%M} UTC)" if since else "lifetime"
-    # : the counted rows come only from the retention-pruned live queue,
-    # so when `since` predates what the queue retains, the requested window is NOT
-    # covered. Bound the /day denominator by the span actually covered and make the
-    # clamp VISIBLE -- a silent clamp is worse than the original overstatement.
-    _cov = data.get("coverage") or {}
-    rate_h = win_h
-    if _cov.get("clamped") and _cov.get("covered_hours"):
-        rate_h = _cov["covered_hours"]
-        win_label += (f" — DATA COVERS ONLY last {int(rate_h)}h "
-                      f"(from {_cov.get('covered_from', '?')[:16]}; live queue retains no "
-                      f"completed_at older than that, archive not read) — rates below use the "
-                      f"COVERED span, not the requested one")
+    if _clamp_banner:
+        win_label += f" — {_clamp_banner}"
     done, needs, pqs, blocked = data["done"], data["needs"], data["pqs"], data["blocked"]
     deep = sum(1 for d in done if d["deep"])
     quiet = [p["agent"] for p in data["pulse"] if p["age_h"] is not None and p["age_h"] > 6]
@@ -1129,20 +1165,13 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
 
     # ---- outcome + health
     L.append("## Product signals")
-    src = (data["outcome"] or {}).get("sources") or {}
-    if not src:
+    _sig_rows, _sig_as_of = _signal_rows(data)
+    if _sig_rows is None:
         L.append("- no outcome signal configured (outcome-observation hook)")
     else:
-        ci = src.get("ci") or {}
-        if ci:
-            L.append(f"- CI: {ci.get('runs_passed', '?')}/{ci.get('runs_total', '?')} runs passed" + (f" (pass rate {ci.get('pass_rate')})" if ci.get("pass_rate") is not None else ""))
-        op = src.get("operator") or {}
-        if op:
-            L.append(f"- Service: {'reachable' if op.get('reachable') else 'UNREACHABLE'} ({op.get('status', '?')})")
-        gt = src.get("git") or {}
-        if gt:
-            L.append(f"- Git: product estate {'present' if gt.get('prod_repo_present') else 'absent'} on the reporting box ({gt.get('status', '?')})")
-        L.append(f"  (as of {(data['outcome'] or {}).get('updated_at', '?')})")
+        for _row in _sig_rows:
+            L.append(f"- {_row}")
+        L.append(f"  (as of {_sig_as_of})")
     L.append("")
 
     if notes.strip():
@@ -1210,7 +1239,7 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
     done, needs, pqs, blocked = data["done"], data["needs"], data["pqs"], data["blocked"]
     organic = [d for d in done if not d["batch"]]
     n_batch = len(done) - len(organic)
-    win_h = _hours(since, now) if since else None
+    win_h, rate_h, _clamp_banner = _window_view(data, since, now)
     by_agent = {}
     for d in organic:
         k = "unattributed" if d["by"] == "?" else d["by"]
@@ -1231,12 +1260,14 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
                if since and win_h is not None else f'as of {now.strftime("%Y-%m-%d %H:%M")} UTC')
     out.append(f'<div style="padding:20px 22px 14px;border-bottom:2px solid #1e90ff">'
                f'<h1 style="margin:0;font-size:22px;color:#222">Fleet digest — {_e(now.strftime("%Y-%m-%d"))}</h1>'
-               f'<p style="margin:6px 0 0;font-size:12px;color:#888">{_e(win_txt)} · from {_e(agent)}</p></div>')
+               f'<p style="margin:6px 0 0;font-size:12px;color:#888">{_e(win_txt)} · from {_e(agent)}</p>'
+               + (f'<p style="margin:6px 0 0;font-size:12px;color:#b00020">{_e(_clamp_banner)}</p>' if _clamp_banner else "")
+               + '</div>')
     out.append('<div style="padding:18px 22px">')
 
     # ---- TL;DR tiles
     tiles = []
-    rate = f"~{round(len(organic) / (win_h / 24), 1)}/day" if win_h else ""
+    rate = f"~{round(len(organic) / (rate_h / 24), 1)}/day" if rate_h and rate_h > 0 else ""
     tiles.append(_tile("Done", str(len(organic)), f"{sum(1 for d in organic if d['deep'])} deep · {rate}", "#28a745"))
     # Same degraded-read gate as the markdown renderer (zeta F2): never render an
     # unknown question count as a green "+0 open questions" tile.
@@ -1457,17 +1488,8 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
         out.append(_card("Spend" + (f" — {cost['headline']}" if cost.get("headline") else ""), inner or "<p style='margin:0;color:#888'>no figures</p>", "#20c997", "#f3fffb"))
 
     # ---- product signals
-    src = (data["outcome"] or {}).get("sources") or {}
-    sig = []
-    ci = src.get("ci") or {}
-    if ci.get("status") and ci.get("status") != "unavailable":
-        sig.append(f'CI: {ci.get("passed", "?")}/{ci.get("runs", "?")} runs passed (pass rate {ci.get("pass_rate", "?")})')
-    for name in ("service", "git"):
-        row = src.get(name) or {}
-        if row.get("status") and row.get("status") != "unavailable":
-            sig.append(f'{name.title()}: {row.get("status")}' + (f' ({row.get("note")})' if row.get("note") else ""))
+    sig, stamp = _signal_rows(data)
     if sig:
-        stamp = (data["outcome"] or {}).get("computed_at") or ""
         out.append(_card("Product signals", '<ul style="margin:0;padding-left:18px;font-size:13px">' + "".join(f"<li>{_e(x)}</li>" for x in sig) + "</ul>"
                          + (f'<p style="margin:6px 0 0;font-size:11px;color:#999">as of {_e(stamp)}</p>' if stamp else "")))
 

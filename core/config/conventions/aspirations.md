@@ -101,7 +101,16 @@ sequential ids.
   conflict-rate metric (`GET /v1/admin/write-queue`, g-328-28) shows this
   actually occurring, the documented escalation is a remote-lock-table
   atomic-counter allocator (conditional add — fleet-global, monotonic,
-  no scan).
+  no scan). **A git-synced deployment (`STORAGE_BACKEND=local`) has no remote
+  lock table, so that escalation does not exist for it** (measured on a
+  four-body git-synced deployment, 2026-09-29: 51 goals re-id'd by the merge
+  driver in five days, some twice). Until an allocator that also works there
+  ships (a per-body id namespace, or minting from the pushed max plus a body
+  offset), the interim rule is: mint ids from ONE box only. Bodies on other
+  boxes relay what they would file (spark capture or a board post) and let the
+  minting box file it, and a merge that re-ids a record means every id cited
+  before the merge may now name another record, so re-read a cited id by its
+  title before acting on it (g-115-11568).
 - Format ceiling: `_ASP_ID_RE` (and the CLI's `ASP_ID_RE`) accept exactly
   3-digit `asp-NNN`. The mint's `:03d` format grows naturally past 999
   (`asp-1000`), but downstream update paths would reject it — the same
@@ -449,6 +458,7 @@ When `goal-selector.sh` selects a goal, its output includes `"source": "world"` 
   - `recompute_progress` excludes recurring goals from completion counts. Summary shows `+ N recurring` suffix.
   - `recompute_progress` also emits `progress.fan_out_ratio` = `total_goals / initial_goal_count` (2 dp), recomputed on every goal add/update. `initial_goal_count` is the non-recurring goal count stamped once at aspiration creation (daemon `add` endpoint in `mind_api/src/endpoints/aspirations_write.py`; idempotent — never overwritten). `fan_out_ratio` is `null` when `initial_goal_count` is absent (aspiration predates the metric — added 2026-05-15; no inferred backfill of legacy aspirations) or `0` (growth ratio from an empty seed is undefined). Interpretation: ≈1.0 = specced upfront; >1.5 = discovery-heavy / fanned-out (Charlie/Zeta-shaped work). **Dual-mirror invariant:** the `progress` dict shape in `recompute_progress` (`core/scripts/aspirations.py`, whose body is `_goal_census.derive_progress`) and `_recompute_progress` (`mind_api/src/endpoints/aspirations_write.py`) MUST stay identical — changing one without the other desyncs the CLI and daemon write paths. The merge path calls the same `derive_progress` (`coordination_merge._merge_aspiration_record` re-derives `progress` on the merged record, never taking a side's — g-306-532), so there is no third copy.
   - These guards prevent LLM drift from killing recurring goals by archiving their parent aspiration.
+  - **Retiring a recurring GOAL on purpose (g-115-11537):** the recovery net reopens any goal shaped `status=completed`, `recurring=false`, `interval_hours` set, `lastAchievedAt` set (the rb-295 corruption shape), and a goal merge can resurrect cleared keys onto a retired goal, so clearing keys alone is not durable. The durable recipe sets the marker the recovery predicates honour: `aspirations-update-goal.sh --source <world|agent> <goal-id> retired_at "<ISO timestamp>"`, together with `recurring=false` and `status=completed` (or `expired` with an `outcome_note`, guard-1031). A non-empty `retired_at` takes the goal out of `find_shape_recurring_corrupted` (`core/scripts/aspirations.py`) and `_find_shape_recurring_corrupted` (`mind_api/src/endpoints/aspirations_write.py`), both pinned by `core/scripts/tests/test_shape_recurring_retired_marker.py`; an empty or absent marker is still recovered. The merge that resurrects the keys is `g-115-11591`'s, not this note's.
 - **Premature-archival protection (data layer enforced):**
   - `aspirations-complete.sh` **refuses** aspirations where any non-recurring goal is not in a terminal status (`completed`, `skipped`, `expired`, `decomposed`, `superseded`). Exit 1 with BLOCKED message listing unfinished goals. Use `--force` to override, or `aspirations-complete-intent.sh` for the intent-satisfaction pathway.
   - `aspirations-retire.sh` **warns** (stderr) when retiring aspirations with unfinished goals, but does not block — retirement is intentional abandonment.

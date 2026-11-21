@@ -46,13 +46,13 @@ Proves a regression test is not vacuous by mutating the code under test:
   exception as a failure too (verified against real output from both). Read
   `type` as a hint and the message as the evidence; do not infer "an
   assertion fired rather than something threw" from `type` alone.
-  CAVEAT — the XML is not checked for FRESHNESS. Nothing here proves it was
-  written by THIS run, so when the test command never executes (a compile
-  break leaves the previous run's report in place) `red_tests` reports THAT
-  run's failures as if they were this one's. Weigh it accordingly: a named,
-  specific list reads as more trustworthy than the tests>0 boolean it sits
-  beside, and here it is exactly as stale. Tracked in g-115-3499, which owns
-  the freshness fix; this field inherits the hazard rather than adding it.
+  FRESHNESS (g-115-3499): a stamp is taken immediately before the SABOTAGE
+  run and only result XML whose mtime is at or after it is counted, so a compile
+  break or a killed run, which leaves the baseline run's report in place, reads
+  FAIL with the guard-1220 message instead of PASS. And with --junit-xml given, a
+  RED whose fresh XML names no failing testcase (red_count 0) cannot be
+  attributed to any assertion, so it is FAIL too, never PASS. A filesystem with
+  coarse mtimes can tie the stamp; a tie counts as fresh.
 
 HOW BROAD WAS THE SABOTAGE — `sabotage_sites` + `sabotage_sites_basis`.
   --sabotage-old replaces ALL occurrences. When the token appears more than
@@ -551,6 +551,9 @@ except SyntaxError as e:
 esac
 
 # --- Step 3: sabotaged code must be RED ---
+# Freshness stamp (), taken immediately before the RED run, not before the
+# baseline: a baseline XML newer than a baseline-start stamp would still pass.
+RED_STAMP="$BACKUP_DIR/red-run.stamp"; : > "$RED_STAMP"
 if run_test; then
   SAB_RED="false"
   restore; trap - EXIT INT TERM   # restore now so restore_status is accurate in the emitted JSON
@@ -578,7 +581,7 @@ if [[ -n "$JUNIT" ]]; then
   # ElementTree pass on the same files: if it throws on a malformed file it skips
   # that file and red_tests is short — it can never flip test_ran, so a parse bug
   # here cannot manufacture the false-FAIL this flag was fixed for in .
-  if JUNIT_JSON="$(TARGET="$JUNIT" WD="$WORKDIR" CAP="$RED_TESTS_CAP" $PY -c '
+  if JUNIT_JSON="$(TARGET="$JUNIT" WD="$WORKDIR" CAP="$RED_TESTS_CAP" STAMP="$RED_STAMP" $PY -c '
 import os, sys, glob, re, json
 import xml.etree.ElementTree as ET
 _t = os.environ["TARGET"]
@@ -591,6 +594,27 @@ for _c in _cands:
     paths = glob.glob(_c) or ([_c] if os.path.exists(_c) else [])
     if paths:
         break
+# Freshness (): count only a report written at or after the stamp taken just
+# before the sabotage run. A compile break or a killed run leaves the baseline report
+# on disk; counting it let a RED that never reached the test read tests>0. (No single
+# quote may appear in this block: it sits inside a bash single-quoted string.)
+stale_skipped = 0
+try:
+    _stamp_ns = os.stat(os.environ["STAMP"]).st_mtime_ns
+except (KeyError, OSError):
+    _stamp_ns = None
+if _stamp_ns is not None:
+    _fresh = []
+    for p in paths:
+        try:
+            _is_fresh = os.stat(p).st_mtime_ns >= _stamp_ns
+        except OSError:
+            _is_fresh = False
+        if _is_fresh:
+            _fresh.append(p)
+        else:
+            stale_skipped += 1
+    paths = _fresh
 total = 0
 red = []
 parse_errors = 0
@@ -636,7 +660,8 @@ cap = int(os.environ.get("CAP") or 20)
 # An EMPTY red set with parse errors is NOT "nothing failed" — it is "could not
 # tell", so it degrades to null (not measured). A NON-empty red set is kept even
 # with parse errors: it is genuinely partial, and red_parse_errors says so.
-out = {"red": red[:cap], "red_count": len(red), "parse_errors": parse_errors}
+out = {"red": red[:cap], "red_count": len(red), "parse_errors": parse_errors,
+       "stale_skipped": stale_skipped}
 if not red and parse_errors:
     out["red"] = None
     out["red_count"] = None
@@ -659,7 +684,17 @@ sys.exit(0 if total > 0 else 8)
   fi
   if [[ "$TEST_RAN" == "false" ]]; then
     restore; trap - EXIT INT TERM   # restore now so restore_status is accurate in the emitted JSON
-    emit "FAIL" "result XML shows tests=0 (junit-xml) — the test was never executed despite the run; RED may be a build/compile artifact, not the assertion firing (guard-1220)"
+    STALE_N="$(RTJ="${JUNIT_JSON:-}" $PY -c 'import os,json;print(json.loads(os.environ["RTJ"]).get("stale_skipped", 0))' 2>/dev/null || echo 0)"
+    emit "FAIL" "result XML shows tests=0 (junit-xml) — the test was never executed despite the run; RED may be a build/compile artifact, not the assertion firing (guard-1220). ${STALE_N} result file(s) predated the sabotage run and were not counted (a compile break or a killed run leaves the baseline's report behind)"
+    exit 1
+  fi
+  # A RED the fresh XML cannot name (): the run exited non-zero yet no testcase in
+  # this run's report failed, so the red came from somewhere other than an assertion (a
+  # build step, a killed process, a crash outside the test). Nothing here is attributable,
+  # and a PASS would credit the test with a kill it did not make.
+  if [[ "$RED_COUNT" == "0" ]]; then
+    restore; trap - EXIT INT TERM
+    emit "FAIL" "RED is not attributable: the sabotaged run exited non-zero but this run's result XML names no failing testcase (red_count 0), so the red did not come from an assertion in the reported tests (g-115-3499)"
     exit 1
   fi
 fi

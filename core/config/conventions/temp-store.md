@@ -96,7 +96,7 @@ kinds of content:
 |---|---|---|
 | Content | Working documents with reuse value that DRAIN to the tree: analyses, briefings, audits, design docs, snapshots | Session scratch with no reuse value: probe dumps, redirect targets, JSON staging, suite logs, one-shot work files |
 | Scope | Agent-wide | One session (`$MIND_SID`) |
-| Lifetime | Until a review decides it (`/drain-temp`; § The decision log) | Until housekeeping-tick lane S reclaims it: untouched for 7 days and held by no running process (below) |
+| Lifetime | Until a review decides it (`/drain-temp`; § The decision log) | Until housekeeping-tick lane S reclaims it, on a box armed for the agent: untouched for 7 days and held by no running process. Elsewhere (the fleet default) lane S is a dry run and the scratch stays (below) |
 | Drain target | Knowledge tree / reasoning bank / guardrails / experience; scripts to `world/scripts/` or `core/scripts/`; a receipted archive | Nowhere — ephemeral by definition |
 | Sync | Synced to S3, pull opt-in (above) | **Machine-local**: `owncloud_sync` never pushes or pulls it, so a long-running writer can log there safely (guard-5206) |
 | Git | Gitignored (`agents/*/temp/*`, g-115-1765) | Gitignored (the same rule) |
@@ -143,7 +143,7 @@ holds even in unbound sessions); `housekeeping-tick.py` Lane B GCs legacy
 strays. Everything that instinct would put there goes to the two columns
 above instead.
 
-### Scratch is reclaimed by age, and leaks are reported (housekeeping-tick lanes S and L)
+### Scratch is reclaimed by age where lane S is armed, and leaks are reported (housekeeping-tick lanes S and L)
 
 A LIVE session's scratch grows without bound (25 GiB measured in one, on a disk
 shared by every container on the host), and nothing else reclaims it while the
@@ -165,7 +165,12 @@ back by sha256, and records each move in
 `temp/.temp-decisions.jsonl` (lane `scratch`). The lane is a dry run while the
 box is in shadow. It deletes only where `housekeeping_tick.shadow` is false or the
 box-local `core/logs/housekeeping-armed.json` arms lane S for that agent. Only the
-invoking agent's own scratch is touched.
+invoking agent's own scratch is touched. The fleet config ships `shadow: true` and
+the arming file never syncs, so on a box nobody armed lane S removes nothing and
+scratch left for it stays on disk (a laptop worker box: 287 entries, 16.2 GB,
+none removed; rb-101777). Before leaving scratch for lane S, read the box's
+arming file and the last lane S record in `core/logs/housekeeping-<agent>.jsonl`
+(`dry_run`, `armed_by`).
 
 **Lane L** measures the retired homes and the harness scratchpad, and files ONE
 `Investigate:` goal when files newer than `scratch_leak_window_hours` (default 24)
@@ -184,7 +189,8 @@ logged.
 
 A goal description, tree node, reasoning-bank entry, or convention that names a
 path under `temp/scratch/` (or a retired scratch home) is a durable pointer into
-a target lane S will reclaim. It WORKS at write time — the file is right there —
+a machine-local target that lane S reclaims where it is armed. It WORKS at write
+time — the file is right there —
 and the failure is silent and delayed. Write the content to `temp/` and cite
 that, or inline the content into the record. (Lane S archives a cited entry
 before removing it, so the content survives; the pointer still dangles.)
@@ -688,7 +694,7 @@ at write time by the Phase-4 hard gate
 | Experience traces (narratives of what happened) | `experience/` |
 | Daily journal entries | `journal/` |
 | Session state (signals, working memory, handoff) | `session/` (registered in `session-manifest.yaml`) |
-| Per-session IO buffers / probe dumps / long-running logs | `temp/scratch/<SID>/` — machine-local, reclaimed by lane S; the retired `session/scratch/` and `sessions/<SID>/scratch/` are refused (§ the one temp home) |
+| Per-session IO buffers / probe dumps / long-running logs | `temp/scratch/<SID>/` — machine-local, reclaimed by lane S where it is armed; the retired `session/scratch/` and `sessions/<SID>/scratch/` are refused (§ the one temp home) |
 | Per-session binding metadata | `sessions/<SID>/` |
 | Operational telemetry / diagnostic time-series (phase-costs) and delta baselines (`last-outcome-snapshot.yaml`) | `session/` — machine-local, never knowledge, regenerable |
 | Completion-report dashboard (latest pointer) | `COMPLETION-REPORT.md` at the agent root (git history is its archive) |

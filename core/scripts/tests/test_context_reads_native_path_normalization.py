@@ -81,14 +81,10 @@ def _load_context_reads():
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # Armed only under `__main__` now (): an import leaves no `_timer`. Cancel one if present.
     timer = getattr(mod, "_timer", None)
-    assert timer is not None, (
-        "context-reads.py no longer exposes `_timer`. If the self-destruct "
-        "watchdog was renamed or moved, cancel the new one HERE — otherwise "
-        "this import re-arms a 10s os._exit(0) inside pytest and the suite "
-        "dies mid-run with exit status 0 (see the docstring above)."
-    )
-    timer.cancel()
+    if timer is not None:
+        timer.cancel()
     return mod
 
 

@@ -313,7 +313,7 @@ bash core/scripts/history-save.sh <file> <agent> [summary]
 
 ## Changelog
 
-`world/changelog.jsonl` — auto-appended by every locked write operation, except a write under session scratch (`temp/scratch/<SID>/` and the two homes it replaced), which appends nothing: scratch is machine-local and reclaimed by age, so a row naming it audits nothing (`_fileops.is_session_scratch_path`, g-115-14697):
+`world/changelog.jsonl` — auto-appended by every locked write operation, except a write under session scratch (`temp/scratch/<SID>/` and the two homes it replaced), which appends nothing: scratch is machine-local (and reclaimed by age where lane S is armed), so a row naming it audits nothing (`_fileops.is_session_scratch_path`, g-115-14697):
 
 ```json
 {

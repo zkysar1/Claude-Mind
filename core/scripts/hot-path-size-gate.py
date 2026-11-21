@@ -199,7 +199,7 @@ def set_for(path: str, budget: dict):
 # ─── the decision (pure) ─────────────────────────────────────────────────────
 
 def decide(staged_size: int, head_size, new_file_cap: int, ceiling=None):
-    """(kind, cap). kind ∈ {'ok', 'grew', 'new_over_cap', 'grew_over_ceiling'}.
+    """(kind, cap). kind ∈ {'ok', 'grew', 'new_over_cap', 'grew_over_ceiling', 'crossed_ceiling'}.
 
     Kept free of I/O so the polarity can be pinned directly (the same reason
     context-diet-report.decide and reducer_self_fence.decide are pure): a gate
@@ -230,6 +230,10 @@ def decide(staged_size: int, head_size, new_file_cap: int, ceiling=None):
             return ("ok", ceiling)
         if head_size is None:
             return ("new_over_cap", ceiling)
+        if head_size <= ceiling:
+            # HEAD fit and this commit breaks it: the commit CAUSES the breach, so it is not
+            # "already over" ().
+            return ("crossed_ceiling", ceiling)
         return ("grew_over_ceiling" if staged_size > head_size else "ok", ceiling)
     if head_size is None:
         return ("new_over_cap" if staged_size > new_file_cap else "ok", new_file_cap)
@@ -430,9 +434,10 @@ def _fmt(n) -> str:
 
 
 def refusal_text(violations, trailer: str, note: str = "") -> str:
-    ceiling_hits = [v for v in violations if v["kind"] == "grew_over_ceiling"]
+    ceiling_kinds = ("grew_over_ceiling", "crossed_ceiling")
+    ceiling_hits = [v for v in violations if v["kind"] in ceiling_kinds]
     instruction_hits = [v for v in violations if v["kind"] == INSTRUCTION_KIND]
-    hot_hits = [v for v in violations if v["kind"] not in ("grew_over_ceiling", INSTRUCTION_KIND)]
+    hot_hits = [v for v in violations if v["kind"] not in ceiling_kinds + (INSTRUCTION_KIND,)]
     header = ("REFUSED — hot-path files may not grow (g-115-6470)" if hot_hits
               else "REFUSED — the always-loaded instructions may not grow past their ceiling (g-353-151)"
               if instruction_hits
@@ -446,6 +451,11 @@ def refusal_text(violations, trailer: str, note: str = "") -> str:
             lines.append(f"  {v['path']}  {_fmt(v['head_bytes'])} → {_fmt(v['staged_bytes'])} B "
                          f"(+{v['delta_bytes']:,}; already over the {_fmt(v['cap_bytes'])} B injection "
                          f"ceiling for set '{v['set']}' — it may shrink, not grow)")
+        elif v["kind"] == "crossed_ceiling":
+            lines.append(f"  {v['path']}  {_fmt(v['head_bytes'])} → {_fmt(v['staged_bytes'])} B "
+                         f"(+{v['delta_bytes']:,}; HEAD fits the {_fmt(v['cap_bytes'])} B injection "
+                         f"ceiling for set '{v['set']}' and THIS commit takes it over — cut the bytes "
+                         f"or route them out, the breach is yours)")
         elif v["kind"] == INSTRUCTION_KIND:
             lines.append(f"  {v['path']}  {_fmt(v['head_bytes'])} → {_fmt(v['staged_bytes'])} chars "
                          f"(+{v['delta_bytes']:,}; over the {_fmt(v['cap_bytes'])}-char ceiling — "

@@ -4092,6 +4092,9 @@ def merge_goal_selection_strategy(local: bytes, remote: bytes) -> bytes:
 # value wins deterministically — safe because the store is derived and
 # self-corrects on the next tree-accuracy-sync pass. sort_keys serialization
 # matches the writer's own dump style (indent=2, sort_keys=True).
+_BINDING_UNBOUND = "__none__"  # mirrors tree-accuracy-sync.UNBOUND
+
+
 def merge_hypothesis_category_bindings(local: bytes, remote: bytes) -> bytes:
     try:
         a = json.loads(local.decode("utf-8")) or {}
@@ -4105,6 +4108,11 @@ def merge_hypothesis_category_bindings(local: bytes, remote: bytes) -> bytes:
         va, vb = a.get(k), b.get(k)
         if va is None or vb is None:
             out[k] = va if vb is None else vb
+        elif _BINDING_UNBOUND in (va, vb):
+            # : the unbound sentinel is a reducer JUDGMENT, not a
+            # derived value, so it must outlive a peer that still holds the old
+            # pin; canon-larger would let any lowercase node key beat "__none__".
+            out[k] = _BINDING_UNBOUND
         else:
             out[k] = va if _canon(va) >= _canon(vb) else vb
     # No trailing newline — byte-matches tree-accuracy-sync.py's own dump so a
@@ -6018,19 +6026,34 @@ def _reconcile_front_matter(ours_text: str, theirs_text: str):
     return "---" + fm_out + o_rest, "---" + fm_out + t_rest
 
 
-def merge_tree_node_md(ours: bytes, theirs: bytes):
-    """Section-union merge for ``world/knowledge/tree/**/*.md`` ().
+def merge_tree_node_md(ours: bytes, theirs: bytes, base: Optional[bytes] = None):
+    """Section merge for ``world/knowledge/tree/**/*.md`` (, ).
 
     Moves 1,555 tree nodes from write-class (b) (fence-only: a stale fence is a
     PERMANENT wedge because no reconciler sits below the write) to class (a).
 
-    THE BASE IS ABSENT AND THAT IS THE DECIDING FACT (g-115-6954). The handler
-    contract is (bytes, bytes) -> bytes with no base argument, and ``.history``
-    holds ZERO snapshots for tree-node .md against 1,555 live nodes, so no base
-    can be recovered — and a per-box recovered base would break the
-    commutativity the mirror requires. Section-union is precisely the algorithm
-    that does not need one: ``merge_sections`` treats an empty base as "every
-    section on both sides is an addition", which is the correct reading here.
+    TWO MODES, chosen by one optional argument.
+
+    NO BASE (``base`` is None: the default, and what every caller passes except
+    ``OwnCloudBackend.merge_put``). The section UNION this handler began as
+    (g-115-6954): ``merge_sections`` reads an empty base as "every section on
+    both sides is an addition", so a section present on both sides with
+    different text is a conflict whichever side edited it, and a section one
+    side deleted comes back. The handler contract is (bytes, bytes) -> bytes,
+    which carries no base, and ``.history`` holds no snapshot of the
+    last-reconciled bytes.
+
+    WITH A BASE (g-115-10044). ``base`` is the bytes THIS box last reconciled
+    with the store: the common ancestor of its local edit and the store head.
+    ``merge_sections`` then does what it already does with one: a section only
+    one side changed takes that side's text, a section one side deleted and the
+    other left alone stays deleted (no resurrection), and only a section BOTH
+    sides changed differently conflicts. The caller owns the proof that the
+    bytes ARE the last-reconciled ones (md5 against the sync manifest baseline,
+    and the local file unchanged since it was read); this function cannot check
+    that and trusts the argument. A base that will not decode is no base. Why a
+    per-box base is admissible after all, and the lanes that never pass one:
+    governed-store-write-classes.md, "The base, re-examined (g-115-10044)".
 
     REFUSES rather than guesses. Returning None leaves the backend's safe-freeze
     in place, which is the status quo this goal narrowed from "every concurrent
@@ -6055,6 +6078,16 @@ def merge_tree_node_md(ours: bytes, theirs: bytes):
         theirs_text = theirs.decode("utf-8")
     except UnicodeDecodeError:
         return None
+    # : an undecodable base is NO base (the union below, which refuses
+    # a one-sided edit), never a guess and never an empty-but-trusted one. Unlike
+    # a side, a base cannot turn a one-sided edit into an overwrite: it only ever
+    # narrows what counts as a conflict, so losing it loses convergence, not data.
+    base_text = ""
+    if base is not None:
+        try:
+            base_text = base.decode("utf-8")
+        except UnicodeDecodeError:
+            base_text = ""
     # CANONICAL ARGUMENT ORDER — this is what makes the merge byte-for-byte
     # commutative, and without it the handler is NOT (measured ).
     # merge_sections emits ours-sections-then-theirs-sections, so with the base
@@ -6068,7 +6101,9 @@ def merge_tree_node_md(ours: bytes, theirs: bytes):
     # content-derived, so every box picks the same one, while each document's
     # own section order is left intact. Sorting sections alphabetically would
     # also be deterministic but would scramble the deliberate narrative order
-    # of a knowledge node on its first merge.
+    # of a knowledge node on its first merge. A base changes WHAT is kept, never
+    # the order: its three-way decisions are symmetric in the two sides, so the
+    # same sort makes the based merge commutative byte for byte too.
     if theirs_text < ours_text:
         ours_text, theirs_text = theirs_text, ours_text
     # : reconcile the YAML front matter BEFORE the section merge, so
@@ -6080,10 +6115,16 @@ def merge_tree_node_md(ours: bytes, theirs: bytes):
     _rec = _reconcile_front_matter(ours_text, theirs_text)
     if _rec is not None:
         ours_text, theirs_text = _rec
-    merged, conflicts = merge_sections("", ours_text, theirs_text)
+    merged, conflicts = merge_sections(base_text, ours_text, theirs_text)
     if conflicts:
         return None
     return merged.encode("utf-8")
+
+
+# : the marker a caller reads to know this handler takes a ``base``
+# keyword. A handler without it keeps the (bytes, bytes) call exactly, so the
+# other handlers and every test double are untouched.
+merge_tree_node_md.takes_base = True
 
 
 def merge_handler_for(path) -> Optional[Callable[[bytes, bytes], bytes]]:

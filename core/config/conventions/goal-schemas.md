@@ -56,6 +56,10 @@ completion_check:                                    # → verification.checks[0
 ```
 
 `verification.outcomes` = what success looks like (for spark checks, aspiration assessment).
+A store write a WORKER Body may perform is one whose target file an outcome NAMES (basename
+or path; `worker_execute.py deliverable-write`, g-115-5582). To make a tree node or
+convention row a goal's deliverable, name the file in `outcomes`; an unnamed store write is
+encoding and stays reducer-only.
 `verification.checks` = how to verify it (for Phase 5 completion, Phase 0 auto-detect).
 `verification.outcomes_agent_leg` (optional) = the agent-side subset of `outcomes`
 for a `participants: [agent, user]` collaborative goal. When present and all its

@@ -114,6 +114,11 @@ def sandbox(monkeypatch, tmp_path: Path):
     (test_agent / "aspirations.jsonl").write_text("", encoding="utf-8")
 
     monkeypatch.setattr(its, "WORLD_ASPS", asp_jsonl)
+    # guard-7706 / : main() takes SWEEP_LOCK, a module-level path in the LIVE world.
+    # Pin it into tmp so a run neither writes the shared mutex nor waits on a real sweep, and assert
+    # the pin took (a removed pin leaves the live path, which fails this).
+    monkeypatch.setattr(its, "SWEEP_LOCK", tmp_path / "insight-trigger-sweep.lock")
+    assert its.SWEEP_LOCK.is_relative_to(tmp_path), f"SWEEP_LOCK not under tmp: {its.SWEEP_LOCK}"
     monkeypatch.setattr(its, "BOARD_DIR", findings.parent)
     monkeypatch.setattr(its, "_agents_root", lambda: agents_dir)
     # Hermeticity (): never read the REAL registry/roster.

@@ -758,6 +758,12 @@ commutativity tests, not on observation.
 > remote-at-baseline takes the fenced put, both-moved still unions, a stale local
 > skips, no manifest entry degrades to the old lane. Pins:
 > `core/scripts/tests/test_sync_file_baseline_fast_path_g115_8029.py`.
+>
+> **Base (g-115-10044, 2026-11-21, alpha worker Body):** the "no base exists, and
+> none can" measurement below is SUPERSEDED. A per-box base IS admissible, and the
+> handler now merges three-way against one whenever it is proven; the base-less
+> union stays the fallback. Read "The base, re-examined" at the end of this section
+> for the decision, the convergence argument and what stays unverified.
 
 **1,555 live nodes** under `world/knowledge/tree/` are unregistered, so every one
 is class (b): a both-diverged 412 freezes it permanently with no operator step.
@@ -780,6 +786,8 @@ property, so the verdict below stands as written. And a recovered base
 would not help even if it existed: history is **per-box**, and the mirror requires both
 machines to independently compute *identical bytes*. Git converges on one commit; the
 mirror does not. A per-box base is disqualifying by construction, not merely awkward.
+**(SUPERSEDED, g-115-10044: the write path never has two machines compute one merge and
+compare; see "The base, re-examined" below.)**
 
 **What that costs the surviving candidate.** Base-free section-union cannot distinguish
 "ours ADDED section B" from "remote DELETED section B" â€” it resurrects, which is
@@ -865,6 +873,106 @@ suite 23/23. **NOT VERIFIED:** no two-box live convergence run for tree nodes â€
 commutativity argument rests on fixtures, not observation; and the resurrection *rate* is
 unmeasured, since nothing counts how often a node section is deliberately evicted
 fleet-wide.
+
+### The base, re-examined (g-115-10044, 2026-11-21, alpha worker Body, `uname -r` 6.8.0-142-generic)
+
+**Decision: a per-box base IS admissible, and it is built.** The sentence above that
+ruled it out ("the mirror requires both machines to independently compute *identical
+bytes*. Git converges on one commit; the mirror does not") describes a comparison the
+write path never makes. A both-diverged merge is computed ONCE, at the box holding the
+unpushed edit (`merge_put` -> `_merge_reconcile_put`), and the result is PUT fenced
+(`If-Match`) on the S3 version it was merged against. The other box never recomputes
+it: it PULLS the merged object. S3's version history is linear, which is what the fence
+buys, so the mirror converges on one lineage as git does. What the canonical side order
+(guard-907) protects is the narrower case of two boxes merging the SAME pair, which the
+412 retry and the identity-skip lane (merge equals remote, no PUT) lean on. The based
+merge keeps it: its three-way decisions are symmetric in the two sides, so the same sort
+makes it byte-commutative too (pinned, and measured on real bytes below).
+
+**What the base is.** The bytes this box last reconciled with the store: exactly the
+bytes the sync manifest's baseline md5 names, which is git's merge base seen from one
+box. `OwnCloudBackend._capture_merge_base` keeps them when a baseline is stamped (every
+backend put, merged put and pull); `owncloud_sync` keeps them when the sweep itself stamps,
+and backfills at most 200 per sweep for baselines that predate the feature. One blob per
+path, named `<md5>.base`, in a machine-local directory under the runtime dir
+(`owncloud-merge-base/`, outside every synced root): 37.5 MB for this box's 2,911 nodes.
+A reader re-hashes the bytes against the md5 that names them, so a missing, stale, torn or
+tampered blob reads as "no base".
+
+**Who pulls, when, and what happens when both boxes edit before either pulls.**
+
+1. A and B hold V0, the version both last reconciled. A edits one section, B another.
+2. A's push finds S3 at A's baseline: the fenced fast path (g-115-8029), S3 = A1, no merge.
+3. B's push finds local != baseline AND S3 != baseline (both moved). B merges (B1, A1)
+   against V0: each section changed on one side only, so both edits survive with no
+   conflict. The merged bytes M go to S3 fenced on A1's ETag and to B's mirror, and B's
+   baseline and snapshot become M. If a third write lands between B's GET and PUT the
+   fence 412s, and the loop re-GETs the REMOTE and merges the SAME body against the SAME
+   base (pinned: `test_a_412_mid_merge_remerges_the_same_body_against_the_same_base`).
+4. A pulls M on its next sweep tick (local equals baseline and S3 moved: the stale-pull
+   lane) or its next read (`refresh`). Two ticks end to end: tick 1 on the box that held
+   the unpushed edit, tick 2 on the other. A's baseline and snapshot become M.
+5. Both edit again before either pulls: the first to push takes the fast path and the
+   second merges against its OWN last-reconciled bytes, as in 3. Every merge advances the
+   S3 version, every baseline moves to bytes S3 held, and a merge equal to the remote
+   writes nothing, so there is no echo and no cycle.
+
+**What a wrong base costs, bounded.** The one wrong answer a three-way merge cannot detect
+for itself is a base NEWER than the bytes being merged: it reads a peer's edit as already
+in the base and keeps the older text. Three proofs keep it out, all in
+`OwnCloudBackend._merge_base_for`: the handler says it takes a base; the manifest baseline
+md5 names a snapshot whose bytes hash to it; and the mirror file is still byte-equal to the
+content the caller read and is pushing. It is resolved ONCE by `merge_put`, never inside
+the retry loop. A base OLDER than the last reconciliation (a stamp that failed to advance,
+which is fail-open by design) shows the merge more differences than there are: the result
+is a refusal, which is today's freeze, or today's resurrection of an evicted section. The
+one exception is a local re-add, byte for byte, of a section a peer deleted before the
+stale point: it reads as an unedited copy and is dropped. No path writes conflict markers
+into a node: a conflict still returns None and the backend raises its REFUSED freeze.
+
+**Lanes that never use a base**, and so keep the base-less union and the resurrection
+residual (guard-3645; detection stays g-115-7176): the four `_put` paths into
+`_merge_reconcile_put` (their `body` comes from a read inside a lock hold, with no proof it
+matches a baseline), a node with no snapshot or whose snapshot does not hash to its
+baseline, and every lane that carries no baseline (`pushed_merged`, `nobaseline_merged`,
+`multipart_merged`). The handler contract stays `(bytes, bytes)`: a handler that does not
+set `takes_base` is called exactly as before (no basename-registered handler sets it,
+pinned), and `base=None` is byte-identical to the union described in this section.
+
+**Measured (read-only over this box's 2,911 tree nodes; counts only).** The HEAD handler and
+the changed one, base-less, gave identical digests on three probe shapes for every node
+(0 of 2,911 lines differ). With the node as its own base, the self-merge equals the
+base-less self-merge in 2,911 of 2,911. Eviction shape (a peer drops one section, this box
+appends a new one; 1,642 nodes with three or more sections): the based merge honored the
+eviction and kept the append, in both argument orders, byte for byte, 1,642 of 1,642; the
+base-less control resurrected the evicted section 1,642 of 1,642. Disjoint edits (the first
+section edited on one side, the last on the other; 1,922 nodes with two or more sections):
+the based merge was clean and byte-commutative 1,922 of 1,922, and the base-less control
+refused 1,922 of 1,922. Pins: `test_tree_node_md_merge.py` (37; its base section flips
+guard-6585's one-sided refusal), `test_tree_node_merge_base_g115_10044.py` (15, the snapshot
+store), `test_tree_node_merge_base_two_box_g115_10044.py` (12, two boxes on moto, each
+positive test paired with a snapshot-less twin) and the flipped
+`test_sync_file_baseline_fast_path_g115_8029.py`. Mutation proof: 16 single-site sabotages
+(handler ignores the base, canonical order removed, marker off, base never resolved, capture
+removed at the stamp, md5 proof removed, equality guard removed, retry drops the base,
+pre-filter removed, backfill hash check removed, backfill cap removed, one-blob rule removed,
+per-path directory removed, both sweep hooks removed, idempotence removed), each restored
+byte-identical, 16 of 16 killed, every control blind.
+
+**The resurrection residual, re-measured.** With a snapshot, a deliberate section eviction
+stands in the both-diverged lane (two-box test, with and without the snapshot as paired
+controls: the section is absent with it and present without it).
+`test_KNOWN_RESIDUAL_a_deliberate_section_eviction_resurrects` still pins the base-less
+behavior, and its docstring now scopes it to the lanes above. g-115-7176 keeps the detection
+of what those lanes still resurrect; g-115-7744 (the front-matter preamble branch, landed)
+and g-115-8677 are not this change.
+
+**NOT VERIFIED.** A live two-box convergence run on real hosts. A committed handler is
+dormant until the daemon restarts (rb-2952), and each box must run this code to capture and
+use snapshots, so the measurement needs the change deployed and both daemons restarted. It is
+the one open outcome on g-115-10044. A mixed fleet is safe meanwhile: a box without the
+change never captures or passes a base, so its merges stay base-less, and a box with it
+uses a base only when it holds a proven snapshot.
 
 ## The required pattern for a class-(b) writer
 

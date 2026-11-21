@@ -1,0 +1,338 @@
+"""worker-cycle-preamble.sh -- the worker loop's MECHANICAL preamble phases in one call.
+
+The worker-loop skill's cycle preamble is ONE call of this script. By hand it was about nine
+Bash steps between the re-entry and SELECT, and on a slow served model each one was its own
+model response. The script runs those phases in order, each by CALLING that phase's own
+script, and ends on one directive line the model follows. These tests pin it against a STAGED
+project root whose phase scripts are stubs that only log their own call, so nothing here
+reaches the real world, the git tree or a daemon:
+
+  1. the open path calls every phase script once, in the skill's order, with the skill's
+     arguments, and ends on PREAMBLE_NEXT=SELECT naming Phase 1's claim-top call;
+  2. a user stop and each CLOSED body_state end the turn before any phase runs;
+  3. parked: park-due rc 1 ends on PARK_WAIT with its seconds and waiter line; rc 0 and an
+     error both continue (fail toward polling, as the skill says);
+  4. the reducer poll's rc 1 ends on PARK; no other phase's rc is ever branched on;
+  5. iteration-push's escalation headline (it logs to STDERR) is caught and named first;
+  6. an unrecognised body_state and a missing manifest resolve toward running;
+  7. the light-prime sentinel decides which half the directive names;
+  8. each phase's output is kept in the session's scratch home; with no session bound
+     nothing is kept and the directive says the escalation check did not run;
+  9. a script that stops early still ends on a directive (MANUAL) naming the by-hand
+     section, and exits 0;
+ 10. every phase command the script runs is still the by-hand list's (the MANUAL fallback,
+     "The preamble by hand" in the rare-branches convention), in its order, so a rename or a
+     reorder on either side fails here instead of drifting silently; and the skill runs the
+     script as its ONE preamble step, before the light prime and claim-top, with no phase
+     step left in it to run a second time (rb-269).
+
+COPY, NEVER SYMLINK (guard-2534): _paths.sh derives PROJECT_ROOT from its own location
+with a logical cd+pwd, so the copied script addresses the staged root and nothing else.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from _runtime_bash import bash_cmd  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[3]
+SKILL = REPO / ".claude" / "skills" / "worker-loop" / "SKILL.md"
+RARE = REPO / "core" / "config" / "conventions" / "worker-loop-rare-branches.md"
+AGENT = "preamble-test"
+SID = "77777777-6666-5555-4444-333333333333"
+
+# The phases after the closure gate, in the by-hand list's order, as the stubs log them.
+PHASES = [
+    "heartbeat-tick.sh",
+    "iteration-push.sh --no-push",
+    "product-repo-freshness.py --pull",
+    "agent-watchdog.py --tick",
+    "gate-firings-flush.sh",
+    "trigger-firings-flush.sh",
+    "worker_reducer_liveness.py",
+]
+PARK_DUE = f"body-manifest.py park-due --sid {SID} --agent {AGENT}"
+STUBBED = ["body-manifest.py"] + [p.split()[0] for p in PHASES]
+HEADLINE = "[iteration-push] ═══ REPEATING MERGE CONFLICT — ESCALATION REQUIRED (g-306-315) ═══"
+
+BASH_STUB = """#!/usr/bin/env bash
+n=@NAME@
+echo "$n${*:+ $*}" >> "$STUB_DIR/calls.log"
+[ -f "$STUB_DIR/$n.out" ] && cat "$STUB_DIR/$n.out"
+[ -f "$STUB_DIR/$n.err" ] && cat "$STUB_DIR/$n.err" >&2
+[ -f "$STUB_DIR/$n.rc" ] && exit "$(cat "$STUB_DIR/$n.rc")"
+exit 0
+"""
+
+PY_STUB = """import os, sys
+n = "@NAME@"
+d = os.environ["STUB_DIR"]
+with open(os.path.join(d, "calls.log"), "a", encoding="utf-8") as f:
+    f.write(" ".join([n] + sys.argv[1:]) + "\\n")
+def _read(ext):
+    p = os.path.join(d, n + ext)
+    return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+sys.stdout.write(_read(".out"))
+sys.stderr.write(_read(".err"))
+sys.exit(int(_read(".rc") or 0))
+"""
+
+
+def _stage(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A staged root: the real script and its two sourced helpers, every phase a stub."""
+    root = tmp_path / "root"
+    scripts = root / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("worker-cycle-preamble.sh", "_paths.sh", "_platform.sh"):
+        shutil.copy2(REPO / "core" / "scripts" / name, scripts / name)
+    for name in STUBBED:
+        stub = scripts / name
+        stub.write_text((PY_STUB if name.endswith(".py") else BASH_STUB).replace("@NAME@", name),
+                        encoding="utf-8")
+        stub.chmod(0o755)
+    sdir = root / "agents" / AGENT / "sessions" / SID
+    sdir.mkdir(parents=True)
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    return root, sdir, stubs
+
+
+def _run(root: Path, stubs: Path, *, sid: str = SID) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    for var in ("PROJECT_ROOT", "CORE_ROOT", "MIND_AGENT_DIR"):
+        env.pop(var, None)
+    env["STORAGE_BACKEND"] = "local"  # guard-955: nothing reaches a remote store
+    env["MIND_AGENT"] = AGENT
+    env["MIND_SID"] = sid
+    env["STUB_DIR"] = str(stubs)
+    for var, sub in (("MIND_WORLD", "world"), ("MIND_META", "meta")):
+        (root / sub).mkdir(exist_ok=True)
+        env[var] = str(root / sub)
+    return subprocess.run(bash_cmd(str(root / "core" / "scripts" / "worker-cycle-preamble.sh")),
+                          cwd=str(root), env=env, capture_output=True, encoding="utf-8",
+                          timeout=120)
+
+
+def _set(stubs: Path, name: str, *, out: str | None = None, err: str | None = None,
+         rc: int | None = None) -> None:
+    for ext, val in ((".out", out), (".err", err), (".rc", None if rc is None else str(rc))):
+        if val is not None:
+            (stubs / f"{name}{ext}").write_text(val, encoding="utf-8")
+
+
+def _manifest(sdir: Path, state: str) -> None:
+    (sdir / "body-manifest.yaml").write_text(f"body_id: x\nbody_state: {state}\n", encoding="utf-8")
+
+
+def _calls(stubs: Path) -> list[str]:
+    log = stubs / "calls.log"
+    return [ln.strip() for ln in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def _last(cp: subprocess.CompletedProcess) -> str:
+    lines = cp.stdout.strip().splitlines()
+    return lines[-1] if lines else ""
+
+
+def test_open_path_runs_every_phase_once_in_the_skills_order(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    cp = _run(root, stubs)
+    assert cp.returncode == 0, cp.stderr
+    assert _calls(stubs) == PHASES
+    assert "phase -0: body_state=active -- open" in cp.stdout
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=SELECT -- "), last
+    assert "Do not re-run Phases -0.4 to 0.5" in last
+    assert last.endswith("py -3 core/scripts/worker_execute.py claim-top --top 10 (foreground, timeout 600000)")
+
+
+def test_user_stop_ends_the_turn_before_any_phase(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    (sdir / "stop-requested").write_text("", encoding="utf-8")
+    cp = _run(root, stubs)
+    assert cp.returncode == 0
+    assert _last(cp).startswith("PREAMBLE_NEXT=END_TURN reason=user-stop "), _last(cp)
+    assert _calls(stubs) == []
+
+
+@pytest.mark.parametrize("state", ["closed-pending-merge", "merged", "closed-stale", '"merged"', "'closed-stale'"])
+def test_a_closed_body_ends_the_turn_before_any_phase(tmp_path, state):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, state)
+    cp = _run(root, stubs)
+    bare = state.strip("\"'")
+    assert _last(cp).startswith(f"PREAMBLE_NEXT=END_TURN reason=closed body_state={bare} "), _last(cp)
+    assert _calls(stubs) == []
+
+
+def test_parked_and_not_due_waits_with_the_seconds_and_the_waiter_line(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "parked")
+    waiter = "park-waiter: bash core/scripts/example-waiter.sh --sid x"
+    _set(stubs, "body-manifest.py", out=f"not-due\n{waiter}\n1234\n", rc=1)
+    cp = _run(root, stubs)
+    assert _calls(stubs) == [PARK_DUE]
+    assert waiter in cp.stdout.splitlines()
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=PARK_WAIT seconds=1234 "), last
+    assert "Tool (not Bash): ScheduleWakeup(prompt=<THE PARK PROMPT, in the skill>," in last
+    assert "delaySeconds=min(1234,3600)" in last
+    assert "\n# THE PARK PROMPT: " in SKILL.read_text(encoding="utf-8"), "the directive names a label the skill lost"
+
+
+@pytest.mark.parametrize("rc", [0, 2, 3])
+def test_parked_and_due_or_an_erroring_check_continues_through_the_preamble(tmp_path, rc):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "parked")
+    _set(stubs, "body-manifest.py", out="due\n0\n", rc=rc)
+    cp = _run(root, stubs)
+    assert _calls(stubs) == [PARK_DUE] + PHASES
+    assert _last(cp).startswith("PREAMBLE_NEXT=SELECT -- "), _last(cp)
+
+
+def test_a_gone_reducer_parks_after_every_phase_ran(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    _set(stubs, "worker_reducer_liveness.py", out="reducer not live\n", rc=1)
+    cp = _run(root, stubs)
+    assert _calls(stubs) == PHASES
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=PARK -- "), last
+    assert "THE PARK SEQUENCE" in last
+
+
+def test_no_other_phase_rc_is_branched_on(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    for name, rc in (("heartbeat-tick.sh", 2), ("iteration-push.sh", 1), ("product-repo-freshness.py", 2),
+                     ("agent-watchdog.py", 3), ("gate-firings-flush.sh", 1), ("trigger-firings-flush.sh", 1)):
+        _set(stubs, name, rc=rc)
+    cp = _run(root, stubs)
+    assert cp.returncode == 0
+    assert _calls(stubs) == PHASES
+    assert _last(cp).startswith("PREAMBLE_NEXT=SELECT -- "), _last(cp)
+
+
+@pytest.mark.parametrize("liveness_rc,kind,branch",
+                         [(0, "SELECT", "claim-top"), (1, "PARK", "THE PARK SEQUENCE")])
+def test_the_escalation_headline_on_stderr_is_caught_and_named_first(tmp_path, liveness_rc, kind, branch):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    _set(stubs, "iteration-push.sh", err=HEADLINE + "\n")
+    _set(stubs, "worker_reducer_liveness.py", rc=liveness_rc)
+    cp = _run(root, stubs)
+    assert HEADLINE in cp.stdout.splitlines()
+    last = _last(cp)
+    assert last.startswith(f"PREAMBLE_NEXT={kind} escalation=yes -- first Read "), last
+    assert last.index('"Merge escalation"') < last.index(branch)
+
+
+def test_a_box_that_predates_the_pull_flag_says_so_and_continues(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    _set(stubs, "product-repo-freshness.py", err="error: unrecognized arguments: --pull\n", rc=2)
+    cp = _run(root, stubs)
+    assert "this box predates --pull" in cp.stdout
+    assert _last(cp).startswith("PREAMBLE_NEXT=SELECT -- "), _last(cp)
+
+
+@pytest.mark.parametrize("state", ["a-state-this-gate-never-heard-of", None])
+def test_an_unknown_state_or_a_missing_manifest_resolves_toward_running(tmp_path, state):
+    root, sdir, stubs = _stage(tmp_path)
+    if state is not None:
+        _manifest(sdir, state)
+    cp = _run(root, stubs)
+    assert _calls(stubs) == PHASES
+    assert _last(cp).startswith("PREAMBLE_NEXT=SELECT -- "), _last(cp)
+
+
+@pytest.mark.parametrize("sentinel,half", [(True, "the recency half only"), (False, "then the identity half")])
+def test_the_light_prime_sentinel_decides_which_half_is_named(tmp_path, sentinel, half):
+    root, sdir, stubs = _stage(tmp_path)
+    if sentinel:
+        (sdir / "light-prime-done").write_text("", encoding="utf-8")
+    cp = _run(root, stubs)
+    assert half in _last(cp), _last(cp)
+
+
+def test_each_phase_output_is_kept_in_the_session_scratch_home(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    _set(stubs, "agent-watchdog.py", out="watchdog said this\n")
+    cp = _run(root, stubs)
+    keep = root / "agents" / AGENT / "temp" / "scratch" / SID / "preamble"
+    assert (keep / "watchdog.out").read_text(encoding="utf-8") == "watchdog said this\n"
+    assert "phase -0.2 agent-watchdog --tick: rc=0 | watchdog said this" in cp.stdout
+    assert any(ln.startswith("full phase output: ") and ln.endswith(f"/temp/scratch/{SID}/preamble")
+               for ln in cp.stdout.splitlines())
+
+
+def test_an_unbound_session_keeps_nothing_and_says_the_escalation_check_did_not_run(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    cp = _run(root, stubs, sid="")
+    assert "phase -0-stop: no-stop-or-unreadable:sid=EMPTY" in cp.stdout
+    assert _calls(stubs) == PHASES
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=SELECT escalation=unchecked -- first run "
+                           "bash core/scripts/iteration-push.sh --no-push"), last
+    assert not (root / "agents" / AGENT / "temp").exists()
+
+
+def test_a_script_that_stops_early_still_ends_on_a_directive(tmp_path):
+    root, sdir, stubs = _stage(tmp_path)
+    (root / "core" / "scripts" / "_paths.sh").unlink()
+    cp = _run(root, stubs)
+    assert cp.returncode == 0, cp.stderr
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=MANUAL -- "), (cp.stdout, cp.stderr)
+    assert '"The preamble by hand"' in last and _by_hand(), last
+    assert _calls(stubs) == []
+
+
+def _by_hand() -> str:
+    """The rare-branches convention's "The preamble by hand" section, the MANUAL fallback."""
+    text = RARE.read_text(encoding="utf-8")
+    start = text.index("\n## The preamble by hand")
+    end = text.find("\n## ", start + 1)
+    return text[start:] if end == -1 else text[start:end]
+
+
+def _phase_steps() -> list[str]:
+    """Each phase the script runs, as the Bash step that runs it by hand."""
+    steps = ['Bash: py -3 core/scripts/body-manifest.py park-due --sid "$MIND_SID" --agent "$MIND_AGENT"']
+    return steps + [f"Bash: {'py -3' if p.split()[0].endswith('.py') else 'bash'} core/scripts/{p}" for p in PHASES]
+
+
+def test_every_phase_command_is_still_the_by_hand_lists_in_its_order(tmp_path):
+    by_hand = _by_hand()
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "parked")
+    _set(stubs, "body-manifest.py", rc=0)
+    _run(root, stubs)
+    assert _calls(stubs) == [PARK_DUE] + PHASES
+    positions = []
+    for step in _phase_steps():
+        assert step in by_hand, f"the by-hand preamble no longer runs {step!r}"
+        positions.append(by_hand.index(step))
+    assert positions == sorted(positions), "the script's phase order no longer matches the by-hand list's"
+    for token in ("'closed-pending-merge'", "'merged'", "'closed-stale'", "— ESCALATION REQUIRED (g-"):
+        assert token in by_hand, f"the by-hand preamble no longer names {token!r}"
+
+
+def test_the_skill_runs_the_script_once_and_no_phase_step_by_hand():
+    skill = SKILL.read_text(encoding="utf-8")
+    call = "Bash: bash core/scripts/worker-cycle-preamble.sh"
+    claim = "Bash: py -3 core/scripts/worker_execute.py claim-top --top 10"
+    assert skill.count(call) == 1, "the skill must run the preamble script exactly once"
+    assert skill.index(call) < skill.index("light-prime-done") < skill.index(claim)
+    for step in _phase_steps():
+        assert step not in skill, f"a by-hand phase step is still in the skill: {step!r}"

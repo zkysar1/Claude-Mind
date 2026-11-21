@@ -39,8 +39,12 @@ if str(_SRC.parent) not in sys.path:
 _CORE_SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "core" / "scripts"
 if str(_CORE_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_CORE_SCRIPTS))
+_REPO_ROOT = str(pathlib.Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
-from src.endpoints.aspirations_write import update_goal  # noqa: E402
+# One package root, so no second file_locks module and no orphan hold-sampler thread ().
+from mind_api.src.endpoints.aspirations_write import update_goal  # noqa: E402
 import _goal_fields  # noqa: E402
 
 _PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]

@@ -67,6 +67,19 @@ def test_every_seeded_goal_carries_required_fields(name):
 
 
 @pytest.mark.parametrize("name", SEEDS)
+def test_every_seeded_goal_carries_a_non_empty_category(name):
+    """: a goal with no category has one derived from the live tree on every select, landing on
+    arbitrary domain nodes and logging a gate-firings row each time. Presence alone is not enough: null and "" derive too."""
+    uncategorised = []
+    for lineno, asp in _load(name):
+        for goal in asp.get("goals") or []:
+            cat = goal.get("category")
+            if not (isinstance(cat, str) and cat.strip()):
+                uncategorised.append(f"{name}:{lineno} {asp.get('id')}/{goal.get('id')} category={cat!r}")
+    assert not uncategorised, "seeded goals without a category:\n" + "\n".join(uncategorised)
+
+
+@pytest.mark.parametrize("name", SEEDS)
 def test_recurring_goals_carry_interval_hours(name):
     bad = []
     for lineno, asp in _load(name):

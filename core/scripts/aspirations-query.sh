@@ -152,6 +152,32 @@ done
 
 source "$CORE_ROOT/scripts/_runtime.sh"
 
+# A field filter whose value is a goal id asks "which goals have <name> == <id>",
+# and its empty answer reads like "goal <id> has no <name>": measured 2026-11-20, a
+# worker session guessed 72 field names this way, 171 calls in 25 minutes. When that
+# shape comes back empty, say on stderr, after the body, what the empty list means.
+# stdout stays byte-identical and the exit code is unchanged; other shapes stream.
+_FIELD_HINT=0
+if [ -n "$GOAL_FIELD_NAME" ] && [ "$GOAL_FIELD_NAME" != id ] && [ "$GOAL_FIELD_NAME" != goal_id ] \
+    && [[ "$GOAL_FIELD_VALUE" =~ ^g-[0-9]{3}-[0-9]+$ ]]; then
+    _FIELD_HINT=1
+fi
+_query() {
+    if [ "$_FIELD_HINT" != 1 ]; then
+        rt_call GET /v1/aspirations/query --query "$QUERY"
+        return
+    fi
+    local out qrc=0
+    # The trailing x carries rt_call's own trailing newlines through the substitution.
+    out=$(rt_call GET /v1/aspirations/query --query "$QUERY"; r=$?; printf x; exit "$r") || qrc=$?
+    out=${out%x}
+    printf '%s' "$out"
+    if [ "$qrc" = 0 ] && [ "$(printf '%s' "$out" | tr -d '[:space:]')" = "[]" ]; then
+        echo "aspirations-query.sh: no goal has $GOAL_FIELD_NAME == $GOAL_FIELD_VALUE. --goal-field filters goals by a field's value; it does not print a field. To read goal $GOAL_FIELD_VALUE itself: aspirations-query.sh --goal-field id $GOAL_FIELD_VALUE --full" >&2
+    fi
+    return "$qrc"
+}
+
 QUERY=""
 if [ -n "$GOAL_STATUS" ]; then
     QUERY="goal_status=$(rt_url_encode "$GOAL_STATUS")"
@@ -178,7 +204,7 @@ else
     # so --full alone falls through to the filter-required error above ().
     if [ "$FULL" = "1" ]; then QUERY+="&full=true"; fi
     rc=0
-    rt_call GET /v1/aspirations/query --query "$QUERY" || rc=$?
+    _query || rc=$?
 fi
 
 case $rc in
@@ -188,7 +214,7 @@ case $rc in
         # DAEMON-ONLY (2026-05-14 cutover): no Python CLI fallback.
         if rt_try_autospawn; then
             rc=0
-            rt_call GET /v1/aspirations/query --query "$QUERY" || rc=$?
+            _query || rc=$?
             if [ "$rc" = "0" ]; then exit 0; fi
         fi
         rt_no_daemon_error "aspirations-query.sh";;

@@ -250,6 +250,13 @@ GOAL_KNOWN_FIELDS = frozenset({
     'rehomed_to',                        # rehome pointer
     'release_negatives',                 # 0  ( — see release() in
                                          #     mind_api/src/endpoints/aspirations_write.py)
+    # : the deliberate-retirement marker. WRITER is whoever retires a
+    # recurring goal on purpose (aspirations-update-goal.sh <goal> retired_at <ISO>,
+    # recipe in conventions/aspirations.md); READERS are the two mirrored shape-
+    # recurring predicates (aspirations.py find_shape_recurring_corrupted and
+    # aspirations_write.py _find_shape_recurring_corrupted), which skip a goal that
+    # carries it. 0 at introduction BY CONSTRUCTION -- inert until a goal carries it.
+    'retired_at',                        # 0 (new)
     # : the reopen stamp. WRITERS are aspirations.py cmd_update_goal
     # and its daemon twin aspirations_write.py update_goal: a status write that
     # moves a goal that is not recurring OUT of a terminal status stamps it in

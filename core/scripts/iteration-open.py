@@ -681,8 +681,16 @@ def _precheck_skill_verdict(report, runner, now=None, env=None):
     elif cov.get("not_yet_wired_count"):
         due.append("%d tier-table lane(s) are not dispatched by this entry"
                    % cov["not_yet_wired_count"])
-    if report.get("findings"):
-        due.append("%d finding(s) to dispose" % len(report["findings"]))
+    # : the findings a reader must still read are the ones printed in FULL. One the
+    # ledger collapses to an UNCHANGED row is already dispositioned, so it does not on its own
+    # make the skill due. A finding with no ledger state (a cadence entry, an unfingerprinted
+    # lane), a moved one and an expired one all print in full and keep the reason (guard-1387).
+    findings = report.get("findings") or []
+    in_full = [f for f in findings if (f.get("ledger") or {}).get("state") != "unchanged"]
+    if in_full:
+        due.append("%d finding(s) to dispose" % len(in_full)
+                   + (" (%d more collapsed UNCHANGED)" % (len(findings) - len(in_full))
+                      if len(in_full) != len(findings) else ""))
     if report.get("completeness") != "complete":
         due.append("%d stage(s)/lane(s) were not read" % len(report.get("blind") or []))
     if (report.get("candidates") or {}).get("all_blocked"):

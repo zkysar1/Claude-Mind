@@ -148,6 +148,13 @@ def _now() -> str:
 def _navigate(data, dotpath):
     """Dot/bracket navigation; raises _MetaYamlError instead of sys.exit."""
     dotpath = re.sub(r"\[(\d+)\]", r".\1", dotpath).lstrip(".")
+    if "[" in dotpath or "]" in dotpath:
+        # A bracket the digit rewrite could not consume (empty `gaps[]`, an unsubstituted `gaps[<len>]`,
+        # a negative `roi_history[-1]`) would survive into the split as a LITERAL key and be minted on the
+        # root dict, silently, rc 0 (; three measured orphans). Refuse it by name.
+        raise _MetaYamlError(400, "bad_dotpath_bracket",
+                             "dotpath '{}' holds a bracket that is not a non-negative integer index "
+                             "(empty, a placeholder, or negative); nothing was written".format(dotpath))
     parts = dotpath.split(".")
     current = data
     for i, part in enumerate(parts[:-1]):

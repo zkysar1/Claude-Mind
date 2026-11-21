@@ -9,8 +9,11 @@ import importlib.util
 import json
 import subprocess
 import sys
+import types
 from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent
 SCRIPT = CORE_SCRIPTS / "future-clock-scan.py"
@@ -40,7 +43,7 @@ def test_replay_counts_flagged_over_scanned(tmp_path):
     rows = [{"timestamp": "2026-11-04T10:33:56", "content": "Probe 10:41Z"},
             {"timestamp": "2026-11-04T10:33:56", "content": "slots free 11-04 14:00:33"},
             {"timestamp": "2026-11-04T10:33:56", "content": "nothing typed"},
-            {"timestamp": "2025-01-01T00:00:00", "content": "Probe 23:59Z"}]
+            {"timestamp": "2025-01-01T00:00:00", "content": "Probe 00:07Z"}]
     p = tmp_path / "rows.jsonl"
     p.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
     total, flagged, _ = fcs.replay(p, 7, "timestamp", "content", now=datetime(2026, 11, 5))
@@ -55,3 +58,142 @@ def test_replay_accepts_a_json_array(tmp_path):
     p.write_text(json.dumps([{"timestamp": "2026-11-04T10:33:56", "content": "Probe 10:41Z"}]), encoding="utf-8")
     total, flagged, _ = fcs.replay(p, 7, "timestamp", "content", now=datetime(2026, 11, 5))
     assert (total, flagged) == (1, 1)
+
+
+# ── the ahead bound and the midnight rollover () ─────────────────
+
+def test_last_nights_time_cited_just_after_midnight_does_not_flag():
+    # a diary row written 00:09:52 that cites a merge at 23:37:55 the evening before
+    ts = datetime(2026, 11, 19, 0, 9, 52)
+    assert fcs.future_clock_tokens("the merge (105dfb024ada, 23:37:55Z) is verified", ts) == []
+
+
+def test_a_time_just_after_midnight_typed_before_it_flags():
+    ts = datetime(2026, 11, 19, 23, 50, 0)
+    assert fcs.future_clock_tokens("Probe 00:10Z read the queue", ts) == ["00:10"]
+
+
+def test_the_ahead_bound_is_inclusive_and_a_schedule_beyond_it_does_not_flag():
+    ts = datetime(2026, 11, 4, 10, 0, 0)
+    assert fcs.future_clock_tokens("at 11:59:59", ts) == ["11:59:59"]
+    assert fcs.future_clock_tokens("at 12:00:00", ts) == ["12:00:00"]
+    assert fcs.future_clock_tokens("at 12:00:01", ts) == []
+
+
+def test_a_hit_carries_the_text_around_the_token_and_the_row_identity():
+    text = "x" * 300 + " Probe 10:41Z read the queue " + "y" * 300
+    rows = [{"timestamp": "2026-11-04T10:33:56", "content": text, "goal_id": "g-1-1"}]
+    total, flagged, hits = fcs.scan_rows(rows, 1, "timestamp", "content", now=datetime(2026, 11, 4, 12))
+    assert (total, flagged) == (1, 1)
+    assert hits[0]["tokens"] == ["10:41"] and hits[0]["goal_id"] == "g-1-1"
+    assert hits[0]["ts"] == "2026-11-04T10:33:56"
+    assert "Probe 10:41Z" in hits[0]["context"] and len(hits[0]["context"]) <= 145
+
+
+# ── Lane M: the cadence call site () ─────────────────────────────
+
+_hk_spec = importlib.util.spec_from_file_location("housekeeping_tick_lane_m", CORE_SCRIPTS / "housekeeping-tick.py")
+hk = importlib.util.module_from_spec(_hk_spec)
+_hk_spec.loader.exec_module(hk)
+
+_ROWS = [{"timestamp": "2026-11-04T10:33:56", "content": "Probe 10:41Z"},
+         {"timestamp": "2026-11-04T10:33:56", "content": "slots free 11-04 14:00:33"},
+         {"timestamp": "2026-11-04T10:33:56", "content": "nothing typed"}]
+
+
+def test_lane_m_reports_scanned_flagged_and_a_sample():
+    out = hk.run_lane_m({"future_clock_window_hours": 24}, rows_fn=lambda: _ROWS, now=datetime(2026, 11, 5))
+    assert (out["verdict"], out["rows_scanned"], out["rows_flagged"]) == ("flagged", 3, 1)
+    assert out["sample"][0]["tokens"] == ["10:41"]
+    assert out["feeds"] == {"diary": {"rows_scanned": 3, "rows_flagged": 1}}
+
+
+def test_lane_m_clean_when_no_row_flags():
+    out = hk.run_lane_m({"future_clock_window_hours": 24}, rows_fn=lambda: _ROWS[1:], now=datetime(2026, 11, 5))
+    assert (out["verdict"], out["rows_scanned"], out["rows_flagged"]) == ("clean", 2, 0)
+
+
+def test_lane_m_is_off_at_zero_and_skips_under_pytest_without_rows():
+    assert hk.run_lane_m({"future_clock_window_hours": 0})["verdict"] == "disabled"
+    assert hk.run_lane_m({"future_clock_window_hours": 24})["verdict"] == "skipped-under-pytest"
+
+
+def test_lane_m_names_a_failed_read_as_error_not_clean():
+    def boom():
+        raise RuntimeError("wrapper down")
+    out = hk.run_lane_m({"future_clock_window_hours": 24}, rows_fn=boom)
+    assert out["verdict"] == "error" and out["skipped"] == "error" and "wrapper down" in out["error"]
+
+
+def test_lane_m_is_registered_in_the_tick_defaults_and_the_shipped_config():
+    assert hk.DEFAULTS["future_clock_window_hours"] == 24
+    cfg = (CORE_SCRIPTS.parent / "config" / "aspirations.yaml").read_text(encoding="utf-8")
+    assert "future_clock_window_hours: 24" in cfg
+
+
+# ── Lane M's second feed: the grooming ledger's notes () ──────────
+
+_LEDGER = [{"timestamp": "2026-11-04T10:33:56", "content": "Probe 10:38Z read the queue", "goal_id": "g-9-9"},
+           {"timestamp": "2026-11-04T10:33:56", "content": "kept; resolves_by 2026-11-09T23:59:59"}]
+_NOW = datetime(2026, 11, 5)
+
+
+def _boom():
+    raise RuntimeError("ledger wrapper down")
+
+
+def _fake_run(stdout, rc=0, stderr="", seen=None):
+    def run(cmd, **kw):
+        if seen is not None:
+            seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, rc, stdout, stderr)
+    return run
+
+
+def test_lane_m_scans_the_ledger_beside_the_diary_and_reports_each_feed():
+    out = hk.run_lane_m({"future_clock_window_hours": 24}, rows_fn=lambda: _ROWS,
+                        ledger_rows_fn=lambda: _LEDGER, now=_NOW)
+    assert (out["verdict"], out["rows_scanned"], out["rows_flagged"]) == ("flagged", 5, 2)
+    assert out["feeds"] == {"diary": {"rows_scanned": 3, "rows_flagged": 1},
+                            "groom_ledger": {"rows_scanned": 2, "rows_flagged": 1}}
+    assert {s["feed"] for s in out["sample"]} == {"diary", "groom_ledger"}
+    assert [s["goal_id"] for s in out["sample"] if s["feed"] == "groom_ledger"] == ["g-9-9"]
+
+
+def test_lane_m_a_failed_feed_is_named_and_does_not_hide_the_other():
+    out = hk.run_lane_m({"future_clock_window_hours": 24}, rows_fn=lambda: _ROWS,
+                        ledger_rows_fn=_boom, now=_NOW)
+    assert (out["verdict"], out["rows_flagged"]) == ("flagged", 1)
+    assert out["skipped"] == "error" and "groom_ledger: ledger wrapper down" in out["error"]
+    assert out["feeds"]["groom_ledger"] == {"error": "ledger wrapper down"}
+    clean = hk.run_lane_m({"future_clock_window_hours": 24}, rows_fn=lambda: _ROWS[1:],
+                          ledger_rows_fn=_boom, now=_NOW)
+    assert clean["verdict"] == "error", "a clean feed beside a dead one is not a clean lane"
+
+
+def test_lane_m_under_pytest_runs_only_the_feeds_it_was_handed():
+    out = hk.run_lane_m({"future_clock_window_hours": 24}, ledger_rows_fn=lambda: _LEDGER, now=_NOW)
+    assert list(out["feeds"]) == ["groom_ledger"]
+
+
+def test_ledger_feed_keeps_the_typed_note_only_and_asks_for_the_whole_window(monkeypatch):
+    page = {"truncated": False, "matched": 3, "rows": [
+        {"ts": "2026-11-04T10:33:56", "goal_id": "g-1-1", "verdict": "keep", "evidence": {"note": "Probe 10:41Z"}},
+        {"ts": "2026-11-04T10:34:00", "goal_id": "g-1-2", "verdict": "close-moot",
+         "evidence": {"outcome_note": "copied from the goal record: 10:41Z"}},
+        {"ts": "2026-11-04T10:35:00", "goal_id": "g-1-3", "verdict": "keep", "evidence": "not a dict"}]}
+    cmds = []
+    monkeypatch.setattr(hk, "subprocess", types.SimpleNamespace(run=_fake_run(json.dumps(page), seen=cmds)))
+    rows = hk._ledger_rows_via_wrapper("2026-11-03T10:33:56")
+    assert rows == [{"timestamp": "2026-11-04T10:33:56", "content": "Probe 10:41Z", "goal_id": "g-1-1"}]
+    assert cmds[0][-4:] == ["--since", "2026-11-03T10:33:56", "--limit", "200000"]
+
+
+@pytest.mark.parametrize("stdout,rc", [
+    (json.dumps({"truncated": True, "matched": 9, "rows": []}), 0),
+    (json.dumps({"rows": []}), 0),
+    ("", 1)])
+def test_ledger_feed_names_a_cut_short_page_or_a_failed_wrapper_as_an_error(monkeypatch, stdout, rc):
+    monkeypatch.setattr(hk, "subprocess", types.SimpleNamespace(run=_fake_run(stdout, rc)))
+    with pytest.raises(RuntimeError):
+        hk._ledger_rows_via_wrapper("2026-11-03T10:33:56")

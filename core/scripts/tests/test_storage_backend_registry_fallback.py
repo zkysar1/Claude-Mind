@@ -168,6 +168,25 @@ def test_fail_open_is_loud_not_silent(clean_env, tmp_path, capsys, env_id, body)
     )
 
 
+@pytest.mark.parametrize("env_id", ["../environments/real", "..", "sub/real"])
+def test_path_shaped_environment_id_applies_no_registry(clean_env, tmp_path, capsys, env_id):
+    """: a path-shaped ENVIRONMENT_ID must never load a registry.
+
+    "../environments/real" resolves to another environment's registry file; the
+    daemon refuses that, so the bare-subprocess lane must not apply it either.
+    Still fail-open (no raise) and not silent.
+    """
+    _mkroot(tmp_path, "real", OWN_CLOUD_REGISTRY)
+    clean_env.setenv("ENVIRONMENT_ID", env_id)
+
+    sb._apply_registry_defaults(tmp_path)  # must not raise
+
+    import os
+    for k in _STORAGE_KEYS:
+        assert k not in os.environ, f"{k} was applied from a registry named by {env_id!r}"
+    assert "path-shaped" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("label,body", [
     ("empty file", ""),                 # safe_load -> None -> `or {}` launders it
     ("mapping without backend", "unrelated: 1\n"),

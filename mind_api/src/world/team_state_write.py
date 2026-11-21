@@ -47,7 +47,9 @@ from _team_state import (  # noqa: E402
     route_field,
     row_path,
     rows_dir,
+    RowWriteWouldDropData,
     stamp_row_metadata,
+    whole_row_dropped_paths,
 )
 
 MAX_RECENT_COMPLETIONS = 50
@@ -205,6 +207,11 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
                 return row
             before = copy.deepcopy(row)
             if subpath == "":
+                # Checked on the in-lock read: a whole-row set never deletes a
+                # stored field (whole_row_dropped_paths says why).
+                dropped = whole_row_dropped_paths(row, parsed)
+                if dropped:
+                    raise RowWriteWouldDropData(dropped)
                 row = dict(parsed)
             elif operation == "set":
                 _set_nested(row, subpath, parsed)
@@ -222,6 +229,8 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
             locked_modify_yaml(row_path(ctx.paths.world, row_agent), _row_modifier,
                                initial=core_residual(_ts_path(ctx), row_agent),
                                skip_if_unchanged=True)
+        except RowWriteWouldDropData as e:
+            return Response.error(409, "row_write_would_drop_fields", str(e))
         except (OSError, ValueError) as e:
             return Response.error(500, "write_failed", str(e))
         return Response.json({"ok": True, "field": field, "operation": operation})

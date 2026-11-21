@@ -351,3 +351,69 @@ the reducer-only floor and the three surfaces above, and select-walk is what
 drops stamped rows. The 2026-09-05 paragraph above attributes the absence of
 stamped goals from the pool to `_skip_reducer_only`, which exists only inside the
 drain lane; this section (g-115-13107) did not re-measure that population.
+
+## Why a store write the goal's own outcomes NAME is the worker's, and every other is not (g-115-5582)
+
+**The split.** Two Bodies of one agent ran the same recurring measurement goal 21 h
+apart, on two boxes (2026-08-07 and 2026-08-08). Both took every measurement. The
+first declined the write of the goal's declared deliverable, a knowledge-tree node, on
+this table's reading that a tree write is encoding and reducer-only for a worker; its
+numbers stayed in the outcome note and the node never moved. The second performed the
+write, reading worker-loop's "Do NOT create the rb/guardrail/tree artifact here" as
+scoped by "here" to the capture lanes. Both closed green, so nothing failed and nothing
+surfaced. The stricter reading also cost real work: the node still held the older
+values, so the next fire re-measured every metric, and the two fires' numbers
+disagreed.
+
+**Why it is a correctness defect and not a waste one.** Under the stricter reading the
+Body executing the goal cannot satisfy one of the goal's own verification outcomes,
+and the goal closes green regardless. A criterion no Body can meet has stopped
+discriminating. No reading that makes a declared outcome vacuous can be correct, so
+the ruling rests on that and not on the cost of the re-measure.
+
+**Why a field, not the better-worded judgment.** "A write that IS the goal's declared
+deliverable is work; a write that is learning ABOUT the work is encoding" is correct
+in substance, and it is still a judgment: it is exactly what two instances of one
+reasoner answered opposite ways in good faith, and shipping it as prose re-arms the
+split. `worker_execute.deliverable_write_verdict` reads a field the Body already
+holds instead: the write's target is NAMED in the goal's own `verification.outcomes`,
+or it is not. Two Bodies applying it cannot diverge. The strategic-focus directive is
+the precedent: its title-based clause carries a known under-count, while its
+`recurring: true` clause was written as a field test and does not inherit it.
+
+**Why every doubt resolves to reducer-only.** An undeclared target, an unreadable goal
+and a non-`.md` target all answer reducer-only. The failure mode is then a worker
+declining a write that arguably was its deliverable, which the reducer recovers on its
+next pass. The looser form fails the other way, a worker writing a store nobody scoped
+it to touch, and no later pass recovers that. It is the opposite direction from
+`claim-role-recheck`, which fails open because refusing a CLAIM strands the worker role;
+declining one WRITE strands one write. It also improves goal-writing: to let a worker
+perform a store write, the goal must DECLARE it in `verification.outcomes`.
+
+**What the matcher reads (measured 2026-11-21).** Of 1,656 open goals (1,640 pending,
+16 in progress), 1,237 carry outcome strings, none of them a non-string, and 107 name
+at least one `.md` file: 88 bare names, 19 `world/` or `meta/` paths, 13
+framework-relative paths and 16 other relative paths. A bare name must equal the
+target's basename. A path must be a component-aligned suffix of the target's path,
+with the virtual `world/` or `meta/` prefix also tried without it, because a
+deployment names its real roots. A `*.md` glob tokenizes to `.md`, which is not a
+name. A root-level file is declared by its bare name: a prefixed form cannot be
+matched against a root with another name, and that fails toward reducer-only. The
+test cannot tell the file a Body will write from the file it names, so the Body passes
+the path it is about to write, exactly as it will write it.
+
+**What it does not decide.** (1) Whether concurrent worker writes to the tree are safe
+in general: the ruling scopes only to writes a goal DECLARES, and nothing here is a
+concurrency permission. (2) Hypothesis resolution (reducer-only by design, Phase 3.65)
+and the governed JSONL stores: only `.md` targets take this route. (3) Naming is the
+whole test, so an outcome that names a file only to READ it declares it too; the
+goal's author controls that by how the outcomes are written. (4) `outcomes_agent_leg`
+is not read. (5) It does not contradict g-306-199: the `exp_capture` lane records
+learning ABOUT the work unit and the reducer writes it; this row is the other side of
+that boundary, the goal's own deliverable.
+
+**What it leaves open.** `lifecycle-gaps` derives its stage list from the disposition
+table's own keys, so a stage nobody listed (the 2026-09-04 relay on this goal names
+the precheck stage) reads as complete. Adding this row does not change that. Deriving
+the list from an independent source, the skills that exist or the phases the close
+dispatches, is the open half of the same defect class.

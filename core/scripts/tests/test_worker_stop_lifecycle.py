@@ -52,7 +52,8 @@ if str(CORE_SCRIPTS) not in sys.path:
 from _bash_helpers import BASH  # noqa: E402
 
 STOP_SKILL = PROJECT_ROOT / ".claude" / "skills" / "stop" / "SKILL.md"
-WORKER_LOOP_SKILL = PROJECT_ROOT / ".claude" / "skills" / "worker-loop" / "SKILL.md"
+PREAMBLE_SCRIPT = CORE_SCRIPTS / "worker-cycle-preamble.sh"   # the worker loop's preamble, one call
+RARE_BRANCHES = PROJECT_ROOT / "core" / "config" / "conventions" / "worker-loop-rare-branches.md"
 STOP_HOOK = CORE_SCRIPTS / "stop-hook.sh"
 
 SID_REDUCER = "11111111-1111-4111-8111-111111111111"
@@ -267,13 +268,17 @@ def test_worker_branch_names_no_agent_wide_session_write():
 def test_phase_minus_0_stop_precedes_the_park_due_gate():
     """A wakeup armed before the stop (a park re-poll or the deadman net) must stand
     down, not run a unit. worker-loop reads the session-scoped stop signal BEFORE it
-    consults the park orbit, and that is what makes it stand down (g-115-9461)."""
-    text = WORKER_LOOP_SKILL.read_text(encoding="utf-8")
-    stop_read = text.index("sessions/$MIND_SID/stop-requested")
-    park_due = text.index("body-manifest.py park-due")
-    assert stop_read < park_due, (
-        "worker-loop Phase -0-stop no longer precedes the park-due gate; a stopped "
-        "Body's armed wakeup would resume polling")
+    consults the park orbit, and that is what makes it stand down (g-115-9461). Both
+    phases run in worker-cycle-preamble.sh, the skill's one preamble step, and in the
+    by-hand section of the rare-branches convention, its MANUAL fallback: both keep the order."""
+    script = PREAMBLE_SCRIPT.read_text(encoding="utf-8")
+    rare = RARE_BRANCHES.read_text(encoding="utf-8")
+    by_hand = rare[rare.index("## The preamble by hand"):]
+    for text, stop, park in ((script, '[ -f "$SDIR/stop-requested" ]', 'body-manifest.py" park-due'),
+                             (by_hand, "sessions/$MIND_SID/stop-requested", "body-manifest.py park-due")):
+        assert text.index(stop) < text.index(park), (
+            "worker-loop Phase -0-stop no longer precedes the park-due gate; a stopped "
+            "Body's armed wakeup would resume polling")
 
 
 def test_stop_hook_runs_the_close_before_its_stop_requested_valve():

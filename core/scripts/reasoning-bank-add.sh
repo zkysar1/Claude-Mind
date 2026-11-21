@@ -30,13 +30,23 @@ if [ -f "$CORE_ROOT/scripts/subagent-write-guard.sh" ] \
 # --- Parse args -----------------------------------------------------------
 SCHEMA=0
 ALLOW_NEAR_DUP=0
+OVERRIDE_MINTER=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --schema) SCHEMA=1; shift;;
         --allow-near-dup) ALLOW_NEAR_DUP=1; shift;;
+        --override-minter)
+            # : write past the designated-minter refusal. The justification is
+            # REQUIRED and is logged; a bare flag is a usage error, not an override.
+            if [[ $# -lt 2 ]] || [[ -z "${2//[[:space:]]/}" ]]; then
+                echo "Error: --override-minter needs a non-empty justification: --override-minter \"<why this box must mint>\"." >&2
+                exit 2
+            fi
+            OVERRIDE_MINTER="$2"; shift 2;;
         --help|-h)
             # A stdin-body reader HANGS on --help without this branch (guard-3145).
             echo "Usage: bash $0 < record.json   — the record is JSON on STDIN; field values NEVER come from flags. --allow-near-dup bypasses the near-duplicate refusal (g-115-6948)." >&2
+            echo "--override-minter \"<why>\" writes past the designated-minter refusal (this box is not the deployment's minter) and logs the justification to the override ledger (g-115-14785)." >&2
             echo "Canonical form: core/config/conventions/stdin-json-inputs.md" >&2
             exit 0;;
         *)
@@ -72,6 +82,19 @@ if [ "${ALLOW_NEAR_DUP}" = "1" ]; then
 import json, sys
 d = json.load(sys.stdin)
 d['allow_near_dup'] = True
+print(json.dumps(d, ensure_ascii=False))
+")"
+fi
+
+# : forward the designated-minter override the same way. The justification
+# reaches the interpreter through its environment, never through the python source
+# (guard-165), and the daemon pops the field before validation.
+if [ -n "${OVERRIDE_MINTER}" ]; then
+    # shellcheck disable=SC2086
+    BODY="$(printf '%s' "$BODY" | OVERRIDE_MINTER_JUSTIFICATION="$OVERRIDE_MINTER" $(rt_python_launcher) -c "
+import json, os, sys
+d = json.load(sys.stdin)
+d['override_minter'] = os.environ['OVERRIDE_MINTER_JUSTIFICATION']
 print(json.dumps(d, ensure_ascii=False))
 ")"
 fi

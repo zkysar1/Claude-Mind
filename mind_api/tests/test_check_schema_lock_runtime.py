@@ -50,11 +50,13 @@ import pytest
 
 _MIND_API = pathlib.Path(__file__).resolve().parents[1]
 _REPO = _MIND_API.parent
-for _p in (str(_MIND_API), str(_REPO / "core" / "scripts")):
+for _p in (str(_REPO), str(_MIND_API), str(_REPO / "core" / "scripts")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from src.endpoints import aspirations_write as AW  # noqa: E402
+# One package root: `from src.endpoints ...` would build a second file_locks module whose hold-sampler
+# thread nothing stops, and the sampler tests then count it in suite order ().
+from mind_api.src.endpoints import aspirations_write as AW  # noqa: E402
 import predicate  # noqa: E402
 
 GOAL_ID = "g-999-01"

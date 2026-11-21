@@ -60,6 +60,8 @@ WHAT IT REFUSES, and why each refusal is a real failure someone hit
   - a non-text field (dict/list)                 -> guard-2444 nested-parent
                                                     replace drops sibling keys
   - an unknown flag                              -> _argv_strict, exit 2
+  - an outcome_note row still holding a blank    -> g-250-363: the close gate's
+    of the close gate's example rows                example appended as printed
 
 IDEMPOTENCY
 The caller supplies a marker. The script appends a one-line sentinel
@@ -125,6 +127,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _body_stamp import stamp_line  # noqa: E402  (a worker Body's note is signed, )
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580/581: never bare "bash")
 from aspirations import VALID_GOAL_STATUSES  # noqa: E402  (the owner of the status set)
+from gates.closure_evidence import template_blank_rows  # noqa: E402  (the blanks the gate prints, )
 
 SCRIPTS = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPTS.parent.parent
@@ -732,6 +735,19 @@ def main(argv=None) -> int:
     text = args.text.strip("\n")
     if not text:
         _die(RC_VALUE_SHAPE, "refusing to append empty text")
+    # AN UNFILLED CLOSE-GATE ROW IS REFUSED (). A refused close prints its fix as outcome rows whose
+    # angle-bracket parts are blanks. Appended as printed, the next close is refused again and offers the next
+    # marker: one Body did that 56 times in 23 minutes. Only outcome_note, the field the gate reads.
+    blanks = template_blank_rows(text) if args.field == "outcome_note" else []
+    if blanks:
+        n, blank = blanks[0]
+        more = f" (and {len(blanks) - 1} more row(s) like it)" if len(blanks) > 1 else ""
+        _die(RC_VALUE_SHAPE,
+             f"the row for OUTCOME {n} still holds the blank '{blank}'{more}, copied from the close "
+             "gate's example. The angle-bracket parts are blanks to fill, not values: write the "
+             "measured value and its source, or what is missing and the id of a live goal that "
+             "carries it. If you cannot, release the goal with --reason-kind progress and say what "
+             "is missing. Nothing was written.")
     # A worker Body's NOTE block is signed here, never by the Body (): the
     # line names its sid and this box from its own environment. It ends the block,
     # above the sentinel, so it rotates with the text it signs. Only the two note

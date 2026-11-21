@@ -158,6 +158,23 @@ def test_compute_worker_streak_counts_only_this_sids_worker_net_blocks(tmp_path)
     assert lef.compute_worker_streak(log, "", None) == (None, None)
 
 
+def test_the_step0_row_fields_and_hold_line_leave_the_streak_unchanged(tmp_path):
+    #  step 0: the BLOCK row gained rail=/stop=/delta= and a hold now logs its reason
+    # on a sid-less line. The streak over old rows, new rows and new rows plus hold lines is equal.
+    old = [_line(T0 + datetime.timedelta(minutes=m)) for m in (1, 2, 3)]
+    new = [ln + " rail=continue stop=completed delta=%s" % d
+           for ln, d in zip(old, ("-", "2", "7"))]
+    hold = "[loop-exhaustion-fence] worker verdict=hold reason=this Body holds a live claim"
+    now = T0 + datetime.timedelta(hours=1)
+    results = []
+    for name, rows in (("old", old), ("new", new),
+                       ("new-with-holds", [x for r in new for x in (r, hold)])):
+        log = tmp_path / ("%s.log" % name)
+        log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        results.append(lef.compute_worker_streak(log, BODY_SID, T0, now=now))
+    assert results[0] == results[1] == results[2] == (3, 3600.0)
+
+
 # ------------------------------------------------------------ evaluate_worker
 
 def _fake_query(claimed, executed):
@@ -379,6 +396,11 @@ def test_a_body_holding_its_claim_is_never_fenced(tmp_path, claimant, parked):
     assert _blocked(proc)
     assert ("WORKER-STALL PARK" in _reason(proc)) is parked
     assert _body_state(root) == ("parked" if parked else "active")
+    if not parked:
+        #  step 0: a hold says why in the hook log (the stderr the hook appends)
+        log = (root / "core" / "logs" / "stop-hook.log")
+        text = log.read_text(encoding="utf-8") if log.is_file() else ""
+        assert "worker verdict=hold reason=this Body holds a live claim" in text, text[-800:]
 
 
 def test_recent_goal_activity_by_this_body_resets_the_streak(tmp_path):

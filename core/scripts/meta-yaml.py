@@ -108,6 +108,12 @@ def navigate(data, dotpath):
     instead of raising a raw traceback.
     """
     dotpath = re.sub(r"\[(\d+)\]", r".\1", dotpath).lstrip(".")
+    if "[" in dotpath or "]" in dotpath:
+        # Mirror of the daemon refusal (): an unconsumed bracket would become a literal root key.
+        print(f"ERROR: bad_dotpath_bracket: dotpath '{dotpath}' holds a bracket that is not a "
+              f"non-negative integer index (empty, a placeholder, or negative); nothing was written",
+              file=sys.stderr)
+        sys.exit(1)
     parts = dotpath.split(".")
     current = data
     for i, part in enumerate(parts[:-1]):

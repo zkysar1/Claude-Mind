@@ -629,6 +629,27 @@ CAUTIONS_LABEL = "DESIGN CAUTIONS carried from"
 FIX_MARKER = "closure-fix-"
 _FIX_SENTINEL_RE = re.compile(r"^\[appended:" + re.escape(FIX_MARKER) + r"(\d+)\]", re.MULTILINE)
 
+#: The two rows remedy_lines() prints for the closer to fill in. Their angle-bracket parts are BLANKS, and
+#: goal-field-append refuses an outcome_note row that still holds one (: on 2026-11-20 a worker Body
+#: appended them unfilled as closure-fix-1 to closure-fix-56 between 17:37Z and 18:00Z; every close was refused
+#: again, and each refusal offered the next marker).
+NOT_MET_ROW_BLANK = "NOT MET - <what is missing>; deferred to <live goal-id>"
+MET_ROW_BLANK = "MET - <measured value>. Source: <command + output | path | sha>"
+TEMPLATE_BLANKS = tuple(re.findall(r"<[^<>\n]+>", NOT_MET_ROW_BLANK + " " + MET_ROW_BLANK))
+
+
+def template_blank_rows(text: str) -> List[Tuple[int, str]]:
+    """(outcome n, blank) for each outcome row of `text` that still holds one of TEMPLATE_BLANKS. Rows are
+    read as the gate reads them (parse_rows): a row a later "(corrected)" row supersedes does not count, and
+    a blank quoted in prose outside any row is text."""
+    out: List[Tuple[int, str]] = []
+    for row in parse_rows(text)["rows"]:
+        body = row["header"] + "\n" + row["text"]
+        hit = next((b for b in TEMPLATE_BLANKS if b in body), None)
+        if hit:
+            out.append((row["n"], hit))
+    return out
+
 
 def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, note: str = "",
                  stored: bool = False, source: str = "world") -> List[str]:
@@ -673,9 +694,8 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
                   f"outcome_note {FIX_MARKER}{k} --value-stdin <<'ROWS'"]
         for f in fix[:8]:
             head = f"OUTCOME {f['n']}" + (" (corrected)" if f["n"] in had else "")
-            lines.append(f"{head}: NOT MET - <what is missing>; deferred to <live goal-id>"
-                         if f.get("status") == "NOT MET" else
-                         f"{head}: MET - <measured value>. Source: <command + output | path | sha>")
+            lines.append(f"{head}: {NOT_MET_ROW_BLANK}" if f.get("status") == "NOT MET" else
+                         f"{head}: {MET_ROW_BLANK}")
         lines.append("ROWS")
         if len(fix) > 8:
             lines.append(f"  Add outcome(s) {', '.join(str(f['n']) for f in fix[8:])} the same way.")

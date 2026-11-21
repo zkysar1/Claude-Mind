@@ -872,13 +872,11 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
    Parse JSON → blocked_data
 
    # WHOLE-ROW HAZARD — set NESTED LEAVES, never the bare row path (guard-2769,
-   # g-115-5079). `--field agent_status.<AGENT_NAME>` IS the row path, and the
-   # row path REPLACES: mind_api/src/world/team_state_write.py:200-201 does
-   # `row = dict(parsed)` when the subpath is empty, so a 3-key value leaves a
-   # 3-key row and every key you did not name is gone. A nested-leaf subpath
-   # takes the other branch (`_set_nested`, :202-203) and is additive. Both
-   # print "Updated agent_status.<agent>", so the destructive write's success
-   # message is IDENTICAL to the correct one — nothing surfaces the loss.
+   # g-115-5079). `--field agent_status.<AGENT_NAME>` IS the row path, and a
+   # whole-row value REPLACES the row. Since 304c023c61 the update refuses a
+   # whole-row value that lacks a stored key (HTTP 409 row_write_would_drop_fields,
+   # exit 1); before it, the replace deleted every key left out and printed the
+   # same "Updated agent_status.<agent>" as an edit. A nested leaf is additive.
    # Measured 2026-08-05 (alpha) running the prior partial-dict
    # form: `beliefs` (4 entries — the Theory-of-Mind store the Phase 0-pre.0a
    # contradiction detector reads, carrying prior_confidence / revised_at

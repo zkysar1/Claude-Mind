@@ -340,7 +340,7 @@ sys.path.insert(0, os.path.dirname(sys.argv[1]))
 spec = importlib.util.spec_from_file_location("cr_cli", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-mod._timer.cancel()
+getattr(mod, "_timer", None) and mod._timer.cancel()   # armed only under __main__ now ()
 def jsonable(v):
     return None if v is None else [str(x) for x in v] if isinstance(v, (list, tuple)) else str(v)
 print(json.dumps({k: jsonable(getattr(mod._SCOPE, k)) for k in json.loads(sys.argv[2])}))

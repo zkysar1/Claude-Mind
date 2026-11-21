@@ -495,6 +495,16 @@ def reference_evidence(root: Path, nodeid: str, spelled, cache: ReachCache):
                 if is_fx or n.name.startswith("test"):
                     requests |= _params(n) - _parametrize_names(n.decorator_list)
 
+    # A reached node is defined in a module (the test module or a conftest in
+    # its chain) that no node NAMES: a fixture never spells the conftest.py it
+    # lives in. If that module is itself part of the change, the red reaches it
+    # by lookup, not by import ().
+    changed_files = {c for c, _, _ in spelled}
+    for m, node in reached:
+        rel = _rel(m.path, root)
+        if rel in changed_files:
+            return (f"reaches the change: {rel}:{getattr(node, 'lineno', '?')} is defined in a "
+                    f"changed file, reached by lookup rather than by name")
     for m, node in reached:
         hit = _names_change(node, spelled)
         if hit:

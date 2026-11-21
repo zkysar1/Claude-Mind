@@ -1,13 +1,100 @@
 # Worker Loop: The Rare Branches
 
 Read this when `.claude/skills/worker-loop/SKILL.md` sends you here with a `Read:` step. The skill
-keeps the steps a worker runs on most cycles; the branches below run on few (a park, a merge
-escalation, a hypothesis-evidence capture), so they live here, one `Read:` away, instead of in the
+keeps the steps a worker runs on most cycles; the branches below run on few (a preamble the script
+could not finish, a park, a merge escalation, a hypothesis-evidence capture), so they live here, one `Read:` away, instead of in the
 text every Body loads on every cycle (g-375-264). Run the section the skill named, as written, then
 go on from where the skill sent you. Each section is the skill's own text, moved, not rewritten:
 its phase numbers are the skill's, and THE PARK PROMPT stayed in the skill's Phase 0.5, because a
 parked Body re-arms it on every re-entry. WHY each step is shaped as it is:
 core/config/rationale/worker-park.md and core/config/rationale/worker-loop-phase-notes.md.
+
+## The preamble by hand (PREAMBLE_NEXT=MANUAL)
+
+`worker-cycle-preamble.sh` printed PREAMBLE_NEXT=MANUAL: it stopped before its last phase. Run the
+phases yourself, below, in this order, then go back to the skill's Phase -0.5 and Phase 1. This is
+the skill's own text from before the script, moved, not rewritten: the script runs these commands in
+this order, and core/scripts/tests/test_worker_cycle_preamble.py pins the two lists together. Where a
+step below says to Read this file, go to that section here.
+
+```
+# Phase -0-stop: USER STOP STANDS DOWN — FIRST, before role, closure and the park orbit (g-115-9461).
+Bash: test -n "$MIND_SID" && test -f "agents/$MIND_AGENT/sessions/$MIND_SID/stop-requested" && echo "user-stop" || echo "no-stop-or-unreadable:sid=${MIND_SID:-EMPTY}"
+IF `user-stop`: END THE TURN on a Bash echo naming the file read. Do NOT re-arm
+  the net, do NOT poll, do NOT SELECT, do NOT run a work unit. stop-hook.sh:387
+  ALLOWs it (gate=worker-net-stop-requested-session), so it is not trapped.
+IF `no-stop-or-unreadable`: continue below — but `sid=EMPTY` means the predicate
+  COULD NOT EVALUATE, not that no stop exists (guard-6178). Continuing is still
+  right (CLOSED-SET: an unrecognised state resolves toward RUNNING).
+
+# Phase -0: confirm this Body is a worker, not the reducer — AND still OPEN.
+# No forked WM file (sessions/<unitKey>/working-memory.yaml) = the reducer/observer:
+# do NOT run this loop. Role alone is not enough: a closed Body that runs another
+# unit LOSES that work, and only the manifest's body_state tells open from closed.
+Bash: grep "^body_state:" "agents/$MIND_AGENT/sessions/$MIND_SID/body-manifest.yaml"
+IF the value is in the CLOSED SET — 'closed-pending-merge' / 'merged' /
+  'closed-stale': this Body already CLOSED. Do NOT run a work unit, do NOT
+  re-arm the net; end the turn with a Bash echo naming the body_state read.
+IF the value is 'parked': this Body is RESUMABLE and did NOT close (g-306-291).
+  Do NOT end the turn here. FIRST ask if the full re-poll is DUE:
+  Bash: py -3 core/scripts/body-manifest.py park-due --sid "$MIND_SID" --agent "$MIND_AGENT"
+  rc=1 (not due; last stdout line = seconds left): a `park-waiter:` line above it
+  is the waiter's start command: run it first (run_in_background, timeout 7200000).
+  Then re-arm ScheduleWakeup(<the
+  Phase 0.5 park prompt>, delaySeconds=min(remaining,3600), noop=false, reason="park re-poll") and END the turn on
+  a Bash echo — no preamble, no poll, no SELECT. rc=0 (due, or any error — fail
+  toward polling): skip the closure exit, continue through the preamble: Phase
+  0.5 re-polls the reducer and SELECT decides — a claim RESUMES (Phase 2), no
+  goal re-parks (Phase 1).
+  TEST THE CLOSED SET, NEVER 'not active': `parked` is non-active and alive. Any
+  state this gate does not recognise resolves toward RUNNING.
+IF the manifest is MISSING while the fork WM exists: treat as OPEN (never
+  invent a close from an absent record) and continue.
+
+# Phase -0.4 — LIVENESS TICK (g-306-227). Top of EVERY cycle, before the poll and any claim: the
+# reducer's stranded-claim sweep pops a claim whose Body shows no heartbeat.
+Bash: bash core/scripts/heartbeat-tick.sh
+# EXPECT rc=2 ON A WORKER AND DO NOT TREAT IT AS FAILURE: it refuses the agent-wide work AFTER
+# writing both per-Body heartbeats, which is the point of the call. Never branch on this rc.
+
+# Phase -0.3 — PULL LATEST FRAMEWORK (g-306-233). TOP of the cycle, before any claim. --no-push is
+# deliberate: pushing the shared tree stays the reducer's job. No commit step first: it self-heals.
+# THIS MOVES HEAD, so it VOIDS any full-suite run still executing: A SUITE MUST FINISH INSIDE THE
+# UNIT THAT LAUNCHED IT. --no-push suppresses the PUSH, never the merge.
+Bash: bash core/scripts/iteration-push.sh --no-push
+# Fail-soft by contract (exits 0, logs loudly): never branch on this rc. BRANCH ON ITS STDOUT for
+# the ESCALATION directives:
+IF stdout contains "— ESCALATION REQUIRED (g-":
+    Read: core/config/conventions/worker-loop-rare-branches.md   # run its "Merge escalation" section
+
+# Phase -0.25 — PULL LATEST PRODUCT REPOS (g-306-370).
+Bash: py -3 core/scripts/product-repo-freshness.py --pull
+# Fail-open: never branch on this rc. rc=2 `unrecognized arguments: --pull` = this box predates the
+# flag: say so in one line and continue; do NOT hand-roll a substitute pull.
+# READ THE OFF-DEFAULT LINES: a checkout on a feature branch is not fixed by this pull, so confirm
+# any negative about such a repo's contents against its default branch before asserting it.
+
+# Phase -0.2 — WATCHDOG TICK (g-306-240). Box-level probes only: NEVER read agent-watchdog.py --tick
+# as stall detection. This Body's own stall is watched by the reducer from the Phase -0.4 heartbeat.
+Bash: py -3 core/scripts/agent-watchdog.py --tick
+# Fail-open, advisory only. Never branch on this rc.
+
+# Phase -0.15 — GATE-FIRINGS SPOOL FLUSH (g-306-432). Self-throttling, so call it EVERY cycle and
+# never hand-roll a cadence. Fail-open; never branch on the rc. VERIFY IN THE SPOOL, never in the
+# shared firings store: an unmoved destination mtime is not evidence (guard-4040).
+Bash: bash core/scripts/gate-firings-flush.sh
+Bash: bash core/scripts/trigger-firings-flush.sh
+
+# Phase 0.5 — REDUCER-LIVENESS POLL (g-306-125). Top of EVERY select cycle, before any claim: work
+# claimed under a dead reducer is never merged and the goals are held from the fleet.
+Bash: py -3 core/scripts/worker_reducer_liveness.py
+# rc 0 = CONTINUE to SELECT — even when this Body is PARKED. The poll does NOT resume it; a CLAIM
+#   does (Phase 2; guard-4184). A restart seen while parked returns rc 0 on the spot.
+# rc 1 = PARK, which is a WIND-DOWN AND NOT A CLOSE (g-306-291).
+# Rationale (WHY park rather than close, the terminal shapes): core/config/rationale/worker-park.md
+IF rc 1: Read: core/config/conventions/worker-loop-rare-branches.md   # run its THE PARK SEQUENCE
+  RETURN: it ENDS THE TURN on its wakeup (an expired park takes Phase 1's close instead).
+```
 
 ## Merge escalation (Phase -0.3)
 

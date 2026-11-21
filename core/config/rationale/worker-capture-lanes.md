@@ -178,12 +178,14 @@ become a second resolver and the guard above has failed.
 
 Phase 3.66, why a worker never writes the tree node:
 
-Do NOT write the tree node here, and do not reach for /tree. Tree encoding is
-aspirations-state-update Step 8, reducer-only-by-design; a worker that encodes
-from its own unmerged state is the Nth-reducer defect. Note /tree IS pinned
-worker-eligible in SKILL_ELIGIBLE_DESPITE_ENCODING — that pin is for
-goal-directed artifact creation from content supplied IN THE GOAL, and using it
-to encode your own session's findings is exactly the misread it warns about.
+This lane never writes the tree node, and do not reach for /tree to encode your
+own findings. Tree encoding is aspirations-state-update Step 8,
+reducer-only-by-design; a worker that encodes from its own unmerged state is the
+Nth-reducer defect. Note /tree IS pinned worker-eligible in
+SKILL_ELIGIBLE_DESPITE_ENCODING — that pin is for a goal's own deliverable
+(content supplied IN THE GOAL, or a node the goal's verification.outcomes NAME,
+g-115-5582), and using it to encode your own session's findings is exactly the
+misread it warns about.
 
 ## Cross-references
 

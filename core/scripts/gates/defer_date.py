@@ -113,10 +113,13 @@ RELATIVE_TOMORROW = re.compile(r"\btomorrow\b", re.IGNORECASE)
 # "Defer until 14 March 2027") keep matching.
 
 # A due-preposition immediately preceding the date (window ENDS with it).
+# : the opener is a letter/digit lookbehind, not \b, so `resolves_by` / `expires_by` /
+# `due_by` (underscore is a word character: no \b before `by`) read as due-by, and an optional
+# colon may sit between the preposition and the date (`resolves_by: 2026-12-11`).
 _DUE_BEFORE = re.compile(
-    r"\b(?:by|due(?:\s+by)?|submit(?:ted)?\s+by|complete[d]?\s+by|"
+    r"(?<![A-Za-z0-9])(?:by|due(?:\s+by)?|submit(?:ted)?\s+by|complete[d]?\s+by|"
     r"finish(?:ed)?\s+by|ship\s+by|deliver(?:ed)?\s+by|"
-    r"no\s+later\s+than|nlt)\s+(?:the\s+)?$",
+    r"no\s+later\s+than|nlt):?\s+(?:the\s+)?$",
     re.IGNORECASE,
 )
 # "deadline" immediately following the date (window STARTS with it).

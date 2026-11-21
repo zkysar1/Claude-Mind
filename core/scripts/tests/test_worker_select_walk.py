@@ -31,6 +31,15 @@ THE CONTRACT PINNED HERE:
   8. A goal this session already holds in-progress outranks the walk (g-115-13227):
      select-walk prints only the held rows, runs no ranking and writes no census.
      With nothing held, or no answer from the store, the walk runs as before.
+     8b. On a worker Body, a held goal whose own record reserves it for the reducer
+     (claim-role-recheck's reducer-only verdict) is released by the walk itself, after
+     a fresh read shows this session still holds it (guard-5423); any other held goal,
+     or a failed read or release, stays held (2026-11-21).
+     8c. With the held-progress trial on, a worker warns about a held goal whose record
+     stood unchanged through held_progress.WARN_AFTER logged compactions, and releases
+     it from HANDBACK_AFTER on once HANDBACK_MIN_HOURS have passed, after a fresh read
+     shows this session still holds it unchanged; the box's walk then leaves it out for
+     the cooldown. Trial off, a non-worker, or a failed read or release: it stays held.
   9. `claim-top` is Phase 1 + Phase 2 in one call (g-375-213): one walk, then the
      claim wrapper on the kept rows, the scorer's top first, each non-top row with
      the --deviation code its reason names (dropped -> self-abstention, yielded ->
@@ -64,6 +73,13 @@ def _nothing_held(monkeypatch):
     real store through the held-claim check. Section 8 patches it or calls
     REAL_HELD_CLAIMS."""
     monkeypatch.setattr(we, "held_claims", lambda sid: [])
+
+
+@pytest.fixture(autouse=True)
+def _tmp_agent_state(monkeypatch, tmp_path):
+    """The agent state dir (the held-progress trial file and hand-back ledger) is a tmp
+    dir in every test, never the box's own (guard-7706)."""
+    monkeypatch.setattr(we, "agent_state_dir", lambda agent: tmp_path / "agents" / agent / "session")
 
 
 def _load_body_manifest():
@@ -823,6 +839,246 @@ def test_held_claims_is_empty_for_nothing_held_and_None_for_no_answer(
     assert REAL_HELD_CLAIMS(SID) == expected
 
 
+# --- 8b: a held goal its record reserves for the reducer is handed back (2026-11-21) ---
+
+def _rec(i, role=None, sid=SID, status="in-progress", skill=None):
+    return {"id": f"g-900-{i:02d}", "source": "world", "title": f"T{i}", "status": status,
+            "claimed_at": "2026-11-21T00:54:54", "claimed_by": AGENT, "claimed_by_sid": sid,
+            "executable_by_role": role, "skill": skill}
+
+
+def _store(tmp_path, monkeypatch, held, fresh=None, release_rc=0):
+    """A stand-in store: the claimed_by_sid query answers `held`, the by-id re-read answers
+    `fresh` (the same records by default), and the release writes its argv to a file and
+    exits `release_rc`. Returns that file's path."""
+    fresh = held if fresh is None else fresh
+    monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _fake_query(tmp_path, (
+        f"if [ \"$2\" = claimed_by_sid ]; then cat <<'EOF'\n{json.dumps(held)}\nEOF\n"
+        f"else cat <<'EOF'\n{json.dumps(fresh)}\nEOF\nfi\n")))
+    args = tmp_path / "release-args"
+    release = tmp_path / "fake-aspirations-release.sh"
+    release.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{args}'\nexit {release_rc}\n",
+                       encoding="utf-8")
+    release.chmod(0o755)
+    monkeypatch.setattr(we, "_ASPIRATIONS_RELEASE", release)
+    return args
+
+
+def _walk_with_store(tmp_path, monkeypatch, capsys, worker=True):
+    """select-walk over the real held_claims and hand-back, the store stood in by _store."""
+    calls = []
+    monkeypatch.setattr(we, "held_claims", REAL_HELD_CLAIMS)
+    monkeypatch.setattr(we, "_ranked_rows", lambda: calls.append("ranked") or ([_row(1)], ""))
+    monkeypatch.setattr(we, "_resume_if_parked", lambda agent, sid: calls.append("resume"))
+    (tmp_path / "sessions" / SID).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(we, "agent_session_dir", lambda agent, sid: tmp_path / "sessions" / sid)
+    monkeypatch.setenv("MIND_SID", SID)
+    monkeypatch.setenv("MIND_AGENT", AGENT)
+    if worker:
+        monkeypatch.setenv("BODY_WM_PATH", str(tmp_path / "sessions" / "unit" / "working-memory.yaml"))
+    else:
+        monkeypatch.delenv("BODY_WM_PATH", raising=False)
+    assert we._main(["select-walk", "--top", "10"]) == 0
+    cap = capsys.readouterr()
+    return json.loads(cap.out), cap.err, calls
+
+
+@pytest.mark.parametrize("held", [_rec(7, role="reducer"), _rec(7, skill="/aspirations-state-update")],
+                         ids=["stamped-reducer", "reducer-only-skill"])
+def test_a_held_goal_its_record_reserves_for_the_reducer_is_handed_back(
+        tmp_path, monkeypatch, capsys, held):
+    """2026-11-21: a worker held reducer-stamped  for 19 h through 6 compactions.
+    The HELD line told it to release a goal that is not its own to run, and it kept it."""
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    argv = args.read_text(encoding="utf-8").splitlines()
+    assert argv[:3] == ["g-900-07", "--source", "world"]
+    assert argv[-2:] == ["--reason-kind", "role"]
+    assert "reserves it for the reducer" in argv[argv.index("--reason") + 1]
+    assert "HANDED BACK g-900-07" in err
+    assert [r["goal_id"] for r in rows] == ["g-900-01"], "with nothing left held, the walk runs"
+    assert calls == ["ranked"], "nothing is held any more, so no resume"
+
+
+@pytest.mark.parametrize("role, word", [(None, "undetermined"), ("worker", "eligible")])
+def test_a_held_goal_its_record_does_not_reserve_stays_held(tmp_path, monkeypatch, capsys, role, word):
+    args = _store(tmp_path, monkeypatch, [_rec(7, role=role)])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "only the contract-backed reducer-only verdict acts (guard-7383)"
+    assert [(r["goal_id"], r["verdict"], r["role"]) for r in rows] == [("g-900-07", "held", word)]
+    assert calls == ["resume"]
+
+
+def test_only_a_worker_body_hands_a_held_goal_back(tmp_path, monkeypatch, capsys):
+    args = _store(tmp_path, monkeypatch, [_rec(7, role="reducer")])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys, worker=False)
+    assert not args.exists(), "BODY_WM_PATH is the claim wrapper's worker discriminator too"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+
+
+@pytest.mark.parametrize("fresh", [
+    [_rec(7, role="reducer", sid="another-sid")],
+    [_rec(7, role="reducer", status="pending")],
+    [_rec(7)],
+    [],
+], ids=["another-holder", "released-since", "unstamped-since", "no-record"])
+def test_the_release_runs_only_on_a_fresh_read_that_this_session_holds_it(
+        tmp_path, monkeypatch, capsys, fresh):
+    args = _store(tmp_path, monkeypatch, [_rec(7, role="reducer")], fresh=fresh)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "guard-5423: the release script does not check the holder"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "judge it yourself" in err
+
+
+def test_a_failed_hand_back_keeps_the_goal_held_and_says_how_to_release_it(
+        tmp_path, monkeypatch, capsys):
+    args = _store(tmp_path, monkeypatch, [_rec(7, role="reducer")], release_rc=1)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert args.exists(), "the release was tried"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "hand-back failed (rc=1)" in err and "--reason-kind role" in err
+
+
+def test_of_two_held_goals_only_the_reserved_one_is_handed_back(tmp_path, monkeypatch, capsys):
+    args = _store(tmp_path, monkeypatch, [_rec(7, role="reducer"), _rec(8)])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert args.read_text(encoding="utf-8").splitlines()[0] == "g-900-07"
+    assert [r["goal_id"] for r in rows] == ["g-900-08"]
+    assert "already holds g-900-08" in err
+    assert calls == ["resume"]
+
+
+# --- 8c: a held goal whose record stood still through compactions (2026-11-21) -------
+
+import held_progress as hp  # noqa: E402
+
+
+def _ago(hours):
+    return (_now_naive_utc() - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _unmoved(tmp_path, changed_h, compactions_h, trial=True, **rec):
+    """A held record last changed `changed_h` hours ago, this session's compaction log
+    (one entry per hours-ago value), and the trial file when `trial`. Returns the record."""
+    sess = tmp_path / "sessions" / SID
+    sess.mkdir(parents=True, exist_ok=True)
+    for h in compactions_h:
+        hp.record_compaction(sess, _ago(h))
+    state = tmp_path / "agents" / AGENT / "session"
+    state.mkdir(parents=True, exist_ok=True)
+    if trial:
+        (state / hp.TRIAL_FILENAME).write_text("", encoding="utf-8")
+    return dict(_rec(7, **rec), last_modified=_ago(changed_h))
+
+
+def _ledger(tmp_path):
+    path = tmp_path / "agents" / AGENT / "session" / hp.HANDBACKS_FILENAME
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+SIX_AFTER = (7.5, 4.5, 4, 3.5, 3, 2.5, 2)  # the first is before the change and never counts
+
+
+def test_a_goal_unmoved_through_six_compactions_is_handed_back(tmp_path, monkeypatch, capsys):
+    """2026-11-21: a worker held a goal 12.6 h through 14 compactions, never wrote to it
+    and never came back to its cycle top after the first 1.5 h."""
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    argv = args.read_text(encoding="utf-8").splitlines()
+    assert argv[:3] == ["g-900-07", "--source", "world"]
+    assert argv[-2:] == ["--reason-kind", "other"]
+    reason = argv[argv.index("--reason") + 1]
+    assert "held-progress check" in reason and "compacted 6 times" in reason and len(reason) <= 500
+    assert "HANDED BACK g-900-07" in err
+    assert [r["goal_id"] for r in rows] == ["g-900-01"], "with nothing left held, the walk runs"
+    assert calls == ["ranked"]
+    assert set(_ledger(tmp_path)) == {"g-900-07"}, "the box records it, so its walk skips it"
+
+
+def test_four_compactions_warn_and_keep_the_goal(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, (4.5, 4, 3.5, 3))
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists()
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "PROGRESS CHECK: g-900-07" in err and "through 4 compactions" in err
+    assert calls == ["resume"]
+
+
+def test_six_compactions_inside_the_minimum_hours_only_warn(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 2, (1.9, 1.7, 1.5, 1.2, 1, 0.5))
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), f"under {hp.HANDBACK_MIN_HOURS:g} h since the change: no release"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "PROGRESS CHECK: g-900-07" in err
+
+
+def test_without_the_trial_file_nothing_changes(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER, trial=False)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists()
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "PROGRESS CHECK" not in err and _ledger(tmp_path) == {}
+
+
+def test_only_a_worker_body_hands_an_unmoved_goal_back(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys, worker=False)
+    assert not args.exists()
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+
+
+@pytest.mark.parametrize("change", [
+    {"last_modified": "2026-11-21T23:59:59"},
+    {"claimed_by_sid": "another-sid"},
+    {"status": "pending"},
+    None,
+], ids=["written-since", "another-holder", "released-since", "no-record"])
+def test_the_unmoved_release_runs_only_on_a_fresh_read_that_confirms_it(
+        tmp_path, monkeypatch, capsys, change):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    fresh = [] if change is None else [dict(held, **change)]
+    args = _store(tmp_path, monkeypatch, [held], fresh=fresh)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "guard-5423: the release script does not check the holder"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "judge it yourself" in err and _ledger(tmp_path) == {}
+
+
+def test_a_failed_unmoved_release_keeps_the_goal_held(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held], release_rc=1)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert args.exists(), "the release was tried"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "the release failed (rc=1)" in err and _ledger(tmp_path) == {}
+
+
+@pytest.mark.parametrize("box, hours_ago, dropped", [
+    ("here", 1, True), ("elsewhere", 1, False), ("here", hp.COOLDOWN_HOURS + 1, False)])
+def test_this_boxs_walk_leaves_out_what_it_handed_back(tmp_path, monkeypatch, capsys,
+                                                       box, hours_ago, dropped):
+    monkeypatch.setattr(we.socket, "gethostname", lambda: "here")
+    state = tmp_path / "agents" / AGENT / "session"
+    state.mkdir(parents=True)
+    hp.record_handback(state, "g-900-01", box, _ago(hours_ago))
+    monkeypatch.setattr(we, "_ranked_rows", lambda: ([_row(1), _row(2)], ""))
+    (tmp_path / "sessions" / SID).mkdir(parents=True)
+    monkeypatch.setattr(we, "agent_session_dir", lambda agent, sid: tmp_path / "sessions" / sid)
+    monkeypatch.setenv("MIND_SID", SID)
+    monkeypatch.setenv("MIND_AGENT", AGENT)
+    assert we._main(["select-walk", "--top", "10"]) == 0
+    cap = capsys.readouterr()
+    ids = [r["goal_id"] for r in json.loads(cap.out)]
+    assert ids == (["g-900-02"] if dropped else ["g-900-01", "g-900-02"])
+    assert ("handed back by THIS box's held-progress check" in cap.err) is dropped
+
+
 # --- 9: claim-top, Phase 1 + Phase 2 in one call () -------------------------
 
 REAL_WALK_ONCE = we._walk_once
@@ -908,6 +1164,17 @@ def test_a_top_the_walk_dropped_is_passed_by_as_self_abstention(tmp_path, monkey
     rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(2, 3), census=census)
     assert rc == 0
     assert claims == [("g-900-02", "world", "self-abstention")]
+    assert out[-1] == "CLAIMED g-900-02"
+
+
+def test_a_top_the_wrapper_refuses_for_role_is_passed_by_as_self_abstention(
+        tmp_path, monkeypatch, capsys):
+    # aspirations-claim.sh's worker role pre-check refuses (rc 2, JSON error on stderr) a
+    # goal stamped reducer-only after the walk kept it: the next row, as if the walk had dropped it.
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
+                                    answers={"g-900-01": _refused("role_reducer_only", rc=2)})
+    assert rc == 0
+    assert claims == [("g-900-01", "world", ""), ("g-900-02", "world", "self-abstention")]
     assert out[-1] == "CLAIMED g-900-02"
 
 

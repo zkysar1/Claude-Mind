@@ -324,6 +324,11 @@ housekeeping_tick:
                                         # NOT gated by `shadow`, which ships true: this is the
                                         # registry's own policy, archive-first or behind the
                                         # recovery-layer gate. 0 turns it off.
+  future_clock_window_hours: 24         # lane M: diary rows and grooming-ledger notes written this
+                                        # recently are scanned for a clock time typed shortly after
+                                        # the row's own timestamp (future-clock-scan.py). A flag
+                                        # files ONE deduped Investigate carrying the rows, in
+                                        # shadow too. 0 turns it off.
   scratch_leak_window_hours: 24         # lane L: files written this recently where session
                                         # scratch may no longer land (sessions/<SID>/scratch,
                                         # session/scratch, the harness scratchpad) file ONE

@@ -21,13 +21,15 @@ Design + rationale: zeta/reports/phase3-h2-wave-plan.md, HARDENING sec17.4.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..jsonl_cache import cache as _jsonl_cache
 from .. import file_locks, history, changelog
 
-from _fileops import _atomic_write_with_fallback  # noqa: E402
+from _fileops import _atomic_write_with_fallback, locked_append_jsonl  # noqa: E402
 from storage_backend import LocalBackend, get_backend  # noqa: E402  # s5b: own-cloud read freshness
 from ..agent_paths import assert_not_cruft  # noqa: E402
 
@@ -312,6 +314,106 @@ def _near_dup_side_effects(ctx, store_key: str, verdict: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Designated-minter refusal ()
+# ---------------------------------------------------------------------------
+# A deployment can name ONE box that mints reasoning-bank and guardrail ids, in
+# MIND_API_DESIGNATED_MINTER (that box's MACHINE_ID, loaded from .env.local through
+# the explicit allowlist in __main__.py). Two boxes that each mint "the next number"
+# clash at a cross-box merge, which renumbers the loser and leaves every citation of
+# it naming a different record. A warning did not reach the writers (they believe
+# they may mint), so the refusal sits HERE, the one handler every add path shares
+# (the two *-add.sh wrappers, knowledge-edit-apply.py, a raw POST), above BOTH ways
+# to mint: the allocator and a body that carries its own id.
+#
+# Fail-open on every ambiguity. The only refusal is a SET minter that differs from a
+# RESOLVED box identity; unset, blank, an unresolvable identity or any exception lets
+# the write proceed as it always did (an unreadable value must not become a lockout).
+# The body field `override_minter` (popped in append(), never stored) lets a write
+# land only where this gate would have refused, and then logs one single-gate row to
+# the override-bypass ledger and one gate-firings row. The refusal text names the
+# ROUTE a non-minter body has and never the override: a deny text that names its own
+# bypass is read as a procedure (guard-5502, rb-9686). The flag is documented in the
+# wrappers' --help and in reasoning-guardrails.md.
+
+_MINTER_GATE_ID = "designated-minter-gate"
+_MINTER_STORES = frozenset({"reasoning-bank", "guardrails"})
+
+
+def _minter_verdict(store_key: str) -> Optional[Dict[str, str]]:
+    """The evidence dict when this box must NOT mint into ``store_key``, else None.
+
+    Total: never raises, and every unreadable input resolves to None."""
+    try:
+        if store_key not in _MINTER_STORES:
+            return None
+        minter = (os.environ.get("MIND_API_DESIGNATED_MINTER") or "").strip()
+        if not minter:
+            return None
+        from _session_telemetry import _machine_id  # the one MACHINE_ID/hostname definition
+        me = (_machine_id() or "").strip()
+        if not me or me.lower() == "unknown" or me.lower() == minter.lower():
+            return None
+        return {"store": store_key, "machine_id": me, "designated_minter": minter}
+    except Exception:
+        return None
+
+
+def _minter_refusal_response(verdict: Dict[str, str]) -> "Response":  # type: ignore[name-defined]
+    """The 403 body: the machine-checkable facts (guard-1661, guard-5593) beside ONE
+    line naming the route. It does not name the override (guard-5502)."""
+    from ..server import Response
+    return Response.json({
+        "error": "designated_minter_only",
+        **verdict,
+        "detail": (
+            f"REFUSED: {verdict['store']} ids are minted only on box "
+            f"{verdict['designated_minter']}, and this box is {verdict['machine_id']}. "
+            f"Hand the lesson to the minter instead: file an Encode goal that carries "
+            f"the verbatim text and cites the lesson by title (a worker Body relays it "
+            f"with wm-append.sh spark_capture or encoding_capture)."
+        ),
+    }, status=403)
+
+
+def _minter_log(ctx, decision: str, verdict: Dict[str, str], **extra) -> None:
+    """One gate-firings row (block | override). Best-effort: telemetry never changes the verdict."""
+    try:
+        import _gate_log
+        _gate_log.log(_MINTER_GATE_ID, decision, caller="store.append",
+                      payload={"store": verdict["store"]},
+                      extra={"machine_id": verdict["machine_id"],
+                             "designated_minter": verdict["designated_minter"], **extra},
+                      meta_dir=ctx.paths.meta,
+                      agent_name=ctx.paths.agent_name or None)
+    except Exception:
+        pass
+
+
+def _minter_audit_override(ctx, justification: str, verdict: Dict[str, str], record_id) -> None:
+    """One single-gate row in override-bypass-ledger.jsonl: its own `gate`, no
+    slots_filled (the claim-sid-gate shape; core/config/conventions/gate-overrides.md).
+    Best-effort, like its siblings in aspirations_write.py: a failed write prints a
+    WARN and never turns a landed write into an error."""
+    import hashlib
+    from datetime import datetime
+    record = {
+        "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "override_token": hashlib.sha1(
+            justification.encode("utf-8", errors="replace")).hexdigest()[:12],
+        "justification": justification[:1000],
+        "gate": _MINTER_GATE_ID,
+        "agent": ctx.paths.agent_name or None,
+        "session_id": (ctx.headers.get("x-mind-sid") or "").strip() or None,
+        "context": {**verdict, "record_id": record_id},
+    }
+    try:
+        locked_append_jsonl(str(ctx.paths.world / "override-bypass-ledger.jsonl"), record)
+    except Exception as e:
+        print(f"[daemon store.append] WARN: designated-minter ledger write failed: {e}",
+              file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
 # Handlers
 # ---------------------------------------------------------------------------
 
@@ -339,6 +441,21 @@ def append(ctx) -> "Response":  # type: ignore[name-defined]
     # it is a transport flag, not a record field, and the unknown-field gate
     # would otherwise 400 on it. Never stored.
     allow_near_dup = bool(rec.pop("allow_near_dup", False))
+
+    # 0b. Designated-minter refusal (). `override_minter` is popped here,
+    # before any validate, for the same reason allow_near_dup is: a transport field,
+    # never stored. The refusal returns ABOVE the created stamp, the author stamp,
+    # the prepare hook, the allocator and the has_key branch, and before any lock is
+    # taken, so a refused write leaves the store untouched by construction.
+    minter_override = rec.pop("override_minter", None)
+    minter_verdict = _minter_verdict((ctx.query.get("store") or "").strip())
+    minter_justification = ""
+    if minter_verdict is not None:
+        if isinstance(minter_override, str):
+            minter_justification = minter_override.strip()
+        if not minter_justification:
+            _minter_log(ctx, "block", minter_verdict)
+            return _minter_refusal_response(minter_verdict)
 
     # 1. Script-owned timestamp (overwrite unconditionally, ignore stdin).
     if spec.created_field:
@@ -427,6 +544,13 @@ def append(ctx) -> "Response":  # type: ignore[name-defined]
         if near_dup_refusal:
             _near_dup_side_effects(
                 ctx, ctx.query.get("store"), near_dup_refusal)
+        if minter_justification and resp.status == 200:
+            # A bypass is logged only when a write LANDED past a refusal, and after the
+            # commit, so the id the row names is the persisted one (guard-1000).
+            _minter_audit_override(ctx, minter_justification, minter_verdict,
+                                   rec.get(spec.id_field))
+            _minter_log(ctx, "override", minter_verdict,
+                        record_id=rec.get(spec.id_field))
         return resp
     except OSError as e:
         return Response.error(500, "write_failed", str(e))

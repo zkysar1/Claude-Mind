@@ -710,3 +710,41 @@ def test_search_world_dir_filters_before_truncating(tmp_path):
     # publics were kept; with tier=public+scope it must survive.
     out = m.filter_by_tier(rows, m.TIER_RAW, scopes=["intelligence/agent"])
     assert [r["ref"] for r in out] == ["intelligence/agent/x"]
+
+
+# ------------------- long-path reads ()
+#
+# On a Windows box with LongPathsEnabled=0 a plain open() cannot read a knowledge
+# node whose absolute path passes 260 chars, so the self world's direct lane came
+# back PARTIAL with the node named unreadable. _search_docs now opens through
+# _long_path.long_path (I/O only; the unprefixed path stays the key).
+
+def test_search_docs_opens_through_long_path(tmp_path, monkeypatch):
+    """Platform-independent: fails if a plain open() on the raw path comes back."""
+    (tmp_path / "knowledge" / "tree").mkdir(parents=True)
+    node = tmp_path / "knowledge" / "tree" / "n.md"
+    node.write_text("a widget lives here", encoding="utf-8")
+    seen = []
+
+    def spy(p):
+        seen.append(os.fspath(p))
+        return pr.Path(p)
+
+    monkeypatch.setattr(pr, "long_path", spy)
+    errors = []
+    hits = pr._search_docs(tmp_path, ["widget"], "knowledge/tree", "**/*.md", "knowledge-tree", errors)
+    assert seen == [str(node)], "the read must go through long_path"
+    assert errors == [] and [h["ref"] for h in hits] == [os.path.join("knowledge", "tree", "n.md")]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the 260-char limit is a Win32 path limit")
+def test_a_doc_past_260_chars_is_read_on_windows(tmp_path):
+    deep = tmp_path / "knowledge" / "tree"
+    while len(str(deep)) < 270:
+        deep = deep / ("d" * 40)
+    pr_long = pr.long_path(deep)
+    os.makedirs(pr_long, exist_ok=True)
+    (pr.long_path(deep / "node.md")).write_text("a widget lives here", encoding="utf-8")
+    errors = []
+    hits = pr._search_docs(tmp_path, ["widget"], "knowledge/tree", "**/*.md", "knowledge-tree", errors)
+    assert errors == [] and len(hits) == 1

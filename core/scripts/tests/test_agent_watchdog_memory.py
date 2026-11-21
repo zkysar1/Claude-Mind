@@ -77,6 +77,10 @@ def _probe(monkeypatch, *, total_kb, procs, avail_kb="healthy"):
     monkeypatch.setattr(WD, "_mem_total_kb", lambda: total_kb)
     monkeypatch.setattr(WD, "_claude_rss_kb", lambda: procs)
     monkeypatch.setattr(WD, "_mem_available_kb", lambda: avail_kb)
+    # _swap_kb is a host reading too: unpinned, a box whose swap is >75% used adds
+    # swap_exhausted to every test here (). Healthy by default; the swap
+    # tests below set their own.
+    monkeypatch.setattr(WD, "_swap_kb", lambda: (8 * GIB, 7 * GIB))
     return WD.MemoryHeadroomProbe(_Ctx())
 
 
@@ -600,6 +604,7 @@ def _root_probe(monkeypatch, root, *, total_kb, procs, avail_kb="healthy"):
     monkeypatch.setattr(WD, "_mem_total_kb", lambda: total_kb)
     monkeypatch.setattr(WD, "_claude_rss_kb", lambda: procs)
     monkeypatch.setattr(WD, "_mem_available_kb", lambda: avail_kb)
+    monkeypatch.setattr(WD, "_swap_kb", lambda: (8 * GIB, 7 * GIB))  # healthy; see _probe ()
     monkeypatch.setenv(WD.MemoryHeadroomProbe.BOX_STATE_DIR_ENV,
                        str(Path(root) / "core" / "logs"))
     return WD.MemoryHeadroomProbe(_RootCtx(root))

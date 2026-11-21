@@ -758,3 +758,22 @@ def test_the_text_report_names_the_question_group_and_recommends_no_drop_for_it(
     assert rc == 0
     assert "(lane Q, not lane P): 1" in out and "g-q1" in out
     assert out.count("DROP 'user'") == 1                  # the ordinary goal's group only
+
+
+def test_audit_gate_call_carries_its_own_caller_context(monkeypatch):
+    """: an audit re-score must not be logged as a CREATE_BLOCKER block."""
+    seen = []
+
+    class _R:
+        stdout = "{}"
+        stderr = ""
+        returncode = 0
+
+    def fake_run(argv, **kw):
+        seen.append(list(argv))
+        return _R()
+
+    monkeypatch.setattr(MOD.subprocess, "run", fake_run)
+    MOD._run_gate("some failure text", "alpha")
+    argv = seen[0]
+    assert argv[argv.index("--caller-context") + 1] == "audit"

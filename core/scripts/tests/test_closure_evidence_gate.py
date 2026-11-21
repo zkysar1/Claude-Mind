@@ -33,7 +33,7 @@ from _runtime_bash import bash_cmd  # noqa: E402
 from gates import intake_route, origin_signal  # noqa: E402
 from gates.closure_evidence import (  # noqa: E402
     advisory_text, classify, deferred_carriers, evaluate, open_claims, parse_rows, refusal_text,
-    remedy_lines, scratch_citations, timestamps)
+    remedy_lines, scratch_citations, template_blank_rows, timestamps)
 
 
 def _load_script(name: str):
@@ -450,6 +450,18 @@ def test_the_printed_commands_run_as_shell(tmp_path):
                                     + ["echo after"]) + "\n", encoding="utf-8")
         out = subprocess.run(bash_cmd(script), capture_output=True, text=True, timeout=60).stdout
         assert out == "\n".join(lines[i + 1:k]) + "\nafter\n", out
+
+
+def test_every_printed_row_reads_as_unfilled_and_a_filled_row_does_not():
+    """The rows remedy_lines() prints hold blanks, and goal-field-append refuses an outcome_note row that
+    still holds one (g-250-363). The blank set is derived from the constants the rows are printed from."""
+    r = _eval(STORED_ZC, goal=G4, carrier_status=_status())
+    rows = [ln for ln in remedy_lines("g-9-22", r, goal=G4, note=STORED_ZC, stored=True)
+            if ln.startswith("OUTCOME")]
+    assert rows, "positive control: a stored note's remedy prints rows"
+    assert [n for n, _ in template_blank_rows("\n".join(rows))] == \
+        [int(ln.split()[1].rstrip(":")) for ln in rows]
+    assert template_blank_rows("OUTCOME 1: NOT MET - needs a live session; deferred to g-9-23") == []
 
 
 def test_a_stored_note_with_no_table_keeps_the_format_with_both_forms():

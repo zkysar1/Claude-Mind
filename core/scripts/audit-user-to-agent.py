@@ -353,6 +353,7 @@ def _run_gate(failure_reason: str, agent_env: str) -> dict:
             [sys.executable, str(GATE_PY),
              "--failure-reason", failure_reason,
              "--intended-participants", "user",
+             "--caller-context", "audit",
              "--output", "json"],
             capture_output=True, text=True, env=env,
             encoding="utf-8", errors="replace",

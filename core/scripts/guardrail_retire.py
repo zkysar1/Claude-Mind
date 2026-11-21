@@ -21,7 +21,10 @@ a guardrail-specific Section 1.
     PLAN (list of {id, field, value}); the guardrail-retire.sh wrapper executes
     the plan via guardrails-update-field.sh (world/guardrails.jsonl is own-cloud
     append-JSONL per guard-832 - the engine never writes it directly).
-      * retire is HARD-refused when the guard is doc-referenced (guard-707).
+      * retire is HARD-refused when the guard is doc-referenced (guard-707), unless
+        `--override-doc-ref "<why>"` is given (g-115-11565): the plan then also writes
+        a retirement_reason naming the citing line(s). That override bypasses this gate
+        only; the allowlist and the dormancy gate still apply.
       * retire is natural-gated dormant (retires_per_pass: 0) unless --force.
       * reversibility: retire is a status flip active->retired, NOT a delete.
   - restore <id>: undo a retire (status retired->active).
@@ -35,6 +38,11 @@ INVARIANTS (design Section 5 / verify-before-assuming-applied-to-deletion):
   - guard-707 HARD keep. A guard cited by ID in a LIVE framework file
     (CLAUDE.md / .claude/skills / .claude/rules / core/config, EXCLUDING
     .history/) is load-bearing even at evidence=0 and is never retired.
+    SCOPED BY ORIGIN (g-115-11565): an id cited in promoted framework text names the
+    FRONTIER world's record, and guardrail stores are per world (guard-5545). So on a
+    world whose `self_role` (world/config/compatibility.yaml) is not "frontier", only the
+    forged skills that world registered count as citations. An unreadable role or
+    registry keeps the full corpus (default-to-keep).
   - SINGLE-WRITER for last_relevant_at + status=retired (guard-155/rb-254): only
     this engine's plan (executed by guardrail-retire.sh via guardrails-update-
     field.sh) writes them.
@@ -386,14 +394,71 @@ def is_dormant(cfg=None):
 # guard-707 doc-reference pre-gate (HARD keep). Disk-backed.
 # ---------------------------------------------------------------------------
 
-def _read_doc_corpus(repo_root):
-    """Read all live framework files (EXCLUDING .history/) once into
-    [(relpath, text)]. Built once per scan so the doc-reference check is
-    O(files) not O(files * candidates)."""
+def _registered_forged_skills(world_dir):
+    """Directory names of the forged skills registered in <world_dir>/forged-skills.yaml
+    (g-115-11565), or None when the registry is missing, does not parse, or has no
+    `skills:` mapping.
+
+    None and an empty set mean different things on purpose: None sends the caller back to
+    the FULL corpus (an unreadable registry must not remove protection), while an empty
+    set is a registry that parsed and genuinely lists no skill. A key that is not a plain
+    directory name (a path separator, a leading dot) is dropped, so a registry can never
+    point the corpus outside .claude/skills/.
+    """
+    try:
+        data = yaml.safe_load(
+            (Path(world_dir) / "forged-skills.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    skills = data.get("skills") if isinstance(data, dict) else None
+    if not isinstance(skills, dict):
+        return None
+    names = (str(k) for k in skills)
+    return frozenset(n for n in names
+                     if n and not n.startswith(".") and "/" not in n and "\\" not in n)
+
+
+def _doc_ref_scope(world_dir=None):
+    """Which framework files may cite a record in THIS world's guardrail store ().
+
+    None           -> every _DOC_REF_TARGETS file (the behaviour before this scoping).
+    frozenset(...) -> only the forged skills this world registered.
+
+    A guardrail id cited in promoted framework text names the FRONTIER world's record, and
+    the guardrail store is per world (guard-5545): on any other world the same bare id is an
+    unrelated local rule, so counting that text refused unrelated retirements (6 of the 8
+    hard-keep refusals measured on one downstream world were bare-id collisions). The frontier
+    is read from the world's own `self_role` (world/config/compatibility.yaml), the field
+    run-full-suite's frontier_world marker already reads for the same question. Default-to-keep:
+    a role that is absent, blank or unreadable, or a registry that is, yields None.
+    """
+    try:
+        if world_dir is None:
+            from _paths import WORLD_DIR
+            world_dir = WORLD_DIR
+        from _release_train import self_role
+        role = self_role(world_dir)
+    except Exception:
+        return None
+    if role is None or role == "frontier":
+        return None
+    return _registered_forged_skills(world_dir)
+
+
+def _read_doc_corpus(repo_root, scope=None):
+    """Read the live framework files that can cite a guardrail (EXCLUDING .history/)
+    once into [(relpath, text)]. Built once per scan so the doc-reference check is
+    O(files) not O(files * candidates).
+
+    `scope` is _doc_ref_scope's answer: None reads every _DOC_REF_TARGETS file, a set of
+    forged-skill names reads only .claude/skills/<name>/ for each (g-115-11565)."""
     root = Path(repo_root)
+    if scope is None:
+        targets = [root / t for t in _DOC_REF_TARGETS]
+    else:
+        targets = [root / ".claude" / "skills" / name for name in sorted(scope)]
     corpus = []
-    for target in _DOC_REF_TARGETS:
-        p = root / target
+    for p in targets:
         if not p.exists():
             continue
         files = [p] if p.is_file() else [
@@ -409,25 +474,9 @@ def _read_doc_corpus(repo_root):
     return corpus
 
 
-def doc_referenced(guard_id, repo_root=None, corpus=None):
-    """True if `guard_id` is cited by ID in a LIVE framework file, EXCLUDING
-    .history/ (guard-707: copy-on-write snapshots inflate match counts ~78x).
-
-    Returns (referenced: bool, files: list[str]). A doc-referenced guard is
-    load-bearing even at evidence=0 (the doc reference IS active use) - HARD keep.
-    Stdlib only (no grep subprocess, no daemon) so it is testable against a tmp
-    repo. Pass `corpus` (from _read_doc_corpus) to amortize the file reads across
-    many candidates; otherwise it builds the corpus for this single check.
-    """
-    if corpus is None:
-        if repo_root is None:
-            try:
-                from _paths import PROJECT_ROOT
-                repo_root = PROJECT_ROOT
-            except Exception:
-                return (False, [])
-        corpus = _read_doc_corpus(repo_root)
-    needle = str(guard_id)
+def _id_pattern(guard_id):
+    """The compiled matcher for a citation of `guard_id`, shared by doc_referenced and
+    doc_citations (g-115-11565) so the two cannot disagree about what counts as one."""
     # Word-boundary match (): a raw substring containment check (the
     # `in`-operator on each corpus text) lets a short guard ID (e.g. guard-14)
     # collide with any longer cited ID sharing
@@ -439,10 +488,93 @@ def doc_referenced(guard_id, repo_root=None, corpus=None):
     # is silent and permanent, so precision matters here. The trailing `(?![0-9])`
     # blocks the guard-14-vs-guard-147 digit collision; the leading
     # `(?<![A-Za-z0-9])` blocks partial-word matches (e.g. xguard-14). `re` is
-    # imported at module level; compile once, search each corpus entry.
-    pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(needle) + r"(?![0-9])")
+    # imported at module level; the caller compiles once, then searches each corpus entry.
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(str(guard_id)) + r"(?![0-9])")
+
+
+def doc_referenced(guard_id, repo_root=None, corpus=None, world_dir=None):
+    """True if `guard_id` is cited by ID in a LIVE framework file, EXCLUDING
+    .history/ (guard-707: copy-on-write snapshots inflate match counts ~78x).
+
+    Returns (referenced: bool, files: list[str]). A doc-referenced guard is
+    load-bearing even at evidence=0 (the doc reference IS active use) - HARD keep.
+    Stdlib only (no grep subprocess, no daemon) so it is testable against a tmp
+    repo. Pass `corpus` (from _doc_corpus) to amortize the file reads across
+    many candidates; otherwise it builds the corpus for this single check, scoped by
+    the role of `world_dir` (default: the live world; g-115-11565).
+    """
+    if corpus is None:
+        corpus, _scope = _doc_corpus(repo_root, world_dir)
+    pat = _id_pattern(guard_id)
     hits = [rel for rel, text in corpus if pat.search(text)]
     return (bool(hits), hits)
+
+
+def _doc_corpus(repo_root=None, world_dir=None):
+    """(corpus, scope): the framework files that may cite a guardrail of THIS world, and the
+    _doc_ref_scope that chose them (g-115-11565). `repo_root` defaults to the live checkout;
+    when it cannot be resolved the corpus is empty, so nothing counts as cited (fail-open,
+    as the per-candidate path always was)."""
+    if repo_root is None:
+        try:
+            from _paths import PROJECT_ROOT
+            repo_root = PROJECT_ROOT
+        except Exception:
+            return [], None
+    scope = _doc_ref_scope(world_dir)
+    return _read_doc_corpus(repo_root, scope), scope
+
+
+def _corpus_summary(corpus, scope):
+    """What a result says about the corpus it read, so a narrowed run is never mistaken
+    for a full one (guard-3252: a scanner prints its own corpus size; g-115-11565)."""
+    return {"scope": "full" if scope is None else "forged-skills", "files": len(corpus)}
+
+
+_CITATIONS_SHOWN = 3     # citing lines a refusal or an override NAMES; the rest are counted
+_EXCERPT_WIDTH = 140
+
+
+def _one_line(text):
+    """Collapse every whitespace run (tab, CR, LF, ...) to one space. guardrail-retire.sh
+    ships each mutation as ONE tab-separated line, so a value must carry none of them
+    (g-115-11565)."""
+    return " ".join(str(text).split())
+
+
+def _excerpt(line, pat):
+    """The citing line, collapsed to one line and windowed around the match so a long
+    line still shows the id."""
+    flat = _one_line(line)
+    m = pat.search(flat)
+    lo = max(0, (m.start() if m else 0) - 60)
+    hi = min(len(flat), lo + _EXCERPT_WIDTH)
+    return ("..." if lo else "") + flat[lo:hi] + ("..." if hi < len(flat) else "")
+
+
+def doc_citations(guard_id, corpus):
+    """Every LINE of `corpus` that cites `guard_id`, in corpus order:
+    [{file, line, excerpt}]. The line-level detail behind a doc_referenced hit, for the
+    refusal and for the override audit (g-115-11565). Lines are numbered as grep -n
+    numbers them (split on newlines only)."""
+    pat = _id_pattern(guard_id)
+    out = []
+    for rel, text in corpus:
+        if not pat.search(text):
+            continue
+        for n, line in enumerate(text.split("\n"), 1):
+            if pat.search(line):
+                out.append({"file": rel, "line": n, "excerpt": _excerpt(line, pat)})
+    return out
+
+
+def _override_reason(justification, citations, total):
+    """The retirement_reason an override leaves on the record: the justification plus the
+    citing line(s) it passed, as ONE line (g-115-11565)."""
+    named = "; ".join('%s:%d "%s"' % (c["file"], c["line"], c["excerpt"]) for c in citations)
+    more = " (+%d more)" % (total - len(citations)) if total > len(citations) else ""
+    return _one_line("doc-reference hard keep overridden: %s | citing: %s%s"
+                      % (justification, named, more))
 
 
 # ---------------------------------------------------------------------------
@@ -497,7 +629,7 @@ def compute_cluster(guard_id, records=None, cfg=None):
 
 
 def scan(today=None, scope_category=None, cfg=None, records=None, repo_root=None,
-         counters=None):
+         counters=None, world_dir=None):
     """Emit stale ACTIVE candidates + clusters + refresh-eligibility + the
     guard-707 doc-grep result. READ-ONLY (writes nothing). Returns a
     JSON-serialisable dict.
@@ -530,16 +662,11 @@ def scan(today=None, scope_category=None, cfg=None, records=None, repo_root=None
     allowlist = set(cfg.get("allowlist") or [])
 
     # Build the guard-707 doc-reference corpus ONCE so the per-candidate check is
-    # O(files) not O(files * candidates). Resolve repo_root lazily; on failure the
-    # corpus is empty and doc_referenced returns (False, []) for every candidate -
-    # the same fail-open behavior as the per-candidate path it replaces.
-    if repo_root is None:
-        try:
-            from _paths import PROJECT_ROOT
-            repo_root = PROJECT_ROOT
-        except Exception:
-            repo_root = None
-    doc_corpus = _read_doc_corpus(repo_root) if repo_root is not None else []
+    # O(files) not O(files * candidates). _doc_corpus resolves repo_root lazily; on
+    # failure the corpus is empty and doc_referenced returns (False, []) for every
+    # candidate - the same fail-open behavior as the per-candidate path it replaces.
+    # The corpus is scoped by this world's role (); the result names which.
+    doc_corpus, doc_scope = _doc_corpus(repo_root, world_dir)
 
     candidates = []
     for gid, rec in active.items():
@@ -590,6 +717,7 @@ def scan(today=None, scope_category=None, cfg=None, records=None, repo_root=None
         "today": today.isoformat(),
         "config": cfg,
         "dormant": is_dormant(cfg),
+        "doc_ref_corpus": _corpus_summary(doc_corpus, doc_scope),
         "active_count": len(active),
         "candidate_count": len(candidates),
         "candidates": candidates,
@@ -597,15 +725,20 @@ def scan(today=None, scope_category=None, cfg=None, records=None, repo_root=None
 
 
 def apply(guard_id, verdict, today=None, cfg=None, force=False, reason="",
-          records=None, repo_root=None):
+          records=None, repo_root=None, world_dir=None, doc_ref_override=None):
     """Compute the per-candidate verdict MUTATION PLAN. Returns a dict; the
     guardrail-retire.sh wrapper executes `mutations` via guardrails-update-field.sh
     (the engine never writes world/guardrails.jsonl directly - guard-832).
 
     Gating performed here (disk-backed) BEFORE emitting a retire plan:
-      - guard-707 doc-reference HARD keep: a doc-referenced guard is NEVER retired.
+      - guard-707 doc-reference HARD keep: a doc-referenced guard is NEVER retired,
+        unless `doc_ref_override` (a non-empty justification) says the citing line
+        does not mean this record (g-115-11565). The plan then LEADS with a
+        retirement_reason mutation naming that line, so the audit lands before the
+        status flip; a blank justification is an error, never a quiet refusal.
       - natural-gate dormancy (retires_per_pass: 0) unless --force.
       - allowlist (class-(b1)/(b3)): NEVER retired.
+    `world_dir` is the world whose role scopes the doc-reference corpus (a test seam).
     """
     if verdict not in _VALID_VERDICTS:
         raise ValueError("invalid verdict: %r (expected one of %s)"
@@ -621,18 +754,40 @@ def apply(guard_id, verdict, today=None, cfg=None, force=False, reason="",
         return {"ok": False, "id": guard_id, "verdict": verdict,
                 "error": "guard_not_found"}
 
+    corpus_info = None     # set on a retire: which corpus the doc-reference gate read
+    bypassed = None        # set when an override actually passed a doc-reference hit
     if verdict == "retire":
+        override = None
+        if doc_ref_override is not None:
+            override = _one_line(doc_ref_override)
+            if not override:
+                return {"ok": False, "id": guard_id, "verdict": verdict,
+                        "error": "override_justification_required",
+                        "detail": "--override-doc-ref needs a non-empty justification: "
+                                  "say why the citing line does not mean this record"}
         if rec.get("status") == "retired":
             return {"ok": False, "id": guard_id, "verdict": verdict,
                     "error": "already_retired"}
-        # guard-707 HARD keep: doc-referenced guards are never retired.
-        ref, ref_files = doc_referenced(guard_id, repo_root=repo_root)
+        # guard-707 HARD keep: doc-referenced guards are never retired - unless the
+        # caller overrides with a justification, which is recorded ().
+        corpus, scope = _doc_corpus(repo_root, world_dir)
+        corpus_info = _corpus_summary(corpus, scope)
+        ref, ref_files = doc_referenced(guard_id, corpus=corpus)
         if ref:
-            return {"ok": False, "id": guard_id, "verdict": verdict,
-                    "error": "doc_referenced_hard_keep",
-                    "detail": "cited in live framework file(s): %s (guard-707)"
-                              % ", ".join(ref_files[:5]),
-                    "doc_reference_files": ref_files}
+            cites = doc_citations(guard_id, corpus)
+            shown = cites[:_CITATIONS_SHOWN]
+            if override is None:
+                return {"ok": False, "id": guard_id, "verdict": verdict,
+                        "error": "doc_referenced_hard_keep",
+                        "detail": "cited in live framework file(s): %s (guard-707). If the "
+                                  "citing line names a different record than this one, "
+                                  "re-run with --override-doc-ref \"<justification>\""
+                                  % ", ".join(ref_files[:5]),
+                        "doc_reference_files": ref_files,
+                        "citations": shown, "citations_total": len(cites),
+                        "doc_ref_corpus": corpus_info}
+            bypassed = {"justification": override, "citations": shown,
+                        "citations_total": len(cites)}
         # allowlist (class-(b1) rare-but-critical / (b3) constitutional).
         if guard_id in set(cfg.get("allowlist") or []):
             return {"ok": False, "id": guard_id, "verdict": verdict,
@@ -650,9 +805,21 @@ def apply(guard_id, verdict, today=None, cfg=None, force=False, reason="",
         if verdict == "refresh" else [guard_id]
     mutations, actions = _verdict_mutations(
         guard_id, verdict, cluster, today_iso, reason=reason)
-    return {"ok": True, "id": guard_id, "verdict": verdict,
-            "mutations": mutations, "actions": actions,
-            "cluster": cluster if verdict == "refresh" else None}
+    out = {"ok": True, "id": guard_id, "verdict": verdict,
+           "mutations": mutations, "actions": actions,
+           "cluster": cluster if verdict == "refresh" else None}
+    if corpus_info is not None:
+        out["doc_ref_corpus"] = corpus_info
+    if bypassed is not None:
+        # First in the plan: the wrapper runs mutations in order and SKIPS the status flip
+        # when this write fails, so a retired guard never lacks the record of why it passed
+        # the hard keep ().
+        mutations.insert(0, {"id": guard_id, "field": "retirement_reason",
+                             "value": _override_reason(bypassed["justification"],
+                                                       bypassed["citations"],
+                                                       bypassed["citations_total"])})
+        out["doc_ref_override"] = bypassed
+    return out
 
 
 def restore(guard_id, records=None):
@@ -688,6 +855,12 @@ def main(argv=None):
     p_apply.add_argument("--reason", default="")
     p_apply.add_argument("--force", action="store_true",
                          help="bypass the natural-gate dormancy (manual/test retire)")
+    p_apply.add_argument("--override-doc-ref", default=None, metavar="JUSTIFICATION",
+                         help="retire only: pass the guard-707 doc-reference hard keep when "
+                              "the citing line names a DIFFERENT record (e.g. promoted "
+                              "framework text citing the frontier world's id). Records the "
+                              "justification and the citing line(s) in retirement_reason; "
+                              "the allowlist and the dormancy gate still apply (g-115-11565)")
     p_apply.add_argument("--today", help="override today (ISO date) for testing")
 
     p_restore = sub.add_parser("restore", help="emit the un-retire mutation plan")
@@ -705,7 +878,8 @@ def main(argv=None):
         return 0
     if args.cmd == "apply":
         out = apply(args.id, args.verdict, today=today,
-                    force=args.force, reason=args.reason)
+                    force=args.force, reason=args.reason,
+                    doc_ref_override=args.override_doc_ref)
         print(json.dumps(out, indent=2))
         return 0 if out.get("ok") else 1
     if args.cmd == "restore":

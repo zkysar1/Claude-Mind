@@ -345,6 +345,58 @@ def test_text_opening_with_a_bracket_on_an_empty_field_is_stored_as_text(monkeyp
     assert got.startswith(text) and GFA.has_sentinel_line(got, GFA.sentinel_for("m1"))
 
 
+# ── 4c. An unfilled close-gate row is refused () ───────────────────
+#
+# A refused close prints its fix as outcome rows whose angle-bracket parts are blanks. A Body that
+# appended them as printed was refused at the next close and appended them again, closure-fix-1 to
+# closure-fix-56. The rows here come from remedy_lines() itself: the template the gate really prints.
+
+def _printed_rows(*statuses):
+    from gates.closure_evidence import remedy_lines
+    res = {"fix": [{"n": n, "status": s, "needs_carrier": False} for n, s in enumerate(statuses, 1)]}
+    rows = [ln for ln in remedy_lines("g-1", res, note="x", stored=True) if ln.startswith("OUTCOME")]
+    assert len(rows) == len(statuses), rows  # positive control: one printed row per outcome
+    return "\n".join(rows)
+
+
+@pytest.mark.parametrize("text", [
+    _printed_rows("NOT MET"),
+    _printed_rows("MET"),
+    _printed_rows("NOT MET", "MET"),
+    "OUTCOME 1: NOT MET - needs a live session on another box; deferred to <live goal-id>",  # one blank left
+])
+def test_an_unfilled_close_gate_row_is_refused_before_any_read(monkeypatch, capsys, text):
+    def fake_run(argv, **kw):
+        raise AssertionError("nothing should be read or written for an unfilled row")
+
+    monkeypatch.setattr(GFA, "_run", fake_run)
+    with pytest.raises(SystemExit) as exc:
+        GFA.main(["g-1", "outcome_note", "closure-fix-1", text])
+    assert exc.value.code == GFA.RC_VALUE_SHAPE
+    err = capsys.readouterr().err
+    assert "OUTCOME 1" in err and "Nothing was written" in err
+
+
+@pytest.mark.parametrize("text", [
+    "OUTCOME 1: NOT MET - needs a live session on another box; deferred to g-250-999",
+    "OUTCOME 1: MET - 3 of 3 runs green. Source: pytest -q (3 passed)",
+    "the gate printed '<what is missing>' as a blank, so the rows below fill it",  # prose, not a row
+    "OUTCOME 1: NOT MET - <what is missing>; deferred to <live goal-id>\n\n"
+    "OUTCOME 1 (corrected): NOT MET - needs a live session; deferred to g-250-999",  # superseded
+])
+def test_filled_rows_and_quoted_blanks_are_appended(monkeypatch, text):
+    store = _decoding_store(monkeypatch, pre="earlier note")
+    assert GFA.main(["g-1", "outcome_note", "m1", text]) == GFA.RC_OK
+    assert text in store["outcome_note"]
+
+
+def test_a_field_the_close_gate_does_not_read_is_not_checked(monkeypatch):
+    store = _decoding_store(monkeypatch, pre="earlier note", field="progress_note")
+    text = _printed_rows("NOT MET")
+    assert GFA.main(["g-1", "progress_note", "m1", text]) == GFA.RC_OK
+    assert text in store["progress_note"]
+
+
 #: Fragments that between them reach every JSON token class, including the characters
 #: the sentinel line could be taken for part of: a quote, a bracket, a comma, a newline.
 _JSONISH = ["[", "]", "{", "}", '"', ",", ":", "\n", "\\", " ", "0", "1", "a", "true",

@@ -23,6 +23,7 @@ re-implements the predicate.
 import json
 import os
 import shutil
+from datetime import datetime, timedelta, timezone
 import subprocess
 import sys
 from pathlib import Path
@@ -56,6 +57,7 @@ _COPY = [
     "_session_binding.py",
     "_agents.py",
     "worker_stall.py",
+    "held_progress.py",
 ]
 
 # Same resolver the tests invoke; see test_postcompact_restore_body_guard.py for
@@ -333,3 +335,83 @@ def test_a_stop_in_progress_is_finished_not_resumed_as_work(repo):
     out = _stopped_banner(repo)
     assert "a /stop of this worker Body is in progress" in out
     assert ".claude/skills/stop/SKILL.md" in out and "Step 0.6" in out
+
+
+# --- the held-goal progress check (held_progress.py, 2026-11-21) ----------------------
+#
+# A worker held a goal 12.6 h through 14 compactions, never wrote to it, and stopped
+# coming back to its cycle top after 1.5 h, so the cycle top alone never sees that case.
+# Every compaction passes this banner: it logs each one, and with the trial on it warns
+# when the in-flight goal's record has stood still and, at the hand-back count, sends
+# the Body to claim-top, which releases it after a fresh read from the store.
+
+def _ago(hours):
+    t = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)
+    return t.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _held_queue(root: Path, changed_h: float, sid: str = BODY_SID) -> None:
+    (root / "w" / "aspirations.jsonl").write_text(json.dumps({
+        "id": "asp-375", "title": "t", "status": "active",
+        "goals": [{"id": GOAL, "title": "g", "status": "in-progress",
+                   "claimed_by_sid": sid, "last_modified": _ago(changed_h)}]}) + "\n",
+        encoding="utf-8")
+
+
+def _logged(root: Path, *hours_ago) -> Path:
+    log = _session_dir(root, BODY_SID) / "held-progress-compactions.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps({"at": _ago(h)}) + "\n" for h in hours_ago))
+    return log
+
+
+def _trial(root: Path) -> None:
+    (root / _paths.AGENTS_PARENT_DIR / AGENT / "session" / "held-progress-trial").write_text(
+        "", encoding="utf-8")
+
+
+def test_every_worker_restore_logs_its_compaction(repo):
+    """Logged with the trial off too, so the count is there the moment a Body joins it."""
+    _worker_banner(repo)
+    out = _worker_banner(repo)
+    log = _session_dir(repo, BODY_SID) / "held-progress-compactions.jsonl"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+    assert "PROGRESS CHECK" not in out
+
+
+def test_with_the_trial_on_an_unmoved_record_is_warned_about(repo):
+    _trial(repo)
+    _held_queue(repo, 5)
+    _logged(repo, 4, 3, 2)
+    out = _worker_banner(repo)
+    assert f"PROGRESS CHECK: {GOAL}, which this session holds" in out, out
+    assert "through 4 compactions" in out, "the three logged and this one"
+    assert "Your next call, before resuming it" not in out
+    assert out.index("PROGRESS CHECK") < out.index("ACTION: continue the worker loop")
+
+
+def test_at_the_hand_back_count_the_banner_sends_the_body_to_claim_top(repo):
+    _trial(repo)
+    _held_queue(repo, 5)
+    _logged(repo, 6, 4.5, 4, 3.5, 3, 2)
+    out = _worker_banner(repo)
+    assert "through 6 compactions" in out, "the one before the change does not count"
+    assert "Your next call, before resuming it: py -3 core/scripts/worker_execute.py claim-top" in out
+
+
+def test_without_the_trial_file_the_banner_does_not_warn(repo):
+    _held_queue(repo, 5)
+    _logged(repo, 4.5, 4, 3.5, 3, 2)
+    out = _worker_banner(repo)
+    assert "PROGRESS CHECK" not in out and "worker_execute.py claim-top" not in out
+
+
+@pytest.mark.parametrize("holder, changed_h", [("sid-another-body", 5), (BODY_SID, 0.1)],
+                         ids=["another-holder", "written-since"])
+def test_a_goal_not_held_here_unchanged_gets_no_progress_check(repo, holder, changed_h):
+    _trial(repo)
+    _held_queue(repo, changed_h, sid=holder)
+    _logged(repo, 4.5, 4, 3.5, 3, 2)
+    out = _worker_banner(repo)
+    assert "PROGRESS CHECK" not in out

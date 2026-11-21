@@ -133,6 +133,16 @@ TWINS = [
     ("unbounded quantifier", "grep -oE '.{0,}x' " + STORE, "grep -oE '.{0,9}x' " + STORE),
     ("BRE: ERE spelling is a literal", "grep -o '.{0,9}x' " + STORE, "grep -o '.\\{0,9\\}x' " + STORE),
     ("ERE: BRE spelling is a literal", "grep -oE '.\\{0,9\\}x' " + STORE, "grep -oE '.{0,9}x' " + STORE),
+    # : a bounded BRACKET EXPRESSION lead is the same hazard as the dot lead
+    # (guard-2602: the bounded class is the slow form). One twin per dialect spelling.
+    ("bracket lead, BRE: trailing context only",
+     "grep -o 'x[^\"]\\{0,400\\}' " + STORE, "grep -o '[^\"]\\{0,600\\}x' " + STORE),
+    ("bracket lead, ERE: trailing context only",
+     "grep -oE 'x[^\"]{0,400}' " + STORE, "grep -oE '[^\"]{0,600}x' " + STORE),
+    ("bracket lead: fixed-string scan",
+     "grep -oF '[^\"]{0,600}x' " + STORE, "grep -oE '[^\"]{0,600}x' " + STORE),
+    ("bracket lead: unbounded quantifier",
+     "grep -oE '[^\"]{0,}x' " + STORE, "grep -oE '[^\"]{0,600}x' " + STORE),
     ("pattern file", "grep -o -f pats.txt " + STORE, "grep -o -e '.{0,9}x' -E " + STORE),
     ("rg fixed-string", "rg -o -F '.{0,9}x' " + STORE, "rg -o '.{0,9}x' " + STORE),
     ("no store operand", "cat foo | grep -oE '.{0,9}x'", "cat foo | grep -oE '.{0,9}x' " + STORE),

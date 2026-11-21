@@ -293,3 +293,19 @@ def test_iso_timestamp_without_seconds_keeps_its_time_of_day():
 def test_a_plain_iso_date_still_matches_at_midnight():
     r = _iso("Not before 2026-09-28.")
     assert r["matched"] is True and r["deferred_until"] == "2026-09-28T00:00:00", r
+
+
+# ---- : `resolves_by <date>` is a due date, not a start-after date ----
+
+def test_underscore_due_field_names_are_due_dates():
+    for wording in ("resolves_by 2026-12-11", "resolves_by: 2026-12-11",
+                    "expires_by 2026-12-11", "due_by 2026-12-11"):
+        r = run_extractor(f"precondition_unmet: x ({wording})")
+        assert r["matched"] is False, (wording, r)
+
+
+def test_start_after_wordings_still_match_beside_the_underscore_fix():
+    for wording in ("Not before 2026-12-11", "until 2026-12-11", "after 2026-12-11",
+                    "resolves_no_earlier_than 2026-12-11"):
+        r = run_extractor(f"precondition_unmet: x ({wording})")
+        assert r["matched"] is True and r["deferred_until"] == "2026-12-11T00:00:00", (wording, r)

@@ -195,6 +195,24 @@ def test_caller_is_recorded_on_the_main_path(tmp_path):
     )
 
 
+import pytest
+
+
+@pytest.mark.parametrize("ctx", ["recheck", "audit"])
+def test_resweep_contexts_label_their_own_ledger_rows(tmp_path, ctx):
+    """: the two after-the-fact re-score sweeps must not write rows that
+    read as real CREATE_BLOCKER refusals. The CLI accepts the context, behaves as
+    create-blocker, and the ledger row's caller carries ctx=<context>."""
+    proc, rows = _run_logged(tmp_path, caller_context=ctx)
+    assert proc.returncode in (0, 1), (
+        f"--caller-context {ctx} was refused by argparse: {proc.stderr[:300]}")
+    assert rows, "the gate wrote no capability-gate record"
+    caller = rows[-1].get("caller") or ""
+    assert caller.startswith(_CALLER_PREFIX) and f"ctx={ctx}" in caller, (
+        f"expected ctx={ctx} on the ledger row, got {caller!r}")
+    assert "ctx=create-blocker" not in caller
+
+
 def test_caller_is_recorded_on_the_evidence_error_path(tmp_path):
     """The evidence-error branch is a SEPARATE _gate_log call site.
 

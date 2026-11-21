@@ -24,6 +24,10 @@ This module is the DETERMINISTIC, TESTABLE contract the worker-loop skill
     third vocabulary that nothing mapped to the two tables above, so a worker
     could be handed a goal whose skill IS a reducer-only lifecycle stage. The
     disposition is DERIVED from LIFECYCLE_DISPOSITIONS, never restated.
+  - deliverable_write_verdict(outcomes, target) -- the store-write boundary
+    (g-115-5582): a write whose target the goal's own verification.outcomes NAMES
+    is the goal's deliverable (Phase-3 work); any other store write is encoding and
+    stays reducer-only. A FIELD test, never a judgment.
   - worker_wm_path(agent, unit_key)     -- the worker writes ONLY its own forked
     Body WM, reusing the Phase-1A reducer-aware activation signal (the forked
     body-WM-file's existence). Mirrors mind_api/src/agent_paths.py::wm_path so
@@ -47,6 +51,7 @@ import collections
 import functools
 import json
 import os
+import posixpath
 import re
 import socket
 import subprocess
@@ -293,6 +298,7 @@ CANONICAL_LIFECYCLE_STAGES = (
     "select",
     "claim",
     "execute",
+    "goal-deliverable-write",
     "spark-capture",
     "verify-own-unit",
     "heartbeat-liveness",
@@ -342,6 +348,23 @@ LIFECYCLE_DISPOSITIONS = {
         why="The worker DOES the work through the existing execute protocol, entered via "
             "load-execute-protocol.sh. The phase window is the scope; the protocol text is "
             "not copied into the worker loop."),
+    "goal-deliverable-write": LifecycleDisposition(
+        kind=WORKER_ONLY, target="worker_execute.py deliverable-write (worker-loop Phase 2.9)",
+        why="A store write whose target the goal's OWN verification.outcomes NAMES is the "
+            "goal's deliverable: Phase-3 work, performed by the worker. Every other store "
+            "write is encoding and stays reducer-only (spark-capture, state-update). The "
+            "discriminator is a FIELD test (deliverable_write_verdict), never the judgment "
+            "'learning about the work, or the work itself': two Bodies of one agent split on "
+            "that opposite ways 21h apart and both closed green, which left a verification "
+            "outcome unsatisfiable by a worker with nothing failing (g-115-5582). Undeclared "
+            "and unreadable both stay reducer-only, so the failure mode is a worker declining "
+            "a write that arguably was its deliverable, which the reducer recovers, never a "
+            "worker writing a store nobody scoped it to touch. Scope: a goal's DECLARED writes "
+            "to .md store files. Governed JSONL stores and hypothesis resolution stay "
+            "reducer-only whatever the outcomes say; naming a file only to read it still "
+            "declares it; and this is no general concurrency permission for tree writes "
+            "(unsettled). g-306-199's exp_capture is the other half of the boundary: a worker "
+            "RECORDS learning about the work unit, the reducer writes it."),
     "spark-capture": LifecycleDisposition(
         kind=WORKER_ONLY, target="spark_capture WM slot (worker-loop Phase 3.5)",
         why="Only the executing Body holds the in-context experience the spark handlers "
@@ -755,7 +778,11 @@ def skill_eligibility(skill: "str | None") -> _SkillEligibilityFields:
             "to the tree / reasoning bank / guardrails, RESOLVES a hypothesis, "
             "drains a capture lane, consumes worker refs, pushes main, or "
             "writes the agent-wide working-memory.yaml, it is REDUCER-ONLY -- "
-            "release it and take the next candidate. "
+            "release it and take the next candidate. A store write the goal's "
+            "own verification.outcomes NAMES is its deliverable, not encoding, "
+            "so it is no reason to release: ask the FIELD test, "
+            "`worker_execute.py deliverable-write --goal <id> --target <path>` "
+            "(g-115-5582). "
             "(g-115-6523; guard-1760 class: a checker must not report what it "
             "declined to look at as a pass.)",
             undetermined=True)
@@ -1003,7 +1030,9 @@ def goal_eligibility(skill: "str | None",
              "(is this goal reducer-only work?), not claimability. Judge "
              "ownership BEFORE claiming -- if the outcomes encode, resolve "
              "hypotheses, drain, push main, or write the agent-wide working "
-             "memory, release it and take the next candidate."))
+             "memory, release it and take the next candidate. A store write "
+             "the outcomes NAME is a deliverable, not encoding "
+             "(`worker_execute.py deliverable-write`, g-115-5582)."))
 
     if role == "worker":
         # A GOAL-level 'worker' declaration must NOT unlock a skill the skill
@@ -1052,6 +1081,107 @@ def goal_eligibility(skill: "str | None",
         "case -- the field is new, so the existing corpus is unset and "
         "unset is NOT evidence of anything). Falling back to the SKILL "
         "bridge: " + verdict.reason)
+
+
+# --------------------------- store-write boundary () ---------------------------
+#
+# WHY A FIELD TEST. "Is this write the goal's work, or learning ABOUT the work?" is a
+# judgment, and two Bodies of ONE agent answered it opposite ways 21h apart on one
+# recurring goal: one took its measurements and declined the node write as encoding, the
+# other performed it, and both closed green. A rule phrased as a judgment re-arms that
+# split. The ruling is a field read instead: a write whose target is NAMED in the goal's
+# own verification.outcomes is the goal's deliverable, and every other store write is
+# encoding. Two Bodies applying it cannot diverge.
+#
+# EVERY DOUBT RESOLVES TO REDUCER-ONLY: undeclared, unreadable, not a .md file. The
+# failure mode is then a worker declining a write that arguably was its deliverable, which
+# the reducer picks up, and never a worker writing a store nobody scoped it to touch. That
+# is the opposite direction from claim-role-recheck's fail-open, and deliberately so:
+# refusing a CLAIM strands the worker role, declining one WRITE strands one write.
+#
+# NOT DECIDED HERE, so the row is not read as more than it is: whether concurrent worker
+# writes to the tree are safe in general; hypothesis resolution (reducer-only by design);
+# the governed JSONL stores. And naming is the whole test, so an outcome that names a file
+# only to READ it also declares it: the goal's author controls that by how the outcomes
+# are written. Rationale: core/config/rationale/worker-role-gate.md
+
+_DeliverableVerdict = collections.namedtuple("_DeliverableVerdict", "deliverable reason")
+_FILE_TOKEN_RE = re.compile(r"[\w./-]+")
+# Both refusals end with this. One Body read a refusal as "the goal is the reducer's" and
+# released three product-code goals with --reason-kind role in 34 minutes, which hides
+# each from every worker for 24 h (alpha, on a fleet box, 2026-11-21).
+_ONE_WRITE_NOT_THE_GOAL = (
+    " This verdict is about this one write, never the goal: if the goal has other work "
+    "(code, a PR, a test, a measurement), keep doing it and leave only this write out; "
+    "release the goal with --reason-kind role only when this write is the goal's whole work.")
+
+
+def _store_path(path: str) -> str:
+    """`path` in forward-slash form with `.` and `..` collapsed, for suffix comparison."""
+    return posixpath.normpath(path.strip().strip("`'\"").replace("\\", "/"))
+
+
+def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
+    """Whether a WORKER performs a store write: True iff `target` is NAMED in `outcomes`.
+
+    `outcomes` is the goal's `verification.outcomes`; `target` is the path about to be
+    written. A write is declared when some outcome carries a `.md` file token that names
+    the target: a bare name must equal the target's basename; a path must be a
+    component-aligned suffix of the target's path, and a leading `world/` or `meta/` (the
+    virtual store prefixes, whose real roots carry other names) is also tried without
+    it. Comparison is exact and case-sensitive, so `x.md.bak`, `my-x.md` and a
+    same-named file in another directory are NOT named. Only `.md` targets take this
+    route; anything else is reducer-only whatever the outcomes name.
+
+    Never raises on a bad value: a non-list `outcomes` and non-string entries read as
+    nothing declared, which is reducer-only.
+    """
+    tgt = _store_path(str(target or ""))
+    if tgt in ("", "."):
+        return _DeliverableVerdict(
+            False, "no target path was given, so nothing can be matched: reducer-only.")
+    base = posixpath.basename(tgt)
+    if not base.lower().endswith(".md"):
+        return _DeliverableVerdict(
+            False, f"{base!r} is not a .md store file. The governed JSONL stores, working "
+                   f"memory and every other non-.md file are never a worker's deliverable "
+                   f"by this route, whatever the outcomes name: reducer-only. (g-115-5582)"
+                   + _ONE_WRITE_NOT_THE_GOAL)
+    declared = ([o for o in outcomes if isinstance(o, str)]
+                if isinstance(outcomes, (list, tuple)) else [])
+    hits = []
+    for i, outcome in enumerate(declared):
+        for raw in _FILE_TOKEN_RE.findall(outcome):
+            tok = _store_path(raw.rstrip("."))
+            name = posixpath.basename(tok)
+            if not tok.lower().endswith(".md") or len(name) <= len(".md"):
+                continue  # not a file name; also drops the remnant of a '*.md' glob
+            if "/" not in tok:
+                named = name == base
+            else:
+                forms = [tok]
+                head, _, rest = tok.partition("/")
+                if head in ("world", "meta") and "/" in rest:
+                    forms.append(rest)
+                named = any(tgt == f or tgt.endswith("/" + f.lstrip("/")) for f in forms)
+            if named:
+                hits.append(i)
+                break  # one token naming it is enough for this outcome
+    if hits:
+        return _DeliverableVerdict(
+            True, f"{base!r} is named in verification.outcomes"
+                  f"{', '.join(f'[{i}]' for i in hits)}: a store write the goal's own "
+                  f"outcomes declare is its deliverable, so a worker performs it. Read "
+                  f"those outcomes for how it is to be written. This covers that file "
+                  f"only; every other store write stays reducer-only. (g-115-5582)")
+    return _DeliverableVerdict(
+        False, f"{base!r} is not named in any of the goal's {len(declared)} "
+               f"verification.outcomes: an undeclared store write is encoding and stays "
+               f"reducer-only. Do not write it. If this unit will COMPLETE, record what "
+               f"you would write in the encoding_capture lane (Phase 3.66); if it will be "
+               f"RELEASED, put it in the release reason or the goal's progress_note: an "
+               f"encoding_capture for a goal that is never completed is not routed "
+               f"(guard-7592). (g-115-5582)" + _ONE_WRITE_NOT_THE_GOAL)
 
 
 # --------------------------- carrier contract () ---------------------------
@@ -1813,6 +1943,7 @@ def _rank_after_meta_init(agent):
 
 
 _ASPIRATIONS_QUERY = Path(__file__).resolve().parent / "aspirations-query.sh"
+_ASPIRATIONS_RELEASE = Path(__file__).resolve().parent / "aspirations-release.sh"
 
 
 def held_claims(sid):
@@ -1838,9 +1969,195 @@ def held_claims(sid):
         return None
     return [{"goal_id": r.get("id") or r.get("goal_id"), "source": r.get("source"),
              "title": r.get("title"), "claimed_at": r.get("claimed_at"), "verdict": "held",
+             # claim-role-recheck's judge, read by hand_back_reducer_only below
+             "role": _verdict_word(goal_eligibility(r.get("skill"), r.get("executable_by_role"))),
+             # the record's last write, read by hand_back_unmoved below
+             "last_modified": r.get("last_modified"),
              "next": "you already hold this goal: do NOT claim it or any other; "
                      "go to Phase 2.9 with it, then execute it"}
             for r in records if isinstance(r, dict) and r.get("status") == "in-progress"]
+
+
+def hand_back_reducer_only(held, sid):
+    """(rows still held, ids handed back): a WORKER releases each goal it holds whose own
+    record reserves it for the reducer, so the model does not have to decide (2026-11-21).
+
+    Measured 2026-11-21: a worker held reducer-stamped g-374-822 for 19 h through 6
+    compactions. The HELD line below told it to release any held goal that is not its own
+    to run, and it kept the goal. The claim wrapper now refuses such a claim before the
+    POST (g-115-7372), but a goal held from before that, or stamped `reducer` after its
+    claim, still comes back here on every pass. The judge is claim-role-recheck's, and only
+    its contract-backed `reducer-only` verdict acts (guard-7383): `undetermined` stays the
+    model's call. Worker Bodies only, by the claim wrapper's discriminator (BODY_WM_PATH).
+    Just before the release the record is read again, and the release runs only while the
+    goal is still in progress under this session (guard-5423). A failed read or release
+    keeps the row held, as before.
+    """
+    if not os.environ.get("BODY_WM_PATH"):
+        return held, []
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    keep, gone = [], []
+    for row in held:
+        if row.get("role") != "reducer-only":
+            keep.append(row)
+            continue
+        gid, source = str(row.get("goal_id")), row.get("source") or "world"
+        rec = _fresh_goal_record(gid, source)
+        verdict = goal_eligibility(rec.get("skill"), rec.get("executable_by_role"))
+        if not (rec.get("status") == "in-progress" and rec.get("claimed_by_sid") == sid
+                and _verdict_word(verdict) == "reducer-only"):
+            keep.append(row)
+            print(f"[select-walk] {gid} read as reserved for the reducer, but a fresh read did "
+                  f"not confirm that this session still holds it and its record still reserves "
+                  f"it, so it stays held: judge it yourself", file=sys.stderr)
+            continue
+        reason = ("handed back by the held-claim role check: the goal's own record reserves it "
+                  "for the reducer, so a worker must not run it. " + verdict.reason)[:500]
+        try:
+            proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_RELEASE), gid, "--source", source,
+                                           "--reason", reason, "--reason-kind", "role"),
+                                  capture_output=True, text=True, timeout=300)
+            failed = None if proc.returncode == 0 else f"rc={proc.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failed = type(exc).__name__
+        if failed:
+            keep.append(row)
+            print(f"[select-walk] {gid} is reserved for the reducer, but its hand-back failed "
+                  f"({failed}): release it yourself (aspirations-release.sh {gid} --source "
+                  f"{source} --reason \"reserved for the reducer\" --reason-kind role)",
+                  file=sys.stderr)
+        else:
+            gone.append(gid)
+            print(f"[select-walk] HANDED BACK {gid}: its own record reserves it for the reducer, "
+                  f"so this worker released it (--reason-kind role). Do not claim it again.",
+                  file=sys.stderr)
+    return keep, gone
+
+
+def _fresh_goal_record(gid, source):
+    """The one record of `gid` in `source`, read again just before a hand-back; {} when the
+    store gives no single answer (guard-5423: the release script does not check the holder)."""
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    try:
+        proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_QUERY), "--goal-field", "id", gid,
+                                       "--full"),
+                              capture_output=True, text=True, timeout=300)
+        records = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        records = None
+    fresh = [r for r in (records if isinstance(records, list) else [])
+             if isinstance(r, dict) and r.get("id") == gid
+             and (r.get("source") or "world") == source]
+    return fresh[0] if len(fresh) == 1 else {}
+
+
+def hand_back_unmoved(held, sid, agent):
+    """(rows still held, ids handed back): on a worker Body with the held-progress trial on,
+    warn about each held goal whose record has stood unchanged through held_progress.WARN_AFTER
+    compactions of this session, and release it from held_progress.HANDBACK_AFTER on, once
+    held_progress.HANDBACK_MIN_HOURS have passed since its last change (held_progress.py has
+    the measurement). The compactions are the ones the post-compaction banner logged. Just
+    before a release the record is read again: the release runs only while this session
+    still holds the goal with its record unchanged (guard-5423). A failed read or release
+    keeps the row held. The box records the hand-back so its own walk does not offer the
+    goal again inside held_progress.COOLDOWN_HOURS.
+    """
+    import held_progress
+    if not (os.environ.get("BODY_WM_PATH") and sid and agent):
+        return held, []
+    state_dir = agent_state_dir(agent)
+    if not (state_dir / held_progress.TRIAL_FILENAME).exists():
+        return held, []
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    session_dir, now = agent_session_dir(agent, sid), held_progress.now_iso()
+    try:
+        box = socket.gethostname()
+    except OSError:
+        box = ""
+    keep, gone = [], []
+    for row in held:
+        gid, source = str(row.get("goal_id")), row.get("source") or "world"
+        since = row.get("last_modified")
+        try:
+            n = held_progress.compactions_since(session_dir, since)
+        except OSError as exc:
+            print(f"[select-walk] held-progress check of {gid} skipped: the compaction log is "
+                  f"unreadable ({exc})", file=sys.stderr)
+            n = None
+        hours = held_progress.hours_since(since, now)
+        word = held_progress.verdict(n, hours)
+        if word != "handback":
+            keep.append(row)
+            if word == "warn":
+                print("[select-walk] " + held_progress.warning(gid, source, n, hours, since),
+                      file=sys.stderr)
+            continue
+        rec = _fresh_goal_record(gid, source)
+        if not (rec.get("status") == "in-progress" and rec.get("claimed_by_sid") == sid
+                and rec.get("last_modified") == since):
+            keep.append(row)
+            print(f"[select-walk] {gid} read as unmoved through {n} compactions, but a fresh read "
+                  f"did not confirm that this session still holds it with its record unchanged, "
+                  f"so it stays held: judge it yourself", file=sys.stderr)
+            continue
+        reason = (f"handed back by the held-progress check: session {sid[:8]} on {box or 'unknown'} "
+                  f"compacted {n} times over {hours:.1f} h while this record stayed unchanged "
+                  f"(last change {since}) and wrote no progress into it. Next holder: read "
+                  f"progress_note first; if the goal waits on something outside it, release it "
+                  f"with --reason-kind not-due and the command whose output shows it is ready.")[:500]
+        try:
+            proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_RELEASE), gid, "--source", source,
+                                           "--reason", reason, "--reason-kind", "other"),
+                                  capture_output=True, text=True, timeout=300)
+            failed = None if proc.returncode == 0 else f"rc={proc.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failed = type(exc).__name__
+        if failed:
+            keep.append(row)
+            print(f"[select-walk] {gid} is due for a hand-back (record unchanged through {n} "
+                  f"compactions, {hours:.1f} h), but the release failed ({failed}): write what "
+                  f"you did into its record, or release it yourself", file=sys.stderr)
+            continue
+        gone.append(gid)
+        try:
+            held_progress.record_handback(state_dir, gid, box, now)
+        except (OSError, TypeError, ValueError) as exc:
+            print(f"[select-walk] the hand-back ledger write failed ({exc}): this box may be "
+                  f"offered {gid} again; do not claim it", file=sys.stderr)
+        print(f"[select-walk] HANDED BACK {gid}: its record stood unchanged through {n} "
+              f"compactions of this session ({hours:.1f} h), so this worker released it "
+              f"(--reason-kind other). Do not claim it again: this box's walk leaves it out "
+              f"for {held_progress.COOLDOWN_HOURS:g} h.", file=sys.stderr)
+    return keep, gone
+
+
+def goal_outcomes(goal_id, source=None):
+    """`(verification.outcomes, None)` for `goal_id`, or `(None, why)` when the store gives
+    no usable answer.
+
+    A goal that carries no `verification.outcomes` is `([], None)`: it declares nothing,
+    and that is an answer. No answer from the store, or more than one record for the id,
+    is NOT one: the caller treats the write as reducer-only for now and says why
+    (g-115-5582).
+    """
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    try:
+        proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_QUERY), "--goal-field", "id", goal_id,
+                                       "--full"),
+                              capture_output=True, text=True, timeout=300)
+        records = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        records = None
+    if not isinstance(records, list):
+        return None, f"aspirations-query gave no answer for {goal_id}"
+    records = [r for r in records
+               if isinstance(r, dict) and (source is None or r.get("source") == source)]
+    if len(records) != 1:
+        return None, (f"aspirations-query returned {len(records)} records for {goal_id}"
+                      + ("" if source else " (pass --source to pick one)"))
+    verification = records[0].get("verification")
+    outcomes = verification.get("outcomes") if isinstance(verification, dict) else None
+    return (list(outcomes) if isinstance(outcomes, list) else []), None
 
 
 # WORKER SESSION ROTATION ( lever 5, 2026-11-20). Rule reading that
@@ -1977,6 +2294,7 @@ def write_select_census(census, session_dir) -> None:
 _CLAIM = Path(__file__).resolve().parent / "aspirations-claim.sh"
 _CLAIM_HOLDER_CODES = ("already_claimed", "same_agent_other_session")  # another session has it
 _CLAIM_GONE_CODES = ("goal_terminal", "goal_not_found")  # it closed since the walk
+_CLAIM_ROLE_CODES = ("role_reducer_only",)  # the wrapper's role pre-check: stamped since the walk
 
 
 def _walk_once(top, agent):
@@ -2128,6 +2446,10 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
             if goal_id == scorer_top:
                 divergence = "no-goals-rebound"
             continue
+        if why in _CLAIM_ROLE_CODES:
+            if goal_id == scorer_top:
+                divergence = "self-abstention"  # the walk would have dropped it, as above
+            continue
         print(f"NO-CLAIM {goal_id} was refused ({why or f'aspirations-claim.sh exited {crc}'}); "
               f"its reason is above")
         return 1
@@ -2264,6 +2586,19 @@ def _main(argv=None) -> int:
     p_claim.add_argument("--claim-file", required=True,
                          help="path to the JSON claim response emitted by the "
                               "claim wrapper; '-' reads stdin")
+    p_dw = sub.add_parser("deliverable-write",
+                          help="exit 0 (+'deliverable') if a store write is the goal's own "
+                               "declared deliverable -- its target is NAMED in the goal's "
+                               "verification.outcomes -- so a WORKER performs it as Phase-3 "
+                               "work; exit 1 (+'reducer-only') for every other store write, "
+                               "which is encoding; exit 3 (+'unreadable') when the goal "
+                               "cannot be read, which is reducer-only for now. A FIELD "
+                               "test, never a judgment (g-115-5582)")
+    p_dw.add_argument("--goal", required=True, help="the goal id whose outcomes to read")
+    p_dw.add_argument("--target", required=True,
+                      help="the path you are about to write, exactly as you will write it")
+    p_dw.add_argument("--source", default=None,
+                      help="world|agent; needed only when the id exists in both queues")
     sub.add_parser("reducer-only-skills",
                    help="print every skill a worker must not claim, with the "
                         "lifecycle stage each one IS")
@@ -2290,7 +2625,8 @@ def _main(argv=None) -> int:
                       help="whose queue; defaults to this session's agent")
     p_ct.add_argument("--dry-run", action="store_true",
                       help="print the claim it would make and make none. The walk still "
-                           "runs, and a select is not idempotent (guard-2331)")
+                           "runs, and a select is not idempotent (guard-2331): it can hand "
+                           "back a held goal whose record reserves it for the reducer")
     args = ap.parse_args(argv)
 
     if args.cmd == "phases":
@@ -2315,7 +2651,7 @@ def _main(argv=None) -> int:
             kind = f"{d.kind}({d.target}"
             kind += f", mode={d.mode})" if d.mode else ")"
             pend = f"  [PENDING {d.pending_goal}]" if d.pending_goal else ""
-            print(f"{stage:<20} {kind}{pend}")
+            print(f"{stage:<24} {kind}{pend}")
         return 0
     if args.cmd == "lifecycle-gaps":
         gaps = lifecycle_gaps()
@@ -2477,6 +2813,25 @@ def _main(argv=None) -> int:
         print(_verdict_word(verdict))
         print(verdict.reason, file=sys.stderr)
         return 0 if verdict.eligible else 1
+    if args.cmd == "deliverable-write":
+        if not _GOAL_ID_RE.match(args.goal):
+            print(f"usage error: --goal takes a goal id like g-115-5582, not {args.goal!r}",
+                  file=sys.stderr)
+            return 2
+        outcomes, why = goal_outcomes(args.goal, args.source)
+        if outcomes is None:
+            # FAIL CLOSED, the opposite of claim-role-recheck below: an unreadable goal
+            # declares nothing, so the write stays the reducer's. Say so, and say it can
+            # be retried: this is not evidence the write is undeclared.
+            print("unreadable")
+            print(f"{why} -- the goal's verification.outcomes could not be read, so the "
+                  f"write is reducer-only for now. Retry once the store answers. "
+                  f"(g-115-5582)", file=sys.stderr)
+            return 3
+        verdict = deliverable_write_verdict(outcomes, args.target)
+        print("deliverable" if verdict.deliverable else "reducer-only")
+        print(verdict.reason, file=sys.stderr)
+        return 0 if verdict.deliverable else 1
     if args.cmd == "claim-role-recheck":
         try:
             raw = (sys.stdin.read() if args.claim_file == "-"
@@ -2530,6 +2885,14 @@ def _main(argv=None) -> int:
         # A claim this session already holds outranks the whole walk ():
         # no ranking and no census, only the held rows and what to do with them.
         held = held_claims(sid) if sid else []
+        if held:
+            # Every pass judges what is held, too: a goal its own record reserves for the
+            # reducer is handed back here, and with nothing left held the walk runs below.
+            held, _handed_back = hand_back_reducer_only(held, sid)
+        if held:
+            # So is a goal whose record has stood still through compaction after compaction.
+            held, _unmoved = hand_back_unmoved(
+                held, sid, args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME)
         if held is None:
             print("[select-walk] held-claim check unavailable (aspirations-query gave no "
                   "answer); walking as before. If you claimed a goal earlier in this "
@@ -2593,6 +2956,19 @@ def _main(argv=None) -> int:
             print(f"[select-walk] HIGH-goal pace forecast unavailable "
                   f"({type(exc).__name__}: {exc}); every HIGH row is shown", file=sys.stderr)
             pace = None
+        # A goal THIS box handed back for an unmoved record (hand_back_unmoved) is not offered
+        # here again inside the cooldown: another box may move it. Dropped before the cut, as
+        # a locus release is, so claim-top's deviation code reads it as self-abstention.
+        cooled = []
+        if agent:
+            import held_progress
+            try:
+                here = held_progress.handed_back_here(agent_state_dir(agent), socket.gethostname(),
+                                                      held_progress.now_iso())
+            except OSError:
+                here = set()
+            cooled = [r.get("goal_id") for r in rows if r.get("goal_id") in here]
+            rows = [r for r in rows if r.get("goal_id") not in here]
         kept, census = worker_view(rows, args.top, agent=agent, pace=pace)
         print("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in kept) + "\n]")
         print(f"[select-walk] showing {len(kept)} of {len(rows)} ranked candidates in the "
@@ -2608,6 +2984,10 @@ def _main(argv=None) -> int:
             print(f"[select-walk] dropped too, released by THIS box with kind locus in the "
                   f"last 24 h (g-115-11081): "
                   f"{' '.join(map(str, census['locus_released_skipped']))}", file=sys.stderr)
+        if cooled:
+            print(f"[select-walk] dropped too, handed back by THIS box's held-progress check in "
+                  f"the last {held_progress.COOLDOWN_HOURS:g} h: {' '.join(map(str, cooled))}",
+                  file=sys.stderr)
         if pace is not None and pace.basis is not None:
             # The walk met a HIGH row, so the forecast ran: say what it decided and why,
             # and record the basis beside the yields it produced ().

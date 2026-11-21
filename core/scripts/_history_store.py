@@ -547,6 +547,35 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
             chain_length=prior_manifest.get("chain_length", 0),
         )
 
+    # Revert path (): content that already has storage (a file that
+    # returned to bytes it held before) needs only a manifest. Writing a second
+    # patch for a hash that is already rebuildable gives the target two patches
+    # whose chains can lead back through each other. The existing storage is
+    # trusted only if it resolves now.
+    reused = _existing_storage(base_dir, content_hash)
+    if reused is not None:
+        try:
+            _resolve_chain(content_hash, base_dir)
+        except Exception:
+            reused = None
+    if reused is not None:
+        encoding, base_hash = reused
+        chain_length = 0
+        if encoding == "delta":
+            # Keep the chain bound honest: take the length an earlier manifest
+            # of this hash recorded, else force the next save to re-anchor.
+            chain_length = anchor_interval - 1
+            for m_path in prior_manifests:
+                m = _read_manifest(m_path)
+                if m.get("hash") == content_hash and m.get("encoding") == "delta":
+                    chain_length = m.get("chain_length", chain_length)
+                    break
+        return _write_new_manifest(
+            base_dir, file_path, agent, summary, content_bytes,
+            content_hash=content_hash, encoding=encoding,
+            base_hash=base_hash, chain_length=chain_length,
+        )
+
     # Decide encoding: full or delta?
     encoding = "full"
     base_hash = None
@@ -645,6 +674,19 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     )
 
 
+def _existing_storage(base_dir, content_hash):
+    """(encoding, base_hash) of storage already written for content_hash, or None."""
+    if _blob_path(base_dir, content_hash).exists():
+        return ("full", None)
+    patches_dir = Path(base_dir) / ".history" / "patches" / content_hash[:2]
+    if patches_dir.is_dir():
+        prefix = f"{content_hash[2:]}.from."
+        for p in sorted(patches_dir.iterdir(), key=lambda q: q.name):
+            if p.name.startswith(prefix) and p.name.endswith(".gz"):
+                return ("delta", p.name[len(prefix):-len(".gz")])
+    return None
+
+
 def _write_new_manifest(base_dir, file_path, agent, summary, content_bytes,
                         *, content_hash, encoding, base_hash, chain_length):
     """Write a uniquely-named manifest. Returns the manifest Path."""
@@ -705,16 +747,38 @@ def _resolve_chain(content_hash, base_dir, _seen=None):
         raise FileNotFoundError(f"No blob or patch for hash {content_hash[:8]}")
 
     target_prefix = f"{content_hash[2:]}.from."
-    for patch_file in patches_dir.iterdir():
-        if not patch_file.name.startswith(target_prefix):
-            continue
-        if not patch_file.name.endswith(".gz"):
-            continue
+    candidates = sorted(
+        (p for p in patches_dir.iterdir()
+         if p.name.startswith(target_prefix) and p.name.endswith(".gz")),
+        key=lambda p: p.name,
+    )
+    # A target can carry more than one patch (a version the file returned to,
+    # saved before save() reused existing storage, ). The first
+    # candidate may lead back through a cycle or a missing base, so try each
+    # and let the rebuilt bytes' sha256 pick among them. A lone patch keeps
+    # the old path: no fallback to hide behind and no extra hash of a large
+    # store on every restore.
+    last_exc = None
+    for patch_file in candidates:
         # Filename: <62chars>.from.<64chars>.gz
         base_hash = patch_file.name[len(target_prefix):-len(".gz")]
-        base_content = _resolve_chain(base_hash, base_dir, _seen=_seen)
-        return _apply_delta(base_content, patch_file.read_bytes())
+        try:
+            base_content = _resolve_chain(base_hash, base_dir, _seen=set(_seen))
+            rebuilt = _apply_delta(base_content, patch_file.read_bytes())
+        except Exception as e:
+            if len(candidates) == 1:
+                raise
+            last_exc = e
+            continue
+        if len(candidates) > 1 and _hash(rebuilt) != content_hash:
+            last_exc = ValueError(
+                f"Patch {patch_file.name[:12]} for {content_hash[:8]} "
+                f"rebuilds the wrong bytes")
+            continue
+        return rebuilt
 
+    if last_exc is not None:
+        raise last_exc
     raise FileNotFoundError(f"No reachable blob or patch for hash {content_hash[:8]}")
 
 

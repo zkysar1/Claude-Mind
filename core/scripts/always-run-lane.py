@@ -43,6 +43,11 @@ session/always-run-lane-state.json, machine_local. ONLY `--advance` writes it an
 logs a yield (stderr plus one execution-diary row): a plain call is a pure read, so a
 diagnostic probe cannot consume the yield (guard-2331).
 
+A goal may also carry `dispatch_when: <script-name>` (core/scripts or $WORLD_PATH/scripts):
+a domain predicate run with a DISPATCH_WHEN_TIMEOUT_S bound, exit 1 = due now. It makes an
+otherwise not-yet-due goal due at 1.0x; every other outcome (exit 0, error, timeout, missing
+script) leaves the interval test alone (g-115-11569).
+
 Exit 0 always (fail-open). Stdout is one JSON object:
     {"pin": <goal_id|null>, "source": ..., "overdue_x": ..., "scanned": N,
      "due": [...], "error": <str, only on failure>}
@@ -70,6 +75,7 @@ TS_FMT = "%Y-%m-%dT%H:%M:%S"
 YIELD_AFTER_PINS = 3
 YIELD_OVERDUE_CEILING = 2.0
 STATE_FILE = "always-run-lane-state.json"
+DISPATCH_WHEN_TIMEOUT_S = 15
 
 
 def lane_owner(value) -> tuple[bool, str | None]:
@@ -101,8 +107,48 @@ def overdue_multiple(goal: dict, now: _dt.datetime) -> float | None:
     return (now - then).total_seconds() / 3600.0 / interval
 
 
-def decide(goals: list[dict], now: _dt.datetime, agent: str) -> dict:
-    """Pure: pick the one goal the lane pins, plus the due set for the log."""
+def run_dispatch_when(goal: dict, timeout: int = DISPATCH_WHEN_TIMEOUT_S) -> bool:
+    """Does the goal's optional `dispatch_when` predicate say "due now" (exit 1)?
+
+    `dispatch_when` is a bare script NAME (no path separators) found in core/scripts or
+    $WORLD_PATH/scripts, so a goal record cannot name an arbitrary command. Any other
+    outcome -- exit 0 or another code, a timeout, a missing script, an unreadable field --
+    is False: the interval test alone decides, as it did before the predicate existed."""
+    name = goal.get("dispatch_when")
+    if not isinstance(name, str) or not name.strip():
+        return False
+    name = name.strip()
+    try:
+        if os.path.basename(name) != name or name in (".", ".."):
+            raise ValueError("not a bare script name")
+        dirs = [_HERE]
+        world = os.environ.get("WORLD_PATH")
+        if world:
+            dirs.append(os.path.join(world, "scripts"))
+        path = next((os.path.join(d, name) for d in dirs
+                     if os.path.isfile(os.path.join(d, name))), None)
+        if path is None:
+            raise FileNotFoundError(name)
+        if name.endswith(".py"):
+            cmd = [sys.executable, path]
+        else:
+            from _runtime_bash import bash_cmd
+            cmd = bash_cmd(path)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode == 1
+    except Exception as exc:  # fail-open to the interval test
+        print(f"[always-run-lane] dispatch_when {name!r} for {goal.get('id')} unusable "
+              f"({type(exc).__name__}: {exc}); interval test stands", file=sys.stderr)
+        return False
+
+
+def decide(goals: list[dict], now: _dt.datetime, agent: str, predicate=None) -> dict:
+    """Pure: pick the one goal the lane pins, plus the due set for the log.
+
+    `predicate(goal) -> bool` (main passes run_dispatch_when) lets a goal that carries
+    `dispatch_when` become due BEFORE its interval elapses, at overdue 1.0x. It is asked
+    only of a goal that is otherwise eligible and not yet due, so a goal already past its
+    interval never pays for the call, and no predicate ever removes a due goal."""
     due = []
     for g in goals:
         opted, owner = lane_owner(g.get("dispatch_lane"))
@@ -116,6 +162,11 @@ def decide(goals: list[dict], now: _dt.datetime, agent: str) -> dict:
         if g.get("defer_reason"):
             continue
         x = overdue_multiple(g, now)
+        if (x is None or x < 1.0) and predicate is not None and g.get("dispatch_when"):
+            try:
+                x = 1.0 if predicate(g) else x
+            except Exception:  # a broken predicate never changes the interval verdict
+                pass
         if x is None or x < 1.0:
             continue
         due.append({"id": g.get("id"), "source": g.get("source"), "overdue_x": x})
@@ -321,7 +372,7 @@ def main(argv=None) -> int:
             if key not in seen:
                 seen.add(key)
                 uniq.append(g)
-        result = decide(uniq, now, args.agent)
+        result = decide(uniq, now, args.agent, predicate=run_dispatch_when)
         result["scanned"] = len(uniq)
         if args.top:
             try:

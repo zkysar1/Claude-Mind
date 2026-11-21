@@ -70,6 +70,9 @@ SCRUBBED_EXACT = {
     "MIND_API_BIND", "MIND_API_PORT", "AYO_OPERATOR_KEY",
 }
 
+# : the credential suffix shapes (daemon_env_key_is_credential).
+CREDENTIAL_SUFFIXES = ("_OPERATOR_KEY", "_API_KEY", "_ADMIN_KEY", "_CONTRIBUTE_KEY", "_PASSWORD")
+
 
 def _to_bash_path(p) -> str:
     """C:\\a\\b -> /c/a/b for Git-Bash (msys) consumption."""
@@ -85,8 +88,8 @@ def _helper_path() -> Path:
 
 
 def _is_scrubbed(key: str) -> bool:
-    return (key.startswith(("PYTEST_", "MOTO_")) or key.endswith("_OPERATOR_KEY")
-            or key in SCRUBBED_EXACT)
+    return (key.startswith(("PYTEST_", "MOTO_", "COLD_SNAPSHOT_AWS_"))
+            or key.endswith(CREDENTIAL_SUFFIXES) or key in SCRUBBED_EXACT)
 
 
 def _base_env(drop=()) -> dict:
@@ -270,7 +273,17 @@ def test_scrubbed_set_matches_helper():
                                       # scrubbed, a lookalike is not
                                       "ZZZ_OPERATOR_KEY", "_OPERATOR_KEY",
                                       "OPERATOR_KEY", "AYO_OPERATOR_KEYS",
-                                      "AYO_OPERATOR_KEY_FILE", "ayo_operator_key"]
+                                      "AYO_OPERATOR_KEY_FILE", "ayo_operator_key",
+                                      # : the widened shapes, and the
+                                      # lookalikes and kept names that must NOT match
+                                      "ACME_API_KEY", "ACME_ADMIN_KEY", "ACME_CONTRIBUTE_KEY",
+                                      "ACME_PASSWORD", "COLD_SNAPSHOT_AWS_ACCESS_KEY_ID",
+                                      "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY",
+                                      "API_KEY", "ACME_API_KEY_FILE", "ACME_PASSWORD_HINT",
+                                      "EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID",
+                                      "MIND_AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
+                                      "AWS_SECRET_ACCESS_KEY", "OWNCLOUD_OBJECT_CACHE_TOKEN",
+                                      "CLAUDE_CODE_TOTAL_TOKENS_REMINDER"]
     script = (
         f'source "{_to_bash_path(_helper_path())}"\n'
         'for k in "$@"; do if daemon_env_key_is_scrubbed "$k"; then echo "$k"; fi; done\n'

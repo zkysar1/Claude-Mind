@@ -33,25 +33,40 @@ is tree_archive.py (D2).
   test_cluster_archival):
    - scan emits a stale ACTIVE candidate + its cluster + refresh-eligibility;
      skips the fresh sibling and the retired guard; dormant=True.
+
+  g-115-11565 - the guard-707 doc-reference hard keep is SCOPED BY ORIGIN and
+  carries an audited override (records= + repo_root= + world_dir= passed directly):
+   - a frontier world counts every framework citation; a downstream world counts
+     only the forged skills it registered; an unreadable role or registry keeps
+     the full corpus (default-to-keep).
+   - `--override-doc-ref` retires past the hard keep, leaves a retirement_reason
+     naming the citing line, and bypasses nothing else.
+   - the wrapper's executor loop (the real script against a stand-in writer) writes
+     that audit BEFORE the status flip, SKIPS the flip when the audit write failed,
+     and still runs every planned write when a writer reads stdin (guard-4527).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent          # core/scripts/tests
 CORE_SCRIPTS = SCRIPT_DIR.parent                       # core/scripts
 PROJECT_ROOT = CORE_SCRIPTS.parent.parent              # repo root
-for p in (str(CORE_SCRIPTS), str(PROJECT_ROOT)):
+for p in (str(CORE_SCRIPTS), str(PROJECT_ROOT), str(SCRIPT_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
 import guardrail_retire as gr  # noqa: E402 (pure helpers import nothing from _paths)
+from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash" argv[0])
 
 ENGINE_PY = CORE_SCRIPTS / "guardrail_retire.py"
 PYTHON = sys.executable
@@ -73,6 +88,22 @@ def _g(gid, category, source="", tags=None, status="active",
     if last_relevant_at is not None:
         rec["last_relevant_at"] = last_relevant_at
     return rec
+
+
+@pytest.fixture(autouse=True)
+def _frontier_world_by_default(tmp_path_factory, monkeypatch):
+    """The doc-reference corpus is scoped by THIS world's `self_role` ().
+    Pin a frontier world so no test here depends on the role of the box it runs on;
+    a test that wants another role passes its own `world_dir=`."""
+    try:
+        import _paths
+    except Exception:   # unresolved world: the engine itself falls back to the full corpus
+        return
+    world = tmp_path_factory.mktemp("frontier-world")
+    (world / "config").mkdir()
+    (world / "config" / "compatibility.yaml").write_text("self_role: frontier\n",
+                                                          encoding="utf-8")
+    monkeypatch.setattr(_paths, "WORLD_DIR", world)
 
 
 # ---------------------------------------------------------------------------
@@ -352,6 +383,243 @@ def test_restore_un_retires():
 
 
 # ---------------------------------------------------------------------------
+#  - the doc-reference hard keep is SCOPED BY ORIGIN, and an audited
+# override leaves a record. A citation in promoted framework text names the
+# FRONTIER world's record; a downstream world's guardrail store is its own, so
+# the same bare id there is an unrelated local rule (guard-5545).
+# ---------------------------------------------------------------------------
+
+def _world(tmp_path, role="downstream", forged=("local-skill",), registry="valid",
+           name="world"):
+    """A tmp world dir: config/compatibility.yaml (self_role) + forged-skills.yaml.
+    registry: valid | absent | broken | not-a-mapping. role=None writes no overlay."""
+    w = tmp_path / name
+    (w / "config").mkdir(parents=True)
+    if role is not None:
+        (w / "config" / "compatibility.yaml").write_text("self_role: %s\n" % role,
+                                                          encoding="utf-8")
+    if registry == "valid":
+        body = ("skills:\n" + "".join("  %s:\n    triggers: []\n" % n for n in forged)
+                if forged else "skills: {}\n")
+        (w / "forged-skills.yaml").write_text(body, encoding="utf-8")
+    elif registry == "broken":
+        (w / "forged-skills.yaml").write_text("skills: [unclosed\n  - : :\n",
+                                              encoding="utf-8")
+    elif registry == "not-a-mapping":
+        (w / "forged-skills.yaml").write_text("skills:\n  - alpha\n  - beta\n",
+                                              encoding="utf-8")
+    return w
+
+
+def _collision_repo(tmp_path):
+    """A promoted framework tree. guard-341 / guard-990 / guard-1951 / guard-555 are
+    cited ONLY by text a downstream world received from upstream (or sits on disk
+    unregistered); guard-424 is cited by a promoted skill AND by a forged skill the
+    downstream world registered ('local-skill')."""
+    repo = tmp_path / "repo"
+    skills = repo / ".claude" / "skills"
+    for name, text in (
+        ("start", "Never relay the session id (guard-341).\nSee also guard-424.\n"),
+        ("local-skill", "forged: true\nThe local rule is guard-424.\n"),
+        ("unregistered-skill", "cites guard-555\n"),
+    ):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(text, encoding="utf-8")
+    (repo / ".claude" / "rules").mkdir(parents=True)
+    (repo / ".claude" / "rules" / "r.md").write_text("per guard-341 and guard-990\n",
+                                                      encoding="utf-8")
+    (repo / "core" / "config").mkdir(parents=True)
+    (repo / "core" / "config" / "c.md").write_text("see guard-990\n", encoding="utf-8")
+    (repo / "CLAUDE.md").write_text("see guard-1951\n", encoding="utf-8")
+    return repo
+
+
+def _retire(gid, repo, world, **kw):
+    kw.setdefault("force", True)
+    kw.setdefault("cfg", dict(_DORMANT_CFG))
+    return gr.apply(gid, "retire", records={gid: _g(gid, "cat")}, repo_root=repo,
+                    world_dir=world, today=date(2026, 6, 25), **kw)
+
+
+def test_frontier_world_counts_every_framework_citation(tmp_path):
+    """The dev origin: the cited id IS this world's record (outcome 2)."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    ref, files = gr.doc_referenced("guard-341", repo_root=repo, world_dir=world)
+    assert ref is True
+    assert set(files) == {".claude/skills/start/SKILL.md", ".claude/rules/r.md"}
+    for gid in ("guard-990", "guard-1951", "guard-555"):
+        assert gr.doc_referenced(gid, repo_root=repo, world_dir=world)[0] is True, gid
+    out = _retire("guard-341", repo, world)
+    assert out["ok"] is False and out["error"] == "doc_referenced_hard_keep"
+
+
+def test_downstream_world_ignores_citations_in_promoted_framework_text(tmp_path):
+    """Outcome 1: the same ids on a downstream world. Base skills, rules, CLAUDE.md and
+    core/config name the frontier's records, so none of them protects a local record."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="downstream")
+    for gid in ("guard-341", "guard-990", "guard-1951", "guard-555"):
+        assert gr.doc_referenced(gid, repo_root=repo, world_dir=world) == (False, []), gid
+    out = _retire("guard-341", repo, world)
+    assert out["ok"] is True, out
+    assert out["mutations"] == [{"id": "guard-341", "field": "status", "value": "retired"}]
+
+
+def test_downstream_world_still_counts_a_citation_from_its_own_forged_skill(tmp_path):
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="downstream")
+    ref, files = gr.doc_referenced("guard-424", repo_root=repo, world_dir=world)
+    # the promoted start/SKILL.md citation of guard-424 is NOT counted; the local one is
+    assert ref is True and files == [".claude/skills/local-skill/SKILL.md"]
+    out = _retire("guard-424", repo, world)
+    assert out["ok"] is False and out["error"] == "doc_referenced_hard_keep"
+    assert out["doc_reference_files"] == [".claude/skills/local-skill/SKILL.md"]
+
+
+@pytest.mark.parametrize("role,registry", [
+    (None, "valid"),                 # no compatibility.yaml: the role is unreadable
+    ("", "valid"),                   # the init-world default `self_role: ""`
+    ("downstream", "absent"),        # role says downstream, no registry to read
+    ("downstream", "broken"),        # registry does not parse
+    ("downstream", "not-a-mapping"),  # registry parses but `skills:` is not a mapping
+])
+def test_unreadable_scope_inputs_keep_the_full_corpus(tmp_path, role, registry):
+    """Default-to-keep: narrowing the corpus removes protection, so it happens only when
+    BOTH the role and the registry read cleanly (the engine's invariant, g-303-31)."""
+    repo = _collision_repo(tmp_path)
+    world = _world(tmp_path, role=role, registry=registry)
+    assert gr.doc_referenced("guard-341", repo_root=repo, world_dir=world)[0] is True
+
+
+def test_downstream_world_with_an_empty_registry_has_an_empty_corpus(tmp_path):
+    """A registry that parsed and lists no skill is NOT an unreadable one: nothing this
+    world forged can cite its records (an empty set is not None)."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="downstream", forged=())
+    assert gr.doc_referenced("guard-424", repo_root=repo, world_dir=world) == (False, [])
+
+
+def test_registry_names_that_are_not_plain_directory_names_are_ignored(tmp_path):
+    """A registry key is a directory name under .claude/skills, never a path: `..` must
+    not reach a sibling directory, and a registered name with no directory is harmless."""
+    repo = _collision_repo(tmp_path)
+    (repo / ".claude" / "outside").mkdir()
+    (repo / ".claude" / "outside" / "x.md").write_text("cites guard-777\n", encoding="utf-8")
+    world = _world(tmp_path, role="downstream",
+                   forged=("../outside", "ghost-skill", "local-skill"))
+    assert gr.doc_referenced("guard-777", repo_root=repo, world_dir=world) == (False, [])
+    assert gr.doc_referenced("guard-424", repo_root=repo, world_dir=world)[0] is True
+
+
+def test_downstream_corpus_still_excludes_history(tmp_path):
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="downstream")
+    hist = repo / ".claude" / "skills" / "local-skill" / ".history"
+    hist.mkdir()
+    (hist / "snap.md").write_text("old copy citing guard-888\n", encoding="utf-8")
+    assert gr.doc_referenced("guard-888", repo_root=repo, world_dir=world) == (False, [])
+
+
+def test_scan_scopes_its_doc_reference_flags_and_reports_the_corpus(tmp_path):
+    """scan() builds its own corpus; it must apply the same scope as apply(), and say which
+    corpus it read so a narrowed run is never mistaken for a full one (guard-3252)."""
+    repo = _collision_repo(tmp_path)
+    records = {"guard-341": _g("guard-341", "cat", created="2024-01-01")}
+
+    def run(world):
+        return gr.scan(today=date(2026, 6, 25), cfg=dict(_DORMANT_CFG), records=records,
+                       repo_root=repo, counters={}, world_dir=world)
+
+    front = run(_world(tmp_path, role="frontier", name="w-front"))
+    assert front["doc_ref_corpus"]["scope"] == "full"
+    assert front["candidates"][0]["doc_referenced"] is True
+    down = run(_world(tmp_path, role="downstream", name="w-down"))
+    assert down["doc_ref_corpus"] == {"scope": "forged-skills", "files": 1}
+    assert down["candidates"][0]["doc_referenced"] is False
+
+
+def test_refusal_names_each_citing_line(tmp_path):
+    """The hard keep still refuses on the frontier, and now says WHICH line cites the id so
+    a reader can judge whether that line means this world's record."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    out = _retire("guard-341", repo, world)
+    assert out["ok"] is False and out["error"] == "doc_referenced_hard_keep"
+    assert out["citations_total"] == 2
+    by_file = {c["file"]: c for c in out["citations"]}
+    assert set(by_file) == {".claude/skills/start/SKILL.md", ".claude/rules/r.md"}
+    start = by_file[".claude/skills/start/SKILL.md"]
+    assert start["line"] == 1 and "guard-341" in start["excerpt"]
+    assert "--override-doc-ref" in out["detail"]
+
+
+def test_override_retires_past_the_hard_keep_and_records_the_citing_line(tmp_path):
+    """Outcome 3: a collision-only refusal is passable without a raw status write, and
+    the retirement carries an audit record naming the citing line."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    why = "the citation means the upstream record about session ids"
+    out = _retire("guard-341", repo, world, doc_ref_override=why)
+    assert out["ok"] is True, out
+    muts = out["mutations"]
+    assert muts[-1] == {"id": "guard-341", "field": "status", "value": "retired"}
+    audit = [m for m in muts if m["field"] == "retirement_reason"]
+    assert len(audit) == 1 and audit[0]["id"] == "guard-341"
+    assert muts.index(audit[0]) < len(muts) - 1, "the audit must land before the status flip"
+    assert why in audit[0]["value"]
+    assert ".claude/skills/start/SKILL.md:1" in audit[0]["value"]
+    assert out["doc_ref_override"]["justification"] == why
+    assert out["doc_ref_override"]["citations_total"] == 2
+
+
+def test_override_does_not_bypass_the_allowlist_or_the_dormancy_gate(tmp_path):
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    cfg = dict(_DORMANT_CFG)
+    cfg["allowlist"] = ["guard-341"]
+    out = _retire("guard-341", repo, world, cfg=cfg, doc_ref_override="why")
+    assert out["ok"] is False and out["error"] == "allowlisted"
+    out = _retire("guard-341", repo, world, force=False, doc_ref_override="why")
+    assert out["ok"] is False and out["error"] == "dormant"
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t "])
+@pytest.mark.parametrize("gid", ["guard-341", "guard-9999"])   # cited / not cited at all
+def test_blank_override_is_a_loud_error(tmp_path, blank, gid):
+    """A flag whose argument is empty must not degrade into the ordinary refusal (guard-6094):
+    the caller asked for an override and gave no reason."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    out = _retire(gid, repo, world, doc_ref_override=blank)
+    assert out["ok"] is False and out["error"] == "override_justification_required"
+
+
+def test_override_value_is_one_line_and_tab_free(tmp_path):
+    """guardrail-retire.sh ships each mutation as ONE tab-separated line, so a newline or tab
+    inside a value would split the record into a second, bogus mutation."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    (repo / ".claude" / "rules" / "tabs.md").write_text("a\tb\tguard-341\tc\r\n",
+                                                         encoding="utf-8")
+    out = _retire("guard-341", repo, world, doc_ref_override="line one\nline\ttwo\r\nthree")
+    assert out["ok"] is True, out
+    for m in out["mutations"]:
+        for part in (m["id"], m["field"], m["value"]):
+            assert not any(ch in part for ch in "\n\t\r"), m
+    reason = next(m["value"] for m in out["mutations"] if m["field"] == "retirement_reason")
+    assert "line one line two three" in reason
+
+
+def test_override_is_inert_when_nothing_cites_the_guard(tmp_path):
+    """Nothing was bypassed, so nothing is audited: the plan is the plain retire."""
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    out = _retire("guard-9999", repo, world, doc_ref_override="not needed here")
+    assert out["ok"] is True
+    assert out["mutations"] == [{"id": "guard-9999", "field": "status", "value": "retired"}]
+    assert "doc_ref_override" not in out
+
+
+def test_override_flag_is_retire_only(tmp_path):
+    repo, world = _collision_repo(tmp_path), _world(tmp_path, role="frontier")
+    out = gr.apply("guard-341", "keep", records={"guard-341": _g("guard-341", "cat")},
+                   cfg=dict(_DORMANT_CFG), repo_root=repo, world_dir=world,
+                   doc_ref_override="x", today=date(2026, 6, 25))
+    assert out["ok"] is True and [m["field"] for m in out["mutations"]] == ["last_relevant_at"]
+    assert "doc_ref_override" not in out
+
+
+# ---------------------------------------------------------------------------
 # INTEGRATION - subprocess + tmp world guardrails.jsonl
 # ---------------------------------------------------------------------------
 
@@ -398,3 +666,105 @@ def test_scan_emits_stale_active_candidate(tmp_path):
     assert stale["refresh_eligible"] is True     # fresh sibling retrieved within 60d
     assert stale["doc_referenced"] is False      # tmp id not in real framework files
     assert out["dormant"] is True                # real config retires_per_pass=0
+
+
+def test_cli_blank_override_exits_nonzero_with_a_named_error(tmp_path):
+    """: the flag reaches the engine through argv, and a blank justification
+    is an error the caller can read, not a quiet refusal."""
+    world, meta = tmp_path / "world", tmp_path / "meta"
+    _seed_guardrails(world)
+    r = _run(["apply", "guard-stale-x", "retire", "--force", "--override-doc-ref", " "],
+             world, meta)
+    assert r.returncode == 1, f"stderr={r.stderr}"
+    assert json.loads(r.stdout)["error"] == "override_justification_required"
+
+
+def test_cli_override_flag_passes_through_to_the_plan(tmp_path):
+    """A non-blank justification on a guard nothing cites changes nothing: still the plain
+    status flip, and the process exits 0."""
+    world, meta = tmp_path / "world", tmp_path / "meta"
+    _seed_guardrails(world)
+    r = _run(["apply", "guard-stale-x", "retire", "--force",
+              "--override-doc-ref", "nothing cites it, flag is inert"], world, meta)
+    assert r.returncode == 0, f"stderr={r.stderr}"
+    out = json.loads(r.stdout)
+    assert out["mutations"] == [{"id": "guard-stale-x", "field": "status", "value": "retired"}]
+    assert "doc_ref_override" not in out
+
+
+# ---------------------------------------------------------------------------
+#  - the wrapper's EXECUTOR LOOP, run for real against a stand-in writer
+# (no daemon, no real store). The override's audit write leads the plan; the loop must
+# not flip the status when that write failed, and must attempt EVERY planned write even
+# when a writer reads stdin (guard-4527: the loop would otherwise run once and report
+# success).
+# ---------------------------------------------------------------------------
+
+_WRITER_LOG = "printf '%s\\x1f%s\\x1f%s\\n' \"$1\" \"$2\" \"$3\" >> \"$STUB_LOG\"\n"
+_WRITER_OK = _WRITER_LOG + "echo '{\"ok\":true}'\n"
+_WRITER_AUDIT_FAILS = (_WRITER_LOG + "if [ \"$2\" = \"retirement_reason\" ]; then exit 1; fi\n"
+                       "echo '{\"ok\":true}'\n")
+_WRITER_READS_STDIN = _WRITER_LOG + "cat > /dev/null\necho '{\"ok\":true}'\n"
+
+
+def _wrapper_tree(tmp_path, writer_body):
+    """A throwaway project tree holding the REAL wrapper and engine and a stand-in for
+    guardrails-update-field.sh. Returns (wrapper, env, log): `log` gets one line per
+    writer call (id, field, value separated by 0x1f)."""
+    repo = _collision_repo(tmp_path)
+    scripts = repo / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("guardrail-retire.sh", "guardrail_retire.py", "_release_train.py"):
+        shutil.copy2(CORE_SCRIPTS / name, scripts / name)
+    (scripts / "_paths.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "PROJECT_ROOT = Path(__file__).resolve().parents[2]\n"
+        "WORLD_DIR = Path(os.environ['MIND_WORLD'])\n"
+        "CONFIG_DIR = PROJECT_ROOT / 'core' / 'config'\n", encoding="utf-8")
+    (scripts / "guardrails-update-field.sh").write_text("#!/usr/bin/env bash\n" + writer_body,
+                                                         encoding="utf-8")
+    world = _world(tmp_path, role="frontier", forged=(), name="wrapper-world")
+    (world / "guardrails.jsonl").write_text(json.dumps(_g("guard-341", "cat")) + "\n",
+                                            encoding="utf-8")
+    log = tmp_path / "writer.log"
+    log.write_text("", encoding="utf-8")
+    env = dict(os.environ, MIND_WORLD=str(world), MIND_META=str(tmp_path / "meta"),
+               STUB_LOG=str(log))
+    env.pop("MIND_AGENT", None)
+    return scripts / "guardrail-retire.sh", env, log
+
+
+def _run_wrapper(wrapper, env, *extra):
+    return subprocess.run([BASH, wrapper.as_posix(), "apply", "guard-341", "retire", "--force",
+                           *extra], text=True, capture_output=True, env=env, timeout=120)
+
+
+def _writer_calls(log):
+    return [tuple(line.split("\x1f")[:2])
+            for line in log.read_text(encoding="utf-8").splitlines() if line]
+
+
+def test_wrapper_override_writes_the_audit_before_the_status_flip(tmp_path):
+    wrapper, env, log = _wrapper_tree(tmp_path, _WRITER_OK)
+    refused = _run_wrapper(wrapper, env)
+    assert refused.returncode == 1 and _writer_calls(log) == []     # no override: nothing written
+    r = _run_wrapper(wrapper, env, "--override-doc-ref", "the citing line means another record")
+    assert r.returncode == 0, r.stderr
+    assert _writer_calls(log) == [("guard-341", "retirement_reason"), ("guard-341", "status")]
+
+
+def test_wrapper_skips_the_status_flip_when_the_audit_write_failed(tmp_path):
+    """A guard must never be retired past the hard keep with no record of why."""
+    wrapper, env, log = _wrapper_tree(tmp_path, _WRITER_AUDIT_FAILS)
+    r = _run_wrapper(wrapper, env, "--override-doc-ref", "the citing line means another record")
+    assert r.returncode == 1                                        # the failure is loud
+    assert _writer_calls(log) == [("guard-341", "retirement_reason")]   # status never attempted
+    assert "SKIPPED" in r.stderr
+
+
+def test_wrapper_runs_every_planned_write_when_a_writer_reads_stdin(tmp_path):
+    """guard-4527: a writer that reads stdin must not swallow the rest of the plan."""
+    wrapper, env, log = _wrapper_tree(tmp_path, _WRITER_READS_STDIN)
+    r = _run_wrapper(wrapper, env, "--override-doc-ref", "the citing line means another record")
+    assert r.returncode == 0, r.stderr
+    assert _writer_calls(log) == [("guard-341", "retirement_reason"), ("guard-341", "status")]

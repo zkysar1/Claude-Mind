@@ -175,6 +175,12 @@ def test_KNOWN_RESIDUAL_a_deliberate_section_eviction_resurrects():
     Resurrection is visible and hand-correctable; silent deletion is neither.
 
     Detection is tracked by the follow-up goal filed from this goal.
+
+    g-115-10044: this is the BASE-LESS residual, and it is still live wherever no
+    base can be proven (a node with no snapshot yet, a baseline the snapshot does
+    not hash to, and the daemon _put paths, which pass none). With a
+    last-reconciled base the same pair is honored: see
+    test_with_a_base_a_deliberate_eviction_is_HONORED_not_resurrected below.
     """
     full = b"# N\n\n## Alpha\nkeep\n\n## Doomed\nDELETE ME\n"
     evicted = b"# N\n\n## Alpha\nkeep\n"
@@ -391,3 +397,125 @@ def test_a_genuinely_NEW_source_is_still_demoted():
         H(a, b).decode()[3:H(a, b).decode().index("\n---", 3)])["last_update_trigger"]
     assert trig["prior_source_2"] == "loser", "a genuinely new provenance was dropped"
     assert trig["prior_source_1"] == "something else"
+
+
+# ------------------------------------- with a last-reconciled BASE () --
+# The base is the bytes THIS box last reconciled with the store. merge_sections
+# already merges three-way when handed one and was handed "" until now, so every
+# pair below is one the BASE-LESS handler refuses or resurrects, and each test
+# carries that base-less run as its own negative control: a pass cannot be read
+# as "the pair was never hard". Break the handler's use of `base` and the
+# positive halves fail, which is what the mutation proof in the goal measures.
+BASE = b"# N\n\n## Alpha\nv1\n\n## Beta\nb1\n"
+ALPHA_EDITED = b"# N\n\n## Alpha\nv2 edited here\n\n## Beta\nb1\n"
+BETA_EDITED = b"# N\n\n## Alpha\nv1\n\n## Beta\nb2 edited there\n"
+GAMMA_ADDED = BASE + b"\n## Gamma\nadded by the peer\n"
+
+
+def test_the_tree_node_handler_declares_it_takes_a_base_and_no_registered_handler_does():
+    # The backend passes `base=` only to a handler that says it takes one, so every
+    # other handler keeps the two-argument call it always had.
+    assert H.takes_base is True
+    assert cm.merge_handler_for("world/knowledge/tree/system/foo.md").takes_base is True
+    assert [h for h in set(cm._HANDLERS.values()) if getattr(h, "takes_base", False)] == []
+
+
+def test_with_a_base_a_ONE_SIDED_edit_merges_in_both_argument_orders():
+    # guard-6585's refusal, flipped: ours edited Alpha, theirs only ADDED Gamma.
+    assert H(ALPHA_EDITED, GAMMA_ADDED) is None, "negative control: base-less refuses"
+    out = H(ALPHA_EDITED, GAMMA_ADDED, base=BASE)
+    assert out is not None
+    assert b"v2 edited here" in out and b"added by the peer" in out and b"b1" in out
+    assert b"\nv1\n" not in out and b"<<<<<<<" not in out
+    assert H(GAMMA_ADDED, ALPHA_EDITED, base=BASE) == out
+
+
+def test_with_a_base_disjoint_edits_by_the_two_boxes_merge_and_commute_BYTE_FOR_BYTE():
+    # The two-box case as a pure function: each box edited a DIFFERENT section of
+    # one base. Commutativity is asserted on the bytes (guard-907), after a
+    # non-None check, so two refusals cannot pass as "equal".
+    assert H(ALPHA_EDITED, BETA_EDITED) is None, "negative control: base-less refuses"
+    out = H(ALPHA_EDITED, BETA_EDITED, base=BASE)
+    back = H(BETA_EDITED, ALPHA_EDITED, base=BASE)
+    assert out is not None and back is not None
+    assert b"v2 edited here" in out and b"b2 edited there" in out
+    assert out == back
+
+
+def test_with_a_base_a_section_BOTH_sides_changed_differently_still_REFUSES():
+    theirs = b"# N\n\n## Alpha\nv3 edited by the other box\n\n## Beta\nb1\n"
+    assert H(ALPHA_EDITED, theirs, base=BASE) is None
+    assert H(theirs, ALPHA_EDITED, base=BASE) is None, \
+        "refusal must not depend on argument order"
+    # POSITIVE CONTROL: the same ours merges once the other box edited ANOTHER section.
+    assert H(ALPHA_EDITED, BETA_EDITED, base=BASE) is not None
+
+
+def test_with_a_base_a_deliberate_eviction_is_HONORED_not_resurrected():
+    # The KNOWN_RESIDUAL pair with the base it lacked (, guard-3645): the
+    # stale box still holds the section UNCHANGED from the base, so its copy is not
+    # an edit and the other box's deletion stands.
+    full = b"# N\n\n## Alpha\nkeep\n\n## Doomed\nDELETE ME\n"
+    stale_but_edited = b"# N\n\n## Alpha\nkeep v2\n\n## Doomed\nDELETE ME\n"
+    evicted = b"# N\n\n## Alpha\nkeep\n"
+    assert b"DELETE ME" in H(full, evicted), \
+        "negative control: base-less, the evicted section comes back"
+    assert H(stale_but_edited, evicted) is None, \
+        "negative control: base-less, the stale box's other edit makes it a conflict"
+    out = H(stale_but_edited, evicted, base=full)
+    assert out is not None
+    assert b"DELETE ME" not in out and b"keep v2" in out
+    assert H(evicted, stale_but_edited, base=full) == out
+
+
+def test_with_a_base_a_section_MODIFIED_on_one_side_and_DELETED_on_the_other_is_KEPT():
+    # Modify/delete is not resolved toward the deletion: a real edit survives it.
+    full = b"# N\n\n## Alpha\nkeep\n\n## Doomed\nOLD TEXT\n"
+    deleted = b"# N\n\n## Alpha\nkeep\n"
+    modified = b"# N\n\n## Alpha\nkeep\n\n## Doomed\nNEW TEXT after a real edit\n"
+    out = H(modified, deleted, base=full)
+    assert out is not None and b"NEW TEXT after a real edit" in out
+    assert H(deleted, modified, base=full) == out
+
+
+def test_with_a_base_the_front_matter_bumps_of_both_boxes_still_reconcile():
+    # The shape every cross-box tree write produces: EVERY writer bumps
+    # last_updated and last_update_trigger, so the pair differs in front matter AND
+    # in two different body sections.
+    base = _node("2026-08-20", "base writer", body="## Alpha\nv1\n\n## Beta\nb1\n")
+    a = _node("2026-08-26", "box A", body="## Alpha\nv2 by A\n\n## Beta\nb1\n")
+    b = _node("2026-08-24", "box B", body="## Alpha\nv1\n\n## Beta\nb2 by B\n")
+    assert H(a, b) is None, "negative control: base-less, Alpha and Beta each differ"
+    out = H(a, b, base=base)
+    back = H(b, a, base=base)
+    assert out is not None and back is not None
+    assert b"v2 by A" in out and b"b2 by B" in out and b"2026-08-26" in out
+    assert out == back
+
+
+def test_an_undecodable_base_is_NO_base_not_a_guess():
+    assert H(ALPHA_EDITED, GAMMA_ADDED, base=b"\xff\xfe\x00bad") is None, \
+        "an undecodable base must fall back to the base-less refusal"
+    assert H(ALPHA_EDITED, GAMMA_ADDED, base=BASE) is not None, "positive control"
+
+
+def test_an_empty_or_absent_base_is_byte_identical_to_the_union_it_was():
+    for a, b in ((b"# N\n\n## Alpha\nfrom box A\n", b"# N\n\n## Beta\nfrom box B\n"),
+                 (_node("2026-08-26", "A"), _node("2026-08-24", "B")),
+                 (ALPHA_EDITED, BETA_EDITED)):
+        assert H(a, b, base=None) == H(a, b) == H(a, b, base=b"")
+
+
+def test_the_base_decides_what_counts_as_a_deletion_so_the_caller_owns_its_proof():
+    """Not a defect: a pin on what "trusts its base" means. A base holding a
+    section that NEITHER side ever had reads the other side's real section as
+    something this side deleted, and the merge drops it. The handler cannot see
+    that, which is why OwnCloudBackend._merge_base_for proves the bytes against
+    the manifest md5 and the unchanged mirror before it passes one."""
+    ours = b"# N\n\n## Alpha\nv2\n"
+    theirs = b"# N\n\n## Alpha\nv1\n\n## Peer\nthe peer's real section\n"
+    right_base = b"# N\n\n## Alpha\nv1\n"
+    wrong_base = theirs
+    assert b"the peer's real section" in H(ours, theirs, base=right_base)
+    wrong = H(ours, theirs, base=wrong_base)
+    assert wrong is not None and b"the peer's real section" not in wrong

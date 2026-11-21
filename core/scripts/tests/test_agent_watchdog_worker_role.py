@@ -566,6 +566,11 @@ def test_that_induced_fault_is_absent_when_the_box_is_healthy(tmp_path, monkeypa
     agent_dir = _worker_shaped_tree(tmp_path)
     monkeypatch.setattr(wd, "_mem_total_kb", lambda: 8 * 1024 * 1024)
     monkeypatch.setattr(wd, "_claude_rss_kb", lambda: [(4242, "claude", 256 * 1024)])
+    # The other two host readings the probe takes, pinned healthy: left real, a box
+    # under memory or swap pressure adds host_available / swap_exhausted and this
+    # "healthy numbers" test reads the box instead of the fixture ().
+    monkeypatch.setattr(wd, "_mem_available_kb", lambda: 4 * 1024 * 1024)
+    monkeypatch.setattr(wd, "_swap_kb", lambda: (8 * 1024 * 1024, 7 * 1024 * 1024))
     # The probe MAILS A HUMAN on a critical event (agent-watchdog.py
     # _notify_critical_memory, added 2026-08-22 c93d8d79e3 -- AFTER this
     # test landed 2026-08-06, so the fixture below never pinned it:
@@ -590,20 +595,34 @@ def test_that_induced_fault_is_absent_when_the_box_is_healthy(tmp_path, monkeypa
 # pinning the writer says nothing about the wiring. The gap is not theoretical.
 #  was filed against a live box on the premise that "the tick has ONE
 # live call site, inside do_productivity_check, a reducer-only phase", i.e. that
-# no worker reaches it at all. That premise is false — worker-loop/SKILL.md
+# no worker reaches it at all. That premise is false — the worker loop
 # carries the call at Phase -0.2 — but nothing in the suite would have said so,
 # and nothing would notice if that line were deleted tomorrow.
+# Since worker-cycle-preamble.sh the call has two hops: worker-loop/SKILL.md runs
+# that script as its one preamble step, and the script runs the tick. The by-hand
+# preamble in the rare-branches convention, the script's MANUAL fallback, keeps
+# the `Bash:` line.
 # ---------------------------------------------------------------------------
 
 WORKER_LOOP_SKILL = PROJECT_ROOT / ".claude" / "skills" / "worker-loop" / "SKILL.md"
+PREAMBLE_SCRIPT = PROJECT_ROOT / "core" / "scripts" / "worker-cycle-preamble.sh"
+RARE_BRANCHES = PROJECT_ROOT / "core" / "config" / "conventions" / "worker-loop-rare-branches.md"
+
+
+def _by_hand() -> str:
+    """The rare-branches convention's "The preamble by hand" section."""
+    text = RARE_BRANCHES.read_text(encoding="utf-8")
+    start = text.index("## The preamble by hand")
+    end = text.find("\n## ", start)
+    return text[start:] if end == -1 else text[start:end]
 
 
 def _tick_invocation_lines(text: str) -> list:
     """Lines that INVOKE the watchdog tick — never lines that merely mention it.
 
-    The discrimination is the whole point. worker-loop/SKILL.md discusses
-    `agent-watchdog.py --tick` in prose several times (the Phase -0.2 rationale
-    block explains why the call exists), so a bare substring check would stay
+    The discrimination is the whole point. The by-hand preamble discusses
+    `agent-watchdog.py --tick` in prose (its Phase -0.2 comment says why the
+    call exists), so a bare substring check would stay
     green after someone deleted the actual invocation and left the commentary
     behind — a check satisfied by its own documentation. The skill's executable
     steps are the lines beginning `Bash:`, so that prefix is the discriminator,
@@ -626,13 +645,17 @@ def test_worker_loop_skill_invokes_the_watchdog_tick():
     test below.
     """
     assert WORKER_LOOP_SKILL.is_file(), f"worker-loop SKILL.md missing at {WORKER_LOOP_SKILL}"
-    calls = _tick_invocation_lines(WORKER_LOOP_SKILL.read_text(encoding="utf-8"))
-    assert calls, (
-        "worker-loop/SKILL.md no longer INVOKES agent-watchdog.py --tick on any "
-        "`Bash:` line. A worker Body skips iteration-close's do_productivity_check "
-        "(reducer-only), so this skill is the only path by which any watchdog probe "
-        "runs on a worker-only box. Restore the Phase -0.2 call."
+    skill_steps = [ln.strip() for ln in WORKER_LOOP_SKILL.read_text(encoding="utf-8").splitlines()]
+    script_calls = [s for s in (ln.strip() for ln in PREAMBLE_SCRIPT.read_text(encoding="utf-8").splitlines())
+                    if s.startswith("run ") and "agent-watchdog.py" in s and "--tick" in s]
+    assert "Bash: bash core/scripts/worker-cycle-preamble.sh" in skill_steps and script_calls, (
+        "the worker loop no longer INVOKES agent-watchdog.py --tick (worker-loop/SKILL.md runs "
+        "worker-cycle-preamble.sh, which runs the tick). A worker Body skips iteration-close's "
+        "do_productivity_check (reducer-only), so this loop is the only path by which any watchdog "
+        "probe runs on a worker-only box. Restore the Phase -0.2 call."
     )
+    assert _tick_invocation_lines(_by_hand()), (
+        "the by-hand preamble, the script's MANUAL fallback, no longer runs agent-watchdog.py --tick")
 
 
 def test_prose_mention_alone_does_not_satisfy_the_wiring_check():
@@ -644,7 +667,7 @@ def test_prose_mention_alone_does_not_satisfy_the_wiring_check():
     synthetic fixture) keeps the control honest if the surrounding prose is
     later reworded.
     """
-    text = WORKER_LOOP_SKILL.read_text(encoding="utf-8")
+    text = _by_hand()
     mutated = "\n".join(
         ln for ln in text.splitlines() if ln.strip() not in _tick_invocation_lines(text)
     )

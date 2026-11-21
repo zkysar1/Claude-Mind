@@ -90,8 +90,9 @@ reads stale, and an exit other than 0 or 1 reads unreadable.
 When the surface did not change since the plan's HEAD the check is N/A and the daemon is not asked:
 nothing it loads changed, so an unreadable daemon is irrelevant.
 
-It runs last because any merge that moves HEAD schedules the daemon's one-shot restart into whatever
-runs next (guard-5882); the earlier checks give the recycle time to land. It takes two consecutive
+It runs last because a merge that changes the daemon surface schedules the daemon's restart into
+whatever runs next (guard-7958; it corrected guard-5882, which read every HEAD move as one); the
+earlier checks give the recycle time to land. It takes two consecutive
 fresh reads and polls up to 30 s because the post-merge hook recycles detached (kill, respawn, up to
 10 s readiness), and a single read in that window is no verdict in either direction (guard-2264).
 
@@ -120,7 +121,7 @@ rows (rb-100089) is not part of it, because the g-306-284 protocol text does not
 - rb-12820 — the three artifacts a merge verification shows and the environment names to remove
 - guard-5126, guard-5430, guard-5093 — exit codes read with evidence; a verdict code is not a crash
   code; a wrapper's failure codes must stay outside the verdict range
-- guard-5882, guard-2264, rb-7302 — the restart a merge schedules; one read is no verdict; do not
+- guard-7958, guard-2264, rb-7302 — the restart a merge schedules; one read is no verdict; do not
   narrate a cause the check did not establish
 - guard-5883 — a long gate is a race window
 - `core/scripts/tests/test_worker_ref_drain_post.py` — the pins; 35 mutations over its decision points

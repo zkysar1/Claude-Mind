@@ -139,9 +139,12 @@ def test_post_tags_and_reply(running_daemon):
     assert last["session_id"] == "sid-xyz"
 
 
-def test_post_coordination_succeeds(running_daemon):
+def test_post_coordination_succeeds(running_daemon, monkeypatch):
     # The coordination wake-signal side-effect is fail-open; assert the post
-    # itself lands (peers may or may not exist).
+    # itself lands (peers may or may not exist). .claude/settings.json sets
+    # BOARD_SEGMENTED_CHANNELS=coordination fleet-wide; this test reads the
+    # unsegmented coordination.jsonl, so pin that store explicitly.
+    monkeypatch.delenv("BOARD_SEGMENTED_CHANNELS", raising=False)
     project_root, port = running_daemon
     world = project_root / "world"
     status, body = _post_raw(port, "/v1/board/post",

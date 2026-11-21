@@ -232,6 +232,22 @@ def test_operator_launch_scrubs_credentials_only():
     )
 
 
+def test_operator_launch_scrubs_credential_shapes_and_keeps_siblings():
+    """: the launcher's credentials call covers the widened shapes
+    (any *_API_KEY, *_ADMIN_KEY, *_CONTRIBUTE_KEY, *_PASSWORD, COLD_SNAPSHOT_AWS_*)
+    and still leaves the names a daemon needs, in the same capture."""
+    scrubbed = ("ACME_API_KEY", "ACME_ADMIN_KEY", "ACME_CONTRIBUTE_KEY", "ACME_PASSWORD",
+                "COLD_SNAPSHOT_AWS_ACCESS_KEY_ID", "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY")
+    kept = ("EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID", "STORAGE_BACKEND")
+    env = {k: "pin-needle" for k in scrubbed + kept}
+    env["STORAGE_BACKEND"] = "local"
+    keys = _env_keys(_run_launcher(env))
+    leaked = [k for k in scrubbed if k in keys]
+    assert not leaked, f"an operator launch handed the daemon credential-shaped names: {leaked}"
+    lost = [k for k in kept if k not in keys]
+    assert not lost, f"the credentials scrub took a sanctioned keep: {lost}"
+
+
 def test_operator_launch_is_not_scrubbed(monkeypatch):
     """NEGATIVE CONTROL (guard-1220). With no pytest parent and an ISOLATED
     RUNTIME_DIR the launcher IS a deliberate operator of a private daemon, and

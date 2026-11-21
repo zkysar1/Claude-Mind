@@ -394,6 +394,42 @@ def test_a_finding_makes_the_precheck_skill_required_despite_a_fresh_stamp(
     assert v["verdict"] == "required" and any("finding" in r for r in v["reasons"]), v
 
 
+def _verdict_of(findings, minutes_ago=1):
+    """_precheck_skill_verdict over a synthetic, complete report whose only reason could be findings."""
+    report = {"coverage": {"not_yet_wired_count": 0}, "findings": findings, "blind": [],
+              "completeness": "complete", "candidates": {}}
+    return io_mod._precheck_skill_verdict(report, make_runner(_stamp(minutes_ago)), env={})
+
+
+def test_findings_the_ledger_collapses_leave_the_findings_reason_out(monkeypatch):
+    """ matched pair, half one: a report whose only findings are collapsed UNCHANGED
+    rows does not make the precheck skill due while the stamp is fresh."""
+    monkeypatch.setenv("BODY_ROLE", "reducer")
+    v = _verdict_of([{"name": "a", "ledger": {"state": "unchanged"}},
+                     {"name": "b", "ledger": {"state": "unchanged"}}])
+    assert v["verdict"] == "skip", v
+
+
+@pytest.mark.parametrize("extra", [
+    {"name": "moved", "ledger": {"state": "changed"}},      # fingerprint moved: prints in full
+    {"name": "aged", "ledger": {"state": "expired"}},       # past its bound: prints in full
+    {"name": "cadence-entry"},                              # no ledger state: always prints in full
+])
+def test_a_finding_printed_in_full_puts_the_findings_reason_back(extra, monkeypatch):
+    """Half two: one finding printed in full (or a cadence entry finding) keeps the verdict at required."""
+    monkeypatch.setenv("BODY_ROLE", "reducer")
+    v = _verdict_of([{"name": "a", "ledger": {"state": "unchanged"}}, extra])
+    assert v["verdict"] == "required", v
+    assert any("1 finding(s) to dispose" in r and "1 more collapsed UNCHANGED" in r
+               for r in v["reasons"]), v
+
+
+def test_without_a_ledger_every_finding_still_counts(monkeypatch):
+    monkeypatch.setenv("BODY_ROLE", "reducer")
+    v = _verdict_of([{"name": "a"}, {"name": "b"}])
+    assert v["verdict"] == "required" and "2 finding(s) to dispose" in v["reasons"][0], v
+
+
 def test_a_blind_stage_makes_the_precheck_skill_required_despite_a_fresh_stamp(
         tmp_path, capsys, monkeypatch):
     """completeness, not status: a stage that could not be read is not a clean one

@@ -2459,6 +2459,10 @@ class OwnCloudBackend:
                 m = _load_manifest_strict()
                 m[self._rel(path)] = self._baseline_entry(
                     path, body, etag, record_mtime)
+                # g-115-10044: the baseline IS `body`; keep the bytes it names,
+                # under the same lock, so the md5 and its bytes are written by
+                # one writer at a time. Never raises (it would void the stamp).
+                self._capture_merge_base(path, body)
                 _save_manifest(m)
         except Exception as e:  # noqa: BLE001 — fail-open by contract
             _LOG.warning(
@@ -2484,6 +2488,57 @@ class OwnCloudBackend:
         if etag:
             entry["etag"] = str(etag).strip('"')
         return entry
+
+    def _capture_merge_base(self, path: PathLike, body: bytes) -> None:
+        """Keep `body` as the last-reconciled snapshot of `path` when its merge
+        handler takes a base (g-115-10044); a no-op for every other store. It runs
+        at every baseline stamp, so a later both-diverged merge of the node has
+        the bytes its manifest md5 names. Only a .md path can reach a base-taking
+        handler today, and the handler lookup imports coordination_merge, so
+        every other stamp skips it before the import. NEVER raises: it runs
+        inside _stamp_manifest_baseline's try, where an exception would void the
+        stamp, and a missed snapshot only means the base-less union."""
+        try:
+            if not str(path).endswith(".md"):
+                return
+            if not getattr(_coordination_merge_handler(path), "takes_base", False):
+                return
+            from owncloud_sync import _merge_base_capture
+            _merge_base_capture(self._rel(path), body)
+        except Exception as e:  # noqa: BLE001 — fail-open by contract
+            _LOG.warning(
+                "merge-base capture failed for %s: %s (its next both-diverged "
+                "merge runs base-less)", path, e)
+
+    def _merge_base_for(self, path: PathLike, local: Path, content: bytes, handler):
+        """The bytes this box last reconciled `path` with, for a handler that
+        takes a base; None otherwise (g-115-10044). None is the base-less union.
+
+        Three proofs, all required. (1) The handler says it takes a base. (2) The
+        manifest names a baseline md5 and a snapshot hashes to it, so the bytes
+        are exactly the last-reconciled ones (_merge_base_resolve). (3) The mirror
+        file is still byte-equal to `content`, the bytes the caller read and is
+        pushing: the base is the ancestor of the file that was READ, and a pull
+        or another writer since then has moved the baseline past it. A base newer
+        than `content` is the one wrong answer here, because three-way merge then
+        reads the peer's edit as already in the base and keeps the older text.
+        Resolved ONCE by merge_put and never inside _merge_reconcile_put's retry
+        loop, for the same reason. Never raises."""
+        if not getattr(handler, "takes_base", False):
+            return None
+        try:
+            from owncloud_sync import (_load_manifest_strict, _manifest_entry,
+                                       _merge_base_resolve)
+            rel = self._rel(path)
+            _mtime, baseline_md5 = _manifest_entry(
+                _load_manifest_strict().get(rel))
+            if baseline_md5 is None or local.read_bytes() != content:
+                return None
+            return _merge_base_resolve(rel, baseline_md5)
+        except Exception as e:  # noqa: BLE001 — an unprovable base is no base
+            _LOG.warning(
+                "merge base for %s not resolved: %s (merging base-less)", path, e)
+            return None
 
     def _baseline_current(self, path: PathLike, body: bytes,
                           etag: Optional[str]) -> bool:
@@ -3451,7 +3506,8 @@ class OwnCloudBackend:
 
     def _merge_reconcile_put(self, path: PathLike, key: str, local: Path,
                              body: bytes, handler,
-                             entered_from_conflict: bool = False) -> WriteResult:
+                             entered_from_conflict: bool = False,
+                             base: Optional[bytes] = None) -> WriteResult:
         """Reconcile a both-diverged write to a registered coordination store:
         GET the remote-authoritative bytes, MERGE them with the outgoing local
         bytes via the store's commutative handler, and PUT the merged result
@@ -3463,12 +3519,20 @@ class OwnCloudBackend:
         entered_from_conflict (g-328-21): True when the caller reached here from a
         412 it already counted (the _put PreconditionFailed path), so a successful
         merge here counts as a RESOLVED conflict even if this loop sees no further
-        412. False for the proactive both-diverged pre-check dispatch (no 412 yet)."""
+        412. False for the proactive both-diverged pre-check dispatch (no 412 yet).
+
+        base (g-115-10044): the bytes this box last reconciled `path` with, proven
+        by merge_put (_merge_base_for), or None. Only a handler that takes a base
+        is called with it (a three-way merge); every other call is the two-argument
+        one it always was, and the _put paths pass none, so they keep the base-less
+        union. It is fixed for the whole loop: a 412 re-GETs the REMOTE and merges
+        the same `body` against the same base, the one pairing that is consistent."""
         saw_conflict = entered_from_conflict
         for attempt in range(_MERGE_RECONCILE_CAP):
             remote_bytes, remote_etag = self._get_remote_raw(key)
             try:
-                merged = handler(body, remote_bytes)
+                merged = (handler(body, remote_bytes) if base is None
+                          else handler(body, remote_bytes, base=base))
             except Exception as e:
                 # A malformed store blob must not wedge writes forever. Surface
                 # as a ConflictError so the caller's RMW retry / operator sees
@@ -3698,7 +3762,17 @@ class OwnCloudBackend:
         key = self._s3_key(path)
         local = self._local(path)
         local.parent.mkdir(parents=True, exist_ok=True)
-        return self._merge_reconcile_put(path, key, local, content, handler)
+        # g-115-10044: this is the one entry whose `content` is the mirror file
+        # the sync lane just read, which is what lets a base be proven
+        # consistent with it. The _put paths build `content` from a read inside
+        # a lock hold and pass no base. None here is the base-less union.
+        base = self._merge_base_for(path, local, content, handler)
+        if base is not None:
+            _LOG.info("owncloud based merge for %s: three-way against the "
+                      "last-reconciled snapshot (md5 %s)", key,
+                      hashlib.md5(base).hexdigest())
+        return self._merge_reconcile_put(path, key, local, content, handler,
+                                         base=base)
 
     # --- record-level JSONL ------------------------------------------------
     def read_jsonl(self, path: PathLike) -> List[dict]:

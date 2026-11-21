@@ -955,6 +955,60 @@ def test_OUTCOME_1_an_absolute_world_root_path_gets_the_same_verdict_as_relative
                 str(world).lstrip("/") + "/does/not/exist-xyz.jsonl") is True
 
 
+def test_OUTCOME_1_world_root_arm_alone_resolves_an_absolute_world_path_when_the_world_is_outside_the_repo_root(
+        tmp_path, monkeypatch):
+    """The world-root arm of `_candidates`, with the repo-root arm unable to answer for it ().
+
+    test_OUTCOME_1_an_absolute_world_root_path_gets_the_same_verdict_as_relative cannot see
+    the world-root arm on a box whose WORLD_DIR sits UNDER the repo root: both arms then
+    yield the same absolute candidate, so disabling the world-root arm alone leaves every
+    test of this module green (measured g-115-11706 on a fleet box whose world is
+    <repo>/.mind-data/world: 0 of 51 tests red; disabling the repo-root arm alone turned
+    1 red, the in-scope absolute pin; disabling both turned 2 red, that one and the world
+    pin). The pin only has teeth where the world is OUTSIDE the repo root.
+
+    This test makes that layout on every box. The module's repo root is moved to a scratch
+    tree whose only entry is a symlink to the real scripts directory, so no real world path
+    starts with it and only the world-root arm can resolve an absolute world citation.
+    Skipped where WORLD_DIR is unset, where no out-of-scope .md file exists to cite, or
+    where a directory symlink cannot be made.
+    """
+    import pytest
+
+    import q4_provenance_sample as q4mod
+    from _context_reads_helper import load_context_reads
+
+    cr = load_context_reads()
+    world = getattr(cr, "WORLD_DIR", None)
+    if world is None:
+        pytest.skip("WORLD_DIR unset (uninitialized box) — world forms are skipped")
+    wf = next(
+        (p for p in sorted(Path(world).rglob("*.md"))
+         if p.is_file() and not cr.is_in_scope_advisory(p.as_posix())),
+        None,
+    )
+    if wf is None:
+        pytest.skip("no out-of-scope .md file under WORLD_DIR to cite")
+    fake_scripts = tmp_path / "core" / "scripts"
+    fake_scripts.parent.mkdir()
+    try:
+        fake_scripts.symlink_to(SCRIPTS, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot create a directory symlink on this platform")
+    monkeypatch.setattr(q4mod, "SCRIPTS", fake_scripts)
+    pred = q4mod.expressible_predicate("any-sid")
+    assert pred is not None
+    abs_form = str(world).lstrip("/") + "/" + wf.relative_to(world).as_posix()
+    # Control (guard-2421): the repo-root arm cannot answer for this token, because the
+    # token does not start with the moved root. Without this the pin below would be the
+    # sibling's pin again, blind on a world-under-root box.
+    assert not abs_form.startswith(str(fake_scripts.parent.parent).lstrip("/") + "/")
+    # THE PIN: an out-of-scope world file cited absolutely is DEMOTED (False) only because
+    # the world-root arm resolved it; with that arm removed the .md token resolves to
+    # nothing and the extension-bearing fail-safe answers True.
+    assert pred("node-key", abs_form) is False
+
+
 def test_CONTROL_an_absolute_path_that_resolves_to_NOTHING_still_blocks():
     """The guard-1760 invariant survives the extension-aware split, narrowed to
     the shape it was actually protecting. An absolute-shaped token (leading

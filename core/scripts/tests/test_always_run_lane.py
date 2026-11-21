@@ -403,3 +403,54 @@ def test_constants_are_the_measured_ones():
     VALUES. Changing either needs a new measurement: update the module docstring and
     aspirations-select Phase 2.03 with it."""
     assert (K, CEILING) == (3, 2.0)
+
+
+# --- : optional dispatch_when domain predicate ---------------------------
+def _fresh(**kw):
+    """Achieved 1 h ago on a 36 h interval: NOT due by the clock."""
+    return goal(lastAchievedAt="2026-09-26T11:00:00", dispatch_when="pred.sh", **kw)
+
+
+def test_predicate_due_pins_before_the_interval_elapses():
+    r = arl.decide([_fresh()], NOW, "alpha", predicate=lambda g: True)
+    assert r["pin"] == "g-900-01" and r["overdue_x"] == 1.0
+
+
+def test_predicate_reporting_nothing_pending_leaves_the_interval_test():
+    assert arl.decide([_fresh()], NOW, "alpha", predicate=lambda g: False)["pin"] is None
+    # ... and the interval still pins it once elapsed, predicate or not
+    old = goal(dispatch_when="pred.sh")
+    assert arl.decide([old], NOW, "alpha", predicate=lambda g: False)["pin"] == "g-900-01"
+
+
+def test_raising_predicate_falls_back_to_the_interval_test():
+    def boom(g):
+        raise RuntimeError("x")
+    assert arl.decide([_fresh()], NOW, "alpha", predicate=boom)["pin"] is None
+
+
+def test_predicate_is_not_asked_of_gated_or_already_due_goals():
+    calls = []
+    def spy(g):
+        calls.append(g["id"])
+        return True
+    arl.decide([_fresh(status="blocked"), _fresh(defer_reason="precondition_unmet: x"),
+                goal(dispatch_when="pred.sh")], NOW, "alpha", predicate=spy)
+    assert calls == []
+
+
+def test_predicate_never_overrides_a_gate():
+    assert arl.decide([_fresh(defer_reason="precondition_unmet: x")], NOW, "alpha",
+                      predicate=lambda g: True)["pin"] is None
+
+
+def test_run_dispatch_when_exit_codes_timeout_and_unusable_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(arl, "_HERE", str(tmp_path))
+    (tmp_path / "due.py").write_text("import sys; sys.exit(1)\n")
+    (tmp_path / "idle.py").write_text("import sys; sys.exit(0)\n")
+    (tmp_path / "slow.py").write_text("import time; time.sleep(30)\n")
+    assert arl.run_dispatch_when({"dispatch_when": "due.py"}) is True
+    assert arl.run_dispatch_when({"dispatch_when": "idle.py"}) is False
+    assert arl.run_dispatch_when({"dispatch_when": "slow.py"}, timeout=1) is False
+    for bad in ("missing.py", "../due.py", str(tmp_path / "due.py"), "", None, 5):
+        assert arl.run_dispatch_when({"id": "g", "dispatch_when": bad}) is False, bad

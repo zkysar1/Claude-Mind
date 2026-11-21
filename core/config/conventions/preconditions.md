@@ -556,6 +556,17 @@ adds the entry or replaces the one with the same `id`, and reads back that nothi
 moved. `--dry-run` also serves as a read-only check of a stored entry (`action:
 unchanged`).
 
+**Writing the defer without freezing the goal.** `aspirations-update-goal.sh <goal>
+defer_reason "precondition_unmet: ..."` also reads any date in that text and stores it as
+`deferred_until` (guard-4474). `precondition-defer-recheck` skips a goal whose
+`deferred_until` is still in the future, so the stored precondition could pass and never
+clear the defer. The write prints nothing about it, and the due-by guard of the date
+reader misses the field-name form `resolves_by <date>` (measured 2026-11-21 on g-382-323:
+the write set `deferred_until` to the hypothesis deadline; fix tracked by g-115-15507).
+After the defer write, read `deferred_until` back and null it unless you meant that gate:
+`aspirations-update-goal.sh --source <src> <goal> deferred_until null`. On a
+hypothesis-resolution goal the date is never `resolves_by` (guard-3208).
+
 ## Contrast with Other Mechanisms
 
 | Mechanism | What it expresses | Written when | Cleared when |

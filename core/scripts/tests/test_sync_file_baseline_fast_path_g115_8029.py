@@ -21,6 +21,7 @@ baseline is the machine's own, as in production.
 """
 import hashlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -155,14 +156,24 @@ def test_in_place_edit_lands_through_the_hook_lane_when_remote_is_at_baseline(
     assert _s3_body(cloud, be_a, node) == V3
 
 
-def test_both_moved_since_baseline_still_unions_and_refuses_same_heading(
+def _base_dir(cloud, machine_id) -> Path:
+    """Where one machine keeps its last-reconciled snapshots ():
+    machine-local, under that machine's own runtime dir."""
+    return cloud["root"] / machine_id / "_owncloud_rt" / "owncloud-merge-base"
+
+
+def test_both_moved_since_baseline_reconciles_through_the_base_when_one_exists(
         cloud, monkeypatch, capsys):
-    """SAFETY: the fast path never clobbers a peer. A pushes v1 (baseline).
-    B appends a new section (its union lands). A then edits the same heading
-    in place: local != baseline AND remote != baseline -> both moved -> the
-    union runs exactly as before the fix, hits the same-heading divergence,
-    and REFUSES with no write attempted: S3 keeps B's section, A's local
-    keeps A's edit (frozen divergence for reader reconciliation)."""
+    """ FLIPS the case this test pinned from  on. A pushes
+    v1: the backend stamps A's baseline AND, because the tree-node handler
+    takes a base, keeps v1 as A's last-reconciled snapshot. B appends a new
+    section (its union lands). A then edits the same heading in place:
+    local != baseline AND remote != baseline -> both moved -> the merge now has
+    the snapshot to use as its BASE. A changed "Section" (base != ours) while B
+    left it alone (base == theirs), so A's edit is taken and B's new section is
+    kept: no same-heading refusal and neither peer is clobbered. Before
+    g-115-10044 this exact push was REFUSED (the handler merged with an empty
+    base) and the node froze until a reader reconciled it."""
     be_a, node_a = _machine(cloud, "A")
     be_b, node_b = _machine(cloud, "B")
 
@@ -170,6 +181,50 @@ def test_both_moved_since_baseline_still_unions_and_refuses_same_heading(
     node_a.write_bytes(V1)
     rc, st = _push(be_a, node_a)
     assert rc == 0 and st.get("pushed") == 1
+    # Positive control: the snapshot the merge will use exists, so "the base
+    # was used" below is a claim about that blob and not about the lane.
+    assert list(_base_dir(cloud, "A").rglob("*.base")), "no snapshot captured"
+
+    _act_as(monkeypatch, cloud, "B")
+    node_b.write_bytes(B_APPEND)
+    rc, st = _push(be_b, node_b)
+    assert rc == 0 and st.get("pushed_merged") == 1, st
+    assert b"## B Extra" in _s3_body(cloud, be_b, node_b)
+
+    _act_as(monkeypatch, cloud, "A")
+    capsys.readouterr()
+    node_a.write_bytes(V2)
+    rc, st = _push(be_a, node_a)
+    err = capsys.readouterr().err
+    assert rc == 0, err
+    assert st.get("diverged_merged") == 1 and st.get("errors", 0) == 0, st
+    assert "REFUSED" not in err and "union-merge push failed" not in err
+    remote = _s3_body(cloud, be_a, node_a)
+    assert b"A line v2, edited in place under the same heading" in remote
+    assert b"## B Extra" in remote
+    assert b"A line v1" not in remote
+    assert node_a.read_bytes() == remote       # the local mirror converged too
+
+
+def test_both_moved_without_a_base_snapshot_still_refuses_same_heading(
+        cloud, monkeypatch, capsys):
+    """SAFETY, the degrade half of the flip above: the same both-moved push
+    from a box that has NO snapshot (the store is machine-local, so a fresh
+    box, a wiped runtime dir, or a node last reconciled before g-115-10044
+    landed) keeps the base-less union exactly. The same-heading divergence
+    REFUSES with no write attempted: S3 keeps B's section, A's local keeps A's
+    edit (frozen divergence for reader reconciliation). The base changes what
+    is PROVABLE, never what is risked."""
+    be_a, node_a = _machine(cloud, "A")
+    be_b, node_b = _machine(cloud, "B")
+
+    _act_as(monkeypatch, cloud, "A")
+    node_a.write_bytes(V1)
+    rc, st = _push(be_a, node_a)
+    assert rc == 0 and st.get("pushed") == 1
+    # The only difference from the test above is that this snapshot is gone.
+    assert list(_base_dir(cloud, "A").rglob("*.base")), "no snapshot captured"
+    shutil.rmtree(_base_dir(cloud, "A"))
 
     _act_as(monkeypatch, cloud, "B")
     node_b.write_bytes(B_APPEND)

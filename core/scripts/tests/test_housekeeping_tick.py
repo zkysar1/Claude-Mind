@@ -1978,3 +1978,58 @@ def test_scratch_leak_filer_payload_names_the_one_home(monkeypatch):
     assert p["origin_signal"] == HK.SCRATCH_LEAK_ORIGIN_SIGNAL
     assert p["title"].startswith("Investigate: ") and "3 new file(s)" in p["title"]
     assert "temp/scratch/<SID>/" in p["description"]
+
+
+# ── Lane M: a flagged row files ONE Investigate that quotes the rows () ──
+
+_LANE_M_FLAGGED = {
+    "verdict": "flagged", "rows_scanned": 40, "rows_flagged": 1,
+    "sample": [{"feed": "groom_ledger", "ts": "2026-11-04T10:33:56", "goal_id": "g-9-9", "tokens": ["10:41"],
+                "context": "Probe 10:41Z read the queue"}]}
+
+
+def _lane_m_run(tmp_path, monkeypatch, lane_m):
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_m", lambda cfg: lane_m)
+    filed = []
+    rec = HK.do_run(dict(SCFG), "test", log_path=tmp_path / "log.jsonl",
+                    investigate_fn=lambda r, d: (filed.append((r, d)), {"filed": True})[1])
+    return rec, filed
+
+
+def test_do_run_lane_m_flag_files_once_even_in_shadow_and_quotes_the_rows(tmp_path, monkeypatch):
+    rec, filed = _lane_m_run(tmp_path, monkeypatch, _LANE_M_FLAGGED)
+    assert rec["mode"] == "shadow" and rec["investigate_lane_m"] == {"filed": True}
+    reason, detail = filed[0]
+    assert len(filed) == 1 and reason == "1 of 40 row(s)"
+    assert 'groom_ledger row 2026-11-04T10:33:56 (g-9-9): 10:41 in "...Probe 10:41Z read the queue..."' in detail
+    assert rec["verdict"] == "ok", "lane M reports on its own channel, never lane A's"
+
+
+def test_do_run_lane_m_clean_or_error_files_nothing(tmp_path, monkeypatch):
+    for lane_m in ({"verdict": "clean", "rows_scanned": 9, "rows_flagged": 0, "sample": []},
+                   {"verdict": "error", "skipped": "error", "error": "diary: wrapper down"}):
+        rec, filed = _lane_m_run(tmp_path, monkeypatch, lane_m)
+        assert filed == [] and "investigate_lane_m" not in rec
+
+
+def test_future_clock_filer_dedups_on_its_own_signal(monkeypatch):
+    seen = []
+    monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: (seen.append(sig), True)[1])
+    assert HK.file_future_clock_investigate("1 of 9 row(s)", "- row")["filed"] is False
+    assert seen == [HK.FUTURE_CLOCK_ORIGIN_SIGNAL]
+    assert len({HK.ORIGIN_SIGNAL, HK.SKIP_STREAK_ORIGIN_SIGNAL, HK.MIND_SEED_STALE_ORIGIN_SIGNAL,
+                HK.SCRATCH_LEAK_ORIGIN_SIGNAL, HK.FUTURE_CLOCK_ORIGIN_SIGNAL}) == 5
+
+
+def test_future_clock_filer_payload_quotes_the_rows_and_names_the_hypothesis(monkeypatch):
+    monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: False)
+    sent = []
+    monkeypatch.setattr(HK, "_add_goal", lambda payload: (sent.append(payload), {"filed": True})[1])
+    HK.file_future_clock_investigate("2 of 80 row(s)", "- diary row 2026-11-04T10:33:56: 10:41")
+    p = sent[0]
+    assert p["origin_signal"] == HK.FUTURE_CLOCK_ORIGIN_SIGNAL and p["participants"] == ["agent"]
+    assert p["title"].startswith("Investigate: ") and "2 of 80 row(s)" in p["title"]
+    assert "- diary row 2026-11-04T10:33:56: 10:41" in p["description"]
+    assert "hypothesis" in p["description"]

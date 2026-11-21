@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.122",
+    "previous_version": "2.12.121",
+    "date": "2026-11-21",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "62 framework commits past v2.12.121 (worker-loop cycle preamble, claim-top, board-post help, worker hand-back of stalled and reducer-reserved goals). Deployment-shaped run at 9b9ac20997: CONTROL 4/4 seeded probes red, 254 red of 46655 tests (305 skipped) in 2078 files; the 66 present-at-tag red files read 196 red at v2.12.121 vs 197 at candidate, the one extra (test_trigger_firings_spool reachability) fixed upstream by cd32021387; gap tests at tip read the same 22 red at tag and candidate; 2 new mind_api minter files red on daemon-unreachable. Rehearsed plant: confidentiality scan CLEAN (4319 files), plant-modified/added tests 1 red (registry bucket, red at the v2.12.121 plant too).",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.121",
     "previous_version": "2.12.120",
     "date": "2026-11-20",

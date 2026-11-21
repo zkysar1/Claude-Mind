@@ -18,8 +18,9 @@ READ_STEP = re.compile(r'Read: ' + re.escape(RARE) + r'\s+# run its (?:"(?P<quot
 
 # (phase anchor, next phase anchor, the branch condition, the section it reads)
 BRANCHES = (
-    ("# Phase -0.3 ", "# Phase -0.25 ", 'IF stdout contains "— ESCALATION REQUIRED (g-":', "Merge escalation"),
-    ("# Phase 0.5 ", "# Phase 1 — SELECT", "IF rc 1:", "THE PARK SEQUENCE"),
+    ("# THE PREAMBLE", "# Phase -0.5 ", "IF the last line carries escalation=yes:", "Merge escalation"),
+    ("# THE PREAMBLE", "# Phase -0.5 ", "IF PARK:", "THE PARK SEQUENCE"),
+    ("# THE PREAMBLE", "# Phase -0.5 ", "IF MANUAL:", "The preamble by hand"),
     ("# Phase 1 — SELECT", "# Phase 2 ", "IF no goal: PARK AWAITING SUPPLY", "Park awaiting supply"),
     ("# Phase 3.65 ", "# Phase 3.66 ", "IF it did:", "Hypothesis-evidence capture"),
 )

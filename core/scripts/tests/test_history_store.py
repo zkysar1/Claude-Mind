@@ -1267,6 +1267,99 @@ def writers_complete_when_the_store_sees_os_name_nt(sandbox, store):
 
 
 # ---------------------------------------------------------------------------
+# : a file that returns to bytes it held before
+# ---------------------------------------------------------------------------
+
+def _storage_count(sandbox, content_hash):
+    """Blobs plus patches that rebuild content_hash."""
+    n = 1 if (sandbox / ".history" / "blobs" / content_hash[:2] / f"{content_hash[2:]}.gz").exists() else 0
+    pdir = sandbox / ".history" / "patches" / content_hash[:2]
+    if pdir.is_dir():
+        n += sum(1 for p in pdir.iterdir() if p.name.startswith(f"{content_hash[2:]}.from."))
+    return n
+
+
+def _revert_sequence(sandbox, store, x, a, b, c):
+    """Save X, A, B, A, C and return the manifest ids oldest-first."""
+    file_path = _make_file(sandbox, "revert.jsonl", b"")
+    seq = [x, a, b, a, c]
+    for i, content in enumerate(seq):
+        store.save(file_path, content, sandbox, agent=f"a{i}")
+        time.sleep(0.01)
+    snaps = list(reversed(store.list_snapshots(file_path, sandbox)))
+    assert_eq(len(snaps), 5, "five manifests")
+    return file_path, seq, snaps
+
+
+@with_sandbox
+def revert_under_cap_writes_no_second_patch_and_restores_all(sandbox, store):
+    """ o1+o2 (lines_v1): X, A, B, A, C. A keeps exactly one blob or
+    patch, and every manifest restores byte-exact."""
+    x = b"".join(f"line {i} {'x' * 40}\n".encode() for i in range(400))
+    a = x.replace(b"line 7 ", b"LINE 7 ", 1)
+    b = a.replace(b"line 90 ", b"LINE 90 ", 1)
+    c = b.replace(b"line 200 ", b"LINE 200 ", 1)
+    file_path, seq, snaps = _revert_sequence(sandbox, store, x, a, b, c)
+    assert_eq(_storage_count(sandbox, store._hash(a)), 1, "A has exactly one blob or patch")
+    for content, snap in zip(seq, snaps):
+        assert_eq(store.restore(file_path, snap["snapshot_id"], sandbox), content,
+                  "restores byte-exact")
+
+
+@with_sandbox
+def revert_over_cap_writes_no_second_patch_and_restores_all(sandbox, store):
+    """ o1+o2 (splice_v1): the same sequence on a file over the 5 MB cap."""
+    x = _over_cap(store, "revert")
+    a = x.replace(b"row_010000_revert", b"row_010000_EDIT_A", 1)
+    b = a.replace(b"row_070000_revert", b"row_070000_EDIT_B", 1)
+    c = b.replace(b"row_100000_revert", b"row_100000_EDIT_C", 1)
+    file_path, seq, snaps = _revert_sequence(sandbox, store, x, a, b, c)
+    assert_eq(_storage_count(sandbox, store._hash(a)), 1, "A has exactly one blob or patch")
+    for content, snap in zip(seq, snaps):
+        assert_eq(store.restore(file_path, snap["snapshot_id"], sandbox), content,
+                  "restores byte-exact")
+
+
+@with_sandbox
+def resolver_skips_unusable_candidate_patches(sandbox, store):
+    """ o3: a target that already carries several patches (history
+    written before save() reused storage) resolves through the one that rebuilds
+    its bytes. The resolver tries candidates in name order, so the unusable ones
+    are named to sort BEFORE the good one: a ghost whose base has no storage, and
+    a wrong-content patch whose base resolves to other bytes."""
+    import gzip
+    x = b"".join(f"line {i} {'x' * 30}\n".encode() for i in range(200))
+    t = x.replace(b"line 3 ", b"LINE 3 ", 1)
+    other = x.replace(b"line 9 ", b"LINE 9 ", 1)
+    file_path = _make_file(sandbox, "multi.jsonl", b"")
+    store.save(file_path, x, sandbox, agent="alpha")
+    time.sleep(0.01)
+    store.save(file_path, t, sandbox, agent="beta")
+    th = store._hash(t)
+    pdir = sandbox / ".history" / "patches" / th[:2]
+    good = [p for p in pdir.iterdir() if p.name.startswith(f"{th[2:]}.from.")]
+    assert_eq(len(good), 1, "the honest save wrote one patch")
+    # (1) ghost: a patch whose base has no storage at all (sorts first).
+    ghost = "0" * 64
+    (pdir / f"{th[2:]}.from.{ghost}.gz").write_bytes(b"not a patch")
+    # (2) wrong content: its base resolves (a blob planted under a label that
+    # sorts before any real hash) but applying it rebuilds X, not T.
+    wrong_base = "0" * 63 + "1"
+    wb = store._blob_path(sandbox, wrong_base)
+    wb.parent.mkdir(parents=True, exist_ok=True)
+    wb.write_bytes(store._gzip_bytes(other))
+    wrong = store._encode_delta(other, x)  # applied to OTHER it rebuilds X, not T
+    assert_true(wrong is not None, "the wrong delta encodes")
+    (pdir / f"{th[2:]}.from.{wrong_base}.gz").write_bytes(wrong)
+    names = sorted(p.name for p in pdir.iterdir() if p.name.startswith(f"{th[2:]}.from."))
+    assert_eq(len(names), 3, "target carries three candidate patches")
+    assert_true(names[-1] == good[0].name, "the good patch sorts last, after both unusable ones")
+    snap = [s for s in store.list_snapshots(file_path, sandbox) if s["size_bytes"] == len(t)][0]
+    assert_eq(store.restore(file_path, snap["snapshot_id"], sandbox), t,
+              "restores byte-exact through the patch that rebuilds the target")
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -1322,6 +1415,10 @@ TESTS = [
     unique_tmp_stays_a_path_when_the_long_path_wrapper_hands_back_a_str,
     #  regression (2026-10-14): the wrapper's own nt branches, through a shimmed os
     writers_complete_when_the_store_sees_os_name_nt,
+    #  regression (2026-11-20): a file that returns to bytes it held before
+    revert_under_cap_writes_no_second_patch_and_restores_all,
+    revert_over_cap_writes_no_second_patch_and_restores_all,
+    resolver_skips_unusable_candidate_patches,
 ]
 
 

@@ -359,3 +359,15 @@ def test_default_thresholds():
     assert DEFAULT_TREE_MIN_INVOCATIONS == 50
     assert DEFAULT_SUPP_THRESHOLD == 0.3
     assert DEFAULT_SUPP_MIN_INVOCATIONS == 100
+
+
+def test_utilization_feedback_no_longer_writes_module_health():
+    """: nothing read module-health.yaml, so the feedback run no longer writes it and
+    tree.yaml no longer advertises a consumer. A reader of either file must not be told that
+    retrieval priority responds to module health."""
+    src = (CORE_SCRIPTS / "utilization-feedback.py").read_text(encoding="utf-8")
+    assert "from module_health import" not in src
+    assert "save_module_health" not in src
+    assert "module_health_updates" not in src
+    tree_cfg = (CORE_SCRIPTS.parent / "config" / "tree.yaml").read_text(encoding="utf-8")
+    assert "\nmodule_health:" not in tree_cfg

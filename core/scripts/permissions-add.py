@@ -92,12 +92,18 @@ def normalize_path(path: str) -> str:
 def path_match_form(path: str) -> str:
     """Convert a filesystem path to the matcher form Claude Code expects.
 
-    Empirically (from the working settings.local.json on the original
-    deployment), absolute Windows paths use a `//C:/...` prefix and POSIX
-    absolute paths use the leading `/` as-is. Relative paths pass through.
+    Absolute Windows paths use a `//C:/...` prefix (empirically, from the working
+    settings.local.json on the original deployment; the drive-letter form is not
+    yet re-measured, g-115-11333). POSIX absolute paths take `//` too: Claude Code
+    anchors a single-leading-slash rule at the settings source, not the filesystem
+    root (code.claude.com/docs/en/permissions: "Use //Users/alice/file for absolute
+    paths"), so `/home/x/world/**` would match <project>/home/x/world/**. An
+    already-`//` path and a relative path pass through.
     """
     if re.match(r"^[A-Za-z]:/", path):
         return "//" + path
+    if path.startswith("/") and not path.startswith("//"):
+        return "/" + path
     return path
 
 

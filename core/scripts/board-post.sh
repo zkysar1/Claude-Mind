@@ -37,6 +37,25 @@ while [[ $# -gt 0 ]]; do
         # document AS the message body. Deliberately not a silent default: see
         # the json-body guard below.
         --allow-json-body) ALLOW_JSON_BODY=1; shift;;
+        # --help ANSWERS instead of being refused as unknown: measured 2026-11-21,
+        # 43 of 51 --help calls from worker Bodies (since 11-14) hit the refusal
+        # below, and each was followed by a read of this file's source. Every flag
+        # in this case block is listed (pinned by test_board_post_help.py).
+        -h|--help)
+            cat <<'USAGE'
+Usage: echo "<message text>" | bash core/scripts/board-post.sh --channel <name> [options]
+  The MESSAGE TEXT is read from STDIN. There is no --message/--body/--text flag.
+  --channel <name>               required: the board channel to post to
+  --type <t>                     the post type
+  --tags <t1,t2>                 comma-separated tags
+  --author <a>                   the author to post as
+  --reply-to <msg-id>            post as a reply to that message
+  --override-data-class "<why>"  ledgered override of a false-positive outbound data-class refusal
+  --allow-json-body              post a JSON document as the body (refused without this flag)
+On success it prints the new message id. --help posts nothing.
+USAGE
+            exit 0
+            ;;
         # Unknown args are REFUSED, not swallowed. A bare `*) shift;;` silently
         # discarded both the flag and its value, so `--message "<text>"` produced
         # an EMPTY stdin body and the daemon answered the confusing `empty_text`

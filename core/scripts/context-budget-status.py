@@ -42,9 +42,12 @@ from pathlib import Path
 # the guard covers the ENTIRE module-import window:  found a 57h
 # orphan (pid-19476) that hung before the timer armed when this block sat
 # AFTER reconfigure_stdio().
-_timer = threading.Timer(10, lambda: os._exit(0))
-_timer.daemon = True
-_timer.start()
+# Only when run as a script (still before the imports below, so the window stays covered): an
+# in-process import must not start a bomb that os._exit(0)s the importer ().
+if __name__ == "__main__":
+    _timer = threading.Timer(10, lambda: os._exit(0))
+    _timer.daemon = True
+    _timer.start()
 
 #  / : force utf-8 on stdin/stdout/stderr (covers Windows
 # cp1252 fallback when callers bypass the _platform.sh PYTHONIOENCODING=utf-8

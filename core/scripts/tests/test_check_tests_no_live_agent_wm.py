@@ -103,6 +103,27 @@ def test_binds_a_live_agent_for_path_routing_only():
     assert env["MIND_AGENT"] == "alpha"
 '''
 
+# --- a live agent named, the writer's NAME only inside an assertion: must stay clean
+# A wrapper test that asserts a refusal message NAMES the writer holds the basename as
+# a membership operand — a message check, never an invocation ('s
+# test_wrapper_designated_minter.py was flagged on arrival though it writes nothing).
+SAFE_WRITER_NAME_IN_ASSERTION = '''\
+import os
+def test_refusal_text_names_the_writer(refusal):
+    env = dict(os.environ)
+    env["MIND_AGENT"] = "alpha"
+    assert "wm-append.sh" in refusal.stderr
+'''
+
+# --- the positive control for the fixture above: the SAME name as an argv element ---
+KNOWN_BAD_WRITER_ARGV = '''\
+import os, subprocess
+def test_runs_the_writer_wrapper():
+    env = dict(os.environ)
+    env["MIND_AGENT"] = "alpha"
+    subprocess.run(["bash", "core/scripts/wm-append.sh", "slot", "v"], env=env)
+'''
+
 
 def test_daemon_http_route_is_recognised_as_a_wm_write(tmp_path):
     """The outcome-5 property, against a known-bad fixture."""
@@ -148,6 +169,28 @@ def test_live_agent_without_a_write_is_not_flagged(tmp_path):
     assert proc.returncode == 0, (
         f"binding a live agent without writing WM must not flag.\nstdout:\n{proc.stdout}"
     )
+
+
+def test_writer_name_inside_an_assertion_is_not_a_write(tmp_path):
+    """A membership operand names the writer to check a message; it cannot invoke it."""
+    (tmp_path / "test_safe_assertion.py").write_text(
+        SAFE_WRITER_NAME_IN_ASSERTION, encoding="utf-8")
+    proc = _run(tmp_path)
+    assert proc.returncode == 0, (
+        "the guard flagged a test whose only mention of the writer is an assertion "
+        f"operand — a false positive is how this guard gets ignored.\nstdout:\n{proc.stdout}"
+    )
+
+
+def test_writer_name_as_an_argv_element_is_still_a_write(tmp_path):
+    """The positive control for the test above: same name, same agent, as an argv element."""
+    (tmp_path / "test_known_bad_argv.py").write_text(KNOWN_BAD_WRITER_ARGV, encoding="utf-8")
+    proc = _run(tmp_path)
+    assert proc.returncode == 1, (
+        "the guard did not flag a test that binds a LIVE agent and runs the writer "
+        f"wrapper as a subprocess argv element.\nstdout:\n{proc.stdout}"
+    )
+    assert "test_known_bad_argv.py" in proc.stdout
 
 
 def test_declared_testpaths_are_all_scanned(tmp_path):

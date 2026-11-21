@@ -5435,12 +5435,15 @@ def _find_shape_recurring_corrupted(asp: Dict[str, Any]) -> List[Dict[str, Any]]
 
     Mirrors aspirations.py — these goals would otherwise drift into archive
     via the completed-status path while still carrying recurring metadata.
+    A goal with a non-empty ``retired_at`` was retired on purpose and is not
+    this shape (g-115-11537).
     """
     return [g for g in asp.get("goals", [])
             if g.get("status") == "completed"
             and not g.get("recurring")
             and g.get("interval_hours")
-            and g.get("lastAchievedAt")]
+            and g.get("lastAchievedAt")
+            and not g.get("retired_at")]
 
 
 def _normalize_terminal_goals_in(asp: Dict[str, Any]) -> None:

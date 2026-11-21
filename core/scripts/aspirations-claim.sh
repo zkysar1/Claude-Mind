@@ -241,6 +241,36 @@ fi
 # Any non-2 rc (0 allow / fail-open, or an unexpected gate error) proceeds —
 # the gate must never block the claim on its own bug.
 
+# --- Worker role pre-check: refuse BEFORE the POST ------------------------
+# A WORKER's claim of a goal whose own record reserves it for the reducer is
+# refused here, so nothing is written. The walk (select-walk, claim-top) already
+# drops those rows; this covers the claim made BY HAND, which skips the walk.
+# Measured 2026-11-21: a worker claimed reducer-stamped  by hand, the
+# post-claim ROLE REFUSAL below went into a 60,738-byte output it read only the
+# head of, and the goal stayed claimed 19 h through 6 compactions. Since 11-14,
+# 2 of the 50 role releases on open goals were such claims; the other 48 were
+# Bodies judging unstamped goals, which this gate leaves to them: it refuses on
+# `reducer-only` only, the contract-backed verdict (guard-7383). Same worker
+# discriminator (BODY_WM_PATH) and same judge (claim-role-recheck) as the
+# post-claim check, which stays as the net for a goal stamped between this read
+# and the POST. FAIL-OPEN: an empty or failed read proceeds to the claim.
+# exit 2 = refused, "claim-refused, pick again", like the scorer gate above.
+if [ -n "${BODY_WM_PATH:-}" ]; then
+    _pre_record="$(bash "$CORE_ROOT/scripts/aspirations-query.sh" --goal-field id "$GOAL_ID" --full 2>/dev/null)" || _pre_record=""
+    if [ -n "$_pre_record" ]; then
+        # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+        _pre_verdict="$(printf '%s' "$_pre_record" \
+            | $(rt_python_launcher) "$CORE_ROOT/scripts/worker_execute.py" \
+                claim-role-recheck --claim-file - 2>/dev/null)" || true
+        if [ "${_pre_verdict:-}" = "reducer-only" ]; then
+            printf '{"error": "role_reducer_only", "goal_id": "%s"}\n' "$GOAL_ID" >&2
+            echo "[aspirations-claim] NOT CLAIMED: ${GOAL_ID} is reserved for the reducer on its own record (executable_by_role or a reducer-only skill), so this worker's claim was not made and nothing was written. There is nothing to release. Leave it for the reducer and take your next work from claim-top. (g-115-7372)" >&2
+            exit 2
+        fi
+    fi
+    unset _pre_record _pre_verdict
+fi
+
 # --- Claim-announce board post () -------------------------------
 # After a SUCCESSFUL claim, atomically announce it on the coordination board —
 # the ONLY surface that survives cross-box store partitions (: on
@@ -794,7 +824,32 @@ fi
 # that closed the pipe mid-pull would kill the merge itself with SIGPIPE.
 _CLAIM_HELD_ERR=""
 if [ -n "${BODY_WM_PATH:-}" ]; then
+    _claim_pre_pull="$(rt_on_disk_sha 2>/dev/null)" || _claim_pre_pull=""
     _CLAIM_HELD_ERR="$(bash "$CORE_ROOT/scripts/iteration-push.sh" --no-push 2>&1)" || true
+    # WAIT OUT THE RESTART THE PULL STARTED. A pull that merges daemon code has the
+    # post-merge hook restart the daemon in the background, and a claim POSTed into that
+    # restart's drain gets an empty reply that rt_call never sends again (WRITE OUTCOME
+    # UNKNOWN), so the claim fails. Measured 2026-11-21 over 48 h on the ten worker Bodies:
+    # 4 of the 12 claims whose own pull merged daemon code failed that way, and no other
+    # claim did. The question is the hook's own (mind-api-code-changed.sh, BASE = the
+    # pre-pull HEAD). Bounded by CLAIM_RESTART_WAIT_S; on a timeout the claim goes as before.
+    _claim_post_pull="$(rt_on_disk_sha 2>/dev/null)" || _claim_post_pull=""
+    if [ -n "$_claim_pre_pull" ] && [ -n "$_claim_post_pull" ] \
+        && [ "$_claim_post_pull" != "$_claim_pre_pull" ] \
+        && bash "$CORE_ROOT/scripts/mind-api-code-changed.sh" "$_claim_pre_pull" >/dev/null 2>&1; then
+        _claim_t0=$SECONDS
+        _claim_fresh=""
+        while [ $((SECONDS - _claim_t0)) -lt "${CLAIM_RESTART_WAIT_S:-60}" ]; do
+            if rt_daemon_is_fresh; then _claim_fresh=1; break; fi
+            sleep 1
+        done
+        if [ -n "$_claim_fresh" ]; then
+            _claim_waited="the claim waited $((SECONDS - _claim_t0))s for the restarted daemon"
+        else
+            _claim_waited="the daemon did not serve the new HEAD within ${CLAIM_RESTART_WAIT_S:-60}s, so the claim was sent anyway"
+        fi
+        _CLAIM_HELD_ERR="${_CLAIM_HELD_ERR:+$_CLAIM_HELD_ERR$'\n'}[aspirations-claim] the pull merged daemon code; ${_claim_waited}"
+    fi
 fi
 
 rc=0

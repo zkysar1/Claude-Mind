@@ -181,16 +181,19 @@ rather than closed:
   RUNS. Following sweeps through the import closure marked 99.3% of 2,299
   sampled tests as reaching a change that touched nothing they use, so no FAIL
   could ever qualify (`test_a_sweep_in_an_imported_module_is_not_followed`);
-- a changed `conftest.py` that the red's fixture comes from. The check asks
-  whether a reached node NAMES a changed file, and a fixture does not name the
-  conftest it lives in. Measured 2026-10-31 at ebbe807706 in a throwaway repo:
-  a change that broke an assertion the red never reaches printed
-  `FAST TIER: QUALIFIES`, while the same break in an imported helper module read
-  `DOES NOT QUALIFY` (probe: `world/audit-reports/g-115-13237/`; tracked by
-  g-115-13815). Criterion (d) already owes the full tier for a changed
-  `conftest.py`; the block does not enforce (d);
 - two causes that fail the same bare assertion (`assert rc == 0`), which share
   a signature.
+
+A changed `conftest.py` (or any module a reached fixture, autouse fixture or
+pytestmark is defined in) is no longer a blind spot (g-115-13815). A fixture does
+not name the conftest it lives in, so the name check missed it: measured
+2026-10-31 at ebbe807706 in a throwaway repo, a change that broke an assertion
+the red never reaches printed `FAST TIER: QUALIFIES`, while the same break in an
+imported helper read `DOES NOT QUALIFY` (probe: `world/audit-reports/g-115-13237/`).
+`reference_evidence` now reads a red as reaching the change when a reached node's
+defining module is itself in the change set; a changed conftest outside the red's
+chain still qualifies. Pinned by `test_scoped_triage_changed_conftest.py`.
+Criterion (d) still owes the full tier for a changed `conftest.py`.
 
 **Why the three labels are not three independent chances.** A false qualify
 needs the reach check to miss, a copy that fails the red with the same

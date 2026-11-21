@@ -126,6 +126,9 @@ if [ "${FENCE_ROLE:-}" = "worker" ]; then
         exit 3
         ;;
       *)
+        #  step 0: a hold says WHY on stderr, which the hook appends to its log.
+        # No sid and no BLOCK token, so the streak counter never reads it as a turn-end.
+        echo "[loop-exhaustion-fence] worker verdict=${W_VERDICT:-none} reason=${W_REASON}" >&2
         exit 0
         ;;
     esac

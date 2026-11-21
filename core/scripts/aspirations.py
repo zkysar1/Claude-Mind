@@ -819,12 +819,17 @@ def find_shape_recurring_corrupted(asp):
     interval_hours/lastAchievedAt cleared, then landed at status=completed where
     the standard safety net (which checks recurring=true) couldn't reach them.
     Bash-gated counterpart to the aspirations-precheck Recurring Goal Safety Net
-    — see g-001-138 / rb-295."""
+    — see g-001-138 / rb-295.
+
+    A goal carrying a non-empty ``retired_at`` was retired on purpose and is NOT
+    this shape: the marker is the one field a goal merge cannot mistake for a
+    resurrected key (g-115-11537). Mirror: aspirations_write._find_shape_recurring_corrupted."""
     return [g for g in asp.get("goals", [])
             if g.get("status") == "completed"
             and not g.get("recurring")
             and g.get("interval_hours")
-            and g.get("lastAchievedAt")]
+            and g.get("lastAchievedAt")
+            and not g.get("retired_at")]
 
 def find_unfinished_goals(asp):
     """Return non-recurring goals not in a terminal status."""

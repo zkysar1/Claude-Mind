@@ -280,6 +280,11 @@ def main() -> int:
     return 0
 
 
+def test_offroster_name_is_absent_from_the_roster() -> None:
+    # : the off-roster case is only a control while its name is NOT on the roster.
+    assert OFFROSTER_AGENT not in _vocab()
+
+
 # pytest entrypoint mirrors the cross-agent-pull test pattern
 def test_world_source_derivation() -> None:
     assert main() == 0
